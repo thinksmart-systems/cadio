@@ -116,6 +116,45 @@ fn a_perpendicular_pin_inside_a_bore_shares_no_material() {
     }
 }
 
+/// With no planar cap the two walks of a closed component are still
+/// topologically equivalent. On a torus one encloses the rest of the
+/// entire support surface instead of the intended small patch.
+#[test]
+fn curved_cells_walk_the_material_side_regardless_of_operand_order() {
+    let centre = Point3::new(0., 0., 0.);
+    let ring = torus(centre, 6., 2.);
+    let tol = Tolerance::for_scale(20.);
+    for (offset, radius) in [(0., 6.), (6., 1.)] {
+        let tool = cylinder(Point3::new(offset, 0., 0.), vector(0., 0., 1.), radius, 8.);
+        for (a, b) in [(&ring, &tool), (&tool, &ring)] {
+            let result = general_fuse(a, b, BooleanOperation::Intersection, tol)
+                .expect("intersection")
+                .body;
+            validate(&result).expect("valid solid");
+            let mut found = false;
+            for face in result.shells.iter().flat_map(|s| &s.faces) {
+                let surface = result.surface(face.surface).unwrap();
+                if !matches!(surface, SurfaceDef::Torus { .. }) {
+                    continue;
+                }
+                found = true;
+                // On these small patches the oriented 3D boundary area
+                // must point toward the outside of the torus.
+                let rim = face.outer_loop().unwrap();
+                let area = mass::loop_vector_area(&result, rim);
+                let uv = rim.coedges[0].pcurve_at(0.5).unwrap();
+                let normal = surface.eval(uv.x, uv.y).normal;
+                assert!(
+                    area.dot(normal) > 0.,
+                    "inverted toroidal face {} at {offset}",
+                    face.id
+                );
+            }
+            assert!(found, "intersection lost the toroidal wall");
+        }
+    }
+}
+
 #[test]
 fn inclined_and_offset_crossings_bound_the_whole_intersection() {
     let centre = Point3::new(20., -30., 7.);

@@ -1117,6 +1117,39 @@ fn collapsed(uv: &[(f64, f64)], reference: (f64, f64)) -> bool {
         || (high.1 - low.1).abs() <= reference.1.abs().max(1.0) * slack
 }
 
+/// Which way a contractible wire runs in a doubly periodic chart.
+/// A winding rim alone cannot distinguish the sides of a band.
+pub(crate) fn periodic_trim_sense(body: &Body, face: &Face, index: usize) -> Option<Sense> {
+    let (Some(_), Some(_)) = body.surface(face.surface)?.period() else {
+        return None;
+    };
+    let chart = chart_of(body, face, body.tolerance)?;
+    if chart.rims.len() != face.loops.len() {
+        return None;
+    }
+    let uv = &chart.rims.get(index)?.uv;
+    if !rim_closed(uv) {
+        return None;
+    }
+    // Sum about a local origin so changing the chart's seam does not
+    // bury the patch area in large, nearly cancelling terms.
+    let &(u, v) = uv.first()?;
+    let mut area = 0.;
+    let mut magnitude = 0.;
+    for pair in uv.windows(2) {
+        let (a, b) = pair[0];
+        let (c, d) = pair[1];
+        let cross = (a - u) * (d - v) - (b - v) * (c - u);
+        area += cross;
+        magnitude += cross.abs();
+    }
+    (area.abs() > f64::EPSILON * uv.len() as f64 * magnitude).then_some(if area > 0. {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    })
+}
+
 /// Whether a rim's chart polyline closes on itself rather than wrapping the surface.
 fn rim_closed(uv: &[(f64, f64)]) -> bool {
     let (Some(first), Some(last)) = (uv.first(), uv.last()) else {
