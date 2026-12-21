@@ -709,10 +709,16 @@ pub fn product()->Result<Assembly,String> {
 #[test]
 fn lint_reports_the_measured_quantity_and_keeps_estimates_explicit() {
     let registry = Registry::new(builtin());
-    for approximate in [false, true] {
+    // Coaxial rings have an exact common solid. A lateral shift makes
+    // the two spines cross and exercises the measured grid estimate.
+    for (major, x, approximate) in [
+        (None, 9., false),
+        (Some(23.99), 0., false),
+        (Some(20.), 1., true),
+    ] {
         let mut doc = Session::new();
-        for radius in [20., 23.99] {
-            if approximate {
+        for radius in [major.map(|_| 20.), major] {
+            if let Some(radius) = radius {
                 call_headless(
                     &registry,
                     &mut doc,
@@ -728,7 +734,6 @@ fn lint_reports_the_measured_quantity_and_keeps_estimates_explicit() {
                 );
             }
         }
-        let x = if approximate { 0. } else { 9. };
         call_headless(&registry, &mut doc, "doc.place", json!({"id":"f2","x":x}));
         let result = call_headless(
             &registry,
@@ -748,6 +753,21 @@ fn lint_reports_the_measured_quantity_and_keeps_estimates_explicit() {
             assert_eq!(edge["overlap_approximate"], true);
             assert!(edge["overlap_depth"].is_null());
             assert!(edge["overlap_resolution"].as_f64().unwrap() > 0.);
+        } else if let Some(radius) = major {
+            // Revolve the lens at the midpoint of the two minor circles.
+            let d: f64 = radius - 20.;
+            let height = (16. - d * d).sqrt();
+            let area = 8. * (d / 4.).acos() - d * height / 2.;
+            let expected = std::f64::consts::PI * (20. + radius) * area;
+            assert!(
+                (finding["value"].as_f64().unwrap() - expected).abs() < 2e-5,
+                "{edge}"
+            );
+            assert!(
+                (edge["overlap_depth"].as_f64().unwrap() - height).abs() < 1e-6,
+                "{edge}"
+            );
+            assert!(edge["overlap_resolution"].is_null());
         } else {
             assert!((edge["overlap_depth"].as_f64().unwrap() - 1.).abs() < 1e-6);
             assert!((finding["value"].as_f64().unwrap() - 100.).abs() < 1e-6);
