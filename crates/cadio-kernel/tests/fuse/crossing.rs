@@ -256,3 +256,64 @@ fn a_drafted_cut_keeps_the_side_trims_and_the_seam_in_either_order() {
         }
     }
 }
+
+/// The two rims of the bore each comprise four separately clipped arcs.
+/// Rounding their chord counts can give the rims different lengths.
+#[test]
+fn coaxial_bore_keeps_every_arc_sample_in_either_order() {
+    use BooleanOperation::{Intersection, Removal, Union};
+    let centre = Point3::new(0., 0., 0.);
+    let ring = torus(centre, 6., 2.);
+    let shaft = cylinder(centre, vector(0., 0., 1.), 6., 8.);
+    let tol = Tolerance::for_scale(20.);
+    let full = 48. * PI * PI;
+    let stock = 288. * PI;
+    // Integrate 4πρ sqrt(4 - (ρ-6)²) from ρ=4 to ρ=6.
+    let overlap = full / 2. - 32. * PI / 3.;
+    for (a, b, left) in [(&shaft, &ring, stock), (&ring, &shaft, full)] {
+        for (op, volume) in [
+            (Intersection, overlap),
+            (Removal, left - overlap),
+            (Union, full + stock - overlap),
+        ] {
+            let body = general_fuse(a, b, op, tol).expect("ring cut").body;
+            validate(&body).expect("solid");
+            let measured = mass::try_volume(&body).expect("volume");
+            assert!(
+                (measured - volume).abs() < 1e-6,
+                "{op:?}: {measured} vs {volume}"
+            );
+            let mesh = tessellate(&body, tol).expect("wall");
+            assert!(is_closed(&mesh), "open {op:?} from {left}");
+            let v = cadio_kernel::tessellate::mesh_volume(&mesh);
+            assert!(
+                (v - volume).abs() < volume * 0.01,
+                "{op:?}: {v} vs {volume}"
+            );
+        }
+    }
+}
+
+#[test]
+fn dense_concave_trims_keep_the_ring_interior() {
+    let origin = Point3::new(0., 0., 0.);
+    let ring = torus(origin, 6., 2.);
+    let slice = boxed(Point3::new(5.5, 0., 0.), vector(10., 20., 6.));
+    let bore = cylinder(Point3::new(6., 0., 0.), vector(0., 0., 1.), 1., 8.);
+    let tol = Tolerance::for_scale(20.);
+    for (tool, op) in [
+        (&slice, BooleanOperation::Intersection),
+        (&bore, BooleanOperation::Removal),
+    ] {
+        let result = general_fuse(&ring, tool, op, tol).unwrap().body;
+        validate(&result).unwrap();
+        let mesh = tessellate(&result, tol).unwrap();
+        assert!(is_closed(&mesh), "{op:?}");
+        let measured = cadio_kernel::tessellate::mesh_volume(&mesh);
+        let expected = mass::try_volume(&result).unwrap();
+        assert!(
+            (measured - expected).abs() < expected * 0.001,
+            "{op:?}: {measured} vs {expected}"
+        );
+    }
+}
