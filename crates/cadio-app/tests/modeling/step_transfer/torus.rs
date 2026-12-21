@@ -65,3 +65,35 @@ pub fn product()->Result<Assembly,String> {
         &["2", &volume.to_string(), "12", "-25", "9", "-50", "5", "7"],
     );
 }
+
+#[test]
+fn a_shaft_intersection_keeps_the_inside_band_across_the_seam() {
+    use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};
+
+    let tmp = TempDirGuard::new("inside-band");
+    let step = tmp.path("common.step");
+    let document = tmp.path("common.cadio");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.torus","params":{"major_radius":6,"minor_radius":2}},
+            {"id":"doc.create_cylinder","params":{"radius":6,"height":8}},
+            {"id":"doc.place","params":{"id":"f2","x":0}},
+            {"id":"doc.combine","params":{"a":"f1","b":"f2","operation":"intersection"}},
+            {"id":"doc.save","params":{"path":document}},
+            {"id":"doc.open","params":{"path":document}},
+            {"id":"doc.export_step","params":{"path":step}}
+        ]),
+    );
+    // The inner half of a radius-2 disk revolved around the shaft axis.
+    let expected = 24. * PI * PI - 32. * PI / 3.;
+    if let Some(solids) = super::measure_solids(&step) {
+        assert_eq!(solids.len(), 1);
+        assert!((solids[0][12] - expected).abs() < 2e-5);
+    }
+    let (body, _) = cadio_exchange::read_step(&step).unwrap();
+    cadio_kernel::validate::validate(&body).unwrap();
+    let mesh = tessellate(&body, body.tolerance).unwrap();
+    assert!(is_closed(&mesh));
+    assert!((mesh_volume(&mesh) / expected - 1.).abs() < 0.001);
+}

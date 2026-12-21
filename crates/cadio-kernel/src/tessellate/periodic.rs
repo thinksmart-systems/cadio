@@ -124,7 +124,7 @@ pub(super) fn trimmed_parameter_surface(
     if period_u.is_some()
         && face.loops.len() == 1
         && let Some((seam_rings, seam_params)) =
-            split_seam_periodic_rings(body, face, surface, domain, edge_cache, tolerance, unwrap_v)
+            split_seam_periodic_rings(body, face, &rings[0], &parameter[0], edge_cache, tolerance)
         && let Some(band_tris) =
             trimmed_periodic_band(surface, domain, sense, &seam_rings, &seam_params, tolerance)
     {
@@ -289,11 +289,10 @@ type SeamRingPair = (Vec<Vec<Point3>>, Vec<Vec<Point3>>);
 fn split_seam_periodic_rings(
     body: &Body,
     face: &cadio_model::Face,
-    surface: &SurfaceDef,
-    domain: cadio_model::Domain,
+    outer: &[Point3],
+    uv: &[Point3],
     edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
     tolerance: Tolerance,
-    unwrap_v: bool,
 ) -> Option<SeamRingPair> {
     let loop_ = face.loops.first()?;
     let mut dir_seen: BTreeMap<EntityId, (bool, bool)> = BTreeMap::new();
@@ -337,92 +336,22 @@ fn split_seam_periodic_rings(
         return None;
     }
 
-    let tau = std::f64::consts::TAU;
-    let unwrap_into = |value: f64, previous: Option<f64>, low: f64, high: f64| -> f64 {
-        let mut angle = value;
-        match previous {
-            Some(prev) => {
-                while angle - prev > std::f64::consts::PI {
-                    angle -= tau;
-                }
-                while prev - angle > std::f64::consts::PI {
-                    angle += tau;
-                }
-            }
-            None => {
-                let mid = 0.5 * (low + high);
-                while angle - mid > std::f64::consts::PI {
-                    angle -= tau;
-                }
-                while mid - angle > std::f64::consts::PI {
-                    angle += tau;
-                }
-            }
-        }
-        angle
-    };
-
     let mut rings = Vec::with_capacity(2);
     let mut params = Vec::with_capacity(2);
     for chain in chains {
-        let mut pts = Vec::new();
-        for coedge in chain {
-            if let Some(sampled) = edge_cache.get(&coedge.edge) {
-                match coedge.sense {
-                    Sense::Forward => {
-                        for p in sampled {
-                            push_new(&mut pts, *p, tolerance);
-                        }
-                    }
-                    Sense::Reversed => {
-                        for p in sampled.iter().rev() {
-                            push_new(&mut pts, *p, tolerance);
-                        }
-                    }
-                }
-            } else if let Some(edge) = body.edge(coedge.edge)
-                && let Some(mut sampled) = discretize_edge(body, edge, tolerance)
-            {
-                if coedge.sense == Sense::Reversed {
-                    sampled.reverse();
-                }
-                for p in sampled {
-                    push_new(&mut pts, p, tolerance);
-                }
-            }
-        }
-        if let (Some(first), Some(last)) = (pts.first(), pts.last())
-            && pts.len() > 2
-            && (Vector3::from(*first) - Vector3::from(*last)).length() <= tolerance.linear()
-        {
-            pts.pop();
-        }
+        let pts = super::rings::ring_of_chain_cached(body, chain, edge_cache, tolerance);
         if pts.len() < 3 {
             return None;
         }
-        let mut uv_loop = Vec::with_capacity(pts.len());
-        let mut prev_u: Option<f64> = None;
-        let mut prev_v: Option<f64> = None;
-        for pt in &pts {
-            let mut admitted = tolerance.linear().max(1e-12);
-            let inverted = loop {
-                match crate::surface_eval::SurfaceEval::invert(surface, *pt, Some(domain), admitted)
-                {
-                    Some(found) => break Some(found),
-                    None if admitted < 1e-2 => admitted *= 10.0,
-                    None => break None,
-                }
-            }?;
-            let u = unwrap_into(inverted.0, prev_u, domain.u0, domain.u1);
-            let v = if unwrap_v {
-                unwrap_into(inverted.1, prev_v, domain.v0, domain.v1)
-            } else {
-                inverted.1
-            };
-            prev_u = Some(u);
-            prev_v = Some(v);
-            uv_loop.push(Point3::new(u, v, 0.0));
-        }
+        // Read the subchain from the continuous outer wire. Unwrapping
+        // the rims separately can choose the complementary band in v.
+        let n = outer.len();
+        let start = (0..n).find(|&i| {
+            pts.iter()
+                .enumerate()
+                .all(|(j, p)| p.distance(outer[(i + j) % n]) <= tolerance.linear())
+        })?;
+        let uv_loop = (0..pts.len()).map(|j| uv[(start + j) % n]).collect();
         rings.push(pts);
         params.push(uv_loop);
     }
@@ -490,10 +419,35 @@ pub(super) fn trimmed_periodic_band(
         return None;
     }
 
-    let v_steps = match surface {
-        SurfaceDef::Torus { minor_radius, .. } => {
-            let m = ((steps_for(*minor_radius, tolerance) as f64) * v_span / tau).ceil() as usize;
-            m.clamp(4, 19)
+    // Within one quadrant both radius and height are monotone, so
+    // the compact band grid can use the two rims as its bounds. A
+    // return between the rims can hide a whole lobe from that grid.
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let (low, high) = parameter
+        .iter()
+        .flatten()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p.y), hi.max(p.y))
+        });
+    let turns = ((low + tolerance.angular()) / quarter).floor()
+        < ((high - tolerance.angular()) / quarter).floor();
+    let (u_int, v_steps) = match surface {
+        SurfaceDef::Torus {
+            major_radius,
+            minor_radius,
+            ..
+        } if turns => {
+            // Each interior grid vertex adds two triangles. Balance the
+            // angular steps on both axes within the remaining budget.
+            let budget =
+                super::refine::MAX_FACE_TRIANGLES.saturating_sub(ring0.len() + ring1.len()) / 2;
+            let fraction = (high - low) / tau;
+            let rows = (budget as f64 * fraction).sqrt() as usize;
+            let v = ((steps_for(*minor_radius, tolerance) as f64 * fraction).ceil() as usize)
+                .clamp(4, rows.max(4));
+            let u = steps_for(major_radius.abs() + minor_radius.abs(), tolerance)
+                .clamp(16, (budget / v).max(16));
+            (u, v)
         }
         _ => {
             let p_a = crate::surface_eval::SurfaceEval::eval(surface, domain.u0, v0_avg).point;
@@ -504,16 +458,15 @@ pub(super) fn trimmed_periodic_band(
             let chord = p_a.distance(p_c);
             let arc_est = p_a.distance(p_b) + p_b.distance(p_c);
             let bow = (arc_est - chord).max(0.0);
-            if bow <= tolerance.linear() * 0.5 {
+            let steps = if bow <= tolerance.linear() * 0.5 {
                 4
             } else {
                 let m = (arc_est / tolerance.linear().max(1e-9)).sqrt().ceil() as usize;
                 m.clamp(4, 19)
-            }
+            };
+            (ring0.len().max(ring1.len()).clamp(16, 132), steps)
         }
     };
-    let u_int = ring0.len().max(ring1.len()).clamp(16, 132);
-
     let sample_v = |ring: &[(f64, f64, Point3)], u: f64| -> f64 {
         let n = ring.len();
         let pos = ring.partition_point(|x| x.0 <= u);

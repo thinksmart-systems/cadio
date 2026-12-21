@@ -300,8 +300,19 @@ pub(super) fn ring_of_loop_cached(
     edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
     tolerance: Tolerance,
 ) -> Vec<Point3> {
-    let mut points: Vec<Point3> = Vec::new();
-    for coedge in &loop_.coedges {
+    ring_of_chain_cached(body, &loop_.coedges, edge_cache, tolerance)
+}
+
+/// Both whole loops and the two rims left by opening a seam consume
+/// the same samples, including the final corner at closure.
+pub(super) fn ring_of_chain_cached<'a>(
+    body: &Body,
+    coedges: impl IntoIterator<Item = &'a cadio_model::Coedge>,
+    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    tolerance: Tolerance,
+) -> Vec<Point3> {
+    let mut points = Vec::new();
+    for coedge in coedges {
         if let Some(sampled) = edge_cache.get(&coedge.edge) {
             match coedge.sense {
                 Sense::Forward => {

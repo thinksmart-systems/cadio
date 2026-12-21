@@ -36,8 +36,7 @@ use refine::{
 };
 use rings::{
     band, band_rings, circle_points, domain_extent, ellipse_points, has_spline_trim,
-    parameter_grid, push_new, ring_of_loop_cached, rings_of_cached, simplify_chords, snap_corners,
-    steps_for,
+    parameter_grid, ring_of_loop_cached, rings_of_cached, simplify_chords, snap_corners, steps_for,
 };
 pub(crate) use rings::{offset_mesh, ring_of_loop, rings_of, stated_domain};
 pub(crate) use sphere::sphere_cap;
