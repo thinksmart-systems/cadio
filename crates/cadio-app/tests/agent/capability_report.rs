@@ -25,10 +25,22 @@ fn matrix_refusals() -> Vec<String> {
 #[test]
 fn the_report_quotes_the_matrix_word_for_word() {
     let mut driver = Driver::new();
+    // Static kernel capabilities live in `observe.capabilities`, keeping `observe.report` compact.
     let report = answer(&mut driver, r#"{"id":"observe.report","params":{}}"#);
-    let refusals: Vec<String> = report["result"]["refusals"]
+    assert!(report["result"].get("claims").is_none());
+    assert!(report["result"].get("refusals").is_none());
+    assert!(report["result"].get("evidence").is_none());
+
+    let caps = answer(&mut driver, r#"{"id":"observe.capabilities","params":{}}"#);
+    assert!(
+        caps["result"]["evidence"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "observe.capabilities states evidence level"
+    );
+    let refusals: Vec<String> = caps["result"]["refusals"]
         .as_array()
-        .expect("the report carries refusals")
+        .expect("observe.capabilities carries refusals")
         .iter()
         .map(|value| value.as_str().unwrap_or_default().to_string())
         .collect();
@@ -40,9 +52,9 @@ fn the_report_quotes_the_matrix_word_for_word() {
         refusals, expected,
         "the window repeats the matrix; a paraphrase is a second sentence to keep in step"
     );
-    let claims: Vec<String> = report["result"]["claims"]
+    let claims: Vec<String> = caps["result"]["claims"]
         .as_array()
-        .expect("the report carries claims")
+        .expect("observe.capabilities carries claims")
         .iter()
         .map(|value| value.as_str().unwrap_or_default().to_string())
         .collect();

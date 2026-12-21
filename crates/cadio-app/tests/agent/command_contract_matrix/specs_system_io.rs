@@ -151,10 +151,25 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             undo: ReadOnly,
             valid_params: empty,
             invalid_params: bogus,
-            expect_result_keys: &[
-                "source", "bodies", "faces", "volume", "area", "claims", "refusals",
-            ],
-            result_check: Some(|r| r["bodies"] == json!(1)),
+            expect_result_keys: &["source", "bodies", "faces", "volume", "area"],
+            result_check: Some(|r| {
+                r["bodies"] == json!(1)
+                    && r.get("claims").is_none()
+                    && r.get("refusals").is_none()
+                    && r.get("evidence").is_none()
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "observe.capabilities",
+            seed: Empty,
+            undo: ReadOnly,
+            valid_params: empty,
+            invalid_params: bogus,
+            expect_result_keys: &["evidence", "claims", "refusals"],
+            result_check: Some(|r| {
+                r["claims"].as_array().is_some_and(|c| !c.is_empty()) && r["refusals"].is_array()
+            }),
             needs_allow_paths: false,
         },
         ContractSpec {
