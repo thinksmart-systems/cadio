@@ -1,6 +1,6 @@
 //! Closed forms for the bodies whose second moments are their own geometry.
 //!
-//! A ball, a ring, a lens, a cap, a body of revolution and a prism are the shapes this kernel builds whose
+//! A ball, a ring, a pair of caps, a dome, a body of revolution and a prism are the shapes this kernel builds whose
 //! inertia is a formula, and the formula is the only answer that does not move when the display tolerance does.
 //! A body that is none of them is left to the mesh path, which says what its error is.
 
@@ -9,12 +9,12 @@ use cadio_model::EntityId;
 
 /// The body's moments when its own geometry states them, otherwise `None`.
 ///
-/// The order matters: a whole ring also answers to "a body of revolution", and a lens also answers to
-/// nothing but a lens, so each recogniser is asked before the more general one that could also describe it.
+/// Recognise specific forms before general ones. A whole ring, for
+/// example, is also a body of revolution.
 pub fn moments(body: &Body) -> Option<crate::mass::Moments> {
     ball(body)
         .or_else(|| torus(body))
-        .or_else(|| lens(body))
+        .or_else(|| paired_caps(body))
         .or_else(|| spherical_cap(body))
         .or_else(|| revolved(body))
         .or_else(|| prism(body))
@@ -413,11 +413,12 @@ fn shared_rim(body: &Body, faces: &[&Face]) -> Option<(Point3, Vector3, f64)> {
     Some((*centre, normal.normalized()?, *radius))
 }
 
-/// The direction the middle of a sphere face's stated box stands in, and the box's own latitude span.
-///
-/// A sphere's parameters are `(u, v)` with `v` the latitude, so the box a face states names the piece of
-/// the sphere it is; a face that states none names no piece and cannot be told from its complement.
-fn patch_side(face: &Face) -> Option<(Vector3, f64)> {
+/// A free circular rim names its material side by winding. A latitude
+/// band with an explicit domain names it by an interior direction.
+fn patch_side(body: &Body, face: &Face) -> Option<Vector3> {
+    if let Some(cap) = crate::classify::Cap::of(body, face) {
+        return Some(cap.axis);
+    }
     let domain = face.domain?;
     let span = (domain.v1 - domain.v0).abs();
     if !(span > 0.0 && span < std::f64::consts::PI) {
@@ -425,30 +426,23 @@ fn patch_side(face: &Face) -> Option<(Vector3, f64)> {
     }
     let (sin_v, cos_v) = ((domain.v1 + domain.v0) * 0.5).sin_cos();
     let (sin_u, cos_u) = ((domain.u0 + domain.u1) * 0.5).sin_cos();
-    let side = Vector3::new(cos_v * cos_u, cos_v * sin_u, sin_v).normalized()?;
-    Some((side, span))
+    Vector3::new(cos_v * cos_u, cos_v * sin_u, sin_v).normalized()
 }
 
-/// Two spheres meeting at one rim: the lens is the material inside both, so each sphere contributes the cap
-/// that reaches toward the other one.
-fn lens(body: &Body) -> Option<crate::mass::Moments> {
+/// Two spherical caps closed on a common circle. Each cap contributes
+/// its signed moments about the rim, including a reversed tool face.
+fn paired_caps(body: &Body) -> Option<crate::mass::Moments> {
     if !closed(body) || body.shells.len() != 1 || body.shells[0].faces.len() != 2 {
         return None;
     }
     let faces: Vec<&Face> = body.shells[0].faces.iter().collect();
-    let mut spheres = Vec::with_capacity(2);
-    let mut sides = Vec::with_capacity(2);
-    for face in &faces {
-        let SurfaceDef::Sphere { centre, radius } = body.surface(face.surface)? else {
+    let sphere = |face: &Face| {
+        let SurfaceDef::Sphere { centre, radius } = *body.surface(face.surface)? else {
             return None;
         };
-        if face.sense != Sense::Forward || *radius <= 0.0 {
-            return None;
-        }
-        spheres.push((*centre, *radius));
-        sides.push(patch_side(face)?.0);
-    }
-    let (first, second) = (spheres[0], spheres[1]);
+        (radius > 0.).then_some((centre, radius))
+    };
+    let (first, second) = (sphere(faces[0])?, sphere(faces[1])?);
     let unit = (second.0 - first.0).normalized()?;
     let (rim_centre, rim_normal, rim_radius) = shared_rim(body, &faces)?;
     if rim_normal.cross(unit).length() > 1e-9 {
@@ -462,21 +456,22 @@ fn lens(body: &Body) -> Option<crate::mass::Moments> {
     if !on_sphere(first.0, first.1) || !on_sphere(second.0, second.1) {
         return None;
     }
-    // A lens is the material *inside both* balls, so each sphere contributes the cap reaching toward
-    // the other centre — and the face's own stated box has to say so. A union of two spheres is the
-    // same two surfaces and the same rim with the opposite caps, and without this question its
-    // moments would be answered with the intersection's.
-    for (index, side) in sides.iter().enumerate() {
-        let toward = if index == 0 { unit } else { unit * -1.0 };
-        if side.dot(toward) <= 0.0 {
-            return None;
-        }
+    let signed_side = |face: &Face| {
+        let along = patch_side(body, face)?.dot(unit);
+        (along.abs() > 1e-9).then_some(along.signum())
+    };
+    let sides = [signed_side(faces[0])?, signed_side(faces[1])?];
+    if sides[0] * faces[0].sense.sign() == sides[1] * faces[1].sense.sign() {
+        return None;
     }
     let mut volume = 0.0;
     let mut first_moment = 0.0;
     let mut second_moment = 0.0;
     let mut axial = 0.0;
-    for ((centre, radius), direction) in [(first, unit), (second, unit * -1.0)] {
+    for ((centre, radius), (face, side)) in [first, second].into_iter().zip(faces.iter().zip(sides))
+    {
+        let sign = face.sense.sign();
+        let direction = unit * side;
         // `cap` is exact for every height in `(0, 2R)`, so a cap taller than its own radius — one
         // whose cut plane stands beyond the sphere's centre — is answered rather than refused.
         let reach = (Vector3::from(rim_centre) - Vector3::from(centre)).dot(direction);
@@ -485,13 +480,12 @@ fn lens(body: &Body) -> Option<crate::mass::Moments> {
             return None;
         }
         let piece = cap(radius, height);
-        let side = direction.dot(unit);
-        let shift = (Vector3::from(centre) - Vector3::from(rim_centre)).dot(unit);
-        volume += piece.volume;
-        first_moment += side * piece.first + shift * piece.volume;
+        let shift = (centre - rim_centre).dot(unit);
+        volume += sign * piece.volume;
+        first_moment += sign * (side * piece.first + shift * piece.volume);
         second_moment +=
-            piece.second + 2.0 * side * shift * piece.first + shift * shift * piece.volume;
-        axial += piece.axial;
+            sign * (piece.second + 2.0 * side * shift * piece.first + shift * shift * piece.volume);
+        axial += sign * piece.axial;
     }
     if volume <= 0.0 {
         return None;

@@ -8,7 +8,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 pub(crate) struct Cap {
     centre: Point3,
     radius: f64,
-    axis: Vector3,
+    pub(crate) axis: Vector3,
     rim: Point3,
     rim_radius: f64,
 }
