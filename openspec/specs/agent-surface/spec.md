@@ -266,3 +266,36 @@ When Phase 2 is implemented after `alan-app-sdk` lands, Cadio's desktop shell SH
 - **WHEN** Phase 2 integrates `alan-app-sdk` into `cadio-app`
 - **THEN** core crates (`cadio-model`, `cadio-kernel`, `cadio-exchange`, `cadio-viewer`, `cadio-design`) remain free of Alan and windowing dependencies
 - **AND** `cadio-app` links only `alan-app-sdk` (never `alan-kernel`, `alan-agent-engine`, `alan-llm`, `alan-os-host`, or `alan-service-manager`)
+
+### Requirement: Explicit prompt-free desktop attach
+
+The desktop SHALL allow users to opt into an Alan mount of the initial document with `CADIO_ALAN=1`. Startup SHALL submit no model request. Default startup SHALL remain lazy.
+
+#### Scenario: Read and edit the launch document
+
+- **WHEN** the user explicitly requests the mount and selects a face in the native window
+- **THEN** Alan reads the same selection and document revision through the shared command registry
+- **AND** an edit against a superseded revision is refused without changing the document
+
+#### Scenario: Change the document
+
+- **WHEN** another tab becomes active or the original document is replaced
+- **THEN** the launch attachment cannot read the new document
+- **AND** returning to the unmodified original tab restores access
+
+#### Scenario: Default startup
+
+- **WHEN** no launch attachment or prompt is requested
+- **THEN** the desktop does not start an Alan host
+
+### Requirement: Agents and the shell discover, apply, edit, and suppress custom features
+
+`cadio-app` SHALL expose typed commands to list registered custom feature schemas (`doc.list_custom_features`), apply a custom feature (`doc.apply_custom_feature`), edit its parameters to regenerate its member records (`doc.edit_custom_feature`), and toggle suppression for the whole custom feature (`doc.set_custom_feature_suppressed`).
+
+#### Scenario: Editing a custom feature regenerates its geometry in place
+- **WHEN** a caller applies a custom feature and then invokes `doc.edit_custom_feature` with updated parameters
+- **THEN** the instance keeps its identity, its lowered member records are replaced with the newly generated records, and the solid volume reflects the new parameters
+
+#### Scenario: Suppressing a custom feature suppresses all of its member records
+- **WHEN** a caller invokes `doc.set_custom_feature_suppressed` with `suppressed: true`
+- **THEN** the custom feature instance is marked suppressed and all of its member records are suppressed together

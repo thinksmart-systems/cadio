@@ -559,23 +559,24 @@ waiting, and SHALL undo the document when none is.
 
 ### Requirement: A comparison states what its number is worth, and refuses what it cannot see
 
-Comparing two versions of a part SHALL report the material added and removed. Where the outline
-boolean differences the pair the number SHALL be exact; everywhere else the pair SHALL be sampled,
-and the answer SHALL carry the grid spacing and the error a second, coarser grid measured on the
-same pair. A pair no grid can tell apart — a change finer than one cell, or an estimate the second
-grid moves beyond the answer itself — SHALL be refused in words, never reported as zero.
+Comparisons SHALL measure added and removed material separately. A resolved Boolean difference gives its volume, including zero for an empty region. A failed classification SHALL NOT count as an empty region. Sampled answers SHALL state their grid spacing and uncertainty measured against a coarser grid. The comparison SHALL refuse a sample that cannot distinguish different meshes or whose uncertainty reaches the size of the change.
+
+#### Scenario: A small addition with an empty reverse difference
+
+- **WHEN** a 0.1 by 0.1 mm square boss extends 6 mm beyond the two caps of a plate in total
+- **THEN** the added volume is 0.06 cubic millimetres and the removed volume is zero
+- **AND** reversing the comparison exchanges the two volumes without sampling
 
 #### Scenario: A sampled answer carries its grid and its measured error
 
-- **WHEN** a pair the outline boolean cannot difference is compared
-- **THEN** the answer states the resolution and a non-zero uncertainty
-- **AND** the uncertainty does not swallow the answer
+- **WHEN** a pair with an unresolved directional difference is measured by sampling
+- **THEN** the answer states the resolution and the discrepancy between grids
+- **AND** that discrepancy is smaller than the measured change
 
 #### Scenario: A change finer than a cell is refused, not reported as zero
 
-- **WHEN** a boss of a tenth of a millimetre is compared with the plate it stands on
-- **THEN** the comparison is refused
-- **AND** the refusal says the change is finer than the sampling can see and names the cell volume
+- **WHEN** different cylinder radii yield no resolved difference and the grid cannot detect a changed cell
+- **THEN** the comparison refuses and states the cell volume
 
 #### Scenario: One body compared with itself is zero without a resolution
 
@@ -1132,3 +1133,15 @@ An occurrence SHALL record its placement relative to the immediate parent. Each 
 #### Scenario: Divergent definitions
 - **WHEN** two instances of the same carrier use different bindings with equal numeric values
 - **THEN** source recovery reports incomplete coverage instead of merging those definitions
+
+### Requirement: Custom features lower from a typed Rust trait into grouped records
+
+`cadio-design` SHALL provide a `CustomFeature` trait declaring a `CustomFeatureSchema` and an `apply` method that appends features to a `Part`. Applying a custom feature through `Part::apply_custom_feature` SHALL validate parameters against the schema, record all newly lowered record ids in a `CustomFeatureInstance`, and produce deterministic output on repeated builds.
+
+#### Scenario: Applying a built-in custom feature groups its lowered records
+- **WHEN** a design applies `cadio.std/counterbore_hole` or `cadio.std/mounting_boss` to a `Part`
+- **THEN** the resulting `Document` contains the lowered modeling records and one `CustomFeatureInstance` listing those member record ids and authored parameter values
+
+#### Scenario: Invalid custom feature parameters are refused before lowering
+- **WHEN** a caller supplies a parameter outside its schema bounds or of the wrong type
+- **THEN** `Part::apply_custom_feature` returns a structured refusal and leaves the `Part` unchanged

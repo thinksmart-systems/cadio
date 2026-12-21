@@ -720,3 +720,149 @@ The model SHALL reconcile independent edits by stable identity and name conflict
 - **WHEN** deletion, replacement, a constraint solve or a formula change would hide an edit, including an inactive override
 - **THEN** refuse the candidate and name the affected feature, input, joint, operation, drawing field or sketch segment
 - **AND** include implicit writes such as reset placement axes and default scales of restated sheets and views
+
+### Requirement: Patch review identifies imported content
+
+A review SHALL bind the base and proposed document to the external content consumed by their imports, including imports reached through subassemblies and configured links. Acceptance SHALL check the reviewed inputs before replacing the session or treating the request as a retry.
+
+#### Scenario: An input is replaced or removed
+- **WHEN** a reviewed STEP input changes bytes at the same path or goes missing before acceptance
+- **THEN** application refuses and preserves geometry, revision, dirty state and undo and redo history
+
+#### Scenario: Input bytes are restored
+- **WHEN** a file is rewritten with the reviewed content and both documents still match the review
+- **THEN** the patch applies and repeating it leaves history unchanged
+
+### Requirement: Custom feature instances persist canonically alongside lowered records
+
+A document SHALL persist custom feature instances as canonical `! custom_feature <id> <json>` metadata lines recording the feature's `type_id`, `version`, `display_name`, authored `params`, `member_records`, and `suppressed` state, while keeping the lowered atomic operations as ordinary `+` program records. A document without custom features SHALL serialise identically to documents before this requirement.
+
+#### Scenario: Round-trip without the authoring plugin
+- **WHEN** a document containing a custom feature instance is saved and reopened in a session that does not have that custom feature registered
+- **THEN** parsing succeeds, canonical re-serialisation produces identical bytes, and replaying the lowered `+` records reproduces the exact geometry
+
+#### Scenario: Malformed or duplicate custom feature metadata is refused
+- **WHEN** a document declares two custom feature instances with the same id or invalid JSON payload
+- **THEN** `Document::parse` refuses the document with a structured `DocumentError`
+
+### Requirement: Machining retains longitudinal rounds
+
+Through-hole and through-rod commands SHALL retain each selected longitudinal round when its stock edge has one unambiguous descendant. They SHALL reject a lost or ambiguous selection without changing the document.
+
+#### Scenario: Selected corners around a rod
+
+- **WHEN** a user rounds two opposite corners, adds a through rod, resizes the plate and reopens it
+- **THEN** the two selected edges remain rounded and the rod extends beyond both stock faces
+
+#### Scenario: A selected edge is split
+
+- **WHEN** the incident supports of a selected edge bound several resulting edges
+- **THEN** the operation refuses to guess a fragment
+
+### Requirement: Qualified identity of a signature anchor
+
+The document reader SHALL preserve a signature anchor's full part and assembly identity, including numeric occurrence indices. Two occurrences with the same local name and entity number SHALL remain distinct.
+
+#### Scenario: Saving a replayed assembly
+
+- **WHEN** a user lifts a document, replays the typed source, edits a slider and reopens the saved document
+- **THEN** the anchors retain the original qualified identifiers and signatures
+- **AND** the fit and mate still address the same placed members
+
+#### Scenario: Malformed qualified reference
+
+- **WHEN** an anchor has an empty path segment, an empty suffix or embedded control characters
+- **THEN** the document reader refuses the invalid anchor at its source line
+
+#### Scenario: Source names round trip as document tokens
+
+- **WHEN** a typed design declares names for a part, feature or assembly
+- **THEN** each name must form one nonempty path component without whitespace, control characters, slash, empty hash-delimited pieces or the special names `.` and `..`
+- **AND** the reader keeps Unicode and named suffixes such as `#constraints` intact
+
+### Requirement: Git writes only replayable merges
+
+The opt-in merge driver SHALL check the saved model and each named configuration through typed replay, replacing the current temporary file only after success.
+
+#### Scenario: Independent edits on one line
+- **WHEN** two branches edit different dimensions of a plate
+- **THEN** the merged document opens as a single plate with both dimensions
+
+#### Scenario: Conflicting edits
+- **WHEN** two branches compete for the same dimension
+- **THEN** the driver identifies the target and preserves the current side and all three index stages
+
+#### Scenario: An inactive configuration breaks
+- **WHEN** the merged inputs give one inactive configuration an invalid dimension
+- **THEN** the driver returns a named conflict without overwriting the current side
+
+#### Scenario: An active configuration changes the evaluated width
+- **WHEN** one branch edits the default span and the other selects a configuration with a different span
+- **THEN** the selected configuration and edited default both survive and all bound fields are recomputed
+- **AND** two different edits to the same default still identify the conflicting parameter
+
+#### Scenario: Every named row supplies its own width
+- **WHEN** a selected family has a zero placeholder and every declared row overrides the width
+- **THEN** the driver validates the base expressions and all declared rows without building an unselected placeholder model
+- **AND** if the saved document has no selection the unconfigured geometry must also replay
+
+#### Scenario: An assembly is outside Git's temporary directory
+- **WHEN** a merged assembly refers to a part relative to the document path
+- **THEN** the driver resolves the part beside that document
+- **AND** a mismatch with the recorded part digest leaves Git's current file intact
+
+### Requirement: A resolved document must build in all declared configurations
+
+Patch review and application SHALL check the saved selection and every other
+declared configuration using the same replay as the Git merge driver. Failure
+SHALL identify the failing configuration and leave the open document unchanged.
+
+#### Scenario: Manual resolution breaks a smaller plate
+- **WHEN** a reviewer proposes a positive default width but a negative width in the inactive small configuration
+- **THEN** review and application refuse the proposal and name the failing configuration
+
+#### Scenario: A corrected document arrives after review
+- **WHEN** a manual correction changes the candidate after an earlier review
+- **THEN** applying with the earlier digest fails and applying after fresh review succeeds in a single undo step
+
+### Requirement: Engineering comments identify the reviewed change
+
+A patch review SHALL accept engineering comments bound to the base and proposal
+digests and a changed record with its optional parameter. The review command
+and native review panel SHALL present comments on the identified changes.
+Comments SHALL leave the engineering document and undo history untouched.
+
+#### Scenario: Two changes to a single record
+- **WHEN** a review comment names a changed width on a plate whose height also changed
+- **THEN** the comment accompanies the width alone
+
+#### Scenario: Review context expires
+- **WHEN** a comment names a different revision, an absent change or a blank message
+- **THEN** the review refuses the comments without altering the open document
+
+### Requirement: Machining and inspector edits share recipe identities
+
+Execution and merge SHALL identify effective writes to the same recipe dimension across machining and inspector commands. A merge SHALL refuse an unproven target or an edit hidden by a later write.
+
+#### Scenario: A later assignment hides an implicit edit
+- **WHEN** one branch edits a hole or rod radius on the last plate and another overrides that radius through the inspector
+- **THEN** both merge orders report a conflict on the plate radius even if the machining step omitted its target
+
+#### Scenario: The edits affect distinct dimensions
+- **WHEN** one branch changes the radius and the other changes plate width
+- **THEN** both dimensions survive replay on the intended plate
+
+### Requirement: Consistent Boolean boundaries
+
+Interactive execution, design rebuild and replay SHALL evaluate a body Boolean with the same ordered operands and alignment policy through cellular fusion. They SHALL retain the same boundary when a tolerance below linear resolution is specified. An empty intersection SHALL fail without retrying under a different tolerance or modifying the document.
+
+#### Scenario: A tool extends through both caps
+
+- **WHEN** a Boolean combines a plate and a taller tool with and without a tolerance below linear resolution
+- **THEN** each operation produces the same topology and volume in both runs
+- **AND** the recorded operation reconstructs the same solid on reopen
+
+#### Scenario: Alignment collapses the intersection
+
+- **WHEN** the requested alignment moves two opposing faces into contact and removes all material from the intersection
+- **THEN** the command refuses without creating a result or consuming either operand
