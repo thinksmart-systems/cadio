@@ -592,15 +592,11 @@ pub(crate) fn parameter_box(
     surface: &SurfaceDef,
     tolerance: Tolerance,
 ) -> ParameterBox {
-    if let Some(domain) = face.domain {
-        let usable = [domain.u0, domain.u1, domain.v0, domain.v1]
-            .iter()
-            .all(|value| value.is_finite())
-            && domain.u1 > domain.u0
-            && domain.v1 > domain.v0;
-        if usable {
-            return ((domain.u0, domain.u1), (domain.v0, domain.v1));
-        }
+    if let Some(domain) = crate::classify::usable_domain(face) {
+        return ((domain.u0, domain.u1), (domain.v0, domain.v1));
+    }
+    if let Some(cap) = crate::classify::Cap::of(body, face) {
+        return cap.range();
     }
     let mut low = (f64::INFINITY, f64::INFINITY);
     let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -640,7 +636,11 @@ fn inside(range: ParameterBox, uv: (f64, f64)) -> bool {
 pub(crate) fn in_face(body: &Body, face: &Face, uv: (f64, f64), tolerance: Tolerance) -> bool {
     if let Some(surface) = body.surface(face.surface) {
         let range = parameter_box(body, face, surface, tolerance);
-        if seam_bounded(face) && wraps(surface, range) && inside(range, uv) {
+        if seam_bounded(face)
+            && wraps(surface, range)
+            && inside(range, uv)
+            && crate::classify::Cap::of(body, face).is_none()
+        {
             return true;
         }
     }

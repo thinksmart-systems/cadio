@@ -157,6 +157,31 @@ fn an_unequal_lens_answers_the_standard_lens_volume() {
 }
 
 #[test]
+fn complementary_latitude_domains_retain_opposite_poles_on_the_same_rim() {
+    let first = (Point3::new(0., 0., -3.), 5.);
+    let second = (Point3::new(0., 0., 3.), 5.);
+    for (intersection, bounds) in [
+        (true, [(0., 2.), (-2., 0.)]),
+        (false, [(-8., 0.), (0., 8.)]),
+    ] {
+        let body = spheres_body(first, second, intersection).expect("caps");
+        for (face, (low, high)) in body.shells[0].faces.iter().zip(bounds) {
+            let [min, max] = mass::face_bbox(&body, face);
+            assert!(
+                (min[2] - low).abs() < 1e-12 && (max[2] - high).abs() < 1e-12,
+                "{min:?} {max:?}"
+            );
+            for v in [-1.4, 1.4] {
+                assert_eq!(
+                    cadio_kernel::classify::point_in_face_uv(&body, face, (0., v), body.tolerance),
+                    (v > 0.) == (high > 0.)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_two_sphere_union_is_not_answered_as_its_lens() {
     // The same two spheres and the same rim, with the material inside *either* instead of inside both.
     // Nothing but the piece each face states tells the two apart, so the lens's moments must not be

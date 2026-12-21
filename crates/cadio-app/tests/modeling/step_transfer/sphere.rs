@@ -4,6 +4,8 @@ use serde_json::json;
 use std::f64::consts::PI;
 use std::fs;
 
+const BALL_STEP: &[u8] = include_bytes!("../../../../../fixtures/exchange/shared-equator.step");
+
 #[test]
 fn a_narrow_equatorial_cut_survives_replay_and_transfer() {
     let tmp = TempDirGuard::new("shared-equator");
@@ -11,11 +13,7 @@ fn a_narrow_equatorial_cut_survives_replay_and_transfer() {
     let project = tmp.path("lens.cadio");
     let live = tmp.path("live.step");
     let reopened = tmp.path("reopened.step");
-    fs::write(
-        &stock,
-        include_bytes!("../../../../../fixtures/exchange/shared-equator.step"),
-    )
-    .unwrap();
+    fs::write(&stock, BALL_STEP).unwrap();
     let result = run_plan(
         &tmp.path(""),
         json!([
@@ -41,4 +39,67 @@ fn a_narrow_equatorial_cut_survives_replay_and_transfer() {
     }
     assert_eq!(fs::read(live).unwrap(), fs::read(&reopened).unwrap());
     check_transfer(&reopened, &["2", &volume.to_string(), "0", "0", "0.005"]);
+}
+
+#[test]
+fn a_shared_equator_exposes_two_distinct_face_extents() {
+    let tmp = TempDirGuard::new("equator-bounds");
+    let stock = tmp.path("sphere.step");
+    fs::write(&stock, BALL_STEP).unwrap();
+    let result = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_step","params":{"path":stock}},
+            {"id":"observe.topology","params":{"body_id":"f1","kind":"faces"}}
+        ]),
+    );
+    let faces = result["steps"][1]["result"]["faces"].as_array().unwrap();
+    assert_eq!(faces.len(), 2);
+    for (lo, hi) in [(-10., 0.), (0., 10.)] {
+        assert!(
+            faces
+                .iter()
+                .any(|f| f["bbox"] == json!([[-10., -10., lo], [10., 10., hi]])),
+            "{faces:?}"
+        );
+    }
+}
+
+#[test]
+fn a_union_keeps_its_poles_before_and_after_transfer() {
+    let tmp = TempDirGuard::new("union-extents");
+    let stock = tmp.path("ball.step");
+    let pair = tmp.path("pair.step");
+    fs::write(&stock, BALL_STEP).unwrap();
+    let result = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.import_step","params":{"path":stock}},
+            {"id":"doc.place","params":{"id":"f1","x":0.0}},
+            {"id":"doc.import_step","params":{"path":stock}},
+            {"id":"doc.place","params":{"id":"f2","z":10.0}},
+            {"id":"doc.combine","params":{"a":"f1","b":"f2","operation":"union"}},
+            {"id":"observe.topology","params":{"body_id":"f3","kind":"faces"}},
+            {"id":"doc.export_step","params":{"id":"f3","path":pair}},
+            {"id":"doc.import_step","params":{"path":pair}},
+            {"id":"observe.topology","params":{"body_id":"f4","kind":"faces"}}
+        ]),
+    );
+    for step in [5, 8] {
+        let faces = result["steps"][step]["result"]["faces"].as_array().unwrap();
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for face in faces {
+            let bounds = &face["bbox"];
+            let a = bounds[0][2].as_f64().unwrap();
+            let b = bounds[1][2].as_f64().unwrap();
+            assert!(a < b, "{bounds}");
+            low = low.min(a);
+            high = high.max(b);
+        }
+        assert!(
+            (low + 10.).abs() < 1e-8 && (high - 20.).abs() < 1e-8,
+            "{faces:?}"
+        );
+    }
 }
