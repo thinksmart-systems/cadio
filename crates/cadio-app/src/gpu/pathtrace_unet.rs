@@ -9,8 +9,10 @@ use std::sync::OnceLock;
 use wgpu::util::DeviceExt as _;
 
 const OIDN_TZA_BYTES: &[u8] = include_bytes!("../../assets/oidn/rt_hdr_alb_nrm_small.tza");
-pub const TILE_SIZE: u32 = 256;
-pub const TILE_OVERLAP: u32 = 32;
+pub const TILE_SIZE: u32 = 512;
+/// Halo width covering the full UNetSmall receptive field (~80 px across 4 pooling levels)
+/// while remaining 16-aligned for pooling/upsampling.
+pub const TILE_OVERLAP: u32 = 80;
 pub const TILE_STEP: u32 = TILE_SIZE - 2 * TILE_OVERLAP;
 pub const INPUT_CHANNELS: u32 = 9;
 
@@ -1247,15 +1249,36 @@ mod tests {
 
     #[test]
     fn tile_grid_covers_image_without_overlap_or_holes() {
-        for (width, height) in [(1, 1), (96, 72), (256, 192), (257, 257), (300, 500)] {
+        for (width, height) in [
+            (1, 1),
+            (96, 72),
+            (256, 192),
+            (512, 512),
+            (513, 513),
+            (600, 900),
+            (1920, 1200),
+        ] {
             let tiles = tile_grid(width, height);
             assert!(!tiles.is_empty());
-            for tile in tiles {
+            for tile in &tiles {
                 assert!(tile.w % 16 == 0 && tile.h % 16 == 0);
                 assert!(tile.w <= TILE_SIZE && tile.h <= TILE_SIZE);
+                assert!(tile.x % 16 == 0 && tile.y % 16 == 0);
+                if tile.x > 0 {
+                    assert!(tile.write_lx0 >= TILE_OVERLAP);
+                }
+                if tile.x + tile.w < width {
+                    assert!(tile.w - tile.write_lx1 >= TILE_OVERLAP);
+                }
+                if tile.y > 0 {
+                    assert!(tile.write_ly0 >= TILE_OVERLAP);
+                }
+                if tile.y + tile.h < height {
+                    assert!(tile.h - tile.write_ly1 >= TILE_OVERLAP);
+                }
             }
             let mut coverage = vec![0u8; (width as usize) * (height as usize)];
-            for tile in tile_grid(width, height) {
+            for tile in tiles {
                 for ly in tile.write_ly0..tile.write_ly1 {
                     for lx in tile.write_lx0..tile.write_lx1 {
                         let px = tile.x + lx;
