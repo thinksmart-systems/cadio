@@ -1031,3 +1031,22 @@ fn a_shallow_valley_has_one_contact_line_or_two_resolved_crossings() {
         }));
     }
 }
+
+#[test]
+fn tangent_segments_end_at_the_shorter_plates_rims_in_either_order() {
+    use cadio_kernel::fillet::{fillet_vertical_edges, vertical_edges};
+    use std::f64::consts::PI;
+
+    let tol = Tolerance::default();
+    let block = box_body(-12., 3., -7., 47., 31., 18.);
+    let plate = box_body(-12., 3., 2., 47., 31., 2.5);
+    let plate = fillet_vertical_edges(&plate, &vertical_edges(&plate), 3.).unwrap();
+    let expected = (47. * 31. - (4. - PI) * 9.) * 2.5;
+    for (a, b) in [(&block, &plate), (&plate, &block)] {
+        let common = cadio_kernel::fuse::general_fuse(a, b, BooleanOperation::Intersection, tol)
+            .expect("the rounded plate shares four wall planes with the block")
+            .body;
+        validate(&common).unwrap();
+        assert!((mass::try_volume(&common).unwrap() - expected).abs() < 1e-8);
+    }
+}

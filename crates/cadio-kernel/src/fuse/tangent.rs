@@ -9,11 +9,9 @@ fn point_on_trimmed_face(
     point: Point3,
     tolerance: Tolerance,
 ) -> bool {
-    let admitted = (tolerance.linear() * 100.0).max(1e-7);
-    let Some(projection) = surface.closest_point(point, Some(domain), admitted) else {
-        return false;
-    };
-    projection.distance <= admitted && trim.contains_uv((projection.u, projection.v))
+    surface
+        .invert(point, Some(domain), tolerance.linear())
+        .is_some_and(|uv| trim.contains_uv(uv))
 }
 
 fn patch_bounds(surface: &SurfaceDef, domain: Domain) -> Option<Aabb3> {
@@ -150,11 +148,22 @@ pub(super) fn tangent_line_cuts(
         }
         end_t = inside;
     }
-    let start = origin + dir * start_t;
-    let end = origin + dir * end_t;
-    if start.distance(end) <= tolerance.linear() {
+    // Containment admits points just outside the bounded supports. Trim
+    // that allowance off the cut before it becomes an imprint vertex.
+    let projected = |t: f64, surface: &SurfaceDef, domain| {
+        let point = origin + dir * t;
+        let foot = surface.closest_point(point, Some(domain), tolerance.linear())?;
+        Some((foot.point - origin).dot(dir))
+    };
+    for (surface, domain) in [(surface_a, domain_a), (surface_b, domain_b)] {
+        start_t = start_t.max(projected(start_t, surface, domain)?);
+        end_t = end_t.min(projected(end_t, surface, domain)?);
+    }
+    if end_t - start_t <= tolerance.linear() {
         return None;
     }
+    let start = origin + dir * start_t;
+    let end = origin + dir * end_t;
     let curve = CurveDef::line(start, end);
     let pcurve_on = |surface: &SurfaceDef| {
         crate::pcurve::curve_on(surface, &curve)
