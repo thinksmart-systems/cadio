@@ -228,6 +228,13 @@ pub fn area(body: &Body) -> f64 {
     try_area(body).unwrap_or_else(|e| panic!("area failed on kernel body: {e}"))
 }
 
+/// Measure the bounded surface area of a single face when its surface and trims are inside the
+/// integrator's domain, returning `None` otherwise.
+pub fn face_area(body: &Body, face: &Face) -> Option<f64> {
+    let surface = body.surface(face.surface)?;
+    try_face_area(body, face, surface).ok()
+}
+
 /// Measure area on an arbitrary body, including imported surfaces outside the integrator's domain.
 pub fn try_area(body: &Body) -> Result<f64, KernelError> {
     refuse_unanswerable_face(body)?;

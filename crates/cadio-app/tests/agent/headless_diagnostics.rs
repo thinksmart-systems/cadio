@@ -835,4 +835,43 @@ fn observe_topology_discovers_top_edges_for_headless_fillet_and_paginates() {
         (after_vol - expected_vol).abs() < 1e-3,
         "expected exact filleted volume {expected_vol}, got {after_vol}"
     );
+
+    // 4. Curved geometry (cylinder): circular rim edge bbox spans full diameter (not collapsed to endpoints)
+    //    and face areas are evaluated via the face-aware kernel integrator.
+    let cyl = call_headless(
+        &registry,
+        &mut session,
+        "doc.create_cylinder",
+        json!({ "radius": 5.0, "height": 10.0 }),
+    );
+    let cyl_id = cyl["id"].as_str().expect("cyl id");
+    let cyl_topo = call_headless(
+        &registry,
+        &mut session,
+        "observe.topology",
+        json!({ "body_id": cyl_id, "kind": "all" }),
+    );
+    let circle_edge = cyl_topo["edges"]
+        .as_array()
+        .expect("cyl edges")
+        .iter()
+        .find(|e| e["curve"] == json!("circle"))
+        .expect("circular rim edge");
+    let min_x = circle_edge["bbox"][0][0].as_f64().expect("min x");
+    let max_x = circle_edge["bbox"][1][0].as_f64().expect("max x");
+    assert!(
+        (max_x - min_x - 10.0).abs() < 1e-2,
+        "circular rim bbox must span full diameter 10.0: {circle_edge}"
+    );
+    let cyl_face = cyl_topo["faces"]
+        .as_array()
+        .expect("cyl faces")
+        .iter()
+        .find(|f| f["surface"] == json!("cylinder"))
+        .expect("cylindrical wall face");
+    let cyl_area = cyl_face["area"].as_f64().expect("face-aware cylinder area");
+    assert!(
+        (cyl_area - 2.0 * std::f64::consts::PI * 5.0 * 10.0).abs() < 1e-2,
+        "expected cylindrical face area 100π, got {cyl_area}"
+    );
 }

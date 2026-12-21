@@ -202,60 +202,33 @@ fn slice_section<T: Clone>(items: &[T], base: usize, start: usize, end: usize) -
 
 fn summarize_face(body: &Body, index: usize, face: &Face) -> TopologyFaceInfo {
     let surface_def = body.surface(face.surface);
-    let (surface, normal, area) = match surface_def {
+    let (surface, normal) = match surface_def {
         Some(SurfaceDef::Plane { normal, .. }) => {
-            let sign = face.sense.sign();
-            let oriented = *normal * sign;
-            let vec_area = face
-                .loops
-                .iter()
-                .fold(cadio_model::Vector3::new(0.0, 0.0, 0.0), |acc, lp| {
-                    acc + cadio_kernel::mass::loop_vector_area(body, lp)
-                });
-            let area = vec_area.dot(*normal).abs();
-            (
-                "plane",
-                Some([oriented.x, oriented.y, oriented.z]),
-                Some(area),
-            )
+            let oriented = *normal * face.sense.sign();
+            ("plane", Some([oriented.x, oriented.y, oriented.z]))
         }
-        Some(SurfaceDef::Cylinder { axis, .. }) => {
-            ("cylinder", Some([axis.x, axis.y, axis.z]), None)
+        Some(SurfaceDef::Cylinder { axis, .. }) => ("cylinder", Some([axis.x, axis.y, axis.z])),
+        Some(SurfaceDef::Cone { axis, .. }) => ("cone", Some([axis.x, axis.y, axis.z])),
+        Some(SurfaceDef::Sphere { .. }) => ("sphere", None),
+        Some(SurfaceDef::Torus { axis, .. }) => ("torus", Some([axis.x, axis.y, axis.z])),
+        Some(SurfaceDef::Extrusion { direction, .. }) => {
+            ("extrusion", Some([direction.x, direction.y, direction.z]))
         }
-        Some(SurfaceDef::Cone { axis, .. }) => ("cone", Some([axis.x, axis.y, axis.z]), None),
-        Some(SurfaceDef::Sphere { radius, .. }) => (
-            "sphere",
-            None,
-            Some(4.0 * std::f64::consts::PI * radius * radius),
-        ),
-        Some(SurfaceDef::Torus { axis, .. }) => ("torus", Some([axis.x, axis.y, axis.z]), None),
-        Some(SurfaceDef::Extrusion { direction, .. }) => (
-            "extrusion",
-            Some([direction.x, direction.y, direction.z]),
-            None,
-        ),
-        Some(SurfaceDef::Revolution { axis_dir, .. }) => (
-            "revolution",
-            Some([axis_dir.x, axis_dir.y, axis_dir.z]),
-            None,
-        ),
-        Some(SurfaceDef::Nurbs(nurbs)) => {
-            ("nurbs", None, Some(cadio_kernel::mass::patch_area(nurbs)))
+        Some(SurfaceDef::Revolution { axis_dir, .. }) => {
+            ("revolution", Some([axis_dir.x, axis_dir.y, axis_dir.z]))
         }
-        Some(SurfaceDef::Offset { .. }) => ("offset", None, None),
-        None => ("unknown", None, None),
+        Some(SurfaceDef::Nurbs(_)) => ("nurbs", None),
+        Some(SurfaceDef::Offset { .. }) => ("offset", None),
+        None => ("unknown", None),
     };
+    let area = cadio_kernel::mass::face_area(body, face);
 
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
     for lp in &face.loops {
         for coedge in &lp.coedges {
             if let Some(edge) = body.edge(coedge.edge) {
-                for vid in edge.vertices {
-                    if let Some(v) = body.vertex(vid) {
-                        extend_bbox(&mut min, &mut max, v.point);
-                    }
-                }
+                extend_edge_bbox(&mut min, &mut max, body, edge);
             }
         }
     }
@@ -300,8 +273,7 @@ fn summarize_edge(body: &Body, index: usize, edge: &cadio_model::Edge) -> Topolo
 
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
-    extend_bbox(&mut min, &mut max, start_pt);
-    extend_bbox(&mut min, &mut max, end_pt);
+    extend_edge_bbox(&mut min, &mut max, body, edge);
 
     TopologyEdgeInfo {
         index,
@@ -311,6 +283,23 @@ fn summarize_edge(body: &Body, index: usize, edge: &cadio_model::Edge) -> Topolo
         end: point_array(end_pt),
         length,
         bbox: finalize_bbox(min, max),
+    }
+}
+
+fn extend_edge_bbox(min: &mut [f64; 3], max: &mut [f64; 3], body: &Body, edge: &cadio_model::Edge) {
+    for vid in edge.vertices {
+        if let Some(v) = body.vertex(vid) {
+            extend_bbox(min, max, v.point);
+        }
+    }
+    if let Some(curve) = body.curve(edge.curve)
+        && !matches!(curve, CurveDef::Line { .. })
+    {
+        const SAMPLES: usize = 32;
+        for step in 0..=SAMPLES {
+            let t = step as f64 / SAMPLES as f64;
+            extend_bbox(min, max, curve.point_at(t));
+        }
     }
 }
 
