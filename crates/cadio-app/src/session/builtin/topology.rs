@@ -222,17 +222,7 @@ fn summarize_face(body: &Body, index: usize, face: &Face) -> TopologyFaceInfo {
         None => ("unknown", None),
     };
     let area = cadio_kernel::mass::face_area(body, face);
-
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    for lp in &face.loops {
-        for coedge in &lp.coedges {
-            if let Some(edge) = body.edge(coedge.edge) {
-                extend_edge_bbox(&mut min, &mut max, body, edge);
-            }
-        }
-    }
-    let bbox = finalize_bbox(min, max);
+    let bbox = cadio_kernel::mass::face_bbox(body, face);
 
     TopologyFaceInfo {
         index,
@@ -262,10 +252,7 @@ fn summarize_edge(body: &Body, index: usize, edge: &cadio_model::Edge) -> Topolo
         None => "unknown",
     };
     let length = cadio_kernel::mass::edge_length(body, edge);
-
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    extend_edge_bbox(&mut min, &mut max, body, edge);
+    let bbox = cadio_kernel::mass::edge_bbox(body, edge);
 
     TopologyEdgeInfo {
         index,
@@ -274,47 +261,10 @@ fn summarize_edge(body: &Body, index: usize, edge: &cadio_model::Edge) -> Topolo
         start: point_array(start_pt),
         end: point_array(end_pt),
         length,
-        bbox: finalize_bbox(min, max),
-    }
-}
-
-fn extend_edge_bbox(min: &mut [f64; 3], max: &mut [f64; 3], body: &Body, edge: &cadio_model::Edge) {
-    for vid in edge.vertices {
-        if let Some(v) = body.vertex(vid) {
-            extend_bbox(min, max, v.point);
-        }
-    }
-    if let Some(curve) = body.curve(edge.curve)
-        && !matches!(curve, CurveDef::Line { .. })
-    {
-        const SAMPLES: usize = 32;
-        for step in 0..=SAMPLES {
-            let t = step as f64 / SAMPLES as f64;
-            extend_bbox(min, max, curve.point_at(t));
-        }
+        bbox,
     }
 }
 
 fn point_array(p: Point3) -> [f64; 3] {
     [p.x, p.y, p.z]
-}
-
-fn extend_bbox(min: &mut [f64; 3], max: &mut [f64; 3], p: Point3) {
-    let coords = [p.x, p.y, p.z];
-    for i in 0..3 {
-        if coords[i] < min[i] {
-            min[i] = coords[i];
-        }
-        if coords[i] > max[i] {
-            max[i] = coords[i];
-        }
-    }
-}
-
-fn finalize_bbox(min: [f64; 3], max: [f64; 3]) -> [[f64; 3]; 2] {
-    if min[0].is_finite() {
-        [min, max]
-    } else {
-        [[0.0; 3], [0.0; 3]]
-    }
 }

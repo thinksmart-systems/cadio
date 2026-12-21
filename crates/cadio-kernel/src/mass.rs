@@ -265,6 +265,66 @@ pub fn edge_length(body: &Body, edge: &cadio_model::Edge) -> f64 {
     }
 }
 
+/// Compute the axis-aligned bounding box `[min, max]` of a single edge over its bounded curve.
+pub fn edge_bbox(body: &Body, edge: &cadio_model::Edge) -> [[f64; 3]; 2] {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    extend_edge_bbox(&mut min, &mut max, body, edge);
+    finalize_bbox(min, max)
+}
+
+/// Compute the axis-aligned bounding box `[min, max]` of a single face over its bounded boundary
+/// curves.
+pub fn face_bbox(body: &Body, face: &Face) -> [[f64; 3]; 2] {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for lp in &face.loops {
+        for coedge in &lp.coedges {
+            if let Some(edge) = body.edge(coedge.edge) {
+                extend_edge_bbox(&mut min, &mut max, body, edge);
+            }
+        }
+    }
+    finalize_bbox(min, max)
+}
+
+fn extend_edge_bbox(min: &mut [f64; 3], max: &mut [f64; 3], body: &Body, edge: &cadio_model::Edge) {
+    for vid in edge.vertices {
+        if let Some(v) = body.vertex(vid) {
+            extend_bbox_point(min, max, v.point);
+        }
+    }
+    if let Some(curve) = body.curve(edge.curve)
+        && !matches!(curve, CurveDef::Line { .. })
+    {
+        const SAMPLES: usize = 32;
+        for step in 0..=SAMPLES {
+            let t = step as f64 / SAMPLES as f64;
+            extend_bbox_point(min, max, curve.point_at(t));
+        }
+    }
+}
+
+fn extend_bbox_point(min: &mut [f64; 3], max: &mut [f64; 3], p: Point3) {
+    let coords = [p.x, p.y, p.z];
+    for i in 0..3 {
+        if coords[i] < min[i] {
+            min[i] = coords[i];
+        }
+        if coords[i] > max[i] {
+            max[i] = coords[i];
+        }
+    }
+}
+
+fn finalize_bbox(min: [f64; 3], max: [f64; 3]) -> [[f64; 3]; 2] {
+    if min[0].is_finite() {
+        [min, max]
+    } else {
+        [[0.0; 3], [0.0; 3]]
+    }
+}
+
 /// Measure area on an arbitrary body, including imported surfaces outside the integrator's domain.
 pub fn try_area(body: &Body) -> Result<f64, KernelError> {
     refuse_unanswerable_face(body)?;
