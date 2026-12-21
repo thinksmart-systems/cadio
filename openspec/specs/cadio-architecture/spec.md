@@ -1020,3 +1020,75 @@ The inspector SHALL identify the selected feature and active configuration, high
 - **WHEN** a loft consumes a projected profile and a later edit clears those projections
 - **THEN** the selected loft retains the projected source inputs as of the loft command
 - **AND** a later section retains the inputs of coordinates kept by a link-only edit but excludes those replaced by new points
+
+### Requirement: Declared fits govern gap diagnostics
+
+The document lint command SHALL evaluate each active fit against its placed pair. A measured gap outside the declared band SHALL produce a finding naming the pair, expected band and measured distance. A permitted positive clearance SHALL take precedence over a generic near-gap warning. Missing partners, unavailable distances and unknown interference SHALL remain unverified and SHALL prevent a clean result.
+
+#### Scenario: A raised lid
+
+- **WHEN** a seat declares zero gap and a lid is lifted 2 mm
+- **THEN** lint reports the 2 mm mismatch, even though no volume overlaps
+
+#### Scenario: The declared clearance is intentional
+
+- **WHEN** the assembly measures the requested 0.125 mm clearance within tolerance
+- **THEN** the pair emits no unintended near-gap warning
+
+#### Scenario: A required partner is unavailable
+
+- **WHEN** the pair cannot be measured or an endpoint has no evaluated placement
+- **THEN** the result is unverified and the draft remains intact
+
+#### Scenario: A definition has multiple placements
+
+- **WHEN** a fit names two part definitions
+- **THEN** it is measured on each visible pair of their instances and identifies the specific pair outside the band
+- **AND** a fit naming an individual occurrence applies only to that occurrence
+
+### Requirement: Unnamed STEP export covers evaluated standalone solids
+
+With no explicit part ID, the public STEP command SHALL use all evaluated document members, independently of selection. A sole standalone part SHALL use a part root. Multiple standalone parts SHALL share an assembly root and retain their placements. An empty scope SHALL be refused.
+
+#### Scenario: Export several independent solids
+
+- **WHEN** a document contains multiple independent solids without occurrence records
+- **THEN** STEP readback yields each member at its document placement exactly once
+
+#### Scenario: Export one named part
+
+- **WHEN** the caller names a standalone part in that document
+- **THEN** the result is just that definition in local coordinates
+
+### Requirement: Shells follow their evaluated solid inputs
+
+A direct change to a source solid or its placement SHALL rebuild dependent shells and their occurrences before commit. The live shell, replay and reopened document SHALL agree on the boundary and persistent references. A collapsed cavity SHALL refuse the edit with a reason and preserve the prior document and undo history.
+
+#### Scenario: A taller enclosure
+
+- **WHEN** the 100 by 65 mm enclosure with a 2.5 mm wall grows from 30 to 38 mm with the bottom fixed through a direct edit or a parameter binding
+- **THEN** the derived shell measures 44650 mm³ and its opening reference resolves after undo, redo, save and reopen
+
+#### Scenario: The cavity no longer fits
+
+- **WHEN** the thickness of the floor reaches or exceeds the full stock depth in a convex open box
+- **THEN** the shell operation refuses the missing cavity and leaves the original stock intact
+
+### Requirement: STEP directions encode orientation only
+
+The STEP reader SHALL interpret finite nonzero DIRECTION ratios as a unit orientation, independent of positive ratio scale and document length unit. It SHALL preserve the sign and the separate VECTOR magnitude. It SHALL reject zero and non-finite directions before reporting geometry.
+
+#### Scenario: Positive rescaling in an assembly
+
+- **WHEN** a plane axis on a 20 by 10 by 10 mm plate and a rotated occurrence reference direction are positively rescaled
+- **THEN** each occurrence keeps its placement, volume of 2000 mm³ and area of 1000 mm² through export in inches and import in millimetres
+
+#### Scenario: A line has a signed oblique direction
+
+- **WHEN** a generator uses a VECTOR of magnitude 3 with direction ratios (-3, 0, 4)
+- **THEN** the line runs 3 length units along (-0.6, 0, 0.8)
+
+#### Scenario: Invalid axis
+
+- **WHEN** a DIRECTION has only zero components or contains a non-finite component
+- **THEN** import reports a malformed direction
