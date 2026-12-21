@@ -125,54 +125,63 @@ pub(crate) fn observe_topology(
     let body = entry.placement.apply_body(entry.body);
     let body_ref = body.as_ref();
 
-    let all_faces: Vec<TopologyFaceInfo> =
-        if matches!(params.kind, TopologyKind::All | TopologyKind::Faces) {
-            body_ref
-                .shells
-                .iter()
-                .flat_map(|shell| shell.faces.iter())
-                .enumerate()
-                .map(|(index, face)| summarize_face(body_ref, index, face))
-                .collect()
-        } else {
-            Vec::new()
-        };
-    let all_edges: Vec<TopologyEdgeInfo> =
-        if matches!(params.kind, TopologyKind::All | TopologyKind::Edges) {
-            body_ref
-                .edges
-                .iter()
-                .enumerate()
-                .map(|(index, edge)| summarize_edge(body_ref, index, edge))
-                .collect()
-        } else {
-            Vec::new()
-        };
-    let all_vertices: Vec<TopologyVertexInfo> =
-        if matches!(params.kind, TopologyKind::All | TopologyKind::Vertices) {
-            body_ref
-                .vertices
-                .iter()
-                .enumerate()
-                .map(|(index, vertex)| TopologyVertexInfo {
-                    index,
-                    vertex_id: vertex.id.value(),
-                    point: point_array(vertex.point),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+    let include_faces = matches!(params.kind, TopologyKind::All | TopologyKind::Faces);
+    let include_edges = matches!(params.kind, TopologyKind::All | TopologyKind::Edges);
+    let include_vertices = matches!(params.kind, TopologyKind::All | TopologyKind::Vertices);
 
-    let face_count = all_faces.len();
-    let edge_count = all_edges.len();
-    let total = face_count + edge_count + all_vertices.len();
+    let face_count = if include_faces {
+        body_ref.shells.iter().map(|shell| shell.faces.len()).sum()
+    } else {
+        0
+    };
+    let edge_count = if include_edges {
+        body_ref.edges.len()
+    } else {
+        0
+    };
+    let vertex_count = if include_vertices {
+        body_ref.vertices.len()
+    } else {
+        0
+    };
+
+    let total = face_count + edge_count + vertex_count;
     let start = params.offset.min(total);
     let end = start.saturating_add(limit).min(total);
 
-    let faces = slice_section(&all_faces, 0, start, end);
-    let edges = slice_section(&all_edges, face_count, start, end);
-    let vertices = slice_section(&all_vertices, face_count + edge_count, start, end);
+    let face_range = section_range(face_count, 0, start, end);
+    let faces: Vec<TopologyFaceInfo> = if face_range.is_empty() {
+        Vec::new()
+    } else {
+        body_ref
+            .shells
+            .iter()
+            .flat_map(|shell| shell.faces.iter())
+            .enumerate()
+            .skip(face_range.start)
+            .take(face_range.len())
+            .map(|(index, face)| summarize_face(body_ref, index, face))
+            .collect()
+    };
+
+    let edge_range = section_range(edge_count, face_count, start, end);
+    let edges: Vec<TopologyEdgeInfo> = body_ref.edges[edge_range.clone()]
+        .iter()
+        .enumerate()
+        .map(|(offset, edge)| summarize_edge(body_ref, edge_range.start + offset, edge))
+        .collect();
+
+    let vertex_range = section_range(vertex_count, face_count + edge_count, start, end);
+    let vertices: Vec<TopologyVertexInfo> = body_ref.vertices[vertex_range.clone()]
+        .iter()
+        .enumerate()
+        .map(|(offset, vertex)| TopologyVertexInfo {
+            index: vertex_range.start + offset,
+            vertex_id: vertex.id.value(),
+            point: point_array(vertex.point),
+        })
+        .collect();
+
     let truncated = end < total;
     let next_offset = truncated.then_some(end);
 
@@ -189,14 +198,14 @@ pub(crate) fn observe_topology(
     })
 }
 
-fn slice_section<T: Clone>(items: &[T], base: usize, start: usize, end: usize) -> Vec<T> {
-    let section_end = base + items.len();
+fn section_range(len: usize, base: usize, start: usize, end: usize) -> std::ops::Range<usize> {
+    let section_end = base + len;
     let lo = start.max(base).min(section_end);
     let hi = end.max(base).min(section_end);
     if lo >= hi {
-        Vec::new()
+        0..0
     } else {
-        items[(lo - base)..(hi - base)].to_vec()
+        (lo - base)..(hi - base)
     }
 }
 
