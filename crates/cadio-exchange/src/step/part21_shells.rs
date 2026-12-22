@@ -1162,11 +1162,15 @@ impl Part21 {
                 });
                 body.edges.retain(|e| e.id != orig_edge_id);
             }
-            heal_inverted_inner_loops(&body, &mut faces, &mut import_warnings);
             body.shells.push(Shell {
                 faces,
                 boundary: boundaries.get(shell_ref).copied(),
             });
+        }
+        for (face_id, sib_face_id) in cadio_kernel::heal::heal_inverted_inner_loops(&mut body) {
+            import_warnings.push(format!(
+                "reversed inverted inner hole loop on face {face_id} and its adjacent rim on face {sib_face_id} to restore manifold winding"
+            ));
         }
         if body.shells.is_empty() {
             return Err(StepError::Unsupported(

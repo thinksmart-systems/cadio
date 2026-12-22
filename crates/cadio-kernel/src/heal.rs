@@ -16,6 +16,8 @@ mod pcurve_surface;
 mod small_geometry;
 mod topology;
 
+pub use loops::heal_inverted_inner_loops;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::{

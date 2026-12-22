@@ -513,8 +513,8 @@ impl Part21 {
     }
 }
 
-/// Projected signed polygon area of one loop on orthonormal plane axes `(u_axis, v_axis)`.
-pub(super) fn loop_projected_signed_area(
+/// Projected unsigned polygon area of one loop on orthonormal plane axes `(u_axis, v_axis)`.
+pub(super) fn loop_projected_area(
     body: &Body,
     loop_: &Loop,
     u_axis: Vector3,
@@ -553,150 +553,7 @@ pub(super) fn loop_projected_signed_area(
         let j = (i + 1) % pts2.len();
         doubled += pts2[i].0 * pts2[j].1 - pts2[j].0 * pts2[i].1;
     }
-    0.5 * doubled
-}
-
-/// Projected unsigned polygon area of one loop on orthonormal plane axes `(u_axis, v_axis)`.
-pub(super) fn loop_projected_area(
-    body: &Body,
-    loop_: &Loop,
-    u_axis: Vector3,
-    v_axis: Vector3,
-) -> f64 {
-    loop_projected_signed_area(body, loop_, u_axis, v_axis).abs()
-}
-
-fn flip_sense(sense: Sense) -> Sense {
-    match sense {
-        Sense::Forward => Sense::Reversed,
-        Sense::Reversed => Sense::Forward,
-    }
-}
-
-fn coedge_vertices(body: &Body, coedge: &Coedge) -> Option<(EntityId, EntityId)> {
-    let edge = body.edge(coedge.edge)?;
-    Some(match coedge.sense {
-        Sense::Forward => (edge.vertices[0], edge.vertices[1]),
-        Sense::Reversed => (edge.vertices[1], edge.vertices[0]),
-    })
-}
-
-/// Heal planar inner hole loops whose winding matches their outer boundary (e.g., dirty STEP
-/// files where a hole rim was written with the same sense as the outer loop, causing the
-/// adjacent cylindrical bore wall's seam loop to wind 4π instead of 0).
-///
-/// To preserve exact manifold opposite-sense pairing and vertex-to-vertex continuity, an inner
-/// loop is flipped together with its matching closed rim sub-chain on the adjacent face.
-pub(super) fn heal_inverted_inner_loops(
-    body: &Body,
-    faces: &mut [Face],
-    import_warnings: &mut Vec<String>,
-) {
-    let area_eps = body.tolerance.resolution().powi(2).max(1e-12);
-    let mut flips: Vec<(usize, usize, usize, usize, usize, usize)> = Vec::new();
-    // Each entry: (face_idx, inner_loop_idx, sib_face_idx, sib_loop_idx, sib_start, sib_len)
-
-    for (face_idx, face) in faces.iter().enumerate() {
-        if face.loops.len() < 2 {
-            continue;
-        }
-        let Some(SurfaceDef::Plane { normal, .. }) = body.surfaces.get(face.surface.0) else {
-            continue;
-        };
-        let Some(n) = normal.normalized() else {
-            continue;
-        };
-        let (u_axis, v_axis) = CurveDef::basis(n);
-        let outer_idx = face.loops.iter().position(|l| !l.internal).unwrap_or(0);
-        let outer_signed = loop_projected_signed_area(body, &face.loops[outer_idx], u_axis, v_axis);
-        if outer_signed.abs() <= area_eps {
-            continue;
-        }
-        for (loop_idx, inner_loop) in face.loops.iter().enumerate() {
-            if loop_idx == outer_idx || !inner_loop.internal || inner_loop.coedges.is_empty() {
-                continue;
-            }
-            let inner_signed = loop_projected_signed_area(body, inner_loop, u_axis, v_axis);
-            if inner_signed.abs() <= area_eps || outer_signed * inner_signed <= 0.0 {
-                continue;
-            }
-            let edge_set: BTreeSet<EntityId> = inner_loop.coedges.iter().map(|c| c.edge).collect();
-            if edge_set.len() != inner_loop.coedges.len() {
-                continue;
-            }
-            // Locate the unique sibling face/loop using all edges of this inverted inner rim.
-            let mut candidate: Option<(usize, usize, usize, usize)> = None;
-            let mut ambiguous = false;
-            for (sib_f, sib_face) in faces.iter().enumerate() {
-                if sib_f == face_idx {
-                    continue;
-                }
-                for (sib_l, sib_loop) in sib_face.loops.iter().enumerate() {
-                    let matching: Vec<usize> = sib_loop
-                        .coedges
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, c)| edge_set.contains(&c.edge).then_some(i))
-                        .collect();
-                    if matching.is_empty() {
-                        continue;
-                    }
-                    if matching.len() != edge_set.len() || candidate.is_some() {
-                        ambiguous = true;
-                        break;
-                    }
-                    // Verify matching indices form one contiguous slice in `sib_loop.coedges`
-                    // whose start vertex equals its end vertex (a closed rim), so reversing
-                    // the slice in place preserves vertex-to-vertex loop connectivity.
-                    let is_contiguous = matching.windows(2).all(|w| w[1] == w[0] + 1);
-                    if !is_contiguous {
-                        ambiguous = true;
-                        break;
-                    }
-                    let start_idx = matching[0];
-                    let end_idx = matching[matching.len() - 1];
-                    let closed_rim = match (
-                        coedge_vertices(body, &sib_loop.coedges[start_idx]),
-                        coedge_vertices(body, &sib_loop.coedges[end_idx]),
-                    ) {
-                        (Some((v_start, _)), Some((_, v_end))) => v_start == v_end,
-                        _ => false,
-                    };
-                    if !closed_rim {
-                        ambiguous = true;
-                        break;
-                    }
-                    candidate = Some((sib_f, sib_l, start_idx, matching.len()));
-                }
-                if ambiguous {
-                    break;
-                }
-            }
-            if !ambiguous && let Some((sib_f, sib_l, sib_start, sib_len)) = candidate {
-                flips.push((face_idx, loop_idx, sib_f, sib_l, sib_start, sib_len));
-            }
-        }
-    }
-
-    for (face_idx, loop_idx, sib_f, sib_l, sib_start, sib_len) in flips {
-        let inner_coedges = &mut faces[face_idx].loops[loop_idx].coedges;
-        inner_coedges.reverse();
-        for c in inner_coedges.iter_mut() {
-            c.sense = flip_sense(c.sense);
-            c.pcurve = None;
-        }
-        let sib_coedges = &mut faces[sib_f].loops[sib_l].coedges;
-        let slice = &mut sib_coedges[sib_start..sib_start + sib_len];
-        slice.reverse();
-        for c in slice.iter_mut() {
-            c.sense = flip_sense(c.sense);
-            c.pcurve = None;
-        }
-        import_warnings.push(format!(
-            "reversed inverted inner hole loop on face {} and its adjacent rim on face {} to restore manifold winding",
-            faces[face_idx].id, faces[sib_f].id
-        ));
-    }
+    0.5 * doubled.abs()
 }
 
 /// Classify outer vs internal hole loops on a multi-loop non-planar face when bounds do not
