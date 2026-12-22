@@ -544,3 +544,65 @@ fn directed_cycle_with_isolated_occurrence_grounds_component_independently() {
         .expect("directed cycle alongside isolated occurrence must solve");
     assert_angle_close(solved.placement("b").expect("b").spin, 90.0, 1e-6, "b.spin");
 }
+
+#[test]
+fn rrp_branch_selection_is_invariant_to_world_origin_translation() {
+    // Valid reference pose at identity with rod/piston pin at (-10, 0, 0) and slider at (-20, 0, 0).
+    // Must preserve the -X branch both at world origin and when translated by +100 in X.
+    let mates = vec![
+        z_free_rev(
+            "rod_ground",
+            "ground",
+            [0.0, 0.0, 0.0],
+            "rod",
+            [0.0, 0.0, 0.0],
+        ),
+        z_free_rev(
+            "rod_piston",
+            "rod",
+            [-10.0, 0.0, 0.0],
+            "piston",
+            [-10.0, 0.0, 0.0],
+        ),
+        AssemblyMate {
+            id: "piston_slider".to_owned(),
+            parent: anchor(
+                "ground",
+                [-20.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                "gs",
+            ),
+            child: anchor(
+                "piston",
+                [-20.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                "ps",
+            ),
+            kind: MateKind::FreeSlider,
+        },
+    ];
+
+    for shift_x in [0.0_f64, 100.0] {
+        let mut base = BTreeMap::new();
+        for id in ["ground", "rod", "piston"] {
+            base.insert(
+                id.to_owned(),
+                OccurrencePlacement {
+                    x: shift_x,
+                    ..OccurrencePlacement::at_origin()
+                },
+            );
+        }
+        let solved = solve_kinematic_assembly(&base, &mates, &["ground".to_owned()])
+            .expect("RRP at shifted origin must solve");
+        let piston = solved.placement("piston").expect("piston");
+        assert_close(
+            piston.x,
+            shift_x,
+            1e-6,
+            "piston.x preserves reference branch",
+        );
+    }
+}

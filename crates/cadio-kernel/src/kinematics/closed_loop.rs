@@ -636,30 +636,34 @@ fn solve_rrp_dyad(
                     let s_plus = (-qb + sqrt_disc) / qa;
                     let s_minus = (-qb - sqrt_disc) / qa;
 
-                    // Deterministic branch selection:
-                    // - When the sliding body starts at the origin (or has zero projection along the
-                    //   grounded slider's positive normal axis), deterministically pick `s_plus` (the
-                    //   larger coordinate along the slider's positive normal axis, i.e. outward).
-                    // - When `base_placements` already places the sliding body at a non-origin
-                    //   reference pose along the slider axis, preserve continuity with it.
+                    // Deterministic, translation-invariant branch selection from `base_placements`:
+                    // - Compute the reference pin vector `base_b - base_a` along the base slider
+                    //   axis (`base_proj`).
+                    // - Default to `s_plus` (outward) only when the reference pin geometry is
+                    //   genuinely ambiguous (`base_proj == 0`) or when the piston has zero initial
+                    //   offset from the slider anchor AND is not already in a closed reference pose.
+                    // - Otherwise preserve continuity with the reference pose (`base_proj >= 0`).
                     let base_frame_s = base_tfs[s2_id].compose(s2_a3.local_frame()?);
                     let base_slider_axis = col(&base_frame_s.rot, 2);
-                    let piston_base_origin = vec3(base_tfs[piston_id].trans);
-                    let piston_slide_proj =
-                        (piston_base_origin - vec3(base_frame_s.trans)).dot(base_slider_axis);
-                    if piston_base_origin.length() <= ZERO_LEN
-                        || piston_slide_proj.abs() <= ZERO_LEN
+                    let base_frame_a = base_tfs[s1_id].compose(s1_local);
+                    let base_axis_n = col(&base_frame_a.rot, 2);
+                    let base_a = vec3(base_frame_a.trans);
+                    let base_b = vec3(base_tfs[piston_id].compose(p_a2).trans);
+                    let base_ab = base_b - base_a;
+                    let base_ab_perp = base_ab - base_axis_n * base_ab.dot(base_axis_n);
+                    let base_a_perp =
+                        base_slider_axis - base_axis_n * base_slider_axis.dot(base_axis_n);
+                    let base_proj = base_ab.dot(base_a_perp);
+                    let piston_slide_proj = (vec3(base_tfs[piston_id].trans)
+                        - vec3(base_frame_s.trans))
+                    .dot(base_slider_axis);
+                    let base_matches_rod_len = (base_ab_perp.length() - rod_len).abs() <= POS_TOL;
+                    if base_proj >= -ZERO_LEN
+                        || (piston_slide_proj.abs() <= ZERO_LEN && !base_matches_rod_len)
                     {
                         s_plus
                     } else {
-                        let base_frame_a = base_tfs[s1_id].compose(s1_local);
-                        let base_axis_n = col(&base_frame_a.rot, 2);
-                        let base_a = vec3(base_frame_a.trans);
-                        let base_b = vec3(base_tfs[piston_id].compose(p_a2).trans);
-                        let base_a_perp =
-                            base_slider_axis - base_axis_n * base_slider_axis.dot(base_axis_n);
-                        let base_proj = (base_b - base_a).dot(base_a_perp);
-                        if base_proj >= 0.0 { s_plus } else { s_minus }
+                        s_minus
                     }
                 } else {
                     // Non-orthogonal 3D slider: axial offset determines `s` uniquely.
