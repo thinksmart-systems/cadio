@@ -962,6 +962,14 @@ fn projected_sources(recipe: &Recipe) -> Result<impl Iterator<Item = String>, St
         .map(|projection| projection.entity))
 }
 
+pub(super) fn projected_vertex_indices(recipe: &Recipe) -> Result<Vec<usize>, String> {
+    let vertices: BTreeSet<usize> = profile_projections(recipe)?
+        .into_iter()
+        .flat_map(|projection| projection.vertices.into_iter().flatten())
+        .collect();
+    Ok(vertices.into_iter().collect())
+}
+
 fn profile_projections(recipe: &Recipe) -> Result<Vec<ProfileProjection>, String> {
     recipe
         .params

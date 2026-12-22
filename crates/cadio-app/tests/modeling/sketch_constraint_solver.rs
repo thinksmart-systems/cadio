@@ -526,3 +526,55 @@ fn coupled_dimensions_are_deterministic_across_save_reopen_and_undo_redo() {
     assert_eq!(obs["constraint_status"], json!("well_constrained"));
     assert_eq!(obs["dof"], json!(0));
 }
+
+#[test]
+fn observe_sketch_counts_projected_vertices_as_fixed_anchors_in_dof() {
+    let mut session = Session::new();
+    call(
+        &mut session,
+        "doc.create_body",
+        json!({"width": 20.0, "height": 10.0, "below": 1.0, "above": 1.0}),
+    )
+    .expect("create base body");
+
+    // Project a 20 mm edge of `f1` onto the XY sketch plane and build a 3-vertex triangle
+    // whose vertices 0 and 1 are associatively projected:
+    // 6 total coordinates - 4 fixed projected coordinates = 2 remaining DOF.
+    let (link, [a, b]) = (0..12)
+        .find_map(|edge| {
+            let result = call(
+                &mut session,
+                "sketch.project_edge",
+                json!({"entity": "f1", "edge": edge}),
+            )
+            .ok()?;
+            let points: [Point2; 2] =
+                serde_json::from_value(result["link"]["points"].clone()).ok()?;
+            ((points[0].distance(points[1]) - 20.0).abs() < 1e-9)
+                .then(|| (result["link"].clone(), points))
+        })
+        .expect("project 20 mm edge from f1");
+    let normal = [(a.y - b.y) / 20.0, (b.x - a.x) / 20.0];
+    let tip = [a.x + normal[0] * 5.0, a.y + normal[1] * 5.0];
+    call(
+        &mut session,
+        "doc.create_profile",
+        json!({
+            "points": [[a.x, a.y], [b.x, b.y], tip],
+            "projections": [{
+                "entity": "f1",
+                "edge": link["edge"],
+                "vertices": [0, 1]
+            }],
+            "below": 1.0,
+            "above": 1.0
+        }),
+    )
+    .expect("create projected triangle");
+
+    let obs = call(&mut session, "observe.sketch", json!({"id": "f2"})).expect("observe.sketch");
+    assert_eq!(obs["constraint_status"], json!("under_constrained"));
+    assert_eq!(obs["dof"], json!(2));
+    assert_eq!(obs["sketches"][0]["dof"], json!(2));
+    assert_eq!(obs["sketches"][0]["rank"], json!(4));
+}

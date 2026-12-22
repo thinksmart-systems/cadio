@@ -324,11 +324,26 @@ impl Session {
                 )?;
             }
 
+            let projected_anchors = projection::projected_vertex_indices(&recipe)?;
+            if !projected_anchors.is_empty() {
+                let moved = if kind == "length" {
+                    [Some((segment + 1) % count), None]
+                } else {
+                    [Some(segment), Some((segment + 1) % count)]
+                };
+                if let Some(vertex) = moved
+                    .into_iter()
+                    .flatten()
+                    .find(|v| projected_anchors.contains(v))
+                {
+                    return Err(format!("a dimension cannot move projected vertex {vertex}"));
+                }
+            }
             let report = sketch_constraints::solve_constraints(
                 &mut solved_points,
                 &mut solved_arcs,
                 &active_constraints,
-                &[],
+                &projected_anchors,
                 None,
             );
             match report.status {
@@ -492,8 +507,14 @@ impl Session {
             };
             active.push(SketchConstraint::new(kind));
         }
-        let report =
-            sketch_constraints::solve_constraints(&mut points, &mut arcs, &active, &[], None);
+        let projected_anchors = projection::projected_vertex_indices(recipe).unwrap_or_default();
+        let report = sketch_constraints::solve_constraints(
+            &mut points,
+            &mut arcs,
+            &active,
+            &projected_anchors,
+            None,
+        );
         SketchDofSummary {
             constraint_status: Some(
                 sketch_constraints::constraint_status_label(report.status).to_owned(),
