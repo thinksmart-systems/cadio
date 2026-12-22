@@ -86,7 +86,7 @@ pub fn solve_mixed_system2(
     if points.is_empty() && circles.is_empty() {
         return SolveReport {
             status: if had_non_finite {
-                ConstraintStatus::OverConstrained
+                ConstraintStatus::Inconsistent
             } else {
                 ConstraintStatus::UnderConstrained(0)
             },
@@ -95,6 +95,7 @@ pub fn solve_mixed_system2(
             residual: if had_non_finite { 1.0 } else { 0.0 },
             iterations: 0,
             conflicting_constraints: Vec::new(),
+            redundant_constraints: Vec::new(),
             conflict_sources: Vec::new(),
         };
     }
@@ -135,9 +136,9 @@ pub fn solve_mixed_system2(
     // Warm-start the nonlinear solve without moving external anchors.
     let mut last_finite_pts = points.to_vec();
     let mut last_finite_arcs = arcs.to_vec();
-    if !constraints.is_empty() {
+    if !constraints.is_empty() && explicit_lines.is_none() {
         for _ in 0..16 {
-            let err = max_constraint_residual(points, arcs, constraints);
+            let err = max_constraint_residual(points, arcs, constraints, explicit_lines);
             if !err.is_finite() || err < EARLY_STOP_TOL {
                 had_non_finite |= !err.is_finite();
                 break;
@@ -248,10 +249,24 @@ pub fn solve_mixed_system2(
         }
     }
 
-    // Deduplicated anchor / fixed point constraints.
+    // Deduplicated anchor / fixed point constraints. If an explicit `Fixed` constraint already
+    // pins an anchored vertex at the same coordinates, let the explicit constraint own it so no
+    // spurious redundant row is emitted.
+    let explicit_fixed_same = |anchor: usize| -> bool {
+        let pt = points[anchor];
+        constraints.iter().any(|c| {
+            matches!(
+                c.kind,
+                ConstraintKind::Fixed { vertex, x, y }
+                    if vertex == anchor
+                        && (x - pt.x).abs() <= 1e-12
+                        && (y - pt.y).abs() <= 1e-12
+            )
+        })
+    };
     let mut fixed_vertices: BTreeSet<usize> = BTreeSet::new();
     for &anchor in anchored_vertices {
-        if anchor < points.len() && fixed_vertices.insert(anchor) {
+        if anchor < points.len() && !explicit_fixed_same(anchor) && fixed_vertices.insert(anchor) {
             let _ = sys.fixed_point(
                 anchor,
                 KernelPoint2::new(points[anchor].x, points[anchor].y),
@@ -492,6 +507,30 @@ pub fn solve_mixed_system2(
                     let _ = sys.equal_radius(cid, ref_c);
                 }
             }
+            ConstraintKind::Coincident { a, b } => {
+                if a < points.len() && b < points.len() && a != b {
+                    let _ = sys.coincident(a, b);
+                } else {
+                    had_non_finite = true;
+                }
+            }
+            ConstraintKind::Angle { a, b, value } => {
+                if a == b
+                    || is_arc_segment(a, arcs)
+                    || is_arc_segment(b, arcs)
+                    || !value.is_finite()
+                    || !(0.0..=180.0).contains(&value)
+                {
+                    had_non_finite = true;
+                    continue;
+                }
+                if let (Some(la), Some(lb)) = (
+                    ensure_line(&mut sys, &mut seg_lines, a, points, arcs),
+                    ensure_line(&mut sys, &mut seg_lines, b, points, arcs),
+                ) {
+                    let _ = sys.angle(la, lb, value.to_radians());
+                }
+            }
         }
     }
 
@@ -500,12 +539,13 @@ pub fn solve_mixed_system2(
         Ok(report) => report,
         Err(_) => {
             return SolveReport {
-                status: ConstraintStatus::OverConstrained,
+                status: ConstraintStatus::Inconsistent,
                 dof: 0,
                 rank: 0,
                 residual: 1.0,
                 iterations: 0,
                 conflicting_constraints: Vec::new(),
+                redundant_constraints: Vec::new(),
                 conflict_sources: Vec::new(),
             };
         }
@@ -569,7 +609,7 @@ pub fn solve_mixed_system2(
         }
     }
 
-    let model_residual = max_constraint_residual(points, arcs, constraints);
+    let model_residual = max_constraint_residual(points, arcs, constraints, explicit_lines);
     let residual = if model_residual.is_finite() {
         model_residual.max(kernel_report.residual)
     } else {
@@ -577,12 +617,15 @@ pub fn solve_mixed_system2(
         1.0
     };
 
-    let conflicting_constraints = match &kernel_report.status {
+    let (conflicting_constraints, redundant_constraints) = match &kernel_report.status {
         KernelConstraintStatus::Inconsistent {
             conflicting_constraints,
             ..
-        } => conflicting_constraints.clone(),
-        _ => Vec::new(),
+        } => (conflicting_constraints.clone(), Vec::new()),
+        KernelConstraintStatus::OverConstrained {
+            redundant_constraints,
+        } => (Vec::new(), redundant_constraints.clone()),
+        _ => (Vec::new(), Vec::new()),
     };
 
     let status = if had_non_finite
@@ -590,8 +633,13 @@ pub fn solve_mixed_system2(
             kernel_report.status,
             KernelConstraintStatus::Inconsistent { .. }
         )
-        || residual > OVERCONSTRAINED_TOL
+        || residual > RESIDUAL_TOL
     {
+        ConstraintStatus::Inconsistent
+    } else if matches!(
+        kernel_report.status,
+        KernelConstraintStatus::OverConstrained { .. }
+    ) {
         ConstraintStatus::OverConstrained
     } else if kernel_report.dof == 0 {
         ConstraintStatus::FullyConstrained
@@ -616,5 +664,6 @@ pub fn solve_mixed_system2(
         residual,
         iterations: kernel_report.iterations,
         conflicting_constraints,
+        redundant_constraints,
     }
 }

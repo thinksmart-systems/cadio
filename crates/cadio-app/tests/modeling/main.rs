@@ -30,6 +30,7 @@ mod rollback;
 mod selection;
 mod semantic_selectors;
 mod sketch_arcs_and_projection;
+mod sketch_constraint_solver;
 mod sketch_constraints_persistence;
 mod step_transfer;
 mod support;

@@ -109,6 +109,14 @@ pub(crate) fn same_constraint_target(existing: ConstraintKind, incoming: Constra
         (ConstraintKind::Radius { arc: a0, .. }, ConstraintKind::Radius { arc: a1, .. }) => {
             a0 == a1
         }
+        (
+            ConstraintKind::Coincident { a: a0, b: b0 },
+            ConstraintKind::Coincident { a: a1, b: b1 },
+        )
+        | (
+            ConstraintKind::Angle { a: a0, b: b0, .. },
+            ConstraintKind::Angle { a: a1, b: b1, .. },
+        ) => (a0 == a1 && b0 == b1) || (a0 == b1 && b0 == a1),
         _ => false,
     }
 }
@@ -346,6 +354,18 @@ pub(crate) fn parse(sketch: &Contour, params: &Value) -> Result<ConstraintKind, 
                 .ok_or_else(|| "select an arc segment first for `radius`".to_owned())?;
             ConstraintKind::Radius { arc, value }
         }
+        "coincident" => {
+            let [a, b] = param_points
+                .ok_or_else(|| "`coincident` constraint requires `points: [a, b]`".to_owned())?;
+            ConstraintKind::Coincident { a, b }
+        }
+        "angle" => {
+            let value = param_val.ok_or_else(|| {
+                "`angle` constraint requires a `value` in [0, 180] degrees".to_owned()
+            })?;
+            let (a, b) = resolve_segment_pair(sketch, param_seg, param_other, "angle")?;
+            ConstraintKind::Angle { a, b, value }
+        }
         other => return Err(format!("unknown constraint kind `{other}`")),
     };
 
@@ -371,5 +391,7 @@ pub(crate) fn constraint_kind_name(kind: ConstraintKind) -> &'static str {
         ConstraintKind::Fixed { .. } => "fixed",
         ConstraintKind::Tangent { .. } => "tangent",
         ConstraintKind::Radius { .. } => "radius",
+        ConstraintKind::Coincident { .. } => "coincident",
+        ConstraintKind::Angle { .. } => "angle",
     }
 }

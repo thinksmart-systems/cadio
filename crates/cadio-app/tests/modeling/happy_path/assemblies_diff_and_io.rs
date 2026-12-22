@@ -1013,9 +1013,10 @@ fn the_documented_refusals_are_the_ones_the_surfaces_print() {
         .as_str()
         .expect("a refusal in words")
         .to_owned();
+    let twice_prefix = twice_message.split(" [").next().unwrap_or(&twice_message);
     assert!(
-        note.contains(&twice_message),
-        "the note quotes the second dimension: {twice_message}"
+        note.contains(twice_prefix),
+        "the note quotes the conflicting dimension refusal: {twice_message}"
     );
 
     // A driver of its own, so the arc's outline is `f1` and the quoted sentence is the one

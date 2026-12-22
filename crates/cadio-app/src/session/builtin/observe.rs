@@ -537,15 +537,27 @@ pub(super) fn reports(commands: &mut Vec<Command>) {
                         )));
                     }
                 }
+                let (constraint_status, dof, conflicting_constraints, redundant_constraints) =
+                    if let [single] = sketches.as_slice() {
+                        (
+                            single.constraint_status.clone(),
+                            single.dof,
+                            single.conflicting_constraints.clone(),
+                            single.redundant_constraints.clone(),
+                        )
+                    } else {
+                        (None, None, Vec::new(), Vec::new())
+                    };
                 Ok(SketchReportResult {
                     sketches,
                     constraints: Vec::new(),
                     construction: 0,
                     projected: 0,
                     edit_target: None,
-                    constraint_status: None,
-                    dof: None,
-                    conflicting_constraints: Vec::new(),
+                    constraint_status,
+                    dof,
+                    conflicting_constraints,
+                    redundant_constraints,
                 })
             },
         )

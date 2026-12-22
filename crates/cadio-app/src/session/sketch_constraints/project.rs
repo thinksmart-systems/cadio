@@ -635,23 +635,56 @@ pub(super) fn project_constraint(
         ConstraintKind::Radius { arc, value } => {
             project_radius(arc, value, points, arcs, weights);
         }
+        ConstraintKind::Coincident { a, b } => {
+            if a < points.len() && b < points.len() && a != b {
+                let wa = weights[a];
+                let wb = weights[b];
+                let w_sum = wa + wb;
+                if w_sum > 0.0 {
+                    let frames = snapshot_arc_frames(points, arcs);
+                    let target = add(scale(points[a], wb / w_sum), scale(points[b], wa / w_sum));
+                    if wa > 0.0 {
+                        points[a] = target;
+                    }
+                    if wb > 0.0 {
+                        points[b] = target;
+                    }
+                    refresh_other_arcs(points, arcs, &frames, None, None);
+                }
+            }
+        }
+        ConstraintKind::Angle { .. } => {}
     }
+}
+
+fn line_endpoints(
+    segment: usize,
+    points: &[Point2],
+    arcs: &[(usize, Point2)],
+    explicit_lines: Option<&[[usize; 2]]>,
+) -> Option<(Point2, Point2)> {
+    if let Some(lines) = explicit_lines {
+        let &[a, b] = lines.get(segment)?;
+        return Some((*points.get(a)?, *points.get(b)?));
+    }
+    segment_endpoints(segment, points, arcs)
 }
 
 pub(super) fn constraint_residual(
     constraint: &SketchConstraint,
     points: &[Point2],
     arcs: &[(usize, Point2)],
+    explicit_lines: Option<&[[usize; 2]]>,
 ) -> f64 {
     match constraint.kind {
         ConstraintKind::Horizontal { segment } => {
-            let Some((from, to)) = segment_endpoints(segment, points, arcs) else {
+            let Some((from, to)) = line_endpoints(segment, points, arcs, explicit_lines) else {
                 return 0.0;
             };
             (to.y - from.y).abs()
         }
         ConstraintKind::Vertical { segment } => {
-            let Some((from, to)) = segment_endpoints(segment, points, arcs) else {
+            let Some((from, to)) = line_endpoints(segment, points, arcs, explicit_lines) else {
                 return 0.0;
             };
             (to.x - from.x).abs()
@@ -672,8 +705,8 @@ pub(super) fn constraint_residual(
                 }
             } else if !a_arc && !b_arc {
                 match (
-                    segment_endpoints(a, points, arcs),
-                    segment_endpoints(b, points, arcs),
+                    line_endpoints(a, points, arcs, explicit_lines),
+                    line_endpoints(b, points, arcs, explicit_lines),
                 ) {
                     (Some((a0, a1)), Some((b0, b1))) => (a0.distance(a1) - b0.distance(b1)).abs(),
                     _ => 0.0,
@@ -699,8 +732,8 @@ pub(super) fn constraint_residual(
                 return 1.0;
             }
             let (Some((a0, a1)), Some((b0, b1))) = (
-                segment_endpoints(a, points, arcs),
-                segment_endpoints(b, points, arcs),
+                line_endpoints(a, points, arcs, explicit_lines),
+                line_endpoints(b, points, arcs, explicit_lines),
             ) else {
                 return 0.0;
             };
@@ -714,8 +747,8 @@ pub(super) fn constraint_residual(
                 return 1.0;
             }
             let (Some((a0, a1)), Some((b0, b1))) = (
-                segment_endpoints(a, points, arcs),
-                segment_endpoints(b, points, arcs),
+                line_endpoints(a, points, arcs, explicit_lines),
+                line_endpoints(b, points, arcs, explicit_lines),
             ) else {
                 return 0.0;
             };
@@ -748,6 +781,35 @@ pub(super) fn constraint_residual(
                 None => 1.0,
             }
         }
+        ConstraintKind::Coincident { a, b } => {
+            let (Some(&pa), Some(&pb)) = (points.get(a), points.get(b)) else {
+                return 0.0;
+            };
+            pa.distance(pb)
+        }
+        ConstraintKind::Angle { a, b, value } => {
+            if a == b
+                || is_arc_segment(a, arcs)
+                || is_arc_segment(b, arcs)
+                || !value.is_finite()
+                || !(0.0..=180.0).contains(&value)
+            {
+                return 1.0;
+            }
+            let (Some((a0, a1)), Some((b0, b1))) = (
+                line_endpoints(a, points, arcs, explicit_lines),
+                line_endpoints(b, points, arcs, explicit_lines),
+            ) else {
+                return 0.0;
+            };
+            match (normalized(sub(a1, a0)), normalized(sub(b1, b0))) {
+                (Some(ua), Some(ub)) => {
+                    let theta = cross(ua, ub).atan2(dot(ua, ub)).abs();
+                    (theta - value.to_radians()).abs()
+                }
+                _ => 1.0,
+            }
+        }
     }
 }
 
@@ -755,10 +817,11 @@ pub(super) fn max_constraint_residual(
     points: &[Point2],
     arcs: &[(usize, Point2)],
     constraints: &[SketchConstraint],
+    explicit_lines: Option<&[[usize; 2]]>,
 ) -> f64 {
     let mut max_err = 0.0_f64;
     for constraint in constraints {
-        let err = constraint_residual(constraint, points, arcs);
+        let err = constraint_residual(constraint, points, arcs, explicit_lines);
         if !err.is_finite() {
             return f64::INFINITY;
         }

@@ -14,7 +14,7 @@ pub(crate) use profile::{input_separator, segments_from_loop};
 const MIN_EXTENT: f64 = 0.05;
 const MIN_OFFSET_DISTANCE: f64 = 1e-6;
 const EARLY_STOP_TOL: f64 = 1e-8;
-const OVERCONSTRAINED_TOL: f64 = 1e-3;
+const RESIDUAL_TOL: f64 = 1e-6;
 const PINNED_VERTEX_WEIGHT: f64 = 0.1;
 
 /// Local closed-schema proxy for [`cadio_model::Point2`] without modifying `cadio-model`.
@@ -53,6 +53,8 @@ pub enum ConstraintKind {
     Fixed { vertex: usize, x: f64, y: f64 },
     Tangent { line: usize, arc: usize },
     Radius { arc: usize, value: f64 },
+    Coincident { a: usize, b: usize },
+    Angle { a: usize, b: usize, value: f64 },
 }
 
 /// A 2D sketch constraint attached to a sketch contour or persisted profile feature.
@@ -80,6 +82,8 @@ impl SketchConstraint {
             ConstraintKind::Fixed { .. } => "Fix".to_owned(),
             ConstraintKind::Tangent { .. } => "T".to_owned(),
             ConstraintKind::Radius { value, .. } => format!("R{value:.1}"),
+            ConstraintKind::Coincident { .. } => "●".to_owned(),
+            ConstraintKind::Angle { value, .. } => format!("{value:.1}°"),
         }
     }
 
@@ -188,17 +192,46 @@ impl SketchConstraint {
                 }
                 None
             }
+            ConstraintKind::Coincident { a, b } => {
+                let pa = *points.get(a)?;
+                let pb = *points.get(b)?;
+                if !point_is_finite(pa) || !point_is_finite(pb) {
+                    return None;
+                }
+                Some(pa.midpoint(pb))
+            }
+            ConstraintKind::Angle { a, b, .. } => {
+                let (a0, a1) = segment_vertex_indices(a, points, arcs)?;
+                let (b0, b1) = segment_vertex_indices(b, points, arcs)?;
+                if let Some(shared) = [a0, a1].into_iter().find(|v| *v == b0 || *v == b1) {
+                    let p = *points.get(shared)?;
+                    return point_is_finite(p).then_some(p);
+                }
+                let (from, to) = (points[a0], points[a1]);
+                if !point_is_finite(from) || !point_is_finite(to) {
+                    return None;
+                }
+                Some(from.midpoint(to))
+            }
         }
     }
 }
 
-/// Solver outcome classifying remaining degrees of freedom vs. conflicts.
+/// Solver outcome classifying remaining degrees of freedom vs. redundancy and conflicts.
 #[allow(clippy::enum_variant_names)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConstraintStatus {
     UnderConstrained(usize),
     FullyConstrained,
     OverConstrained,
+    Inconsistent,
+}
+
+impl ConstraintStatus {
+    /// Returns `true` when the constraint system is over-constrained or inconsistent.
+    pub fn is_conflict(self) -> bool {
+        matches!(self, Self::OverConstrained | Self::Inconsistent)
+    }
 }
 
 /// A closed sketch contour represented as ordered vertices and `(after_vertex, through)` arcs.
@@ -216,6 +249,10 @@ pub struct SolveReport {
     /// is inconsistent. They index the constraint system the kernel built from this sketch's
     /// constraints in order, and are empty whenever the system is not inconsistent.
     pub conflicting_constraints: Vec<usize>,
+    /// Indices of redundant constraints when the system is over-constrained (consistent but
+    /// rank-deficient in its constraint rows).
+    #[serde(default)]
+    pub redundant_constraints: Vec<usize>,
     /// Draft indices for highlighting. Kernel indices remain unchanged on the wire.
     #[serde(skip)]
     pub(crate) conflict_sources: Vec<usize>,
@@ -227,6 +264,7 @@ pub fn constraint_status_label(status: ConstraintStatus) -> &'static str {
         ConstraintStatus::UnderConstrained(_) => "under_constrained",
         ConstraintStatus::FullyConstrained => "well_constrained",
         ConstraintStatus::OverConstrained => "over_constrained",
+        ConstraintStatus::Inconsistent => "inconsistent",
     }
 }
 

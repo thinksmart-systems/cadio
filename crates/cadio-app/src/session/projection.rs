@@ -303,13 +303,13 @@ impl Session {
             .flat_map(|projection| projection.vertices.into_iter().flatten())
             .collect();
         let mut active_constraints = constraints.to_vec();
-        if !projected.is_empty() {
-            for dimension in Self::outline_dimensions(&recipe)? {
-                let a = dimension.segment;
-                if a >= points.len() {
-                    return Err(format!("segment {a} of `{id}` is out of bounds"));
-                }
-                let b = (a + 1) % points.len();
+        for dimension in Self::outline_dimensions(&recipe)? {
+            let a = dimension.segment;
+            if a >= points.len() {
+                return Err(format!("segment {a} of `{id}` is out of bounds"));
+            }
+            let b = (a + 1) % points.len();
+            if !projected.is_empty() {
                 let moved = match dimension.kind.as_str() {
                     "length" => [Some(b), None],
                     "radius" => [Some(a), Some(b)],
@@ -318,14 +318,14 @@ impl Session {
                 if let Some(vertex) = moved.into_iter().flatten().find(|v| projected.contains(v)) {
                     return Err(format!("a dimension cannot move projected vertex {vertex}"));
                 }
-                let value = dimension.value;
-                let kind = if dimension.kind == "length" {
-                    ConstraintKind::Distance { a, b, value }
-                } else {
-                    ConstraintKind::Radius { arc: a, value }
-                };
-                active_constraints.push(SketchConstraint::new(kind));
             }
+            let value = dimension.value;
+            let kind = if dimension.kind == "length" {
+                ConstraintKind::Distance { a, b, value }
+            } else {
+                ConstraintKind::Radius { arc: a, value }
+            };
+            active_constraints.push(SketchConstraint::new(kind));
         }
         if active_constraints.is_empty() {
             return Ok(recipe);
@@ -352,12 +352,20 @@ impl Session {
             &[],
             None,
         );
-        if matches!(
-            report.status,
-            sketch_constraints::ConstraintStatus::OverConstrained
-        ) {
+        if report.status == sketch_constraints::ConstraintStatus::Inconsistent {
+            let conflicts = if !report.conflict_sources.is_empty() {
+                &report.conflict_sources
+            } else {
+                &report.conflicting_constraints
+            };
+            if conflicts.is_empty() {
+                return Err(format!(
+                    "sketch constraints on `{id}` are inconsistent (residual {:.3e})",
+                    report.residual
+                ));
+            }
             return Err(format!(
-                "sketch constraints on `{id}` are over-constrained (residual {:.3})",
+                "sketch constraints on `{id}` are inconsistent at constraints {conflicts:?} (residual {:.3e})",
                 report.residual
             ));
         }
@@ -952,6 +960,14 @@ fn projected_sources(recipe: &Recipe) -> Result<impl Iterator<Item = String>, St
         .into_iter()
         .filter(|projection| projection.vertices.iter().any(Option::is_some))
         .map(|projection| projection.entity))
+}
+
+pub(super) fn projected_vertex_indices(recipe: &Recipe) -> Result<Vec<usize>, String> {
+    let vertices: BTreeSet<usize> = profile_projections(recipe)?
+        .into_iter()
+        .flat_map(|projection| projection.vertices.into_iter().flatten())
+        .collect();
+    Ok(vertices.into_iter().collect())
 }
 
 fn profile_projections(recipe: &Recipe) -> Result<Vec<ProfileProjection>, String> {

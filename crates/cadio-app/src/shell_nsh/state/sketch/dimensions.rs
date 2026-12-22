@@ -56,8 +56,8 @@ impl Draft {
                 _ => return Err(refusal("this constraint has no editable dimension")),
             };
             self.set_dimension(next, expr)?;
-            if self.solve(None).status == ConstraintStatus::OverConstrained {
-                return Err(refusal("this value makes the sketch over-constrained"));
+            if self.solve(None).status == ConstraintStatus::Inconsistent {
+                return Err(refusal("this value makes the sketch inconsistent"));
             }
             self.freeform.editing = None;
             self.freeform.typed.clear();
@@ -86,8 +86,8 @@ impl Draft {
                 K::Distance { a, b, value: val }
             };
             self.set_dimension(kind, expr)?;
-            if self.solve(None).status == ConstraintStatus::OverConstrained {
-                return Err(refusal("this value makes the sketch over-constrained"));
+            if self.solve(None).status == ConstraintStatus::Inconsistent {
+                return Err(refusal("this value makes the sketch inconsistent"));
             }
             self.freeform.typed.clear();
             return Ok(());

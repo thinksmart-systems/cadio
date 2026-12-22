@@ -319,15 +319,15 @@ fn a_dimension_pulls_one_segment_and_refuses_the_second() {
         volume(&driver)
     );
 
-    // A second dimension would have to move a point the first one moves: that needs a
-    // solver, and this closure has none.
+    // A conflicting second dimension on the same segment is refused by the constraint solver,
+    // leaving the document intact.
     let again = answer(
         &mut driver,
         r#"{"id":"doc.dimension","params":{"id":"f1","segment":0,"kind":"length","value":40.0}}"#,
     );
-    assert_eq!(
-        again["error"]["message"],
-        json!("this closure satisfies one dimension per point; two would need a solver"),
+    let msg = again["error"]["message"].as_str().expect("refusal message");
+    assert!(
+        msg.contains("dimensions on `f1` are inconsistent"),
         "{again}"
     );
     assert!(

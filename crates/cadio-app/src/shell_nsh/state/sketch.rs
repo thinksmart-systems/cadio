@@ -707,7 +707,7 @@ impl Workbench {
         );
         draft.status = Some(r.clone());
         Ok(done(
-            json!({"status":crate::session::sketch_constraints::constraint_status_label(r.status),"dof":r.dof,"rank":r.rank,"residual":r.residual,"iterations":r.iterations,"conflicting_constraints":r.conflicting_constraints}),
+            json!({"status":crate::session::sketch_constraints::constraint_status_label(r.status),"dof":r.dof,"rank":r.rank,"residual":r.residual,"iterations":r.iterations,"conflicting_constraints":r.conflicting_constraints,"redundant_constraints":r.redundant_constraints}),
         ))
     }
     pub(super) fn sketch_command(
@@ -1257,11 +1257,16 @@ impl Workbench {
                     .edit_id
                     .as_deref()
                     .is_some_and(|id| !tab.session.sketch_constraints(id).is_empty());
-                if !draft.constraints.is_empty()
-                    && draft.solve(None).status
-                        == crate::session::sketch_constraints::ConstraintStatus::OverConstrained
-                {
-                    return Err(refusal("over-constrained sketch"));
+                if !draft.constraints.is_empty() {
+                    let report = draft.solve(None);
+                    if report.status
+                        == crate::session::sketch_constraints::ConstraintStatus::Inconsistent
+                    {
+                        return Err(refusal(format!(
+                            "inconsistent sketch constraints {:?}",
+                            report.conflicting_constraints
+                        )));
+                    }
                 }
                 let mut inference = draft.inference();
                 if !draft.freeform.closed && draft.tool == "line" {

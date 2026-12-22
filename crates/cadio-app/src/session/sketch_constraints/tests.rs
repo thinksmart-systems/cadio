@@ -217,7 +217,7 @@ fn conflicting_constraints_report_over_constrained_with_finite_coords() {
         }),
     ];
     let report = solve_constraints(&mut pts, &mut arcs, &constraints, &[0], None);
-    assert_eq!(report.status, ConstraintStatus::OverConstrained);
+    assert_eq!(report.status, ConstraintStatus::Inconsistent);
     assert!(report.residual > 1e-3);
     assert!(all_finite(&pts, &arcs));
     assert!(report.residual.is_finite());
@@ -448,7 +448,7 @@ fn pinned_drag_and_cw_or_arch_offset_and_nan_input_behave_cleanly() {
     let mut bad_pts = vec![Point2::new(f64::NAN, 0.0), Point2::new(5.0, 0.0)];
     let mut bad_arcs = Vec::new();
     let bad_report = solve_constraints(&mut bad_pts, &mut bad_arcs, &[], &[], None);
-    assert_eq!(bad_report.status, ConstraintStatus::OverConstrained);
+    assert_eq!(bad_report.status, ConstraintStatus::Inconsistent);
     assert!(all_finite(&bad_pts, &bad_arcs));
 }
 
@@ -628,7 +628,7 @@ fn parallel_perpendicular_tangent_and_fixed_conflicts_solve_and_detect_overconst
         SketchConstraint::new(ConstraintKind::Perpendicular { a: 0, b: 1 }),
     ];
     let conflict_report = solve_constraints(&mut pts, &mut arcs, &conflict_pp, &[], None);
-    assert_eq!(conflict_report.status, ConstraintStatus::OverConstrained);
+    assert_eq!(conflict_report.status, ConstraintStatus::Inconsistent);
     assert!(all_finite(&pts, &arcs));
 
     // 3. Conflicting Fixed constraints report OverConstrained with finite coords.
@@ -653,7 +653,7 @@ fn parallel_perpendicular_tangent_and_fixed_conflicts_solve_and_detect_overconst
     ];
     let fixed_report =
         solve_constraints(&mut fixed_pts, &mut fixed_arcs, &fixed_conflict, &[], None);
-    assert_eq!(fixed_report.status, ConstraintStatus::OverConstrained);
+    assert_eq!(fixed_report.status, ConstraintStatus::Inconsistent);
     assert!(all_finite(&fixed_pts, &fixed_arcs));
 
     // 4. Tangent on line + arc converges < 1e-6 (adjacent and non-adjacent).
@@ -722,7 +722,7 @@ fn parallel_perpendicular_tangent_and_fixed_conflicts_solve_and_detect_overconst
         &[],
         None,
     );
-    assert_eq!(bad_t_report.status, ConstraintStatus::OverConstrained);
+    assert_eq!(bad_t_report.status, ConstraintStatus::Inconsistent);
     assert!(all_finite(&bad_t_pts, &bad_t_arcs));
 }
 
@@ -813,4 +813,33 @@ fn wave13_validation_glyphs_anchors_and_persisted_projected_circle() {
             "expected persisted refusal for {bad:?}"
         );
     }
+}
+
+#[test]
+fn explicit_lines_angle_residual_uses_explicit_endpoints_not_contour_segments() {
+    let mut pts = vec![
+        Point2::new(0.0, 0.0),
+        Point2::new(1.0, 0.0),
+        Point2::new(0.0, 1.0),
+        Point2::new(0.0, 2.0),
+    ];
+    let mut arcs = Vec::new();
+    let lines = [[0, 1], [2, 3]];
+    let constraints = [SketchConstraint::new(ConstraintKind::Angle {
+        a: 0,
+        b: 1,
+        value: 90.0,
+    })];
+    let report = solve_mixed_system2(
+        &mut pts,
+        &mut arcs,
+        Some(&lines),
+        &[],
+        &constraints,
+        &[],
+        None,
+        &cadio_kernel::constraint::SolveOptions::default(),
+    );
+    assert_eq!(report.status, ConstraintStatus::UnderConstrained(7));
+    assert!(report.residual < 1e-9, "unexpected residual: {report:?}");
 }

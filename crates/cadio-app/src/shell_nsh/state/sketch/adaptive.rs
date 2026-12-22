@@ -41,7 +41,7 @@ impl Draft {
     pub(super) fn conflict(&self) -> bool {
         self.status
             .as_ref()
-            .is_some_and(|r| r.status == ConstraintStatus::OverConstrained)
+            .is_some_and(|r| r.status == ConstraintStatus::Inconsistent)
     }
     pub(in crate::shell_nsh) fn undo_depth(&self) -> usize {
         self.history.len()
@@ -66,6 +66,7 @@ impl Draft {
             K::Equal { a, b }
             | K::Parallel { a, b }
             | K::Perpendicular { a, b }
+            | K::Angle { a, b, .. }
             | K::Tangent { line: a, arc: b }
             | K::Concentric {
                 a,
@@ -79,13 +80,15 @@ impl Draft {
                         .is_some_and(|(a, b)| a == vertex || b == vertex)
                 })
                 .collect(),
-            K::Distance { a, b, .. } => (0..self.contour().segment_count())
-                .filter(|&i| {
-                    self.contour()
-                        .segment_endpoints(i)
-                        .is_some_and(|p| p == (a, b) || p == (b, a))
-                })
-                .collect(),
+            K::Distance { a, b, .. } | K::Coincident { a, b } => {
+                (0..self.contour().segment_count())
+                    .filter(|&i| {
+                        self.contour()
+                            .segment_endpoints(i)
+                            .is_some_and(|p| p == (a, b) || p == (b, a))
+                    })
+                    .collect()
+            }
         }
     }
     fn selected_facts(&self) -> (String, Vec<(String, String)>) {
@@ -210,6 +213,8 @@ impl Draft {
                 K::Fixed { vertex, .. } => format!("Fixed point {}", vertex + 1),
                 K::Distance { value, .. } => format!("Distance {value:.2} mm"),
                 K::Radius { value, .. } => format!("Radius {value:.2} mm"),
+                K::Coincident { .. } => "Coincident".into(),
+                K::Angle { value, .. } => format!("Angle {value:.1}°"),
             };
             let label = self
                 .freeform
