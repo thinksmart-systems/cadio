@@ -1040,3 +1040,34 @@ fn the_inspector_edits_the_active_width_through_a_design_alias() {
         Some(16.)
     );
 }
+
+#[test]
+fn refusal_card_anchors_single_line_at_bottom_and_hides_edit_params_for_non_task_commands() {
+    use super::native_gestures::Mounted;
+    let mut app = Mounted::new(Workbench::new());
+    // Trigger a long-path refusal on the Start Screen using a non-parameterized command (`ui.open_tab`).
+    let missing = "/tmp/pi_solidcraft_ee_07_neg_pcb_stale_revision_a3_very_long_directory_name_to_test_single_line_truncation/doc.cadio";
+    assert!(app.call("ui.open_tab", json!({"path": missing})).is_err());
+
+    let card = app.handle("outcome:refusal_card");
+    let appbar = app.handle("appbar:brand");
+    // Must anchor at the bottom of the window rather than directly under the app bar.
+    assert!(
+        card.y > appbar.y + 400.0,
+        "refusal card should sit at the bottom of the Start Screen, got y={} vs appbar y={}",
+        card.y,
+        appbar.y
+    );
+    // Must remain strictly single-line even with a long refusal path.
+    assert!(
+        (card.height - 32.0).abs() <= 2.0,
+        "refusal card must stay fixed single-line height (~32px), got {}",
+        card.height
+    );
+    // Non-parameterized commands (`ui.open_tab`) must not show a broken `Edit parameters` button.
+    assert!(
+        !app.has("outcome:refusal:open_task"),
+        "ui.open_tab refusal must omit Edit parameters button"
+    );
+    assert!(app.has("outcome:refusal:dismiss"));
+}

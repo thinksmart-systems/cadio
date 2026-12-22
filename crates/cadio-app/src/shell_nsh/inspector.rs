@@ -172,17 +172,19 @@ pub(super) fn refusal_card(w: Window) -> impl IntoElement {
             return view();
         };
         let t = w.colors();
+        let message = format!("{}  ·  {}", card.command, card.reason);
         let mut row = view()
             .flex()
             .flex_row()
             .w_full()
-            .flex_wrap()
+            .h(px(32.))
+            .flex_shrink_0()
+            .overflow_hidden()
             .gap(px(8.))
             .px(px(12.))
-            .py(px(5.))
             .items_center()
             .bg(crate::theme::nsh::card)
-            .border_b(px(1.))
+            .border_t(px(1.))
             .border_color(crate::theme::nsh::border)
             .child(super::controls::ui::status_badge(
                 w,
@@ -190,11 +192,22 @@ pub(super) fn refusal_card(w: Window) -> impl IntoElement {
                 super::controls::ui::BadgeVariant::Accent,
             ))
             .child(
-                text(format!("{}  ·  {}", card.command, card.reason))
+                view()
+                    .flex()
+                    .flex_row()
                     .flex_1()
-                    .min_w(px(168.))
-                    .text_size(px(t.text_body))
-                    .text_color(crate::theme::nsh::warning),
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .items_center()
+                    .tooltip(super::controls::tooltip_text(t, message.clone()))
+                    .child(
+                        text(message)
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(t.text_body))
+                            .text_color(crate::theme::nsh::warning),
+                    ),
             );
         if w.read(|s| card.locate_target(s.session()).is_some()) {
             row = row.child(super::controls::ui::command_button(
@@ -216,23 +229,30 @@ pub(super) fn refusal_card(w: Window) -> impl IntoElement {
                 super::controls::ui::ButtonVariant::Outline,
             ));
         }
-        row = row
-            .child(super::controls::ui::command_button(
+        let has_task_params = (card.command.starts_with("doc.")
+            || card.command.starts_with("sketch."))
+            && w.read(|s| {
+                !crate::session::params::task_fields(&s.registry, &card.command, &card.params)
+                    .is_empty()
+            });
+        if has_task_params {
+            row = row.child(super::controls::ui::command_button(
                 w,
                 "outcome:refusal:open_task",
                 "Edit parameters",
                 "ui.task",
                 json!({"command":card.command,"params":card.params}),
                 super::controls::ui::ButtonVariant::Outline,
-            ))
-            .child(super::controls::ui::command_button(
-                w,
-                "outcome:refusal:dismiss",
-                "Dismiss",
-                "ui.dismiss_refusal",
-                json!({}),
-                super::controls::ui::ButtonVariant::Quiet,
             ));
+        }
+        row = row.child(super::controls::ui::command_button(
+            w,
+            "outcome:refusal:dismiss",
+            "Dismiss",
+            "ui.dismiss_refusal",
+            json!({}),
+            super::controls::ui::ButtonVariant::Quiet,
+        ));
         pane(w, "outcome:refusal_card", row)
     })
 }
