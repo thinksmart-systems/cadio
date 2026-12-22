@@ -176,12 +176,38 @@ impl Session {
         self.deferred_mates_pending
     }
 
+    fn validate_mate_endpoints_exist(
+        &self,
+        mate: &cadio_model::mate::AssemblyMate,
+    ) -> Result<(), String> {
+        for (role, entity_id) in [
+            ("parent", &mate.parent.entity),
+            ("child", &mate.child.entity),
+        ] {
+            if !self.document.features.iter().any(|f| f.id == *entity_id) {
+                return Err(cadio_model::mate::MateError::InvalidAnchor {
+                    reason: format!("unknown {role} occurrence `{entity_id}`"),
+                }
+                .to_string());
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_deferred_mate_endpoints(&self) -> Result<(), String> {
+        for mate in &self.document.mates {
+            self.validate_mate_endpoints_exist(mate)?;
+        }
+        Ok(())
+    }
+
     /// Solve all mates buffered during deferred replay in one pass and apply solved placements.
     pub(super) fn flush_deferred_mates(&mut self) -> Result<(), String> {
         if !self.deferred_mates_pending {
             return Ok(());
         }
         self.deferred_mates_pending = false;
+        self.validate_deferred_mate_endpoints()?;
         let base = self.build_base_placements();
         for (id, placement) in &base {
             self.document
@@ -233,6 +259,7 @@ impl Session {
                 }
                 .to_string());
             }
+            self.validate_mate_endpoints_exist(&mate)?;
             let info = cadio_model::mate::SolvedMateInfo {
                 id: mate.id.clone(),
                 parent_entity: mate.parent.entity.clone(),

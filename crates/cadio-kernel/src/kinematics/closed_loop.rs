@@ -1,7 +1,7 @@
 //! Deterministic closed-loop kinematic assembly solver.
 //!
-//! Extends [`super::solve_mate_tree`] with closed-loop kinematic resolution for planar and 3D
-//! rigid-body mechanisms including:
+//! Extends [`cadio_model::mate::solve_mate_tree`] with closed-loop kinematic resolution for planar
+//! and 3D rigid-body mechanisms including:
 //! - Slider-crank (R-R-P) loops
 //! - Articulated radial engine master-rod + link-rod loops
 //! - Four-bar (R-R-R) linkages
@@ -14,13 +14,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::geometry::Vector3;
-use crate::occurrence::OccurrencePlacement;
-
-use super::{
-    AssemblyMate, IDENTITY_ROT, MateDofKind, MateError, MateKind, RigidTransform, SolvedMateInfo,
-    SolvedMateTree, TopologyAnchor, clean_zero, col, rotation_matrix, solve_mate_tree,
-    solve_single_mate,
+use cadio_model::OccurrencePlacement;
+use cadio_model::Vector3;
+use cadio_model::mate::{
+    AssemblyMate, MateDofKind, MateError, MateKind, SolvedMateInfo, SolvedMateTree, TopologyAnchor,
+    anchor_world_frame, solve_mate_tree,
 };
 
 const POS_TOL: f64 = 1e-4;
@@ -190,15 +188,27 @@ fn is_directed_forest(
     base_placements: &BTreeMap<String, OccurrencePlacement>,
     mates: &[AssemblyMate],
 ) -> bool {
-    let mut children = BTreeSet::new();
+    let mut parent_of: BTreeMap<&str, &str> = BTreeMap::new();
     for mate in mates {
-        if !children.insert(mate.child.entity.as_str()) {
+        if parent_of
+            .insert(mate.child.entity.as_str(), mate.parent.entity.as_str())
+            .is_some()
+        {
             return false;
         }
     }
-    // Also reject undirected cycles (which happen only if a component has no root, i.e., a
-    // directed cycle when every node has in-degree <= 1).
-    super::detect_cycles(base_placements, mates).is_ok()
+    // Every node has in-degree <= 1; verify no directed cycle exists by walking parent pointers.
+    for start in base_placements.keys().map(String::as_str) {
+        let mut seen = BTreeSet::new();
+        let mut cur = start;
+        while let Some(&parent) = parent_of.get(cur) {
+            if !seen.insert(cur) {
+                return false;
+            }
+            cur = parent;
+        }
+    }
+    true
 }
 
 fn determine_grounded_roots(
@@ -725,11 +735,12 @@ fn solve_rrr_dyad(
             let pin_b_plane = pin_a + axis_n * d1_par + target1_perp;
             let target2_perp = (pin_b_plane - pin_c) - axis_n * (pin_b_plane - pin_c).dot(axis_n);
 
+            let axis_c = col(&frame_c.rot, 2);
             let theta1 = axis_n
                 .dot(d1_perp.cross(target1_perp))
                 .atan2(d1_perp.dot(target1_perp))
                 .to_degrees();
-            let theta2 = axis_n
+            let theta2 = axis_c
                 .dot(d2_perp.cross(target2_perp))
                 .atan2(d2_perp.dot(target2_perp))
                 .to_degrees();
@@ -774,7 +785,11 @@ fn propagate_open_single_edge(
             {
                 let parent_placement = parent_tf.to_placement();
                 let child_base = base_placements[body_id];
-                let (child_placement, _) = solve_single_mate(parent_placement, child_base, mate)?;
+                let mut pair = BTreeMap::new();
+                pair.insert(mate.parent.entity.clone(), parent_placement);
+                pair.insert(body_id.clone(), child_base);
+                let tree = solve_mate_tree(&pair, std::slice::from_ref(mate))?;
+                let child_placement = tree.placements[body_id];
                 solved.insert(
                     body_id.clone(),
                     RigidTransform::from_placement(child_placement),
@@ -985,4 +1000,119 @@ fn angle_diff_deg(a: f64, b: f64) -> f64 {
         d += 360.0;
     }
     d
+}
+
+const IDENTITY_ROT: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+#[derive(Clone, Copy, Debug)]
+struct RigidTransform {
+    rot: [[f64; 3]; 3],
+    trans: [f64; 3],
+}
+
+impl RigidTransform {
+    fn from_placement(placement: OccurrencePlacement) -> Self {
+        Self {
+            rot: rotation_matrix(placement.spin, placement.tilt, placement.roll),
+            trans: [placement.x, placement.y, placement.z],
+        }
+    }
+
+    fn compose(self, inner: Self) -> Self {
+        let rot = mat_mul(self.rot, inner.rot);
+        let moved = mat_vec(self.rot, inner.trans);
+        Self {
+            rot,
+            trans: [
+                self.trans[0] + moved[0],
+                self.trans[1] + moved[1],
+                self.trans[2] + moved[2],
+            ],
+        }
+    }
+
+    fn inverse(self) -> Self {
+        let rt = transpose(self.rot);
+        let rotated_t = mat_vec(rt, self.trans);
+        Self {
+            rot: rt,
+            trans: [-rotated_t[0], -rotated_t[1], -rotated_t[2]],
+        }
+    }
+
+    fn to_placement(self) -> OccurrencePlacement {
+        let (spin, tilt, roll) = OccurrencePlacement::angles_from_rotation_matrix(self.rot);
+        OccurrencePlacement {
+            x: clean_zero(self.trans[0]),
+            y: clean_zero(self.trans[1]),
+            z: clean_zero(self.trans[2]),
+            spin: clean_zero(spin),
+            tilt: clean_zero(tilt),
+            roll: clean_zero(roll),
+        }
+    }
+}
+
+trait AnchorFrameExt {
+    fn local_frame(&self) -> Result<RigidTransform, MateError>;
+}
+
+impl AnchorFrameExt for TopologyAnchor {
+    fn local_frame(&self) -> Result<RigidTransform, MateError> {
+        let wf = anchor_world_frame(self, OccurrencePlacement::default())?;
+        Ok(RigidTransform {
+            rot: [
+                [wf.ref_axis[0], wf.binormal[0], wf.normal[0]],
+                [wf.ref_axis[1], wf.binormal[1], wf.normal[1]],
+                [wf.ref_axis[2], wf.binormal[2], wf.normal[2]],
+            ],
+            trans: wf.origin,
+        })
+    }
+}
+
+fn clean_zero(value: f64) -> f64 {
+    if value.abs() < 1e-12 { 0.0 } else { value }
+}
+
+fn col(rot: &[[f64; 3]; 3], idx: usize) -> Vector3 {
+    Vector3::new(rot[0][idx], rot[1][idx], rot[2][idx])
+}
+
+/// Cadio canonical Euler rotation matrix: `Ry(roll) * Rx(tilt) * Rz(spin)`.
+fn rotation_matrix(spin_deg: f64, tilt_deg: f64, roll_deg: f64) -> [[f64; 3]; 3] {
+    let (sa, ca) = spin_deg.to_radians().sin_cos();
+    let (sb, cb) = tilt_deg.to_radians().sin_cos();
+    let (sg, cg) = roll_deg.to_radians().sin_cos();
+    [
+        [cg * ca + sg * sb * sa, -cg * sa + sg * sb * ca, sg * cb],
+        [cb * sa, cb * ca, -sb],
+        [-sg * ca + cg * sb * sa, sg * sa + cg * sb * ca, cg * cb],
+    ]
+}
+
+fn mat_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut out = [[0.0; 3]; 3];
+    for r in 0..3 {
+        for c in 0..3 {
+            out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c];
+        }
+    }
+    out
+}
+
+fn mat_vec(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+fn transpose(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    [
+        [m[0][0], m[1][0], m[2][0]],
+        [m[0][1], m[1][1], m[2][1]],
+        [m[0][2], m[1][2], m[2][2]],
+    ]
 }

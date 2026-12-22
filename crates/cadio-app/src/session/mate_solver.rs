@@ -21,11 +21,9 @@ use cadio_kernel::constraint::{
     AssemblySystem3, ConstraintError, ConstraintStatus, Point3, RigidBody3, SolveOptions, Vector3,
     rotation_increment,
 };
+use cadio_kernel::kinematics::solve_kinematic_assembly;
 use cadio_model::OccurrencePlacement;
-use cadio_model::mate::{
-    AssemblyMate, MateError, SolvedMateInfo, SolvedMateTree, solve_kinematic_assembly,
-    solve_mate_tree,
-};
+use cadio_model::mate::{AssemblyMate, MateError, SolvedMateInfo, SolvedMateTree, solve_mate_tree};
 
 pub use kinematics::{
     KinematicClashPair, KinematicSweepOutcome, KinematicWaypointOutcome,

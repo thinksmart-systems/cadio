@@ -1,5 +1,9 @@
 //! Kinematic mobility, Jacobian nullspace DOF decomposition, redundant/conflicting
-//! constraint identification, and multi-step kinematic drag/sweep evaluation.
+//! constraint identification, closed-loop analytical assembly solving, and multi-step
+//! kinematic drag/sweep evaluation.
+
+mod closed_loop;
+pub use closed_loop::solve_kinematic_assembly;
 
 use std::collections::BTreeMap;
 

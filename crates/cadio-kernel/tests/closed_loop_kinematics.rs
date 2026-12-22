@@ -5,9 +5,10 @@
 
 use std::collections::BTreeMap;
 
+use cadio_kernel::kinematics::solve_kinematic_assembly;
 use cadio_model::{
     AssemblyMate, MateDofKind, MateError, MateKind, OccurrencePlacement, TopologyAnchor,
-    anchor_world_frame, solve_kinematic_assembly, solve_mate_tree,
+    anchor_world_frame, solve_mate_tree,
 };
 use serde_json::json;
 
@@ -1205,4 +1206,125 @@ fn rrp_dyad_prefers_outward_at_origin_and_preserves_explicit_negative_branch() {
         1e-6,
         "explicit inward piston.y",
     );
+}
+
+#[test]
+fn four_bar_linkage_with_antiparallel_rocker_pin_normals_solves_cleanly() {
+    // Ground L0 = 40 along +X; crank L1 = 15; coupler L2 = 35; rocker L3 = 25.
+    // The rocker_ground pin uses antiparallel -Z normals while crank/coupler use +Z.
+    let mut base = BTreeMap::new();
+    base.insert("ground".to_owned(), OccurrencePlacement::at_origin());
+    base.insert("crank".to_owned(), OccurrencePlacement::at_origin());
+    base.insert(
+        "coupler".to_owned(),
+        OccurrencePlacement {
+            x: 15.0,
+            y: 0.0,
+            z: 0.0,
+            ..OccurrencePlacement::at_origin()
+        },
+    );
+    base.insert(
+        "rocker".to_owned(),
+        OccurrencePlacement {
+            x: 40.0,
+            y: 25.0,
+            z: 0.0,
+            ..OccurrencePlacement::at_origin()
+        },
+    );
+
+    for step in 0..12 {
+        let theta_deg = step as f64 * 30.0;
+        let mates = vec![
+            AssemblyMate {
+                id: "crank_ground".to_owned(),
+                parent: anchor(
+                    "ground",
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "g0",
+                ),
+                child: anchor(
+                    "crank",
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "c0",
+                ),
+                kind: MateKind::Revolute { angle: theta_deg },
+            },
+            AssemblyMate {
+                id: "crank_coupler".to_owned(),
+                parent: anchor(
+                    "crank",
+                    [15.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "c1",
+                ),
+                child: anchor(
+                    "coupler",
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "k0",
+                ),
+                kind: MateKind::FreeRevolute,
+            },
+            AssemblyMate {
+                id: "coupler_rocker".to_owned(),
+                parent: anchor(
+                    "coupler",
+                    [35.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "k1",
+                ),
+                child: anchor(
+                    "rocker",
+                    [25.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "r1",
+                ),
+                kind: MateKind::FreeRevolute,
+            },
+            AssemblyMate {
+                id: "rocker_ground".to_owned(),
+                parent: anchor(
+                    "ground",
+                    [40.0, 0.0, 0.0],
+                    [0.0, 0.0, -1.0],
+                    [1.0, 0.0, 0.0],
+                    "g1",
+                ),
+                child: anchor(
+                    "rocker",
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, -1.0],
+                    [1.0, 0.0, 0.0],
+                    "r0",
+                ),
+                kind: MateKind::FreeRevolute,
+            },
+        ];
+
+        let solved = solve_kinematic_assembly(&base, &mates, &["ground".to_owned()])
+            .expect("antiparallel rocker_ground four-bar must solve");
+        let k_tip = anchor_world_frame(
+            &mates[2].parent,
+            *solved.placement("coupler").expect("coupler"),
+        )
+        .expect("coupler tip");
+        let r_tip = anchor_world_frame(
+            &mates[2].child,
+            *solved.placement("rocker").expect("rocker"),
+        )
+        .expect("rocker tip");
+        assert_close(k_tip.origin[0], r_tip.origin[0], 1e-6, "pin B x");
+        assert_close(k_tip.origin[1], r_tip.origin[1], 1e-6, "pin B y");
+        assert_close(k_tip.origin[2], r_tip.origin[2], 1e-6, "pin B z");
+    }
 }

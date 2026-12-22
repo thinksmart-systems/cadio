@@ -1182,4 +1182,51 @@ mod tests {
             "replay must not recreate a deleted doc.export_* file"
         );
     }
+
+    #[test]
+    fn replay_refuses_deferred_mate_with_unknown_occurrence() {
+        let registry = registry();
+        let ui = UiSnapshot::default();
+        let mut session = Session::new();
+        let part_id = registry
+            .call("doc.create_body", serde_json::json!({}), &mut session, &ui)
+            .expect("create_body")
+            .result["id"]
+            .as_str()
+            .expect("part id")
+            .to_owned();
+        let occ = registry
+            .call(
+                "doc.occurrence",
+                serde_json::json!({ "definition": part_id }),
+                &mut session,
+                &ui,
+            )
+            .expect("occurrence")
+            .result["id"]
+            .as_str()
+            .expect("occ id")
+            .to_owned();
+
+        let mut document = save(&session);
+        document.push(Record::new(
+            "r_bad_mate",
+            cadio_model::commands::MATE,
+            serde_json::json!({
+                "id": "dangling",
+                "parent": { "entity": occ, "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0], "label": "p" },
+                "child":  { "entity": "does_not_exist", "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0], "label": "c" },
+                "kind": { "kind": "free_revolute" }
+            }),
+        ));
+
+        let err = replay(&registry, &document)
+            .err()
+            .expect("replay must refuse dangling mate endpoint");
+        assert!(
+            err.to_string()
+                .contains("unknown child occurrence `does_not_exist`"),
+            "unexpected error: {err}"
+        );
+    }
 }

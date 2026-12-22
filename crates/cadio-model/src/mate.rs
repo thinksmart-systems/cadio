@@ -12,9 +12,6 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
-mod kinematics;
-pub use kinematics::solve_kinematic_assembly;
-
 use crate::geometry::Vector3;
 use crate::occurrence::OccurrencePlacement;
 
