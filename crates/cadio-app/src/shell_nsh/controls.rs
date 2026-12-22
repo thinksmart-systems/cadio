@@ -1213,7 +1213,6 @@ pub(super) fn workbench_with_camera(
             app_bar(w)
         }))
         .child(documents::panels(w))
-        .child(super::inspector::refusal_card(w))
         .child(dynamic(move || {
             if recovery_open.get() {
                 row()
@@ -1456,6 +1455,7 @@ pub(super) fn workbench_with_camera(
                 view()
             }
         }))
+        .child(super::inspector::refusal_card(w))
         .child(
             status::strip(
                 w,
