@@ -1167,6 +1167,11 @@ impl Part21 {
                 boundary: boundaries.get(shell_ref).copied(),
             });
         }
+        for (face_id, sib_face_id) in cadio_kernel::heal::heal_inverted_inner_loops(&mut body) {
+            import_warnings.push(format!(
+                "reversed inverted inner hole loop on face {face_id} and its adjacent rim on face {sib_face_id} to restore manifold winding"
+            ));
+        }
         if body.shells.is_empty() {
             return Err(StepError::Unsupported(
                 "the file holds no MANIFOLD_SOLID_BREP, so it states no solid".to_owned(),

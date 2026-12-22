@@ -1,10 +1,10 @@
 //! Self-intersecting and figure-8 loop detection and splitting.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::{
     Body, Coedge, CurveDef, CurveRef, Edge, EntityId, Loop, Point2, Point3, Sense, SurfaceDef,
-    Vertex,
+    Vector3, Vertex,
 };
 
 use crate::pcurve;
@@ -602,4 +602,199 @@ fn point_in_polygon(pt: Point2, poly: &[Point2]) -> bool {
         }
     }
     inside
+}
+
+fn flip_sense(sense: Sense) -> Sense {
+    match sense {
+        Sense::Forward => Sense::Reversed,
+        Sense::Reversed => Sense::Forward,
+    }
+}
+
+fn loop_projected_signed_area(body: &Body, loop_: &Loop, u_axis: Vector3, v_axis: Vector3) -> f64 {
+    let mut pts2: Vec<(f64, f64)> = Vec::new();
+    for coedge in &loop_.coedges {
+        let Some(edge) = body.edge(coedge.edge) else {
+            continue;
+        };
+        if let Some(curve) = body.curve(edge.curve) {
+            let params: [f64; 4] = match coedge.sense {
+                Sense::Forward => [0.0, 0.25, 0.5, 0.75],
+                Sense::Reversed => [1.0, 0.75, 0.5, 0.25],
+            };
+            for t in params {
+                let p = Vector3::from(curve.point_at(t));
+                pts2.push((p.dot(u_axis), p.dot(v_axis)));
+            }
+        } else {
+            let v_id = match coedge.sense {
+                Sense::Forward => edge.vertices[0],
+                Sense::Reversed => edge.vertices[1],
+            };
+            if let Some(v) = body.vertex(v_id) {
+                let p = Vector3::from(v.point);
+                pts2.push((p.dot(u_axis), p.dot(v_axis)));
+            }
+        }
+    }
+    if pts2.len() < 3 {
+        return 0.0;
+    }
+    let (ox, oy) = pts2[0];
+    let mut doubled = 0.0;
+    for i in 0..pts2.len() {
+        let j = (i + 1) % pts2.len();
+        let (x0, y0) = (pts2[i].0 - ox, pts2[i].1 - oy);
+        let (x1, y1) = (pts2[j].0 - ox, pts2[j].1 - oy);
+        doubled += x0 * y1 - x1 * y0;
+    }
+    0.5 * doubled
+}
+
+fn coedge_vertices(body: &Body, coedge: &cadio_model::Coedge) -> Option<(EntityId, EntityId)> {
+    let edge = body.edge(coedge.edge)?;
+    Some(match coedge.sense {
+        Sense::Forward => (edge.vertices[0], edge.vertices[1]),
+        Sense::Reversed => (edge.vertices[1], edge.vertices[0]),
+    })
+}
+
+/// Heal planar inner hole loops whose winding matches their outer boundary (e.g., imported
+/// solids where a hole rim was written with the same sense as the outer loop, causing the
+/// adjacent cylindrical bore wall's seam loop to wind 4π instead of 0).
+///
+/// Reverses each inverted inner loop together with its matching closed rim sub-chain on the
+/// adjacent face to preserve exact manifold opposite-sense pairing and vertex-to-vertex
+/// continuity. Returns `(face_id, adjacent_face_id)` for every repaired inner loop.
+pub fn heal_inverted_inner_loops(body: &mut Body) -> Vec<(EntityId, EntityId)> {
+    let area_eps = body.tolerance.resolution().powi(2).max(1e-12);
+    let mut repaired: Vec<(EntityId, EntityId)> = Vec::new();
+
+    for shell_idx in 0..body.shells.len() {
+        let mut flips: Vec<(usize, usize, usize, usize, usize, usize)> = Vec::new();
+        {
+            let faces = &body.shells[shell_idx].faces;
+            for (face_idx, face) in faces.iter().enumerate() {
+                if face.loops.len() < 2 {
+                    continue;
+                }
+                let Some(SurfaceDef::Plane { normal, .. }) = body.surfaces.get(face.surface.0)
+                else {
+                    continue;
+                };
+                let Some(n) = normal.normalized() else {
+                    continue;
+                };
+                let (u_axis, v_axis) = CurveDef::basis(n);
+                let outer_idx = face.loops.iter().position(|l| !l.internal).unwrap_or(0);
+                let outer_signed =
+                    loop_projected_signed_area(body, &face.loops[outer_idx], u_axis, v_axis);
+                if outer_signed.abs() <= area_eps {
+                    continue;
+                }
+                for (loop_idx, inner_loop) in face.loops.iter().enumerate() {
+                    if loop_idx == outer_idx
+                        || !inner_loop.internal
+                        || inner_loop.coedges.is_empty()
+                    {
+                        continue;
+                    }
+                    let inner_signed = loop_projected_signed_area(body, inner_loop, u_axis, v_axis);
+                    if inner_signed.abs() <= area_eps || outer_signed * inner_signed <= 0.0 {
+                        continue;
+                    }
+                    let edge_set: BTreeSet<EntityId> =
+                        inner_loop.coedges.iter().map(|c| c.edge).collect();
+                    if edge_set.len() != inner_loop.coedges.len() {
+                        continue;
+                    }
+                    let mut candidate: Option<(usize, usize, usize, usize)> = None;
+                    let mut ambiguous = false;
+                    for (sib_f, sib_face) in faces.iter().enumerate() {
+                        if sib_f == face_idx {
+                            continue;
+                        }
+                        for (sib_l, sib_loop) in sib_face.loops.iter().enumerate() {
+                            let matching: Vec<usize> = sib_loop
+                                .coedges
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, c)| edge_set.contains(&c.edge).then_some(i))
+                                .collect();
+                            if matching.is_empty() {
+                                continue;
+                            }
+                            if matching.len() != edge_set.len() || candidate.is_some() {
+                                ambiguous = true;
+                                break;
+                            }
+                            let n = sib_loop.coedges.len();
+                            let k = matching.len();
+                            // Find a contiguous cyclic run of length `k` in `sib_loop.coedges`
+                            // (including runs that wrap around index 0).
+                            let start_idx = if k == n {
+                                Some(0)
+                            } else {
+                                (0..n).find(|&s| {
+                                    edge_set.contains(&sib_loop.coedges[s].edge)
+                                        && !edge_set
+                                            .contains(&sib_loop.coedges[(s + n - 1) % n].edge)
+                                        && (0..k).all(|off| {
+                                            edge_set.contains(&sib_loop.coedges[(s + off) % n].edge)
+                                        })
+                                })
+                            };
+                            let Some(start_idx) = start_idx else {
+                                ambiguous = true;
+                                break;
+                            };
+                            let end_idx = (start_idx + k - 1) % n;
+                            let closed_rim = match (
+                                coedge_vertices(body, &sib_loop.coedges[start_idx]),
+                                coedge_vertices(body, &sib_loop.coedges[end_idx]),
+                            ) {
+                                (Some((v_start, _)), Some((_, v_end))) => v_start == v_end,
+                                _ => false,
+                            };
+                            if !closed_rim {
+                                ambiguous = true;
+                                break;
+                            }
+                            candidate = Some((sib_f, sib_l, start_idx, k));
+                        }
+                        if ambiguous {
+                            break;
+                        }
+                    }
+                    if !ambiguous && let Some((sib_f, sib_l, sib_start, sib_len)) = candidate {
+                        flips.push((face_idx, loop_idx, sib_f, sib_l, sib_start, sib_len));
+                    }
+                }
+            }
+        }
+        let faces = &mut body.shells[shell_idx].faces;
+        for (face_idx, loop_idx, sib_f, sib_l, sib_start, sib_len) in flips {
+            let inner_coedges = &mut faces[face_idx].loops[loop_idx].coedges;
+            inner_coedges.reverse();
+            for c in inner_coedges.iter_mut() {
+                c.sense = flip_sense(c.sense);
+                c.pcurve = None;
+            }
+            let sib_coedges = &mut faces[sib_f].loops[sib_l].coedges;
+            let n = sib_coedges.len();
+            for off in 0..(sib_len / 2) {
+                let a = (sib_start + off) % n;
+                let b = (sib_start + sib_len - 1 - off) % n;
+                sib_coedges.swap(a, b);
+            }
+            for off in 0..sib_len {
+                let idx = (sib_start + off) % n;
+                sib_coedges[idx].sense = flip_sense(sib_coedges[idx].sense);
+                sib_coedges[idx].pcurve = None;
+            }
+            repaired.push((faces[face_idx].id, faces[sib_f].id));
+        }
+    }
+
+    repaired
 }
