@@ -83,27 +83,26 @@ impl TrackedAnchor {
                 normal[1].model_expr.as_deref(),
                 normal[2].model_expr.as_deref(),
             ) {
-            let proj = if anchor.normal[0].abs() < 0.9 {
-                [
-                    format!("(1 - ({nx}) * ({nx}))"),
-                    format!("(-({nx}) * ({ny}))"),
-                    format!("(-({nx}) * ({nz}))"),
-                ]
-            } else {
-                [
-                    format!("(-({ny}) * ({nx}))"),
-                    format!("(1 - ({ny}) * ({ny}))"),
-                    format!("(-({ny}) * ({nz}))"),
-                ]
-            };
+            // Match `orthonormal_ref_axis(normal)` dynamically for every unit normal on S^2:
+            // `w = 0` when `|nx| < 0.9` (candidate [1, 0, 0]), `w = 1` when `|nx| >= 0.9`
+            // (candidate [0, 1, 0]), guaranteeing `||proj|| >= sqrt(1 - 0.81) > 0.43` everywhere.
+            let w = format!("min(1, floor(abs({nx}) / 0.9))");
+            let cx = format!("(1 - ({w}))");
+            let cy = format!("({w})");
+            let dot = format!("({cx} * ({nx}) + {cy} * ({ny}))");
+            let proj = [
+                format!("({cx} - {dot} * ({nx}))"),
+                format!("({cy} - {dot} * ({ny}))"),
+                format!("(-({dot} * ({nz})))"),
+            ];
             let proj_denom = format!(
-                "sqrt(({}) * ({}) + ({}) * ({}) + ({}) * ({}))",
-                proj[0], proj[0], proj[1], proj[1], proj[2], proj[2]
+                "sqrt({0} * {0} + {1} * {1} + {2} * {2})",
+                proj[0], proj[1], proj[2]
             );
             std::array::from_fn(|i| TrackedScalar {
                 value: anchor.ref_axis[i],
                 origin: normal[i].origin.clone(),
-                model_expr: Some(format!("(({}) / ({proj_denom}))", proj[i])),
+                model_expr: Some(format!("({} / {proj_denom})", proj[i])),
                 refs_param: true,
             })
         } else {

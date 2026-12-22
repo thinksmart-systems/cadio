@@ -1082,3 +1082,64 @@ pub fn flange() -> Assembly {
         .collect();
     assert_eq!(occs.len(), 4);
 }
+
+#[test]
+fn parameterized_anchor_axis_rotating_onto_x_switches_ref_basis_without_div_zero() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+#[param(range = 0.0..=1.0)]
+pub const T: f64 = 0.0;
+
+pub fn base() -> Part {
+    Part::new("base")
+        .cylinder("body", 10.0.mm(), 5.0.mm())
+        .anchor("pin", [0.0.mm(), 0.0.mm(), 0.0.mm()], [T, 0.0, 1.0 - T])
+}
+
+pub fn arm() -> Part {
+    Part::new("arm")
+        .box_("bar", 6.0.mm(), 20.0.mm(), 2.0.mm(), 2.0.mm())
+        .anchor("hole", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z)
+}
+
+pub fn rig() -> Assembly {
+    Assembly::build("rig", |asm| {
+        let b = asm.add(base).grounded();
+        let a = asm.add(arm);
+        asm.revolute("j_pin", b.anchor("pin"), a.anchor("hole")).free();
+    })
+}
+"#;
+
+    let mut evaluated = eval_rust_dsl(source).expect("initial T=0 eval must succeed");
+    // Rotating the normal from [0, 0, 1] onto [1, 0, 0] must switch ref_axis cleanly to [0, 1, 0]
+    // without dividing by zero.
+    evaluated
+        .document
+        .parameters
+        .insert("T".to_owned(), "1.0".to_owned());
+    let resolved = evaluated
+        .document
+        .resolve_bindings()
+        .expect("resolve_bindings at T=1.0 must succeed without div-by-zero");
+    let rx = resolved
+        .iter()
+        .find(|(k, _)| k.ends_with(".parent.ref_axis[0]"))
+        .map(|(_, v)| *v)
+        .expect("ref_axis[0]");
+    let ry = resolved
+        .iter()
+        .find(|(k, _)| k.ends_with(".parent.ref_axis[1]"))
+        .map(|(_, v)| *v)
+        .expect("ref_axis[1]");
+    let rz = resolved
+        .iter()
+        .find(|(k, _)| k.ends_with(".parent.ref_axis[2]"))
+        .map(|(_, v)| *v)
+        .expect("ref_axis[2]");
+    assert!(
+        rx.abs() < 1e-6 && (ry - 1.0).abs() < 1e-6 && rz.abs() < 1e-6,
+        "expected ref_axis [0, 1, 0] when normal=[1, 0, 0], got [{rx}, {ry}, {rz}]"
+    );
+}
