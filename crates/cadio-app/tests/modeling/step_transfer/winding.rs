@@ -99,3 +99,70 @@ fn the_slot_keeps_its_caps_when_only_the_arcs_run_backwards() {
     let actual = mass::volume(&body);
     assert!((actual - expected).abs() < 1e-8, "{actual} vs {expected}");
 }
+
+#[test]
+fn a_reopened_cap_keeps_its_bore_when_material_is_added_or_removed() {
+    use super::{measure_solids, run_plan};
+    use crate::support::TempDirGuard;
+    use serde_json::json;
+
+    let tmp = TempDirGuard::new("bored-cap");
+    let source = tmp.path("plate.step");
+    fs::write(
+        &source,
+        // Both ends of the bore require correction. The upper face uses
+        // a flat spline surface, the lower face uses an explicit plane.
+        include_str!("../../../../../fixtures/exchange/bored-bspline-cap.step")
+            .replace(
+                "#152=ORIENTED_EDGE('',*,*,#134,.F.",
+                "#152=ORIENTED_EDGE('',*,*,#134,.T.",
+            )
+            .replace(
+                "#157=ORIENTED_EDGE('',*,*,#134,.T.",
+                "#157=ORIENTED_EDGE('',*,*,#134,.F.",
+            ),
+    )
+    .unwrap();
+    let stock = 2000. - 90. * std::f64::consts::PI;
+    for (name, height, z, operation, change) in [
+        (
+            "boss",
+            2,
+            6,
+            json!({"id":"doc.union","params":{"a":"f1","b":"f2"}}),
+            48.,
+        ),
+        (
+            "slot",
+            10,
+            0,
+            json!({"id":"doc.cut","params":{"target":"f1","tool":"f2"}}),
+            -160.,
+        ),
+    ] {
+        let live = tmp.path(&format!("{name}-live.step"));
+        let step = tmp.path(&format!("{name}.step"));
+        let project = tmp.path(&format!("{name}.cadio"));
+        run_plan(
+            &tmp.path(""),
+            json!([
+                {"id":"doc.import_step","params":{"path":source}},
+                {"id":"doc.create_body","params":{"width":4,"height":4,"above":height,"below":height}},
+                {"id":"doc.place","params":{"id":"f2","x":7,"z":z}},
+                operation,
+                {"id":"doc.export_step","params":{"id":"f3","path":live}},
+                {"id":"doc.save","params":{"path":project}},
+                {"id":"doc.open","params":{"path":project}},
+                {"id":"doc.export_step","params":{"id":"f3","path":step}}
+            ]),
+        );
+        assert_eq!(fs::read(live).unwrap(), fs::read(&step).unwrap());
+        let (body, _) = cadio_exchange::read_step(&step).unwrap();
+        let expected = stock + change;
+        assert!((cadio_kernel::mass::try_volume(&body).unwrap() - expected).abs() < 0.002);
+        if let Some(solids) = measure_solids(&step) {
+            assert_eq!(solids.len(), 1);
+            assert!((solids[0][12] - expected).abs() < 0.002);
+        }
+    }
+}

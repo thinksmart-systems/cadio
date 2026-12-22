@@ -678,11 +678,15 @@ pub fn heal_inverted_inner_loops(body: &mut Body) -> Vec<(EntityId, EntityId)> {
                 if face.loops.len() < 2 {
                     continue;
                 }
-                let Some(SurfaceDef::Plane { normal, .. }) = body.surfaces.get(face.surface.0)
-                else {
-                    continue;
+                let normal = match body.surface(face.surface) {
+                    Some(SurfaceDef::Plane { normal, .. }) => normal.normalized(),
+                    Some(SurfaceDef::Nurbs(ns)) => {
+                        crate::nurbs::support_plane(ns, body.tolerance.linear())
+                            .map(|(_, normal)| normal)
+                    }
+                    _ => None,
                 };
-                let Some(n) = normal.normalized() else {
+                let Some(n) = normal else {
                     continue;
                 };
                 let (u_axis, v_axis) = CurveDef::basis(n);

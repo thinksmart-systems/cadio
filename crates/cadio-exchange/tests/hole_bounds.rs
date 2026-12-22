@@ -260,3 +260,45 @@ fn inverted_inner_hole_loop_heals_manifold_winding_for_step_export() {
     }
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn a_spline_cap_needs_a_support_plane_to_reverse_a_hole_rim() {
+    let mut body = read(
+        include_str!("../../../fixtures/exchange/bored-bspline-cap.step"),
+        "spline-cap",
+    );
+    let canonical = step_text(&body, Unit::Millimetre).expect("canonical plate");
+    let cap = body.shells[0]
+        .faces
+        .iter()
+        .find(|face| matches!(body.surface(face.surface), Some(SurfaceDef::Nurbs(_))))
+        .expect("spline cap");
+    let support = cap.surface;
+    let rim = cap.loops.iter().find(|l| l.internal).expect("hole").coedges[0].edge;
+    // Reverse both uses of the same full circle so the edge stays paired.
+    for face in &mut body.shells[0].faces {
+        for coedge in face.loops.iter_mut().flat_map(|l| &mut l.coedges) {
+            if coedge.edge == rim {
+                coedge.sense = coedge.sense.flipped();
+            }
+        }
+    }
+
+    let mut bent = body.clone();
+    let SurfaceDef::Nurbs(spline) = &mut bent.surfaces[support.0] else {
+        unreachable!()
+    };
+    spline.control[0][0].z += 0.5;
+    assert!(cadio_kernel::heal::heal_inverted_inner_loops(&mut bent).is_empty());
+    assert_eq!(bent.shells, body.shells);
+
+    assert_eq!(
+        cadio_kernel::heal::heal_inverted_inner_loops(&mut body).len(),
+        1
+    );
+    assert_eq!(
+        step_text(&body, Unit::Millimetre).expect("healed plate"),
+        canonical
+    );
+    assert!(cadio_kernel::heal::heal_inverted_inner_loops(&mut body).is_empty());
+}
