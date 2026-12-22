@@ -1327,3 +1327,37 @@ pub fn jig() -> Assembly {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn free_revolute_joint_with_grounded_child_propagates_parent_to_child() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+pub fn arm() -> Part {
+    Part::new("arm").box_("body", 10.0.mm(), 4.0.mm(), 2.0.mm(), 2.0.mm())
+}
+
+pub fn post() -> Part {
+    Part::new("post").cylinder("body", 4.0.mm(), 10.0.mm())
+}
+
+pub fn rig() -> Assembly {
+    Assembly::build("rig", |asm| {
+        let a = asm.place(arm, Placement::origin());
+        let p = asm.place(post, Placement::at_z(10.0.mm())).grounded();
+        asm.revolute("j_free", a.origin(), p.origin()).free();
+    })
+}
+"#;
+
+    let evaluated = eval_rust_dsl(source)
+        .expect("free revolute with grounded child must propagate parent to child");
+    let arm = find_occurrence(&evaluated.document, "rig/arm#1");
+    let post = find_occurrence(&evaluated.document, "rig/post#1");
+    assert!((post.z - 10.0).abs() < 1e-4);
+    assert!(
+        (arm.z - 10.0).abs() < 1e-4,
+        "parent arm expected at z=10 to meet grounded child, got z={:.4}",
+        arm.z
+    );
+}
