@@ -1162,6 +1162,7 @@ impl Part21 {
                 });
                 body.edges.retain(|e| e.id != orig_edge_id);
             }
+            heal_inverted_inner_loops(&body, &mut faces, &mut import_warnings);
             body.shells.push(Shell {
                 faces,
                 boundary: boundaries.get(shell_ref).copied(),

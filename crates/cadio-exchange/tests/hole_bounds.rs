@@ -207,3 +207,56 @@ fn a_face_bound_written_before_its_outer_bound_still_reads() {
         "and both caps still say which loop is the hole"
     );
 }
+
+#[test]
+fn inverted_inner_hole_loop_heals_manifold_winding_for_step_export() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/exchange/bored-bspline-cap.step");
+    let (body, report) =
+        cadio_exchange::read_step_with_report(&fixture).expect("bored-bspline-cap reads");
+    cadio_kernel::validate::validate(&body).expect("healed body validates");
+    assert!(
+        report
+            .diagnostic
+            .warnings
+            .iter()
+            .any(|w| w.contains("reversed inverted inner hole loop")),
+        "expected inverted inner hole loop healing warning, got {:?}",
+        report.diagnostic.warnings
+    );
+
+    let reexported = step_text(&body, Unit::Millimetre).expect("healed body exports to STEP");
+    let path = std::env::temp_dir().join(format!("cadio-hole-healed-{}.step", std::process::id()));
+    std::fs::write(&path, &reexported).expect("write reexported STEP");
+    let (round_tripped, rt_report) =
+        cadio_exchange::read_step_with_report(&path).expect("reexported STEP reads back");
+    cadio_kernel::validate::validate(&round_tripped).expect("round-tripped body validates");
+    assert!(
+        !rt_report
+            .diagnostic
+            .warnings
+            .iter()
+            .any(|w| w.contains("reversed inverted inner hole loop")),
+        "reexported STEP must no longer carry an inverted inner hole loop: {:?}",
+        rt_report.diagnostic.warnings
+    );
+    let expected_vol = 20.0 * 10.0 * 10.0 - std::f64::consts::PI * 9.0 * 10.0;
+    assert!(
+        (mass::volume(&round_tripped) - expected_vol).abs() < 1e-2,
+        "healed volume must match closed form: {} vs {expected_vol}",
+        mass::volume(&round_tripped)
+    );
+    if let Ok(reader) = std::env::var("CADIO_STEP_READER") {
+        let out = std::process::Command::new(reader)
+            .arg(&path)
+            .arg("--measure-solids")
+            .output()
+            .expect("invoke OCCT reader");
+        assert!(
+            out.status.success(),
+            "OCCT must accept the healed STEP solid: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = std::fs::remove_file(&path);
+}
