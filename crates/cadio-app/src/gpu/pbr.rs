@@ -309,26 +309,8 @@ impl PbrLibrary {
             return false;
         };
         let gpu = self.table.materials[slot as usize];
-        self.table.materials[0] = gpu;
-        self.dirty = true;
-        true
-    }
-
-    /// Assign a material by name (built-in or loaded pack) to a 1-based entity index.
-    /// Pass `None` to clear the override and inherit the global material.
-    pub(crate) fn set_entity_material(&mut self, entity_index: u32, name: Option<&str>) -> bool {
-        let idx = entity_index as usize;
-        let slot = match name {
-            None => 0u32,
-            Some(name) => {
-                let key = name.trim().to_ascii_lowercase();
-                let Some(&s) = self.slots_by_name.get(&key) else {
-                    return false;
-                };
-                s
-            }
-        };
-        if self.table.set_entity_slot(idx, slot) {
+        if self.table.materials[0] != gpu {
+            self.table.materials[0] = gpu;
             self.dirty = true;
         }
         true
@@ -347,12 +329,26 @@ impl PbrLibrary {
         scene: &[cadio_viewer::SceneEntity],
         overrides: &BTreeMap<String, String>,
     ) {
-        self.clear_entity_materials();
-        for (i, entity) in scene.iter().filter(|e| super::drawn(e)).enumerate() {
-            if let Some(name) = overrides.get(&entity.id.to_string()) {
-                self.set_entity_material((i + 1) as u32, Some(name));
-            }
+        if overrides.is_empty() {
+            self.clear_entity_materials();
+            return;
         }
+        let mut drawn_count = 0usize;
+        for (i, entity) in scene.iter().filter(|e| super::drawn(e)).enumerate() {
+            drawn_count = i + 1;
+            let slot = overrides
+                .get(entity.id.as_ref())
+                .and_then(|name| {
+                    let t = name.trim();
+                    self.slots_by_name
+                        .get(t)
+                        .or_else(|| self.slots_by_name.get(&t.to_ascii_lowercase()))
+                        .copied()
+                })
+                .unwrap_or(0);
+            self.dirty |= self.table.set_entity_slot(drawn_count, slot);
+        }
+        self.dirty |= self.table.clear_slots_after(drawn_count);
     }
 
     /// Reconcile the dynamic GPU texture array layers with the active session's `packs`.

@@ -22,6 +22,7 @@ mod gpu_viewport_wave6;
 mod gpu_wave9;
 mod loop_convention;
 mod open_surface;
+mod orbit_perf;
 mod ring_orientation;
 mod studio_rt;
 mod surface_display_matrix;

@@ -90,6 +90,21 @@ impl Window {
         });
         self.notify();
     }
+    pub(super) fn viewport_event(
+        self,
+        action: impl FnOnce(&mut Workbench) -> Result<(), crate::session::CommandError>,
+    ) -> bool {
+        let ok = self.state.with(|s| {
+            let mut s = s.borrow_mut();
+            action(&mut s).map_err(|e| s.status = e.to_string()).is_ok()
+        });
+        if ok {
+            self.camera_rev.update(|n| *n = n.wrapping_add(1));
+        } else {
+            self.notify();
+        }
+        ok
+    }
     pub(super) fn edit_rust_buffer(self, text: &str) {
         self.state.with(|s| s.borrow_mut().edit_rust_buffer(text));
         self.notify();

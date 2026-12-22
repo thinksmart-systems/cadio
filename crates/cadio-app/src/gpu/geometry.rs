@@ -26,13 +26,13 @@ pub(super) fn push_entity_faces(
     // Only build a per-face vertex normal table when an entity carries axis-free triangulated
     // surfaces (fillets/tori, spheres, revolutions, NURBS) so shared vertices interpolate smoothly
     // within each face without crossing sharp crease boundaries between distinct face owners.
-    let mut has_tri_meshes = false;
+    let mut tri_count = 0usize;
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
     for (piece, ring) in entity.faces.iter().enumerate() {
         let axis = entity.face_axes.get(piece).copied().flatten();
         if axis.is_none() && ring.len() == 3 && ring.iter().all(|point| point.is_finite()) {
-            has_tri_meshes = true;
+            tri_count += 1;
             for p in ring {
                 min[0] = min[0].min(p.x);
                 min[1] = min[1].min(p.y);
@@ -43,13 +43,14 @@ pub(super) fn push_entity_faces(
             }
         }
     }
-    let smooth_normals = if has_tri_meshes {
+    let smoothed_normals = if tri_count > 0 {
         let diag =
             ((max[0] - min[0]).powi(2) + (max[1] - min[1]).powi(2) + (max[2] - min[2]).powi(2))
                 .sqrt();
-        let cell = (diag * 1.0e-5).max(1.0e-6);
-        let mut accum: std::collections::BTreeMap<(usize, [i64; 3]), [f32; 3]> =
-            std::collections::BTreeMap::new();
+        let inv_cell = 1.0 / (diag * 1.0e-5).max(1.0e-6);
+        let mut keys: Vec<((usize, [i64; 3]), u32)> = Vec::with_capacity(tri_count * 3);
+        let mut area_normals: Vec<[f32; 3]> = Vec::with_capacity(tri_count);
+        let mut tri_idx = 0u32;
         for (piece, ring) in entity.faces.iter().enumerate() {
             let axis = entity.face_axes.get(piece).copied().flatten();
             if axis.is_some() || ring.len() != 3 || !ring.iter().all(|point| point.is_finite()) {
@@ -60,29 +61,47 @@ pub(super) fn push_entity_faces(
             let b = [ring[1].x, ring[1].y, ring[1].z];
             let c = [ring[2].x, ring[2].y, ring[2].z];
             let area_n = cross(sub(b, a), sub(c, a));
-            if dot(area_n, area_n) <= 1.0e-20 {
-                continue;
+            let valid = dot(area_n, area_n) > 1.0e-20;
+            area_normals.push(if valid { area_n } else { [0.0; 3] });
+            let base_slot = tri_idx * 3;
+            if valid {
+                for (corner, p) in [a, b, c].into_iter().enumerate() {
+                    let key = (
+                        owner,
+                        [
+                            (p[0] * inv_cell).round() as i64,
+                            (p[1] * inv_cell).round() as i64,
+                            (p[2] * inv_cell).round() as i64,
+                        ],
+                    );
+                    keys.push((key, base_slot + corner as u32));
+                }
             }
-            for p in [a, b, c] {
-                let key = (
-                    owner,
-                    [
-                        (p[0] / cell).round() as i64,
-                        (p[1] / cell).round() as i64,
-                        (p[2] / cell).round() as i64,
-                    ],
-                );
-                let entry = accum.entry(key).or_insert([0.0; 3]);
-                entry[0] += area_n[0];
-                entry[1] += area_n[1];
-                entry[2] += area_n[2];
+            tri_idx += 1;
+        }
+        keys.sort_unstable_by_key(|(k, _)| *k);
+        let mut smoothed = vec![[0.0f32; 3]; (tri_idx as usize) * 3];
+        for run in keys.chunk_by(|a, b| a.0 == b.0) {
+            let mut sum = [0.0f32; 3];
+            for &(_, slot) in run {
+                let n = area_normals[(slot / 3) as usize];
+                sum[0] += n[0];
+                sum[1] += n[1];
+                sum[2] += n[2];
+            }
+            if dot(sum, sum) > 1.0e-18 {
+                let unit = normalize(sum);
+                for &(_, slot) in run {
+                    smoothed[slot as usize] = unit;
+                }
             }
         }
-        Some((cell, accum))
+        Some(smoothed)
     } else {
         None
     };
 
+    let mut tri_idx = 0usize;
     for (piece, ring) in entity.faces.iter().enumerate() {
         let owner = entity.face_owners.get(piece).copied().unwrap_or(piece);
         let axis = entity.face_axes.get(piece).copied().flatten();
@@ -90,26 +109,19 @@ pub(super) fn push_entity_faces(
         if axis.is_none()
             && ring.len() == 3
             && ring.iter().all(|point| point.is_finite())
-            && let Some((cell, ref accum)) = smooth_normals
+            && let Some(ref smoothed) = smoothed_normals
         {
             let flat = newell(ring);
-            for point in ring {
+            let base = tri_idx * 3;
+            tri_idx += 1;
+            for (corner, point) in ring.iter().enumerate() {
                 let position = [point.x, point.y, point.z];
-                let key = (
-                    owner,
-                    [
-                        (position[0] / cell).round() as i64,
-                        (position[1] / cell).round() as i64,
-                        (position[2] / cell).round() as i64,
-                    ],
-                );
-                let normal = accum
-                    .get(&key)
-                    .copied()
-                    .filter(|n| dot(*n, *n) > 1.0e-18)
-                    .map(normalize)
-                    .filter(|n| dot(*n, flat) > 0.25)
-                    .unwrap_or(flat);
+                let candidate = smoothed[base + corner];
+                let normal = if dot(candidate, flat) > 0.25 {
+                    candidate
+                } else {
+                    flat
+                };
                 vertices.push(Vertex {
                     position,
                     normal,
@@ -161,6 +173,92 @@ pub(super) fn push_polygon(
     }
 }
 
+/// Push a single edge segment as two screen-space-expanded triangles (6 vertices).
+#[inline]
+fn push_segment(
+    vertices: &mut Vec<Vertex>,
+    start: cadio_viewer::Vec3,
+    end: cadio_viewer::Vec3,
+    id: u32,
+    edge_id: u32,
+) {
+    let line = |point: cadio_viewer::Vec3, other: cadio_viewer::Vec3, side: f32| Vertex {
+        position: [point.x, point.y, point.z],
+        normal: [0.0, 0.0, 1.0],
+        id,
+        other: [other.x, other.y, other.z],
+        side,
+        edge_id,
+    };
+    for (point, other, side) in [
+        (start, end, -1.0),
+        (start, end, 1.0),
+        (end, start, -1.0),
+        (start, end, -1.0),
+        (end, start, -1.0),
+        (end, start, 1.0),
+    ] {
+        vertices.push(line(point, other, side));
+    }
+}
+
+/// Sample a [`cadio_viewer::SceneCurve`] directly into `vertices` without intermediate `Vec` allocations.
+pub(super) fn push_curve(
+    vertices: &mut Vec<Vertex>,
+    curve: &cadio_viewer::SceneCurve,
+    camera: &cadio_viewer::CameraState,
+    viewport: cadio_viewer::Viewport,
+    id: u32,
+    edge_id: u32,
+) {
+    match *curve {
+        cadio_viewer::SceneCurve::Line { from, to } => {
+            if from.is_finite() && to.is_finite() {
+                push_segment(vertices, from, to, id, edge_id);
+            }
+        }
+        cadio_viewer::SceneCurve::Arc {
+            centre,
+            normal,
+            radius,
+            start,
+            span,
+        } => {
+            if !centre.is_finite()
+                || !normal.is_finite()
+                || !radius.is_finite()
+                || !start.is_finite()
+                || !span.is_finite()
+            {
+                return;
+            }
+            let segments = curve.segments(camera, viewport).max(1);
+            let axis = normalize([normal.x, normal.y, normal.z]);
+            let (u, v) = basis(axis);
+            let inv = span / (segments as f32);
+            let at = |i: usize| {
+                let (sin, cos) = (start + inv * (i as f32)).sin_cos();
+                cadio_viewer::Vec3::new(
+                    centre.x + radius * (cos * u[0] + sin * v[0]),
+                    centre.y + radius * (cos * u[1] + sin * v[1]),
+                    centre.z + radius * (cos * u[2] + sin * v[2]),
+                )
+            };
+            vertices.reserve(segments * 6);
+            let mut prev = at(0);
+            for i in 1..=segments {
+                let next = at(i);
+                push_segment(vertices, prev, next, id, edge_id);
+                prev = next;
+            }
+        }
+        cadio_viewer::SceneCurve::Ellipse { .. } => {
+            let points = curve.sampled(camera, viewport);
+            push_line(vertices, &points, id, edge_id);
+        }
+    }
+}
+
 /// One polyline as two triangles per segment: a line has no width in wgpu, so each corner
 /// carries the segment's other end and its side, and the shader expands it.
 pub(super) fn push_line(
@@ -172,30 +270,9 @@ pub(super) fn push_line(
     if points.len() < 2 || !points.iter().all(|point| point.is_finite()) {
         return;
     }
+    vertices.reserve((points.len() - 1) * 6);
     for pair in points.windows(2) {
-        let (start, end) = (pair[0], pair[1]);
-        let line = |point: cadio_viewer::Vec3, other: cadio_viewer::Vec3, side: f32| Vertex {
-            position: [point.x, point.y, point.z],
-            normal: [0.0, 0.0, 1.0],
-            id,
-            other: [other.x, other.y, other.z],
-            side,
-            edge_id,
-        };
-        // The shader derives `across` from the segment's direction, and a vertex at the *far*
-        // end sees that direction reversed — so its side has to be negated to name the same
-        // physical side. Without that, both triangles landed on one side of the segment and the
-        // drawn band was exactly half the width the uniform asked for.
-        for (point, other, side) in [
-            (start, end, -1.0),
-            (start, end, 1.0),
-            (end, start, -1.0),
-            (start, end, -1.0),
-            (end, start, -1.0),
-            (end, start, 1.0),
-        ] {
-            vertices.push(line(point, other, side));
-        }
+        push_segment(vertices, pair[0], pair[1], id, edge_id);
     }
 }
 
@@ -290,15 +367,79 @@ pub(super) fn push_band(
     id: u32,
     segments: usize,
 ) {
-    for (position, normal) in band_vertices(band, segments) {
-        vertices.push(Vertex {
-            position,
-            normal,
-            id,
-            other: position,
-            side: 0.0,
-            edge_id: 0,
-        });
+    let finite = |point: cadio_viewer::Vec3| point.is_finite();
+    if !finite(band.low)
+        || !finite(band.high)
+        || !finite(band.normal)
+        || !band.low_radius.is_finite()
+        || !band.high_radius.is_finite()
+        || !band.start.is_finite()
+        || !band.span.is_finite()
+    {
+        return;
+    }
+    let segments = segments.clamp(8, 512);
+    let axis = normalize([band.normal.x, band.normal.y, band.normal.z]);
+    let (u, v) = basis(axis);
+    let sign = if band.outward { 1.0 } else { -1.0 };
+    let inv_segments = band.span / (segments as f32);
+    let eval = |index: usize| {
+        let (sin, cos) = (band.start + inv_segments * (index as f32)).sin_cos();
+        let radial = [
+            cos * u[0] + sin * v[0],
+            cos * u[1] + sin * v[1],
+            cos * u[2] + sin * v[2],
+        ];
+        let low = [
+            band.low.x + band.low_radius * radial[0],
+            band.low.y + band.low_radius * radial[1],
+            band.low.z + band.low_radius * radial[2],
+        ];
+        let high = [
+            band.high.x + band.high_radius * radial[0],
+            band.high.y + band.high_radius * radial[1],
+            band.high.z + band.high_radius * radial[2],
+        ];
+        let normal = [radial[0] * sign, radial[1] * sign, radial[2] * sign];
+        (low, high, normal)
+    };
+    vertices.reserve(segments * 6);
+    let mut prev = eval(0);
+    for index in 0..segments {
+        let next = eval(index + 1);
+        let (low0, high0, n0) = prev;
+        let (low1, high1, n1) = next;
+        let turns = cross(sub(low1, low0), sub(high1, low0));
+        let corners = if dot(turns, n0) > 0.0 {
+            [
+                (low0, n0),
+                (low1, n1),
+                (high1, n1),
+                (low0, n0),
+                (high1, n1),
+                (high0, n0),
+            ]
+        } else {
+            [
+                (low0, n0),
+                (high1, n1),
+                (low1, n1),
+                (low0, n0),
+                (high0, n0),
+                (high1, n1),
+            ]
+        };
+        for (position, normal) in corners {
+            vertices.push(Vertex {
+                position,
+                normal,
+                id,
+                other: position,
+                side: 0.0,
+                edge_id: 0,
+            });
+        }
+        prev = next;
     }
 }
 

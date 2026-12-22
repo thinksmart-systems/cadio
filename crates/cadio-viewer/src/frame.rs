@@ -195,6 +195,18 @@ impl SceneBand {
         by_pixels.max(by_turning).max(8)
     }
 
+    /// How many chords this band needs for smooth-shaded GPU rendering (interpolated radial normals).
+    ///
+    /// Unlike CPU flat-shaded polygons, GPU fragments interpolate exact analytic normals across
+    /// each quad, so chord count only needs to keep silhouette sag sub-pixel rather than 1°/facet.
+    pub fn gpu_segments(&self, camera: &CameraState, viewport: Viewport) -> usize {
+        let across = self.low_radius.abs().max(self.high_radius.abs()).max(1e-6);
+        let (u, v) = basis_of(self.normal);
+        let by_pixels = arc_segments(camera, viewport, self.low, u, across, v, across, self.span);
+        let min_by_span = ((self.span.abs() / std::f32::consts::TAU) * 24.0).ceil() as usize;
+        by_pixels.max(min_by_span).clamp(8, 256)
+    }
+
     /// The quads this band covers at this projection, each a four-point ring.
     pub fn quads(&self, camera: &CameraState, viewport: Viewport) -> Vec<Vec<Vec3>> {
         let segments = self.segments(camera, viewport);

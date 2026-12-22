@@ -27,9 +27,10 @@ pub(super) fn edge_colour(renderer: &super::Renderer) -> [f32; 4] {
 
 /// Keep the common floor but give separated solids their own contact patches.
 /// The reference motor and its plate intentionally share a footprint.
-pub(super) fn shadows(
+/// Built from precomputed per-entity AABBs to avoid scanning all vertices.
+pub(super) fn shadows_from_bounds(
     device: &wgpu::Device,
-    vertices: &[Vertex],
+    part_bounds: &[([f32; 3], [f32; 3])],
     (lo, hi): (P, P),
     z_up: bool,
     reference: bool,
@@ -37,22 +38,15 @@ pub(super) fn shadows(
     use wgpu::util::DeviceExt as _;
     let mut quads = Vec::new();
     if z_up && reference {
-        // The motor casing rests on the floor. Its leads must not enlarge or
-        // displace the contact patch as they extend beyond the case.
         quads.extend(footprint(
             [3., 1., -40. - MOUNT_Z],
             [42., 39.],
             [0., 0., 1.],
             true,
         ));
-    } else if z_up
-        && vertices
-            .first()
-            .zip(vertices.last())
-            .is_some_and(|(a, b)| a.id >> 16 != b.id >> 16)
-    {
-        for part in vertices.chunk_by(|a, b| a.id >> 16 == b.id >> 16) {
-            let (mut min, max) = super::mesh_bounds(part);
+    } else if z_up && part_bounds.len() > 1 {
+        quads.reserve(part_bounds.len() * 6);
+        for &(mut min, max) in part_bounds {
             min[2] = lo[2];
             quads.extend(shadow(min, max, true));
         }
