@@ -1208,6 +1208,21 @@ fn rrp_dyad_prefers_outward_at_origin_and_preserves_explicit_negative_branch() {
     );
 }
 
+fn z_free_rev(
+    id: &str,
+    parent: &str,
+    p_orig: [f64; 3],
+    child: &str,
+    c_orig: [f64; 3],
+) -> AssemblyMate {
+    AssemblyMate {
+        id: id.to_owned(),
+        parent: anchor(parent, p_orig, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], "p"),
+        child: anchor(child, c_orig, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], "c"),
+        kind: MateKind::FreeRevolute,
+    }
+}
+
 #[test]
 fn four_bar_linkage_with_antiparallel_rocker_pin_normals_solves_cleanly() {
     // Ground L0 = 40 along +X; crank L1 = 15; coupler L2 = 35; rocker L3 = 25.
@@ -1219,8 +1234,6 @@ fn four_bar_linkage_with_antiparallel_rocker_pin_normals_solves_cleanly() {
         "coupler".to_owned(),
         OccurrencePlacement {
             x: 15.0,
-            y: 0.0,
-            z: 0.0,
             ..OccurrencePlacement::at_origin()
         },
     );
@@ -1229,7 +1242,6 @@ fn four_bar_linkage_with_antiparallel_rocker_pin_normals_solves_cleanly() {
         OccurrencePlacement {
             x: 40.0,
             y: 25.0,
-            z: 0.0,
             ..OccurrencePlacement::at_origin()
         },
     );
@@ -1255,42 +1267,20 @@ fn four_bar_linkage_with_antiparallel_rocker_pin_normals_solves_cleanly() {
                 ),
                 kind: MateKind::Revolute { angle: theta_deg },
             },
-            AssemblyMate {
-                id: "crank_coupler".to_owned(),
-                parent: anchor(
-                    "crank",
-                    [15.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                    [1.0, 0.0, 0.0],
-                    "c1",
-                ),
-                child: anchor(
-                    "coupler",
-                    [0.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                    [1.0, 0.0, 0.0],
-                    "k0",
-                ),
-                kind: MateKind::FreeRevolute,
-            },
-            AssemblyMate {
-                id: "coupler_rocker".to_owned(),
-                parent: anchor(
-                    "coupler",
-                    [35.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                    [1.0, 0.0, 0.0],
-                    "k1",
-                ),
-                child: anchor(
-                    "rocker",
-                    [25.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                    [1.0, 0.0, 0.0],
-                    "r1",
-                ),
-                kind: MateKind::FreeRevolute,
-            },
+            z_free_rev(
+                "crank_coupler",
+                "crank",
+                [15.0, 0.0, 0.0],
+                "coupler",
+                [0.0, 0.0, 0.0],
+            ),
+            z_free_rev(
+                "coupler_rocker",
+                "coupler",
+                [35.0, 0.0, 0.0],
+                "rocker",
+                [25.0, 0.0, 0.0],
+            ),
             AssemblyMate {
                 id: "rocker_ground".to_owned(),
                 parent: anchor(
@@ -1334,15 +1324,13 @@ fn four_bar_on_tilting_carrier_preserves_branch_past_90_degrees() {
     // A four-bar linkage mounted on a `carrier` driven to rotate about +X from 0° to 150°.
     // The linkage's branch in the carrier's local frame must not flip when crossing 90°.
     let mut base = BTreeMap::new();
-    base.insert("ground".to_owned(), OccurrencePlacement::at_origin());
-    base.insert("carrier".to_owned(), OccurrencePlacement::at_origin());
-    base.insert("crank".to_owned(), OccurrencePlacement::at_origin());
+    for id in ["ground", "carrier", "crank"] {
+        base.insert(id.to_owned(), OccurrencePlacement::at_origin());
+    }
     base.insert(
         "coupler".to_owned(),
         OccurrencePlacement {
             x: 15.0,
-            y: 0.0,
-            z: 0.0,
             ..OccurrencePlacement::at_origin()
         },
     );
@@ -1351,7 +1339,6 @@ fn four_bar_on_tilting_carrier_preserves_branch_past_90_degrees() {
         OccurrencePlacement {
             x: 40.0,
             y: 25.0,
-            z: 0.0,
             ..OccurrencePlacement::at_origin()
         },
     );
@@ -1395,60 +1382,27 @@ fn four_bar_on_tilting_carrier_preserves_branch_past_90_degrees() {
                 ),
                 kind: MateKind::Revolute { angle: 30.0 },
             },
-            AssemblyMate {
-                id: "crank_coupler".to_owned(),
-                parent: anchor(
-                    "crank",
-                    [15.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                    [1.0, 0.0, 0.0],
-                    "k1",
-                ),
-                child: anchor(
-                    "coupler",
-                    [0.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                    [1.0, 0.0, 0.0],
-                    "p0",
-                ),
-                kind: MateKind::FreeRevolute,
-            },
-            AssemblyMate {
-                id: "coupler_rocker".to_owned(),
-                parent: anchor(
-                    "coupler",
-                    [35.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                    [1.0, 0.0, 0.0],
-                    "p1",
-                ),
-                child: anchor(
-                    "rocker",
-                    [25.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                    [1.0, 0.0, 0.0],
-                    "r1",
-                ),
-                kind: MateKind::FreeRevolute,
-            },
-            AssemblyMate {
-                id: "rocker_carrier".to_owned(),
-                parent: anchor(
-                    "carrier",
-                    [40.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                    [1.0, 0.0, 0.0],
-                    "c1",
-                ),
-                child: anchor(
-                    "rocker",
-                    [0.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                    [1.0, 0.0, 0.0],
-                    "r0",
-                ),
-                kind: MateKind::FreeRevolute,
-            },
+            z_free_rev(
+                "crank_coupler",
+                "crank",
+                [15.0, 0.0, 0.0],
+                "coupler",
+                [0.0, 0.0, 0.0],
+            ),
+            z_free_rev(
+                "coupler_rocker",
+                "coupler",
+                [35.0, 0.0, 0.0],
+                "rocker",
+                [25.0, 0.0, 0.0],
+            ),
+            z_free_rev(
+                "rocker_carrier",
+                "carrier",
+                [40.0, 0.0, 0.0],
+                "rocker",
+                [0.0, 0.0, 0.0],
+            ),
         ];
 
         let solved = solve_kinematic_assembly(&base, &mates, &["ground".to_owned()])
@@ -1472,14 +1426,57 @@ fn four_bar_on_tilting_carrier_preserves_branch_past_90_degrees() {
                 assert!(pin_b_in_carrier.y > 0.0, "expected +Y branch at 0°");
                 expected_local_y = Some(pin_b_in_carrier.y);
             }
-            Some(ref_y) => {
-                assert_close(
-                    pin_b_in_carrier.y,
-                    ref_y,
-                    1e-6,
-                    &format!("carrier-local pin B y at tilt={tilt_deg}°"),
-                );
-            }
+            Some(ref_y) => assert_close(
+                pin_b_in_carrier.y,
+                ref_y,
+                1e-6,
+                &format!("carrier-local pin B y at tilt={tilt_deg}°"),
+            ),
         }
     }
+}
+
+#[test]
+fn coaxial_two_bearing_shaft_solves_and_retains_reference_spin() {
+    let mut base = BTreeMap::new();
+    base.insert("ground".to_owned(), OccurrencePlacement::at_origin());
+    base.insert(
+        "shaft".to_owned(),
+        OccurrencePlacement {
+            spin: 35.0,
+            ..OccurrencePlacement::at_origin()
+        },
+    );
+
+    let mates = vec![
+        z_free_rev(
+            "bearing_front",
+            "ground",
+            [0.0, 0.0, 0.0],
+            "shaft",
+            [0.0, 0.0, 0.0],
+        ),
+        z_free_rev(
+            "bearing_rear",
+            "ground",
+            [0.0, 0.0, 10.0],
+            "shaft",
+            [0.0, 0.0, 10.0],
+        ),
+    ];
+
+    let solved = solve_kinematic_assembly(&base, &mates, &["ground".to_owned()])
+        .expect("coaxial two-bearing shaft must solve");
+    let shaft = solved.placement("shaft").expect("shaft");
+    assert_close(shaft.x, 0.0, 1e-6, "shaft.x");
+    assert_close(shaft.y, 0.0, 1e-6, "shaft.y");
+    assert_close(shaft.z, 0.0, 1e-6, "shaft.z");
+    assert_angle_close(shaft.spin, 35.0, 1e-6, "shaft.spin");
+
+    // Mismatched axial separation between coaxial bearings must still be refused.
+    let mut bad_mates = mates;
+    bad_mates[1].child.origin = [0.0, 0.0, 12.0];
+    let err = solve_kinematic_assembly(&base, &bad_mates, &["ground".to_owned()])
+        .expect_err("axial mismatch must fail");
+    assert!(matches!(err, MateError::Unsolvable { .. }), "{err:?}");
 }

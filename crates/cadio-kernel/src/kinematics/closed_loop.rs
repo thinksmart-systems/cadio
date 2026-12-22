@@ -76,7 +76,7 @@ pub fn solve_kinematic_assembly(
         }
 
         // 2. Solve any rod body connected by two FreeRevolute mates to already-solved bodies.
-        if solve_two_pin_rod(&mut solved, mates, &adj)? {
+        if solve_two_pin_rod(&base_tfs, &mut solved, mates, &adj)? {
             continue;
         }
 
@@ -336,8 +336,10 @@ fn incident_anchors<'a>(
     }
 }
 
-/// Solve an unsolved rod body connected via two `FreeRevolute` mates to two already-solved bodies.
+/// Solve an unsolved body connected via two (or more) `FreeRevolute` mates to already-solved
+/// bodies (exact two-pin rigid closure, or coaxial two-bearing shaft retaining reference spin).
 fn solve_two_pin_rod(
+    base_tfs: &BTreeMap<String, RigidTransform>,
     solved: &mut BTreeMap<String, RigidTransform>,
     mates: &[AssemblyMate],
     adj: &BTreeMap<String, Vec<usize>>,
@@ -378,13 +380,6 @@ fn solve_two_pin_rod(
         let d0_par = d0.dot(axis_n);
         let d0_perp = d0 - axis_n * d0_par;
         let rod_len = d0_perp.length();
-        if rod_len <= ZERO_LEN {
-            return Err(MateError::Unsolvable {
-                reason: format!(
-                    "rod `{rod_id}` has zero perpendicular distance between pin anchors"
-                ),
-            });
-        }
 
         let target = pin_b - pin_a;
         let target_par = target.dot(axis_n);
@@ -406,9 +401,27 @@ fn solve_two_pin_rod(
             });
         }
 
-        let sin_term = axis_n.dot(d0_perp.cross(target_perp));
-        let cos_term = d0_perp.dot(target_perp);
-        let theta_deg = sin_term.atan2(cos_term).to_degrees();
+        let theta_deg = if rod_len <= ZERO_LEN {
+            // Coaxial two-bearing configuration: both pins lie on `axis_n` with matching axial
+            // separation, leaving one rotational DOF. Retain the reference spin from `base_tfs`.
+            let base_r_a1 = base_tfs[rod_id].compose(r_a1);
+            let base_u = col(&base_r_a1.rot, 0);
+            let base_u_perp = base_u - axis_n * base_u.dot(axis_n);
+            if base_u_perp.length() > ZERO_LEN {
+                let frame_u = col(&frame_a.rot, 0);
+                let frame_v = col(&frame_a.rot, 1);
+                base_u_perp
+                    .dot(frame_v)
+                    .atan2(base_u_perp.dot(frame_u))
+                    .to_degrees()
+            } else {
+                0.0
+            }
+        } else {
+            let sin_term = axis_n.dot(d0_perp.cross(target_perp));
+            let cos_term = d0_perp.dot(target_perp);
+            sin_term.atan2(cos_term).to_degrees()
+        };
         let rod_tf = frame_a
             .compose(RigidTransform {
                 rot: rotation_matrix(theta_deg, 0.0, 0.0),
