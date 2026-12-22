@@ -158,6 +158,7 @@ fn lifts_complete_typed_document_with_links_and_scaffolds_project() {
             roll: 0.0,
             quantity: 2,
             unit: None,
+            grounded: false,
         })
         .expect("json"),
     ));
@@ -974,6 +975,7 @@ fn lifts_bound_mate_parameter_into_assembly_let_decl() {
             roll: 0.0,
             quantity: 1,
             unit: None,
+            grounded: false,
         })
         .unwrap(),
     ));
@@ -991,6 +993,7 @@ fn lifts_bound_mate_parameter_into_assembly_let_decl() {
             roll: 0.0,
             quantity: 1,
             unit: None,
+            grounded: false,
         })
         .unwrap(),
     ));

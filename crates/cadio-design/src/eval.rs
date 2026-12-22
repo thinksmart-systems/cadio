@@ -33,9 +33,11 @@ use crate::sketch::{ArcTarget, ConstraintBuilder, ExtrudedSketch, Plane, Sketch}
 use crate::unit::mm;
 
 mod arguments;
+mod assembly_methods;
 mod calls;
 mod expressions;
 mod face_commands;
+mod helpers;
 mod literals;
 mod lowering;
 mod methods;
@@ -58,6 +60,11 @@ use arguments::{
     join_model_binop, law_endpoint_radii, mark_value_from_loop, path_or_type_name, path_string,
     strip_mate_prefix, value_kind_name,
 };
+use assembly_methods::{
+    ActiveAssemblyBuilder, TrackedAnchor, TrackedInstanceRef, TrackedPendingJoint,
+    TrackedSubAssemblyRef, parse_param_attr,
+};
+use helpers::{UserStructDef, eval_comparison, expect_into_deg, parse_material_path};
 use lowering::{build_evaluated_design, locked_placement_meta};
 use selector_methods::{TrackedEdgeQuery, TrackedFaceQuery};
 use tracked::{
@@ -256,27 +263,68 @@ pub(crate) fn evaluate_source(
 
     let mut ctx = EvalCtx::new(&index, overrides);
 
-    // First pass: register top-level `use` (validated) and `const` scalar bindings.
+    // First pass: register top-level `use`, `const`, `struct`, and private helper `fn`s.
+    let has_pub_fn = file.items.iter().any(|item| {
+        matches!(
+            item,
+            syn::Item::Fn(f) if matches!(f.vis, syn::Visibility::Public(_))
+        )
+    });
     for item in &file.items {
         match item {
-            syn::Item::Use(_) | syn::Item::Fn(_) => {}
+            syn::Item::Use(_) => {}
+            syn::Item::Struct(item_struct) => {
+                ctx.register_user_struct(item_struct)?;
+            }
             syn::Item::Const(item_const) => {
                 ctx.eval_top_const(item_const)?;
+            }
+            syn::Item::Fn(item_fn) => {
+                if !matches!(item_fn.vis, syn::Visibility::Public(_)) {
+                    ctx.register_helper_fn(item_fn)?;
+                }
             }
             other => {
                 return Err(index.err(
                     other.span(),
-                    "unsupported top-level Rust item; only `use`, `const`, and `fn` are allowed",
+                    "unsupported top-level Rust item; only `use`, `const`, `struct`, and `fn` are allowed",
                 ));
             }
         }
     }
 
-    // Second pass: evaluate each top-level `fn () -> Part | Assembly | Result<Assembly, String>`.
+    // Second pass: evaluate top-level `Part` functions first so assembly builders can resolve
+    // part anchors by function name regardless of item order, then evaluate `Assembly` functions.
+    let mut part_fns = Vec::new();
+    let mut assembly_fns = Vec::new();
     for item in &file.items {
         if let syn::Item::Fn(item_fn) = item {
-            ctx.eval_top_fn(item_fn)?;
+            let is_pub = matches!(item_fn.vis, syn::Visibility::Public(_));
+            if is_pub {
+                match classify_return_type(&item_fn.sig.output, &index)? {
+                    FnReturnKind::Part => part_fns.push(item_fn),
+                    FnReturnKind::Assembly | FnReturnKind::ResultAssembly => {
+                        assembly_fns.push(item_fn);
+                    }
+                }
+            } else if item_fn.sig.inputs.is_empty()
+                && !has_pub_fn
+                && let Ok(kind) = classify_return_type(&item_fn.sig.output, &index)
+            {
+                match kind {
+                    FnReturnKind::Part => part_fns.push(item_fn),
+                    FnReturnKind::Assembly | FnReturnKind::ResultAssembly => {
+                        assembly_fns.push(item_fn);
+                    }
+                }
+            }
         }
+    }
+    for item_fn in part_fns {
+        ctx.eval_top_fn(item_fn)?;
+    }
+    for item_fn in assembly_fns {
+        ctx.eval_top_fn(item_fn)?;
     }
 
     build_evaluated_design(ctx, project)
@@ -414,6 +462,7 @@ struct TrackedPart {
     part: Part,
     feature_metas: Vec<FeatureMeta>,
     explicit_binds: Vec<ExplicitBind>,
+    tracked_anchors: BTreeMap<String, TrackedAnchor>,
 }
 
 #[derive(Clone, Debug)]
@@ -422,6 +471,7 @@ struct TrackedAssembly {
     occurrence_metas: Vec<FeatureMeta>,
     fit_metas: Vec<FeatureMeta>,
     mate_metas: Vec<FeatureMeta>,
+    tracked_anchors: BTreeMap<String, TrackedAnchor>,
 }
 
 #[derive(Clone, Debug)]
@@ -497,6 +547,8 @@ enum TrackedMateKind {
     Slider {
         offset: TrackedScalar,
     },
+    FreeRevolute,
+    FreeSlider,
 }
 
 impl TrackedMateKind {
@@ -518,6 +570,8 @@ impl TrackedMateKind {
             TrackedMateKind::Slider { offset } => MateKind::Slider {
                 offset: offset.value,
             },
+            TrackedMateKind::FreeRevolute => MateKind::FreeRevolute,
+            TrackedMateKind::FreeSlider => MateKind::FreeSlider,
         }
     }
 
@@ -531,7 +585,9 @@ impl TrackedMateKind {
             TrackedMateKind::Coincident
             | TrackedMateKind::Concentric
             | TrackedMateKind::Parallel
-            | TrackedMateKind::Perpendicular => Vec::new(),
+            | TrackedMateKind::Perpendicular
+            | TrackedMateKind::FreeRevolute
+            | TrackedMateKind::FreeSlider => Vec::new(),
             TrackedMateKind::Distance { value } => vec![entry("kind.value".to_owned(), value)],
             TrackedMateKind::Angle { degrees } => vec![entry("kind.degrees".to_owned(), degrees)],
             TrackedMateKind::Revolute { angle } => vec![entry("kind.angle".to_owned(), angle)],
@@ -578,6 +634,20 @@ enum Value {
     },
     Scalar(TrackedScalar),
     LengthMm(TrackedScalar),
+    AngleDeg(TrackedScalar),
+    Material(String),
+    CircleProfile(TrackedScalar),
+    BodyRef(String),
+    PartBuilderRef(usize),
+    AssemblyBuilderRef(usize),
+    InstanceRef(TrackedInstanceRef),
+    SubAssemblyRef(TrackedSubAssemblyRef),
+    PendingJoint(TrackedPendingJoint),
+    PartRef(String),
+    UserStruct {
+        name: String,
+        fields: BTreeMap<String, Value>,
+    },
     Str(String),
     Tuple(Vec<Value>),
     Array(Vec<Value>),
@@ -594,7 +664,7 @@ enum Value {
     PartitionKeepMode(PartitionKeepMode),
     BlendContinuityMode(BlendContinuityMode),
     FilletRadiusLaw(FilletRadiusLaw),
-    Axis(cadio_model::Axis),
+    Axis(crate::anchor::Axis),
     SurfaceKindFilter(cadio_model::SurfaceKindFilter),
     FaceQuery(TrackedFaceQuery),
     EdgeQuery(TrackedEdgeQuery),
@@ -631,6 +701,13 @@ struct EvalCtx<'a> {
     scopes: Vec<BTreeMap<String, VarBinding>>,
     loop_stack: Vec<usize>,
     active_constraints: Option<Vec<TrackedConstraint>>,
+    active_part_builders: Vec<Option<TrackedPart>>,
+    active_assembly_builders: Vec<ActiveAssemblyBuilder>,
+    part_fn_to_name: BTreeMap<String, String>,
+    user_structs: BTreeMap<String, UserStructDef>,
+    helper_fns: BTreeMap<String, syn::ItemFn>,
+    call_depth: usize,
+    pending_return: Option<Value>,
     parameters: BTreeMap<String, String>,
     current_fn: String,
     parts: Vec<TrackedPart>,
@@ -646,6 +723,13 @@ impl<'a> EvalCtx<'a> {
             scopes: vec![BTreeMap::new()],
             loop_stack: Vec::new(),
             active_constraints: None,
+            active_part_builders: Vec::new(),
+            active_assembly_builders: Vec::new(),
+            part_fn_to_name: BTreeMap::new(),
+            user_structs: BTreeMap::new(),
+            helper_fns: BTreeMap::new(),
+            call_depth: 0,
+            pending_return: None,
             parameters: BTreeMap::new(),
             current_fn: String::new(),
             parts: Vec::new(),
@@ -713,12 +797,37 @@ impl<'a> EvalCtx<'a> {
     }
 
     fn eval_top_const(&mut self, item: &syn::ItemConst) -> Result<(), DslEvalError> {
+        let param_attr = parse_param_attr(item, self.source)?;
         let name = item.ident.to_string();
         let val = self.eval_expr(&item.expr)?;
         let line = self.source.line_col(item.span()).0;
         let ty_name = path_or_type_name(&item.ty);
         let val = self.apply_scalar_override(&name, val, &ty_name, line, item.expr.span())?;
         let bound = self.bind_let_value(&name, val, false, line, item.expr.span())?;
+        if let Some(attr) = param_attr {
+            if let Value::Int { value, .. } = &bound.value
+                && cadio_model::is_valid_identifier(&name)
+            {
+                self.register_param(&name, &value.to_string());
+            }
+            if let Some((lo, hi)) = attr.range {
+                let numeric = match &bound.value {
+                    Value::Scalar(s) | Value::LengthMm(s) | Value::AngleDeg(s) => Some(s.value),
+                    Value::Int { value, .. } => Some(*value as f64),
+                    _ => None,
+                };
+                if let Some(v) = numeric
+                    && (!v.is_finite() || v < lo || v > hi)
+                {
+                    return Err(self.source.err(
+                        item.span(),
+                        format!(
+                            "parameter `{name}` value {v} is outside declared range {lo}..={hi}"
+                        ),
+                    ));
+                }
+            }
+        }
         self.insert_var(name, bound);
         Ok(())
     }
@@ -738,7 +847,7 @@ impl<'a> EvalCtx<'a> {
         let expr_str = fmt_rust_float(clean);
         match val {
             // Float inputs have a document identity only after registration.
-            Value::Scalar(_) | Value::LengthMm(_) => Ok(val),
+            Value::Scalar(_) | Value::LengthMm(_) | Value::AngleDeg(_) => Ok(val),
             Value::Int {
                 span_line,
                 byte_start,
@@ -822,11 +931,14 @@ impl<'a> EvalCtx<'a> {
         self.current_fn = func.sig.ident.to_string();
         self.push_scope();
         let res = self.eval_block(&func.block);
+        let returned = self.pending_return.take();
         self.pop_scope();
-        let val = res?;
+        let val = returned.unwrap_or(res?);
 
         match (ret_kind, val) {
             (FnReturnKind::Part, Value::Part(part)) => {
+                self.part_fn_to_name
+                    .insert(func.sig.ident.to_string(), part.part.name().to_owned());
                 self.parts.push(part);
             }
             (FnReturnKind::Assembly | FnReturnKind::ResultAssembly, Value::Assembly(asm)) => {
@@ -880,6 +992,10 @@ impl<'a> EvalCtx<'a> {
                         "nested items inside function bodies are not supported",
                     ));
                 }
+            }
+            if let Some(ret) = self.pending_return.clone() {
+                self.pop_scope();
+                return Ok(ret);
             }
         }
         self.pop_scope();
@@ -948,6 +1064,27 @@ impl<'a> EvalCtx<'a> {
                 }
                 Ok(())
             }
+            syn::Pat::Struct(pat_struct) => {
+                let Value::UserStruct { name, fields } = val else {
+                    return Err(self
+                        .source
+                        .err(pat_struct.span(), "struct pattern requires a struct value"));
+                };
+                for field_pat in &pat_struct.fields {
+                    let syn::Member::Named(ident) = &field_pat.member else {
+                        return Err(self
+                            .source
+                            .err(field_pat.span(), "unnamed field in struct pattern"));
+                    };
+                    let fname = ident.to_string();
+                    let fval = fields.get(&fname).cloned().ok_or_else(|| {
+                        self.source
+                            .err(ident.span(), format!("no field `{fname}` on `{name}`"))
+                    })?;
+                    self.bind_pattern(&field_pat.pat, fval, line, expr_span)?;
+                }
+                Ok(())
+            }
             other => Err(self
                 .source
                 .err(other.span(), "unsupported pattern in `let` or `for`")),
@@ -962,7 +1099,7 @@ impl<'a> EvalCtx<'a> {
         def_line: usize,
         expr_span: Span,
     ) -> Result<VarBinding, DslEvalError> {
-        if self.active_loop().is_some() {
+        if self.active_loop().is_some() || self.call_depth > 0 {
             return Ok(VarBinding {
                 value: val,
                 mutable,
@@ -981,6 +1118,13 @@ impl<'a> EvalCtx<'a> {
                 let bound_scalar = self.promote_let_scalar(name, scalar, def_line, expr_span);
                 Ok(VarBinding {
                     value: Value::LengthMm(bound_scalar),
+                    mutable,
+                })
+            }
+            Value::AngleDeg(scalar) => {
+                let bound_scalar = self.promote_let_scalar(name, scalar, def_line, expr_span);
+                Ok(VarBinding {
+                    value: Value::AngleDeg(bound_scalar),
                     mutable,
                 })
             }

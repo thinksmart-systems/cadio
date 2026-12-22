@@ -20,7 +20,9 @@ impl EvalCtx<'_> {
             syn::Expr::Path(p) => self.eval_path(p),
             syn::Expr::Call(c) => self.eval_call(c),
             syn::Expr::MethodCall(m) => self.eval_method_call(m),
+            syn::Expr::Field(f) => self.eval_field_access(f),
             syn::Expr::Struct(s) => self.eval_struct(s),
+            syn::Expr::If(i) => self.eval_if_expr(i),
             syn::Expr::Tuple(t) => {
                 let mut items = Vec::with_capacity(t.elems.len());
                 for elem in &t.elems {
@@ -53,11 +55,13 @@ impl EvalCtx<'_> {
             syn::Expr::Try(t) => self.eval_expr(&t.expr),
             syn::Expr::Macro(m) => self.eval_macro(&m.mac),
             syn::Expr::Return(r) => {
-                if let Some(inner) = &r.expr {
-                    self.eval_expr(inner)
+                let val = if let Some(inner) = &r.expr {
+                    self.eval_expr(inner)?
                 } else {
-                    Ok(Value::Unit)
-                }
+                    Value::Unit
+                };
+                self.pending_return = Some(val.clone());
+                Ok(val)
             }
             other => Err(self.source.err(
                 other.span(),
@@ -195,6 +199,28 @@ impl EvalCtx<'_> {
                             refs_param: s.refs_param,
                         }))
                     }
+                    Value::LengthMm(s) => {
+                        let line = self.source.line_col(u.span()).0;
+                        let expr_text = self.source.slice(u.span()).trim().to_owned();
+                        let model_expr = s.model_expr.as_deref().map(|m| format!("-({m})"));
+                        Ok(Value::LengthMm(TrackedScalar {
+                            value: clean_zero(-s.value),
+                            origin: self.formula_or_loop(expr_text, line),
+                            model_expr,
+                            refs_param: s.refs_param,
+                        }))
+                    }
+                    Value::AngleDeg(s) => {
+                        let line = self.source.line_col(u.span()).0;
+                        let expr_text = self.source.slice(u.span()).trim().to_owned();
+                        let model_expr = s.model_expr.as_deref().map(|m| format!("-({m})"));
+                        Ok(Value::AngleDeg(TrackedScalar {
+                            value: clean_zero(-s.value),
+                            origin: self.formula_or_loop(expr_text, line),
+                            model_expr,
+                            refs_param: s.refs_param,
+                        }))
+                    }
                     Value::Int { value, .. } => {
                         let negated = value.checked_neg().ok_or_else(|| {
                             self.source.err(u.span(), "integer negation overflow")
@@ -228,11 +254,49 @@ impl EvalCtx<'_> {
     }
 
     fn eval_binary(&mut self, b: &syn::ExprBinary) -> Result<Value, DslEvalError> {
+        // Short-circuiting logical operators must evaluate `rhs` lazily.
+        match b.op {
+            syn::BinOp::And(_) => {
+                let lhs = self.eval_expr(&b.left)?;
+                let l = expect_bool(&lhs, b.left.span(), self.source)?;
+                if !l {
+                    return Ok(Value::Bool(false));
+                }
+                let rhs = self.eval_expr(&b.right)?;
+                let r = expect_bool(&rhs, b.right.span(), self.source)?;
+                return Ok(Value::Bool(r));
+            }
+            syn::BinOp::Or(_) => {
+                let lhs = self.eval_expr(&b.left)?;
+                let l = expect_bool(&lhs, b.left.span(), self.source)?;
+                if l {
+                    return Ok(Value::Bool(true));
+                }
+                let rhs = self.eval_expr(&b.right)?;
+                let r = expect_bool(&rhs, b.right.span(), self.source)?;
+                return Ok(Value::Bool(r));
+            }
+            _ => {}
+        }
+
         let lhs = self.eval_expr(&b.left)?;
         let rhs = self.eval_expr(&b.right)?;
         let span = b.span();
         let line = self.source.line_col(span).0;
         let expr_text = self.source.slice(span).trim().to_owned();
+
+        // Comparison operators across ints, floats, lengths, angles, bools, and strings.
+        if matches!(
+            b.op,
+            syn::BinOp::Eq(_)
+                | syn::BinOp::Ne(_)
+                | syn::BinOp::Lt(_)
+                | syn::BinOp::Le(_)
+                | syn::BinOp::Gt(_)
+                | syn::BinOp::Ge(_)
+        ) {
+            return eval_comparison(&b.op, &lhs, &rhs, span, self.source);
+        }
 
         match (lhs, rhs) {
             (Value::LengthMm(l), Value::LengthMm(r)) => {
@@ -254,6 +318,130 @@ impl EvalCtx<'_> {
                     _ => None,
                 };
                 Ok(Value::LengthMm(TrackedScalar {
+                    value: clean_zero(val),
+                    origin: self.formula_or_loop(expr_text, line),
+                    model_expr,
+                    refs_param: l.refs_param || r.refs_param,
+                }))
+            }
+            (Value::LengthMm(l), Value::Scalar(r)) => {
+                let (val, op_ch) = match b.op {
+                    syn::BinOp::Mul(_) => (l.value * r.value, '*'),
+                    syn::BinOp::Div(_) => {
+                        if r.value == 0.0 {
+                            return Err(self.source.err(span, "division by zero"));
+                        }
+                        (l.value / r.value, '/')
+                    }
+                    _ => {
+                        return Err(self
+                            .source
+                            .err(span, "unsupported operator between `Length` and `f64`"));
+                    }
+                };
+                if !val.is_finite() {
+                    return Err(self.source.err(span, "non-finite length arithmetic result"));
+                }
+                let model_expr = match (&l.model_expr, &r.model_expr) {
+                    (Some(a), Some(c)) => Some(join_model_binop(op_ch, a, c)),
+                    _ => None,
+                };
+                Ok(Value::LengthMm(TrackedScalar {
+                    value: clean_zero(val),
+                    origin: self.formula_or_loop(expr_text, line),
+                    model_expr,
+                    refs_param: l.refs_param || r.refs_param,
+                }))
+            }
+            (Value::Scalar(l), Value::LengthMm(r)) => {
+                let syn::BinOp::Mul(_) = b.op else {
+                    return Err(self
+                        .source
+                        .err(span, "unsupported operator between `f64` and `Length`"));
+                };
+                let val = l.value * r.value;
+                if !val.is_finite() {
+                    return Err(self.source.err(span, "non-finite length arithmetic result"));
+                }
+                let model_expr = match (&l.model_expr, &r.model_expr) {
+                    (Some(a), Some(c)) => Some(join_model_binop('*', a, c)),
+                    _ => None,
+                };
+                Ok(Value::LengthMm(TrackedScalar {
+                    value: clean_zero(val),
+                    origin: self.formula_or_loop(expr_text, line),
+                    model_expr,
+                    refs_param: l.refs_param || r.refs_param,
+                }))
+            }
+            (Value::AngleDeg(l), Value::AngleDeg(r)) => {
+                let (val, op_ch) = match b.op {
+                    syn::BinOp::Add(_) => (l.value + r.value, '+'),
+                    syn::BinOp::Sub(_) => (l.value - r.value, '-'),
+                    _ => {
+                        return Err(self
+                            .source
+                            .err(span, "angles only support `+` and `-` with another `Angle`"));
+                    }
+                };
+                if !val.is_finite() {
+                    return Err(self.source.err(span, "non-finite angle arithmetic result"));
+                }
+                let model_expr = match (&l.model_expr, &r.model_expr) {
+                    (Some(a), Some(c)) => Some(join_model_binop(op_ch, a, c)),
+                    _ => None,
+                };
+                Ok(Value::AngleDeg(TrackedScalar {
+                    value: clean_zero(val),
+                    origin: self.formula_or_loop(expr_text, line),
+                    model_expr,
+                    refs_param: l.refs_param || r.refs_param,
+                }))
+            }
+            (Value::AngleDeg(l), Value::Scalar(r)) => {
+                let (val, op_ch) = match b.op {
+                    syn::BinOp::Mul(_) => (l.value * r.value, '*'),
+                    syn::BinOp::Div(_) => {
+                        if r.value == 0.0 {
+                            return Err(self.source.err(span, "division by zero"));
+                        }
+                        (l.value / r.value, '/')
+                    }
+                    _ => {
+                        return Err(self
+                            .source
+                            .err(span, "unsupported operator between `Angle` and `f64`"));
+                    }
+                };
+                if !val.is_finite() {
+                    return Err(self.source.err(span, "non-finite angle arithmetic result"));
+                }
+                let model_expr = match (&l.model_expr, &r.model_expr) {
+                    (Some(a), Some(c)) => Some(join_model_binop(op_ch, a, c)),
+                    _ => None,
+                };
+                Ok(Value::AngleDeg(TrackedScalar {
+                    value: clean_zero(val),
+                    origin: self.formula_or_loop(expr_text, line),
+                    model_expr,
+                    refs_param: l.refs_param || r.refs_param,
+                }))
+            }
+            (Value::Scalar(l), Value::AngleDeg(r)) => {
+                let syn::BinOp::Mul(_) = b.op else {
+                    return Err(self
+                        .source
+                        .err(span, "unsupported operator between `f64` and `Angle`"));
+                };
+                let val = l.value * r.value;
+                if !val.is_finite() {
+                    return Err(self.source.err(span, "non-finite angle arithmetic result"));
+                }
+                let model_expr = match (&l.model_expr, &r.model_expr) {
+                    (Some(a), Some(c)) => Some(join_model_binop('*', a, c)),
+                    _ => None,
+                };
+                Ok(Value::AngleDeg(TrackedScalar {
                     value: clean_zero(val),
                     origin: self.formula_or_loop(expr_text, line),
                     model_expr,
@@ -366,11 +554,7 @@ impl EvalCtx<'_> {
                             line,
                         },
                     },
-                    model_expr: if from_loop.is_some() {
-                        None
-                    } else {
-                        Some(fmt_rust_float(value as f64))
-                    },
+                    model_expr: Some(fmt_rust_float(clean_zero(value as f64))),
                     refs_param: false,
                 })),
                 Value::Scalar(s) => Ok(Value::Scalar(s)),
@@ -471,13 +655,22 @@ impl EvalCtx<'_> {
                 return Ok(Value::BlendContinuityMode(BlendContinuityMode::G2));
             }
             "Axis::X" | "cadio_model::Axis::X" | "cadio_design::Axis::X" => {
-                return Ok(Value::Axis(cadio_model::Axis::X));
+                return Ok(Value::Axis(crate::anchor::Axis::X));
             }
             "Axis::Y" | "cadio_model::Axis::Y" | "cadio_design::Axis::Y" => {
-                return Ok(Value::Axis(cadio_model::Axis::Y));
+                return Ok(Value::Axis(crate::anchor::Axis::Y));
             }
             "Axis::Z" | "cadio_model::Axis::Z" | "cadio_design::Axis::Z" => {
-                return Ok(Value::Axis(cadio_model::Axis::Z));
+                return Ok(Value::Axis(crate::anchor::Axis::Z));
+            }
+            "Axis::NegX" | "cadio_design::Axis::NegX" => {
+                return Ok(Value::Axis(crate::anchor::Axis::NegX));
+            }
+            "Axis::NegY" | "cadio_design::Axis::NegY" => {
+                return Ok(Value::Axis(crate::anchor::Axis::NegY));
+            }
+            "Axis::NegZ" | "cadio_design::Axis::NegZ" => {
+                return Ok(Value::Axis(crate::anchor::Axis::NegZ));
             }
             "SurfaceKindFilter::Plane"
             | "cadio_model::SurfaceKindFilter::Plane"
@@ -529,6 +722,9 @@ impl EvalCtx<'_> {
             }
             _ => {}
         }
+        if let Some(material) = parse_material_path(&joined) {
+            return Ok(Value::Material(material.as_str().to_owned()));
+        }
         match strip_mate_prefix(&joined) {
             "MateKind::Coincident" => return Ok(Value::MateKind(TrackedMateKind::Coincident)),
             "MateKind::Concentric" => return Ok(Value::MateKind(TrackedMateKind::Concentric)),
@@ -536,12 +732,21 @@ impl EvalCtx<'_> {
             "MateKind::Perpendicular" => {
                 return Ok(Value::MateKind(TrackedMateKind::Perpendicular));
             }
+            "MateKind::FreeRevolute" => {
+                return Ok(Value::MateKind(TrackedMateKind::FreeRevolute));
+            }
+            "MateKind::FreeSlider" => {
+                return Ok(Value::MateKind(TrackedMateKind::FreeSlider));
+            }
             _ => {}
         }
         if let Some(ident) = p.path.get_ident() {
             let name = ident.to_string();
             if let Some(binding) = self.lookup(&name) {
                 return Ok(binding.value.clone());
+            }
+            if let Some(part_name) = self.part_fn_to_name.get(&name) {
+                return Ok(Value::PartRef(part_name.clone()));
             }
             return Err(self
                 .source
@@ -572,6 +777,9 @@ impl EvalCtx<'_> {
                 self.bind_pattern(&f.pat, item, loop_line, f.expr.span())?;
                 self.eval_block(&f.body)?;
                 self.pop_scope();
+                if self.pending_return.is_some() {
+                    break;
+                }
             }
             Ok(())
         })();
@@ -670,14 +878,20 @@ impl EvalCtx<'_> {
             Value::Scalar(s) => Value::Scalar(TrackedScalar {
                 value: s.value,
                 origin: self.formula_or_loop(expr_text, line),
-                model_expr: None,
-                refs_param: false,
+                model_expr: s.model_expr,
+                refs_param: s.refs_param,
             }),
             Value::LengthMm(s) => Value::LengthMm(TrackedScalar {
                 value: s.value,
                 origin: self.formula_or_loop(expr_text, line),
-                model_expr: None,
-                refs_param: false,
+                model_expr: s.model_expr,
+                refs_param: s.refs_param,
+            }),
+            Value::AngleDeg(s) => Value::AngleDeg(TrackedScalar {
+                value: s.value,
+                origin: self.formula_or_loop(expr_text, line),
+                model_expr: s.model_expr,
+                refs_param: s.refs_param,
             }),
             other => other,
         };

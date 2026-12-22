@@ -55,8 +55,26 @@ pub(super) fn mark_value_from_loop(val: Value, loop_line: usize) -> Value {
                 loop_line,
                 expr: fmt_rust_float(s.value),
             },
-            model_expr: None,
-            refs_param: false,
+            model_expr: s.model_expr.or_else(|| Some(fmt_rust_float(s.value))),
+            refs_param: s.refs_param,
+        }),
+        Value::LengthMm(s) => Value::LengthMm(TrackedScalar {
+            value: s.value,
+            origin: ScalarOrigin::Loop {
+                loop_line,
+                expr: fmt_rust_float(s.value),
+            },
+            model_expr: s.model_expr.or_else(|| Some(fmt_rust_float(s.value))),
+            refs_param: s.refs_param,
+        }),
+        Value::AngleDeg(s) => Value::AngleDeg(TrackedScalar {
+            value: s.value,
+            origin: ScalarOrigin::Loop {
+                loop_line,
+                expr: fmt_rust_float(s.value),
+            },
+            model_expr: s.model_expr.or_else(|| Some(fmt_rust_float(s.value))),
+            refs_param: s.refs_param,
         }),
         Value::Int {
             value,
@@ -159,11 +177,7 @@ pub(super) fn expect_scalar(
                     line: *span_line,
                 }
             },
-            model_expr: if from_loop.is_some() {
-                None
-            } else {
-                Some(fmt_rust_float(*value as f64))
-            },
+            model_expr: Some(fmt_rust_float(clean_zero(*value as f64))),
             refs_param: false,
         }),
         other => Err(source.err(
@@ -257,7 +271,8 @@ pub(super) fn expect_str(
     source: &SourceIndex<'_>,
 ) -> Result<String, DslEvalError> {
     match val {
-        Value::Str(s) => Ok(s.clone()),
+        Value::Str(s) | Value::BodyRef(s) => Ok(s.clone()),
+        Value::InstanceRef(inst) => Ok(inst.entity_id.clone()),
         other => Err(source.err(
             span,
             format!(
@@ -920,6 +935,12 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::Int { .. } => "integer",
         Value::Scalar(_) => "f64",
         Value::LengthMm(_) => "Length<Millimetre>",
+        Value::AngleDeg(_) => "Angle",
+        Value::Material(_) => "Material",
+        Value::CircleProfile(_) => "Profile",
+        Value::BodyRef(_) => "BodyRef",
+        Value::PartBuilderRef(_) => "PartBuilder",
+        Value::UserStruct { .. } => "struct",
         Value::Str(_) => "String",
         Value::Tuple(_) => "tuple",
         Value::Array(_) => "array",
@@ -954,6 +975,11 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::Rule(_) => "Rule",
         Value::Part(_) => "Part",
         Value::Assembly(_) => "Assembly",
+        Value::AssemblyBuilderRef(_) => "AssemblyBuilder",
+        Value::InstanceRef(_) => "InstanceRef",
+        Value::SubAssemblyRef(_) => "SubAssemblyRef",
+        Value::PendingJoint(_) => "JointBuilder",
+        Value::PartRef(_) => "PartFn",
         Value::ConstraintBuilderRef => "ConstraintBuilder",
         Value::DefaultMarker => "Default",
     }
@@ -965,7 +991,7 @@ pub(super) fn expect_axis(
     source: &SourceIndex,
 ) -> Result<cadio_model::Axis, DslEvalError> {
     match val {
-        Value::Axis(axis) => Ok(*axis),
+        Value::Axis(axis) => Ok(axis.into_model_axis()),
         Value::Str(s) => cadio_model::Axis::parse(s)
             .ok_or_else(|| source.err(span, format!("expected Axis (`x`, `y`, `z`), found `{s}`"))),
         other => Err(source.err(

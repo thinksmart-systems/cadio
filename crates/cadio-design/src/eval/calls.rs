@@ -11,6 +11,22 @@ impl EvalCtx<'_> {
         let span = c.span();
         let line = self.source.line_col(span).0;
 
+        if matches!(
+            fn_name.as_str(),
+            "Part::build" | "cadio_design::Part::build"
+        ) {
+            return self.eval_part_build(c);
+        }
+        if matches!(
+            fn_name.as_str(),
+            "Assembly::build"
+                | "cadio_design::Assembly::build"
+                | "Assembly::try_build"
+                | "cadio_design::Assembly::try_build"
+        ) {
+            return self.eval_assembly_build(c);
+        }
+
         let mut args = Vec::with_capacity(c.args.len());
         for arg in &c.args {
             args.push(self.eval_expr(arg)?);
@@ -30,6 +46,7 @@ impl EvalCtx<'_> {
                     part: Part::new(name),
                     feature_metas: Vec::new(),
                     explicit_binds: Vec::new(),
+                    tracked_anchors: BTreeMap::new(),
                 }))
             }
             "faces" | "cadio_design::faces" | "cadio_design::selector::faces" => {
@@ -53,6 +70,7 @@ impl EvalCtx<'_> {
                     occurrence_metas: Vec::new(),
                     fit_metas: Vec::new(),
                     mate_metas: Vec::new(),
+                    tracked_anchors: BTreeMap::new(),
                 }))
             }
             "TopologyAnchor::new"
@@ -141,9 +159,9 @@ impl EvalCtx<'_> {
             }
             "Placement::at" | "cadio_design::Placement::at" => {
                 check_arity(&fn_name, &args, 3, span, self.source)?;
-                let x = expect_mm_length(&args[0], c.args[0].span(), self.source)?;
-                let y = expect_mm_length(&args[1], c.args[1].span(), self.source)?;
-                let z = expect_mm_length(&args[2], c.args[2].span(), self.source)?;
+                let x = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let y = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
+                let z = expect_into_mm(&args[2], c.args[2].span(), self.source)?;
                 Ok(Value::Placement(TrackedPlacement {
                     placement: Placement::at(mm(x.value), mm(y.value), mm(z.value)),
                     x,
@@ -167,6 +185,104 @@ impl EvalCtx<'_> {
                         line,
                         self.active_loop(),
                     ),
+                }))
+            }
+            "Placement::at_x" | "cadio_design::Placement::at_x" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let x = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let active_loop = self.active_loop();
+                Ok(Value::Placement(TrackedPlacement {
+                    placement: Placement::at_x(mm(x.value)),
+                    x,
+                    y: TrackedScalar::implicit(0.0, "implicit y (0.0)", line, active_loop),
+                    z: TrackedScalar::implicit(0.0, "implicit z (0.0)", line, active_loop),
+                    spin: TrackedScalar::implicit(0.0, "implicit spin (0.0)", line, active_loop),
+                    tilt: TrackedScalar::implicit(0.0, "implicit tilt (0.0)", line, active_loop),
+                    roll: TrackedScalar::implicit(0.0, "implicit roll (0.0)", line, active_loop),
+                }))
+            }
+            "Placement::at_y" | "cadio_design::Placement::at_y" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let y = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let active_loop = self.active_loop();
+                Ok(Value::Placement(TrackedPlacement {
+                    placement: Placement::at_y(mm(y.value)),
+                    x: TrackedScalar::implicit(0.0, "implicit x (0.0)", line, active_loop),
+                    y,
+                    z: TrackedScalar::implicit(0.0, "implicit z (0.0)", line, active_loop),
+                    spin: TrackedScalar::implicit(0.0, "implicit spin (0.0)", line, active_loop),
+                    tilt: TrackedScalar::implicit(0.0, "implicit tilt (0.0)", line, active_loop),
+                    roll: TrackedScalar::implicit(0.0, "implicit roll (0.0)", line, active_loop),
+                }))
+            }
+            "Placement::at_z" | "cadio_design::Placement::at_z" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let z = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let active_loop = self.active_loop();
+                Ok(Value::Placement(TrackedPlacement {
+                    placement: Placement::at_z(mm(z.value)),
+                    x: TrackedScalar::implicit(0.0, "implicit x (0.0)", line, active_loop),
+                    y: TrackedScalar::implicit(0.0, "implicit y (0.0)", line, active_loop),
+                    z,
+                    spin: TrackedScalar::implicit(0.0, "implicit spin (0.0)", line, active_loop),
+                    tilt: TrackedScalar::implicit(0.0, "implicit tilt (0.0)", line, active_loop),
+                    roll: TrackedScalar::implicit(0.0, "implicit roll (0.0)", line, active_loop),
+                }))
+            }
+            "Placement::at_xy" | "cadio_design::Placement::at_xy" => {
+                check_arity(&fn_name, &args, 2, span, self.source)?;
+                let x = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let y = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
+                let active_loop = self.active_loop();
+                Ok(Value::Placement(TrackedPlacement {
+                    placement: Placement::at_xy(mm(x.value), mm(y.value)),
+                    x,
+                    y,
+                    z: TrackedScalar::implicit(0.0, "implicit z (0.0)", line, active_loop),
+                    spin: TrackedScalar::implicit(0.0, "implicit spin (0.0)", line, active_loop),
+                    tilt: TrackedScalar::implicit(0.0, "implicit tilt (0.0)", line, active_loop),
+                    roll: TrackedScalar::implicit(0.0, "implicit roll (0.0)", line, active_loop),
+                }))
+            }
+            "Placement::polar" | "cadio_design::Placement::polar" => {
+                check_arity(&fn_name, &args, 3, span, self.source)?;
+                let r = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let a = expect_into_deg(&args[1], c.args[1].span(), self.source)?;
+                let z = expect_into_mm(&args[2], c.args[2].span(), self.source)?;
+                let active_loop = self.active_loop();
+                let (sa, ca) = a.value.to_radians().sin_cos();
+                let x_val = clean_zero(r.value * ca);
+                let y_val = clean_zero(r.value * sa);
+                let expr_text = self.source.slice(span).trim().to_owned();
+                let x_model = match (&r.model_expr, &a.model_expr) {
+                    (Some(rm), Some(am)) => Some(format!("({rm}) * cos(to_rad({am}))")),
+                    _ => None,
+                };
+                let y_model = match (&r.model_expr, &a.model_expr) {
+                    (Some(rm), Some(am)) => Some(format!("({rm}) * sin(to_rad({am}))")),
+                    _ => None,
+                };
+                let refs_xy = r.refs_param || a.refs_param;
+                let x = TrackedScalar {
+                    value: x_val,
+                    origin: self.formula_or_loop(format!("{expr_text}.x"), line),
+                    model_expr: x_model,
+                    refs_param: refs_xy,
+                };
+                let y = TrackedScalar {
+                    value: y_val,
+                    origin: self.formula_or_loop(format!("{expr_text}.y"), line),
+                    model_expr: y_model,
+                    refs_param: refs_xy,
+                };
+                Ok(Value::Placement(TrackedPlacement {
+                    placement: Placement::at(mm(x_val), mm(y_val), mm(z.value)),
+                    x,
+                    y,
+                    z,
+                    spin: TrackedScalar::implicit(0.0, "implicit spin (0.0)", line, active_loop),
+                    tilt: TrackedScalar::implicit(0.0, "implicit tilt (0.0)", line, active_loop),
+                    roll: TrackedScalar::implicit(0.0, "implicit roll (0.0)", line, active_loop),
                 }))
             }
             "ArcTarget::sketch_arc"
@@ -231,6 +347,41 @@ impl EvalCtx<'_> {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
                 let s = expect_scalar(&args[0], c.args[0].span(), self.source)?;
                 Ok(Value::LengthMm(self.scale_scalar(s, 25.4, span)))
+            }
+            "deg" | "cadio_design::deg" | "Angle::degrees" | "cadio_design::Angle::degrees" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let s = expect_scalar(&args[0], c.args[0].span(), self.source)?;
+                Ok(Value::AngleDeg(s))
+            }
+            "rad" | "cadio_design::rad" | "Angle::radians" | "cadio_design::Angle::radians" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let s = expect_scalar(&args[0], c.args[0].span(), self.source)?;
+                let factor = 180.0 / std::f64::consts::PI;
+                let deg_val = clean_zero(s.value.to_degrees());
+                let expr_text = self.source.slice(span).trim().to_owned();
+                let model_expr = s.model_expr.as_deref().map(|a| format!("to_deg({a})"));
+                Ok(Value::AngleDeg(TrackedScalar {
+                    value: if deg_val.is_finite() {
+                        deg_val
+                    } else {
+                        clean_zero(s.value * factor)
+                    },
+                    origin: self.formula_or_loop(expr_text, line),
+                    model_expr,
+                    refs_param: s.refs_param,
+                }))
+            }
+            "Material::Custom"
+            | "cadio_design::Material::Custom"
+            | "cadio_design::material::Material::Custom" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let name = expect_str(&args[0], c.args[0].span(), self.source)?;
+                Ok(Value::Material(name))
+            }
+            "Profile::circle" | "cadio_design::Profile::circle" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let r = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                Ok(Value::CircleProfile(r))
             }
             "body_command" | "cadio_design::body_command" => {
                 check_arity(&fn_name, &args, 4, span, self.source)?;
@@ -379,6 +530,37 @@ impl EvalCtx<'_> {
                 let vec = expect_vec3(&args[0], c.args[0].span(), self.source)?;
                 Ok(Value::DirectionRef(TrackedDirectionRef::Vector(vec)))
             }
+            "SweepCurve::nurbs"
+            | "cadio_design::SweepCurve::nurbs"
+            | "cadio_model::commands::SweepCurve::nurbs" => {
+                check_arity(&fn_name, &args, 2, span, self.source)?;
+                let degree = expect_usize(&args[0], c.args[0].span(), self.source)?;
+                let control = expect_vec3_list(&args[1], c.args[1].span(), self.source)?;
+                if degree == 0 || control.len() < degree + 1 {
+                    return Err(self.source.err(
+                        span,
+                        format!(
+                            "`SweepCurve::nurbs` requires degree >= 1 and at least {} control points, found {}",
+                            degree + 1,
+                            control.len()
+                        ),
+                    ));
+                }
+                let active_loop = self.active_loop();
+                let weights = (0..control.len())
+                    .map(|_| TrackedScalar::implicit(1.0, "nurbs_weight", line, active_loop))
+                    .collect();
+                let knots = crate::part::clamped_uniform_knots(degree, control.len())
+                    .into_iter()
+                    .map(|k| TrackedScalar::implicit(k, "nurbs_knot", line, active_loop))
+                    .collect();
+                Ok(Value::SweepCurve(Box::new(TrackedSweepCurve::Nurbs {
+                    degree,
+                    control,
+                    weights,
+                    knots,
+                })))
+            }
             "SweepPath::Text" | "cadio_model::commands::SweepPath::Text" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
                 let text = expect_str(&args[0], c.args[0].span(), self.source)?;
@@ -468,11 +650,7 @@ impl EvalCtx<'_> {
                                     line,
                                 },
                             },
-                            model_expr: if from_loop.is_some() {
-                                None
-                            } else {
-                                Some(fmt_rust_float(*value as f64))
-                            },
+                            model_expr: Some(fmt_rust_float(clean_zero(*value as f64))),
                             refs_param: false,
                         }))
                     }
@@ -485,6 +663,9 @@ impl EvalCtx<'_> {
             other => {
                 let short = other.strip_prefix("f64::").unwrap_or(other);
                 if let Some(res) = self.try_eval_math_fn(short, &args, &c.args, span)? {
+                    return Ok(res);
+                }
+                if let Some(res) = self.try_eval_user_call(other, args, span)? {
                     return Ok(res);
                 }
                 Err(self
@@ -563,17 +744,7 @@ impl EvalCtx<'_> {
         let a = expect_scalar(&args[0], arg_exprs[0].span(), self.source)?;
         let (b_val, b_model, b_refs) = if name == "powi" {
             match &args[1] {
-                Value::Int {
-                    value, from_loop, ..
-                } => (
-                    *value as f64,
-                    if from_loop.is_some() {
-                        None
-                    } else {
-                        Some(value.to_string())
-                    },
-                    false,
-                ),
+                Value::Int { value, .. } => (*value as f64, Some(value.to_string()), false),
                 _ => {
                     return Err(self
                         .source

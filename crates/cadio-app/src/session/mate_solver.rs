@@ -27,7 +27,8 @@ use cadio_model::mate::{AssemblyMate, MateError, SolvedMateInfo, SolvedMateTree,
 
 pub use kinematics::{
     KinematicClashPair, KinematicSweepOutcome, KinematicWaypointOutcome,
-    ObserveKinematicSweepParams, drag_assembly_dof, sweep_assembly_kinematics,
+    ObserveKinematicSweepParams, drag_assembly_dof, drag_assembly_dof_with_grounded,
+    sweep_assembly_kinematics,
 };
 use numerical::{
     build_assembly_system, solve_loop_from_seed, spanning_forest_seed, validate_inputs,
@@ -321,6 +322,16 @@ pub fn inspect_mate_graph(
     base_placements: &BTreeMap<String, OccurrencePlacement>,
     mates: &[AssemblyMate],
 ) -> Result<MateGraphInfo, MateSolverError> {
+    inspect_mate_graph_with_grounded(base_placements, mates, &[])
+}
+
+/// Validate all placements, anchors, mate IDs, and inspect the mate graph topology,
+/// honoring any explicitly grounded occurrence IDs per connected component.
+pub fn inspect_mate_graph_with_grounded(
+    base_placements: &BTreeMap<String, OccurrencePlacement>,
+    mates: &[AssemblyMate],
+    explicit_grounded: &[String],
+) -> Result<MateGraphInfo, MateSolverError> {
     validate_inputs(base_placements, mates)?;
 
     let mut in_degree: BTreeMap<&str, usize> =
@@ -351,6 +362,7 @@ pub fn inspect_mate_graph(
     let mut has_undirected_cycle = false;
     let mut grounded: Vec<String> = Vec::new();
     let root_set: BTreeSet<&str> = roots.iter().map(String::as_str).collect();
+    let explicit_set: BTreeSet<&str> = explicit_grounded.iter().map(String::as_str).collect();
 
     for start in base_placements.keys().map(String::as_str) {
         if visited.contains(start) {
@@ -378,24 +390,36 @@ pub fn inspect_mate_graph(
             has_undirected_cycle = true;
         }
 
-        let mut comp_roots: Vec<&str> = comp_nodes
+        let mut comp_explicit: Vec<&str> = comp_nodes
             .iter()
             .copied()
-            .filter(|n| root_set.contains(n))
+            .filter(|n| explicit_set.contains(n))
             .collect();
-        comp_roots.sort_unstable();
-        if comp_roots.is_empty() {
-            // Pure directed cycle component: deterministically ground the earliest mate
-            // parent in this component (falling back to the lexicographically first node).
-            let comp_set: BTreeSet<&str> = comp_nodes.iter().copied().collect();
-            let chosen = mates
-                .iter()
-                .find_map(|m| comp_set.get(m.parent.entity.as_str()).copied())
-                .or_else(|| comp_nodes.iter().copied().min());
-            grounded.extend(chosen.map(str::to_owned));
+        comp_explicit.sort_unstable();
+        if !comp_explicit.is_empty() {
+            for g in comp_explicit {
+                grounded.push(g.to_owned());
+            }
         } else {
-            for r in comp_roots {
-                grounded.push(r.to_owned());
+            let mut comp_roots: Vec<&str> = comp_nodes
+                .iter()
+                .copied()
+                .filter(|n| root_set.contains(n))
+                .collect();
+            comp_roots.sort_unstable();
+            if comp_roots.is_empty() {
+                // Pure directed cycle component: deterministically ground the earliest mate
+                // parent in this component (falling back to the lexicographically first node).
+                let comp_set: BTreeSet<&str> = comp_nodes.iter().copied().collect();
+                let chosen = mates
+                    .iter()
+                    .find_map(|m| comp_set.get(m.parent.entity.as_str()).copied())
+                    .or_else(|| comp_nodes.iter().copied().min());
+                grounded.extend(chosen.map(str::to_owned));
+            } else {
+                for r in comp_roots {
+                    grounded.push(r.to_owned());
+                }
             }
         }
     }
@@ -423,8 +447,17 @@ pub fn solve_assembly_mates_placements(
     base_placements: &BTreeMap<String, OccurrencePlacement>,
     mates: &[AssemblyMate],
 ) -> Result<SolvedMateTree, MateSolverError> {
-    let graph = inspect_mate_graph(base_placements, mates)?;
-    if !graph.has_cycles {
+    solve_assembly_mates_placements_with_grounded(base_placements, mates, &[])
+}
+
+/// Fast placement-only solve for assembly mates honoring explicit grounded occurrence IDs.
+pub fn solve_assembly_mates_placements_with_grounded(
+    base_placements: &BTreeMap<String, OccurrencePlacement>,
+    mates: &[AssemblyMate],
+    explicit_grounded: &[String],
+) -> Result<SolvedMateTree, MateSolverError> {
+    let graph = inspect_mate_graph_with_grounded(base_placements, mates, explicit_grounded)?;
+    if !graph.has_cycles && explicit_grounded.is_empty() {
         return Ok(solve_mate_tree(base_placements, mates)?);
     }
     if let Ok(solved) = solve_kinematic_assembly(base_placements, mates, &graph.grounded) {
@@ -459,20 +492,26 @@ pub fn solve_assembly_mates(
     base_placements: &BTreeMap<String, OccurrencePlacement>,
     mates: &[AssemblyMate],
 ) -> Result<AssemblySolveOutcome, MateSolverError> {
-    solve_assembly_mates_with_options(base_placements, mates, &SolveOptions::default())
+    solve_assembly_mates_with_options_and_grounded(
+        base_placements,
+        mates,
+        &SolveOptions::default(),
+        &[],
+    )
 }
 
-/// Fast-path placement solve for interactive motion playback: returns `SolvedMateTree` directly
-/// without running Jacobian DOF/redundancy analysis on acyclic mate trees.
-pub fn solve_assembly_mates_placements(
+/// Solve an assembly mate graph using default tolerances and explicit grounded occurrences.
+pub fn solve_assembly_mates_with_grounded(
     base_placements: &BTreeMap<String, OccurrencePlacement>,
     mates: &[AssemblyMate],
-) -> Result<SolvedMateTree, MateSolverError> {
-    let graph = inspect_mate_graph(base_placements, mates)?;
-    if !graph.has_cycles {
-        return Ok(solve_mate_tree(base_placements, mates)?);
-    }
-    Ok(solve_assembly_mates(base_placements, mates)?.to_solved_mate_tree())
+    explicit_grounded: &[String],
+) -> Result<AssemblySolveOutcome, MateSolverError> {
+    solve_assembly_mates_with_options_and_grounded(
+        base_placements,
+        mates,
+        &SolveOptions::default(),
+        explicit_grounded,
+    )
 }
 
 /// Solve an assembly mate graph with explicit [`SolveOptions`].
@@ -481,9 +520,19 @@ pub fn solve_assembly_mates_with_options(
     mates: &[AssemblyMate],
     options: &SolveOptions,
 ) -> Result<AssemblySolveOutcome, MateSolverError> {
-    let graph = inspect_mate_graph(base_placements, mates)?;
+    solve_assembly_mates_with_options_and_grounded(base_placements, mates, options, &[])
+}
 
-    if !graph.has_cycles {
+/// Solve an assembly mate graph with explicit [`SolveOptions`] and grounded occurrences.
+pub fn solve_assembly_mates_with_options_and_grounded(
+    base_placements: &BTreeMap<String, OccurrencePlacement>,
+    mates: &[AssemblyMate],
+    options: &SolveOptions,
+    explicit_grounded: &[String],
+) -> Result<AssemblySolveOutcome, MateSolverError> {
+    let graph = inspect_mate_graph_with_grounded(base_placements, mates, explicit_grounded)?;
+
+    if !graph.has_cycles && explicit_grounded.is_empty() {
         let solved = solve_mate_tree(base_placements, mates)?;
         let built =
             build_assembly_system(base_placements, &solved.placements, &graph.grounded, mates)?;

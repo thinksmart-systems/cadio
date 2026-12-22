@@ -76,6 +76,31 @@ impl EvalCtx<'_> {
         match receiver {
             Value::Scalar(s) => self.eval_scalar_method(s, &method, &args, &m.args, m.span(), span),
             Value::LengthMm(s) => self.eval_length_method(s, &method, &args, m, span),
+            Value::AngleDeg(s) => self.eval_angle_method(s, &method, &args, m.span(), span),
+            Value::BodyRef(s) => match method.as_str() {
+                "id" | "as_str" | "to_owned" | "to_string" | "into" => {
+                    check_arity(&method, &args, 0, span, self.source)?;
+                    Ok(Value::Str(s))
+                }
+                _ => Err(self
+                    .source
+                    .err(span, format!("unsupported method `.{method}` on `BodyRef`"))),
+            },
+            Value::PartBuilderRef(idx) => {
+                self.eval_part_builder_method(idx, &method, &args, &m.args, line, span)
+            }
+            Value::AssemblyBuilderRef(idx) => {
+                self.eval_assembly_builder_method(idx, &method, &args, &m.args, line, span)
+            }
+            Value::InstanceRef(inst) => {
+                self.eval_instance_ref_method(inst, &method, &args, &m.args, line, span)
+            }
+            Value::SubAssemblyRef(sub) => {
+                self.eval_sub_assembly_ref_method(sub, &method, &args, &m.args, line, span)
+            }
+            Value::PendingJoint(joint) => {
+                self.eval_pending_joint_method(joint, &method, &args, &m.args, span)
+            }
             Value::Str(s) => match method.as_str() {
                 "to_owned" | "to_string" | "into" | "as_str" => {
                     check_arity(&method, &args, 0, span, self.source)?;
@@ -154,6 +179,40 @@ impl EvalCtx<'_> {
     ) -> Result<Value, DslEvalError> {
         let line = self.source.line_col(span).0;
         let expr_text = self.source.slice(full_span).trim().to_owned();
+        match method {
+            "mm" => {
+                check_arity(method, args, 0, span, self.source)?;
+                return Ok(Value::LengthMm(recv));
+            }
+            "cm" => {
+                check_arity(method, args, 0, span, self.source)?;
+                return Ok(Value::LengthMm(self.scale_scalar(recv, 10.0, full_span)));
+            }
+            "m" => {
+                check_arity(method, args, 0, span, self.source)?;
+                return Ok(Value::LengthMm(self.scale_scalar(recv, 1000.0, full_span)));
+            }
+            "inch" => {
+                check_arity(method, args, 0, span, self.source)?;
+                return Ok(Value::LengthMm(self.scale_scalar(recv, 25.4, full_span)));
+            }
+            "deg" => {
+                check_arity(method, args, 0, span, self.source)?;
+                return Ok(Value::AngleDeg(recv));
+            }
+            "rad" => {
+                check_arity(method, args, 0, span, self.source)?;
+                let deg_val = clean_zero(recv.value.to_degrees());
+                let model_expr = recv.model_expr.as_deref().map(|a| format!("to_deg({a})"));
+                return Ok(Value::AngleDeg(TrackedScalar {
+                    value: deg_val,
+                    origin: self.formula_or_loop(expr_text, line),
+                    model_expr,
+                    refs_param: recv.refs_param,
+                }));
+            }
+            _ => {}
+        }
         let (expected, model_fn) = match method {
             "abs" => (0, "abs"),
             "sqrt" => (0, "sqrt"),
@@ -217,17 +276,7 @@ impl EvalCtx<'_> {
 
         let (b_val, b_model, b_refs) = if method == "powi" {
             match &args[0] {
-                Value::Int {
-                    value, from_loop, ..
-                } => (
-                    *value as f64,
-                    if from_loop.is_some() {
-                        None
-                    } else {
-                        Some(value.to_string())
-                    },
-                    false,
-                ),
+                Value::Int { value, .. } => (*value as f64, Some(value.to_string()), false),
                 _ => {
                     return Err(self
                         .source
@@ -305,7 +354,7 @@ impl EvalCtx<'_> {
         span: Span,
     ) -> Result<Value, DslEvalError> {
         check_arity(method, args, 1, span, self.source)?;
-        let deg = expect_scalar(&args[0], arg_exprs[0].span(), self.source)?;
+        let deg = expect_into_deg(&args[0], arg_exprs[0].span(), self.source)?;
         match method {
             "turned" => {
                 p.placement = p.placement.turned(deg.value);

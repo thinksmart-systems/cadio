@@ -959,6 +959,32 @@ fn propagate_open_single_edge(
                 );
                 return Ok(true);
             }
+            if mate.parent.entity == *body_id
+                && let Some(&child_tf) = solved.get(&mate.child.entity)
+            {
+                let child_placement = child_tf.to_placement();
+                let parent_base = base_placements[body_id];
+                let reversed_kind = match mate.kind.clone() {
+                    MateKind::Distance { value } => MateKind::Distance { value: -value },
+                    other => other,
+                };
+                let reversed = AssemblyMate {
+                    id: mate.id.clone(),
+                    parent: mate.child.clone(),
+                    child: mate.parent.clone(),
+                    kind: reversed_kind,
+                };
+                let mut pair = BTreeMap::new();
+                pair.insert(mate.child.entity.clone(), child_placement);
+                pair.insert(body_id.clone(), parent_base);
+                let tree = solve_mate_tree(&pair, &[reversed])?;
+                let parent_placement = tree.placements[body_id];
+                solved.insert(
+                    body_id.clone(),
+                    RigidTransform::from_placement(parent_placement),
+                );
+                return Ok(true);
+            }
         }
     }
     Ok(false)

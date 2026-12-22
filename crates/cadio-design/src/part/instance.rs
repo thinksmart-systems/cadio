@@ -279,6 +279,36 @@ impl Part {
         self
     }
 
+    /// Assign a persisted PBR material preset to the most recently created body feature on this part.
+    pub fn with_material(mut self, material: impl Into<String>) -> Self {
+        if let Some(last) = self.last_body_feature_id() {
+            self.entity_materials.insert(last, material.into());
+        }
+        self
+    }
+
+    /// The qualified ID of the most recent body-creating or body-modifying feature, if any.
+    pub(crate) fn last_body_feature_id(&self) -> Option<String> {
+        self.features
+            .iter()
+            .rfind(|feature| {
+                !matches!(
+                    feature.command.as_str(),
+                    cadio_model::commands::DIMENSION
+                        | cadio_model::commands::DATUM_PLANE
+                        | cadio_model::commands::DATUM_AXIS
+                        | SET_CONSTRAINTS
+                        | SET_HIDDEN
+                )
+            })
+            .map(|feature| {
+                feature
+                    .target
+                    .clone()
+                    .unwrap_or_else(|| feature.id.qualified())
+            })
+    }
+
     /// Persisted per-entity material assignments declared on this part.
     pub fn entity_materials(&self) -> &BTreeMap<String, String> {
         &self.entity_materials

@@ -3,11 +3,43 @@
 use super::resolve::mirror_params;
 use super::*;
 
+/// Lower an inline `Profile::circle(radius)` to a canonical 4-arc `doc.create_profile`
+/// [`SweepSourceRecipe`] accepted by both `cadio-design` and `cadio-app` sweep replay.
+pub(crate) fn circle_sweep_source_recipe(radius: f64) -> SweepSourceRecipe {
+    let d = radius * std::f64::consts::FRAC_1_SQRT_2;
+    let extruded = crate::sketch::Sketch::on(crate::sketch::Plane::XY)
+        .closed_loop([[radius, 0.0], [0.0, radius], [-radius, 0.0], [0.0, -radius]])
+        .arc(0, [d, d])
+        .arc(1, [-d, d])
+        .arc(2, [-d, -d])
+        .arc(3, [d, -d])
+        .extrude(0.5, 0.5);
+    SweepSourceRecipe {
+        command: CREATE_PROFILE.to_owned(),
+        params: serde_json::to_value(extruded.profile_params()).unwrap_or(Value::Null),
+    }
+}
+
 impl Part {
     /// Extrude a centered rectangular box on the XY plane (`doc.create_body`).
     #[track_caller]
-    pub fn box_(self, id: &str, width: f64, height: f64, below: f64, above: f64) -> Self {
-        self.push_command(id, body_command(width, height, below, above))
+    pub fn box_(
+        self,
+        id: &str,
+        width: impl IntoMm,
+        height: impl IntoMm,
+        below: impl IntoMm,
+        above: impl IntoMm,
+    ) -> Self {
+        self.push_command(
+            id,
+            body_command(
+                width.into_mm(),
+                height.into_mm(),
+                below.into_mm(),
+                above.into_mm(),
+            ),
+        )
     }
 
     /// Extrude a centered rectangular box on `plane` (`xy`, `xz`, `yz`, or a datum plane name).
@@ -16,18 +48,18 @@ impl Part {
         self,
         id: &str,
         plane: &str,
-        width: f64,
-        height: f64,
-        below: f64,
-        above: f64,
+        width: impl IntoMm,
+        height: impl IntoMm,
+        below: impl IntoMm,
+        above: impl IntoMm,
     ) -> Self {
         self.push_body_params(
             id,
             CreateBodyParams {
-                width,
-                height,
-                below,
-                above,
+                width: width.into_mm(),
+                height: height.into_mm(),
+                below: below.into_mm(),
+                above: above.into_mm(),
                 name: None,
                 plane: Some(plane.to_owned()),
             },
@@ -40,18 +72,18 @@ impl Part {
         self,
         id: &str,
         name: &str,
-        width: f64,
-        height: f64,
-        below: f64,
-        above: f64,
+        width: impl IntoMm,
+        height: impl IntoMm,
+        below: impl IntoMm,
+        above: impl IntoMm,
     ) -> Self {
         self.push_command(
             id,
             Command::CreateBody(CreateBodyParams {
-                width,
-                height,
-                below,
-                above,
+                width: width.into_mm(),
+                height: height.into_mm(),
+                below: below.into_mm(),
+                above: above.into_mm(),
                 name: Some(name.to_owned()),
                 plane: None,
             }),
@@ -66,18 +98,18 @@ impl Part {
         id: &str,
         plane: &str,
         name: &str,
-        width: f64,
-        height: f64,
-        below: f64,
-        above: f64,
+        width: impl IntoMm,
+        height: impl IntoMm,
+        below: impl IntoMm,
+        above: impl IntoMm,
     ) -> Self {
         self.push_body_params(
             id,
             CreateBodyParams {
-                width,
-                height,
-                below,
-                above,
+                width: width.into_mm(),
+                height: height.into_mm(),
+                below: below.into_mm(),
+                above: above.into_mm(),
                 name: Some(name.to_owned()),
                 plane: Some(plane.to_owned()),
             },
@@ -86,10 +118,10 @@ impl Part {
 
     /// Create a solid cylinder centered at the origin (`doc.create_cylinder`).
     #[track_caller]
-    pub fn cylinder(self, id: &str, radius: f64, height: f64) -> Self {
+    pub fn cylinder(self, id: &str, radius: impl IntoMm, height: impl IntoMm) -> Self {
         let params = CylinderParams {
-            radius,
-            height,
+            radius: radius.into_mm(),
+            height: height.into_mm(),
             name: None,
         };
         self.push_infallible(id, CREATE_CYLINDER, params.to_json(), None)
@@ -97,21 +129,50 @@ impl Part {
 
     /// Create a named solid cylinder centered at the origin (`doc.create_cylinder`).
     #[track_caller]
-    pub fn cylinder_named(self, id: &str, name: &str, radius: f64, height: f64) -> Self {
+    pub fn cylinder_named(
+        self,
+        id: &str,
+        name: &str,
+        radius: impl IntoMm,
+        height: impl IntoMm,
+    ) -> Self {
         let params = CylinderParams {
-            radius,
-            height,
+            radius: radius.into_mm(),
+            height: height.into_mm(),
             name: Some(name.to_owned()),
         };
         self.push_infallible(id, CREATE_CYLINDER, params.to_json(), None)
     }
 
+    /// Create a hollow cylindrical tube centered at the origin with `outer_radius`,
+    /// `inner_radius`, and `height`.
+    ///
+    /// Lowers to an outer cylinder (`{id}__od`), an extended inner bore cylinder (`{id}__id`),
+    /// and a boolean difference carrying `id`.
+    #[track_caller]
+    pub fn tube(
+        self,
+        id: &str,
+        outer_radius: impl IntoMm,
+        inner_radius: impl IntoMm,
+        height: impl IntoMm,
+    ) -> Self {
+        let od = outer_radius.into_mm();
+        let id_inner = inner_radius.into_mm();
+        let h = height.into_mm();
+        let od_id = format!("{id}__od");
+        let id_id = format!("{id}__id");
+        self.cylinder(&od_id, od, h)
+            .cylinder(&id_id, id_inner, h + 2.0)
+            .subtract(id, &od_id, &id_id)
+    }
+
     /// Create a solid ring torus centered at the origin in the XY plane (`doc.torus`).
     #[track_caller]
-    pub fn torus(self, id: &str, major_radius: f64, minor_radius: f64) -> Self {
+    pub fn torus(self, id: &str, major_radius: impl IntoMm, minor_radius: impl IntoMm) -> Self {
         let params = TorusParams {
-            major_radius,
-            minor_radius,
+            major_radius: major_radius.into_mm(),
+            minor_radius: minor_radius.into_mm(),
             name: None,
         };
         self.push_infallible(id, TORUS, params.to_json(), None)
@@ -119,10 +180,16 @@ impl Part {
 
     /// Create a named solid ring torus centered at the origin in the XY plane (`doc.torus`).
     #[track_caller]
-    pub fn torus_named(self, id: &str, name: &str, major_radius: f64, minor_radius: f64) -> Self {
+    pub fn torus_named(
+        self,
+        id: &str,
+        name: &str,
+        major_radius: impl IntoMm,
+        minor_radius: impl IntoMm,
+    ) -> Self {
         let params = TorusParams {
-            major_radius,
-            minor_radius,
+            major_radius: major_radius.into_mm(),
+            minor_radius: minor_radius.into_mm(),
             name: Some(name.to_owned()),
         };
         self.push_infallible(id, TORUS, params.to_json(), None)
@@ -130,11 +197,17 @@ impl Part {
 
     /// Create an extruded rounded slot on the XY plane (`doc.create_slot`).
     #[track_caller]
-    pub fn slot(self, id: &str, length: f64, width: f64, height: f64) -> Self {
+    pub fn slot(
+        self,
+        id: &str,
+        length: impl IntoMm,
+        width: impl IntoMm,
+        height: impl IntoMm,
+    ) -> Self {
         let params = SlotParams {
-            length,
-            width,
-            height,
+            length: length.into_mm(),
+            width: width.into_mm(),
+            height: height.into_mm(),
             plane: None,
             name: None,
         };
@@ -143,11 +216,18 @@ impl Part {
 
     /// Create an extruded rounded slot on `plane` (`xy`, `xz`, `yz`).
     #[track_caller]
-    pub fn slot_on(self, id: &str, plane: &str, length: f64, width: f64, height: f64) -> Self {
+    pub fn slot_on(
+        self,
+        id: &str,
+        plane: &str,
+        length: impl IntoMm,
+        width: impl IntoMm,
+        height: impl IntoMm,
+    ) -> Self {
         let params = SlotParams {
-            length,
-            width,
-            height,
+            length: length.into_mm(),
+            width: width.into_mm(),
+            height: height.into_mm(),
             plane: Some(plane.to_owned()),
             name: None,
         };
@@ -156,11 +236,18 @@ impl Part {
 
     /// Create a named extruded rounded slot on the XY plane (`doc.create_slot`).
     #[track_caller]
-    pub fn slot_named(self, id: &str, name: &str, length: f64, width: f64, height: f64) -> Self {
+    pub fn slot_named(
+        self,
+        id: &str,
+        name: &str,
+        length: impl IntoMm,
+        width: impl IntoMm,
+        height: impl IntoMm,
+    ) -> Self {
         let params = SlotParams {
-            length,
-            width,
-            height,
+            length: length.into_mm(),
+            width: width.into_mm(),
+            height: height.into_mm(),
             plane: None,
             name: Some(name.to_owned()),
         };
@@ -174,14 +261,14 @@ impl Part {
         id: &str,
         plane: &str,
         name: &str,
-        length: f64,
-        width: f64,
-        height: f64,
+        length: impl IntoMm,
+        width: impl IntoMm,
+        height: impl IntoMm,
     ) -> Self {
         let params = SlotParams {
-            length,
-            width,
-            height,
+            length: length.into_mm(),
+            width: width.into_mm(),
+            height: height.into_mm(),
             plane: Some(plane.to_owned()),
             name: Some(name.to_owned()),
         };
@@ -190,12 +277,19 @@ impl Part {
 
     /// Revolve an annular ring profile 360° about the Z axis (`doc.revolve`).
     #[track_caller]
-    pub fn revolve(self, id: &str, inner: f64, outer: f64, top: f64, height: f64) -> Self {
+    pub fn revolve(
+        self,
+        id: &str,
+        inner: impl IntoMm,
+        outer: impl IntoMm,
+        top: impl IntoMm,
+        height: impl IntoMm,
+    ) -> Self {
         let params = RevolveParams {
-            inner,
-            outer,
-            top,
-            height,
+            inner: inner.into_mm(),
+            outer: outer.into_mm(),
+            top: top.into_mm(),
+            height: height.into_mm(),
             axis: "z".to_owned(),
             angle: 360.0,
             name: None,
@@ -209,16 +303,16 @@ impl Part {
         self,
         id: &str,
         name: &str,
-        inner: f64,
-        outer: f64,
-        top: f64,
-        height: f64,
+        inner: impl IntoMm,
+        outer: impl IntoMm,
+        top: impl IntoMm,
+        height: impl IntoMm,
     ) -> Self {
         let params = RevolveParams {
-            inner,
-            outer,
-            top,
-            height,
+            inner: inner.into_mm(),
+            outer: outer.into_mm(),
+            top: top.into_mm(),
+            height: height.into_mm(),
             axis: "z".to_owned(),
             angle: 360.0,
             name: Some(name.to_owned()),
@@ -233,20 +327,20 @@ impl Part {
         self,
         id: &str,
         axis: &str,
-        angle: f64,
-        inner: f64,
-        outer: f64,
-        top: f64,
-        height: f64,
+        angle: impl IntoDeg,
+        inner: impl IntoMm,
+        outer: impl IntoMm,
+        top: impl IntoMm,
+        height: impl IntoMm,
         name: Option<&str>,
     ) -> Self {
         let params = RevolveParams {
-            inner,
-            outer,
-            top,
-            height,
+            inner: inner.into_mm(),
+            outer: outer.into_mm(),
+            top: top.into_mm(),
+            height: height.into_mm(),
             axis: axis.to_owned(),
-            angle,
+            angle: angle.into_deg(),
             name: name.map(ToOwned::to_owned),
         };
         self.push_infallible(id, REVOLVE, params.to_json(), None)
@@ -254,35 +348,42 @@ impl Part {
 
     /// Cut a centered circular through hole through `target` (`doc.cut_hole`).
     #[track_caller]
-    pub fn cut_hole(self, id: &str, target: &str, radius: f64) -> Self {
+    pub fn cut_hole(self, id: &str, target: &str, radius: impl IntoMm) -> Self {
         let qualified = self.resolve(target);
         let params = json!({
             "id": qualified,
-            "radius": radius,
+            "radius": radius.into_mm(),
         });
         self.push_infallible(id, CUT_HOLE, params, Some(qualified))
     }
 
     /// Cut a circular through hole at `(x, y)` through `target` (`doc.cut_hole`).
     #[track_caller]
-    pub fn cut_hole_at(self, id: &str, target: &str, x: f64, y: f64, radius: f64) -> Self {
+    pub fn cut_hole_at(
+        self,
+        id: &str,
+        target: &str,
+        x: impl IntoMm,
+        y: impl IntoMm,
+        radius: impl IntoMm,
+    ) -> Self {
         let qualified = self.resolve(target);
         let params = json!({
             "id": qualified,
-            "radius": radius,
-            "hole_x": x,
-            "hole_y": y,
+            "radius": radius.into_mm(),
+            "hole_x": x.into_mm(),
+            "hole_y": y.into_mm(),
         });
         self.push_infallible(id, CUT_HOLE, params, Some(qualified))
     }
 
     /// Round all vertical edges of `target` (`doc.fillet`).
     #[track_caller]
-    pub fn fillet(self, id: &str, target: &str, radius: f64) -> Self {
+    pub fn fillet(self, id: &str, target: &str, radius: impl IntoMm) -> Self {
         let qualified = self.resolve(target);
         self.push_command(
             id,
-            Command::Fillet(FilletParams::new(qualified, None, radius)),
+            Command::Fillet(FilletParams::new(qualified, None, radius.into_mm())),
         )
     }
 
@@ -293,7 +394,7 @@ impl Part {
         id: &str,
         target: &str,
         edges: impl IntoIterator<Item = usize>,
-        radius: f64,
+        radius: impl IntoMm,
     ) -> Self {
         let qualified = self.resolve(target);
         self.push_command(
@@ -301,14 +402,20 @@ impl Part {
             Command::Fillet(FilletParams::new(
                 qualified,
                 Some(edges.into_iter().collect()),
-                radius,
+                radius.into_mm(),
             )),
         )
     }
 
     /// Round a tangent chain starting from `seed_edge` on `target` (`doc.fillet`).
     #[track_caller]
-    pub fn fillet_chain(self, id: &str, target: &str, seed_edge: usize, radius: f64) -> Self {
+    pub fn fillet_chain(
+        self,
+        id: &str,
+        target: &str,
+        seed_edge: usize,
+        radius: impl IntoMm,
+    ) -> Self {
         let qualified = self.resolve(target);
         self.push_command(
             id,
@@ -316,7 +423,7 @@ impl Part {
                 id: qualified,
                 seed_edge: Some(seed_edge),
                 tangent_chain: true,
-                radius,
+                radius: radius.into_mm(),
                 ..Default::default()
             }),
         )
@@ -329,7 +436,7 @@ impl Part {
         id: &str,
         target: &str,
         edges: impl IntoIterator<Item = usize>,
-        chordal_width: f64,
+        chordal_width: impl IntoMm,
     ) -> Self {
         let qualified = self.resolve(target);
         self.push_command(
@@ -337,7 +444,7 @@ impl Part {
             Command::Fillet(FilletParams {
                 id: qualified,
                 edges: Some(edges.into_iter().collect()),
-                chordal_width: Some(chordal_width),
+                chordal_width: Some(chordal_width.into_mm()),
                 ..Default::default()
             }),
         )
@@ -351,7 +458,7 @@ impl Part {
         target: &str,
         edges: impl IntoIterator<Item = usize>,
         keep_edges: impl IntoIterator<Item = usize>,
-        radius: f64,
+        radius: impl IntoMm,
         mode: OverflowMode,
     ) -> Self {
         let qualified = self.resolve(target);
@@ -362,7 +469,7 @@ impl Part {
                 edges: Some(edges.into_iter().collect()),
                 keep_edges: Some(keep_edges.into_iter().collect()),
                 overflow_mode: Some(mode),
-                radius,
+                radius: radius.into_mm(),
                 ..Default::default()
             }),
         )
@@ -393,12 +500,12 @@ impl Part {
 
     /// Create a named construction datum plane offset from `plane` (`xy`, `xz`, `yz`, or another datum plane) (`doc.create_datum_plane`).
     #[track_caller]
-    pub fn datum_plane(self, id: &str, plane: &str, offset: f64) -> Self {
+    pub fn datum_plane(self, id: &str, plane: &str, offset: impl IntoMm) -> Self {
         self.push_command(
             id,
             Command::DatumPlane(DatumPlaneParams {
                 plane: Some(plane.to_owned()),
-                offset,
+                offset: offset.into_mm(),
                 ..Default::default()
             }),
         )
@@ -406,13 +513,13 @@ impl Part {
 
     /// Create a construction datum plane with an explicit display `name` (`doc.create_datum_plane`).
     #[track_caller]
-    pub fn datum_plane_named(self, id: &str, name: &str, plane: &str, offset: f64) -> Self {
+    pub fn datum_plane_named(self, id: &str, name: &str, plane: &str, offset: impl IntoMm) -> Self {
         self.push_command(
             id,
             Command::DatumPlane(DatumPlaneParams {
                 name: Some(name.to_owned()),
                 plane: Some(plane.to_owned()),
-                offset,
+                offset: offset.into_mm(),
                 ..Default::default()
             }),
         )
@@ -682,7 +789,12 @@ impl Part {
 
     /// Sweep `profile` along `spine` (`doc.sweep`).
     #[track_caller]
-    pub fn sweep(self, id: &str, profile: &str, spine: impl IntoSweepPath) -> Self {
+    pub fn sweep(
+        self,
+        id: &str,
+        profile: impl IntoSweepProfile,
+        spine: impl IntoSweepPath,
+    ) -> Self {
         self.sweep_with(id, profile, spine, SweepOptions::default())
     }
 
@@ -691,11 +803,16 @@ impl Part {
     pub fn sweep_with(
         self,
         id: &str,
-        profile: &str,
+        profile: impl IntoSweepProfile,
         spine: impl IntoSweepPath,
         options: SweepOptions,
     ) -> Self {
-        let qualified = self.resolve(profile);
+        let (profile_id, source) = match profile.into_sweep_profile() {
+            SweepProfileInput::Feature(name) => (Some(self.resolve(&name)), None),
+            SweepProfileInput::Circle { radius } => {
+                (None, Some(circle_sweep_source_recipe(radius)))
+            }
+        };
         let (path, spine_curve) = match spine.into_sweep_path() {
             SweepSpineInput::Curve(curve) => (None, Some(Box::new(curve))),
             SweepSpineInput::Path(path) => (Some(path), None),
@@ -708,7 +825,8 @@ impl Part {
         self.push_command(
             id,
             Command::Sweep(SweepParams {
-                profile: Some(qualified),
+                profile: profile_id,
+                source,
                 path,
                 spine: spine_curve,
                 twist_radians,

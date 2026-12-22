@@ -202,6 +202,30 @@ impl Session {
     }
 
     /// Solve all mates buffered during deferred replay in one pass and apply solved placements.
+    pub(super) fn grounded_occurrences(&self) -> Vec<String> {
+        self.program
+            .iter()
+            .filter(|r| {
+                r.command == cadio_model::commands::OCCURRENCE
+                    && r.params
+                        .get("grounded")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+            })
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
+    pub(super) fn solve_active_mates_placements(
+        &self,
+        base: &std::collections::BTreeMap<String, cadio_model::OccurrencePlacement>,
+        mates: &[cadio_model::mate::AssemblyMate],
+    ) -> Result<cadio_model::mate::SolvedMateTree, String> {
+        let grounded = self.grounded_occurrences();
+        mate_solver::solve_assembly_mates_placements_with_grounded(base, mates, &grounded)
+            .map_err(|err| err.to_string())
+    }
+
     pub(super) fn flush_deferred_mates(&mut self) -> Result<(), String> {
         if !self.deferred_mates_pending {
             return Ok(());
@@ -216,8 +240,13 @@ impl Session {
                 .or_insert(*placement);
         }
         let active_mates = self.active_mates(&base);
-        let solved = mate_solver::solve_assembly_mates_placements(&base, &active_mates)
-            .map_err(|error| error.to_string())?;
+        let grounded = self.grounded_occurrences();
+        let solved = mate_solver::solve_assembly_mates_placements_with_grounded(
+            &base,
+            &active_mates,
+            &grounded,
+        )
+        .map_err(|error| error.to_string())?;
         let dependents = self.dependent_bodies_after_mates(&solved)?;
         self.apply_solved_placements(&solved);
         self.document.solved_mates = (!self.document.mates.is_empty()).then_some(solved);
@@ -239,8 +268,13 @@ impl Session {
                 .or_insert(*placement);
         }
         let active_mates = self.active_mates(&base);
-        let solved = mate_solver::solve_assembly_mates_placements(&base, &active_mates)
-            .map_err(|error| error.to_string())?;
+        let grounded = self.grounded_occurrences();
+        let solved = mate_solver::solve_assembly_mates_placements_with_grounded(
+            &base,
+            &active_mates,
+            &grounded,
+        )
+        .map_err(|error| error.to_string())?;
         self.apply_solved_placements(&solved);
         self.document.solved_mates = Some(solved);
         Ok(())
@@ -274,8 +308,11 @@ impl Session {
         let base = self.build_base_placements();
         let mut candidate = self.document.mates.clone();
         candidate.push(mate.clone());
-        let solved = mate_solver::solve_assembly_mates_placements(&base, &candidate)
-            .map_err(|error| error.to_string())?;
+        let grounded = self.grounded_occurrences();
+        let solved = mate_solver::solve_assembly_mates_placements_with_grounded(
+            &base, &candidate, &grounded,
+        )
+        .map_err(|error| error.to_string())?;
         let info = solved
             .mate(&mate.id)
             .cloned()
@@ -302,8 +339,11 @@ impl Session {
             .filter(|mate| mate.id != id)
             .cloned()
             .collect();
-        let solved = mate_solver::solve_assembly_mates_placements(&base, &remaining)
-            .map_err(|error| error.to_string())?;
+        let grounded = self.grounded_occurrences();
+        let solved = mate_solver::solve_assembly_mates_placements_with_grounded(
+            &base, &remaining, &grounded,
+        )
+        .map_err(|error| error.to_string())?;
         self.commit_mate_solution(base, remaining, solved)
     }
 
@@ -321,8 +361,11 @@ impl Session {
         cadio_model::mate::apply_mate_value(&mut candidate, id, value)
             .map_err(|error| error.to_string())?;
         let base = self.build_base_placements();
-        let solved = mate_solver::solve_assembly_mates_placements(&base, &candidate)
-            .map_err(|error| error.to_string())?;
+        let grounded = self.grounded_occurrences();
+        let solved = mate_solver::solve_assembly_mates_placements_with_grounded(
+            &base, &candidate, &grounded,
+        )
+        .map_err(|error| error.to_string())?;
         let info = solved
             .mate(id)
             .cloned()
@@ -363,7 +406,8 @@ impl Session {
         cadio_model::mate::apply_mate_value(&mut candidate, id, value)
             .map_err(|error| error.to_string())?;
         let base = self.build_base_placements();
-        mate_solver::solve_assembly_mates_placements(&base, &candidate)
+        let grounded = self.grounded_occurrences();
+        mate_solver::solve_assembly_mates_placements_with_grounded(&base, &candidate, &grounded)
             .map_err(|error| error.to_string())
     }
 
@@ -372,7 +416,9 @@ impl Session {
     pub fn observe_assembly_dof(&self) -> Result<mate_solver::AssemblySolveOutcome, String> {
         let base = self.build_base_placements();
         let active_mates = self.active_mates(&base);
-        mate_solver::solve_assembly_mates(&base, &active_mates).map_err(|error| error.to_string())
+        let grounded = self.grounded_occurrences();
+        mate_solver::solve_assembly_mates_with_grounded(&base, &active_mates, &grounded)
+            .map_err(|error| error.to_string())
     }
 
     /// Articulate an assembly occurrence or mate along its remaining DOF (non-mutating when
@@ -419,13 +465,15 @@ impl Session {
             }
         }
 
-        let outcome = mate_solver::drag_assembly_dof(
+        let grounded = self.grounded_occurrences();
+        let outcome = mate_solver::drag_assembly_dof_with_grounded(
             &base,
             &current,
             &active_mates,
             &params.target,
             eff_delta,
             eff_value,
+            &grounded,
         )
         .map_err(|error| error.to_string())?;
 

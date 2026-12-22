@@ -544,15 +544,15 @@ fn refuses_unsupported_rust_syntax_and_invalid_dsl_with_line_and_column() {
     assert_eq!(err_syntax.line, 1);
     assert!(err_syntax.column >= 1);
 
-    // 2. Arbitrary `if` / `while` / `struct`
-    let with_if = "use cadio_design::Part;\npub fn p() -> Part {\n    if true { return Part::new(\"p\"); }\n    Part::new(\"p\")\n}\n";
-    let err_if = eval_rust_dsl(with_if).expect_err("if expression must refuse");
-    assert_eq!(err_if.line, 3);
-    assert!(err_if.column >= 5);
+    // 2. Arbitrary `while` / `enum`
+    let with_while = "use cadio_design::Part;\npub fn p() -> Part {\n    while true { break; }\n    Part::new(\"p\")\n}\n";
+    let err_while = eval_rust_dsl(with_while).expect_err("while expression must refuse");
+    assert_eq!(err_while.line, 3);
+    assert!(err_while.column >= 5);
 
-    let with_struct = "struct Bad;\n";
-    let err_struct = eval_rust_dsl(with_struct).expect_err("struct item must refuse");
-    assert_eq!(err_struct.line, 1);
+    let with_enum = "enum Bad { A }\n";
+    let err_enum = eval_rust_dsl(with_enum).expect_err("enum item must refuse");
+    assert_eq!(err_enum.line, 1);
 
     // 3. Unsupported macro (`println!`)
     let with_macro = "use cadio_design::Part;\npub fn p() -> Part {\n    println!(\"hi\");\n    Part::new(\"p\")\n}\n";

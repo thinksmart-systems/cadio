@@ -8,7 +8,8 @@
 //! including its angles. This type carries the two a design source writes today — a translation
 //! and a turn about z, which is the rotation a panel, a board or a lid needs.
 
-use crate::unit::{Length, Millimetre};
+use crate::sketch::IntoMm;
+use crate::unit::{IntoDeg, Length, Millimetre};
 
 /// Where a part sits and which way it faces: a spin about z, a tilt about x, a roll about y, and
 /// then a translation — the same order `cadio_model::OccurrencePlacement` states.
@@ -37,26 +38,72 @@ impl Placement {
         }
     }
 
-    /// The same placement, with the part turned by `degrees` about z before it is moved.
-    pub fn turned(self, degrees: f64) -> Self {
+    /// A part shifted along X from the origin.
+    pub fn at_x(x: impl IntoMm) -> Self {
         Self {
-            turn: degrees,
+            offset: [clean_zero(x.into_mm()), 0.0, 0.0],
+            ..Self::origin()
+        }
+    }
+
+    /// A part shifted along Y from the origin.
+    pub fn at_y(y: impl IntoMm) -> Self {
+        Self {
+            offset: [0.0, clean_zero(y.into_mm()), 0.0],
+            ..Self::origin()
+        }
+    }
+
+    /// A part shifted along Z from the origin.
+    pub fn at_z(z: impl IntoMm) -> Self {
+        Self {
+            offset: [0.0, 0.0, clean_zero(z.into_mm())],
+            ..Self::origin()
+        }
+    }
+
+    /// A part shifted in the XY plane at `z = 0`.
+    pub fn at_xy(x: impl IntoMm, y: impl IntoMm) -> Self {
+        Self {
+            offset: [clean_zero(x.into_mm()), clean_zero(y.into_mm()), 0.0],
+            ..Self::origin()
+        }
+    }
+
+    /// A part placed at polar coordinates `(radius * cos(angle), radius * sin(angle), z)`.
+    pub fn polar(radius: impl IntoMm, angle: impl IntoDeg, z: impl IntoMm) -> Self {
+        let r = radius.into_mm();
+        let (sa, ca) = angle.into_deg().to_radians().sin_cos();
+        Self {
+            offset: [
+                clean_zero(r * ca),
+                clean_zero(r * sa),
+                clean_zero(z.into_mm()),
+            ],
+            ..Self::origin()
+        }
+    }
+
+    /// The same placement, with the part turned by `degrees` about z before it is moved.
+    pub fn turned(self, degrees: impl IntoDeg) -> Self {
+        Self {
+            turn: degrees.into_deg(),
             ..self
         }
     }
 
     /// The same placement, with the part tilted by `degrees` about x.
-    pub fn tilted(self, degrees: f64) -> Self {
+    pub fn tilted(self, degrees: impl IntoDeg) -> Self {
         Self {
-            tilt: degrees,
+            tilt: degrees.into_deg(),
             ..self
         }
     }
 
     /// The same placement, with the part rolled by `degrees` about y.
-    pub fn rolled(self, degrees: f64) -> Self {
+    pub fn rolled(self, degrees: impl IntoDeg) -> Self {
         Self {
-            roll: degrees,
+            roll: degrees.into_deg(),
             ..self
         }
     }
@@ -120,6 +167,7 @@ impl Placement {
             quantity: i64::from(quantity),
             assembly_path: Vec::new(),
             unit: None,
+            grounded: false,
         }
     }
 
@@ -192,6 +240,29 @@ impl Placement {
             self.offset[1] + rotated[1],
             self.offset[2] + rotated[2],
         ]
+    }
+
+    /// Apply this placement's rotation to a direction vector.
+    pub fn transform_vector(&self, vec: [f64; 3]) -> [f64; 3] {
+        mat_vec(self.rotation_matrix(), vec).map(clean_zero)
+    }
+
+    /// Inverse rigid transform such that `Placement::compose(self.inverse(), self)` is identity.
+    pub fn inverse(&self) -> Self {
+        let r = self.rotation_matrix();
+        let rt = [
+            [r[0][0], r[1][0], r[2][0]],
+            [r[0][1], r[1][1], r[2][1]],
+            [r[0][2], r[1][2], r[2][2]],
+        ];
+        let inv_t = mat_vec(rt, self.offset).map(|v| clean_zero(-v));
+        let (turn, tilt, roll) = cadio_model::OccurrencePlacement::angles_from_rotation_matrix(rt);
+        Self {
+            offset: inv_t,
+            turn: clean_zero(turn),
+            tilt: clean_zero(tilt),
+            roll: clean_zero(roll),
+        }
     }
 
     /// `Ry(roll) * Rx(tilt) * Rz(turn)`, the canonical rotation for this placement.

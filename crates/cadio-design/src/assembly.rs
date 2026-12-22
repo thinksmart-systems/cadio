@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::Location;
 
+use cadio_kernel::kinematics::solve_kinematic_assembly;
 use cadio_model::commands::{
     FIT, FitParams, MATE, MateParams, OCCURRENCE, PATTERN_CIRCULAR, PATTERN_LINEAR,
     PatternCircularParams, PatternLinearParams,
@@ -23,7 +24,7 @@ use crate::unit::{Length, Millimetre, mm};
 
 /// Leaf names count placements per parent and definition. A BOM quantity
 /// still gives one address. A pattern reserves one address per placement.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct LeafNames(BTreeMap<(String, String), usize>);
 
 impl LeafNames {
@@ -37,7 +38,7 @@ impl LeafNames {
         (format!("{parent}/{definition}#"), first)
     }
 
-    fn next_id(&mut self, parent: &str, definition: &str) -> String {
+    pub(crate) fn next_id(&mut self, parent: &str, definition: &str) -> String {
         let (prefix, n) = self.allocate(parent, definition, 1);
         format!("{prefix}{n}")
     }
@@ -86,6 +87,9 @@ impl Leaf {
             params.assembly_path = self.frames(assemblies);
             params.validate_path()?;
         }
+        params.grounded = assemblies
+            .iter()
+            .any(|a| a.grounded().iter().any(|g| g == &self.id));
         Ok(Record::new(
             self.id.clone(),
             OCCURRENCE,
@@ -209,6 +213,8 @@ pub struct Assembly {
     occurrences: Vec<Occurrence>,
     fits: Vec<Fit>,
     mates: Vec<Mate>,
+    anchors: BTreeMap<String, crate::anchor::Anchor>,
+    grounded: Vec<String>,
 }
 
 impl Assembly {
@@ -219,7 +225,77 @@ impl Assembly {
             occurrences: Vec::new(),
             fits: Vec::new(),
             mates: Vec::new(),
+            anchors: BTreeMap::new(),
+            grounded: Vec::new(),
         }
+    }
+
+    /// Named mechanical anchors declared on this assembly.
+    pub fn anchors(&self) -> &BTreeMap<String, crate::anchor::Anchor> {
+        &self.anchors
+    }
+
+    /// Look up a named mechanical anchor by ID.
+    pub fn get_anchor(&self, id: &str) -> Option<&crate::anchor::Anchor> {
+        self.anchors.get(id)
+    }
+
+    /// Occurrence entity IDs explicitly marked as grounded kinematic roots.
+    pub fn grounded(&self) -> &[String] {
+        &self.grounded
+    }
+
+    pub(crate) fn insert_anchor(&mut self, anchor: crate::anchor::Anchor) {
+        self.anchors.insert(anchor.id.clone(), anchor);
+    }
+
+    pub(crate) fn mark_grounded(&mut self, entity_id: String) {
+        if !self.grounded.iter().any(|id| id == &entity_id) {
+            self.grounded.push(entity_id);
+        }
+    }
+
+    pub(crate) fn extend_grounded(&mut self, entity_ids: impl IntoIterator<Item = String>) {
+        for entity_id in entity_ids {
+            self.mark_grounded(entity_id);
+        }
+    }
+
+    pub(crate) fn push_kinematic_mate(
+        &mut self,
+        id: String,
+        parent: TopologyAnchor,
+        child: TopologyAnchor,
+        kind: MateKind,
+        at: SourceLocation,
+    ) -> Result<(), String> {
+        let params = MateParams {
+            id,
+            parent,
+            child,
+            kind,
+        };
+        cadio_model::commands::validate_assembly(
+            MATE,
+            &serde_json::to_value(&params).map_err(|error| error.to_string())?,
+        )?;
+        if params.parent.entity == params.child.entity {
+            return Err(format!(
+                "mate `{}` cannot mate `{}` to itself",
+                params.id, params.parent.entity
+            ));
+        }
+        if self.mates.iter().any(|m| m.id == params.id) {
+            return Err(cadio_model::MateError::DuplicateMateId { id: params.id }.to_string());
+        }
+        self.mates.push(Mate {
+            id: params.id,
+            parent: params.parent,
+            child: params.child,
+            kind: params.kind,
+            at,
+        });
+        Ok(())
     }
 
     /// The assembly's name, which qualifies the records it writes.
@@ -282,7 +358,7 @@ impl Assembly {
             )?;
         }
         let mut sources = Vec::new();
-        if unit.fits.is_empty() && unit.mates.is_empty() {
+        if unit.fits.is_empty() && unit.mates.is_empty() && unit.grounded.is_empty() {
             return Ok((self, sources));
         }
 
@@ -300,13 +376,23 @@ impl Assembly {
                 targets.insert(child, vec![id]);
             }
         }
+        for grounded_id in &unit.grounded {
+            if let Some(mapped) = targets
+                .get(grounded_id)
+                .or_else(|| targets.get(&format!("{}/{grounded_id}", unit.name)))
+            {
+                for id in mapped {
+                    self.mark_grounded(id.clone());
+                }
+            }
+        }
         let mounted = MountedRules::resolve(unit, &targets)?;
         for (index, fit) in mounted.fits {
             self = self.fit(&fit.a, &fit.b, mm(fit.declared), mm(fit.tolerance))?;
             sources.push(index);
         }
         for (_, mate) in mounted.mates {
-            self = self.mate(&mate.id, mate.parent, mate.child, mate.kind)?;
+            self.push_kinematic_mate(mate.id, mate.parent, mate.child, mate.kind, mate.at)?;
         }
         Ok((self, sources))
     }
@@ -426,16 +512,28 @@ impl Assembly {
         let mut all_mates: Vec<AssemblyMate> =
             self.mates.iter().map(Mate::to_assembly_mate).collect();
         all_mates.push(candidate);
-        let mut dummy_base = BTreeMap::new();
-        for m in &all_mates {
-            dummy_base
-                .entry(m.parent.entity.clone())
-                .or_insert_with(OccurrencePlacement::at_origin);
-            dummy_base
-                .entry(m.child.entity.clone())
-                .or_insert_with(OccurrencePlacement::at_origin);
+        if all_mates.iter().all(|m| !m.kind.is_free()) {
+            let mut dummy_base = BTreeMap::new();
+            for m in &all_mates {
+                dummy_base
+                    .entry(m.parent.entity.clone())
+                    .or_insert_with(OccurrencePlacement::at_origin);
+                dummy_base
+                    .entry(m.child.entity.clone())
+                    .or_insert_with(OccurrencePlacement::at_origin);
+            }
+            solve_mate_tree(&dummy_base, &all_mates).map_err(|error| error.to_string())?;
+        } else {
+            if params.parent.entity == params.child.entity {
+                return Err(format!(
+                    "mate `{}` cannot mate `{}` to itself",
+                    params.id, params.parent.entity
+                ));
+            }
+            if self.mates.iter().any(|m| m.id == params.id) {
+                return Err(cadio_model::MateError::DuplicateMateId { id: params.id }.to_string());
+            }
         }
-        solve_mate_tree(&dummy_base, &all_mates).map_err(|error| error.to_string())?;
         self.mates.push(Mate {
             id: params.id,
             parent: params.parent,
@@ -835,7 +933,21 @@ fn solve_leaves_with_mates(
         return Ok(BTreeMap::new());
     }
 
-    let solved = solve_mate_tree(&base_placements, &resolvable).map_err(|err| err.to_string())?;
+    let mut grounded = Vec::new();
+    for asm in assemblies {
+        for raw in asm.grounded() {
+            let resolved = resolve_leaf_entity(leaves, raw);
+            if base_placements.contains_key(&resolved) && !grounded.contains(&resolved) {
+                grounded.push(resolved);
+            }
+        }
+    }
+    if !grounded.is_empty() {
+        seed_ungrounded_components(&resolvable, &mut grounded);
+    }
+
+    let solved = solve_kinematic_assembly(&base_placements, &resolvable, &grounded)
+        .map_err(|err| err.to_string())?;
     for leaf in leaves.iter_mut() {
         if let Some(&placement) = solved.placements.get(&leaf.id) {
             leaf.placement = Placement::from_occurrence_placement(placement);
@@ -850,6 +962,67 @@ fn solve_leaves_with_mates(
         .map(|info| (info.child_entity, info.id))
         .collect();
     Ok(driven_by)
+}
+
+fn seed_ungrounded_components(mates: &[AssemblyMate], grounded: &mut Vec<String>) {
+    let mut in_degree: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut undirected: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for m in mates {
+        let p = m.parent.entity.as_str();
+        let c = m.child.entity.as_str();
+        in_degree.entry(p).or_insert(0);
+        *in_degree.entry(c).or_insert(0) += 1;
+        undirected.entry(p).or_default().push(c);
+        undirected.entry(c).or_default().push(p);
+    }
+
+    let explicit: BTreeSet<String> = grounded.iter().cloned().collect();
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut extra: Vec<String> = Vec::new();
+    for &start in undirected.keys() {
+        if !visited.insert(start) {
+            continue;
+        }
+        let mut comp = vec![start];
+        let mut idx = 0;
+        while idx < comp.len() {
+            let node = comp[idx];
+            idx += 1;
+            if let Some(neighbors) = undirected.get(node) {
+                for &next in neighbors {
+                    if visited.insert(next) {
+                        comp.push(next);
+                    }
+                }
+            }
+        }
+        if comp.iter().any(|&n| explicit.contains(n)) {
+            continue;
+        }
+        let mut comp_roots: Vec<&str> = comp
+            .iter()
+            .copied()
+            .filter(|n| in_degree.get(n).copied().unwrap_or(0) == 0)
+            .collect();
+        comp_roots.sort_unstable();
+        if comp_roots.is_empty() {
+            let comp_set: BTreeSet<&str> = comp.iter().copied().collect();
+            let chosen = mates
+                .iter()
+                .find_map(|m| comp_set.get(m.parent.entity.as_str()).copied())
+                .or_else(|| comp.iter().copied().min());
+            if let Some(root) = chosen {
+                extra.push(root.to_owned());
+            }
+        } else {
+            extra.extend(comp_roots.into_iter().map(str::to_owned));
+        }
+    }
+    for id in extra {
+        if !grounded.contains(&id) {
+            grounded.push(id);
+        }
+    }
 }
 
 pub(crate) fn resolve_leaf_entity(leaves: &[Leaf], entity: &str) -> String {

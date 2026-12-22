@@ -730,8 +730,7 @@ impl Session {
             .filter(|m| base.contains_key(&m.parent.entity) && base.contains_key(&m.child.entity))
             .cloned()
             .collect();
-        let solved = mate_solver::solve_assembly_mates_placements(&base, &active_mates)
-            .map_err(|err| err.to_string())?;
+        let solved = self.solve_active_mates_placements(&base, &active_mates)?;
         let dependents = self.dependent_bodies_after_mates(&solved)?;
         for (feat_id, placement) in base {
             self.document
@@ -963,10 +962,7 @@ impl Session {
                 })
                 .cloned()
                 .collect();
-            Some(
-                mate_solver::solve_assembly_mates_placements(&base, &active_mates)
-                    .map_err(|err| err.to_string())?,
-            )
+            Some(self.solve_active_mates_placements(&base, &active_mates)?)
         } else {
             None
         };
