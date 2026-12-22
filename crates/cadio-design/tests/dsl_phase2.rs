@@ -1391,4 +1391,35 @@ pub fn rig() -> Assembly {
         "parent arm expected at z=10 to meet grounded child, got z={:.4}",
         arm.z
     );
+
+    // Distance mate with grounded child must negate signed distance when solving parent.
+    let dist_source = r#"
+use cadio_design::prelude::*;
+
+pub fn plate() -> Part {
+    Part::new("plate").box_("body", 10.0.mm(), 10.0.mm(), 2.0.mm(), 2.0.mm())
+}
+
+pub fn cap() -> Part {
+    Part::new("cap").box_("body", 10.0.mm(), 10.0.mm(), 2.0.mm(), 2.0.mm())
+}
+
+pub fn stack() -> Assembly {
+    Assembly::build("stack", |asm| {
+        let p = asm.place(plate, Placement::origin());
+        let c = asm.place(cap, Placement::at_z(10.0.mm())).grounded();
+        asm.mate("gap", p.origin(), c.origin(), MateKind::Distance { value: 5.0 });
+    })
+}
+"#;
+    let dist_eval = eval_rust_dsl(dist_source)
+        .expect("distance mate with grounded child must invert distance sign for parent");
+    let plate = find_occurrence(&dist_eval.document, "stack/plate#1");
+    let cap = find_occurrence(&dist_eval.document, "stack/cap#1");
+    assert!((cap.z - 10.0).abs() < 1e-4);
+    assert!(
+        (plate.z - 5.0).abs() < 1e-4,
+        "parent plate expected at z=5 (10 - 5), got z={:.4}",
+        plate.z
+    );
 }

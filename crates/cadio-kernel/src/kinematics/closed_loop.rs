@@ -964,11 +964,15 @@ fn propagate_open_single_edge(
             {
                 let child_placement = child_tf.to_placement();
                 let parent_base = base_placements[body_id];
+                let reversed_kind = match mate.kind.clone() {
+                    MateKind::Distance { value } => MateKind::Distance { value: -value },
+                    other => other,
+                };
                 let reversed = AssemblyMate {
                     id: mate.id.clone(),
                     parent: mate.child.clone(),
                     child: mate.parent.clone(),
-                    kind: mate.kind.clone(),
+                    kind: reversed_kind,
                 };
                 let mut pair = BTreeMap::new();
                 pair.insert(mate.child.entity.clone(), child_placement);

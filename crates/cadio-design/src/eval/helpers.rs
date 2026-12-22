@@ -664,14 +664,14 @@ impl EvalCtx<'_> {
             Value::CircleProfile(radius) => {
                 let neg_radius = TrackedScalar {
                     value: clean_zero(-radius.value),
-                    origin: radius.origin.clone(),
+                    origin: self.formula_or_loop("-radius".to_owned(), line),
                     model_expr: radius.model_expr.as_deref().map(|e| format!("-({e})")),
                     refs_param: radius.refs_param,
                 };
                 let diag_val = clean_zero(radius.value * std::f64::consts::FRAC_1_SQRT_2);
                 let pos_diag = TrackedScalar {
                     value: diag_val,
-                    origin: radius.origin.clone(),
+                    origin: self.formula_or_loop("radius / sqrt(2)".to_owned(), line),
                     model_expr: radius
                         .model_expr
                         .as_deref()
@@ -680,7 +680,7 @@ impl EvalCtx<'_> {
                 };
                 let neg_diag = TrackedScalar {
                     value: clean_zero(-diag_val),
-                    origin: radius.origin.clone(),
+                    origin: self.formula_or_loop("-(radius / sqrt(2))".to_owned(), line),
                     model_expr: radius
                         .model_expr
                         .as_deref()
