@@ -367,6 +367,7 @@ pub(super) fn overlay(w: Window) -> View {
     let range_start = signal(0.0_f64);
     let range_end = signal(100.0_f64);
     let range_key: Signal<Option<(MotionKind, String)>> = signal(None);
+    let value_sync_key: Signal<Option<(u64, MotionKind, String)>> = signal(None);
     let current_value = signal(0.0_f64);
     let active_target: Signal<Option<MotionTarget>> = signal(None);
     let playing = signal(false);
@@ -392,6 +393,7 @@ pub(super) fn overlay(w: Window) -> View {
                     playing.set(false);
                 }
                 active_target.set(None);
+                value_sync_key.set(None);
                 return view();
             }
             let t = w.colors();
@@ -428,7 +430,15 @@ pub(super) fn overlay(w: Window) -> View {
                 range_start.set(current_target.default_range.0);
                 range_end.set(current_target.default_range.1);
             }
-            current_value.set(current_target.value);
+            let sync_key = (
+                w.changed.get_untracked(),
+                current_target.kind,
+                current_target.name.clone(),
+            );
+            if value_sync_key.get_untracked().as_ref() != Some(&sync_key) {
+                value_sync_key.set(Some(sync_key));
+                current_value.set(current_target.value);
+            }
             active_target.set(Some(current_target.clone()));
 
             let start = range_start.get();

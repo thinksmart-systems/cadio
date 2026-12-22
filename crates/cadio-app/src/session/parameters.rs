@@ -691,9 +691,14 @@ impl Session {
             }
         }
         if changed_records.is_empty() {
+            let changed = self.document.parameters != mini_doc.parameters;
             self.document.parameters = mini_doc.parameters;
             self.document.evaluated_parameters = eval_params;
             self.document.evaluated_bindings = eval_bindings;
+            if changed {
+                self.dirty = true;
+                self.revision = self.revision.wrapping_add(1);
+            }
             return Ok(true);
         }
         self.apply_fast_record_updates(
@@ -1011,6 +1016,10 @@ impl Session {
         self.document.active_configuration = active_configuration;
         self.document.evaluated_parameters = eval_params.clone();
         self.document.evaluated_bindings = eval_bindings.clone();
+        if !record_undo {
+            self.dirty = true;
+            self.revision = self.revision.wrapping_add(1);
+        }
         self.pending = None;
         self.invalidate_caches();
         Ok(true)
