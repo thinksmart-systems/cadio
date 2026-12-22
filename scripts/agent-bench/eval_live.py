@@ -131,8 +131,16 @@ def run_live_trial(
     remaining_budget_usd: float,
 ) -> tuple[dict[str, Any], float]:
     work_dir = Path(tempfile.mkdtemp(prefix=f"cadio-live-{task['id']}-"))
-    allow_paths = [str(repo_root), str(work_dir)]
-    fixture_abs = str((repo_root / task["fixture_path"]).resolve()) if task.get("fixture_path") else None
+    # Isolate writable fixtures inside `work_dir` and confine MCP allow-paths to `work_dir`
+    # so a live model calling `doc.save({})` can never mutate frozen repository fixtures.
+    allow_paths = [str(work_dir)]
+    fixture_abs: str | None = None
+    if task.get("fixture_path"):
+        src_fixture = (repo_root / task["fixture_path"]).resolve()
+        dst_fixture = work_dir / task["fixture_path"]
+        dst_fixture.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_fixture, dst_fixture)
+        fixture_abs = str(dst_fixture)
 
     start = time.perf_counter()
     client: scorer.McpClient | None = None
@@ -224,14 +232,70 @@ def run_live_trial(
             c_tok = int(usage.get("completion_tokens", 0))
             total_tokens += int(usage.get("total_tokens", p_tok + c_tok))
             spent_usd += estimate_cost_usd(p_tok, c_tok, usd_per_1k_in, usd_per_1k_out)
-            msg = reply["choices"][0]["message"]
+            choice = reply["choices"][0]
+            msg = choice["message"]
             messages.append(msg)
             tool_calls = msg.get("tool_calls") or []
+            if choice.get("finish_reason") == "length" and tool_calls:
+                budget_stopped = True
+                elapsed_ms = (time.perf_counter() - start) * 1000.0
+                return (
+                    {
+                        "task_id": task["id"],
+                        "channel": channel,
+                        "attempt": attempt,
+                        "status": "truncated_completion",
+                        "passed": False,
+                        "timed_out": False,
+                        "refused": False,
+                        "correct_refusal": False,
+                        "false_pass": False,
+                        "missing_check": True,
+                        "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+                        "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+                        "human_interventions": 0,
+                        "turns": turns,
+                        "tokens": total_tokens,
+                        "estimated_cost_usd": round(spent_usd, 4),
+                        "budget_stopped": True,
+                        "elapsed_ms": round(elapsed_ms, 2),
+                        "checks": {},
+                    },
+                    spent_usd,
+                )
             if not tool_calls:
                 break
             for tc in tool_calls:
                 tool_name = tc["function"]["name"].replace("__", ".")
-                args = json.loads(tc["function"].get("arguments") or "{}")
+                try:
+                    args = json.loads(tc["function"].get("arguments") or "{}")
+                except json.JSONDecodeError as exc:
+                    elapsed_ms = (time.perf_counter() - start) * 1000.0
+                    return (
+                        {
+                            "task_id": task["id"],
+                            "channel": channel,
+                            "attempt": attempt,
+                            "status": "truncated_completion",
+                            "passed": False,
+                            "timed_out": False,
+                            "refused": False,
+                            "correct_refusal": False,
+                            "false_pass": False,
+                            "missing_check": True,
+                            "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+                            "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+                            "human_interventions": 0,
+                            "turns": turns,
+                            "tokens": total_tokens,
+                            "estimated_cost_usd": round(spent_usd, 4),
+                            "budget_stopped": True,
+                            "elapsed_ms": round(elapsed_ms, 2),
+                            "error": f"malformed tool arguments: {exc}",
+                            "checks": {},
+                        },
+                        spent_usd,
+                    )
                 is_err, sc, _ = client.call_tool(tool_name, args)
                 if is_err:
                     refusals_seen.append(
