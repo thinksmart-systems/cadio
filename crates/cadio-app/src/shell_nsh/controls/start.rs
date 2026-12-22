@@ -107,21 +107,117 @@ pub(super) fn page(w: Window) -> View {
     let entry = |item: View, hint: &str| {
         item.w_full()
             .h(px(47.))
+            .overflow_hidden()
             .justify_start()
             .gap(px(10.))
             .px(px(5.))
             .bg(crate::theme::nsh::card)
             .border_b(px(1.))
             .border_color(crate::theme::nsh::border)
-            .child(view().flex_1())
+            .child(view().flex_1().min_w(px(0.)))
             .child(
                 text(format!("{hint}    ›"))
+                    .flex_shrink_0()
                     .text_size(px(t.text_caption))
                     .text_color(crate::theme::nsh::dim),
             )
     };
+    let recent_entry = |i: usize, name: &str, path: &str| {
+        let handle_name = format!("start:recent:{i}");
+        let params = json!({"path": path});
+        let action = use_button_parts(ButtonPartsConfig::new(
+            format!("cadio.{handle_name}"),
+            name.to_owned(),
+            {
+                let p = params.clone();
+                move || w.run("ui.open_tab", p.clone())
+            },
+        ));
+        let item = row()
+            .w_full()
+            .h(px(47.))
+            .overflow_hidden()
+            .items_center()
+            .gap(px(10.))
+            .px(px(5.))
+            .bg(crate::theme::nsh::card)
+            .border_b(px(1.))
+            .border_color(crate::theme::nsh::border)
+            .hover(|v| v.bg(crate::theme::nsh::secondary))
+            .tooltip(tooltip_text(t, path.to_owned()))
+            .child(
+                text(name.to_owned())
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(t.text_body))
+                    .text_color(crate::theme::nsh::foreground),
+            )
+            .child(
+                text("›")
+                    .flex_shrink_0()
+                    .text_size(px(t.text_caption))
+                    .text_color(crate::theme::nsh::dim),
+            );
+        named(
+            w,
+            handle_name,
+            Some("ui.open_tab".into()),
+            Some(params),
+            action.bind_trigger(item),
+        )
+    };
+    let new_doc_entry = {
+        let params = json!({"name": "workspace:new"});
+        let action = use_button_parts(ButtonPartsConfig::new(
+            "cadio.workspace:new",
+            "New document",
+            move || {
+                w.workbench_event(|s| {
+                    s.workspace_action("workspace:new");
+                    Ok(())
+                });
+                Ok(())
+            },
+        ));
+        let item = row()
+            .w_full()
+            .h(px(47.))
+            .overflow_hidden()
+            .items_center()
+            .gap(px(10.))
+            .px(px(5.))
+            .bg(crate::theme::nsh::card)
+            .border_b(px(1.))
+            .border_color(crate::theme::nsh::border)
+            .hover(|v| v.bg(crate::theme::nsh::secondary))
+            .child(ribbon::glyph(&t, crate::icons::CadioIcon::Plus, true, 15.))
+            .child(
+                text("New document")
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(t.text_body))
+                    .text_color(crate::theme::nsh::foreground),
+            )
+            .child(
+                text(format!("{}    ›", super::super::shortcuts::label("ctrl-n")))
+                    .flex_shrink_0()
+                    .text_size(px(t.text_caption))
+                    .text_color(crate::theme::nsh::dim),
+            );
+        named(
+            w,
+            "workspace:new".into(),
+            Some("system.press".into()),
+            Some(params),
+            action.bind_trigger(item),
+        )
+    };
     let mut list = col()
         .w(px(if narrow { right } else { room * 0.30 }))
+        .flex_shrink_0()
+        .overflow_hidden()
         .child(
             text("Start")
                 .text_size(px(if narrow {
@@ -133,10 +229,7 @@ pub(super) fn page(w: Window) -> View {
                 .text_color(crate::theme::nsh::foreground)
                 .mb(px(24.)),
         )
-        .child(entry(
-            workspace::action(w, "workspace:new", "＋    New document", false),
-            &super::super::shortcuts::label("ctrl-n"),
-        ))
+        .child(new_doc_entry)
         .child(entry(
             button(w, "start:open", "Open file…", "ui.picker", json!({})),
             &super::super::shortcuts::label("ctrl-o"),
@@ -145,7 +238,10 @@ pub(super) fn page(w: Window) -> View {
             button(w, "start:import", "Import STEP", "ui.picker", json!({})),
             "",
         ));
-    let paths = crate::session::program::recent_paths();
+    let paths: Vec<String> = crate::session::program::recent_paths()
+        .into_iter()
+        .filter(|p| std::path::Path::new(p).is_file())
+        .collect();
     if !paths.is_empty() {
         list = list.child(section("Recent"));
     }
@@ -154,16 +250,7 @@ pub(super) fn page(w: Window) -> View {
             .file_name()
             .and_then(|p| p.to_str())
             .unwrap_or(path);
-        list = list.child(entry(
-            button(
-                w,
-                format!("start:recent:{i}"),
-                name,
-                "ui.open_tab",
-                json!({"path":path}),
-            ),
-            "",
-        ));
+        list = list.child(recent_entry(i, name, path));
     }
     list = list.child(section("Examples")).child(entry(
         button(
