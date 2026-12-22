@@ -7,6 +7,6 @@
 
 ## Phase 2: Interactive 120fps 2-Pass Screen-Space Transmission
 
-- [ ] Partition opaque vs transmissive entities in interactive viewport rendering with a zero-overhead fast path for opaque scenes.
-- [ ] Implement 5-level blurred opaque mip chain and screen-space refraction + frosted LOD + Fresnel + Beer-Lambert tinting in `scene.wgsl`.
-- [ ] Add interactive 2-pass transmission GPU tests and visual verification.
+- [x] Partition opaque vs transmissive entities in interactive viewport rendering with a zero-overhead fast path for opaque scenes.
+- [x] Implement 5-level blurred opaque mip chain and screen-space refraction + frosted LOD + Fresnel + Beer-Lambert tinting in `scene.wgsl`.
+- [x] Add interactive 2-pass transmission GPU tests and visual verification.

@@ -2212,3 +2212,24 @@ The viewport SHALL hide the definition on first placement and render each occurr
 - **WHEN** a sheet or sketch refers to the visible outer occurrence of a placed part
 - **THEN** the drawing and projection use the leaf geometry in the composed frame, retaining the outer occurrence as their target
 - **AND** a leaf dimension change and undo update the measured and projected geometry
+
+### Requirement: OpenPBR Transparent Presets, Studio RT Transmission, and Interactive 2-Pass Transmission
+
+Cadio SHALL provide OpenPBR dielectric presets (`glass`, `frosted_glass`, `tinted_glass`, `clear_acrylic`, `frosted_acrylic`, `acrylic`), render refraction, microfacet transmission, Beer-Lambert absorption, nested media, and transparent shadows in Studio RT, and render interactive 2-pass screen-space transmission with blurred mip LOD and zero overhead on opaque scenes.
+
+#### Scenario: Transparent presets parse and render cleanly in Studio RT
+- **WHEN** a body is assigned `glass`, `frosted_glass`, `tinted_glass`, `clear_acrylic`, or `frosted_acrylic` (including hyphenated aliases) and rendered in Studio RT
+- **THEN** the preset resolves with physical dielectric parameters (`ior`, `transmission`, `attenuation_color`, `attenuation_distance`, `thin_walled`, `coat`, `coat_roughness`) and produces a finite, artifact-free render
+
+#### Scenario: Clear glass transmits light onto interior geometry behind it
+- **WHEN** an opaque coloured body is positioned behind a `glass` panel and rendered in Studio RT
+- **THEN** primary rays refract through the panel and direct softbox lighting transmits through the panel onto the interior body so its colour is clearly visible compared to an opaque barrier
+
+#### Scenario: Tinted glass applies Beer-Lambert volumetric absorption
+- **WHEN** an interior body is viewed through a `tinted_glass` panel versus a clear `glass` panel in Studio RT
+- **THEN** volumetric Beer-Lambert absorption shifts the transmitted chromatic balance toward the preset's attenuation colour
+
+#### Scenario: Interactive viewport renders 2-pass screen-space transmission with zero-overhead opaque fast path
+- **WHEN** a scene contains transmissive bodies in interactive raster mode
+- **THEN** opaque entities render first, a lazy 5-level blurred mip chain is generated (and refreshed across overlapping back-to-front transmissive layers), and transmissive bodies sample refracted, roughness-blurred background pixels with Beer-Lambert tinting and Fresnel reflections
+- **AND** when no transmissive entities are present, the interactive renderer skips the extra transmission resources and passes with zero overhead
