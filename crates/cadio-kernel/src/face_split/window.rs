@@ -1,6 +1,61 @@
 //! Imprint both sides of a periodic seam in one parameter window.
 use super::*;
 
+/// A band can arrive as two independent winding rims. Neither one
+/// bounds a region alone. Join their common meridian in the chart
+/// so crossing cuts split both sides of the band in one arrangement.
+pub(super) fn open_band(
+    surface: &SurfaceDef,
+    boundary: &mut Vec<Source>,
+    loops: &mut Vec<Vec<usize>>,
+    chart: &mut Chart,
+    tolerance: Tolerance,
+) -> Option<()> {
+    let period = chart.period.0?;
+    let [one, two] = boundary.as_slice() else {
+        return None;
+    };
+    if loops.len() != 2 || !one.closed || !two.closed {
+        return None;
+    }
+    let ends = |s: &Source| {
+        let a = s.pcurve.point_at(0.);
+        let b = s.pcurve.point_at(1.);
+        if s.forward { (a, b) } else { (b, a) }
+    };
+    let (a, b) = ends(one);
+    let (c, d) = ends(two);
+    let shift = ((b.x - c.x) / period).round() * period;
+    if ((b.x - a.x).abs() - period).abs() > chart.u_tol
+        || (b.x - c.x - shift).abs() > chart.u_tol
+        || (a.x - d.x - shift).abs() > chart.u_tol
+        || (a.y - b.y).abs() > chart.v_tol
+        || (c.y - d.y).abs() > chart.v_tol
+    {
+        return None;
+    }
+    let meridian = |u: f64, forward: bool| {
+        let from = Point2::new(u, a.y);
+        let to = Point2::new(u, c.y);
+        let curve = CurveDef::line(surface.eval(u, a.y).point, surface.eval(u, c.y).point);
+        let pcurve = PCurve::Line2 { from, to };
+        pcurve::agrees(surface, &curve, &pcurve, tolerance.linear()).then_some(Source {
+            curve,
+            pcurve,
+            closed: false,
+            forward,
+            params: Vec::new(),
+        })
+    };
+    let sides = [meridian(b.x, true)?, meridian(a.x, false)?];
+    boundary[1].pcurve = shift_u(&boundary[1].pcurve, shift);
+    boundary.extend(sides);
+    *loops = vec![vec![0, 2, 1, 3]];
+    chart.window.0 = a.x.min(b.x);
+    chart.window.1 = a.x.max(b.x);
+    Some(())
+}
+
 /// Two opposite uses of a seam bound opposite sides of the chart. Their
 /// vertices coincide in space but must stay separate during cycle tracing.
 pub(super) fn place_boundary(face: &Face, boundary: &mut [Source], chart: &Chart) -> (bool, bool) {

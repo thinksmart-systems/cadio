@@ -160,7 +160,7 @@ fn discretize_edge(
         } => circle_points(*centre, *normal, *radius, *start, *span, tolerance),
         CurveDef::Ellipse { .. } => {
             let mut pts = ellipse_points(curve, tolerance);
-            snap_corners(edge, &mut pts, body, tolerance);
+            snap_corners(edge, &mut pts, body);
             simplify_chords(&mut pts, tolerance);
             return Some(pts);
         }
@@ -168,19 +168,19 @@ fn discretize_edge(
             let [low, high] = spline.domain();
             let mut pts =
                 adaptive_curve_points(|t| spline.point_at(t), low, high, 32, tolerance.linear(), 6);
-            snap_corners(edge, &mut pts, body, tolerance);
+            snap_corners(edge, &mut pts, body);
             simplify_chords(&mut pts, tolerance);
             return Some(pts);
         }
         CurveDef::CylinderSeam { .. } => {
             let mut pts =
                 adaptive_curve_points(|t| curve.point_at(t), 0.0, 1.0, 32, tolerance.linear(), 5);
-            snap_corners(edge, &mut pts, body, tolerance);
+            snap_corners(edge, &mut pts, body);
             simplify_chords(&mut pts, tolerance);
             return Some(pts);
         }
     };
-    snap_corners(edge, &mut sampled, body, tolerance);
+    snap_corners(edge, &mut sampled, body);
     Some(sampled)
 }
 

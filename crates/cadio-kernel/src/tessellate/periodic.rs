@@ -461,6 +461,10 @@ pub(super) fn trimmed_periodic_band(
                 .clamp(16, (budget / (v - 1).max(1)).max(16));
             (u, v)
         }
+        // A cylinder is straight along each generator. Stitch its
+        // cached rims directly. A coarser interior ring would flatten
+        // the wall between two accurately sampled openings.
+        SurfaceDef::Cylinder { .. } => (0, 1),
         _ => {
             let p_a = crate::surface_eval::SurfaceEval::eval(surface, domain.u0, v0_avg).point;
             let p_b =

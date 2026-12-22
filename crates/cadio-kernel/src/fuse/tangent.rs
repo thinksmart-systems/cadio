@@ -177,3 +177,63 @@ pub(super) fn tangent_line_cuts(
         SplitCurve::new(curve, pcurve_b, false),
     ))
 }
+
+/// A cut cannot leave two material walls touching along an interior line.
+/// A tangency on a real rim or on a discarded cell need not pinch the stock.
+pub(super) struct CutContact {
+    origins: [usize; 2],
+    probes: [[(f64, f64); 2]; 2],
+    retained: [[bool; 2]; 2],
+}
+
+impl CutContact {
+    pub(super) fn new(
+        origins: [usize; 2],
+        stock: (&SurfaceDef, &SplitCurve),
+        tool: (&SurfaceDef, &SplitCurve),
+        tol: Tolerance,
+    ) -> Option<Self> {
+        // The two faces can use different coordinates and scales. Pick
+        // points on either side in each original chart, outside rim tolerance.
+        let probes = |(surface, cut): (&SurfaceDef, &SplitCurve)| {
+            let p = cut.pcurve.point_at(0.5);
+            let along = cut.curve_3d.point_at(1.) - cut.curve_3d.point_at(0.);
+            let sample = surface.eval(p.x, p.y);
+            let (u, v) = (-along.dot(sample.dv), along.dot(sample.du));
+            let length = (sample.du * u + sample.dv * v).length();
+            if !length.is_finite() || length <= 0. {
+                return None;
+            }
+            let step = 8. * tol.linear() / length;
+            Some([
+                (p.x - step * u, p.y - step * v),
+                (p.x + step * u, p.y + step * v),
+            ])
+        };
+        Some(Self {
+            origins,
+            probes: [probes(stock)?, probes(tool)?],
+            retained: [[false; 2]; 2],
+        })
+    }
+
+    pub(super) fn pinches(
+        &mut self,
+        side: Side,
+        origin: usize,
+        body: &Body,
+        face: &Face,
+        tol: Tolerance,
+    ) -> Option<bool> {
+        let i = usize::from(side == Side::Right);
+        if self.origins[i] != origin {
+            return Some(false);
+        }
+        // Imprinting can separate the two probes into different cells.
+        let trim = crate::classify::PreparedFaceTrim::new(body, face, tol)?;
+        for (covered, uv) in self.retained[i].iter_mut().zip(self.probes[i]) {
+            *covered |= trim.contains_uv(uv);
+        }
+        Some(self.retained == [[true; 2]; 2])
+    }
+}

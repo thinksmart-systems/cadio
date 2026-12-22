@@ -188,3 +188,98 @@ fn a_bore_offset_requires_a_surviving_cylinder_at_the_drilling_step() {
     let stock = driver.session().document_feature("f1").unwrap();
     assert!((stock.volume().unwrap() - (720. - 49. * std::f64::consts::PI) * 8.).abs() < 1e-8);
 }
+
+#[test]
+fn overlapping_cuts_rebuild_from_disjoint_drills_and_reopen_as_one_opening() {
+    let tmp = crate::support::TempDirGuard::new("overlapping-drills");
+    let file = tmp.path("plate.cadio");
+    let step = tmp.path("plate.step");
+    let mut driver = Driver::new();
+    for (command, params) in [
+        (
+            "doc.create_body",
+            json!({"width":20,"height":16,"below":3,"above":3}),
+        ),
+        ("doc.create_cylinder", json!({"radius":2,"height":10})),
+        ("doc.place", json!({"id":"f2","x":-1})),
+        ("doc.cut", json!({"target":"f1","tool":"f2"})),
+        ("doc.create_cylinder", json!({"radius":2,"height":10})),
+        ("doc.place", json!({"id":"f4","x":5})),
+        ("doc.cut", json!({"target":"f3","tool":"f4"})),
+    ] {
+        driver.call(command, params).unwrap();
+    }
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    let depth = driver.session().undo_depth();
+    let err = driver
+        .call("doc.place", json!({"id":"f4","x":3}))
+        .expect_err("zero web");
+    assert!(err.to_string().contains("tangent"), "{err}");
+    assert_eq!(driver.session().undo_depth(), depth);
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
+    driver.call("doc.place", json!({"id":"f4","x":1})).unwrap();
+    driver.call("doc.save", json!({"path":file})).unwrap();
+    let mut opened = Driver::new();
+    opened.call("doc.open", json!({"path":file})).unwrap();
+    opened
+        .call("doc.export_step", json!({"id":"f5", "path":step}))
+        .unwrap();
+    // Two 120-degree sectors minus their triangles give the double-counted lens.
+    let overlap = 8. * std::f64::consts::PI / 3. - 2. * 3f64.sqrt();
+    let expected = 1920. - 6. * (8. * std::f64::consts::PI - overlap);
+    super::checked_step_solid(&step, 8, expected, 0.);
+}
+
+#[test]
+fn centred_cross_drills_share_their_seam_in_the_project_and_the_mesh() {
+    let tmp = crate::support::TempDirGuard::new("centred-drills");
+    for angle in [90_f64, 75.] {
+        let path = tmp.path(&format!("bore-{angle}.3mf"));
+        let project = tmp.path(&format!("bore-{angle}.cadio"));
+        let mut driver = Driver::new();
+        for (id, params) in [
+            (
+                "doc.create_body",
+                json!({"width":40,"height":40,"above":20,"below":20}),
+            ),
+            ("doc.create_cylinder", json!({"radius":5,"height":100})),
+            ("doc.place", json!({"id":"f2","x":0})),
+            ("doc.cut", json!({"target":"f1","tool":"f2"})),
+            ("doc.create_cylinder", json!({"radius":5,"height":100})),
+            ("doc.place", json!({"id":"f4","roll":angle})),
+            ("doc.cut", json!({"target":"f3","tool":"f4"})),
+            ("doc.save", json!({"path":project})),
+        ] {
+            driver.call(id, params).unwrap();
+        }
+        let mut opened = Driver::new();
+        opened.call("doc.open", json!({"path":project})).unwrap();
+        // The common volume integrates 4 (r²-y²) / sin(angle) from -r to r.
+        let sine = angle.to_radians().sin();
+        let expected =
+            64000. - 1000. * std::f64::consts::PI * (1. + 1. / sine) + 16. * 125. / (3. * sine);
+        for state in [&driver, &opened] {
+            let part = state.session().document_feature("f5").unwrap();
+            let actual = part.volume().unwrap();
+            assert!(
+                (actual - expected).abs() < 1e-4,
+                "{angle}: {actual} vs {expected}"
+            );
+        }
+        opened
+            .call("doc.export_3mf", json!({"id":"f5","path":path}))
+            .unwrap();
+        let model = cadio_exchange::read_3mf(&path).unwrap();
+        assert_eq!(model.objects.len(), 1);
+        let mesh = &model.objects[0].triangles;
+        assert!(cadio_kernel::is_closed(mesh));
+        let actual = cadio_kernel::mesh_volume(mesh);
+        assert!(
+            (actual - expected).abs() < 0.2,
+            "{angle}: {actual} vs {expected}"
+        );
+    }
+}
