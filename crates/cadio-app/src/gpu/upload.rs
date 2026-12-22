@@ -297,7 +297,7 @@ impl Renderer {
     /// Incrementally update an existing [`Mesh`] when only a subset of entities changed
     /// (e.g. kinematic motion playback where static parts stay fixed and only moving
     /// occurrences change rigid placement). Returns `true` if updated in place, or `false`
-    /// when a full [`Self::upload_studio`] rebuild is required.
+    /// when a full [`Self::upload`] rebuild is required.
     pub fn update_studio(
         &self,
         mesh: &mut Mesh,
