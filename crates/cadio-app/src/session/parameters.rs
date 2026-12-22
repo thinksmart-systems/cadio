@@ -739,6 +739,33 @@ impl Session {
         self.apply_solved_placements(&solved);
         self.document.solved_mates = Some(solved);
         self.install_dependent_bodies(dependents);
+        let params = serde_json::json!({ "id": id, "value": value });
+        let updated_trailing = self.program.last_mut().is_some_and(|last| {
+            let prefix = format!("{}.", last.id);
+            if last.command == cadio_model::commands::SET_MATE_VALUE
+                && last.params.get("id").and_then(serde_json::Value::as_str) == Some(id)
+                && !self
+                    .document
+                    .bindings
+                    .keys()
+                    .any(|k| k.starts_with(&prefix))
+            {
+                last.params = params.clone();
+                true
+            } else {
+                false
+            }
+        });
+        if !updated_trailing {
+            self.record(
+                cadio_model::commands::SET_MATE_VALUE,
+                params,
+                &serde_json::json!({ "id": id }),
+                Vec::new(),
+            );
+        }
+        self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
         self.pending = None;
         self.invalidate_caches();
         Ok(true)

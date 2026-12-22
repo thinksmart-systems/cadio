@@ -442,8 +442,12 @@ impl ModelRenderer {
                                 gpu::Renderer::density_shared(&geometry.scene, camera, vp);
                             let edges =
                                 gpu::Renderer::edge_density_shared(&geometry.scene, camera, vp);
-                            cached.lod = lod;
-                            cached.density != density || cached.edges != edges
+                            if cached.density == density && cached.edges == edges {
+                                cached.lod = lod;
+                                false
+                            } else {
+                                true
+                            }
                         }
                     }
                     _ => true,
