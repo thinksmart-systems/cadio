@@ -10,6 +10,7 @@ use crate::session::sketch_constraints::{
 use cadio_model::Point2;
 pub(crate) fn status_text(status: ConstraintStatus) -> String {
     match status {
+        ConstraintStatus::Inconsistent => "Inconsistent".to_owned(),
         ConstraintStatus::OverConstrained => "Over-constrained".to_owned(),
         ConstraintStatus::FullyConstrained => "Fully constrained".to_owned(),
         ConstraintStatus::UnderConstrained(dof) => format!("Under-constrained ({dof} DOF)"),
@@ -113,7 +114,7 @@ impl Inference<'_> {
             &self.projected_vertices,
             None,
         );
-        if matches!(report.status, ConstraintStatus::OverConstrained) {
+        if report.status.is_conflict() {
             self.constraints.pop();
             return false;
         }

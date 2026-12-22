@@ -635,6 +635,25 @@ pub(super) fn project_constraint(
         ConstraintKind::Radius { arc, value } => {
             project_radius(arc, value, points, arcs, weights);
         }
+        ConstraintKind::Coincident { a, b } => {
+            if a < points.len() && b < points.len() && a != b {
+                let wa = weights[a];
+                let wb = weights[b];
+                let w_sum = wa + wb;
+                if w_sum > 0.0 {
+                    let frames = snapshot_arc_frames(points, arcs);
+                    let target = add(scale(points[a], wb / w_sum), scale(points[b], wa / w_sum));
+                    if wa > 0.0 {
+                        points[a] = target;
+                    }
+                    if wb > 0.0 {
+                        points[b] = target;
+                    }
+                    refresh_other_arcs(points, arcs, &frames, None, None);
+                }
+            }
+        }
+        ConstraintKind::Angle { .. } => {}
     }
 }
 
@@ -746,6 +765,35 @@ pub(super) fn constraint_residual(
             match arc_circle(arc, points, arcs) {
                 Some((_, radius)) => (radius - value).abs(),
                 None => 1.0,
+            }
+        }
+        ConstraintKind::Coincident { a, b } => {
+            let (Some(&pa), Some(&pb)) = (points.get(a), points.get(b)) else {
+                return 0.0;
+            };
+            pa.distance(pb)
+        }
+        ConstraintKind::Angle { a, b, value } => {
+            if a == b
+                || is_arc_segment(a, arcs)
+                || is_arc_segment(b, arcs)
+                || !value.is_finite()
+                || !(0.0..=180.0).contains(&value)
+            {
+                return 1.0;
+            }
+            let (Some((a0, a1)), Some((b0, b1))) = (
+                segment_endpoints(a, points, arcs),
+                segment_endpoints(b, points, arcs),
+            ) else {
+                return 0.0;
+            };
+            match (normalized(sub(a1, a0)), normalized(sub(b1, b0))) {
+                (Some(ua), Some(ub)) => {
+                    let theta = cross(ua, ub).atan2(dot(ua, ub)).abs();
+                    (theta - value.to_radians()).abs()
+                }
+                _ => 1.0,
             }
         }
     }

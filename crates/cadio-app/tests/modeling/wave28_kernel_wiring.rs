@@ -664,7 +664,7 @@ fn wave28_inspector_reads_structured_diagnostics() {
     )
     .expect("record a constraint incompatible with the 40 mm distance");
     let conflict = call(visual, "sketch.solve", json!({})).unwrap();
-    assert_eq!(conflict["status"], "over_constrained");
+    assert_eq!(conflict["status"], "inconsistent");
     assert!(
         !conflict["conflicting_constraints"]
             .as_array()

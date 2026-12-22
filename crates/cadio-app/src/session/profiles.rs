@@ -1,5 +1,14 @@
 use super::*;
 
+#[derive(Default)]
+struct SketchDofSummary {
+    constraint_status: Option<String>,
+    dof: Option<usize>,
+    rank: Option<usize>,
+    conflicting_constraints: Vec<usize>,
+    redundant_constraints: Vec<usize>,
+}
+
 impl Session {
     /// Extract profile geometry and plane parameters for editing a `doc.create_profile` feature.
     pub fn sketch_edit_data(&self, id: &str) -> Result<SketchEditData, String> {
@@ -151,6 +160,8 @@ impl Session {
                     })
                     .collect();
                 let dimensions = Self::outline_dimensions(recipe).ok()?;
+                let dof_summary =
+                    Self::sketch_dof_summary(recipe, &feature.sketch_constraints, &dimensions);
                 Some(SketchReport {
                     id: feature.id.clone(),
                     name: feature.name.clone(),
@@ -160,6 +171,11 @@ impl Session {
                     area: Self::profile_from_recipe(recipe)
                         .map(|profile| profile.area())
                         .unwrap_or(f64::NAN),
+                    constraint_status: dof_summary.constraint_status,
+                    dof: dof_summary.dof,
+                    rank: dof_summary.rank,
+                    conflicting_constraints: dof_summary.conflicting_constraints,
+                    redundant_constraints: dof_summary.redundant_constraints,
                 })
             })
             .collect()
@@ -167,10 +183,11 @@ impl Session {
 
     /// Pull one segment of a drawn outline to a dimension.
     ///
-    /// A length moves the segment's end along the segment's own direction; a radius moves both
-    /// ends of a half-turn arc away from its centre, which is what keeps it a half-turn arc.
-    /// This closure satisfies one dimension per point: two would need a solver, so the second
-    /// one is refused rather than fought over.
+    /// A single decoupled length moves the segment's end along the segment's own direction, and a
+    /// single decoupled radius moves both ends of a half-turn arc away from its centre. Whenever a
+    /// dimension shares a vertex with an existing dimension or the outline already carries
+    /// geometric constraints, all active dimensions and constraints are solved simultaneously via
+    /// the 2D geometric constraint solver.
     pub fn set_dimension(
         &mut self,
         id: &str,
@@ -243,30 +260,116 @@ impl Session {
             ));
         }
 
-        // Which points this dimension moves, and which ones an earlier one already moves.
-        let moved_by = |segment: usize, kind: &str| -> Vec<usize> {
-            if kind == "length" {
-                vec![(segment + 1) % count]
-            } else {
-                vec![segment, (segment + 1) % count]
-            }
-        };
         let mut dimensions = Self::outline_dimensions(&recipe)?;
-        let already: Vec<_> = dimensions
-            .iter()
-            .flat_map(|dimension| moved_by(dimension.segment, &dimension.kind))
-            .collect();
-        if moved_by(segment, kind)
-            .iter()
-            .any(|point| already.contains(point))
-        {
-            return Err(
-                "this closure satisfies one dimension per point; two would need a solver"
-                    .to_owned(),
-            );
-        }
+        let existing_constraints = self.document.features[index].sketch_constraints.clone();
+        let touched_by = |seg: usize| -> [usize; 2] { [seg, (seg + 1) % count] };
+        let new_touched = touched_by(segment);
+        let shares_vertex = dimensions.iter().any(|dimension| {
+            let existing = touched_by(dimension.segment);
+            new_touched.iter().any(|v| existing.contains(v))
+        });
+        let use_solver = shares_vertex || !existing_constraints.is_empty();
 
-        if kind == "length" {
+        if use_solver {
+            use super::sketch_constraints::{
+                self, ConstraintKind, ConstraintStatus, SketchConstraint,
+            };
+
+            let mut solved_points: Vec<cadio_model::Point2> = points
+                .iter()
+                .map(|&[x, y]| cadio_model::Point2::new(x, y))
+                .collect();
+            let mut solved_arcs: Vec<(usize, cadio_model::Point2)> = arcs
+                .iter()
+                .map(|&(after, [x, y])| (after, cadio_model::Point2::new(x, y)))
+                .collect();
+
+            let mut active_constraints = existing_constraints;
+            for dim in &dimensions {
+                let a = dim.segment;
+                let b = (a + 1) % count;
+                let c_kind = if dim.kind == "length" {
+                    ConstraintKind::Distance {
+                        a,
+                        b,
+                        value: dim.value,
+                    }
+                } else {
+                    ConstraintKind::Radius {
+                        arc: a,
+                        value: dim.value,
+                    }
+                };
+                active_constraints.push(SketchConstraint::new(c_kind));
+            }
+            let incoming_kind = if kind == "length" {
+                ConstraintKind::Distance {
+                    a: segment,
+                    b: (segment + 1) % count,
+                    value,
+                }
+            } else {
+                ConstraintKind::Radius {
+                    arc: segment,
+                    value,
+                }
+            };
+            active_constraints.push(SketchConstraint::new(incoming_kind));
+
+            for constraint in &active_constraints {
+                sketch_constraints::validate_persisted_constraint(
+                    constraint.kind,
+                    &solved_points,
+                    &solved_arcs,
+                )?;
+            }
+
+            let report = sketch_constraints::solve_constraints(
+                &mut solved_points,
+                &mut solved_arcs,
+                &active_constraints,
+                &[],
+                None,
+            );
+            match report.status {
+                ConstraintStatus::Inconsistent => {
+                    let conflicts = if !report.conflict_sources.is_empty() {
+                        &report.conflict_sources
+                    } else {
+                        &report.conflicting_constraints
+                    };
+                    if conflicts.is_empty() {
+                        return Err(format!(
+                            "dimensions on `{id}` are inconsistent (residual {:.3e})",
+                            report.residual
+                        ));
+                    }
+                    return Err(format!(
+                        "dimensions on `{id}` are inconsistent at constraints {conflicts:?} (residual {:.3e})",
+                        report.residual
+                    ));
+                }
+                ConstraintStatus::OverConstrained => {
+                    if report.redundant_constraints.is_empty() {
+                        return Err(format!(
+                            "dimensions on `{id}` are over-constrained (residual {:.3e})",
+                            report.residual
+                        ));
+                    }
+                    return Err(format!(
+                        "dimensions on `{id}` are over-constrained with redundant constraints {:?} (residual {:.3e})",
+                        report.redundant_constraints, report.residual
+                    ));
+                }
+                _ => {}
+            }
+
+            points = solved_points.iter().map(|p| [p.x, p.y]).collect();
+            arcs = solved_arcs
+                .iter()
+                .map(|&(after, p)| (after, [p.x, p.y]))
+                .collect();
+        } else if kind == "length" {
             let from = points[segment];
             let to = points[(segment + 1) % count];
             let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
@@ -355,6 +458,51 @@ impl Session {
             .map_or(Ok(Vec::new()), |value| {
                 serde_json::from_value(value.clone()).map_err(|error| error.to_string())
             })
+    }
+
+    /// Evaluate read-only constraint/DOF diagnostics for a persisted profile feature.
+    fn sketch_dof_summary(
+        recipe: &Recipe,
+        constraints: &[super::sketch_constraints::SketchConstraint],
+        dimensions: &[SketchDimension],
+    ) -> SketchDofSummary {
+        use super::sketch_constraints::{self, ConstraintKind, SketchConstraint};
+
+        let (mut points, mut arcs) = Self::recipe_profile_geometry(recipe);
+        if points.is_empty() {
+            return SketchDofSummary::default();
+        }
+        let mut active = constraints.to_vec();
+        let count = points.len();
+        for dim in dimensions {
+            if dim.segment >= count {
+                continue;
+            }
+            let kind = if dim.kind == "length" {
+                ConstraintKind::Distance {
+                    a: dim.segment,
+                    b: (dim.segment + 1) % count,
+                    value: dim.value,
+                }
+            } else {
+                ConstraintKind::Radius {
+                    arc: dim.segment,
+                    value: dim.value,
+                }
+            };
+            active.push(SketchConstraint::new(kind));
+        }
+        let report =
+            sketch_constraints::solve_constraints(&mut points, &mut arcs, &active, &[], None);
+        SketchDofSummary {
+            constraint_status: Some(
+                sketch_constraints::constraint_status_label(report.status).to_owned(),
+            ),
+            dof: Some(report.dof),
+            rank: Some(report.rank),
+            conflicting_constraints: report.conflicting_constraints,
+            redundant_constraints: report.redundant_constraints,
+        }
     }
 
     /// The points a `doc.create_profile` recipe names, in the document's unit.

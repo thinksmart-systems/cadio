@@ -258,13 +258,14 @@ What a person (or agent across **276** registered commands) can do today, in the
   than deleted. A path of fewer than two points, a path that bends out of its plane, and a joint
   that doubles back are refused in words; a feature that is not an outline is refused naming the
   Profile command that makes one;
-- **pull one segment to a dimension**: `doc.dimension { id, segment, kind, value }`, or the
+- **pull one or more segments to dimensions**: `doc.dimension { id, segment, kind, value }`, or the
   `Length n` / `Radius n` row the panel offers for every segment it can drive, or
-  `dimension on: f1 segment: 0 value: 30mm` in the text — a length moves the segment's end along
-  its own direction, a radius moves both ends of a half-turn arc out from the chord's midpoint so
-  the arc stays a half turn, the size rows follow the new outline, and the whole thing is one undo
-  step; a second dimension on a point the first one moves is refused ("this closure satisfies one
-  dimension per point; two would need a solver"), as is a radius on a straight segment or a
+  `dimension on: f1 segment: 0 value: 30mm` in the text — a single decoupled length moves the
+  segment's end along its own direction, a single decoupled radius moves both ends of a half-turn
+  arc out from the chord's midpoint so the arc stays a half turn, and coupled multi-dimensions
+  sharing a vertex or combined with geometric constraints route through the 2D geometric constraint
+  solver; conflicting or infeasible dimensions are refused by name
+  ("dimensions on `f1` are inconsistent at constraints"), as is a radius on a straight segment or a
   length on an arc;
 - draw an outline with an **arc** in it: press **Arc** on the sketch bar (or call `sketch.arc`)
   and the next click is a point the segment bulges through, so three clicks and an arc click

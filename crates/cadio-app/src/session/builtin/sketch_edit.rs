@@ -598,7 +598,7 @@ pub(super) fn constraints(commands: &mut Vec<Command>) {
         .off_tile(),
         command::<SketchConstrainParams, SketchConstrainInfo>(
             "sketch.constrain",
-            "Assign a 2D geometric constraint (`horizontal`, `vertical`, `equal`, `concentric`, `distance`, `parallel`, `perpendicular`, `fixed`, `tangent`, or `radius`)",
+            "Assign a 2D geometric constraint (`horizontal`, `vertical`, `equal`, `concentric`, `distance`, `parallel`, `perpendicular`, `fixed`, `tangent`, `radius`, `coincident`, or `angle`)",
             "Constrain",
             Group::Document,
             None,
@@ -818,6 +818,59 @@ pub(super) fn constraints(commands: &mut Vec<Command>) {
                         if !value.is_finite() || value <= 0.0 {
                             return Err(CommandError::Refused(format!(
                                 "`radius` constraint requires a finite positive `value`, got {value}"
+                            )));
+                        }
+                    }
+                    SketchConstraintKind::Coincident => {
+                        if params.segment.is_some()
+                            || params.other_segment.is_some()
+                            || params.projected_index.is_some()
+                            || params.value.is_some()
+                            || has_fixed
+                            || has_tangent
+                        {
+                            return Err(CommandError::Refused(
+                                "`coincident` constraint acts on `points: [a, b]`".to_owned(),
+                            ));
+                        }
+                        let Some([a, b]) = params.points else {
+                            return Err(CommandError::Refused(
+                                "`coincident` constraint requires `points: [a, b]`".to_owned(),
+                            ));
+                        };
+                        if a == b {
+                            return Err(CommandError::Refused(
+                                "`coincident` constraint requires two distinct vertices".to_owned(),
+                            ));
+                        }
+                    }
+                    SketchConstraintKind::Angle => {
+                        if params.points.is_some()
+                            || params.projected_index.is_some()
+                            || has_fixed
+                            || has_tangent
+                        {
+                            return Err(CommandError::Refused(
+                                "`angle` constraint acts on `segment` and `other_segment` with `value` in degrees"
+                                    .to_owned(),
+                            ));
+                        }
+                        if let (Some(a), Some(b)) = (params.segment, params.other_segment)
+                            && a == b
+                        {
+                            return Err(CommandError::Refused(
+                                "`angle` constraint requires two distinct segments".to_owned(),
+                            ));
+                        }
+                        let Some(value) = params.value else {
+                            return Err(CommandError::Refused(
+                                "`angle` constraint requires a `value` in [0, 180] degrees"
+                                    .to_owned(),
+                            ));
+                        };
+                        if !value.is_finite() || !(0.0..=180.0).contains(&value) {
+                            return Err(CommandError::Refused(format!(
+                                "`angle` constraint requires a finite `value` in [0, 180] degrees, got {value}"
                             )));
                         }
                     }

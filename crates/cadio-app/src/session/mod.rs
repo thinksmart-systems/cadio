@@ -420,6 +420,21 @@ pub struct SketchReport {
     pub dimensions: Vec<SketchDimension>,
     /// The area the loop bounds, in the document's unit squared.
     pub area: f64,
+    /// Canonical solver DOF status (`under_constrained`, `well_constrained`, `over_constrained`, or `inconsistent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constraint_status: Option<String>,
+    /// Remaining degrees of freedom reported by the 2D geometric constraint solver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dof: Option<usize>,
+    /// Jacobian rank of the active constraint system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<usize>,
+    /// Minimal conflicting constraint indices when the system is inconsistent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicting_constraints: Vec<usize>,
+    /// Redundant constraint indices when the system is over-constrained.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redundant_constraints: Vec<usize>,
 }
 
 /// The numbers a body of revolution is defined by.

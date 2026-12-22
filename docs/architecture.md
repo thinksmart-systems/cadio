@@ -180,7 +180,7 @@ an arc starts at point 7, and the outline has 4 points
 an outline with an arc cannot be stretched unevenly: the arc would stop being a circular arc
 segment 0 of `f1` is a straight segment: its dimension is a length
 segment 2 of `f1` is an arc: its dimension is a radius
-this closure satisfies one dimension per point; two would need a solver
+dimensions on `f1` are inconsistent at constraints
 a radius drives a half-turn arc, and segment 2 of `f1` turns 118.1 degrees
 unsupported capability `fillet one convex top edge of a prism`: the radius is longer than the edge beside the filleted one: the side face would lose its corner, which is outside this closure
 ```

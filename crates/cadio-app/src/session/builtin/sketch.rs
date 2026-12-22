@@ -36,6 +36,9 @@ pub struct SketchReportResult {
     /// The minimal conflicting constraint subset the kernel named, when the system is inconsistent.
     #[serde(default)]
     pub conflicting_constraints: Vec<usize>,
+    /// Redundant constraint indices when the system is over-constrained.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redundant_constraints: Vec<usize>,
 }
 
 /// The sketch being drawn, as the shell reports it back.
@@ -391,6 +394,8 @@ pub enum SketchConstraintKind {
     Fixed,
     Tangent,
     Radius,
+    Coincident,
+    Angle,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

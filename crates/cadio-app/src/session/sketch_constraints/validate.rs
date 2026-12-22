@@ -246,5 +246,54 @@ fn validate_constraint_with_projected(
             }
             Ok(())
         }
+        ConstraintKind::Coincident { a, b } => {
+            if a >= points.len() || b >= points.len() {
+                return Err(format!(
+                    "vertex index out of bounds for Coincident ({a}, {b} in {} points)",
+                    points.len()
+                ));
+            }
+            if a == b {
+                return Err(format!(
+                    "Coincident constraint requires two distinct vertices (got {a} == {b})"
+                ));
+            }
+            if !point_is_finite(points[a]) || !point_is_finite(points[b]) {
+                return Err("Coincident constraint endpoints must be finite".to_owned());
+            }
+            Ok(())
+        }
+        ConstraintKind::Angle { a, b, value } => {
+            if !value.is_finite() || !(0.0..=180.0).contains(&value) {
+                return Err(format!(
+                    "Angle constraint value must be finite and in [0, 180] degrees (got {value})"
+                ));
+            }
+            if a >= count || b >= count {
+                return Err(format!(
+                    "segment index out of bounds for Angle ({a}, {b} in {count} segments)"
+                ));
+            }
+            if a == b {
+                return Err(format!(
+                    "Angle constraint requires two distinct segments (got {a} == {b})"
+                ));
+            }
+            if is_arc_segment(a, arcs) || is_arc_segment(b, arcs) {
+                return Err("Angle constraint requires two straight segments".to_owned());
+            }
+            let (a0, a1) = segment_endpoints(a, points, arcs)
+                .ok_or_else(|| format!("segment {a} has no valid endpoints"))?;
+            let (b0, b1) = segment_endpoints(b, points, arcs)
+                .ok_or_else(|| format!("segment {b} has no valid endpoints"))?;
+            if !point_is_finite(a0)
+                || !point_is_finite(a1)
+                || !point_is_finite(b0)
+                || !point_is_finite(b1)
+            {
+                return Err("Angle constraint endpoints must be finite".to_owned());
+            }
+            Ok(())
+        }
     }
 }

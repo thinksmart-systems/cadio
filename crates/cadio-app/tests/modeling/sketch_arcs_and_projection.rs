@@ -295,7 +295,7 @@ fn radius_constraint_solves_fixed_and_free_arcs_semicircles_dof_and_conflicts() 
         SketchConstraint::new(ConstraintKind::Radius { arc: 1, value: 2.0 }), // chord = 6 > 4
     ];
     let imp_report = solve_constraints(&mut imp_pts, &mut imp_arcs, &imp_constraints, &[], None);
-    assert_eq!(imp_report.status, ConstraintStatus::OverConstrained);
+    assert_eq!(imp_report.status, ConstraintStatus::Inconsistent);
     assert!(imp_report.residual.is_finite() && imp_report.residual > 1e-3);
     assert!(imp_pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
     assert!(
@@ -315,7 +315,7 @@ fn radius_constraint_solves_fixed_and_free_arcs_semicircles_dof_and_conflicts() 
         &[],
         None,
     );
-    assert_eq!(conflict_report.status, ConstraintStatus::OverConstrained);
+    assert_eq!(conflict_report.status, ConstraintStatus::Inconsistent);
 }
 
 #[test]
