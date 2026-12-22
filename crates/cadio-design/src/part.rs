@@ -245,6 +245,31 @@ impl Part {
         &self.name
     }
 
+    pub(crate) fn definition_eq(&self, other: &Self) -> bool {
+        let Self {
+            name,
+            parameters,
+            bindings,
+            features,
+            rules,
+            confirmations,
+            placement,
+            custom_features,
+            entity_materials,
+            anchors,
+        } = self;
+        *name == other.name
+            && *parameters == other.parameters
+            && *bindings == other.bindings
+            && *features == other.features
+            && *rules == other.rules
+            && *confirmations == other.confirmations
+            && *placement == other.placement
+            && *custom_features == other.custom_features
+            && *entity_materials == other.entity_materials
+            && *anchors == other.anchors
+    }
+
     /// The features written so far.
     pub fn features(&self) -> &[Feature] {
         &self.features

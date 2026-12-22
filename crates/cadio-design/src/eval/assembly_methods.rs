@@ -332,9 +332,7 @@ pub(super) fn expect_axis_dir(
 }
 
 fn tracked_parts_equivalent(a: &TrackedPart, b: &TrackedPart) -> bool {
-    if a.part.features() != b.part.features()
-        || a.part.anchors() != b.part.anchors()
-        || a.part.rules() != b.part.rules()
+    if !a.part.definition_eq(&b.part)
         || a.feature_metas.len() != b.feature_metas.len()
         || a.explicit_binds.len() != b.explicit_binds.len()
         || a.tracked_anchors.len() != b.tracked_anchors.len()

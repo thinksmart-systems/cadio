@@ -1326,6 +1326,37 @@ pub fn jig() -> Assembly {
         err.message.contains("conflicting inline part definition"),
         "unexpected error: {err}"
     );
+
+    let material_conflict = r#"
+use cadio_design::prelude::*;
+
+fn make_pin_alum() -> Part {
+    Part::new("pin")
+        .cylinder("body", 5.0.mm(), 10.0.mm())
+        .material(Material::Aluminum)
+}
+
+fn make_pin_iron() -> Part {
+    Part::new("pin")
+        .cylinder("body", 5.0.mm(), 10.0.mm())
+        .material(Material::CastIron)
+}
+
+pub fn jig() -> Assembly {
+    Assembly::build("jig", |asm| {
+        asm.add(make_pin_alum()).grounded();
+        asm.place(make_pin_iron(), Placement::at_x(20.0.mm()));
+    })
+}
+"#;
+    let mat_err = eval_rust_dsl(material_conflict)
+        .expect_err("same-named inline parts with different materials must be rejected");
+    assert!(
+        mat_err
+            .message
+            .contains("conflicting inline part definition"),
+        "unexpected error: {mat_err}"
+    );
 }
 
 #[test]
