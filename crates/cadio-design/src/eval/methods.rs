@@ -86,11 +86,11 @@ impl EvalCtx<'_> {
                     .source
                     .err(span, format!("unsupported method `.{method}` on `BodyRef`"))),
             },
-            Value::PartBuilderRef => {
-                self.eval_part_builder_method(&method, &args, &m.args, line, span)
+            Value::PartBuilderRef(idx) => {
+                self.eval_part_builder_method(idx, &method, &args, &m.args, line, span)
             }
-            Value::AssemblyBuilderRef => {
-                self.eval_assembly_builder_method(&method, &args, &m.args, line, span)
+            Value::AssemblyBuilderRef(idx) => {
+                self.eval_assembly_builder_method(idx, &method, &args, &m.args, line, span)
             }
             Value::InstanceRef(inst) => {
                 self.eval_instance_ref_method(inst, &method, &args, &m.args, line, span)

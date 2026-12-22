@@ -132,6 +132,7 @@ impl TrackedAnchor {
 
 #[derive(Clone, Debug)]
 pub(super) struct TrackedInstanceRef {
+    pub(super) builder_idx: usize,
     pub(super) entity_id: String,
     pub(super) definition: String,
     pub(super) anchors: BTreeMap<String, TrackedAnchor>,
@@ -139,6 +140,7 @@ pub(super) struct TrackedInstanceRef {
 
 #[derive(Clone, Debug)]
 pub(super) struct TrackedSubAssemblyRef {
+    pub(super) builder_idx: usize,
     pub(super) name: String,
     pub(super) anchor_entity: Option<(String, Placement)>,
     pub(super) leaf_ids: Vec<String>,
@@ -153,6 +155,7 @@ pub(super) enum PendingJointKind {
 
 #[derive(Clone, Debug)]
 pub(super) struct TrackedPendingJoint {
+    pub(super) builder_idx: usize,
     pub(super) kind: PendingJointKind,
     pub(super) id: String,
     pub(super) parent: Box<TrackedTopologyAnchor>,
@@ -433,6 +436,7 @@ impl EvalCtx<'_> {
             }
         };
 
+        let builder_idx = self.active_assembly_builders.len();
         self.active_assembly_builders.push(ActiveAssemblyBuilder {
             ta: TrackedAssembly {
                 assembly: Assembly::new(&name),
@@ -448,7 +452,7 @@ impl EvalCtx<'_> {
         self.insert_var(
             param_name,
             VarBinding {
-                value: Value::AssemblyBuilderRef,
+                value: Value::AssemblyBuilderRef(builder_idx),
                 mutable: true,
             },
         );
@@ -458,7 +462,7 @@ impl EvalCtx<'_> {
         self.pending_return = saved_return;
         self.pop_scope();
         let finalize_res = if body_res.is_ok() {
-            self.finalize_active_rigid_sub_assemblies(span)
+            self.finalize_active_rigid_sub_assemblies(builder_idx, span)
         } else {
             Ok(())
         };
@@ -525,6 +529,7 @@ impl EvalCtx<'_> {
 
     pub(super) fn eval_assembly_builder_method(
         &mut self,
+        builder_idx: usize,
         method: &str,
         args: &[Value],
         arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
@@ -537,12 +542,15 @@ impl EvalCtx<'_> {
                 check_arity(method, args, 1, span, self.source)?;
                 let (def, anchors) = self.resolve_part_def(&args[0], arg_exprs[0].span())?;
                 let p = TrackedPlacement::origin_at(line, active_loop);
-                let ab = self.active_assembly_builders.last_mut().ok_or_else(|| {
-                    self.source.err(
-                        span,
-                        "`AssemblyBuilder` used outside `Assembly::build(...)`",
-                    )
-                })?;
+                let ab = self
+                    .active_assembly_builders
+                    .get_mut(builder_idx)
+                    .ok_or_else(|| {
+                        self.source.err(
+                            span,
+                            "`AssemblyBuilder` used outside `Assembly::build(...)`",
+                        )
+                    })?;
                 let entity_id = ab.leaf_names.next_id(ab.ta.assembly.name(), &def);
                 let current = std::mem::replace(&mut ab.ta.assembly, Assembly::new(""));
                 ab.ta.assembly = current
@@ -553,6 +561,7 @@ impl EvalCtx<'_> {
                     fields: p.fields(active_loop),
                 });
                 Ok(Value::InstanceRef(TrackedInstanceRef {
+                    builder_idx,
                     entity_id,
                     definition: def,
                     anchors,
@@ -575,12 +584,15 @@ impl EvalCtx<'_> {
                 } else {
                     1
                 };
-                let ab = self.active_assembly_builders.last_mut().ok_or_else(|| {
-                    self.source.err(
-                        span,
-                        "`AssemblyBuilder` used outside `Assembly::build(...)`",
-                    )
-                })?;
+                let ab = self
+                    .active_assembly_builders
+                    .get_mut(builder_idx)
+                    .ok_or_else(|| {
+                        self.source.err(
+                            span,
+                            "`AssemblyBuilder` used outside `Assembly::build(...)`",
+                        )
+                    })?;
                 let entity_id = ab.leaf_names.next_id(ab.ta.assembly.name(), &def);
                 let current = std::mem::replace(&mut ab.ta.assembly, Assembly::new(""));
                 ab.ta.assembly = current
@@ -591,6 +603,7 @@ impl EvalCtx<'_> {
                     fields: p.fields(active_loop),
                 });
                 Ok(Value::InstanceRef(TrackedInstanceRef {
+                    builder_idx,
                     entity_id,
                     definition: def,
                     anchors,
@@ -638,12 +651,15 @@ impl EvalCtx<'_> {
                         .source
                         .err(place_span, "`.place_assembly(...)` expects a `Placement`"));
                 };
-                let ab = self.active_assembly_builders.last_mut().ok_or_else(|| {
-                    self.source.err(
-                        span,
-                        "`AssemblyBuilder` used outside `Assembly::build(...)`",
-                    )
-                })?;
+                let ab = self
+                    .active_assembly_builders
+                    .get_mut(builder_idx)
+                    .ok_or_else(|| {
+                        self.source.err(
+                            span,
+                            "`AssemblyBuilder` used outside `Assembly::build(...)`",
+                        )
+                    })?;
                 let mut leaf_ids = Vec::with_capacity(sub.assembly.occurrences().len());
                 let mut leaves = Vec::with_capacity(sub.assembly.occurrences().len());
                 let mut anchor_entity = None;
@@ -690,6 +706,7 @@ impl EvalCtx<'_> {
                         .or_insert_with(|| TrackedAnchor::from_anchor(anchor.clone(), line, None));
                 }
                 Ok(Value::SubAssemblyRef(TrackedSubAssemblyRef {
+                    builder_idx,
                     name: mount_name,
                     anchor_entity,
                     leaf_ids,
@@ -720,15 +737,18 @@ impl EvalCtx<'_> {
                     line,
                     active_loop,
                 );
-                let ab = self.active_assembly_builders.last_mut().ok_or_else(|| {
-                    self.source.err(
-                        span,
-                        "`AssemblyBuilder` used outside `Assembly::build(...)`",
-                    )
-                })?;
+                let ab = self
+                    .active_assembly_builders
+                    .get_mut(builder_idx)
+                    .ok_or_else(|| {
+                        self.source.err(
+                            span,
+                            "`AssemblyBuilder` used outside `Assembly::build(...)`",
+                        )
+                    })?;
                 ab.ta.assembly.insert_anchor(anchor);
                 ab.ta.tracked_anchors.insert(id, tracked);
-                Ok(Value::AssemblyBuilderRef)
+                Ok(Value::AssemblyBuilderRef(builder_idx))
             }
             "pattern_circular" | "pattern_circular_full" => {
                 let (def, anchors, p, axis_origin, axis_dir, count, angle_degrees, quantity_each) =
@@ -804,12 +824,15 @@ impl EvalCtx<'_> {
                             "`.pattern_circular(...)` expects 4 arguments `(part, placement, axis, count)` or 7 arguments",
                         ));
                     };
-                let ab = self.active_assembly_builders.last_mut().ok_or_else(|| {
-                    self.source.err(
-                        span,
-                        "`AssemblyBuilder` used outside `Assembly::build(...)`",
-                    )
-                })?;
+                let ab = self
+                    .active_assembly_builders
+                    .get_mut(builder_idx)
+                    .ok_or_else(|| {
+                        self.source.err(
+                            span,
+                            "`AssemblyBuilder` used outside `Assembly::build(...)`",
+                        )
+                    })?;
                 let ids: Vec<String> = ab
                     .leaf_names
                     .reserve(ab.ta.assembly.name(), &def, count as usize)
@@ -858,6 +881,7 @@ impl EvalCtx<'_> {
                     .into_iter()
                     .map(|entity_id| {
                         Value::InstanceRef(TrackedInstanceRef {
+                            builder_idx,
                             entity_id,
                             definition: def.clone(),
                             anchors: anchors.clone(),
@@ -885,12 +909,15 @@ impl EvalCtx<'_> {
                 let count = expect_u32(&args[3], arg_exprs[3].span(), self.source)?;
                 let spacing = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?;
                 let quantity_each = expect_u32(&args[5], arg_exprs[5].span(), self.source)?;
-                let ab = self.active_assembly_builders.last_mut().ok_or_else(|| {
-                    self.source.err(
-                        span,
-                        "`AssemblyBuilder` used outside `Assembly::build(...)`",
-                    )
-                })?;
+                let ab = self
+                    .active_assembly_builders
+                    .get_mut(builder_idx)
+                    .ok_or_else(|| {
+                        self.source.err(
+                            span,
+                            "`AssemblyBuilder` used outside `Assembly::build(...)`",
+                        )
+                    })?;
                 let ids: Vec<String> = ab
                     .leaf_names
                     .reserve(ab.ta.assembly.name(), &def, count as usize)
@@ -936,6 +963,7 @@ impl EvalCtx<'_> {
                     .into_iter()
                     .map(|entity_id| {
                         Value::InstanceRef(TrackedInstanceRef {
+                            builder_idx,
                             entity_id,
                             definition: def.clone(),
                             anchors: anchors.clone(),
@@ -965,6 +993,7 @@ impl EvalCtx<'_> {
                     PendingJointKind::Slider
                 };
                 Ok(Value::PendingJoint(TrackedPendingJoint {
+                    builder_idx,
                     kind,
                     id,
                     parent: parent.clone(),
@@ -992,8 +1021,8 @@ impl EvalCtx<'_> {
                     offset: Box::new([zero(), zero(), zero()]),
                     angles: Box::new([zero(), zero(), zero()]),
                 };
-                self.push_builder_mate(id, parent, child, kind, line, span)?;
-                Ok(Value::AssemblyBuilderRef)
+                self.push_builder_mate(builder_idx, id, parent, child, kind, line, span)?;
+                Ok(Value::AssemblyBuilderRef(builder_idx))
             }
             "mate" => {
                 check_arity(method, args, 4, span, self.source)?;
@@ -1015,8 +1044,8 @@ impl EvalCtx<'_> {
                         .source
                         .err(arg_exprs[3].span(), "`.mate(...)` expects a `MateKind`"));
                 };
-                self.push_builder_mate(id, parent, child, kind.clone(), line, span)?;
-                Ok(Value::AssemblyBuilderRef)
+                self.push_builder_mate(builder_idx, id, parent, child, kind.clone(), line, span)?;
+                Ok(Value::AssemblyBuilderRef(builder_idx))
             }
             "fit" => {
                 check_arity(method, args, 4, span, self.source)?;
@@ -1030,18 +1059,21 @@ impl EvalCtx<'_> {
                     &[("declared", declared), ("tolerance", tolerance)],
                     active_loop,
                 );
-                let ab = self.active_assembly_builders.last_mut().ok_or_else(|| {
-                    self.source.err(
-                        span,
-                        "`AssemblyBuilder` used outside `Assembly::build(...)`",
-                    )
-                })?;
+                let ab = self
+                    .active_assembly_builders
+                    .get_mut(builder_idx)
+                    .ok_or_else(|| {
+                        self.source.err(
+                            span,
+                            "`AssemblyBuilder` used outside `Assembly::build(...)`",
+                        )
+                    })?;
                 let current = std::mem::replace(&mut ab.ta.assembly, Assembly::new(""));
                 ab.ta.assembly = current
                     .fit(&a, &b, mm(declared_val), mm(tolerance_val))
                     .map_err(|err| self.source.err(span, err))?;
                 ab.ta.fit_metas.push(FeatureMeta { line, fields });
-                Ok(Value::AssemblyBuilderRef)
+                Ok(Value::AssemblyBuilderRef(builder_idx))
             }
             _ => Err(self.source.err(
                 span,
@@ -1050,8 +1082,10 @@ impl EvalCtx<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_builder_mate(
         &mut self,
+        builder_idx: usize,
         id: String,
         parent: &TrackedTopologyAnchor,
         child: &TrackedTopologyAnchor,
@@ -1060,12 +1094,15 @@ impl EvalCtx<'_> {
         span: Span,
     ) -> Result<(), DslEvalError> {
         let active_loop = self.active_loop();
-        let ab = self.active_assembly_builders.last_mut().ok_or_else(|| {
-            self.source.err(
-                span,
-                "`AssemblyBuilder` used outside `Assembly::build(...)`",
-            )
-        })?;
+        let ab = self
+            .active_assembly_builders
+            .get_mut(builder_idx)
+            .ok_or_else(|| {
+                self.source.err(
+                    span,
+                    "`AssemblyBuilder` used outside `Assembly::build(...)`",
+                )
+            })?;
         ab.ta
             .assembly
             .push_kinematic_mate(
@@ -1083,9 +1120,13 @@ impl EvalCtx<'_> {
         Ok(())
     }
 
-    fn finalize_active_rigid_sub_assemblies(&mut self, span: Span) -> Result<(), DslEvalError> {
+    fn finalize_active_rigid_sub_assemblies(
+        &mut self,
+        builder_idx: usize,
+        span: Span,
+    ) -> Result<(), DslEvalError> {
         let (subs, grounded_ids, mut mated_entities, mut mate_ids) = {
-            let Some(ab) = self.active_assembly_builders.last_mut() else {
+            let Some(ab) = self.active_assembly_builders.get_mut(builder_idx) else {
                 return Ok(());
             };
             let subs = std::mem::take(&mut ab.rigid_sub_assemblies);
@@ -1147,7 +1188,15 @@ impl EvalCtx<'_> {
                     offset: Box::new([zero(), zero(), zero()]),
                     angles: Box::new([zero(), zero(), zero()]),
                 };
-                self.push_builder_mate(mate_id, &parent_anchor, &child_anchor, kind, line, span)?;
+                self.push_builder_mate(
+                    builder_idx,
+                    mate_id,
+                    &parent_anchor,
+                    &child_anchor,
+                    kind,
+                    line,
+                    span,
+                )?;
                 mated_entities.insert(leaf_id.clone());
             }
         }
@@ -1166,7 +1215,7 @@ impl EvalCtx<'_> {
         match method {
             "grounded" => {
                 check_arity(method, args, 0, span, self.source)?;
-                if let Some(ab) = self.active_assembly_builders.last_mut() {
+                if let Some(ab) = self.active_assembly_builders.get_mut(inst.builder_idx) {
                     ab.ta.assembly.mark_grounded(inst.entity_id.clone());
                 }
                 Ok(Value::InstanceRef(inst))
@@ -1257,7 +1306,7 @@ impl EvalCtx<'_> {
         match method {
             "grounded" => {
                 check_arity(method, args, 0, span, self.source)?;
-                if let Some(ab) = self.active_assembly_builders.last_mut() {
+                if let Some(ab) = self.active_assembly_builders.get_mut(sub.builder_idx) {
                     ab.ta.assembly.extend_grounded(sub.leaf_ids.clone());
                 }
                 Ok(Value::SubAssemblyRef(sub))
@@ -1398,6 +1447,7 @@ impl EvalCtx<'_> {
             }
         };
         self.push_builder_mate(
+            joint.builder_idx,
             joint.id,
             &joint.parent,
             &joint.child,
@@ -1405,6 +1455,6 @@ impl EvalCtx<'_> {
             joint.line,
             span,
         )?;
-        Ok(Value::AssemblyBuilderRef)
+        Ok(Value::AssemblyBuilderRef(joint.builder_idx))
     }
 }

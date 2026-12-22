@@ -240,17 +240,18 @@ impl EvalCtx<'_> {
             }
         };
 
-        self.active_part_builders.push(TrackedPart {
+        let builder_idx = self.active_part_builders.len();
+        self.active_part_builders.push(Some(TrackedPart {
             part: Part::new(name),
             feature_metas: Vec::new(),
             explicit_binds: Vec::new(),
             tracked_anchors: BTreeMap::new(),
-        });
+        }));
         self.push_scope();
         self.insert_var(
             param_name,
             VarBinding {
-                value: Value::PartBuilderRef,
+                value: Value::PartBuilderRef(builder_idx),
                 mutable: true,
             },
         );
@@ -259,7 +260,7 @@ impl EvalCtx<'_> {
         let _closure_return = self.pending_return.take();
         self.pending_return = saved_return;
         self.pop_scope();
-        let tp = self.active_part_builders.pop();
+        let tp = self.active_part_builders.pop().flatten();
         body_res?;
         let tp = tp.ok_or_else(|| {
             self.source
@@ -270,16 +271,21 @@ impl EvalCtx<'_> {
 
     pub(super) fn eval_part_builder_method(
         &mut self,
+        builder_idx: usize,
         method: &str,
         args: &[Value],
         arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
         line: usize,
         span: Span,
     ) -> Result<Value, DslEvalError> {
-        let tp = self.active_part_builders.pop().ok_or_else(|| {
-            self.source
-                .err(span, "`PartBuilder` used outside `Part::build(...)`")
-        })?;
+        let tp = self
+            .active_part_builders
+            .get_mut(builder_idx)
+            .and_then(Option::take)
+            .ok_or_else(|| {
+                self.source
+                    .err(span, "`PartBuilder` used outside `Part::build(...)`")
+            })?;
         let prev_features = tp.part.features().len();
         let res = self.eval_part_method(tp, method, args, arg_exprs, line, span);
         match res {
@@ -294,13 +300,15 @@ impl EvalCtx<'_> {
                 } else {
                     None
                 };
-                self.active_part_builders.push(updated);
+                if let Some(slot) = self.active_part_builders.get_mut(builder_idx) {
+                    *slot = Some(updated);
+                }
                 if let Some(id) = created_id
                     && !matches!(method, "hide" | "set_constraints")
                 {
                     Ok(Value::BodyRef(id))
                 } else {
-                    Ok(Value::PartBuilderRef)
+                    Ok(Value::PartBuilderRef(builder_idx))
                 }
             }
             Ok(other) => Err(self.source.err(

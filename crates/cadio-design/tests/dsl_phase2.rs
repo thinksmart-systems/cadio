@@ -1250,3 +1250,49 @@ pub fn joint() -> Assembly {
         .count();
     assert_eq!(fit_count, 1);
 }
+
+#[test]
+fn nested_part_and_assembly_builder_refs_dispatch_to_originating_builder() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+pub fn outer_part() -> Part {
+    Part::build("outer_part", |outer| {
+        let _inner = Part::build("inner_part", |_inner| {
+            outer.cylinder("from_inner_closure", 4.0.mm(), 10.0.mm());
+        });
+    })
+}
+
+pub fn outer_asm() -> Assembly {
+    Assembly::build("outer_asm", |outer| {
+        let _sub = Assembly::build("inner_asm", |_inner| {
+            outer.add(outer_part).grounded();
+        });
+    })
+}
+"#;
+
+    let evaluated = eval_rust_dsl(source).expect("nested builder closures must dispatch to owner");
+    let outer_part = evaluated
+        .parts
+        .iter()
+        .find(|p| p.name() == "outer_part")
+        .expect("outer_part present");
+    assert_eq!(
+        outer_part.features().len(),
+        1,
+        "feature added to outer builder from nested closure must belong to outer_part"
+    );
+    let occs: Vec<_> = evaluated
+        .document
+        .program
+        .iter()
+        .filter(|r| r.command == cadio_model::commands::OCCURRENCE)
+        .collect();
+    assert_eq!(
+        occs.len(),
+        1,
+        "occurrence added to outer assembly builder from nested closure must belong to outer_asm"
+    );
+}
