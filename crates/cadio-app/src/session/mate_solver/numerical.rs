@@ -559,6 +559,29 @@ pub(super) fn solve_loop_from_seed(
         placements.insert(occ_id.clone(), rigid_body_to_placement(body));
     }
 
+    // `coaxial` + `perpendicular_axis(p.v, c.u)` admits 180° flipped axes/reference frames;
+    // reject reversed `FreeSlider` orientations so callers retry from the spanning-forest seed
+    // (which aligns frames directionally) or refuse genuinely incompatible loops.
+    for (mate_idx, mate) in mates.iter().enumerate() {
+        if matches!(mate.kind, MateKind::FreeSlider) {
+            let p_world = anchor_world_frame(&mate.parent, placements[&mate.parent.entity])?;
+            let c_world = anchor_world_frame(&mate.child, placements[&mate.child.entity])?;
+            let n_dot = p_world.normal[0] * c_world.normal[0]
+                + p_world.normal[1] * c_world.normal[1]
+                + p_world.normal[2] * c_world.normal[2];
+            let u_dot = p_world.ref_axis[0] * c_world.ref_axis[0]
+                + p_world.ref_axis[1] * c_world.ref_axis[1]
+                + p_world.ref_axis[2] * c_world.ref_axis[2];
+            if n_dot < 1.0 - 1e-4 || u_dot < 1.0 - 1e-4 {
+                return Ok(Err(MateSolverError::Inconsistent {
+                    residual: (1.0 - n_dot).max(1.0 - u_dot),
+                    conflicting_mates: vec![mate.id.clone()],
+                    conflicting_indices: vec![mate_idx],
+                }));
+            }
+        }
+    }
+
     let mut solved_mates = Vec::with_capacity(mates.len());
     for mate in mates {
         let p_placed = placements[&mate.parent.entity];

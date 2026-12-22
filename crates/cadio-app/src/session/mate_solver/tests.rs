@@ -750,4 +750,20 @@ fn geometric_loop_alongside_disconnected_free_joint_falls_back_to_numerical_solv
 
     let outcome = solve_assembly_mates(&base, &mates).unwrap();
     assert!(outcome.residual <= 1e-9);
+
+    // Changing the disconnected joint to FreeSlider with arm initialized at 180° spin must
+    // still enforce directed frame alignment (spin == 0°), matching standalone slider solving.
+    base.insert(
+        "arm".to_owned(),
+        OccurrencePlacement {
+            spin: 180.0,
+            ..OccurrencePlacement::at_origin()
+        },
+    );
+    let mut slider_mates = mates;
+    slider_mates[3].kind = MateKind::FreeSlider;
+    let slider_placed = solve_assembly_mates_placements(&base, &slider_mates).unwrap();
+    assert!(close(slider_placed.placements["arm"].spin, 0.0, 1e-6));
+    let slider_outcome = solve_assembly_mates(&base, &slider_mates).unwrap();
+    assert!(close(slider_outcome.placements["arm"].spin, 0.0, 1e-6));
 }
