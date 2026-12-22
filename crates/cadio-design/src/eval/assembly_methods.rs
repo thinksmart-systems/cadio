@@ -331,6 +331,46 @@ pub(super) fn expect_axis_dir(
     }
 }
 
+fn tracked_parts_equivalent(a: &TrackedPart, b: &TrackedPart) -> bool {
+    if a.part.features() != b.part.features()
+        || a.part.anchors() != b.part.anchors()
+        || a.part.rules() != b.part.rules()
+        || a.feature_metas.len() != b.feature_metas.len()
+        || a.explicit_binds.len() != b.explicit_binds.len()
+        || a.tracked_anchors.len() != b.tracked_anchors.len()
+    {
+        return false;
+    }
+    let metas_match = a
+        .feature_metas
+        .iter()
+        .zip(&b.feature_metas)
+        .all(|(ma, mb)| {
+            ma.fields.len() == mb.fields.len()
+                && ma.fields.iter().zip(&mb.fields).all(|(fa, fb)| {
+                    fa.json_key == fb.json_key && fa.binding_expr == fb.binding_expr
+                })
+        });
+    let binds_match = a
+        .explicit_binds
+        .iter()
+        .zip(&b.explicit_binds)
+        .all(|(ba, bb)| ba.target == bb.target && ba.expr == bb.expr);
+    let anchors_match = a.tracked_anchors.iter().all(|(k, aa)| {
+        b.tracked_anchors.get(k).is_some_and(|ab| {
+            aa.anchor == ab.anchor
+                && aa
+                    .origin
+                    .iter()
+                    .chain(&aa.normal)
+                    .chain(&aa.ref_axis)
+                    .zip(ab.origin.iter().chain(&ab.normal).chain(&ab.ref_axis))
+                    .all(|(sa, sb)| sa.as_binding_expr() == sb.as_binding_expr())
+        })
+    });
+    metas_match && binds_match && anchors_match
+}
+
 fn anchor_to_tracked(
     entity: String,
     anchor: &Anchor,
@@ -504,11 +544,11 @@ impl EvalCtx<'_> {
                 let name = tp.part.name().to_owned();
                 let anchors = collect(tp);
                 if let Some(existing) = self.parts.iter().find(|p| p.part.name() == name) {
-                    if existing.part.features() != tp.part.features() {
+                    if !tracked_parts_equivalent(existing, tp) {
                         return Err(self.source.err(
                             span,
                             format!(
-                                "conflicting inline part definition `{name}` with different geometry"
+                                "conflicting inline part definition `{name}` with different geometry or parameter bindings"
                             ),
                         ));
                     }

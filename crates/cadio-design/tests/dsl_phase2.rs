@@ -1296,3 +1296,34 @@ pub fn outer_asm() -> Assembly {
         "occurrence added to outer assembly builder from nested closure must belong to outer_asm"
     );
 }
+
+#[test]
+fn inline_parts_with_equal_initial_values_but_different_param_bindings_conflict() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+#[param(range = 1.0..=20.0)]
+pub const A: f64 = 5.0;
+
+#[param(range = 1.0..=20.0)]
+pub const B: f64 = 5.0;
+
+fn make_pin(r: f64) -> Part {
+    Part::new("pin").cylinder("body", r.mm(), 10.0.mm())
+}
+
+pub fn jig() -> Assembly {
+    Assembly::build("jig", |asm| {
+        asm.add(make_pin(A)).grounded();
+        asm.place(make_pin(B), Placement::at_x(20.0.mm()));
+    })
+}
+"#;
+
+    let err = eval_rust_dsl(source)
+        .expect_err("same-named inline parts bound to different params must be rejected");
+    assert!(
+        err.message.contains("conflicting inline part definition"),
+        "unexpected error: {err}"
+    );
+}
