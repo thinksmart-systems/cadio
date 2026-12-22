@@ -329,7 +329,8 @@ pub(super) fn software_model(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct MeshLodKey {
     distance_bucket: i32,
-    viewport_bucket: u32,
+    viewport_width_bucket: u32,
+    viewport_height_bucket: u32,
     ortho: bool,
 }
 
@@ -338,7 +339,8 @@ impl MeshLodKey {
         let dist = camera.distance().max(1.0e-4);
         Self {
             distance_bucket: (dist.log2() * 2.0).round() as i32,
-            viewport_bucket: vp.width.max(vp.height).round() as u32 / 64,
+            viewport_width_bucket: vp.width.round() as u32 / 64,
+            viewport_height_bucket: vp.height.round() as u32 / 64,
             ortho: camera.projection() == cadio_viewer::Projection::Orthographic,
         }
     }

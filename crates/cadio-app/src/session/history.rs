@@ -27,6 +27,7 @@ impl Session {
 
     /// Mark a lightweight motion-playback edit without cloning an undo snapshot.
     pub(super) fn mark_motion_edited(&mut self) {
+        self.redo.clear();
         self.document.authored_rust_source = None;
         self.document.ast_bindings = None;
         if self.editing {
