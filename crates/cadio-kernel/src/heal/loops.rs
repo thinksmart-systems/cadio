@@ -640,10 +640,13 @@ fn loop_projected_signed_area(body: &Body, loop_: &Loop, u_axis: Vector3, v_axis
     if pts2.len() < 3 {
         return 0.0;
     }
+    let (ox, oy) = pts2[0];
     let mut doubled = 0.0;
     for i in 0..pts2.len() {
         let j = (i + 1) % pts2.len();
-        doubled += pts2[i].0 * pts2[j].1 - pts2[j].0 * pts2[i].1;
+        let (x0, y0) = (pts2[i].0 - ox, pts2[i].1 - oy);
+        let (x1, y1) = (pts2[j].0 - ox, pts2[j].1 - oy);
+        doubled += x0 * y1 - x1 * y0;
     }
     0.5 * doubled
 }
