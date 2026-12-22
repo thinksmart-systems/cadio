@@ -1,0 +1,164 @@
+# cadio-document 2
+! id robot_joint
+! name Robot Joint Assembly
+! units mm
+! param shaft_d = 12
+! param bolt_circle_d = 44
+! param flange_offset = 0
+! bind h1.radius = bolt_circle_d / 2
+! bind h4.radius = shaft_d / 2
+! bind h7.width = bolt_circle_d + 36
+! bind h7.height = bolt_circle_d + 24
+! bind h9.radius = shaft_d / 2 + 2
+! bind h11.x = bolt_circle_d / 2
+! bind h13.x = -bolt_circle_d / 2
+! bind h15.y = bolt_circle_d / 2
+! bind h17.y = -bolt_circle_d / 2
+! bind h22.inner = shaft_d / 2 + 1
+! bind h22.outer = bolt_circle_d / 2 + 10
+! bind h22.top = bolt_circle_d / 2 + 10
+! bind h25.x = bolt_circle_d / 2
+! bind h28.x = -bolt_circle_d / 2
+! bind h31.y = bolt_circle_d / 2
+! bind h34.y = -bolt_circle_d / 2
+! bind h39.inner = shaft_d / 2 + 0.1
+! bind h39.outer = bolt_circle_d / 2 + 5
+! bind h39.top = bolt_circle_d / 2 + 5
+! bind h42.x = bolt_circle_d / 2
+! bind h45.x = -bolt_circle_d / 2
+! bind h48.y = bolt_circle_d / 2
+! bind h51.y = -bolt_circle_d / 2
+! bind h56.radius = bolt_circle_d / 2 + 10
+! bind h58.radius = bolt_circle_d / 2 + 6
+! bind h76.z = 22 + flange_offset
+! bind h78.x = bolt_circle_d / 2
+! bind h78.z = 32 + flange_offset
+! bind h79.x = -bolt_circle_d / 2
+! bind h79.z = 32 + flange_offset
+! bind h80.y = bolt_circle_d / 2
+! bind h80.z = 32 + flange_offset
+! bind h81.y = -bolt_circle_d / 2
+! bind h81.z = 32 + flange_offset
+! config HeavyDuty bolt_circle_d=52 flange_offset=0 shaft_d=16
+! config Misaligned bolt_circle_d=52 flange_offset=-6 shaft_d=16
+! config Standard bolt_circle_d=44 flange_offset=0 shaft_d=12
+! material f33 anodized_black
+! material f34 chrome_steel
+! material f35 slate
+! material f36 brushed_aluminum
+! material f37 anodized_red
+! material f38 clear_acrylic
+! material f39 knurled_steel
+! material f40 knurled_steel
+! material f41 knurled_steel
+! material f42 knurled_steel
++ h1 doc.create_cylinder {"height":36.0,"name":"Motor body","radius":22.0} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.place {"id":"f1","x":0.0,"y":0.0,"z":0.0} -> {"target":["f1"]}
++ h3 doc.set_hidden {"hidden":true,"id":"f1"} -> {"target":["f1"]}
++ h4 doc.create_cylinder {"height":42.0,"name":"Output shaft","radius":6.0} -> {"beside":["f1"],"created":["f2"],"target":["f2"]}
++ h5 doc.place {"id":"f2","x":0.0,"y":0.0,"z":0.0} -> {"target":["f2"]}
++ h6 doc.set_hidden {"hidden":true,"id":"f2"} -> {"target":["f2"]}
++ h7 doc.create_body {"above":4.0,"below":4.0,"height":68.0,"name":"Bracket blank","width":80.0} -> {"beside":["f2"],"created":["f3"],"target":["f3"]}
++ h8 doc.place {"id":"f3","x":0.0,"y":0.0,"z":0.0} -> {"target":["f3"]}
++ h9 doc.cut_hole {"id":"f3","radius":8.0} -> {"target":["f3"]}
++ h10 doc.create_cylinder {"height":12.0,"name":"Bracket drill 1","radius":2.6} -> {"beside":["f3"],"created":["f4"],"target":["f4"]}
++ h11 doc.place {"id":"f4","x":22.0,"y":0.0,"z":0.0} -> {"target":["f4"]}
++ h12 doc.create_cylinder {"height":12.0,"name":"Bracket drill 2","radius":2.6} -> {"beside":["f4"],"created":["f5"],"target":["f5"]}
++ h13 doc.place {"id":"f5","x":-22.0,"y":0.0,"z":0.0} -> {"target":["f5"]}
++ h14 doc.create_cylinder {"height":12.0,"name":"Bracket drill 3","radius":2.6} -> {"beside":["f5"],"created":["f6"],"target":["f6"]}
++ h15 doc.place {"id":"f6","x":0.0,"y":22.0,"z":0.0} -> {"target":["f6"]}
++ h16 doc.create_cylinder {"height":12.0,"name":"Bracket drill 4","radius":2.6} -> {"beside":["f6"],"created":["f7"],"target":["f7"]}
++ h17 doc.place {"id":"f7","x":0.0,"y":-22.0,"z":0.0} -> {"target":["f7"]}
++ h18 doc.boolean {"a":"f3","b":"f4","operation":"difference","tools":["f5","f6","f7"]} -> {"created":["f8"],"target":["f8"]}
++ h19 doc.place {"id":"f8","x":0.0,"y":0.0,"z":0.0} -> {"target":["f8"]}
++ h20 doc.rename_feature {"id":"f8","name":"Mounting bracket"} -> {"target":["f8"]}
++ h21 doc.set_hidden {"hidden":true,"id":"f8"} -> {"target":["f8"]}
++ h22 doc.revolve {"angle":360.0,"axis":"z","height":22.0,"inner":7.0,"name":"Reducer blank","outer":32.0,"top":32.0} -> {"beside":["f8"],"created":["f9"],"target":["f9"]}
++ h23 doc.place {"id":"f9","x":0.0,"y":0.0,"z":0.0} -> {"target":["f9"]}
++ h24 doc.create_cylinder {"height":26.0,"name":"Reducer drill 1","radius":2.6} -> {"beside":["f9"],"created":["f10"],"target":["f10"]}
++ h25 doc.place {"id":"f10","x":22.0,"y":0.0,"z":11.0} -> {"target":["f10"]}
++ h26 doc.cut {"target":"f9","tool":"f10"} -> {"created":["f11"],"target":["f11"]}
++ h27 doc.create_cylinder {"height":26.0,"name":"Reducer drill 2","radius":2.6} -> {"beside":["f11"],"created":["f12"],"target":["f12"]}
++ h28 doc.place {"id":"f12","x":-22.0,"y":0.0,"z":11.0} -> {"target":["f12"]}
++ h29 doc.cut {"target":"f11","tool":"f12"} -> {"created":["f13"],"target":["f13"]}
++ h30 doc.create_cylinder {"height":26.0,"name":"Reducer drill 3","radius":2.6} -> {"beside":["f13"],"created":["f14"],"target":["f14"]}
++ h31 doc.place {"id":"f14","x":0.0,"y":22.0,"z":11.0} -> {"target":["f14"]}
++ h32 doc.cut {"target":"f13","tool":"f14"} -> {"created":["f15"],"target":["f15"]}
++ h33 doc.create_cylinder {"height":26.0,"name":"Reducer drill 4","radius":2.6} -> {"beside":["f15"],"created":["f16"],"target":["f16"]}
++ h34 doc.place {"id":"f16","x":0.0,"y":-22.0,"z":11.0} -> {"target":["f16"]}
++ h35 doc.cut {"target":"f15","tool":"f16"} -> {"created":["f17"],"target":["f17"]}
++ h36 doc.place {"id":"f17","x":0.0,"y":0.0,"z":0.0} -> {"target":["f17"]}
++ h37 doc.rename_feature {"id":"f17","name":"Reducer housing"} -> {"target":["f17"]}
++ h38 doc.set_hidden {"hidden":true,"id":"f17"} -> {"target":["f17"]}
++ h39 doc.revolve {"angle":360.0,"axis":"z","height":10.0,"inner":6.1,"name":"Flange blank","outer":27.0,"top":27.0} -> {"beside":["f17"],"created":["f18"],"target":["f18"]}
++ h40 doc.place {"id":"f18","x":0.0,"y":0.0,"z":0.0} -> {"target":["f18"]}
++ h41 doc.create_cylinder {"height":14.0,"name":"Flange drill 1","radius":2.6} -> {"beside":["f18"],"created":["f19"],"target":["f19"]}
++ h42 doc.place {"id":"f19","x":22.0,"y":0.0,"z":5.0} -> {"target":["f19"]}
++ h43 doc.cut {"target":"f18","tool":"f19"} -> {"created":["f20"],"target":["f20"]}
++ h44 doc.create_cylinder {"height":14.0,"name":"Flange drill 2","radius":2.6} -> {"beside":["f20"],"created":["f21"],"target":["f21"]}
++ h45 doc.place {"id":"f21","x":-22.0,"y":0.0,"z":5.0} -> {"target":["f21"]}
++ h46 doc.cut {"target":"f20","tool":"f21"} -> {"created":["f22"],"target":["f22"]}
++ h47 doc.create_cylinder {"height":14.0,"name":"Flange drill 3","radius":2.6} -> {"beside":["f22"],"created":["f23"],"target":["f23"]}
++ h48 doc.place {"id":"f23","x":0.0,"y":22.0,"z":5.0} -> {"target":["f23"]}
++ h49 doc.cut {"target":"f22","tool":"f23"} -> {"created":["f24"],"target":["f24"]}
++ h50 doc.create_cylinder {"height":14.0,"name":"Flange drill 4","radius":2.6} -> {"beside":["f24"],"created":["f25"],"target":["f25"]}
++ h51 doc.place {"id":"f25","x":0.0,"y":-22.0,"z":5.0} -> {"target":["f25"]}
++ h52 doc.cut {"target":"f24","tool":"f25"} -> {"created":["f26"],"target":["f26"]}
++ h53 doc.place {"id":"f26","x":0.0,"y":0.0,"z":0.0} -> {"target":["f26"]}
++ h54 doc.rename_feature {"id":"f26","name":"Output flange"} -> {"target":["f26"]}
++ h55 doc.set_hidden {"hidden":true,"id":"f26"} -> {"target":["f26"]}
++ h56 doc.create_cylinder {"height":22.0,"name":"Cover blank","radius":32.0} -> {"beside":["f26"],"created":["f27"],"target":["f27"]}
++ h57 doc.place {"id":"f27","x":0.0,"y":0.0,"z":0.0} -> {"target":["f27"]}
++ h58 doc.create_cylinder {"height":20.0,"name":"Cover cavity","radius":28.0} -> {"beside":["f27"],"created":["f28"],"target":["f28"]}
++ h59 doc.place {"id":"f28","x":0.0,"y":0.0,"z":-3.0} -> {"target":["f28"]}
++ h60 doc.boolean {"a":"f27","b":"f28","operation":"difference"} -> {"created":["f29"],"target":["f29"]}
++ h61 doc.place {"id":"f29","x":0.0,"y":0.0,"z":0.0} -> {"target":["f29"]}
++ h62 doc.rename_feature {"id":"f29","name":"Inspection cover"} -> {"target":["f29"]}
++ h63 doc.set_hidden {"hidden":true,"id":"f29"} -> {"target":["f29"]}
++ h64 doc.create_cylinder {"height":34.0,"name":"M5 shank","radius":2.5} -> {"beside":["f29"],"created":["f30"],"target":["f30"]}
++ h65 doc.place {"id":"f30","x":0.0,"y":0.0,"z":-17.0} -> {"target":["f30"]}
++ h66 doc.create_cylinder {"height":5.0,"name":"M5 head","radius":4.0} -> {"beside":["f30"],"created":["f31"],"target":["f31"]}
++ h67 doc.place {"id":"f31","x":0.0,"y":0.0,"z":2.5} -> {"target":["f31"]}
++ h68 doc.boolean {"a":"f30","b":"f31","operation":"union"} -> {"created":["f32"],"target":["f32"]}
++ h69 doc.place {"id":"f32","x":0.0,"y":0.0,"z":0.0} -> {"target":["f32"]}
++ h70 doc.rename_feature {"id":"f32","name":"M5x34 socket cap screw"} -> {"target":["f32"]}
++ h71 doc.set_hidden {"hidden":true,"id":"f32"} -> {"target":["f32"]}
++ h72 doc.occurrence {"definition":"f1","quantity":1,"x":0.0,"y":0.0,"z":-26.0} -> {"created":["f33"],"target":["f33"]}
++ h73 doc.occurrence {"definition":"f2","quantity":1,"x":0.0,"y":0.0,"z":13.0} -> {"created":["f34"],"target":["f34"]}
++ h74 doc.occurrence {"definition":"f8","quantity":1,"x":0.0,"y":0.0,"z":-4.0} -> {"created":["f35"],"target":["f35"]}
++ h75 doc.occurrence {"definition":"f17","quantity":1,"x":0.0,"y":0.0,"z":0.0} -> {"created":["f36"],"target":["f36"]}
++ h76 doc.occurrence {"definition":"f26","quantity":1,"x":0.0,"y":0.0,"z":22.0} -> {"created":["f37"],"target":["f37"]}
++ h77 doc.occurrence {"definition":"f29","quantity":1,"x":0.0,"y":0.0,"z":33.0} -> {"created":["f38"],"target":["f38"]}
++ h78 doc.occurrence {"definition":"f32","quantity":1,"x":22.0,"y":0.0,"z":32.0} -> {"created":["f39"],"target":["f39"]}
++ h79 doc.occurrence {"definition":"f32","quantity":1,"x":-22.0,"y":0.0,"z":32.0} -> {"created":["f40"],"target":["f40"]}
++ h80 doc.occurrence {"definition":"f32","quantity":1,"x":0.0,"y":22.0,"z":32.0} -> {"created":["f41"],"target":["f41"]}
++ h81 doc.occurrence {"definition":"f32","quantity":1,"x":0.0,"y":-22.0,"z":32.0} -> {"created":["f42"],"target":["f42"]}
++ h82 doc.fit {"a":"f33","b":"f35","declared":0.0,"tolerance":0.001} -> {"created":["f43"],"target":["f43"]}
++ h83 doc.fit {"a":"f33","b":"f34","declared":0.0,"tolerance":0.001} -> {"created":["f44"],"target":["f44"]}
++ h84 doc.fit {"a":"f35","b":"f36","declared":0.0,"tolerance":0.001} -> {"created":["f45"],"target":["f45"]}
++ h85 doc.fit {"a":"f36","b":"f37","declared":0.0,"tolerance":0.001} -> {"created":["f46"],"target":["f46"]}
++ h86 doc.fit {"a":"f36","b":"f38","declared":0.0,"tolerance":0.001} -> {"created":["f47"],"target":["f47"]}
++ h87 doc.fit {"a":"f34","b":"f35","declared":2.0,"tolerance":0.001} -> {"created":["f48"],"target":["f48"]}
++ h88 doc.fit {"a":"f34","b":"f36","declared":1.0,"tolerance":0.001} -> {"created":["f49"],"target":["f49"]}
++ h89 doc.fit {"a":"f34","b":"f37","declared":0.1,"tolerance":0.001} -> {"created":["f50"],"target":["f50"]}
++ h90 doc.fit {"a":"f37","b":"f38","declared":1.0,"tolerance":0.001} -> {"created":["f51"],"target":["f51"]}
++ h91 doc.fit {"a":"f37","b":"f39","declared":0.0,"tolerance":0.001} -> {"created":["f52"],"target":["f52"]}
++ h92 doc.fit {"a":"f36","b":"f39","declared":0.1,"tolerance":0.001} -> {"created":["f53"],"target":["f53"]}
++ h93 doc.fit {"a":"f35","b":"f39","declared":0.1,"tolerance":0.001} -> {"created":["f54"],"target":["f54"]}
++ h94 doc.fit {"a":"f37","b":"f40","declared":0.0,"tolerance":0.001} -> {"created":["f55"],"target":["f55"]}
++ h95 doc.fit {"a":"f36","b":"f40","declared":0.1,"tolerance":0.001} -> {"created":["f56"],"target":["f56"]}
++ h96 doc.fit {"a":"f35","b":"f40","declared":0.1,"tolerance":0.001} -> {"created":["f57"],"target":["f57"]}
++ h97 doc.fit {"a":"f37","b":"f41","declared":0.0,"tolerance":0.001} -> {"created":["f58"],"target":["f58"]}
++ h98 doc.fit {"a":"f36","b":"f41","declared":0.1,"tolerance":0.001} -> {"created":["f59"],"target":["f59"]}
++ h99 doc.fit {"a":"f35","b":"f41","declared":0.1,"tolerance":0.001} -> {"created":["f60"],"target":["f60"]}
++ h100 doc.fit {"a":"f37","b":"f42","declared":0.0,"tolerance":0.001} -> {"created":["f61"],"target":["f61"]}
++ h101 doc.fit {"a":"f36","b":"f42","declared":0.1,"tolerance":0.001} -> {"created":["f62"],"target":["f62"]}
++ h102 doc.fit {"a":"f35","b":"f42","declared":0.1,"tolerance":0.001} -> {"created":["f63"],"target":["f63"]}
++ h103 doc.create_drawing_sheet {"name":"Joint","scale":1.0,"size":"a3"}
++ h104 doc.add_drawing_view {"direction":"front","kind":"orthographic","origin_mm":[110,120],"sheet":"Joint","view":"front"}
++ h105 doc.add_drawing_view {"direction":"top","kind":"orthographic","origin_mm":[270,120],"sheet":"Joint","view":"top"}
++ h106 doc.add_drawing_annotation {"body":"f34","center_mm":[0,0],"entity_id":5,"kind":"diameter","sheet":"Joint","view":"top"}
++ h107 doc.add_drawing_annotation {"body":"f33","center_mm":[0,0],"entity_id":5,"kind":"diameter","sheet":"Joint","view":"top"}
++ h108 doc.add_drawing_annotation {"body":"f36","center_mm":[0,0],"entity_id":245,"kind":"diameter","sheet":"Joint","view":"top"}
++ h109 doc.add_drawing_annotation {"body":"f36","center_mm":[22,0],"entity_id":249,"kind":"diameter","sheet":"Joint","view":"top"}
++ h110 doc.add_drawing_annotation {"body":"f35","end_mm":[40,-8],"entity_id":290,"kind":"linear","offset_mm":[0,-20],"sheet":"Joint","start_mm":[-40,-8],"view":"front"}

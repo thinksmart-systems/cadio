@@ -27,6 +27,7 @@ mod projected_dsl;
 mod radial;
 mod replacement;
 mod replay_boundary;
+mod robot_joint;
 mod selection;
 mod sphere;
 mod swept;
@@ -1473,8 +1474,7 @@ fn rounded_plate_refuses_a_resize_that_cannot_keep_both_corner_radii() {
 #[test]
 fn a_bore_on_an_edited_plate_keeps_the_extra_material_after_replay() {
     let tmp = super::support::TempDirGuard::new("shifted-bore");
-    let saved = tmp.path("bore.cadio");
-    let file = tmp.path("resized.step");
+    let (saved, file) = (tmp.path("bore.cadio"), tmp.path("resized.step"));
     run_plan(
         &tmp.path(""),
         json!([
