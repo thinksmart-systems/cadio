@@ -1,0 +1,1040 @@
+#!/usr/bin/env python3
+"""Deterministic offline verifier and scorecard generator for the 30-task Cadio Agent Benchmark.
+
+Supports two modes:
+  1. `offline-replay` (default, zero LLM API calls, zero network): replays each frozen task's
+     deterministic reference session against `cadio mcp --headless --raw-tools`, verifies
+     closed-form volume, bounding-box extents, bore diameter/center/axis placements from
+     `observe.facts`, `observe.lint`, save/reopen survival, independent STEP readback, and
+     negative-control refusals.
+  2. `score-trials`: scores a JSON file of trial records (from `eval_live.py`, GUI runs,
+     mixed-channel runs, or external CAD baselines) against the same frozen 30-task denominator.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import selectors
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+REQUIRED_GROUPS = ("new_part", "existing_edit", "step_local_edit")
+REQUIRED_CHANNELS = ("gui", "typed", "mixed")
+REQUIRED_SPLITS = ("dev", "unseen")
+TASKS_PER_GROUP = 10
+TOTAL_TASKS = 30
+DEFAULT_MANIFEST = Path(__file__).resolve().parent / "tasks.json"
+DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def is_finite_number(value: Any) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def manifest_sha256(manifest_path: Path) -> str:
+    return hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+
+
+def load_manifest(manifest_path: Path = DEFAULT_MANIFEST) -> dict[str, Any]:
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("manifest root must be a JSON object")
+    return data
+
+
+def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_ROOT) -> list[str]:
+    """Return a list of validation errors (empty list means valid)."""
+    errors: list[str] = []
+    if manifest.get("schema_version") != "agent-bench-v1":
+        errors.append(f"unexpected schema_version: {manifest.get('schema_version')!r}")
+
+    tasks = manifest.get("tasks")
+    if not isinstance(tasks, list):
+        return errors + ["manifest.tasks must be a list"]
+
+    if len(tasks) != TOTAL_TASKS:
+        errors.append(f"expected exactly {TOTAL_TASKS} tasks, found {len(tasks)}")
+
+    seen_ids: set[str] = set()
+    group_counts: dict[str, int] = {g: 0 for g in REQUIRED_GROUPS}
+    unseen_counts: dict[str, int] = {g: 0 for g in REQUIRED_GROUPS}
+    negative_counts: dict[str, int] = {g: 0 for g in REQUIRED_GROUPS}
+
+    for idx, task in enumerate(tasks):
+        if not isinstance(task, dict):
+            errors.append(f"task[{idx}] is not an object")
+            continue
+        tid = task.get("id")
+        if not isinstance(tid, str) or not tid:
+            errors.append(f"task[{idx}] missing non-empty id")
+        elif tid in seen_ids:
+            errors.append(f"duplicate task id: {tid}")
+        else:
+            seen_ids.add(tid)
+
+        group = task.get("group")
+        if group not in REQUIRED_GROUPS:
+            errors.append(f"{tid}: invalid group {group!r}")
+        else:
+            group_counts[group] += 1
+
+        split = task.get("split")
+        if split not in REQUIRED_SPLITS:
+            errors.append(f"{tid}: invalid split {split!r}")
+        elif split == "unseen" and group in unseen_counts:
+            unseen_counts[group] += 1
+
+        expect_refusal = task.get("expect_refusal")
+        if type(expect_refusal) is not bool:
+            errors.append(f"{tid}: expect_refusal must be boolean")
+        elif expect_refusal and group in negative_counts:
+            negative_counts[group] += 1
+
+        fixture = task.get("fixture_path")
+        if group in ("existing_edit", "step_local_edit"):
+            if not isinstance(fixture, str) or not fixture:
+                errors.append(f"{tid}: group {group} requires fixture_path")
+            elif not (repo_root / fixture).is_file():
+                errors.append(f"{tid}: fixture_path does not exist: {fixture}")
+        elif fixture is not None:
+            if not isinstance(fixture, str) or not (repo_root / fixture).is_file():
+                errors.append(f"{tid}: invalid fixture_path: {fixture!r}")
+
+        if not isinstance(task.get("prompt"), str) or not task["prompt"].strip():
+            errors.append(f"{tid}: missing prompt")
+
+        oracle = task.get("oracle")
+        if not isinstance(oracle, dict):
+            errors.append(f"{tid}: missing oracle object")
+        else:
+            if expect_refusal:
+                kinds = oracle.get("expected_refusal_kinds")
+                if not isinstance(kinds, list) or not kinds:
+                    errors.append(f"{tid}: negative control requires expected_refusal_kinds")
+                if not is_finite_number(oracle.get("preserve_volume")):
+                    errors.append(f"{tid}: negative control requires finite preserve_volume")
+            else:
+                if not is_finite_number(oracle.get("expected_volume")):
+                    errors.append(f"{tid}: nominal task requires finite expected_volume")
+                if not is_finite_number(oracle.get("volume_tolerance")):
+                    errors.append(f"{tid}: nominal task requires finite volume_tolerance")
+                extents = oracle.get("expected_extents")
+                if (
+                    not isinstance(extents, list)
+                    or len(extents) != 3
+                    or not all(is_finite_number(v) and v > 0 for v in extents)
+                ):
+                    errors.append(f"{tid}: nominal task requires 3 positive finite expected_extents")
+
+    for g in REQUIRED_GROUPS:
+        if group_counts[g] != TASKS_PER_GROUP:
+            errors.append(f"group {g}: expected {TASKS_PER_GROUP} tasks, found {group_counts[g]}")
+        if unseen_counts[g] < 1:
+            errors.append(f"group {g}: must reserve at least 1 unseen variant")
+        if negative_counts[g] < 1:
+            errors.append(f"group {g}: must include at least 1 negative/infeasible control")
+
+    return errors
+
+
+class McpClient:
+    """Line-delimited JSON-RPC 2.0 client for `cadio mcp --headless --raw-tools` with hard read timeouts."""
+
+    def __init__(
+        self,
+        cadio_bin: str,
+        allow_paths: list[str],
+        data_home: str | None = None,
+        timeout_sec: float = 120.0,
+        cmd_override: list[str] | None = None,
+    ) -> None:
+        self.timeout_sec = timeout_sec
+        self._id = 0
+        self._buf = bytearray()
+        self._owns_data_home = data_home is None
+        self.data_home = data_home or tempfile.mkdtemp(prefix="cadio-bench-data-")
+        env = os.environ.copy()
+        env["CADIO_DATA_HOME"] = self.data_home
+        if cmd_override is not None:
+            cmd = list(cmd_override)
+        else:
+            cmd = [cadio_bin, "mcp", "--headless", "--raw-tools"]
+            for path in allow_paths:
+                cmd.extend(["--allow", path])
+        self._cmd = cmd
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        try:
+            self.call_raw("initialize", {})
+        except Exception:
+            self.close()
+            raise
+
+    def _kill_and_reap(self) -> None:
+        try:
+            if self.proc.poll() is None:
+                self.proc.kill()
+            self.proc.wait(timeout=5)
+        except Exception:
+            pass
+
+    def _readline_with_timeout(self) -> str:
+        assert self.proc.stdout is not None
+        fd = self.proc.stdout.fileno()
+        deadline = time.monotonic() + self.timeout_sec
+        sel = selectors.DefaultSelector()
+        sel.register(fd, selectors.EVENT_READ)
+        try:
+            while True:
+                nl = self._buf.find(b"\n")
+                if nl != -1:
+                    raw_line = bytes(self._buf[: nl + 1])
+                    del self._buf[: nl + 1]
+                    return raw_line.decode("utf-8")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._kill_and_reap()
+                    raise subprocess.TimeoutExpired(cmd=self._cmd, timeout=self.timeout_sec)
+                events = sel.select(timeout=remaining)
+                if not events:
+                    self._kill_and_reap()
+                    raise subprocess.TimeoutExpired(cmd=self._cmd, timeout=self.timeout_sec)
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    if self._buf:
+                        raw_line = bytes(self._buf)
+                        self._buf.clear()
+                        return raw_line.decode("utf-8")
+                    return ""
+                self._buf.extend(chunk)
+        finally:
+            sel.close()
+
+    def call_raw(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        self._id += 1
+        req = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}
+        assert self.proc.stdin is not None
+        self.proc.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
+        self.proc.stdin.flush()
+        line = self._readline_with_timeout()
+        if not line:
+            stderr = self.proc.stderr.read().decode("utf-8", errors="replace") if self.proc.stderr else ""
+            raise RuntimeError(f"cadio mcp exited unexpectedly: {stderr.strip()}")
+        return json.loads(line)
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> tuple[bool, dict[str, Any], dict[str, Any]]:
+        resp = self.call_raw("tools/call", {"name": name, "arguments": arguments})
+        if "error" in resp:
+            return True, {"kind": "rpc_error", "message": str(resp["error"])}, resp
+        result = resp.get("result", {})
+        is_error = bool(result.get("isError", False))
+        sc = result.get("structuredContent")
+        if not isinstance(sc, dict):
+            sc = {}
+        return is_error, sc, result
+
+    def close(self) -> None:
+        try:
+            if self.proc.stdin and not self.proc.stdin.closed:
+                self.proc.stdin.close()
+            self.proc.wait(timeout=10)
+        except Exception:
+            self._kill_and_reap()
+        finally:
+            for stream in (self.proc.stdout, self.proc.stderr):
+                try:
+                    if stream and not stream.closed:
+                        stream.close()
+                except Exception:
+                    pass
+            if self._owns_data_home:
+                shutil.rmtree(self.data_home, ignore_errors=True)
+
+
+def _substitute_args(args: dict[str, Any], fixture_abs: str | None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in args.items():
+        if isinstance(v, str) and v == "$FIXTURE" and fixture_abs is not None:
+            out[k] = fixture_abs
+        else:
+            out[k] = v
+    return out
+
+
+def check_extents(facts: dict[str, Any], expected_extents: list[float], tol: float = 0.2) -> bool:
+    """Verify aggregate bounding-box dimensions [dx, dy, dz] across all bodies in `observe.facts`."""
+    bodies = facts.get("bodies")
+    if not isinstance(bodies, list) or not bodies:
+        return False
+    mins = [math.inf, math.inf, math.inf]
+    maxs = [-math.inf, -math.inf, -math.inf]
+    for body in bodies:
+        bounds = body.get("bounds")
+        if not (isinstance(bounds, list) and len(bounds) == 2):
+            return False
+        lo, hi = bounds[0], bounds[1]
+        if not (
+            isinstance(lo, list)
+            and isinstance(hi, list)
+            and len(lo) == 3
+            and len(hi) == 3
+            and all(is_finite_number(v) for v in lo + hi)
+        ):
+            return False
+        for i in range(3):
+            mins[i] = min(mins[i], float(lo[i]))
+            maxs[i] = max(maxs[i], float(hi[i]))
+    measured = [maxs[i] - mins[i] for i in range(3)]
+    return all(abs(measured[i] - float(expected_extents[i])) <= tol for i in range(3))
+
+
+def check_bores(facts: dict[str, Any], expected_bores: list[dict[str, Any]], tol: float = 0.15) -> bool:
+    """Verify every expected bore's diameter, center placement, and axis alignment from `observe.facts`."""
+    bodies = facts.get("bodies")
+    if not isinstance(bodies, list):
+        return False
+    found: list[dict[str, Any]] = []
+    for body in bodies:
+        for cyl in body.get("cylinders") or []:
+            if (
+                cyl.get("kind") == "bore"
+                and is_finite_number(cyl.get("diameter"))
+                and isinstance(cyl.get("center"), list)
+                and len(cyl["center"]) == 3
+                and isinstance(cyl.get("axis"), list)
+                and len(cyl["axis"]) == 3
+            ):
+                found.append(cyl)
+
+    for exp in expected_bores:
+        exp_d = float(exp["diameter"])
+        exp_c = [float(v) for v in exp["center"]]
+        exp_a = [float(v) for v in exp.get("axis", [0.0, 0.0, 1.0])]
+        matched = False
+        for cyl in found:
+            if abs(float(cyl["diameter"]) - exp_d) > tol:
+                continue
+            c = [float(v) for v in cyl["center"]]
+            if any(abs(c[i] - exp_c[i]) > tol for i in range(3)):
+                continue
+            a = [float(v) for v in cyl["axis"]]
+            dot = abs(a[0] * exp_a[0] + a[1] * exp_a[1] + a[2] * exp_a[2])
+            if dot >= 0.999:
+                matched = True
+                break
+        if not matched:
+            return False
+    return True
+
+
+def _check_facts_geometry(
+    facts: dict[str, Any],
+    oracle: dict[str, Any],
+    use_step_extents: bool = False,
+) -> tuple[bool, bool]:
+    """Return `(extents_ok, bores_ok)` against the task's oracle."""
+    dim_tol = float(oracle.get("dimension_tolerance", 0.2))
+    expected_ext = (
+        oracle.get("expected_step_extents") or oracle.get("expected_extents")
+        if use_step_extents
+        else oracle.get("expected_extents")
+    )
+    extents_ok = check_extents(facts, expected_ext, tol=dim_tol) if expected_ext else True
+    bores_ok = (
+        check_bores(facts, oracle["expected_bores"], tol=dim_tol)
+        if oracle.get("expected_bores")
+        else True
+    )
+    return extents_ok, bores_ok
+
+
+def verify_live_session(
+    client: McpClient,
+    task: dict[str, Any],
+    cadio_bin: str,
+    allow_paths: list[str],
+    work_dir: Path,
+    refusals_seen: list[dict[str, Any]],
+    expected_refusal_override: bool | None = None,
+) -> dict[str, Any]:
+    """Verify the current MCP session state against a task's declared oracle."""
+    oracle = task["oracle"]
+    expect_refusal = task["expect_refusal"] if expected_refusal_override is None else expected_refusal_override
+    tol = float(oracle.get("volume_tolerance", 0.1))
+
+    rep_err, report, _ = client.call_tool("observe.report", {})
+    lint_err, lint, _ = client.call_tool("observe.lint", {})
+    facts_err, facts, _ = client.call_tool("observe.facts", {})
+
+    checks: dict[str, bool | None] = {}
+    vol = report.get("volume") if not rep_err else None
+    bodies = report.get("bodies") if not rep_err else None
+    lint_clean = lint.get("clean") if not lint_err and isinstance(lint.get("clean"), bool) else None
+
+    if expect_refusal:
+        allowed_kinds = set(oracle.get("expected_refusal_kinds") or [])
+        expected_tools = {
+            a["tool"] for a in (task.get("reference_actions") or []) if isinstance(a.get("tool"), str)
+        }
+        refused_properly = any(
+            r.get("kind") in allowed_kinds
+            and (not expected_tools or r.get("tool") in expected_tools)
+            for r in refusals_seen
+        )
+        checks["refused"] = refused_properly
+        preserve_vol = float(oracle["preserve_volume"])
+        checks["preserve_volume"] = (
+            abs(float(vol) - preserve_vol) <= tol if is_finite_number(vol) else None
+        )
+        if "expected_bodies" in oracle:
+            checks["expected_bodies"] = (
+                int(bodies) == int(oracle["expected_bodies"]) if type(bodies) is int else None
+            )
+        if oracle.get("require_lint_clean"):
+            checks["lint_clean"] = lint_clean is True if lint_clean is not None else None
+
+        has_missing = any(v is None for v in checks.values())
+        all_ok = (not has_missing) and all(v is True for v in checks.values())
+        false_pass = not refused_properly
+        return {
+            "passed": all_ok,
+            "refused": refused_properly,
+            "correct_refusal": all_ok,
+            "false_pass": false_pass,
+            "missing_check": has_missing,
+            "reopen_survived": None,
+            "independent_readback_ok": None,
+            "checks": checks,
+            "observed": {
+                "volume": vol,
+                "bodies": bodies,
+                "lint_clean": lint_clean,
+                "refusals": refusals_seen,
+            },
+        }
+
+    # Nominal task checks: volume, body count, lint, bounding-box extents, bore placements.
+    exp_vol = float(oracle["expected_volume"])
+    checks["volume"] = abs(float(vol) - exp_vol) <= tol if is_finite_number(vol) else None
+    if "expected_bodies" in oracle:
+        checks["bodies"] = int(bodies) == int(oracle["expected_bodies"]) if type(bodies) is int else None
+    if oracle.get("require_lint_clean"):
+        checks["lint_clean"] = lint_clean is True if lint_clean is not None else None
+    if oracle.get("expected_extents"):
+        checks["extents"] = (
+            check_extents(facts, oracle["expected_extents"], tol=float(oracle.get("dimension_tolerance", 0.2)))
+            if not facts_err
+            else None
+        )
+    if oracle.get("expected_bores"):
+        checks["bores"] = (
+            check_bores(facts, oracle["expected_bores"], tol=float(oracle.get("dimension_tolerance", 0.15)))
+            if not facts_err
+            else None
+        )
+
+    # Rebuild + reopen survival check (volume, bodies, lint, extents, bores).
+    reopen_survived: bool | None = None
+    if oracle.get("require_reopen_survival"):
+        save_path = str(work_dir / f"{task['id']}.cadio")
+        save_err, _, _ = client.call_tool("doc.save", {"path": save_path})
+        if save_err or not os.path.isfile(save_path):
+            reopen_survived = False
+        else:
+            reopen_client = McpClient(cadio_bin, allow_paths, timeout_sec=client.timeout_sec)
+            try:
+                open_err, _, _ = reopen_client.call_tool("doc.open", {"path": save_path})
+                if open_err:
+                    reopen_survived = False
+                else:
+                    r_err, r_rep, _ = reopen_client.call_tool("observe.report", {})
+                    rl_err, r_lint, _ = reopen_client.call_tool("observe.lint", {})
+                    rf_err, r_facts, _ = reopen_client.call_tool("observe.facts", {})
+                    r_vol = r_rep.get("volume") if not r_err else None
+                    r_bodies = r_rep.get("bodies") if not r_err else None
+                    r_clean = r_lint.get("clean") if not rl_err else None
+                    vol_match = is_finite_number(r_vol) and abs(float(r_vol) - exp_vol) <= tol
+                    bodies_match = (
+                        type(r_bodies) is int and int(r_bodies) == int(oracle["expected_bodies"])
+                        if "expected_bodies" in oracle
+                        else True
+                    )
+                    lint_match = (r_clean is True) if oracle.get("require_lint_clean") else True
+                    r_ext_ok, r_bore_ok = _check_facts_geometry(r_facts, oracle) if not rf_err else (False, False)
+                    reopen_survived = bool(vol_match and bodies_match and lint_match and r_ext_ok and r_bore_ok)
+            finally:
+                reopen_client.close()
+        checks["reopen_survival"] = reopen_survived
+
+    # Independent STEP export + fresh-session readback check (volume, extents, bores).
+    step_readback_ok: bool | None = None
+    if oracle.get("require_step_readback"):
+        step_path = str(work_dir / f"{task['id']}.step")
+        exp_err, exp_sc, _ = client.call_tool("doc.export_step", {"path": step_path})
+        if exp_err or not os.path.isfile(step_path):
+            step_readback_ok = False
+        else:
+            step_text = Path(step_path).read_text(encoding="utf-8", errors="replace").strip()
+            header_ok = step_text.startswith("ISO-10303-21;") and step_text.endswith("END-ISO-10303-21;")
+            if not header_ok:
+                step_readback_ok = False
+            else:
+                rb_client = McpClient(cadio_bin, allow_paths, timeout_sec=client.timeout_sec)
+                try:
+                    import_fn = (
+                        "doc.import_assembly"
+                        if exp_sc.get("kind") == "assembly" or int(oracle.get("expected_bodies", 1)) > 1
+                        else "doc.import_step"
+                    )
+                    imp_err, _, _ = rb_client.call_tool(import_fn, {"path": step_path})
+                    if imp_err:
+                        step_readback_ok = False
+                    else:
+                        rb_err, rb_rep, _ = rb_client.call_tool("observe.report", {})
+                        rbf_err, rb_facts, _ = rb_client.call_tool("observe.facts", {})
+                        rb_vol = rb_rep.get("volume") if not rb_err else None
+                        rb_tol = max(tol, abs(exp_vol) * 0.005)
+                        rb_vol_ok = is_finite_number(rb_vol) and abs(float(rb_vol) - exp_vol) <= rb_tol
+                        rb_ext_ok, rb_bore_ok = (
+                            _check_facts_geometry(rb_facts, oracle, use_step_extents=True)
+                            if not rbf_err
+                            else (False, False)
+                        )
+                        step_readback_ok = bool(rb_vol_ok and rb_ext_ok and rb_bore_ok)
+                finally:
+                    rb_client.close()
+        checks["independent_readback"] = step_readback_ok
+
+    has_missing = any(v is None for v in checks.values())
+    all_ok = (not has_missing) and all(v is True for v in checks.values())
+    return {
+        "passed": all_ok,
+        "refused": bool(refusals_seen),
+        "correct_refusal": False,
+        "false_pass": False,
+        "missing_check": has_missing,
+        "reopen_survived": reopen_survived,
+        "independent_readback_ok": step_readback_ok,
+        "checks": checks,
+        "observed": {
+            "volume": vol,
+            "bodies": bodies,
+            "lint_clean": lint_clean,
+            "refusals": refusals_seen,
+        },
+    }
+
+
+def run_offline_task(
+    task: dict[str, Any],
+    cadio_bin: str,
+    repo_root: Path,
+    channel: str = "typed",
+    attempt: int = 1,
+    timeout_sec: float = 120.0,
+    cmd_override: list[str] | None = None,
+) -> dict[str, Any]:
+    """Execute one task's deterministic offline reference actions and verify its oracle."""
+    work_dir = Path(tempfile.mkdtemp(prefix=f"cadio-bench-{task['id']}-"))
+    allow_paths = [str(repo_root), str(work_dir)]
+    fixture_abs = str((repo_root / task["fixture_path"]).resolve()) if task.get("fixture_path") else None
+
+    start = time.perf_counter()
+    client: McpClient | None = None
+    try:
+        client = McpClient(cadio_bin, allow_paths, timeout_sec=timeout_sec, cmd_override=cmd_override)
+        for action in task.get("setup_actions") or []:
+            is_err, sc, _ = client.call_tool(
+                action["tool"], _substitute_args(action.get("args") or {}, fixture_abs)
+            )
+            if is_err:
+                elapsed_ms = (time.perf_counter() - start) * 1000.0
+                return {
+                    "task_id": task["id"],
+                    "channel": channel,
+                    "attempt": attempt,
+                    "status": "setup_error",
+                    "passed": False,
+                    "timed_out": False,
+                    "refused": True,
+                    "correct_refusal": False,
+                    "false_pass": False,
+                    "missing_check": True,
+                    "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+                    "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+                    "human_interventions": 0,
+                    "elapsed_ms": round(elapsed_ms, 2),
+                    "error": sc,
+                }
+
+        refusals_seen: list[dict[str, Any]] = []
+        for action in task.get("reference_actions") or []:
+            args = _substitute_args(action.get("args") or {}, fixture_abs)
+            is_err, sc, _ = client.call_tool(action["tool"], args)
+            if is_err:
+                refusals_seen.append(
+                    {"tool": action["tool"], "args": args, "kind": str(sc.get("kind", "error"))}
+                )
+
+        verdict = verify_live_session(
+            client=client,
+            task=task,
+            cadio_bin=cadio_bin,
+            allow_paths=allow_paths,
+            work_dir=work_dir,
+            refusals_seen=refusals_seen,
+        )
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        return {
+            "task_id": task["id"],
+            "channel": channel,
+            "attempt": attempt,
+            "status": "passed" if verdict["passed"] else ("false_pass" if verdict["false_pass"] else "failed"),
+            "timed_out": False,
+            "human_interventions": 0,
+            "elapsed_ms": round(elapsed_ms, 2),
+            **verdict,
+        }
+    except subprocess.TimeoutExpired:
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        return {
+            "task_id": task["id"],
+            "channel": channel,
+            "attempt": attempt,
+            "status": "timeout",
+            "passed": False,
+            "timed_out": True,
+            "refused": False,
+            "correct_refusal": False,
+            "false_pass": False,
+            "missing_check": True,
+            "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+            "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+            "human_interventions": 0,
+            "elapsed_ms": round(elapsed_ms, 2),
+            "checks": {},
+        }
+    except (RuntimeError, BrokenPipeError, OSError) as exc:
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        return {
+            "task_id": task["id"],
+            "channel": channel,
+            "attempt": attempt,
+            "status": "subprocess_error",
+            "passed": False,
+            "timed_out": False,
+            "refused": False,
+            "correct_refusal": False,
+            "false_pass": False,
+            "missing_check": True,
+            "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+            "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+            "human_interventions": 0,
+            "elapsed_ms": round(elapsed_ms, 2),
+            "error": str(exc),
+            "checks": {},
+        }
+    finally:
+        if client is not None:
+            client.close()
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def _percentile(values: list[float], pct: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return round(ordered[0], 2)
+    rank = (pct / 100.0) * (len(ordered) - 1)
+    lo = int(math.floor(rank))
+    hi = int(math.ceil(rank))
+    if lo == hi:
+        return round(ordered[lo], 2)
+    frac = rank - lo
+    return round(ordered[lo] + frac * (ordered[hi] - ordered[lo]), 2)
+
+
+def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """Compute scorecard metrics over a fixed scheduled denominator of `tasks`.
+
+    Timeouts, refusals, and missing checks are ALWAYS retained in the denominator.
+    Pass@1 strictly checks `attempt == 1`; Pass@3 strictly checks `attempt in (1, 2, 3)`.
+    """
+    scheduled = len(tasks)
+    scheduled_nominal = sum(1 for t in tasks if not t["expect_refusal"])
+    scheduled_negative = sum(1 for t in tasks if t["expect_refusal"])
+
+    pass_at_1 = 0
+    pass_at_3 = 0
+    nominal_pass_at_1 = 0
+    nominal_pass_at_3 = 0
+    reopen_required = 0
+    reopen_passed = 0
+    readback_required = 0
+    readback_passed = 0
+    timeouts = 0
+    refusals = 0
+    missing_checks = 0
+    correct_refusals = 0
+    false_passes = 0
+    human_interventions = 0
+    elapsed_values: list[float] = []
+
+    for task in tasks:
+        tid = task["id"]
+        is_neg = bool(task["expect_refusal"])
+        oracle = task["oracle"]
+        req_reopen = bool(oracle.get("require_reopen_survival"))
+        req_readback = bool(oracle.get("require_step_readback"))
+        if req_reopen:
+            reopen_required += 1
+        if req_readback:
+            readback_required += 1
+
+        trials = sorted(trials_by_task.get(tid, []), key=lambda r: int(r["attempt"]))
+        if not trials:
+            missing_checks += 1
+            continue
+
+        for tr in trials:
+            if tr.get("timed_out") or tr.get("status") == "timeout":
+                timeouts += 1
+            if tr.get("refused"):
+                refusals += 1
+            if tr.get("missing_check"):
+                missing_checks += 1
+            human_interventions += int(tr.get("human_interventions", 0))
+            if is_finite_number(tr.get("elapsed_ms")):
+                elapsed_values.append(float(tr["elapsed_ms"]))
+
+        def trial_is_valid_pass(tr: dict[str, Any]) -> bool:
+            if tr.get("timed_out") or tr.get("missing_check") or tr.get("false_pass"):
+                return False
+            if is_neg:
+                return bool(tr.get("correct_refusal") and tr.get("passed"))
+            if req_reopen and tr.get("reopen_survived") is not True:
+                return False
+            if req_readback and tr.get("independent_readback_ok") is not True:
+                return False
+            return bool(tr.get("passed"))
+
+        attempt_1_trials = [tr for tr in trials if int(tr["attempt"]) == 1]
+        attempts_1_to_3 = [tr for tr in trials if 1 <= int(tr["attempt"]) <= 3]
+
+        p1 = any(trial_is_valid_pass(tr) for tr in attempt_1_trials)
+        p3 = any(trial_is_valid_pass(tr) for tr in attempts_1_to_3)
+        if p1:
+            pass_at_1 += 1
+            if not is_neg:
+                nominal_pass_at_1 += 1
+        if p3:
+            pass_at_3 += 1
+            if not is_neg:
+                nominal_pass_at_3 += 1
+
+        if req_reopen and any(tr.get("reopen_survived") is True for tr in attempts_1_to_3):
+            reopen_passed += 1
+        if req_readback and any(tr.get("independent_readback_ok") is True for tr in attempts_1_to_3):
+            readback_passed += 1
+
+        if is_neg:
+            if any(tr.get("false_pass") for tr in trials) or any(
+                (not tr.get("refused")) and tr.get("status") != "timeout" and not tr.get("missing_check")
+                for tr in trials
+            ):
+                false_passes += 1
+            elif p1:
+                correct_refusals += 1
+        else:
+            if any(tr.get("false_pass") for tr in trials):
+                false_passes += 1
+
+    def rate(num: int, den: int) -> float | None:
+        return round(num / den, 4) if den > 0 else None
+
+    return {
+        "scheduled": scheduled,
+        "scheduled_nominal": scheduled_nominal,
+        "scheduled_negative": scheduled_negative,
+        "pass_at_1_count": pass_at_1,
+        "pass_at_1_rate": rate(pass_at_1, scheduled),
+        "pass_at_3_count": pass_at_3,
+        "pass_at_3_rate": rate(pass_at_3, scheduled),
+        "nominal_pass_at_1_rate": rate(nominal_pass_at_1, scheduled_nominal),
+        "nominal_pass_at_3_rate": rate(nominal_pass_at_3, scheduled_nominal),
+        "rebuild_reopen_survival_count": reopen_passed,
+        "rebuild_reopen_required": reopen_required,
+        "rebuild_reopen_survival_rate": rate(reopen_passed, reopen_required),
+        "independent_readback_count": readback_passed,
+        "independent_readback_required": readback_required,
+        "independent_readback_rate": rate(readback_passed, readback_required),
+        "timeouts": timeouts,
+        "refusals": refusals,
+        "missing_checks": missing_checks,
+        "correct_refusals": correct_refusals,
+        "correct_refusal_rate": rate(correct_refusals, scheduled_negative),
+        "false_passes": false_passes,
+        "human_interventions_total": human_interventions,
+        "human_interventions_mean": round(human_interventions / scheduled, 4) if scheduled > 0 else None,
+        "elapsed_ms_median": _percentile(elapsed_values, 50.0),
+        "elapsed_ms_p95": _percentile(elapsed_values, 95.0),
+    }
+
+
+def score_trials(
+    manifest: dict[str, Any],
+    trial_records: list[dict[str, Any]],
+    mode: str = "offline_replay",
+    manifest_digest: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Score trial records against the frozen 30-task manifest, separated by channel."""
+    tasks = manifest["tasks"]
+    task_map = {t["id"]: t for t in tasks}
+
+    by_channel_records: dict[str, dict[str, list[dict[str, Any]]]] = {
+        ch: {} for ch in REQUIRED_CHANNELS
+    }
+    all_records_by_task: dict[str, list[dict[str, Any]]] = {}
+    seen_keys: set[tuple[str, str, int]] = set()
+
+    for rec in trial_records:
+        tid = rec.get("task_id")
+        if tid not in task_map:
+            raise ValueError(f"unknown task_id in trial record: {tid!r}")
+        ch = rec.get("channel", "typed")
+        if ch not in REQUIRED_CHANNELS:
+            raise ValueError(f"invalid channel in trial record: {ch!r} (expected one of {REQUIRED_CHANNELS})")
+        attempt = rec.get("attempt", 1)
+        if type(attempt) is not int or attempt < 1:
+            raise ValueError(f"invalid attempt in trial record for {tid!r}: {attempt!r} (must be int >= 1)")
+        key = (tid, ch, attempt)
+        if key in seen_keys:
+            raise ValueError(f"duplicate trial record for (task_id={tid!r}, channel={ch!r}, attempt={attempt})")
+        seen_keys.add(key)
+
+        normalized = dict(rec, channel=ch, attempt=attempt)
+        by_channel_records[ch].setdefault(tid, []).append(normalized)
+        all_records_by_task.setdefault(tid, []).append(normalized)
+
+    by_channel = {
+        ch: _aggregate_bucket(tasks, by_channel_records[ch])
+        for ch in REQUIRED_CHANNELS
+    }
+    by_group = {
+        g: _aggregate_bucket([t for t in tasks if t["group"] == g], all_records_by_task)
+        for g in REQUIRED_GROUPS
+    }
+    by_split = {
+        s: _aggregate_bucket([t for t in tasks if t["split"] == s], all_records_by_task)
+        for s in REQUIRED_SPLITS
+    }
+
+    per_task = []
+    for task in tasks:
+        tid = task["id"]
+        trials = sorted(all_records_by_task.get(tid, []), key=lambda r: int(r["attempt"]))
+        per_task.append(
+            {
+                "id": tid,
+                "group": task["group"],
+                "split": task["split"],
+                "expect_refusal": task["expect_refusal"],
+                "trial_count": len(trials),
+                "trials": trials,
+            }
+        )
+
+    return {
+        "schema_version": "agent-bench-scorecard-v1",
+        "mode": mode,
+        "manifest_schema_version": manifest.get("schema_version"),
+        "manifest_sha256": manifest_digest,
+        "metadata": metadata or {},
+        "overall": _aggregate_bucket(tasks, all_records_by_task),
+        "by_channel": by_channel,
+        "by_group": by_group,
+        "by_split": by_split,
+        "tasks": per_task,
+    }
+
+
+def _fmt_pct(val: float | None) -> str:
+    return "n/a" if val is None else f"{val * 100:.1f}%"
+
+
+def _fmt_ms(val: float | None) -> str:
+    return "n/a" if val is None else f"{val:.1f} ms"
+
+
+def render_markdown(report: dict[str, Any]) -> str:
+    """Render a scorecard JSON report as a GitHub-flavored Markdown summary."""
+    ov = report["overall"]
+    lines = [
+        "# Cadio 30-Task Agent Benchmark Scorecard",
+        "",
+        f"- **Mode**: `{report['mode']}`",
+        f"- **Manifest**: `{report.get('manifest_schema_version')}` (`sha256: {report.get('manifest_sha256') or 'uncomputed'}`)",
+        f"- **Scheduled denominator**: `{ov['scheduled']}` tasks (`{ov['scheduled_nominal']}` nominal + `{ov['scheduled_negative']}` negative controls)",
+        "",
+        "## Summary by Channel (`gui`, `typed`, `mixed`)",
+        "",
+        "| Channel | Scheduled | Pass@1 | Pass@3 | Reopen Survival | Indep. Readback | Correct Refusals | False Passes | Timeouts | Missing | Human Int. | Median / p95 |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for ch in REQUIRED_CHANNELS:
+        b = report["by_channel"][ch]
+        lines.append(
+            f"| `{ch}` | {b['scheduled']} | {b['pass_at_1_count']}/{b['scheduled']} ({_fmt_pct(b['pass_at_1_rate'])}) "
+            f"| {b['pass_at_3_count']}/{b['scheduled']} ({_fmt_pct(b['pass_at_3_rate'])}) "
+            f"| {b['rebuild_reopen_survival_count']}/{b['rebuild_reopen_required']} ({_fmt_pct(b['rebuild_reopen_survival_rate'])}) "
+            f"| {b['independent_readback_count']}/{b['independent_readback_required']} ({_fmt_pct(b['independent_readback_rate'])}) "
+            f"| {b['correct_refusals']}/{b['scheduled_negative']} ({_fmt_pct(b['correct_refusal_rate'])}) "
+            f"| {b['false_passes']} | {b['timeouts']} | {b['missing_checks']} | {b['human_interventions_total']} "
+            f"| {_fmt_ms(b['elapsed_ms_median'])} / {_fmt_ms(b['elapsed_ms_p95'])} |"
+        )
+
+    lines.extend([
+        "",
+        "## Breakdown by Group & Split",
+        "",
+        "| Bucket | Scheduled | Pass@1 | Pass@3 | Reopen Survival | Indep. Readback | Correct Refusals | False Passes | Median / p95 |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for label, b in (
+        [(f"group:{g}", report["by_group"][g]) for g in REQUIRED_GROUPS]
+        + [(f"split:{s}", report["by_split"][s]) for s in REQUIRED_SPLITS]
+    ):
+        lines.append(
+            f"| `{label}` | {b['scheduled']} | {b['pass_at_1_count']}/{b['scheduled']} ({_fmt_pct(b['pass_at_1_rate'])}) "
+            f"| {b['pass_at_3_count']}/{b['scheduled']} ({_fmt_pct(b['pass_at_3_rate'])}) "
+            f"| {b['rebuild_reopen_survival_count']}/{b['rebuild_reopen_required']} ({_fmt_pct(b['rebuild_reopen_survival_rate'])}) "
+            f"| {b['independent_readback_count']}/{b['independent_readback_required']} ({_fmt_pct(b['independent_readback_rate'])}) "
+            f"| {b['correct_refusals']}/{b['scheduled_negative']} ({_fmt_pct(b['correct_refusal_rate'])}) "
+            f"| {b['false_passes']} | {_fmt_ms(b['elapsed_ms_median'])} / {_fmt_ms(b['elapsed_ms_p95'])} |"
+        )
+
+    lines.extend([
+        "",
+        "## Per-Task Outcomes",
+        "",
+        "| Task ID | Group | Split | Type | Status | Reopen | Readback | Elapsed |",
+        "| --- | --- | --- | --- | --- | --- | --- | ---: |",
+    ])
+    for t in report["tasks"]:
+        kind = "negative" if t["expect_refusal"] else "nominal"
+        if not t["trials"]:
+            lines.append(f"| `{t['id']}` | `{t['group']}` | `{t['split']}` | {kind} | missing | n/a | n/a | n/a |")
+            continue
+        tr = t["trials"][0]
+        reopen = "n/a" if tr.get("reopen_survived") is None else ("pass" if tr["reopen_survived"] else "fail")
+        rb = "n/a" if tr.get("independent_readback_ok") is None else ("pass" if tr["independent_readback_ok"] else "fail")
+        lines.append(
+            f"| `{t['id']}` | `{t['group']}` | `{t['split']}` | {kind} | {tr.get('status')} | {reopen} | {rb} | {_fmt_ms(tr.get('elapsed_ms'))} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Cadio 30-Task Agent Benchmark offline verifier and scorer.")
+    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    parser.add_argument("--repo-root", type=Path, default=DEFAULT_REPO_ROOT)
+    parser.add_argument(
+        "--mode",
+        choices=("offline-replay", "score-trials", "validate-manifest"),
+        default="offline-replay",
+    )
+    parser.add_argument("--cadio-bin", default=os.environ.get("CADIO_BIN", "cadio"))
+    parser.add_argument("--channel", choices=REQUIRED_CHANNELS, default="typed")
+    parser.add_argument("--timeout-sec", type=float, default=120.0)
+    parser.add_argument("--trials-json", type=Path, default=None, help="Input trial records JSON for score-trials mode.")
+    parser.add_argument("--json-out", type=Path, default=None)
+    parser.add_argument("--md-out", type=Path, default=None)
+    parser.add_argument("--format", choices=("json", "markdown"), default="markdown")
+    args = parser.parse_args(argv)
+
+    manifest = load_manifest(args.manifest)
+    errors = validate_manifest(manifest, args.repo_root)
+    if errors:
+        print("Manifest validation failed:", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 2
+
+    if args.mode == "validate-manifest":
+        print(f"Manifest valid: {len(manifest['tasks'])} tasks, sha256={manifest_sha256(args.manifest)}")
+        return 0
+
+    digest = manifest_sha256(args.manifest)
+    if args.mode == "offline-replay":
+        records = [
+            run_offline_task(
+                task,
+                args.cadio_bin,
+                args.repo_root,
+                channel=args.channel,
+                attempt=1,
+                timeout_sec=args.timeout_sec,
+            )
+            for task in manifest["tasks"]
+        ]
+        report = score_trials(
+            manifest,
+            records,
+            mode="offline_replay",
+            manifest_digest=digest,
+            metadata={"cadio_bin": args.cadio_bin, "channel": args.channel},
+        )
+    else:
+        if not args.trials_json:
+            print("--trials-json is required in score-trials mode", file=sys.stderr)
+            return 2
+        payload = json.loads(args.trials_json.read_text(encoding="utf-8"))
+        records = payload["trials"] if isinstance(payload, dict) and "trials" in payload else payload
+        report = score_trials(
+            manifest,
+            records,
+            mode=payload.get("mode", "live_trial") if isinstance(payload, dict) else "live_trial",
+            manifest_digest=digest,
+            metadata=payload.get("metadata", {}) if isinstance(payload, dict) else {},
+        )
+
+    json_text = json.dumps(report, indent=2, sort_keys=False) + "\n"
+    md_text = render_markdown(report)
+
+    if args.json_out:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(json_text, encoding="utf-8")
+    if args.md_out:
+        args.md_out.parent.mkdir(parents=True, exist_ok=True)
+        args.md_out.write_text(md_text, encoding="utf-8")
+
+    if args.format == "json":
+        sys.stdout.write(json_text)
+    else:
+        sys.stdout.write(md_text)
+
+    if report["overall"]["false_passes"] > 0:
+        return 1
+    if args.mode == "offline-replay" and report["overall"]["pass_at_1_count"] != TOTAL_TASKS:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

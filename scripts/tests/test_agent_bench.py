@@ -1,0 +1,341 @@
+"""Offline CI-safe tests for the 30-task frozen Cadio Agent Benchmark & Scorer."""
+
+from __future__ import annotations
+
+import copy
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BENCH_DIR = REPO_ROOT / "scripts" / "agent-bench"
+sys.path.insert(0, str(BENCH_DIR))
+
+import eval_live  # noqa: E402
+import scorer  # noqa: E402
+
+
+def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapsed_ms: float = 120.0) -> dict:
+    is_neg = task["expect_refusal"]
+    oracle = task["oracle"]
+    return {
+        "task_id": task["id"],
+        "channel": channel,
+        "attempt": attempt,
+        "status": "passed",
+        "passed": True,
+        "timed_out": False,
+        "refused": is_neg,
+        "correct_refusal": is_neg,
+        "false_pass": False,
+        "missing_check": False,
+        "reopen_survived": True if oracle.get("require_reopen_survival") else None,
+        "independent_readback_ok": True if oracle.get("require_step_readback") else None,
+        "human_interventions": 0,
+        "elapsed_ms": elapsed_ms,
+        "checks": {},
+    }
+
+
+class AgentBenchManifestTests(unittest.TestCase):
+    def test_frozen_manifest_integrity(self) -> None:
+        manifest = scorer.load_manifest()
+        errors = scorer.validate_manifest(manifest, REPO_ROOT)
+        self.assertEqual(errors, [], f"manifest validation failed: {errors}")
+
+        tasks = manifest["tasks"]
+        self.assertEqual(len(tasks), 30)
+
+        for group in ("new_part", "existing_edit", "step_local_edit"):
+            group_tasks = [t for t in tasks if t["group"] == group]
+            self.assertEqual(len(group_tasks), 10, f"expected 10 tasks in {group}")
+            unseen = [t for t in group_tasks if t["split"] == "unseen"]
+            negatives = [t for t in group_tasks if t["expect_refusal"]]
+            self.assertGreaterEqual(len(unseen), 2, f"{group} must reserve unseen variants")
+            self.assertGreaterEqual(len(negatives), 2, f"{group} must include negative controls")
+
+    def test_manifest_validator_rejects_broken_fixture_and_wrong_counts(self) -> None:
+        manifest = copy.deepcopy(scorer.load_manifest())
+        manifest["tasks"][10]["fixture_path"] = "examples/does_not_exist.cadio"
+        errors = scorer.validate_manifest(manifest, REPO_ROOT)
+        self.assertTrue(any("does not exist" in e for e in errors))
+
+        trimmed = copy.deepcopy(scorer.load_manifest())
+        trimmed["tasks"].pop()
+        errors_trimmed = scorer.validate_manifest(trimmed, REPO_ROOT)
+        self.assertTrue(any("expected exactly 30" in e for e in errors_trimmed))
+
+
+class AgentBenchGeometryChecksTests(unittest.TestCase):
+    def test_wrong_aspect_plate_and_off_center_bore_fail_facts_checks(self) -> None:
+        # Correct 20x10x4 plate with centered Ø6 bore.
+        good_facts = {
+            "bodies": [
+                {
+                    "bounds": [[-10.0, -5.0, -2.0], [10.0, 5.0, 2.0]],
+                    "cylinders": [
+                        {"kind": "bore", "diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}
+                    ],
+                }
+            ]
+        }
+        self.assertTrue(scorer.check_extents(good_facts, [20.0, 10.0, 4.0]))
+        self.assertTrue(
+            scorer.check_bores(good_facts, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}])
+        )
+
+        # Wrong aspect ratio (40x5x4 has identical volume 800, but wrong extents!).
+        wrong_aspect = copy.deepcopy(good_facts)
+        wrong_aspect["bodies"][0]["bounds"] = [[-20.0, -2.5, -2.0], [20.0, 2.5, 2.0]]
+        self.assertFalse(scorer.check_extents(wrong_aspect, [20.0, 10.0, 4.0]))
+
+        # Off-center bore (same diameter 6.0, shifted x=3.0 -> must fail placement check!).
+        off_center = copy.deepcopy(good_facts)
+        off_center["bodies"][0]["cylinders"][0]["center"] = [3.0, 0.0, 0.0]
+        self.assertFalse(
+            scorer.check_bores(off_center, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}])
+        )
+
+        # Tilted bore axis -> must fail axis alignment check!
+        tilted_axis = copy.deepcopy(good_facts)
+        tilted_axis["bodies"][0]["cylinders"][0]["axis"] = [1.0, 0.0, 0.0]
+        self.assertFalse(
+            scorer.check_bores(tilted_axis, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}])
+        )
+
+
+class AgentBenchTimeoutTests(unittest.TestCase):
+    def test_mcp_client_enforces_timeout_and_reaps_hanging_subprocess(self) -> None:
+        hang_cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            scorer.McpClient(
+                cadio_bin=sys.executable,
+                allow_paths=[],
+                timeout_sec=0.2,
+                cmd_override=hang_cmd,
+            )
+
+    def test_run_offline_task_catches_crashing_subprocess_and_emits_failed_record(self) -> None:
+        manifest = scorer.load_manifest()
+        task = manifest["tasks"][0]
+        rec = scorer.run_offline_task(
+            task=task,
+            cadio_bin=sys.executable,
+            repo_root=REPO_ROOT,
+            channel="typed",
+            attempt=1,
+            timeout_sec=5.0,
+            cmd_override=[sys.executable, "-c", "import sys; sys.exit(1)"],
+        )
+        self.assertEqual(rec["status"], "subprocess_error")
+        self.assertFalse(rec["passed"])
+        self.assertTrue(rec["missing_check"])
+        self.assertFalse(rec["false_pass"])
+        self.assertFalse(rec["reopen_survived"])
+        self.assertFalse(rec["independent_readback_ok"])
+        report = scorer.score_trials(manifest, [rec], mode="offline_replay")
+        self.assertEqual(report["overall"]["scheduled"], 30)
+        self.assertEqual(report["overall"]["pass_at_1_count"], 0)
+        self.assertEqual(report["overall"]["missing_checks"], 30)
+
+
+class AgentBenchScorerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.manifest = scorer.load_manifest()
+
+    def test_clean_30_task_run_scores_100_percent_and_zero_false_passes(self) -> None:
+        records = [
+            _passing_record(t, channel="typed", attempt=1, elapsed_ms=100.0 + i * 10.0)
+            for i, t in enumerate(self.manifest["tasks"])
+        ]
+        report = scorer.score_trials(self.manifest, records, mode="offline_replay")
+        ov = report["overall"]
+        self.assertEqual(ov["scheduled"], 30)
+        self.assertEqual(ov["scheduled_nominal"], 24)
+        self.assertEqual(ov["scheduled_negative"], 6)
+        self.assertEqual(ov["pass_at_1_count"], 30)
+        self.assertEqual(ov["pass_at_1_rate"], 1.0)
+        self.assertEqual(ov["pass_at_3_rate"], 1.0)
+        self.assertEqual(ov["correct_refusals"], 6)
+        self.assertEqual(ov["false_passes"], 0)
+        self.assertEqual(ov["timeouts"], 0)
+        self.assertEqual(ov["missing_checks"], 0)
+        self.assertEqual(ov["rebuild_reopen_survival_rate"], 1.0)
+        self.assertEqual(ov["independent_readback_rate"], 1.0)
+        self.assertIsNotNone(ov["elapsed_ms_median"])
+        self.assertIsNotNone(ov["elapsed_ms_p95"])
+
+        self.assertEqual(report["by_channel"]["typed"]["pass_at_1_count"], 30)
+        self.assertEqual(report["by_channel"]["gui"]["scheduled"], 30)
+        self.assertEqual(report["by_channel"]["gui"]["missing_checks"], 30)
+        self.assertEqual(report["by_channel"]["mixed"]["scheduled"], 30)
+        self.assertEqual(report["by_channel"]["mixed"]["missing_checks"], 30)
+
+        md = scorer.render_markdown(report)
+        self.assertIn("## Summary by Channel (`gui`, `typed`, `mixed`)", md)
+        self.assertIn("`new_part`", md)
+
+    def test_planted_defects_and_unrefused_negative_controls_never_false_pass(self) -> None:
+        records = []
+        for task in self.manifest["tasks"]:
+            tid = task["id"]
+            if tid == "np_01_bored_plate":
+                rec = _passing_record(task)
+                rec["reopen_survived"] = False
+                records.append(rec)
+            elif tid == "ee_01_pcb_enclosure_height_38":
+                rec = _passing_record(task)
+                rec["independent_readback_ok"] = False
+                records.append(rec)
+            elif tid == "se_01_bspline_cap_through_bore":
+                t1 = _passing_record(task, attempt=1)
+                t1.update({"status": "timeout", "passed": False, "timed_out": True, "missing_check": True})
+                t2 = _passing_record(task, attempt=2)
+                t2["human_interventions"] = 2
+                records.extend([t1, t2])
+            elif tid == "np_07_neg_overbore_plate":
+                rec = _passing_record(task)
+                rec.update({"refused": False, "correct_refusal": False, "false_pass": True, "passed": False, "status": "false_pass"})
+                records.append(rec)
+            elif tid == "se_09_bored_cap_pocket_cut":
+                continue
+            else:
+                records.append(_passing_record(task))
+
+        report = scorer.score_trials(self.manifest, records, mode="live_trial")
+        ov = report["overall"]
+        self.assertEqual(ov["scheduled"], 30, "denominator must remain 30 even with missing/timeout tasks")
+        self.assertEqual(ov["false_passes"], 1, "unrefused negative control must increment false_passes")
+        self.assertEqual(ov["correct_refusals"], 5)
+        self.assertEqual(ov["timeouts"], 1)
+        self.assertGreaterEqual(ov["missing_checks"], 2)
+        self.assertEqual(ov["human_interventions_total"], 2)
+        self.assertEqual(ov["pass_at_1_count"], 25)
+        self.assertEqual(ov["pass_at_3_count"], 26)
+
+    def test_pass_at_k_uses_explicit_attempt_numbers_and_rejects_duplicates(self) -> None:
+        t0, t1 = self.manifest["tasks"][0], self.manifest["tasks"][1]
+        # attempt=4 alone must NOT count toward Pass@1 or Pass@3; attempt=2 without attempt=1 counts only for Pass@3.
+        records = [
+            _passing_record(t0, channel="typed", attempt=4),
+            _passing_record(t1, channel="typed", attempt=2),
+        ]
+        report = scorer.score_trials(self.manifest, records, mode="live_trial")
+        typed = report["by_channel"]["typed"]
+        self.assertEqual(typed["pass_at_1_count"], 0)
+        self.assertEqual(typed["pass_at_3_count"], 1)
+
+        # Duplicate (task_id, channel, attempt) must raise ValueError.
+        with self.assertRaises(ValueError):
+            scorer.score_trials(
+                self.manifest,
+                [_passing_record(t0, channel="typed", attempt=1), _passing_record(t0, channel="typed", attempt=1)],
+            )
+
+        # False pass on attempt 4 must STILL be counted in false_passes even though Pass@3 ignores attempt 4.
+        neg = next(t for t in self.manifest["tasks"] if t["expect_refusal"])
+        neg_fp = _passing_record(neg, channel="typed", attempt=4)
+        neg_fp.update({"refused": False, "correct_refusal": False, "false_pass": True, "passed": False, "status": "false_pass"})
+        fp_report = scorer.score_trials(self.manifest, [neg_fp], mode="live_trial")
+        self.assertEqual(fp_report["overall"]["false_passes"], 1)
+        self.assertEqual(fp_report["overall"]["pass_at_3_count"], 0)
+
+    def test_channel_separation_scores_gui_typed_mixed_independently(self) -> None:
+        records = [
+            _passing_record(self.manifest["tasks"][0], channel="gui", elapsed_ms=500.0),
+            _passing_record(self.manifest["tasks"][1], channel="typed", elapsed_ms=100.0),
+            _passing_record(self.manifest["tasks"][2], channel="mixed", elapsed_ms=300.0),
+        ]
+        report = scorer.score_trials(self.manifest, records, mode="live_trial")
+        self.assertEqual(report["by_channel"]["gui"]["pass_at_1_count"], 1)
+        self.assertEqual(report["by_channel"]["gui"]["elapsed_ms_median"], 500.0)
+        self.assertEqual(report["by_channel"]["typed"]["pass_at_1_count"], 1)
+        self.assertEqual(report["by_channel"]["typed"]["elapsed_ms_median"], 100.0)
+        self.assertEqual(report["by_channel"]["mixed"]["pass_at_1_count"], 1)
+        self.assertEqual(report["by_channel"]["mixed"]["elapsed_ms_median"], 300.0)
+
+    def test_eval_live_refuses_without_opt_in_and_rejects_unimplemented_channels(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(BENCH_DIR / "eval_live.py"), "--max-budget-usd", "1.0"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--i-accept-live-api-spend", proc.stderr)
+
+        for ch in ("gui", "mixed"):
+            proc_ch = subprocess.run(
+                [
+                    sys.executable,
+                    str(BENCH_DIR / "eval_live.py"),
+                    "--i-accept-live-api-spend",
+                    "--max-budget-usd",
+                    "1.0",
+                    "--channel",
+                    ch,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_ch.returncode, 2)
+            self.assertIn("typed", proc_ch.stderr)
+
+    def test_eval_live_budget_cap_blocks_requests_when_exhausted(self) -> None:
+        msgs = [{"role": "user", "content": "x" * 3000}]
+        # ~1000+ estimated prompt tokens at $0.005/1k -> >= $0.005 input cost.
+        self.assertEqual(
+            eval_live.max_completion_tokens_for_budget(msgs, [], remaining_usd=0.0, usd_per_1k_in=0.005, usd_per_1k_out=0.015),
+            0,
+        )
+        self.assertEqual(
+            eval_live.max_completion_tokens_for_budget(msgs, [], remaining_usd=0.004, usd_per_1k_in=0.005, usd_per_1k_out=0.015),
+            0,
+        )
+        cap = eval_live.max_completion_tokens_for_budget(
+            msgs, [], remaining_usd=0.02, usd_per_1k_in=0.005, usd_per_1k_out=0.015
+        )
+        self.assertGreater(cap, 0)
+        self.assertLessEqual(cap, 1000)
+
+    def test_negative_control_rejects_unrelated_tool_refusal(self) -> None:
+        class FakeClient:
+            timeout_sec = 10.0
+
+            def call_tool(self, name: str, _args: dict) -> tuple[bool, dict, dict]:
+                if name == "observe.report":
+                    return False, {"volume": 800.0, "bodies": 1}, {}
+                if name == "observe.lint":
+                    return False, {"clean": True}, {}
+                return False, {"bodies": []}, {}
+
+        task = next(t for t in self.manifest["tasks"] if t["id"] == "np_07_neg_overbore_plate")
+        # Refusal from an unrelated tool (`doc.shell`) must NOT satisfy `np_07_neg_overbore_plate` (`doc.cut_hole`).
+        wrong = scorer.verify_live_session(
+            client=FakeClient(),  # type: ignore[arg-type]
+            task=task,
+            cadio_bin="",
+            allow_paths=[],
+            work_dir=REPO_ROOT,
+            refusals_seen=[{"tool": "doc.shell", "args": {"wall": 99.0}, "kind": "unsupported"}],
+        )
+        self.assertFalse(wrong["passed"])
+        self.assertFalse(wrong["correct_refusal"])
+        self.assertTrue(wrong["false_pass"])
+
+        # Refusal from the requested tool (`doc.cut_hole`) satisfies the negative control.
+        right = scorer.verify_live_session(
+            client=FakeClient(),  # type: ignore[arg-type]
+            task=task,
+            cadio_bin="",
+            allow_paths=[],
+            work_dir=REPO_ROOT,
+            refusals_seen=[{"tool": "doc.cut_hole", "args": {"id": "f1", "radius": 12.0}, "kind": "unsupported"}],
+        )
+        self.assertTrue(right["passed"])
+        self.assertTrue(right["correct_refusal"])
+        self.assertFalse(right["false_pass"])
+
+
+if __name__ == "__main__":
+    unittest.main()
