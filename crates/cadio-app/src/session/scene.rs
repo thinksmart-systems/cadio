@@ -341,6 +341,7 @@ impl Session {
         cache: Option<&CachedScene>,
         templates: &mut BTreeMap<usize, BodyTemplate>,
     ) -> Vec<Arc<SceneEntity>> {
+        templates.retain(|_, entry| entry.body.strong_count() > 0);
         let features = self.computed_features();
         // A feature being built already takes its place, so the committed bodies
         // make room for it instead of being pushed aside when it lands.

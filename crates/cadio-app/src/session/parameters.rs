@@ -696,8 +696,7 @@ impl Session {
             self.document.evaluated_parameters = eval_params;
             self.document.evaluated_bindings = eval_bindings;
             if changed {
-                self.dirty = true;
-                self.revision = self.revision.wrapping_add(1);
+                self.mark_motion_edited();
             }
             return Ok(true);
         }
@@ -769,8 +768,7 @@ impl Session {
                 Vec::new(),
             );
         }
-        self.dirty = true;
-        self.revision = self.revision.wrapping_add(1);
+        self.mark_motion_edited();
         self.pending = None;
         self.invalidate_caches();
         Ok(true)
@@ -905,10 +903,11 @@ impl Session {
                     {
                         return Ok(false);
                     }
-                    let later_touches_occ =
-                        self.program[idx + 1..]
-                            .iter()
-                            .any(|rec| match rec.command.as_str() {
+                    let later_touches_occ = self.program[idx + 1..].iter().any(|rec| {
+                        rec.resolved
+                            .get("beside")
+                            .is_some_and(|ids| ids.iter().any(|id| id == &feat_id))
+                            || match rec.command.as_str() {
                                 "doc.place" | SET_PARAMS | "doc.delete" | "doc.set_suppressed" => {
                                     rec.params.get("id").and_then(serde_json::Value::as_str)
                                         == Some(feat_id.as_str())
@@ -924,7 +923,8 @@ impl Session {
                                         == Some(feat_id.as_str())
                                 }
                                 _ => false,
-                            });
+                            }
+                    });
                     if later_touches_occ {
                         return Ok(false);
                     }
@@ -1017,8 +1017,7 @@ impl Session {
         self.document.evaluated_parameters = eval_params.clone();
         self.document.evaluated_bindings = eval_bindings.clone();
         if !record_undo {
-            self.dirty = true;
-            self.revision = self.revision.wrapping_add(1);
+            self.mark_motion_edited();
         }
         self.pending = None;
         self.invalidate_caches();

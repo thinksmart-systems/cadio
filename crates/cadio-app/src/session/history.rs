@@ -25,6 +25,18 @@ impl Session {
         self.checkpoint_with_authored_source(false);
     }
 
+    /// Mark a lightweight motion-playback edit without cloning an undo snapshot.
+    pub(super) fn mark_motion_edited(&mut self) {
+        self.document.authored_rust_source = None;
+        self.document.ast_bindings = None;
+        if self.editing {
+            self.edit_dirty = true;
+        } else {
+            self.dirty = true;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     fn checkpoint_with_authored_source(&mut self, clear_authored_source: bool) {
         // Replay has no matching program prefix to restore. A live drag
         // records the state before its first change only.
