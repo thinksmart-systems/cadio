@@ -290,6 +290,44 @@ class AgentBenchScorerTests(unittest.TestCase):
         self.assertGreater(cap, 0)
         self.assertLessEqual(cap, 1000)
 
+    def test_negative_control_rejects_unrelated_tool_refusal(self) -> None:
+        class FakeClient:
+            timeout_sec = 10.0
+
+            def call_tool(self, name: str, _args: dict) -> tuple[bool, dict, dict]:
+                if name == "observe.report":
+                    return False, {"volume": 800.0, "bodies": 1}, {}
+                if name == "observe.lint":
+                    return False, {"clean": True}, {}
+                return False, {"bodies": []}, {}
+
+        task = next(t for t in self.manifest["tasks"] if t["id"] == "np_07_neg_overbore_plate")
+        # Refusal from an unrelated tool (`doc.shell`) must NOT satisfy `np_07_neg_overbore_plate` (`doc.cut_hole`).
+        wrong = scorer.verify_live_session(
+            client=FakeClient(),  # type: ignore[arg-type]
+            task=task,
+            cadio_bin="",
+            allow_paths=[],
+            work_dir=REPO_ROOT,
+            refusals_seen=[{"tool": "doc.shell", "args": {"wall": 99.0}, "kind": "unsupported"}],
+        )
+        self.assertFalse(wrong["passed"])
+        self.assertFalse(wrong["correct_refusal"])
+        self.assertTrue(wrong["false_pass"])
+
+        # Refusal from the requested tool (`doc.cut_hole`) satisfies the negative control.
+        right = scorer.verify_live_session(
+            client=FakeClient(),  # type: ignore[arg-type]
+            task=task,
+            cadio_bin="",
+            allow_paths=[],
+            work_dir=REPO_ROOT,
+            refusals_seen=[{"tool": "doc.cut_hole", "args": {"id": "f1", "radius": 12.0}, "kind": "unsupported"}],
+        )
+        self.assertTrue(right["passed"])
+        self.assertTrue(right["correct_refusal"])
+        self.assertFalse(right["false_pass"])
+
 
 if __name__ == "__main__":
     unittest.main()

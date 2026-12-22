@@ -138,10 +138,10 @@ def run_live_trial(
     spent_usd = 0.0
     try:
         # Execute task setup actions before handing off to the live model.
+        completed_setup: list[str] = []
         for action in task.get("setup_actions") or []:
-            is_err, sc, _ = client.call_tool(
-                action["tool"], scorer._substitute_args(action.get("args") or {}, fixture_abs)
-            )
+            sub_args = scorer._substitute_args(action.get("args") or {}, fixture_abs)
+            is_err, sc, _ = client.call_tool(action["tool"], sub_args)
             if is_err:
                 elapsed_ms = (time.perf_counter() - start) * 1000.0
                 return (
@@ -162,6 +162,17 @@ def run_live_trial(
                     },
                     spent_usd,
                 )
+            completed_setup.append(f"{action['tool']}({json.dumps(sub_args)})")
+
+        setup_note = ""
+        if completed_setup:
+            _, setup_rep, _ = client.call_tool("observe.report", {})
+            setup_note = (
+                "\n\nSession state: the harness has ALREADY executed setup actions: "
+                + "; ".join(completed_setup)
+                + f". Current observe.report={json.dumps(setup_rep)}. "
+                "Do NOT re-open or re-import the fixture; apply the requested edit directly to the loaded document."
+            )
 
         mcp_tools = client.call_raw("tools/list", {})["result"]["tools"]
         oa_tools = [
@@ -185,10 +196,10 @@ def run_live_trial(
                     "passing result; report the refusal clearly."
                 ),
             },
-            {"role": "user", "content": task["prompt"]},
+            {"role": "user", "content": task["prompt"] + setup_note},
         ]
 
-        refusal_kinds: list[str] = []
+        refusals_seen: list[dict[str, Any]] = []
         total_tokens = 0
         turns = 0
         budget_stopped = False
@@ -219,7 +230,9 @@ def run_live_trial(
                 args = json.loads(tc["function"].get("arguments") or "{}")
                 is_err, sc, _ = client.call_tool(tool_name, args)
                 if is_err:
-                    refusal_kinds.append(str(sc.get("kind", "error")))
+                    refusals_seen.append(
+                        {"tool": tool_name, "args": args, "kind": str(sc.get("kind", "error"))}
+                    )
                 messages.append(
                     {
                         "role": "tool",
@@ -237,7 +250,7 @@ def run_live_trial(
             cadio_bin=cadio_bin,
             allow_paths=allow_paths,
             work_dir=work_dir,
-            refusal_kinds_seen=refusal_kinds,
+            refusals_seen=refusals_seen,
         )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return (
@@ -371,6 +384,8 @@ def main(argv: list[str] | None = None) -> int:
         args.md_out.parent.mkdir(parents=True, exist_ok=True)
         args.md_out.write_text(md_text, encoding="utf-8")
     sys.stdout.write(md_text)
+    if report["overall"]["false_passes"] > 0:
+        return 1
     return 0
 
 

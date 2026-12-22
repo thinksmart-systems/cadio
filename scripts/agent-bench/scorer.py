@@ -368,7 +368,7 @@ def verify_live_session(
     cadio_bin: str,
     allow_paths: list[str],
     work_dir: Path,
-    refusal_kinds_seen: list[str],
+    refusals_seen: list[dict[str, Any]],
     expected_refusal_override: bool | None = None,
 ) -> dict[str, Any]:
     """Verify the current MCP session state against a task's declared oracle."""
@@ -387,7 +387,14 @@ def verify_live_session(
 
     if expect_refusal:
         allowed_kinds = set(oracle.get("expected_refusal_kinds") or [])
-        refused_properly = any(k in allowed_kinds for k in refusal_kinds_seen)
+        expected_tools = {
+            a["tool"] for a in (task.get("reference_actions") or []) if isinstance(a.get("tool"), str)
+        }
+        refused_properly = any(
+            r.get("kind") in allowed_kinds
+            and (not expected_tools or r.get("tool") in expected_tools)
+            for r in refusals_seen
+        )
         checks["refused"] = refused_properly
         preserve_vol = float(oracle["preserve_volume"])
         checks["preserve_volume"] = (
@@ -416,7 +423,7 @@ def verify_live_session(
                 "volume": vol,
                 "bodies": bodies,
                 "lint_clean": lint_clean,
-                "refusal_kinds": refusal_kinds_seen,
+                "refusals": refusals_seen,
             },
         }
 
@@ -516,7 +523,7 @@ def verify_live_session(
     all_ok = (not has_missing) and all(v is True for v in checks.values())
     return {
         "passed": all_ok,
-        "refused": bool(refusal_kinds_seen),
+        "refused": bool(refusals_seen),
         "correct_refusal": False,
         "false_pass": False,
         "missing_check": has_missing,
@@ -527,7 +534,7 @@ def verify_live_session(
             "volume": vol,
             "bodies": bodies,
             "lint_clean": lint_clean,
-            "refusal_kinds": refusal_kinds_seen,
+            "refusals": refusals_seen,
         },
     }
 
@@ -574,13 +581,14 @@ def run_offline_task(
                     "error": sc,
                 }
 
-        refusal_kinds: list[str] = []
+        refusals_seen: list[dict[str, Any]] = []
         for action in task.get("reference_actions") or []:
-            is_err, sc, _ = client.call_tool(
-                action["tool"], _substitute_args(action.get("args") or {}, fixture_abs)
-            )
+            args = _substitute_args(action.get("args") or {}, fixture_abs)
+            is_err, sc, _ = client.call_tool(action["tool"], args)
             if is_err:
-                refusal_kinds.append(str(sc.get("kind", "error")))
+                refusals_seen.append(
+                    {"tool": action["tool"], "args": args, "kind": str(sc.get("kind", "error"))}
+                )
 
         verdict = verify_live_session(
             client=client,
@@ -588,7 +596,7 @@ def run_offline_task(
             cadio_bin=cadio_bin,
             allow_paths=allow_paths,
             work_dir=work_dir,
-            refusal_kinds_seen=refusal_kinds,
+            refusals_seen=refusals_seen,
         )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return {
