@@ -4,6 +4,7 @@ pub(super) mod context;
 mod custom_features;
 mod dock;
 mod document_metadata;
+mod hover_warmup;
 mod inspection;
 mod kinematics;
 mod materials;
@@ -194,7 +195,8 @@ fn command_button(
                 crate::theme::nsh::secondary()
             }
         })
-        .hover(move |v| v.bg(crate::theme::nsh::secondary));
+        .hover(move |v| v.bg(crate::theme::nsh::secondary))
+        .active(move |v| v.bg(crate::theme::nsh::pressed));
     if let Some(icon) = icon {
         let size = if close_tab {
             12.
@@ -234,13 +236,15 @@ fn command_button(
             20.
         };
         let tool = appbar_history || name == "tool:style";
-        body = body
-            .w(px(if tool { 29. } else { size }))
-            .h(px(if tool { 25. } else { size }))
-            .opacity(move || if allowed.get() { 1_f32 } else { 0.45 })
-            .px(px(0.))
-            .justify_center()
-            .tooltip(tooltip_text(t, hint));
+        body = hover_warmup::attach_tooltip(
+            body.w(px(if tool { 29. } else { size }))
+                .h(px(if tool { 25. } else { size }))
+                .opacity(move || if allowed.get() { 1_f32 } else { 0.45 })
+                .px(px(0.))
+                .justify_center(),
+            t,
+            hint,
+        );
     } else if name == "appbar:palette" {
         body = body
             .w(px(134.))
@@ -883,7 +887,7 @@ fn properties(w: Window) -> View {
                     }
                     panel = panel.child(ui::task_text_field(w, key, f.label));
                 }
-                panel = panel.child(
+                panel = panel.child(ui::task_feedback_slot(w, id)).child(
                     row()
                         .gap(px(6.))
                         .child(ui::command_button(

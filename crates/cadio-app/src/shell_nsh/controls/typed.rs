@@ -220,6 +220,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                                             })
                                         })
                                         .h(px(t.control_height))
+                                        .tabular_nums()
                                         .text_color(crate::theme::nsh::foreground)
                                         .bg(crate::theme::nsh::secondary),
                                 )
@@ -260,7 +261,11 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 pane(
                     w,
                     format!("task:{short}:{key}"),
-                    col().child(text(message).text_color(ink).text_size(px(t.text_caption))),
+                    col()
+                        .h(px(t.row_height * 2.))
+                        .justify_center()
+                        .overflow_hidden()
+                        .child(text(message).text_color(ink).text_size(px(t.text_caption))),
                 )
             }));
         }

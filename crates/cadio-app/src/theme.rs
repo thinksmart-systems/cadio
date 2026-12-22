@@ -144,6 +144,13 @@ const RADIUS_CARD: f32 = 0.;
 const RADIUS_CONTROL: f32 = 0.;
 const RADIUS_CHIP: f32 = 0.;
 
+/// Concentric inner corner radius (`outer - inset`, clamped at `0.0` so sharp 0 px
+/// themes remain crisp and rounded themes track concentric nesting per Kubai 004).
+pub const fn concentric_radius(outer: f32, inset: f32) -> f32 {
+    let inner = outer - inset;
+    if inner > 0. { inner } else { 0. }
+}
+
 /// Row and control metrics. Dense on purpose: a person working all day needs
 /// more on screen than they need air around each item.
 #[cfg(feature = "nsh-workbench")]
@@ -772,6 +779,13 @@ pub mod nsh {
             assert_eq!(parsed.radius.0, 0.0);
             assert!(parsed.color("background").is_some());
             assert!(parsed.color("accent").is_some());
+        }
+
+        #[test]
+        fn concentric_radius_preserves_sharp_and_nested_corners() {
+            assert_eq!(crate::theme::concentric_radius(0.0, 4.0), 0.0);
+            assert_eq!(crate::theme::concentric_radius(8.0, 4.0), 4.0);
+            assert_eq!(crate::theme::concentric_radius(4.0, 6.0), 0.0);
         }
     }
 }

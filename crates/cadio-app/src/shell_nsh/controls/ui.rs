@@ -510,8 +510,33 @@ pub(super) fn task_text_field(w: Window, key: String, label: String) -> View {
                     .test_id(&format!("task:field:{key}"))
                     .value(move || value.get())
                     .h(px(t.control_height))
+                    .tabular_nums()
                     .text_color(crate::theme::nsh::foreground)
                     .bg(crate::theme::nsh::secondary),
             ),
+        )
+}
+
+/// Reserved two-row feedback slot for task validation/refusal hints so errors
+/// never shift the Apply / Cancel action row below (Kubai 028 & 022).
+pub(super) fn task_feedback_slot(w: Window, command: String) -> View {
+    let t = w.colors();
+    let feedback = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            s.refusal_card()
+                .filter(|c| c.command == command)
+                .map(|c| format!("{} — {}", c.reason, c.recovery_hint()))
+        })
+    });
+    view()
+        .h(px(t.row_height * 2.))
+        .justify_center()
+        .overflow_hidden()
+        .child(
+            text(move || feedback.get().unwrap_or_default())
+                .tabular_nums()
+                .text_size(px(t.text_caption))
+                .text_color(crate::theme::nsh::warning),
         )
 }

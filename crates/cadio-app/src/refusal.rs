@@ -207,4 +207,118 @@ impl RefusalCard {
             exclusive_min,
         }
     }
+
+    /// Plain-language recovery guidance stating what parameter or selection to adjust
+    /// alongside the kernel's exact refusal reason (Kubai 022).
+    pub(crate) fn recovery_hint(&self) -> String {
+        let lower = self.reason.to_ascii_lowercase();
+        if let Some((key, value, schema_min)) = &self.numeric_param {
+            if self.can_reduce_50() {
+                let halved = *value * 0.5;
+                return format!(
+                    "Try reducing `{key}` (currently {value:.2}) or use Halve dimension ({halved:.2})."
+                );
+            }
+            if let Some(min) = schema_min {
+                return format!(
+                    "Adjust `{key}` (currently {value:.2}, minimum {min:.2}) in Edit parameters."
+                );
+            }
+            return format!("Adjust `{key}` (currently {value:.2}) in Edit parameters.");
+        }
+        if lower.contains("self-intersect")
+            || lower.contains("open")
+            || lower.contains("closed")
+            || lower.contains("loop")
+            || lower.contains("profile")
+        {
+            return "Close the profile without crossing segments, then retry.".to_owned();
+        }
+        if lower.contains("parallel")
+            || lower.contains("coplanar")
+            || lower.contains("axis")
+            || lower.contains("plane")
+            || lower.contains("edge")
+            || lower.contains("face")
+            || lower.contains("target")
+            || lower.contains("entity")
+            || lower.contains("select")
+        {
+            return if self.targets.is_empty() {
+                "Select a valid target face, edge, or reference plane and retry.".to_owned()
+            } else {
+                "Inspect the referenced geometry with Locate or choose a different target."
+                    .to_owned()
+            };
+        }
+        if lower.contains("disjoint")
+            || lower.contains("overlap")
+            || lower.contains("intersect")
+            || lower.contains("boolean")
+        {
+            return "Reposition the bodies so they overlap cleanly, then retry.".to_owned();
+        }
+        "Adjust the operation parameters in Edit parameters and retry.".to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn recovery_hint_names_numeric_param_and_halved_value() {
+        let card = RefusalCard {
+            command: "doc.fillet".into(),
+            params: json!({"id": "b1", "radius": 8.0}),
+            reason: "fillet radius exceeds adjacent edge length".into(),
+            targets: vec!["b1".into()],
+            numeric_param: Some(("radius".into(), 8.0, Some(0.1))),
+            exclusive_min: Some(0.0),
+        };
+        let hint = card.recovery_hint();
+        assert!(hint.contains("radius"));
+        assert!(hint.contains("8.00"));
+        assert!(hint.contains("4.00"));
+    }
+
+    #[test]
+    fn recovery_hint_respects_schema_minimum_when_halving_unavailable() {
+        let card = RefusalCard {
+            command: "doc.shell".into(),
+            params: json!({"id": "b1", "wall": 0.6}),
+            reason: "wall thickness too small".into(),
+            targets: vec!["b1".into()],
+            numeric_param: Some(("wall".into(), 0.6, Some(0.5))),
+            exclusive_min: None,
+        };
+        assert!(!card.can_reduce_50());
+        let hint = card.recovery_hint();
+        assert!(hint.contains("wall"));
+        assert!(hint.contains("minimum 0.50"));
+    }
+
+    #[test]
+    fn recovery_hint_guides_profile_and_selection_refusals() {
+        let profile = RefusalCard {
+            command: "doc.extrude".into(),
+            params: json!({}),
+            reason: "profile loop is self-intersecting".into(),
+            targets: vec![],
+            numeric_param: None,
+            exclusive_min: None,
+        };
+        assert!(profile.recovery_hint().contains("Close the profile"));
+
+        let parallel = RefusalCard {
+            command: "doc.mate".into(),
+            params: json!({}),
+            reason: "planes are parallel".into(),
+            targets: vec!["b1".into()],
+            numeric_param: None,
+            exclusive_min: None,
+        };
+        assert!(parallel.recovery_hint().contains("Locate"));
+    }
 }

@@ -220,15 +220,18 @@ pub(super) fn menu_button(w: Window, menu: RibbonMenu, name: &str, label: &str) 
                 crate::theme::nsh::card()
             }
         })
-        .hover(move |v| v.bg(crate::theme::nsh::secondary));
+        .hover(move |v| v.bg(crate::theme::nsh::secondary))
+        .active(move |v| v.bg(crate::theme::nsh::pressed));
     if menu == RibbonMenu::Export {
-        body = body
-            .w(px(34.))
-            .gap(px(1.))
-            .justify_center()
-            .child(glyph(&t, CadioIcon::ExportStep, false, 15.))
-            .child(glyph(&t, CadioIcon::ChevronDown, false, 10.))
-            .tooltip(tooltip_text(t, "Export".into()));
+        body = super::hover_warmup::attach_tooltip(
+            body.w(px(34.))
+                .gap(px(1.))
+                .justify_center()
+                .child(glyph(&t, CadioIcon::ExportStep, false, 15.))
+                .child(glyph(&t, CadioIcon::ChevronDown, false, 10.)),
+            t,
+            "Export".into(),
+        );
     } else {
         body = body.child(
             text(label.to_owned())
@@ -333,6 +336,7 @@ fn resolved(w: Window, info: ribbon::ResolvedTile, tier: Tier, contextual: bool)
             }
         })
         .hover(move |v| v.bg(crate::theme::nsh::secondary))
+        .active(move |v| v.bg(crate::theme::nsh::pressed))
         .child(dynamic(move || {
             let chosen = active.get();
             let enabled = enabled.get();
@@ -342,28 +346,33 @@ fn resolved(w: Window, info: ribbon::ResolvedTile, tier: Tier, contextual: bool)
                 0.42
             })
         }));
+    let shortcut = w
+        .read(|s| s.registry.get(command).and_then(|c| c.shortcut))
+        .map(super::super::shortcuts::label);
+    let hint = shortcut.map_or_else(|| info.label.to_owned(), |k| format!("{}  {k}", info.label));
     let body = if matches!(tier, Tier::Icon) {
-        body.w(px(27.))
-            .px(px(0.))
-            .justify_center()
-            .tooltip(tooltip_text(t, info.label.into()))
+        super::hover_warmup::attach_tooltip(body.w(px(27.)).px(px(0.)).justify_center(), t, hint)
     } else {
-        body.child(
-            text(info.label)
-                .text_color(move || {
-                    if active.get() {
-                        crate::theme::nsh::accent_ink()
-                    } else if enabled.get() {
-                        crate::theme::nsh::foreground()
+        super::hover_warmup::attach_tooltip(
+            body.child(
+                text(info.label)
+                    .text_color(move || {
+                        if active.get() {
+                            crate::theme::nsh::accent_ink()
+                        } else if enabled.get() {
+                            crate::theme::nsh::foreground()
+                        } else {
+                            crate::theme::nsh::muted_foreground()
+                        }
+                    })
+                    .text_size(px(if hero || menu {
+                        t.text_caption
                     } else {
-                        crate::theme::nsh::muted_foreground()
-                    }
-                })
-                .text_size(px(if hero || menu {
-                    t.text_caption
-                } else {
-                    t.text_ui
-                })),
+                        t.text_ui
+                    })),
+            ),
+            t,
+            hint,
         )
     };
     named(
@@ -618,8 +627,10 @@ pub(super) fn render(w: Window, inspector: Memo<bool>) -> View {
     });
     let geometry = ScrollGeometry::default();
     let sampled = geometry.clone();
+    let hover_group = super::hover_warmup::HoverGroup::new();
     let sections = dynamic(move || {
         provide_context(sampled.clone());
+        provide_context(hover_group.clone());
         selection.get();
         let mut placed = BTreeSet::new();
         if active == RibbonTab::Model {

@@ -459,6 +459,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .h(px(t.control_height - 2.))
                         .px(px(0.))
                         .text_size(px(t.text_caption))
+                        .tabular_nums()
                         .text_color(crate::theme::nsh::foreground)
                         .text_right()
                         .bg(crate::theme::nsh::card)
@@ -474,6 +475,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                             .right(px(0.))
                             .bg(crate::theme::nsh::card)
                             .text_size(px(t.text_caption))
+                            .tabular_nums()
                             .text_color(crate::theme::nsh::foreground)
                             .pointer_events(nsh_core::PointerEvents::None)
                     } else {
@@ -484,6 +486,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 content = content.child(
                     text(format!("{current:.2} · Source"))
                         .text_size(px(t.text_caption))
+                        .tabular_nums()
                         .text_color(crate::theme::nsh::dim),
                 );
             }

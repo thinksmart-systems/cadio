@@ -169,6 +169,7 @@ fn badge(t: &crate::theme::Tokens, value: usize, title: &str) -> View {
         )
         .child(
             text(value.to_string())
+                .tabular_nums()
                 .text_size(px(t.text_ui))
                 .text_color(crate::theme::nsh::foreground),
         )
@@ -188,6 +189,7 @@ fn data(t: &crate::theme::Tokens, key: &str, value: String) -> View {
         .child(
             text(value)
                 .font_family("monospace")
+                .tabular_nums()
                 .min_w_0()
                 .truncate()
                 .text_size(px(t.text_caption))

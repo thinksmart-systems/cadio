@@ -147,6 +147,10 @@ pub(super) fn header(w: Window) -> View {
     view()
         .flex()
         .flex_col()
+        .gap(px(3.))
+        .pt(px(4.))
+        .border_t(px(1.))
+        .border_color(crate::theme::nsh::border)
         .child(button(
             w,
             "properties:provenance",
@@ -172,7 +176,12 @@ pub(super) fn refusal_card(w: Window) -> impl IntoElement {
             return view();
         };
         let t = w.colors();
-        let message = format!("{}  ·  {}", card.command, card.reason);
+        let message = format!(
+            "{}  ·  {} — {}",
+            card.command,
+            card.reason,
+            card.recovery_hint()
+        );
         let mut row = view()
             .flex()
             .flex_row()
@@ -205,6 +214,7 @@ pub(super) fn refusal_card(w: Window) -> impl IntoElement {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
+                            .tabular_nums()
                             .text_size(px(t.text_body))
                             .text_color(crate::theme::nsh::warning),
                     ),
@@ -461,10 +471,9 @@ pub(super) fn history(w: Window) -> impl IntoElement {
             .flex()
             .flex_row()
             .items_center()
+            .gap(px(2.))
             .p(px(1.))
             .rounded(px(t.radius_control))
-            .border(px(1.))
-            .border_color(crate::theme::nsh::border)
             .bg(crate::theme::nsh::card)
             .child(item(
                 "start",
@@ -509,6 +518,7 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                     } else {
                         format!("{logical_at}/{}", features.len())
                     })
+                    .tabular_nums()
                     .text_size(px(t.text_micro))
                     .text_color(crate::theme::nsh::secondary_foreground)
                     .px(px(5.))

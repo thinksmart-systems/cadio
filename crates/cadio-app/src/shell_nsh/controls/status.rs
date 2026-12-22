@@ -78,6 +78,7 @@ pub(super) fn strip(
                 let separated = || view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border);
                 let label = |value: String| {
                     text(value)
+                        .tabular_nums()
                         .text_color(crate::theme::nsh::dim)
                         .text_size(px(t.text_caption))
                 };
