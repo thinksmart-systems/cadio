@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BENCH_DIR = REPO_ROOT / "scripts" / "agent-bench"
 sys.path.insert(0, str(BENCH_DIR))
 
+import eval_live  # noqa: E402
 import scorer  # noqa: E402
 
 
@@ -271,6 +272,23 @@ class AgentBenchScorerTests(unittest.TestCase):
             )
             self.assertEqual(proc_ch.returncode, 2)
             self.assertIn("typed", proc_ch.stderr)
+
+    def test_eval_live_budget_cap_blocks_requests_when_exhausted(self) -> None:
+        msgs = [{"role": "user", "content": "x" * 3000}]
+        # ~1000+ estimated prompt tokens at $0.005/1k -> >= $0.005 input cost.
+        self.assertEqual(
+            eval_live.max_completion_tokens_for_budget(msgs, [], remaining_usd=0.0, usd_per_1k_in=0.005, usd_per_1k_out=0.015),
+            0,
+        )
+        self.assertEqual(
+            eval_live.max_completion_tokens_for_budget(msgs, [], remaining_usd=0.004, usd_per_1k_in=0.005, usd_per_1k_out=0.015),
+            0,
+        )
+        cap = eval_live.max_completion_tokens_for_budget(
+            msgs, [], remaining_usd=0.02, usd_per_1k_in=0.005, usd_per_1k_out=0.015
+        )
+        self.assertGreater(cap, 0)
+        self.assertLessEqual(cap, 1000)
 
 
 if __name__ == "__main__":

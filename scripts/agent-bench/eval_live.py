@@ -67,9 +67,13 @@ def call_openai_chat(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]],
     timeout_sec: float = 120.0,
+    max_tokens: int | None = None,
 ) -> dict[str, Any]:
     url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1") + "/chat/completions"
-    payload = json.dumps({"model": model, "messages": messages, "tools": tools}).encode("utf-8")
+    body: dict[str, Any] = {"model": model, "messages": messages, "tools": tools}
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
+    payload = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=payload,
@@ -86,6 +90,32 @@ def estimate_cost_usd(prompt_tokens: int, completion_tokens: int, usd_per_1k_in:
     return (prompt_tokens / 1000.0) * usd_per_1k_in + (completion_tokens / 1000.0) * usd_per_1k_out
 
 
+def max_completion_tokens_for_budget(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    remaining_usd: float,
+    usd_per_1k_in: float,
+    usd_per_1k_out: float,
+    hard_cap_tokens: int = 4096,
+) -> int:
+    """Compute a conservative completion-token cap that fits inside `remaining_usd`.
+
+    Returns 0 when `remaining_usd` cannot cover the estimated prompt cost plus at least 1 token.
+    """
+    if remaining_usd <= 0.0:
+        return 0
+    serialized_len = len(json.dumps({"messages": messages, "tools": tools}))
+    est_prompt_tokens = max(1, (serialized_len + 2) // 3)
+    est_input_cost = (est_prompt_tokens / 1000.0) * usd_per_1k_in
+    avail_out_usd = remaining_usd - est_input_cost
+    if avail_out_usd <= 0.0:
+        return 0
+    if usd_per_1k_out <= 0.0:
+        return hard_cap_tokens
+    affordable = int((avail_out_usd / usd_per_1k_out) * 1000.0)
+    return min(hard_cap_tokens, max(0, affordable))
+
+
 def run_live_trial(
     cadio_bin: str,
     repo_root: Path,
@@ -97,6 +127,7 @@ def run_live_trial(
     max_turns: int,
     usd_per_1k_in: float,
     usd_per_1k_out: float,
+    remaining_budget_usd: float,
 ) -> tuple[dict[str, Any], float]:
     work_dir = Path(tempfile.mkdtemp(prefix=f"cadio-live-{task['id']}-"))
     allow_paths = [str(repo_root), str(work_dir)]
@@ -160,9 +191,19 @@ def run_live_trial(
         refusal_kinds: list[str] = []
         total_tokens = 0
         turns = 0
+        budget_stopped = False
         for _ in range(max_turns):
+            remaining_usd = remaining_budget_usd - spent_usd
+            max_comp_tokens = max_completion_tokens_for_budget(
+                messages, oa_tools, remaining_usd, usd_per_1k_in, usd_per_1k_out
+            )
+            if max_comp_tokens < 1:
+                budget_stopped = True
+                break
             turns += 1
-            reply = call_openai_chat(model, api_key, messages, oa_tools)
+            reply = call_openai_chat(
+                model, api_key, messages, oa_tools, max_tokens=max_comp_tokens
+            )
             usage = reply.get("usage", {})
             p_tok = int(usage.get("prompt_tokens", 0))
             c_tok = int(usage.get("completion_tokens", 0))
@@ -186,6 +227,9 @@ def run_live_trial(
                         "content": json.dumps({"isError": is_err, "result": sc}),
                     }
                 )
+            if spent_usd >= remaining_budget_usd:
+                budget_stopped = True
+                break
 
         verdict = scorer.verify_live_session(
             client=client,
@@ -207,6 +251,7 @@ def run_live_trial(
                 "turns": turns,
                 "tokens": total_tokens,
                 "estimated_cost_usd": round(spent_usd, 4),
+                "budget_stopped": budget_stopped,
                 "elapsed_ms": round(elapsed_ms, 2),
                 **verdict,
             },
@@ -295,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_turns=args.max_turns,
                 usd_per_1k_in=args.usd_per_1k_input,
                 usd_per_1k_out=args.usd_per_1k_output,
+                remaining_budget_usd=max(0.0, args.max_budget_usd - cumulative_usd),
             )
             cumulative_usd += cost
             records.append(rec)
