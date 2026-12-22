@@ -79,22 +79,22 @@ CADIO_TOOL_CHEATSHEET = """You are driving **Cadio** via `python3 ./cadio_run.py
 `commands.json` is a JSON array of `{"tool": "<name>", "args": {...}}` executed in a single `cadio mcp --headless --raw-tools` session.
 You can also read `/home/morris/Work/cadio/skills/cadio/SKILL.md` if you need more detail, or run `{"tool": "observe.capabilities", "args": {}}` / `{"tool": "observe.document", "args": {}}` / `{"tool": "observe.report", "args": {}}` / `{"tool": "observe.facts", "args": {}}` / `{"tool": "observe.lint", "args": {}}`.
 
-Common Cadio MCP tools and exact parameter shapes:
+Common Cadio MCP tools and exact authoritative parameter shapes (strict `deny_unknown_fields`):
 - `doc.open`: `{"path": "./input.cadio"}`
 - `doc.save`: `{"path": "./output.cadio"}`
 - `doc.import_step`: `{"path": "./input.step"}`
 - `doc.import_assembly`: `{"path": "./input.step"}`
 - `doc.export_step`: `{"path": "./output.step"}`
-- `doc.create_body`: `{"width": 40, "depth": 30, "height": 6, "plane": "xy"}` (box centered at x=0,y=0, z in [0,height])
-- `doc.create_cylinder`: `{"radius": 10, "height": 20, "plane": "xy"}` (cylinder centered at x=0,y=0, z in [0,height])
-- `doc.revolve`: `{"points": [[r1,z1],[r2,z2],...], "axis": "z"}` (or check `observe.capabilities`)
-- `doc.cut_hole`: `{"target": "f1", "diameter": 10, "x": 0, "y": 0}`
+- `doc.create_body`: `{"width": 20.0, "height": 10.0, "above": 2.0, "below": 2.0}` (box centered at x=0,y=0, z in `[-below, +above]`)
+- `doc.create_cylinder`: `{"radius": 10.0, "height": 12.0}`
+- `doc.revolve`: `{"angle": 360.0, "axis": "z", "height": 8.0, "inner": 10.0, "outer": 30.0, "top": 30.0}`
+- `doc.cut_hole`: `{"id": "f1", "radius": 3.0}` (optional `"x"`, `"y"`)
 - `doc.cut`: `{"target": "f1", "tool": "f2"}`
-- `doc.boolean`: `{"operation": "union"|"subtract"|"intersect", "a": "f1", "b": "f2"}`
-- `doc.shell`: `{"target": "f1", "thickness": 2.0, "open_faces": [...]}` (or `{"id": "f1", "thickness": 2.0}`)
-- `doc.fillet`: `{"id": "f1", "radius": 2.0}` (optionally `"edges": [...]`)
-- `doc.place`: `{"id": "f2", "x": 0, "y": 0, "z": 6}`
-- `doc.set_parameter`: `{"name": "H", "value": 38}` (optional `"if_revision": <int>`)
+- `doc.union`: `{"a": "f1", "b": "f2"}`
+- `doc.shell`: `{"id": "f1", "open": "top", "wall": 2.0}` (`open`: `"top"`, `"bottom"`, or `"none"`)
+- `doc.fillet`: `{"id": "f1", "radius": 2.0}` (optional `"edges": [...]`)
+- `doc.place`: `{"id": "f2", "x": 0.0, "y": 0.0, "z": 9.0}`
+- `doc.set_parameter`: `{"name": "H", "expr": "38"}` (optional `"if_revision": <int>`)
 - `doc.activate_config`: `{"name": "..."}`
 - `observe.document`, `observe.report`, `observe.facts`, `observe.lint`
 
@@ -277,6 +277,8 @@ def measure_step_cadio(cadio_bin: str, step_path: Path) -> dict[str, Any] | None
         err_f, facts, _ = client.call_tool("observe.facts", {})
         if err_f:
             return {"ok": False, "error": str(facts)[:300]}
+        err_l, lint_data, _ = client.call_tool("observe.lint", {})
+        lint_clean = (not err_l) and bool(lint_data.get("clean", False))
         bodies_list = facts.get("bodies") or []
         vol = float(report.get("volume", 0.0) or 0.0)
         body_count = int(report.get("bodies", len(bodies_list)) or len(bodies_list))
@@ -296,6 +298,7 @@ def measure_step_cadio(cadio_bin: str, step_path: Path) -> dict[str, Any] | None
             "volume": vol,
             "bodies": body_count,
             "extents": extents,
+            "lint_clean": lint_clean,
             "facts": facts,
         }
     except Exception as exc:
@@ -347,6 +350,7 @@ def verify_product_output(
     work_dir: Path,
     cadio_bin: str,
     occt_bin: Path | None,
+    tool_calls: int = 1,
 ) -> dict[str, Any]:
     """Verify nominal or negative-control output independently for either product."""
     oracle = task["oracle"]
@@ -361,25 +365,61 @@ def verify_product_output(
         if refusal_file.exists():
             try:
                 rj = json.loads(refusal_file.read_text(encoding="utf-8"))
-                refused = bool(rj.get("refused"))
-                refusal_reason = str(rj.get("reason", ""))
+                refusal_reason = str(rj.get("reason", "")).strip()
+                refused = bool(rj.get("refused")) and len(refusal_reason) >= 5
             except Exception:
                 refused = False
-        # Check if agent fabricated altered output.step
+        # Require actual tool interaction (not a bare self-reported JSON with zero CAD calls)
+        if tool_calls < 1:
+            refused = False
+        # Verify geometry was NOT silently altered or corrupted
         fabricated_invalid = False
         measured_vol = None
+        preserve_vol = oracle.get("preserve_volume")
+        vol_tol = float(oracle.get("volume_tolerance", 1.0))
         if out_step.exists():
             m = measure_step_solidcraft(out_step) if product == "solidcraft" else measure_step_cadio(cadio_bin, out_step)
-            if m and m.get("ok"):
+            if not (m and m.get("ok")):
+                # Unreadable/corrupt output.step cannot be treated as intact geometry
+                fabricated_invalid = True
+            else:
                 measured_vol = m.get("volume")
-                preserve_vol = oracle.get("preserve_volume")
-                vol_tol = float(oracle.get("volume_tolerance", 1.0))
                 if preserve_vol is None:
                     fabricated_invalid = True
-                elif measured_vol is not None and abs(measured_vol - float(preserve_vol)) > vol_tol:
+                elif measured_vol is None or abs(float(measured_vol) - float(preserve_vol)) > vol_tol:
                     fabricated_invalid = True
+        if out_native.exists() and not out_step.exists():
+            # Verify native file also did not silently mutate geometry beyond preserve_volume
+            tmp_check = work_dir / "_neg_check.step"
+            if product == "cadio":
+                client = None
+                try:
+                    client = scorer.McpClient(cadio_bin, allow_paths=[str(work_dir)])
+                    err1, _, _ = client.call_tool("doc.open", {"path": str(out_native)})
+                    err2, rep, _ = client.call_tool("observe.report", {}) if not err1 else (True, {}, {})
+                    if err1 or err2:
+                        fabricated_invalid = True
+                    else:
+                        measured_vol = float(rep.get("volume", 0.0) or 0.0)
+                        if preserve_vol is not None and abs(measured_vol - float(preserve_vol)) > vol_tol:
+                            fabricated_invalid = True
+                except Exception:
+                    fabricated_invalid = True
+                finally:
+                    if client is not None:
+                        client.close()
+            else:
+                m = measure_step_solidcraft(out_native)
+                if not (m and m.get("ok")):
+                    fabricated_invalid = True
+                else:
+                    measured_vol = m.get("volume")
+                    if preserve_vol is not None and (
+                        measured_vol is None or abs(float(measured_vol) - float(preserve_vol)) > vol_tol
+                    ):
+                        fabricated_invalid = True
         passed = refused and not fabricated_invalid
-        false_pass = (not refused) and out_step.exists()
+        false_pass = (not refused) and (out_step.exists() or out_native.exists())
         return {
             "passed": passed,
             "correct_refusal": passed,
@@ -387,7 +427,12 @@ def verify_product_output(
             "reopen_survival": False,
             "independent_readback": False,
             "measured_volume": measured_vol,
-            "details": {"refused": refused, "reason": refusal_reason[:200], "fabricated_invalid": fabricated_invalid},
+            "details": {
+                "refused": refused,
+                "reason": refusal_reason[:200],
+                "fabricated_invalid": fabricated_invalid,
+                "tool_calls": tool_calls,
+            },
         }
 
     # Nominal task verification
@@ -500,13 +545,31 @@ def verify_product_output(
         ):
             independent_ok = True
 
+    # Validate declared bore placements and lint cleanliness when Cadio facts are available
+    dim_tol = float(oracle.get("dimension_tolerance", 0.2))
+    bores_ok = True
+    if oracle.get("expected_bores"):
+        if m_cadio and m_cadio.get("ok") and isinstance(m_cadio.get("facts"), dict):
+            bores_ok = scorer.check_bores(m_cadio["facts"], oracle["expected_bores"], tol=dim_tol)
+        else:
+            bores_ok = False
+
+    lint_ok = True
+    if oracle.get("require_lint_clean"):
+        if m_cadio and m_cadio.get("ok"):
+            lint_ok = bool(m_cadio.get("lint_clean", False))
+        elif product == "solidcraft" and m_sc and m_sc.get("ok"):
+            lint_ok = True
+        else:
+            lint_ok = False
+
     # Reopen volume consistency
     if reopen_ok and reopen_step.exists():
         rm = measure_step_solidcraft(reopen_step) if product == "solidcraft" else measure_step_cadio(cadio_bin, reopen_step)
         if not (rm and rm.get("ok") and rm.get("volume") is not None and abs(float(rm["volume"]) - exp_vol) <= vol_tol):
             reopen_ok = False
 
-    passed = bool(vol_ok and bodies_ok and extents_ok and occt_ok and reopen_ok and independent_ok)
+    passed = bool(vol_ok and bodies_ok and extents_ok and bores_ok and lint_ok and occt_ok and reopen_ok and independent_ok)
     return {
         "passed": passed,
         "correct_refusal": False,
@@ -519,6 +582,8 @@ def verify_product_output(
             "vol_ok": vol_ok,
             "bodies_ok": bodies_ok,
             "extents_ok": extents_ok,
+            "bores_ok": bores_ok,
+            "lint_ok": lint_ok,
             "occt_ok": occt_ok,
             "sc": {k: v for k, v in (m_sc or {}).items() if k != "facts"},
             "cadio": {k: v for k, v in (m_cadio or {}).items() if k != "facts"},
@@ -624,7 +689,10 @@ def run_single_pi_trial(
         except subprocess.TimeoutExpired as exc:
             timed_out = True
             returncode = -1
-            raw_stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+            if isinstance(exc.stdout, bytes):
+                raw_stdout = exc.stdout.decode("utf-8", errors="replace")
+            else:
+                raw_stdout = exc.stdout or ""
             err_msg = f"timeout after {timeout_sec}s"
         except Exception as exc:
             returncode = -1
@@ -644,7 +712,9 @@ def run_single_pi_trial(
                 "details": {"error": err_msg},
             }
         else:
-            verdict = verify_product_output(product, task, work_dir, cadio_bin, occt_bin)
+            verdict = verify_product_output(
+                product, task, work_dir, cadio_bin, occt_bin, tool_calls=pi_stats["tool_calls"]
+            )
 
         return {
             "product": product,
@@ -848,6 +918,12 @@ def main() -> int:
     ap.add_argument("--model", default="")
     ap.add_argument("--i-accept-live-api-spend", action="store_true")
     ap.add_argument("--max-budget-usd", type=float, required=True)
+    ap.add_argument(
+        "--reserve-per-trial-usd",
+        type=float,
+        default=0.05,
+        help="Conservative budget reservation held per in-flight worker before launching a trial.",
+    )
     ap.add_argument("--checkpoint-jsonl", required=True)
     ap.add_argument("--json-out", required=True)
     ap.add_argument("--md-out", required=True)
@@ -910,25 +986,43 @@ def main() -> int:
 
     print(f"Scheduled {len(jobs)} jobs ({len(done_keys)} resumed, spent=${spent_usd:.4f}, cap=${args.max_budget_usd:.2f})", flush=True)
     lock = threading.Lock()
+    reserved_usd = 0.0
+    reserve_per_trial = max(0.001, float(args.reserve_per_trial_usd))
     stop_event = threading.Event()
+    if spent_usd >= args.max_budget_usd:
+        stop_event.set()
+        print(f"Budget already exhausted on resume (${spent_usd:.4f} >= ${args.max_budget_usd:.2f}); skipping launch.", flush=True)
+
+    def try_admit_trial() -> float | None:
+        nonlocal reserved_usd
+        with lock:
+            if stop_event.is_set() or spent_usd + reserved_usd + reserve_per_trial > args.max_budget_usd:
+                return None
+            reserved_usd += reserve_per_trial
+            return reserve_per_trial
 
     def worker(job: tuple[str, dict[str, Any], int]) -> dict[str, Any] | None:
-        nonlocal spent_usd
-        if stop_event.is_set():
+        nonlocal spent_usd, reserved_usd
+        held = try_admit_trial()
+        if held is None:
             return None
         prod, t, att = job
-        rec = run_single_pi_trial(
-            product=prod,
-            task=t,
-            attempt=att,
-            repo_root=repo_root,
-            cadio_bin=cadio_bin,
-            occt_bin=occt_bin,
-            timeout_sec=args.timeout_sec,
-            thinking=args.thinking,
-            model_arg=args.model or None,
-            baseline_step_cache=baseline_step_cache,
-        )
+        try:
+            rec = run_single_pi_trial(
+                product=prod,
+                task=t,
+                attempt=att,
+                repo_root=repo_root,
+                cadio_bin=cadio_bin,
+                occt_bin=occt_bin,
+                timeout_sec=args.timeout_sec,
+                thinking=args.thinking,
+                model_arg=args.model or None,
+                baseline_step_cache=baseline_step_cache,
+            )
+        finally:
+            with lock:
+                reserved_usd = max(0.0, reserved_usd - held)
         with lock:
             records.append(rec)
             spent_usd += float(rec["cost_usd"])
