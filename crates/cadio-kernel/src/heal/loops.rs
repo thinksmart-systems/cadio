@@ -725,13 +725,27 @@ pub fn heal_inverted_inner_loops(body: &mut Body) -> Vec<(EntityId, EntityId)> {
                                 ambiguous = true;
                                 break;
                             }
-                            let is_contiguous = matching.windows(2).all(|w| w[1] == w[0] + 1);
-                            if !is_contiguous {
+                            let n = sib_loop.coedges.len();
+                            let k = matching.len();
+                            // Find a contiguous cyclic run of length `k` in `sib_loop.coedges`
+                            // (including runs that wrap around index 0).
+                            let start_idx = if k == n {
+                                Some(0)
+                            } else {
+                                (0..n).find(|&s| {
+                                    edge_set.contains(&sib_loop.coedges[s].edge)
+                                        && !edge_set
+                                            .contains(&sib_loop.coedges[(s + n - 1) % n].edge)
+                                        && (0..k).all(|off| {
+                                            edge_set.contains(&sib_loop.coedges[(s + off) % n].edge)
+                                        })
+                                })
+                            };
+                            let Some(start_idx) = start_idx else {
                                 ambiguous = true;
                                 break;
-                            }
-                            let start_idx = matching[0];
-                            let end_idx = matching[matching.len() - 1];
+                            };
+                            let end_idx = (start_idx + k - 1) % n;
                             let closed_rim = match (
                                 coedge_vertices(body, &sib_loop.coedges[start_idx]),
                                 coedge_vertices(body, &sib_loop.coedges[end_idx]),
@@ -743,7 +757,7 @@ pub fn heal_inverted_inner_loops(body: &mut Body) -> Vec<(EntityId, EntityId)> {
                                 ambiguous = true;
                                 break;
                             }
-                            candidate = Some((sib_f, sib_l, start_idx, matching.len()));
+                            candidate = Some((sib_f, sib_l, start_idx, k));
                         }
                         if ambiguous {
                             break;
@@ -764,11 +778,16 @@ pub fn heal_inverted_inner_loops(body: &mut Body) -> Vec<(EntityId, EntityId)> {
                 c.pcurve = None;
             }
             let sib_coedges = &mut faces[sib_f].loops[sib_l].coedges;
-            let slice = &mut sib_coedges[sib_start..sib_start + sib_len];
-            slice.reverse();
-            for c in slice.iter_mut() {
-                c.sense = flip_sense(c.sense);
-                c.pcurve = None;
+            let n = sib_coedges.len();
+            for off in 0..(sib_len / 2) {
+                let a = (sib_start + off) % n;
+                let b = (sib_start + sib_len - 1 - off) % n;
+                sib_coedges.swap(a, b);
+            }
+            for off in 0..sib_len {
+                let idx = (sib_start + off) % n;
+                sib_coedges[idx].sense = flip_sense(sib_coedges[idx].sense);
+                sib_coedges[idx].pcurve = None;
             }
             repaired.push((faces[face_idx].id, faces[sib_f].id));
         }
