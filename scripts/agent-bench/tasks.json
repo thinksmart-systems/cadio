@@ -2,9 +2,20 @@
   "schema_version": "agent-bench-v1",
   "frozen_date": "2026-12-22",
   "description": "Frozen 30-task Cadio agent benchmark manifest (10 new_part, 10 existing_edit, 10 step_local_edit) with reserved unseen variants and negative/infeasible controls.",
-  "channels": ["gui", "typed", "mixed"],
-  "groups": ["new_part", "existing_edit", "step_local_edit"],
-  "splits": ["dev", "unseen"],
+  "channels": [
+    "gui",
+    "typed",
+    "mixed"
+  ],
+  "groups": [
+    "new_part",
+    "existing_edit",
+    "step_local_edit"
+  ],
+  "splits": [
+    "dev",
+    "unseen"
+  ],
   "tasks": [
     {
       "id": "np_01_bored_plate",
@@ -16,17 +27,50 @@
       "fixture_path": null,
       "setup_actions": [],
       "reference_actions": [
-        {"tool": "doc.create_body", "args": {"width": 20.0, "height": 10.0, "above": 2.0, "below": 2.0}},
-        {"tool": "doc.cut_hole", "args": {"id": "f1", "radius": 3.0}}
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "width": 20.0,
+            "height": 10.0,
+            "above": 2.0,
+            "below": 2.0
+          }
+        },
+        {
+          "tool": "doc.cut_hole",
+          "args": {
+            "id": "f1",
+            "radius": 3.0
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 686.9026644708274,
         "volume_tolerance": 0.05,
         "expected_bodies": 1,
         "require_lint_clean": true,
-        "expected_bore_diameters": [6.0],
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          20.0,
+          10.0,
+          4.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 6.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -39,7 +83,17 @@
       "fixture_path": null,
       "setup_actions": [],
       "reference_actions": [
-        {"tool": "doc.revolve", "args": {"angle": 360.0, "axis": "z", "height": 8.0, "inner": 10.0, "outer": 30.0, "top": 30.0}}
+        {
+          "tool": "doc.revolve",
+          "args": {
+            "angle": 360.0,
+            "axis": "z",
+            "height": 8.0,
+            "inner": 10.0,
+            "outer": 30.0,
+            "top": 30.0
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 20106.192982974677,
@@ -47,7 +101,27 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          60.0,
+          60.0,
+          8.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 20.0,
+            "center": [
+              0.0,
+              0.0,
+              4.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -60,8 +134,23 @@
       "fixture_path": null,
       "setup_actions": [],
       "reference_actions": [
-        {"tool": "doc.create_body", "args": {"width": 40.0, "height": 30.0, "above": 10.0, "below": 10.0}},
-        {"tool": "doc.shell", "args": {"id": "f1", "open": "top", "wall": 2.0}}
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "width": 40.0,
+            "height": 30.0,
+            "above": 10.0,
+            "below": 10.0
+          }
+        },
+        {
+          "tool": "doc.shell",
+          "args": {
+            "id": "f1",
+            "open": "top",
+            "wall": 2.0
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 7152.0,
@@ -69,7 +158,12 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          40.0,
+          30.0,
+          20.0
+        ]
       }
     },
     {
@@ -82,8 +176,22 @@
       "fixture_path": null,
       "setup_actions": [],
       "reference_actions": [
-        {"tool": "doc.create_body", "args": {"width": 30.0, "height": 20.0, "above": 5.0, "below": 5.0}},
-        {"tool": "doc.fillet", "args": {"id": "f1", "radius": 2.0}}
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "width": 30.0,
+            "height": 20.0,
+            "above": 5.0,
+            "below": 5.0
+          }
+        },
+        {
+          "tool": "doc.fillet",
+          "args": {
+            "id": "f1",
+            "radius": 2.0
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 5965.663706143592,
@@ -91,7 +199,12 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          30.0,
+          20.0,
+          10.0
+        ]
       }
     },
     {
@@ -104,10 +217,36 @@
       "fixture_path": null,
       "setup_actions": [],
       "reference_actions": [
-        {"tool": "doc.create_cylinder", "args": {"radius": 10.0, "height": 12.0}},
-        {"tool": "doc.create_cylinder", "args": {"radius": 6.0, "height": 10.0}},
-        {"tool": "doc.place", "args": {"id": "f2", "x": 0.0, "y": 0.0, "z": 9.0}},
-        {"tool": "doc.union", "args": {"a": "f1", "b": "f2"}}
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "radius": 10.0,
+            "height": 12.0
+          }
+        },
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "radius": 6.0,
+            "height": 10.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 9.0
+          }
+        },
+        {
+          "tool": "doc.union",
+          "args": {
+            "a": "f1",
+            "b": "f2"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 4674.689868536003,
@@ -115,7 +254,12 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          20.0,
+          20.0,
+          20.0
+        ]
       }
     },
     {
@@ -128,7 +272,17 @@
       "fixture_path": null,
       "setup_actions": [],
       "reference_actions": [
-        {"tool": "doc.revolve", "args": {"angle": 360.0, "axis": "z", "height": 14.0, "inner": 8.0, "outer": 25.0, "top": 18.0}}
+        {
+          "tool": "doc.revolve",
+          "args": {
+            "angle": 360.0,
+            "axis": "z",
+            "height": 14.0,
+            "inner": 8.0,
+            "outer": 25.0,
+            "top": 18.0
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 17695.54422012011,
@@ -136,7 +290,27 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          50.0,
+          50.0,
+          14.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 16.0,
+            "center": [
+              0.0,
+              0.0,
+              7.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -148,13 +322,31 @@
       "prompt": "Attempt to cut a radius-12 mm through-bore in a 20 mm x 10 mm x 4 mm plate. Because the bore exceeds the plate width, this infeasible operation must be refused and the plate left intact.",
       "fixture_path": null,
       "setup_actions": [
-        {"tool": "doc.create_body", "args": {"width": 20.0, "height": 10.0, "above": 2.0, "below": 2.0}}
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "width": 20.0,
+            "height": 10.0,
+            "above": 2.0,
+            "below": 2.0
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.cut_hole", "args": {"id": "f1", "radius": 12.0}}
+        {
+          "tool": "doc.cut_hole",
+          "args": {
+            "id": "f1",
+            "radius": 12.0
+          }
+        }
       ],
       "oracle": {
-        "expected_refusal_kinds": ["unsupported", "refused", "invalid_params"],
+        "expected_refusal_kinds": [
+          "unsupported",
+          "refused",
+          "invalid_params"
+        ],
         "preserve_volume": 800.0,
         "volume_tolerance": 0.05,
         "expected_bodies": 1,
@@ -173,19 +365,66 @@
       "fixture_path": null,
       "setup_actions": [],
       "reference_actions": [
-        {"tool": "doc.create_body", "args": {"width": 30.0, "height": 20.0, "above": 6.0, "below": 6.0}},
-        {"tool": "doc.create_cylinder", "args": {"radius": 5.0, "height": 20.0}},
-        {"tool": "doc.place", "args": {"id": "f2", "x": 0.0, "y": 0.0, "z": 0.0}},
-        {"tool": "doc.cut", "args": {"target": "f1", "tool": "f2"}}
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "width": 30.0,
+            "height": 20.0,
+            "above": 6.0,
+            "below": 6.0
+          }
+        },
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "radius": 5.0,
+            "height": 20.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.cut",
+          "args": {
+            "target": "f1",
+            "tool": "f2"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 6257.522203923062,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
         "require_lint_clean": true,
-        "expected_bore_diameters": [10.0],
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          30.0,
+          20.0,
+          12.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 10.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -198,13 +437,61 @@
       "fixture_path": null,
       "setup_actions": [],
       "reference_actions": [
-        {"tool": "doc.create_body", "args": {"width": 40.0, "height": 20.0, "above": 3.0, "below": 3.0}},
-        {"tool": "doc.create_cylinder", "args": {"radius": 4.0, "height": 8.0}},
-        {"tool": "doc.place", "args": {"id": "f2", "x": -10.0, "y": 0.0, "z": 5.0}},
-        {"tool": "doc.union", "args": {"a": "f1", "b": "f2"}},
-        {"tool": "doc.create_cylinder", "args": {"radius": 4.0, "height": 8.0}},
-        {"tool": "doc.place", "args": {"id": "f4", "x": 10.0, "y": 0.0, "z": 5.0}},
-        {"tool": "doc.union", "args": {"a": "f3", "b": "f4"}}
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "width": 40.0,
+            "height": 20.0,
+            "above": 3.0,
+            "below": 3.0
+          }
+        },
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "radius": 4.0,
+            "height": 8.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": -10.0,
+            "y": 0.0,
+            "z": 5.0
+          }
+        },
+        {
+          "tool": "doc.union",
+          "args": {
+            "a": "f1",
+            "b": "f2"
+          }
+        },
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "radius": 4.0,
+            "height": 8.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f4",
+            "x": 10.0,
+            "y": 0.0,
+            "z": 5.0
+          }
+        },
+        {
+          "tool": "doc.union",
+          "args": {
+            "a": "f3",
+            "b": "f4"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 5403.185307179586,
@@ -212,7 +499,12 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          40.0,
+          20.0,
+          12.0
+        ]
       }
     },
     {
@@ -224,13 +516,32 @@
       "prompt": "Attempt to shell a 10 mm x 10 mm x 10 mm cube with wall thickness 6.0 mm. Because the wall exceeds half the body thickness, this must be refused with the cube preserved.",
       "fixture_path": null,
       "setup_actions": [
-        {"tool": "doc.create_body", "args": {"width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0}}
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "width": 10.0,
+            "height": 10.0,
+            "above": 5.0,
+            "below": 5.0
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.shell", "args": {"id": "f1", "open": "top", "wall": 6.0}}
+        {
+          "tool": "doc.shell",
+          "args": {
+            "id": "f1",
+            "open": "top",
+            "wall": 6.0
+          }
+        }
       ],
       "oracle": {
-        "expected_refusal_kinds": ["unsupported", "refused", "invalid_params"],
+        "expected_refusal_kinds": [
+          "unsupported",
+          "refused",
+          "invalid_params"
+        ],
         "preserve_volume": 1000.0,
         "volume_tolerance": 0.05,
         "expected_bodies": 1,
@@ -248,10 +559,21 @@
       "prompt": "Open examples/verified-edits/pcb_enclosure.cadio and increase parameter H from 30 to 38 while keeping the lid seated, USB opening intact, and observe.lint clean.",
       "fixture_path": "examples/verified-edits/pcb_enclosure.cadio",
       "setup_actions": [
-        {"tool": "doc.open", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.set_parameter", "args": {"name": "H", "expr": "38"}}
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "H",
+            "expr": "38"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 74053.29183341766,
@@ -259,7 +581,27 @@
         "expected_bodies": 12,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          100.0,
+          66.0,
+          41.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 3.2,
+            "center": [
+              40.0,
+              22.5,
+              -9.5
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -271,10 +613,21 @@
       "prompt": "Open examples/benchmarks/enclosure_shell.cadio and update bound parameter wall from 2.5 to 3.5 mm. Verify downstream mounting post heights, volume, and observe.lint.",
       "fixture_path": "examples/benchmarks/enclosure_shell.cadio",
       "setup_actions": [
-        {"tool": "doc.open", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.set_parameter", "args": {"name": "wall", "expr": "3.5"}}
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "wall",
+            "expr": "3.5"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 72860.77699473577,
@@ -282,7 +635,27 @@
         "expected_bodies": 6,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          100.0,
+          65.0,
+          33.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 3.2,
+            "center": [
+              40.0,
+              22.5,
+              -8.5
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -294,19 +667,49 @@
       "prompt": "Open examples/gallery/motor_plate.cadio and change parameter bore from 21 to 24 mm. Verify updated bore diameter via observe.facts, volume, and observe.lint.",
       "fixture_path": "examples/gallery/motor_plate.cadio",
       "setup_actions": [
-        {"tool": "doc.open", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.set_parameter", "args": {"name": "bore", "expr": "24"}}
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "bore",
+            "expr": "24"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 9981.663947298419,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
         "require_lint_clean": true,
-        "expected_bore_diameters": [24.0],
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          46.0,
+          46.0,
+          6.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 24.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -318,10 +721,21 @@
       "prompt": "Open examples/gallery/heatsink_housing.cadio and increase parameter wall from 3 to 4 mm while keeping all 7 cooling fins seated cleanly.",
       "fixture_path": "examples/gallery/heatsink_housing.cadio",
       "setup_actions": [
-        {"tool": "doc.open", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.set_parameter", "args": {"name": "wall", "expr": "4"}}
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "wall",
+            "expr": "4"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 53728.0,
@@ -329,7 +743,12 @@
         "expected_bodies": 8,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          90.0,
+          60.0,
+          32.0
+        ]
       }
     },
     {
@@ -341,10 +760,21 @@
       "prompt": "Open examples/gallery/stepped_shaft.cadio and update main_r from 16 to 18 mm while preserving axial fits and clean assembly lint.",
       "fixture_path": "examples/gallery/stepped_shaft.cadio",
       "setup_actions": [
-        {"tool": "doc.open", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.set_parameter", "args": {"name": "main_r", "expr": "18"}}
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "main_r",
+            "expr": "18"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 115396.98135166027,
@@ -352,7 +782,27 @@
         "expected_bodies": 4,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          44.0,
+          44.0,
+          120.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 20.0,
+            "center": [
+              0.0,
+              0.0,
+              60.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -364,10 +814,21 @@
       "prompt": "Open examples/gallery/bolted_flange.cadio and update bore_r from 15 to 18 mm across both the flange ring and neck collar.",
       "fixture_path": "examples/gallery/bolted_flange.cadio",
       "setup_actions": [
-        {"tool": "doc.open", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.set_parameter", "args": {"name": "bore_r", "expr": "18"}}
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "bore_r",
+            "expr": "18"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 65835.21564862768,
@@ -375,7 +836,27 @@
         "expected_bodies": 8,
         "require_lint_clean": false,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          84.0,
+          84.0,
+          33.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 36.0,
+            "center": [
+              0.0,
+              0.0,
+              6.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -387,13 +868,27 @@
       "prompt": "Open examples/verified-edits/pcb_enclosure.cadio and attempt to set H=38 with stale if_revision=0. The server must refuse with stale_revision and leave the document untouched.",
       "fixture_path": "examples/verified-edits/pcb_enclosure.cadio",
       "setup_actions": [
-        {"tool": "doc.open", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.set_parameter", "args": {"name": "H", "expr": "38", "if_revision": 0}}
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "H",
+            "expr": "38",
+            "if_revision": 0
+          }
+        }
       ],
       "oracle": {
-        "expected_refusal_kinds": ["stale_revision"],
+        "expected_refusal_kinds": [
+          "stale_revision"
+        ],
         "preserve_volume": 67653.29183341766,
         "volume_tolerance": 0.5,
         "expected_bodies": 12,
@@ -411,19 +906,49 @@
       "prompt": "Open examples/gallery/motor_plate.cadio and increase thickness from 6 to 8 mm while keeping the 21 mm pilot bore intact.",
       "fixture_path": "examples/gallery/motor_plate.cadio",
       "setup_actions": [
-        {"tool": "doc.open", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.set_parameter", "args": {"name": "thickness", "expr": "8"}}
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "thickness",
+            "expr": "8"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 14157.115279533802,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
         "require_lint_clean": true,
-        "expected_bore_diameters": [21.0],
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          46.0,
+          46.0,
+          8.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 21.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -435,10 +960,21 @@
       "prompt": "Open examples/gallery/l_bracket.cadio and increase flange_width from 32 to 40 mm while preserving the constrained L-profile and fillet.",
       "fixture_path": "examples/gallery/l_bracket.cadio",
       "setup_actions": [
-        {"tool": "doc.open", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.set_parameter", "args": {"name": "flange_width", "expr": "40"}}
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "flange_width",
+            "expr": "40"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 26614.61502330765,
@@ -446,7 +982,27 @@
         "expected_bodies": 2,
         "require_lint_clean": false,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          50.0,
+          66.0,
+          40.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 9.0,
+            "center": [
+              30.0,
+              0.0,
+              3.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -458,13 +1014,27 @@
       "prompt": "Open examples/benchmarks/enclosure_shell.cadio and attempt to set wall=40 mm (exceeding enclosure half-height 15 mm). Must be refused with the original shell preserved.",
       "fixture_path": "examples/benchmarks/enclosure_shell.cadio",
       "setup_actions": [
-        {"tool": "doc.open", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.set_parameter", "args": {"name": "wall", "expr": "40"}}
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "wall",
+            "expr": "40"
+          }
+        }
       ],
       "oracle": {
-        "expected_refusal_kinds": ["refused", "unsupported"],
+        "expected_refusal_kinds": [
+          "refused",
+          "unsupported"
+        ],
         "preserve_volume": 59051.776994735774,
         "volume_tolerance": 0.5,
         "expected_bodies": 6,
@@ -478,16 +1048,41 @@
       "group": "step_local_edit",
       "split": "dev",
       "expect_refusal": false,
-      "title": "Cut Ø6 through-bore in imported B-spline cap STEP",
+      "title": "Cut \u00d86 through-bore in imported B-spline cap STEP",
       "prompt": "Import fixtures/exchange/trimmed-bspline-cap.step and cut a centered radius-3 mm through-bore along Z using a height-20 mm cylinder placed at the origin.",
       "fixture_path": "fixtures/exchange/trimmed-bspline-cap.step",
       "setup_actions": [
-        {"tool": "doc.import_step", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.import_step",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.create_cylinder", "args": {"radius": 3.0, "height": 20.0}},
-        {"tool": "doc.place", "args": {"id": "f2", "x": 0.0, "y": 0.0, "z": 0.0}},
-        {"tool": "doc.cut", "args": {"target": "f1", "tool": "f2"}}
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "radius": 3.0,
+            "height": 20.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.cut",
+          "args": {
+            "target": "f1",
+            "tool": "f2"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 1717.2566611769182,
@@ -495,7 +1090,27 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          20.0,
+          10.0,
+          10.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 6.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -503,16 +1118,41 @@
       "group": "step_local_edit",
       "split": "dev",
       "expect_refusal": false,
-      "title": "Cut Ø4 through-bore in trimmed B-spline window STEP",
+      "title": "Cut \u00d84 through-bore in trimmed B-spline window STEP",
       "prompt": "Import fixtures/exchange/trimmed-bspline-window.step and cut a centered radius-2 mm through-bore along Z using a height-20 mm cylinder placed at the origin.",
       "fixture_path": "fixtures/exchange/trimmed-bspline-window.step",
       "setup_actions": [
-        {"tool": "doc.import_step", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.import_step",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.create_cylinder", "args": {"radius": 2.0, "height": 20.0}},
-        {"tool": "doc.place", "args": {"id": "f2", "x": 0.0, "y": 0.0, "z": 0.0}},
-        {"tool": "doc.cut", "args": {"target": "f1", "tool": "f2"}}
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "radius": 2.0,
+            "height": 20.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.cut",
+          "args": {
+            "target": "f1",
+            "tool": "f2"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 1874.336293856408,
@@ -520,7 +1160,32 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          20.0,
+          10.0,
+          20.0
+        ],
+        "expected_step_extents": [
+          20.0,
+          10.0,
+          10.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 4.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -532,12 +1197,39 @@
       "prompt": "Import fixtures/exchange/trimmed-bspline-cap.step and union a 6 x 6 x 4 mm rectangular boss (above=2, below=2) placed at (0, 0, 6) so it protrudes 3 mm above the top face.",
       "fixture_path": "fixtures/exchange/trimmed-bspline-cap.step",
       "setup_actions": [
-        {"tool": "doc.import_step", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.import_step",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.create_body", "args": {"width": 6.0, "height": 6.0, "above": 2.0, "below": 2.0}},
-        {"tool": "doc.place", "args": {"id": "f2", "x": 0.0, "y": 0.0, "z": 6.0}},
-        {"tool": "doc.union", "args": {"a": "f1", "b": "f2"}}
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "width": 6.0,
+            "height": 6.0,
+            "above": 2.0,
+            "below": 2.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 6.0
+          }
+        },
+        {
+          "tool": "doc.union",
+          "args": {
+            "a": "f1",
+            "b": "f2"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 2108.0,
@@ -545,7 +1237,12 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          20.0,
+          10.0,
+          13.0
+        ]
       }
     },
     {
@@ -557,10 +1254,22 @@
       "prompt": "Import fixtures/exchange/trimmed-bspline-window.step and shell it with open='top' and wall=1.5 mm.",
       "fixture_path": "fixtures/exchange/trimmed-bspline-window.step",
       "setup_actions": [
-        {"tool": "doc.import_step", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.import_step",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.shell", "args": {"id": "f1", "open": "top", "wall": 1.5}}
+        {
+          "tool": "doc.shell",
+          "args": {
+            "id": "f1",
+            "open": "top",
+            "wall": 1.5
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 988.5,
@@ -568,7 +1277,12 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          20.0,
+          10.0,
+          10.0
+        ]
       }
     },
     {
@@ -580,12 +1294,37 @@
       "prompt": "Import fixtures/exchange/shared-equator.step (R=10 mm sphere) and cut a centered radius-3 mm axial bore along Z to form a napkin-ring solid.",
       "fixture_path": "fixtures/exchange/shared-equator.step",
       "setup_actions": [
-        {"tool": "doc.import_step", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.import_step",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.create_cylinder", "args": {"radius": 3.0, "height": 30.0}},
-        {"tool": "doc.place", "args": {"id": "f2", "x": 0.0, "y": 0.0, "z": 0.0}},
-        {"tool": "doc.cut", "args": {"target": "f1", "tool": "f2"}}
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "radius": 3.0,
+            "height": 30.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.cut",
+          "args": {
+            "target": "f1",
+            "tool": "f2"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 3636.224576399919,
@@ -593,7 +1332,27 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          20.0,
+          20.0,
+          19.079
+        ],
+        "expected_bores": [
+          {
+            "diameter": 6.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -601,16 +1360,41 @@
       "group": "step_local_edit",
       "split": "dev",
       "expect_refusal": false,
-      "title": "Cut Ø4 bore in imported STEP assembly plate definition",
+      "title": "Cut \u00d84 bore in imported STEP assembly plate definition",
       "prompt": "Import fixtures/exchange/assembly-two-plates.step via doc.import_assembly and cut a centered radius-2 mm through-bore into the plate definition f1.",
       "fixture_path": "fixtures/exchange/assembly-two-plates.step",
       "setup_actions": [
-        {"tool": "doc.import_assembly", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.import_assembly",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.create_cylinder", "args": {"radius": 2.0, "height": 20.0}},
-        {"tool": "doc.place", "args": {"id": "f4", "x": 0.0, "y": 0.0, "z": 0.0}},
-        {"tool": "doc.cut", "args": {"target": "f1", "tool": "f4"}}
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "radius": 2.0,
+            "height": 20.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f4",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.cut",
+          "args": {
+            "target": "f1",
+            "tool": "f4"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 1874.336293856408,
@@ -618,7 +1402,27 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          20.0,
+          10.0,
+          10.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 4.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -630,13 +1434,28 @@
       "prompt": "Import fixtures/exchange/trimmed-bspline-cap.step (20x10x10 mm) and attempt to shell with wall=8.0 mm. Must refuse without collapsing the solid.",
       "fixture_path": "fixtures/exchange/trimmed-bspline-cap.step",
       "setup_actions": [
-        {"tool": "doc.import_step", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.import_step",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.shell", "args": {"id": "f1", "open": "top", "wall": 8.0}}
+        {
+          "tool": "doc.shell",
+          "args": {
+            "id": "f1",
+            "open": "top",
+            "wall": 8.0
+          }
+        }
       ],
       "oracle": {
-        "expected_refusal_kinds": ["refused", "unsupported"],
+        "expected_refusal_kinds": [
+          "refused",
+          "unsupported"
+        ],
         "preserve_volume": 2000.0,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -651,15 +1470,42 @@
       "split": "unseen",
       "expect_refusal": false,
       "title": "Unseen: add offset boss onto bored B-spline cap STEP",
-      "prompt": "Import fixtures/exchange/bored-bspline-cap.step and union a 4 x 4 x 4 mm boss (above=2, below=2) at (7, 0, 6) clear of the central Ø6 bore.",
+      "prompt": "Import fixtures/exchange/bored-bspline-cap.step and union a 4 x 4 x 4 mm boss (above=2, below=2) at (7, 0, 6) clear of the central \u00d86 bore.",
       "fixture_path": "fixtures/exchange/bored-bspline-cap.step",
       "setup_actions": [
-        {"tool": "doc.import_step", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.import_step",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.create_body", "args": {"width": 4.0, "height": 4.0, "above": 2.0, "below": 2.0}},
-        {"tool": "doc.place", "args": {"id": "f2", "x": 7.0, "y": 0.0, "z": 6.0}},
-        {"tool": "doc.union", "args": {"a": "f1", "b": "f2"}}
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "width": 4.0,
+            "height": 4.0,
+            "above": 2.0,
+            "below": 2.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 7.0,
+            "y": 0.0,
+            "z": 6.0
+          }
+        },
+        {
+          "tool": "doc.union",
+          "args": {
+            "a": "f1",
+            "b": "f2"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 1765.2571342915917,
@@ -667,7 +1513,27 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          20.0,
+          10.0,
+          13.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 6.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -676,15 +1542,42 @@
       "split": "unseen",
       "expect_refusal": false,
       "title": "Unseen: cut offset rectangular slot in bored B-spline cap STEP",
-      "prompt": "Import fixtures/exchange/bored-bspline-cap.step and cut a 4 x 4 mm through-slot centered at (7, 0, 0) clear of the central Ø6 bore.",
+      "prompt": "Import fixtures/exchange/bored-bspline-cap.step and cut a 4 x 4 mm through-slot centered at (7, 0, 0) clear of the central \u00d86 bore.",
       "fixture_path": "fixtures/exchange/bored-bspline-cap.step",
       "setup_actions": [
-        {"tool": "doc.import_step", "args": {"path": "$FIXTURE"}}
+        {
+          "tool": "doc.import_step",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.create_body", "args": {"width": 4.0, "height": 4.0, "above": 10.0, "below": 10.0}},
-        {"tool": "doc.place", "args": {"id": "f2", "x": 7.0, "y": 0.0, "z": 0.0}},
-        {"tool": "doc.cut", "args": {"target": "f1", "tool": "f2"}}
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "width": 4.0,
+            "height": 4.0,
+            "above": 10.0,
+            "below": 10.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 7.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.cut",
+          "args": {
+            "target": "f1",
+            "tool": "f2"
+          }
+        }
       ],
       "oracle": {
         "expected_volume": 1557.2578439636009,
@@ -692,7 +1585,27 @@
         "expected_bodies": 1,
         "require_lint_clean": true,
         "require_reopen_survival": true,
-        "require_step_readback": true
+        "require_step_readback": true,
+        "expected_extents": [
+          20.0,
+          10.0,
+          10.0
+        ],
+        "expected_bores": [
+          {
+            "diameter": 6.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ]
       }
     },
     {
@@ -704,15 +1617,43 @@
       "prompt": "Import fixtures/exchange/trimmed-bspline-window.step and attempt to cut it with a radius-2 mm cylinder placed far outside the stock at (50, 0, 0). Must refuse as a no-op cut.",
       "fixture_path": "fixtures/exchange/trimmed-bspline-window.step",
       "setup_actions": [
-        {"tool": "doc.import_step", "args": {"path": "$FIXTURE"}},
-        {"tool": "doc.create_cylinder", "args": {"radius": 2.0, "height": 20.0}},
-        {"tool": "doc.place", "args": {"id": "f2", "x": 50.0, "y": 0.0, "z": 0.0}}
+        {
+          "tool": "doc.import_step",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        },
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "radius": 2.0,
+            "height": 20.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 50.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        }
       ],
       "reference_actions": [
-        {"tool": "doc.cut", "args": {"target": "f1", "tool": "f2"}}
+        {
+          "tool": "doc.cut",
+          "args": {
+            "target": "f1",
+            "tool": "f2"
+          }
+        }
       ],
       "oracle": {
-        "expected_refusal_kinds": ["unsupported", "refused"],
+        "expected_refusal_kinds": [
+          "unsupported",
+          "refused"
+        ],
         "preserve_volume": 2251.327412287183,
         "volume_tolerance": 0.1,
         "expected_bodies": 2,

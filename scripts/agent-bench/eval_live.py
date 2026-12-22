@@ -244,6 +244,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--md-out", type=Path, default=None)
     args = parser.parse_args(argv)
 
+    if args.channel != "typed":
+        print(
+            f"Refusing --channel {args.channel!r}: eval_live.py drives headless MCP (`typed` channel only); "
+            "gui/mixed execution drivers are not yet implemented.",
+            file=sys.stderr,
+        )
+        return 2
     if not args.i_accept_live_api_spend:
         print(
             "Refusing to run live LLM trials without explicit --i-accept-live-api-spend opt-in.",

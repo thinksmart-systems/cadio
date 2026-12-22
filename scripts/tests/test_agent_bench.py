@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import json
 import subprocess
 import sys
 import unittest
@@ -67,6 +66,56 @@ class AgentBenchManifestTests(unittest.TestCase):
         self.assertTrue(any("expected exactly 30" in e for e in errors_trimmed))
 
 
+class AgentBenchGeometryChecksTests(unittest.TestCase):
+    def test_wrong_aspect_plate_and_off_center_bore_fail_facts_checks(self) -> None:
+        # Correct 20x10x4 plate with centered Ø6 bore.
+        good_facts = {
+            "bodies": [
+                {
+                    "bounds": [[-10.0, -5.0, -2.0], [10.0, 5.0, 2.0]],
+                    "cylinders": [
+                        {"kind": "bore", "diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}
+                    ],
+                }
+            ]
+        }
+        self.assertTrue(scorer.check_extents(good_facts, [20.0, 10.0, 4.0]))
+        self.assertTrue(
+            scorer.check_bores(good_facts, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}])
+        )
+
+        # Wrong aspect ratio (40x5x4 has identical volume 800, but wrong extents!).
+        wrong_aspect = copy.deepcopy(good_facts)
+        wrong_aspect["bodies"][0]["bounds"] = [[-20.0, -2.5, -2.0], [20.0, 2.5, 2.0]]
+        self.assertFalse(scorer.check_extents(wrong_aspect, [20.0, 10.0, 4.0]))
+
+        # Off-center bore (same diameter 6.0, shifted x=3.0 -> must fail placement check!).
+        off_center = copy.deepcopy(good_facts)
+        off_center["bodies"][0]["cylinders"][0]["center"] = [3.0, 0.0, 0.0]
+        self.assertFalse(
+            scorer.check_bores(off_center, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}])
+        )
+
+        # Tilted bore axis -> must fail axis alignment check!
+        tilted_axis = copy.deepcopy(good_facts)
+        tilted_axis["bodies"][0]["cylinders"][0]["axis"] = [1.0, 0.0, 0.0]
+        self.assertFalse(
+            scorer.check_bores(tilted_axis, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}])
+        )
+
+
+class AgentBenchTimeoutTests(unittest.TestCase):
+    def test_mcp_client_enforces_timeout_and_reaps_hanging_subprocess(self) -> None:
+        hang_cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            scorer.McpClient(
+                cadio_bin=sys.executable,
+                allow_paths=[],
+                timeout_sec=0.2,
+                cmd_override=hang_cmd,
+            )
+
+
 class AgentBenchScorerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.manifest = scorer.load_manifest()
@@ -93,7 +142,6 @@ class AgentBenchScorerTests(unittest.TestCase):
         self.assertIsNotNone(ov["elapsed_ms_median"])
         self.assertIsNotNone(ov["elapsed_ms_p95"])
 
-        # Channel separation: typed has 30/30; gui & mixed retain 30 in denominator as missing.
         self.assertEqual(report["by_channel"]["typed"]["pass_at_1_count"], 30)
         self.assertEqual(report["by_channel"]["gui"]["scheduled"], 30)
         self.assertEqual(report["by_channel"]["gui"]["missing_checks"], 30)
@@ -109,29 +157,24 @@ class AgentBenchScorerTests(unittest.TestCase):
         for task in self.manifest["tasks"]:
             tid = task["id"]
             if tid == "np_01_bored_plate":
-                # Planted defect: reopen failed despite live pass -> must NOT pass!
                 rec = _passing_record(task)
                 rec["reopen_survived"] = False
                 records.append(rec)
             elif tid == "ee_01_pcb_enclosure_height_38":
-                # Planted defect: independent STEP readback failed -> must NOT pass!
                 rec = _passing_record(task)
                 rec["independent_readback_ok"] = False
                 records.append(rec)
             elif tid == "se_01_bspline_cap_through_bore":
-                # Planted timeout on attempt 1, passes on attempt 2 -> Pass@1=0, Pass@3=1, timeout retained!
                 t1 = _passing_record(task, attempt=1)
                 t1.update({"status": "timeout", "passed": False, "timed_out": True, "missing_check": True})
                 t2 = _passing_record(task, attempt=2)
                 t2["human_interventions"] = 2
                 records.extend([t1, t2])
             elif tid == "np_07_neg_overbore_plate":
-                # Planted defect: infeasible negative control was NOT refused -> false_pass!
                 rec = _passing_record(task)
                 rec.update({"refused": False, "correct_refusal": False, "false_pass": True, "passed": False, "status": "false_pass"})
                 records.append(rec)
             elif tid == "se_09_bored_cap_pocket_cut":
-                # Planted omission: unexecuted task -> must stay in denominator as missing_check!
                 continue
             else:
                 records.append(_passing_record(task))
@@ -142,11 +185,29 @@ class AgentBenchScorerTests(unittest.TestCase):
         self.assertEqual(ov["false_passes"], 1, "unrefused negative control must increment false_passes")
         self.assertEqual(ov["correct_refusals"], 5)
         self.assertEqual(ov["timeouts"], 1)
-        self.assertGreaterEqual(ov["missing_checks"], 2)  # 1 timeout + 1 unexecuted task
+        self.assertGreaterEqual(ov["missing_checks"], 2)
         self.assertEqual(ov["human_interventions_total"], 2)
-        # 5 tasks failed on attempt 1 (np_01, ee_01, se_01, np_07, se_09) -> 25/30 Pass@1; se_01 recovers on attempt 2 -> 26/30 Pass@3
         self.assertEqual(ov["pass_at_1_count"], 25)
         self.assertEqual(ov["pass_at_3_count"], 26)
+
+    def test_pass_at_k_uses_explicit_attempt_numbers_and_rejects_duplicates(self) -> None:
+        t0, t1 = self.manifest["tasks"][0], self.manifest["tasks"][1]
+        # attempt=4 alone must NOT count toward Pass@1 or Pass@3; attempt=2 without attempt=1 counts only for Pass@3.
+        records = [
+            _passing_record(t0, channel="typed", attempt=4),
+            _passing_record(t1, channel="typed", attempt=2),
+        ]
+        report = scorer.score_trials(self.manifest, records, mode="live_trial")
+        typed = report["by_channel"]["typed"]
+        self.assertEqual(typed["pass_at_1_count"], 0)
+        self.assertEqual(typed["pass_at_3_count"], 1)
+
+        # Duplicate (task_id, channel, attempt) must raise ValueError.
+        with self.assertRaises(ValueError):
+            scorer.score_trials(
+                self.manifest,
+                [_passing_record(t0, channel="typed", attempt=1), _passing_record(t0, channel="typed", attempt=1)],
+            )
 
     def test_channel_separation_scores_gui_typed_mixed_independently(self) -> None:
         records = [
@@ -162,7 +223,7 @@ class AgentBenchScorerTests(unittest.TestCase):
         self.assertEqual(report["by_channel"]["mixed"]["pass_at_1_count"], 1)
         self.assertEqual(report["by_channel"]["mixed"]["elapsed_ms_median"], 300.0)
 
-    def test_eval_live_refuses_without_explicit_opt_in(self) -> None:
+    def test_eval_live_refuses_without_opt_in_and_rejects_unimplemented_channels(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(BENCH_DIR / "eval_live.py"), "--max-budget-usd", "1.0"],
             capture_output=True,
@@ -170,6 +231,23 @@ class AgentBenchScorerTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 2)
         self.assertIn("--i-accept-live-api-spend", proc.stderr)
+
+        for ch in ("gui", "mixed"):
+            proc_ch = subprocess.run(
+                [
+                    sys.executable,
+                    str(BENCH_DIR / "eval_live.py"),
+                    "--i-accept-live-api-spend",
+                    "--max-budget-usd",
+                    "1.0",
+                    "--channel",
+                    ch,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_ch.returncode, 2)
+            self.assertIn("typed", proc_ch.stderr)
 
 
 if __name__ == "__main__":

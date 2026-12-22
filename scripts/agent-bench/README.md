@@ -23,7 +23,7 @@ Each entry in `tasks.json` declares:
 - `fixture_path`: repository-relative `.cadio` or `.step` fixture (`null` for `new_part`)
 - `setup_actions` and `reference_actions`: deterministic offline replay commands (`$FIXTURE` resolves to `fixture_path`)
 - `oracle`:
-  - Nominal tasks: `expected_volume`, `volume_tolerance`, `expected_bodies`, `require_lint_clean`, optional `expected_bore_diameters`, `require_reopen_survival`, `require_step_readback`
+  - Nominal tasks: `expected_volume`, `volume_tolerance`, `expected_bodies`, `expected_extents` (`[dx, dy, dz]`), optional `expected_step_extents`, optional `expected_bores` (`diameter`, `center`, `axis`), `require_lint_clean`, `require_reopen_survival`, `require_step_readback`
   - Negative controls: `expected_refusal_kinds`, `preserve_volume`, `volume_tolerance`, `expected_bodies`, `require_lint_clean`
 
 ## Offline Verification vs Live Trials

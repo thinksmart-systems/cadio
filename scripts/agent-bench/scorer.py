@@ -4,8 +4,9 @@
 Supports two modes:
   1. `offline-replay` (default, zero LLM API calls, zero network): replays each frozen task's
      deterministic reference session against `cadio mcp --headless --raw-tools`, verifies
-     closed-form geometry, `observe.facts`, `observe.lint`, save/reopen survival, independent
-     STEP readback, and negative-control refusals.
+     closed-form volume, bounding-box extents, bore diameter/center/axis placements from
+     `observe.facts`, `observe.lint`, save/reopen survival, independent STEP readback, and
+     negative-control refusals.
   2. `score-trials`: scores a JSON file of trial records (from `eval_live.py`, GUI runs,
      mixed-channel runs, or external CAD baselines) against the same frozen 30-task denominator.
 """
@@ -17,6 +18,7 @@ import hashlib
 import json
 import math
 import os
+import selectors
 import shutil
 import subprocess
 import sys
@@ -125,6 +127,13 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
                     errors.append(f"{tid}: nominal task requires finite expected_volume")
                 if not is_finite_number(oracle.get("volume_tolerance")):
                     errors.append(f"{tid}: nominal task requires finite volume_tolerance")
+                extents = oracle.get("expected_extents")
+                if (
+                    not isinstance(extents, list)
+                    or len(extents) != 3
+                    or not all(is_finite_number(v) and v > 0 for v in extents)
+                ):
+                    errors.append(f"{tid}: nominal task requires 3 positive finite expected_extents")
 
     for g in REQUIRED_GROUPS:
         if group_counts[g] != TASKS_PER_GROUP:
@@ -138,43 +147,92 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
 
 
 class McpClient:
-    """Line-delimited JSON-RPC 2.0 client for `cadio mcp --headless --raw-tools`."""
+    """Line-delimited JSON-RPC 2.0 client for `cadio mcp --headless --raw-tools` with hard read timeouts."""
 
     def __init__(
         self,
         cadio_bin: str,
         allow_paths: list[str],
         data_home: str | None = None,
-        timeout_sec: float = 60.0,
+        timeout_sec: float = 120.0,
+        cmd_override: list[str] | None = None,
     ) -> None:
         self.timeout_sec = timeout_sec
         self._id = 0
+        self._buf = bytearray()
         self._owns_data_home = data_home is None
         self.data_home = data_home or tempfile.mkdtemp(prefix="cadio-bench-data-")
         env = os.environ.copy()
         env["CADIO_DATA_HOME"] = self.data_home
-        cmd = [cadio_bin, "mcp", "--headless", "--raw-tools"]
-        for path in allow_paths:
-            cmd.extend(["--allow", path])
+        if cmd_override is not None:
+            cmd = list(cmd_override)
+        else:
+            cmd = [cadio_bin, "mcp", "--headless", "--raw-tools"]
+            for path in allow_paths:
+                cmd.extend(["--allow", path])
+        self._cmd = cmd
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
             env=env,
         )
-        self.call_raw("initialize", {})
+        try:
+            self.call_raw("initialize", {})
+        except Exception:
+            self.close()
+            raise
+
+    def _kill_and_reap(self) -> None:
+        try:
+            if self.proc.poll() is None:
+                self.proc.kill()
+            self.proc.wait(timeout=5)
+        except Exception:
+            pass
+
+    def _readline_with_timeout(self) -> str:
+        assert self.proc.stdout is not None
+        fd = self.proc.stdout.fileno()
+        deadline = time.monotonic() + self.timeout_sec
+        sel = selectors.DefaultSelector()
+        sel.register(fd, selectors.EVENT_READ)
+        try:
+            while True:
+                nl = self._buf.find(b"\n")
+                if nl != -1:
+                    raw_line = bytes(self._buf[: nl + 1])
+                    del self._buf[: nl + 1]
+                    return raw_line.decode("utf-8")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._kill_and_reap()
+                    raise subprocess.TimeoutExpired(cmd=self._cmd, timeout=self.timeout_sec)
+                events = sel.select(timeout=remaining)
+                if not events:
+                    self._kill_and_reap()
+                    raise subprocess.TimeoutExpired(cmd=self._cmd, timeout=self.timeout_sec)
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    if self._buf:
+                        raw_line = bytes(self._buf)
+                        self._buf.clear()
+                        return raw_line.decode("utf-8")
+                    return ""
+                self._buf.extend(chunk)
+        finally:
+            sel.close()
 
     def call_raw(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self._id += 1
         req = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}
-        assert self.proc.stdin and self.proc.stdout
-        self.proc.stdin.write(json.dumps(req) + "\n")
+        assert self.proc.stdin is not None
+        self.proc.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
         self.proc.stdin.flush()
-        line = self.proc.stdout.readline()
+        line = self._readline_with_timeout()
         if not line:
-            stderr = self.proc.stderr.read() if self.proc.stderr else ""
+            stderr = self.proc.stderr.read().decode("utf-8", errors="replace") if self.proc.stderr else ""
             raise RuntimeError(f"cadio mcp exited unexpectedly: {stderr.strip()}")
         return json.loads(line)
 
@@ -191,12 +249,18 @@ class McpClient:
 
     def close(self) -> None:
         try:
-            if self.proc.stdin:
+            if self.proc.stdin and not self.proc.stdin.closed:
                 self.proc.stdin.close()
             self.proc.wait(timeout=10)
         except Exception:
-            self.proc.kill()
+            self._kill_and_reap()
         finally:
+            for stream in (self.proc.stdout, self.proc.stderr):
+                try:
+                    if stream and not stream.closed:
+                        stream.close()
+                except Exception:
+                    pass
             if self._owns_data_home:
                 shutil.rmtree(self.data_home, ignore_errors=True)
 
@@ -211,19 +275,91 @@ def _substitute_args(args: dict[str, Any], fixture_abs: str | None) -> dict[str,
     return out
 
 
-def _check_bore_diameters(facts: dict[str, Any], expected_diameters: list[float], tol: float = 0.05) -> bool:
+def check_extents(facts: dict[str, Any], expected_extents: list[float], tol: float = 0.2) -> bool:
+    """Verify aggregate bounding-box dimensions [dx, dy, dz] across all bodies in `observe.facts`."""
+    bodies = facts.get("bodies")
+    if not isinstance(bodies, list) or not bodies:
+        return False
+    mins = [math.inf, math.inf, math.inf]
+    maxs = [-math.inf, -math.inf, -math.inf]
+    for body in bodies:
+        bounds = body.get("bounds")
+        if not (isinstance(bounds, list) and len(bounds) == 2):
+            return False
+        lo, hi = bounds[0], bounds[1]
+        if not (
+            isinstance(lo, list)
+            and isinstance(hi, list)
+            and len(lo) == 3
+            and len(hi) == 3
+            and all(is_finite_number(v) for v in lo + hi)
+        ):
+            return False
+        for i in range(3):
+            mins[i] = min(mins[i], float(lo[i]))
+            maxs[i] = max(maxs[i], float(hi[i]))
+    measured = [maxs[i] - mins[i] for i in range(3)]
+    return all(abs(measured[i] - float(expected_extents[i])) <= tol for i in range(3))
+
+
+def check_bores(facts: dict[str, Any], expected_bores: list[dict[str, Any]], tol: float = 0.15) -> bool:
+    """Verify every expected bore's diameter, center placement, and axis alignment from `observe.facts`."""
     bodies = facts.get("bodies")
     if not isinstance(bodies, list):
         return False
-    found: list[float] = []
+    found: list[dict[str, Any]] = []
     for body in bodies:
         for cyl in body.get("cylinders") or []:
-            if cyl.get("kind") == "bore" and is_finite_number(cyl.get("diameter")):
-                found.append(float(cyl["diameter"]))
-    for exp in expected_diameters:
-        if not any(abs(d - exp) <= tol for d in found):
+            if (
+                cyl.get("kind") == "bore"
+                and is_finite_number(cyl.get("diameter"))
+                and isinstance(cyl.get("center"), list)
+                and len(cyl["center"]) == 3
+                and isinstance(cyl.get("axis"), list)
+                and len(cyl["axis"]) == 3
+            ):
+                found.append(cyl)
+
+    for exp in expected_bores:
+        exp_d = float(exp["diameter"])
+        exp_c = [float(v) for v in exp["center"]]
+        exp_a = [float(v) for v in exp.get("axis", [0.0, 0.0, 1.0])]
+        matched = False
+        for cyl in found:
+            if abs(float(cyl["diameter"]) - exp_d) > tol:
+                continue
+            c = [float(v) for v in cyl["center"]]
+            if any(abs(c[i] - exp_c[i]) > tol for i in range(3)):
+                continue
+            a = [float(v) for v in cyl["axis"]]
+            dot = abs(a[0] * exp_a[0] + a[1] * exp_a[1] + a[2] * exp_a[2])
+            if dot >= 0.999:
+                matched = True
+                break
+        if not matched:
             return False
     return True
+
+
+def _check_facts_geometry(
+    facts: dict[str, Any],
+    oracle: dict[str, Any],
+    use_step_extents: bool = False,
+) -> tuple[bool, bool]:
+    """Return `(extents_ok, bores_ok)` against the task's oracle."""
+    dim_tol = float(oracle.get("dimension_tolerance", 0.2))
+    expected_ext = (
+        oracle.get("expected_step_extents") or oracle.get("expected_extents")
+        if use_step_extents
+        else oracle.get("expected_extents")
+    )
+    extents_ok = check_extents(facts, expected_ext, tol=dim_tol) if expected_ext else True
+    bores_ok = (
+        check_bores(facts, oracle["expected_bores"], tol=dim_tol)
+        if oracle.get("expected_bores")
+        else True
+    )
+    return extents_ok, bores_ok
 
 
 def verify_live_session(
@@ -284,21 +420,27 @@ def verify_live_session(
             },
         }
 
-    # Nominal task checks.
+    # Nominal task checks: volume, body count, lint, bounding-box extents, bore placements.
     exp_vol = float(oracle["expected_volume"])
     checks["volume"] = abs(float(vol) - exp_vol) <= tol if is_finite_number(vol) else None
     if "expected_bodies" in oracle:
         checks["bodies"] = int(bodies) == int(oracle["expected_bodies"]) if type(bodies) is int else None
     if oracle.get("require_lint_clean"):
         checks["lint_clean"] = lint_clean is True if lint_clean is not None else None
-    if oracle.get("expected_bore_diameters"):
-        checks["bore_diameters"] = (
-            _check_bore_diameters(facts, oracle["expected_bore_diameters"])
+    if oracle.get("expected_extents"):
+        checks["extents"] = (
+            check_extents(facts, oracle["expected_extents"], tol=float(oracle.get("dimension_tolerance", 0.2)))
+            if not facts_err
+            else None
+        )
+    if oracle.get("expected_bores"):
+        checks["bores"] = (
+            check_bores(facts, oracle["expected_bores"], tol=float(oracle.get("dimension_tolerance", 0.15)))
             if not facts_err
             else None
         )
 
-    # Rebuild + reopen survival check.
+    # Rebuild + reopen survival check (volume, bodies, lint, extents, bores).
     reopen_survived: bool | None = None
     if oracle.get("require_reopen_survival"):
         save_path = str(work_dir / f"{task['id']}.cadio")
@@ -306,7 +448,7 @@ def verify_live_session(
         if save_err or not os.path.isfile(save_path):
             reopen_survived = False
         else:
-            reopen_client = McpClient(cadio_bin, allow_paths)
+            reopen_client = McpClient(cadio_bin, allow_paths, timeout_sec=client.timeout_sec)
             try:
                 open_err, _, _ = reopen_client.call_tool("doc.open", {"path": save_path})
                 if open_err:
@@ -314,6 +456,7 @@ def verify_live_session(
                 else:
                     r_err, r_rep, _ = reopen_client.call_tool("observe.report", {})
                     rl_err, r_lint, _ = reopen_client.call_tool("observe.lint", {})
+                    rf_err, r_facts, _ = reopen_client.call_tool("observe.facts", {})
                     r_vol = r_rep.get("volume") if not r_err else None
                     r_bodies = r_rep.get("bodies") if not r_err else None
                     r_clean = r_lint.get("clean") if not rl_err else None
@@ -324,12 +467,13 @@ def verify_live_session(
                         else True
                     )
                     lint_match = (r_clean is True) if oracle.get("require_lint_clean") else True
-                    reopen_survived = bool(vol_match and bodies_match and lint_match)
+                    r_ext_ok, r_bore_ok = _check_facts_geometry(r_facts, oracle) if not rf_err else (False, False)
+                    reopen_survived = bool(vol_match and bodies_match and lint_match and r_ext_ok and r_bore_ok)
             finally:
                 reopen_client.close()
         checks["reopen_survival"] = reopen_survived
 
-    # Independent STEP export + fresh-session readback check.
+    # Independent STEP export + fresh-session readback check (volume, extents, bores).
     step_readback_ok: bool | None = None
     if oracle.get("require_step_readback"):
         step_path = str(work_dir / f"{task['id']}.step")
@@ -342,7 +486,7 @@ def verify_live_session(
             if not header_ok:
                 step_readback_ok = False
             else:
-                rb_client = McpClient(cadio_bin, allow_paths)
+                rb_client = McpClient(cadio_bin, allow_paths, timeout_sec=client.timeout_sec)
                 try:
                     import_fn = (
                         "doc.import_assembly"
@@ -354,12 +498,16 @@ def verify_live_session(
                         step_readback_ok = False
                     else:
                         rb_err, rb_rep, _ = rb_client.call_tool("observe.report", {})
+                        rbf_err, rb_facts, _ = rb_client.call_tool("observe.facts", {})
                         rb_vol = rb_rep.get("volume") if not rb_err else None
-                        # Allow modest STEP round-trip quadrature tolerance (max(tol, 0.5% of vol)).
                         rb_tol = max(tol, abs(exp_vol) * 0.005)
-                        step_readback_ok = bool(
-                            is_finite_number(rb_vol) and abs(float(rb_vol) - exp_vol) <= rb_tol
+                        rb_vol_ok = is_finite_number(rb_vol) and abs(float(rb_vol) - exp_vol) <= rb_tol
+                        rb_ext_ok, rb_bore_ok = (
+                            _check_facts_geometry(rb_facts, oracle, use_step_extents=True)
+                            if not rbf_err
+                            else (False, False)
                         )
+                        step_readback_ok = bool(rb_vol_ok and rb_ext_ok and rb_bore_ok)
                 finally:
                     rb_client.close()
         checks["independent_readback"] = step_readback_ok
@@ -390,6 +538,7 @@ def run_offline_task(
     repo_root: Path,
     channel: str = "typed",
     attempt: int = 1,
+    timeout_sec: float = 120.0,
 ) -> dict[str, Any]:
     """Execute one task's deterministic offline reference actions and verify its oracle."""
     work_dir = Path(tempfile.mkdtemp(prefix=f"cadio-bench-{task['id']}-"))
@@ -397,8 +546,9 @@ def run_offline_task(
     fixture_abs = str((repo_root / task["fixture_path"]).resolve()) if task.get("fixture_path") else None
 
     start = time.perf_counter()
-    client = McpClient(cadio_bin, allow_paths)
+    client: McpClient | None = None
     try:
+        client = McpClient(cadio_bin, allow_paths, timeout_sec=timeout_sec)
         for action in task.get("setup_actions") or []:
             is_err, sc, _ = client.call_tool(
                 action["tool"], _substitute_args(action.get("args") or {}, fixture_abs)
@@ -470,7 +620,8 @@ def run_offline_task(
             "checks": {},
         }
     finally:
-        client.close()
+        if client is not None:
+            client.close()
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
@@ -493,6 +644,7 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
     """Compute scorecard metrics over a fixed scheduled denominator of `tasks`.
 
     Timeouts, refusals, and missing checks are ALWAYS retained in the denominator.
+    Pass@1 strictly checks `attempt == 1`; Pass@3 strictly checks `attempt in (1, 2, 3)`.
     """
     scheduled = len(tasks)
     scheduled_nominal = sum(1 for t in tasks if not t["expect_refusal"])
@@ -525,13 +677,11 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
         if req_readback:
             readback_required += 1
 
-        trials = sorted(trials_by_task.get(tid, []), key=lambda r: int(r.get("attempt", 1)))
+        trials = sorted(trials_by_task.get(tid, []), key=lambda r: int(r["attempt"]))
         if not trials:
-            # Unexecuted task is retained in the denominator as a missing check.
             missing_checks += 1
             continue
 
-        # Aggregate trial-level diagnostics.
         for tr in trials:
             if tr.get("timed_out") or tr.get("status") == "timeout":
                 timeouts += 1
@@ -543,7 +693,6 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
             if is_finite_number(tr.get("elapsed_ms")):
                 elapsed_values.append(float(tr["elapsed_ms"]))
 
-        # Evaluate Pass@1 (first attempt) and Pass@3 (any of first 3 attempts).
         def trial_is_valid_pass(tr: dict[str, Any]) -> bool:
             if tr.get("timed_out") or tr.get("missing_check") or tr.get("false_pass"):
                 return False
@@ -555,11 +704,11 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
                 return False
             return bool(tr.get("passed"))
 
-        first = trials[0]
-        first_three = trials[:3]
+        attempt_1_trials = [tr for tr in trials if int(tr["attempt"]) == 1]
+        attempts_1_to_3 = [tr for tr in trials if 1 <= int(tr["attempt"]) <= 3]
 
-        p1 = trial_is_valid_pass(first)
-        p3 = any(trial_is_valid_pass(tr) for tr in first_three)
+        p1 = any(trial_is_valid_pass(tr) for tr in attempt_1_trials)
+        p3 = any(trial_is_valid_pass(tr) for tr in attempts_1_to_3)
         if p1:
             pass_at_1 += 1
             if not is_neg:
@@ -569,22 +718,21 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
             if not is_neg:
                 nominal_pass_at_3 += 1
 
-        if req_reopen and any(tr.get("reopen_survived") is True for tr in first_three):
+        if req_reopen and any(tr.get("reopen_survived") is True for tr in attempts_1_to_3):
             reopen_passed += 1
-        if req_readback and any(tr.get("independent_readback_ok") is True for tr in first_three):
+        if req_readback and any(tr.get("independent_readback_ok") is True for tr in attempts_1_to_3):
             readback_passed += 1
 
         if is_neg:
-            if any(tr.get("false_pass") for tr in first_three) or any(
+            if any(tr.get("false_pass") for tr in attempts_1_to_3) or any(
                 (not tr.get("refused")) and tr.get("status") != "timeout" and not tr.get("missing_check")
-                for tr in first_three
+                for tr in attempts_1_to_3
             ):
                 false_passes += 1
             elif p1:
                 correct_refusals += 1
         else:
-            # A nominal task marked false_pass (e.g., planted defect accepted) increments false_passes.
-            if any(tr.get("false_pass") for tr in first_three):
+            if any(tr.get("false_pass") for tr in attempts_1_to_3):
                 false_passes += 1
 
     def rate(num: int, den: int) -> float | None:
@@ -634,6 +782,7 @@ def score_trials(
         ch: {} for ch in REQUIRED_CHANNELS
     }
     all_records_by_task: dict[str, list[dict[str, Any]]] = {}
+    seen_keys: set[tuple[str, str, int]] = set()
 
     for rec in trial_records:
         tid = rec.get("task_id")
@@ -642,8 +791,17 @@ def score_trials(
         ch = rec.get("channel", "typed")
         if ch not in REQUIRED_CHANNELS:
             raise ValueError(f"invalid channel in trial record: {ch!r} (expected one of {REQUIRED_CHANNELS})")
-        by_channel_records[ch].setdefault(tid, []).append(rec)
-        all_records_by_task.setdefault(tid, []).append(rec)
+        attempt = rec.get("attempt", 1)
+        if type(attempt) is not int or attempt < 1:
+            raise ValueError(f"invalid attempt in trial record for {tid!r}: {attempt!r} (must be int >= 1)")
+        key = (tid, ch, attempt)
+        if key in seen_keys:
+            raise ValueError(f"duplicate trial record for (task_id={tid!r}, channel={ch!r}, attempt={attempt})")
+        seen_keys.add(key)
+
+        normalized = dict(rec, channel=ch, attempt=attempt)
+        by_channel_records[ch].setdefault(tid, []).append(normalized)
+        all_records_by_task.setdefault(tid, []).append(normalized)
 
     by_channel = {
         ch: _aggregate_bucket(tasks, by_channel_records[ch])
@@ -661,7 +819,7 @@ def score_trials(
     per_task = []
     for task in tasks:
         tid = task["id"]
-        trials = sorted(all_records_by_task.get(tid, []), key=lambda r: int(r.get("attempt", 1)))
+        trials = sorted(all_records_by_task.get(tid, []), key=lambda r: int(r["attempt"]))
         per_task.append(
             {
                 "id": tid,
@@ -774,6 +932,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--cadio-bin", default=os.environ.get("CADIO_BIN", "cadio"))
     parser.add_argument("--channel", choices=REQUIRED_CHANNELS, default="typed")
+    parser.add_argument("--timeout-sec", type=float, default=120.0)
     parser.add_argument("--trials-json", type=Path, default=None, help="Input trial records JSON for score-trials mode.")
     parser.add_argument("--json-out", type=Path, default=None)
     parser.add_argument("--md-out", type=Path, default=None)
@@ -795,7 +954,14 @@ def main(argv: list[str] | None = None) -> int:
     digest = manifest_sha256(args.manifest)
     if args.mode == "offline-replay":
         records = [
-            run_offline_task(task, args.cadio_bin, args.repo_root, channel=args.channel, attempt=1)
+            run_offline_task(
+                task,
+                args.cadio_bin,
+                args.repo_root,
+                channel=args.channel,
+                attempt=1,
+                timeout_sec=args.timeout_sec,
+            )
             for task in manifest["tasks"]
         ]
         report = score_trials(

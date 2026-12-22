@@ -7,7 +7,7 @@ and deterministic offline verification baseline implementing
 ## Scope & Channels Exercised
 
 - **Frozen manifest**: `scripts/agent-bench/tasks.json` (`schema_version: "agent-bench-v1"`,
-  `sha256: f4c767736ad797a97ab58cbe1b9c0ce790c9e5ef03f41e9918208b6d37959b8a`).
+  `sha256: 5be359ae91680d329ec0e680d01701cfcb1160f377afdac24cb57d88ac8f0317`).
   - **30 tasks total**: 10 `new_part`, 10 `existing_edit`, 10 `step_local_edit`.
   - **Splits**: 21 `dev` + 9 reserved `unseen` (3 `unseen` in each group).
   - **Negative / infeasible controls**: 6 tasks (2 per group — 1 `dev` + 1 `unseen`), verifying
@@ -18,11 +18,14 @@ and deterministic offline verification baseline implementing
   1. Deterministic offline replay (`typed` channel, zero LLM API calls, zero network) via
      `scripts/agent-bench/scorer.py --mode offline-replay` driving `cadio mcp --headless --raw-tools`
      (debug build on Linux x86_64).
-  2. Closed-form volume, body count, `observe.facts` bore diameter, `observe.lint`,
-     `.cadio` save + fresh-session reopen survival, and STEP export + fresh-session readback.
-  3. Offline Python unit & planted-defect suite (`scripts/tests/test_agent_bench.py`, 6 tests)
-     and Rust CI-safe integration suite (`crates/cadio-app/tests/agent/bench_manifest.rs` via
-     `just test-agent`).
+  2. Closed-form volume, body count, `observe.facts` bounding-box extents (`[dx, dy, dz]`) and
+     bore diameter/center/axis placements, `observe.lint`, `.cadio` save + fresh-session reopen
+     survival (re-verifying extents and bores), and STEP export + fresh-session readback
+     (re-verifying extents and bores).
+  3. Offline Python unit & planted-defect suite (`scripts/tests/test_agent_bench.py`, 9 tests
+     including hanging-subprocess timeout enforcement, wrong-aspect/off-center-bore rejection,
+     attempt-index Pass@k scoring, and `eval_live.py` channel restriction) and Rust CI-safe
+     integration suite (`crates/cadio-app/tests/agent/bench_manifest.rs` via `just test-agent`).
 - **Not exercised in this offline baseline**:
   - Live LLM API trials (`scripts/agent-bench/eval_live.py`, which requires explicit
     `--i-accept-live-api-spend` and `--max-budget-usd`).
