@@ -232,21 +232,57 @@ fn determine_grounded_roots(
         return set.into_iter().collect();
     }
 
+    let mut undirected: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut has_incoming = BTreeSet::new();
     for mate in mates {
         has_incoming.insert(mate.child.entity.as_str());
+        undirected
+            .entry(mate.parent.entity.as_str())
+            .or_default()
+            .push(mate.child.entity.as_str());
+        undirected
+            .entry(mate.child.entity.as_str())
+            .or_default()
+            .push(mate.parent.entity.as_str());
     }
-    let mut roots: Vec<String> = base_placements
+
+    let mut roots: BTreeSet<String> = base_placements
         .keys()
         .filter(|occ| !has_incoming.contains(occ.as_str()))
         .cloned()
         .collect();
-    if roots.is_empty()
-        && let Some(first) = base_placements.keys().next()
-    {
-        roots.push(first.clone());
+
+    // Ensure every connected component without a natural root (e.g. a pure directed cycle)
+    // gets a deterministic grounded seed even when unrelated isolated occurrences exist.
+    let mut visited = BTreeSet::new();
+    for start in base_placements.keys().map(String::as_str) {
+        if !visited.insert(start) {
+            continue;
+        }
+        let mut comp = Vec::new();
+        let mut stack = vec![start];
+        while let Some(node) = stack.pop() {
+            comp.push(node);
+            if let Some(neighbors) = undirected.get(node) {
+                for &next in neighbors {
+                    if visited.insert(next) {
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        if !comp.iter().any(|n| roots.contains(*n)) {
+            let comp_set: BTreeSet<&str> = comp.iter().copied().collect();
+            let chosen = mates
+                .iter()
+                .find_map(|m| comp_set.get(m.parent.entity.as_str()).copied())
+                .or_else(|| comp.iter().copied().min());
+            if let Some(seed) = chosen {
+                roots.insert(seed.to_owned());
+            }
+        }
     }
-    roots
+    roots.into_iter().collect()
 }
 
 fn is_fully_determining(kind: &MateKind) -> bool {

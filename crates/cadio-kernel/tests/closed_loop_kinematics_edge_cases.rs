@@ -523,3 +523,24 @@ fn rhombus_four_bar_with_coincident_base_pins_solves_cleanly() {
     assert_close(r_tip.origin[0], 10.0, 1e-6, "rocker tip x");
     assert_close(r_tip.origin[1], 10.0, 1e-6, "rocker tip y");
 }
+
+#[test]
+fn directed_cycle_with_isolated_occurrence_grounds_component_independently() {
+    let mut base = BTreeMap::new();
+    for id in ["a", "b", "isolated"] {
+        base.insert(id.to_owned(), OccurrencePlacement::at_origin());
+    }
+    let mates = vec![
+        AssemblyMate {
+            id: "ab".to_owned(),
+            parent: anchor("a", [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], "a0"),
+            child: anchor("b", [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], "b0"),
+            kind: MateKind::Revolute { angle: 90.0 },
+        },
+        z_free_rev("ba", "b", [0.0, 0.0, 0.0], "a", [0.0, 0.0, 0.0]),
+    ];
+
+    let solved = solve_kinematic_assembly(&base, &mates, &[])
+        .expect("directed cycle alongside isolated occurrence must solve");
+    assert_angle_close(solved.placement("b").expect("b").spin, 90.0, 1e-6, "b.spin");
+}
