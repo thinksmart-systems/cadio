@@ -159,6 +159,7 @@ pub(super) fn strip(
                             }))
                             .style_when(move || narrow, |v| v.hidden()),
                     )
+                    .child(separated().style_when(move || narrow, |v| v.hidden()))
                     .child(pane(w, "status:unit", field().child(label(unit.into()))))
                     .child(separated())
                     .child(pane(
@@ -184,7 +185,10 @@ pub(super) fn strip(
                 view().max_w(px(280.)).min_w_0().child(
                     text(move || {
                         let m = message.get();
-                        if m == "ready" || m == "system.press" {
+                        if m == "ready"
+                            || m == "system.press"
+                            || (m.contains('.') && !m.contains(' '))
+                        {
                             String::new()
                         } else {
                             m
@@ -199,17 +203,17 @@ pub(super) fn strip(
             .child(view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border))
             .child(dynamic(move || {
                 let mode = match status.get().1 {
-                    crate::session::Source::Empty => "empty",
-                    crate::session::Source::Kernel => "invariant-only",
-                    crate::session::Source::Fixture => "fixture",
-                    crate::session::Source::Mixed => "mixed",
+                    crate::session::Source::Empty => "Empty",
+                    crate::session::Source::Kernel => "B-Rep",
+                    crate::session::Source::Fixture => "Fixture",
+                    crate::session::Source::Mixed => "Mixed",
                 };
                 pane(
                     w,
                     "status:mode",
                     row()
                         .h(px(18.))
-                        .px(px(5.))
+                        .px(px(6.))
                         .rounded(px(t.radius_chip))
                         .bg(crate::theme::nsh::secondary)
                         .child(

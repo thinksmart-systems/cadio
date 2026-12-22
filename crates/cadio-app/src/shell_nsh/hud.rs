@@ -33,6 +33,20 @@ pub(super) fn compass(w: Window) -> View {
         }))
 }
 
+const HUD_RADIUS: f32 = 6.;
+const HUD_ITEM_RADIUS: f32 = 4.;
+
+fn hud_surface(t: crate::theme::Tokens) -> crate::theme::Rgba {
+    crate::theme::Rgba { a: 0.90, ..t.card }
+}
+
+fn hud_border(t: crate::theme::Tokens) -> crate::theme::Rgba {
+    crate::theme::Rgba {
+        a: 0.45,
+        ..t.card_border
+    }
+}
+
 fn compass_body(w: Window) -> View {
     let camera = computed(move || {
         w.changed.get();
@@ -40,6 +54,7 @@ fn compass_body(w: Window) -> View {
         w.read(|wb| *wb.session().view().camera())
     });
     let t = w.colors();
+    let hud_dark = crate::theme::tokens(true);
     let project = move |p: Vec3, radius: f32| {
         let (_, right, up) = camera.get().basis();
         [44. + radius * p.dot(right), 38. - radius * p.dot(up)]
@@ -72,8 +87,8 @@ fn compass_body(w: Window) -> View {
                         indices.map(|idx| project(corners[idx], 13.5));
                     p = p
                         .begin_path()
-                        .fill_color(color!(t, chip))
-                        .global_alpha(0.30)
+                        .fill_color(color!(hud_dark, chip))
+                        .global_alpha(0.38)
                         .move_to(x, y)
                         .line_to(u, v)
                         .line_to(a, b)
@@ -85,11 +100,11 @@ fn compass_body(w: Window) -> View {
             }
             p = p
                 .begin_path()
-                .line_width(if front { 1.25 } else { 0.9 })
+                .line_width(if front { 1.25 } else { 0.85 })
                 .stroke_color(if front {
-                    color!(t, dim)
+                    color!(hud_dark, dim)
                 } else {
-                    color!(t, rule)
+                    color!(hud_dark, rule)
                 });
             for (i, corner) in corners.iter().enumerate() {
                 for (axis, _) in AXES.iter().enumerate() {
@@ -120,7 +135,7 @@ fn compass_body(w: Window) -> View {
             p = p
                 .begin_path()
                 .stroke_color(if axis.dot(forward) > 0.05 {
-                    color!(t, muted)
+                    color!(hud_dark, muted)
                 } else {
                     ink
                 })
@@ -134,22 +149,14 @@ fn compass_body(w: Window) -> View {
     .w_full()
     .h_full()
     .pointer_events(nsh_core::PointerEvents::None);
-    let mut cube = view()
-        .relative()
-        .w_full()
-        .h(px(76.))
-        .rounded(px(t.radius_card))
-        .border(px(1.))
-        .border_color(crate::theme::nsh::border)
-        .bg(crate::theme::nsh::card)
-        .child(
-            drawing
-                .absolute()
-                .top(px(-1.))
-                .left(px(-1.))
-                .w(px(88.))
-                .h(px(76.)),
-        );
+    let mut cube = view().relative().w_full().h(px(76.)).child(
+        drawing
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .w(px(88.))
+            .h(px(76.)),
+    );
     let z_up = w.read(|s| s.session().view().camera().z_up());
     for (i, (label, view, ink)) in [
         ("X", "right", color!(t, axis_x)),
@@ -189,11 +196,12 @@ fn compass_body(w: Window) -> View {
         .flex()
         .flex_row()
         .w(px(204.))
-        .p(px(2.))
-        .rounded(px(t.radius_card))
+        .p(px(3.))
+        .gap(px(2.))
+        .rounded(px(HUD_RADIUS))
         .border(px(1.))
-        .border_color(crate::theme::nsh::border)
-        .bg(crate::theme::nsh::card);
+        .border_color(hud_border(t))
+        .bg(hud_surface(t));
     for (label, name, v) in [
         ("Iso", "iso", NamedView::Iso),
         ("Top", "top", NamedView::Top),
@@ -211,6 +219,7 @@ fn compass_body(w: Window) -> View {
             .flex_1()
             .px(px(0.))
             .h(px(25.))
+            .rounded(px(HUD_ITEM_RADIUS))
             .justify_center()
             .bg(move || {
                 let c = camera.get();
@@ -221,7 +230,7 @@ fn compass_body(w: Window) -> View {
                 {
                     crate::theme::nsh::accent_soft()
                 } else {
-                    crate::theme::nsh::card()
+                    AdaptiveColor::TRANSPARENT
                 }
             }),
         );
@@ -236,10 +245,12 @@ fn compass_body(w: Window) -> View {
         .bottom(px(14.))
         .flex()
         .flex_col()
-        .p(px(2.))
-        .bg(crate::theme::nsh::card)
+        .gap(px(2.))
+        .p(px(3.))
+        .rounded(px(HUD_RADIUS))
+        .bg(hud_surface(t))
         .border(px(1.))
-        .border_color(crate::theme::nsh::border);
+        .border_color(hud_border(t));
     for (name, label, id, params) in [
         ("nav:zoom_in", "+", "view.zoom", json!({"factor":0.8})),
         ("nav:zoom_out", "−", "view.zoom", json!({"factor":1.25})),
@@ -250,8 +261,9 @@ fn compass_body(w: Window) -> View {
                 .w(px(29.))
                 .h(px(25.))
                 .px(px(0.))
+                .rounded(px(HUD_ITEM_RADIUS))
                 .justify_center()
-                .bg(crate::theme::nsh::card),
+                .bg(AdaptiveColor::TRANSPARENT),
         );
     }
     view()
@@ -424,11 +436,11 @@ fn nav(w: Window) -> View {
         let ortho = projection == cadio_viewer::Projection::Orthographic;
         let rt_on = render_mode == cadio_viewer::RenderMode::StudioRt;
         let active = |control: View, on| {
-            control.bg(move || {
+            control.rounded(px(HUD_ITEM_RADIUS)).bg(move || {
                 if on {
                     crate::theme::nsh::accent_soft()
                 } else {
-                    crate::theme::nsh::card()
+                    AdaptiveColor::TRANSPARENT
                 }
             })
         };
@@ -445,10 +457,10 @@ fn nav(w: Window) -> View {
                 .items_center()
                 .gap(px(2.))
                 .p(px(4.))
-                .rounded(px(t.radius_card))
+                .rounded(px(HUD_RADIUS))
                 .border(px(1.))
-                .border_color(crate::theme::nsh::border)
-                .bg(crate::theme::nsh::card);
+                .border_color(hud_border(t))
+                .bg(hud_surface(t));
             for axis in ["x", "y", "z"] {
                 tools = tools.child(active(
                     button(
@@ -506,10 +518,10 @@ fn nav(w: Window) -> View {
                 .items_center()
                 .gap(px(2.))
                 .p(px(4.))
-                .rounded(px(t.radius_card))
+                .rounded(px(HUD_RADIUS))
                 .border(px(1.))
-                .border_color(crate::theme::nsh::border)
-                .bg(crate::theme::nsh::card)
+                .border_color(hud_border(t))
+                .bg(hud_surface(t))
                 .child(view_number(
                     w,
                     "explode:factor",
@@ -559,10 +571,10 @@ fn nav(w: Window) -> View {
             .items_center()
             .gap(px(2.))
             .p(px(4.))
-            .rounded(px(t.radius_card))
+            .rounded(px(HUD_RADIUS))
             .border(px(1.))
-            .border_color(crate::theme::nsh::border)
-            .bg(crate::theme::nsh::card)
+            .border_color(hud_border(t))
+            .bg(hud_surface(t))
             .child(active(
                 button(
                     w,

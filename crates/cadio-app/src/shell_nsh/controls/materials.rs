@@ -35,22 +35,42 @@ pub(super) fn inspector_panel(w: Window) -> impl IntoElement {
             let view = session.view();
             let selected = session.selected_feature_id().map(str::to_owned);
             let global = view.material_name().to_owned();
+            let entity_mats = session.entity_materials();
             let override_mat = selected
                 .as_deref()
-                .and_then(|id| session.entity_materials().get(id))
+                .and_then(|id| entity_mats.get(id))
                 .cloned();
+            let unique_overrides: Vec<String> = entity_mats
+                .values()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
             let loaded_packs: Vec<String> = view.pbr_packs().keys().cloned().collect();
-            (selected, global, override_mat, loaded_packs)
+            (
+                selected,
+                global,
+                override_mat,
+                unique_overrides,
+                loaded_packs,
+            )
         })
     });
 
     dynamic(move || {
         let t = w.colors();
         let is_open = open.get();
-        let (selected, global, override_mat, loaded_packs) = state.get();
+        let (selected, global, override_mat, unique_overrides, loaded_packs) = state.get();
         let active_name = override_mat.as_deref().unwrap_or(&global).to_owned();
         let summary = match (&selected, &override_mat) {
-            (Some(id), Some(mat)) => format!("{id}: {mat}"),
+            (Some(id), Some(mat)) => {
+                let short = id.rsplit('/').next().unwrap_or(id);
+                format!("{short}: {mat}")
+            }
+            (None, _) if unique_overrides.len() == 1 => unique_overrides[0].clone(),
+            (None, _) if unique_overrides.len() > 1 => {
+                format!("{} PBR", unique_overrides.len())
+            }
             _ => global.clone(),
         };
 
@@ -105,7 +125,7 @@ pub(super) fn inspector_panel(w: Window) -> impl IntoElement {
 
         let mut container = col()
             .w_full()
-            .border_1()
+            .border_b(px(1.))
             .border_color(crate::theme::nsh::border)
             .bg(crate::theme::nsh::card)
             .child(header);
@@ -269,10 +289,8 @@ pub(super) fn inspector_panel(w: Window) -> impl IntoElement {
                     .px(px(8.))
                     .items_center()
                     .justify_center()
-                    .border_1()
-                    .border_color(crate::theme::nsh::border)
-                    .bg(crate::theme::nsh::card)
-                    .hover(|s| s.bg(crate::theme::nsh::secondary()))
+                    .bg(crate::theme::nsh::secondary)
+                    .hover(|s| s.bg(crate::theme::nsh::pressed()))
                     .child(
                         text("Load")
                             .text_size(px(t.text_caption))

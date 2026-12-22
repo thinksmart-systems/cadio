@@ -165,7 +165,7 @@ pub(super) fn render(w: Window) -> View {
         .bg(crate::theme::nsh::muted)
         .child(field)
         .child(alan_strip)
-        .child(scroll().flex_1().child(dynamic(move || {
+        .child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
             query_rev.get();
             let q = query.get();
             if palette_parts.query() != q {

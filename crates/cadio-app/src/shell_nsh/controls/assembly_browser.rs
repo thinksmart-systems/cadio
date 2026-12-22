@@ -6,6 +6,117 @@ use nsh_ui_sdk::{
     use_tree_parts,
 };
 
+pub(super) fn panel(w: Window) -> View {
+    provide_agent_scope(AgentScope::section("browser"));
+    let tree_expanded = signal(vec!["bodies".to_string()]);
+    let tree_selected = signal(None::<String>);
+    sync_tree_selection(w, tree_selected);
+    let tree_state = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            (
+                s.sketch_open(),
+                s.panels().motor,
+                s.session().revision(),
+                s.bore_selected(),
+            )
+        })
+    });
+    let t = w.colors();
+    let rows = computed(move || {
+        w.command_context.get();
+        w.read(|s| (chrome::display_document_name(s.session()), feature_rows(s)))
+    });
+    let item_count = ui::count_chip(t, move || {
+        w.command_context.get();
+        match w.read(custom_features::logical_item_count) {
+            1 => "1 item".to_owned(),
+            count => format!("{count} items"),
+        }
+    });
+    col()
+        .h_full()
+        .bg(crate::theme::nsh::card)
+        .child(ui::panel_header(w, "Model", None, Some(item_count)))
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.))
+                .px(px(t.card_padding))
+                .child(dynamic(move || {
+                    let (document, rows) = rows.get();
+                    tree_state.get();
+                    let tree = tree_parts(&document, &rows, tree_expanded, tree_selected);
+                    let show_bodies = tree_expanded.get().iter().any(|k| k == "bodies");
+                    let tree_label = |s| {
+                        text(s)
+                            .truncate()
+                            .text_size(px(t.text_body))
+                            .text_color(crate::theme::nsh::foreground)
+                    };
+                    let mut list = col()
+                        .w_full()
+                        .min_w(px(0.))
+                        .gap(px(2.))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .h(px(24.))
+                                .child(ribbon::glyph(
+                                    &t,
+                                    crate::icons::CadioIcon::FolderOpen,
+                                    true,
+                                    14.,
+                                ))
+                                .child(tree_label(document)),
+                        )
+                        .child(pane(
+                            w,
+                            "tree:bodies",
+                            row()
+                                .gap(px(5.))
+                                .px(px(10.))
+                                .h(px(22.))
+                                .child(ribbon::glyph(
+                                    &t,
+                                    crate::icons::CadioIcon::DisplayLayers,
+                                    false,
+                                    12.,
+                                ))
+                                .child(tree_label("Bodies".into())),
+                        ));
+                    if rows.is_empty() && !w.read(Workbench::sketch_open) {
+                        list = list.child(
+                            text("Start a document or open an example")
+                                .text_color(crate::theme::nsh::muted_foreground),
+                        );
+                        for example in crate::gallery::GALLERY_EXAMPLES {
+                            let path = crate::gallery::resolve_gallery_path(example.file);
+                            if std::path::Path::new(&path).is_file() {
+                                list = list.child(button(
+                                    w,
+                                    format!("start:gallery:{}", example.slug),
+                                    example.title,
+                                    "ui.open_tab",
+                                    json!({"path":path}),
+                                ));
+                            }
+                        }
+                    }
+                    if show_bodies {
+                        list = list.child(custom_features::tree_entries(w, rows, tree_expanded));
+                    }
+                    tree.bind_root(
+                        list.child(custom_features::insert_panel(w))
+                            .child(inspection::tree(w))
+                            .child(document_metadata::tree_mates(w))
+                            .child(catalog::panel(w, "tree")),
+                        "Feature browser",
+                    )
+                })),
+        )
+}
+
 pub(super) fn sync_tree_selection(w: Window, tree_selected: Signal<Option<String>>) {
     effect(move || {
         if let Some(id) = tree_selected.get()
@@ -56,6 +167,7 @@ pub(super) struct FeatureRow {
     pub(super) selected: bool,
     sketch: bool,
     hidden: bool,
+    pub(super) internal_operand: bool,
 }
 
 pub(super) fn feature_rows(s: &Workbench) -> Vec<FeatureRow> {
@@ -129,6 +241,7 @@ pub(super) fn feature_rows(s: &Workbench) -> Vec<FeatureRow> {
                     .as_ref()
                     .is_some_and(|r| r.command == "doc.create_profile"),
                 hidden: f.hidden,
+                internal_operand: f.suppressed && f.id.contains("__"),
             }
         })
         .collect()
@@ -144,6 +257,7 @@ pub(super) fn feature(w: Window, feature: FeatureRow) -> View {
         selected,
         sketch,
         hidden,
+        internal_operand: _,
     } = feature;
     let context_id = id.clone();
     let t = w.colors();
@@ -154,9 +268,15 @@ pub(super) fn feature(w: Window, feature: FeatureRow) -> View {
     } else {
         crate::theme::nsh::foreground
     };
+    let tooltip_label = if id != title {
+        format!("{title} ({id})")
+    } else {
+        title.clone()
+    };
     let title_row = row()
         .flex_1()
-        .min_w_0()
+        .min_w(px(0.))
+        .overflow_hidden()
         .h(px(t.row_height))
         .gap(px(4.))
         .px(px(4.))
@@ -187,18 +307,16 @@ pub(super) fn feature(w: Window, feature: FeatureRow) -> View {
         .child(
             text(title.clone())
                 .truncate()
-                .min_w_0()
+                .min_w(px(0.))
                 .flex_1()
                 .text_size(px(t.text_ui))
                 .text_color(text_ink),
         )
-        .child(
-            text(id.clone())
-                .text_size(px(t.text_micro))
-                .text_color(crate::theme::nsh::dim),
-        )
-        .tooltip(tooltip_text(t, title.clone()));
+        .tooltip(tooltip_text(t, tooltip_label));
     let body = super::super::parameters::feature_button(w, &id, None, title, title_row)
+        .flex_1()
+        .min_w(px(0.))
+        .overflow_hidden()
         .on_context_menu(move |_: &nsh_core::ContextMenuEvent| {
             let _ = w.run("ui.tree_menu", json!({"id":context_id}));
         });
@@ -213,17 +331,28 @@ pub(super) fn feature(w: Window, feature: FeatureRow) -> View {
             .is_some()
     });
     let mut group = col()
+        .w_full()
+        .min_w(px(0.))
+        .overflow_hidden()
         .child(
-            row().child(body).child(
-                button(
-                    w,
-                    format!("tree:vis:{id}"),
-                    if hidden { "Show" } else { "Hide" },
-                    "doc.set_hidden",
-                    json!({"id":id,"hidden":!hidden}),
-                )
-                .w(px(20.)),
-            ),
+            row()
+                .w_full()
+                .min_w(px(0.))
+                .items_center()
+                .gap(px(2.))
+                .pr(px(4.))
+                .child(body)
+                .child(
+                    button(
+                        w,
+                        format!("tree:vis:{id}"),
+                        if hidden { "Show" } else { "Hide" },
+                        "doc.set_hidden",
+                        json!({"id":id,"hidden":!hidden}),
+                    )
+                    .w(px(20.))
+                    .flex_shrink_0(),
+                ),
         )
         .child(
             button(

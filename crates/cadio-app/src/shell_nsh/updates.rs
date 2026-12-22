@@ -160,11 +160,7 @@ impl Updater {
         size: f32,
     ) -> View {
         if !self.installed {
-            return view().child(
-                text("Development build")
-                    .text_color(ink)
-                    .text_size(px(size)),
-            );
+            return view();
         }
         let status = self.status;
         let parts = use_button_parts(

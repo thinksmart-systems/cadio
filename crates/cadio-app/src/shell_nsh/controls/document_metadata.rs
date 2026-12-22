@@ -224,15 +224,27 @@ pub(super) fn tree_mates(w: Window) -> impl IntoElement {
 pub(super) fn mate_slider(w: Window, id: String, value: f64) -> View {
     let t = w.colors();
     let name = format!("inspector:mate:dof:{id}");
+    let formatted = ui::format_trimmed_number(value);
     let target = stored(id);
     let origin = signal(None::<f32>);
     pane(
         w,
         name,
-        view()
-            .h(px(t.control_height))
+        row()
+            .flex_shrink_0()
+            .h(px(20.))
+            .px(px(6.))
+            .rounded(px(t.radius_chip))
+            .bg(crate::theme::nsh::secondary)
+            .hover(move |v| v.bg(crate::theme::nsh::pressed))
             .focusable(true)
-            .child(text(format!("Adjust  {value}")).text_color(crate::theme::nsh::foreground))
+            .tooltip(tooltip_text(t, "Drag horizontally to adjust".into()))
+            .child(
+                text(formatted)
+                    .font_family("monospace")
+                    .text_size(px(t.text_micro))
+                    .text_color(crate::theme::nsh::secondary_foreground),
+            )
             .on_press_down(move |e: &PressEvent| {
                 origin.set(Some(e.position.x.0));
                 target.with(|id| {

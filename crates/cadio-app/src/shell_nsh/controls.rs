@@ -198,8 +198,8 @@ fn command_button(
         && (icon_only || appbar || nav || visibility || history || name == "tool:style")
         && (name != "appbar:palette" || compact)
         && icon.is_some();
+    let detail = name.starts_with("tree:detail:");
     let mut body = row()
-        .flex_shrink_0()
         .h(px(t.control_height))
         .px(px(8.))
         .rounded(px(t.radius_control))
@@ -212,6 +212,9 @@ fn command_button(
         })
         .hover(move |v| v.bg(crate::theme::nsh::secondary))
         .active(move |v| v.bg(crate::theme::nsh::pressed));
+    if !detail {
+        body = body.flex_shrink_0();
+    }
     if let Some(icon) = icon {
         let size = if close_tab {
             12.
@@ -266,9 +269,8 @@ fn command_button(
             .h(px(24.))
             .gap(px(6.))
             .rounded(px(t.radius_control))
-            .border(px(1.))
-            .border_color(crate::theme::nsh::border)
-            .bg(crate::theme::nsh::card)
+            .bg(crate::theme::nsh::muted)
+            .hover(move |v| v.bg(crate::theme::nsh::secondary))
             .justify_between()
             .child(
                 text(label)
@@ -279,15 +281,12 @@ fn command_button(
                 text(super::shortcuts::label("ctrl-k"))
                     .text_size(px(t.text_micro))
                     .text_color(crate::theme::nsh::dim)
-                    .bg(crate::theme::nsh::card)
-                    .border(px(1.))
-                    .border_color(crate::theme::nsh::border)
+                    .bg(crate::theme::nsh::secondary)
                     .rounded(px(t.radius_chip))
                     .px(px(5.)),
             );
     } else {
         let primary = name == "panel:add_body";
-        let detail = name.starts_with("tree:detail:");
         let compact_caption =
             detail || nav || name.starts_with("compass:") || name == "inspector:config:add";
         let inverse = match name.as_str() {
@@ -356,11 +355,13 @@ fn command_button(
                 .child(inspection::mark(t.ink, inspection::JUMP));
         }
     }
-    if name.starts_with("tree:detail:") {
+    if detail {
         body = body
+            .w_full()
+            .min_w(px(0.))
             .h(px(t.row_height - 2.))
-            .ml(px(21.))
-            .px(px(0.))
+            .pl(px(21.))
+            .pr(px(8.))
             .bg(crate::theme::nsh::card)
             .overflow_hidden();
     }
@@ -485,124 +486,6 @@ mod palette;
 pub(super) mod ribbon;
 mod status;
 
-fn browser(w: Window) -> View {
-    provide_agent_scope(AgentScope::section("browser"));
-    let tree_expanded = signal(vec!["bodies".to_string()]);
-    let tree_selected = signal(None::<String>);
-    assembly_browser::sync_tree_selection(w, tree_selected);
-    let tree_state = computed(move || {
-        w.changed.get();
-        w.read(|s| {
-            (
-                s.sketch_open(),
-                s.panels().motor,
-                s.session().revision(),
-                s.bore_selected(),
-            )
-        })
-    });
-    let t = w.colors();
-    let rows = computed(move || {
-        w.command_context.get();
-        w.read(|s| {
-            (
-                s.session().name().to_owned(),
-                assembly_browser::feature_rows(s),
-            )
-        })
-    });
-    let item_count = ui::count_chip(t, move || {
-        w.command_context.get();
-        match w.read(custom_features::logical_item_count) {
-            1 => "1 item".to_owned(),
-            count => format!("{count} items"),
-        }
-    });
-    col()
-        .h_full()
-        .bg(crate::theme::nsh::card)
-        .child(ui::panel_header(w, "Model", None, Some(item_count)))
-        .child(
-            scroll()
-                .flex_1()
-                .px(px(t.card_padding))
-                .child(dynamic(move || {
-                    let (document, rows) = rows.get();
-                    tree_state.get();
-                    let tree = assembly_browser::tree_parts(
-                        &document,
-                        &rows,
-                        tree_expanded,
-                        tree_selected,
-                    );
-                    let show_bodies = tree_expanded.get().iter().any(|k| k == "bodies");
-                    let tree_label = |s| {
-                        text(s)
-                            .truncate()
-                            .text_size(px(t.text_body))
-                            .text_color(crate::theme::nsh::foreground)
-                    };
-                    let mut list = col()
-                        .gap(px(2.))
-                        .child(
-                            row()
-                                .gap(px(6.))
-                                .h(px(24.))
-                                .child(ribbon::glyph(
-                                    &t,
-                                    crate::icons::CadioIcon::FolderOpen,
-                                    true,
-                                    14.,
-                                ))
-                                .child(tree_label(document)),
-                        )
-                        .child(pane(
-                            w,
-                            "tree:bodies",
-                            row()
-                                .gap(px(5.))
-                                .px(px(10.))
-                                .h(px(22.))
-                                .child(ribbon::glyph(
-                                    &t,
-                                    crate::icons::CadioIcon::DisplayLayers,
-                                    false,
-                                    12.,
-                                ))
-                                .child(tree_label("Bodies".into())),
-                        ));
-                    if rows.is_empty() && !w.read(Workbench::sketch_open) {
-                        list = list.child(
-                            text("Start a document or open an example")
-                                .text_color(crate::theme::nsh::muted_foreground),
-                        );
-                        for example in crate::gallery::GALLERY_EXAMPLES {
-                            let path = crate::gallery::resolve_gallery_path(example.file);
-                            if std::path::Path::new(&path).is_file() {
-                                list = list.child(button(
-                                    w,
-                                    format!("start:gallery:{}", example.slug),
-                                    example.title,
-                                    "ui.open_tab",
-                                    json!({"path":path}),
-                                ));
-                            }
-                        }
-                    }
-                    if show_bodies {
-                        list = list.child(custom_features::tree_entries(w, rows, tree_expanded));
-                    }
-                    tree.bind_root(
-                        list.child(custom_features::insert_panel(w))
-                            .child(inspection::tree(w))
-                            .child(document_metadata::tree_mates(w))
-                            .child(catalog::panel(w, "tree")),
-                        "Feature browser",
-                    )
-                })),
-        )
-}
-
 fn properties(w: Window) -> View {
     provide_agent_scope(AgentScope::section("inspector"));
     let details = computed(move || {
@@ -658,9 +541,11 @@ fn properties(w: Window) -> View {
         })
     });
     // Let section rules reach the dock edges without widening the fields.
-    let body = scroll().flex_1().mx(px(-t.card_padding));
+    let body = scroll().flex_1().min_h(px(0.)).mx(px(-t.card_padding));
     col()
         .h_full()
+        .min_h(px(0.))
+        .overflow_hidden()
         .p(px(t.card_padding))
         .bg(crate::theme::nsh::card)
         .child(
@@ -1320,7 +1205,7 @@ pub(super) fn workbench_with_camera(
                             .w(move || px(left_width.get()))
                             .h_full()
                             .flex_shrink_0()
-                            .child(pane(w, "browser", browser(w).w_full())),
+                            .child(pane(w, "browser", assembly_browser::panel(w).w_full())),
                     )
                 }))
                 .child(

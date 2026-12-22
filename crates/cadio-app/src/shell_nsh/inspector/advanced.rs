@@ -236,9 +236,7 @@ pub(in crate::shell_nsh) fn panel(w: Window) -> impl IntoElement {
                         json!({"id":id}),
                     )
                     .h(px(18.))
-                    .px(px(5.))
-                    .border(px(1.))
-                    .border_color(crate::theme::nsh::accent)
+                    .px(px(6.))
                     .bg(crate::theme::nsh::accent_soft),
                 ),
         );

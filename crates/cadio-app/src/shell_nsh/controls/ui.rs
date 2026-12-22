@@ -1,9 +1,9 @@
 //! Cadio unified industrial UI primitives.
 //!
 //! Adopts the information hierarchy and visual clarity of orthographic industrial
-//! interfaces (semantic status badges with live pulse, clear primary/accent/outline/quiet
+//! interfaces (semantic status badges with live pulse, clear primary/accent/tonal/quiet
 //! action hierarchy, structured numeric steppers) rendered strictly in Cadio's own
-//! design language: 0 px sharp corners, 1 px hairline borders, 24 px desktop density,
+//! design language: 0 px sharp corners, hairline structural dividers, 24 px desktop density,
 //! Title Case sans-serif action labels, and monospace reserved for badges and readouts.
 
 use super::*;
@@ -27,28 +27,21 @@ pub(in super::super) enum ButtonVariant {
     Quiet,
 }
 
-fn button_colors(variant: ButtonVariant) -> (AdaptiveColor, AdaptiveColor, AdaptiveColor) {
+fn button_colors(variant: ButtonVariant) -> (AdaptiveColor, AdaptiveColor) {
     match variant {
         ButtonVariant::Primary => (
-            crate::theme::nsh::foreground(),
             crate::theme::nsh::foreground(),
             crate::theme::nsh::background(),
         ),
         ButtonVariant::Accent => (
             crate::theme::nsh::accent(),
-            crate::theme::nsh::accent(),
             crate::theme::nsh::accent_foreground(),
         ),
         ButtonVariant::Outline => (
-            crate::theme::nsh::card(),
-            crate::theme::nsh::border(),
+            crate::theme::nsh::secondary(),
             crate::theme::nsh::foreground(),
         ),
-        ButtonVariant::Quiet => (
-            crate::theme::nsh::card(),
-            AdaptiveColor::TRANSPARENT,
-            crate::theme::nsh::dim(),
-        ),
+        ButtonVariant::Quiet => (AdaptiveColor::TRANSPARENT, crate::theme::nsh::dim()),
     }
 }
 
@@ -56,11 +49,29 @@ fn button_hover_bg(variant: ButtonVariant) -> AdaptiveColor {
     match variant {
         ButtonVariant::Primary => crate::theme::nsh::foreground(),
         ButtonVariant::Accent => crate::theme::nsh::pressed(),
-        ButtonVariant::Outline | ButtonVariant::Quiet => crate::theme::nsh::secondary(),
+        ButtonVariant::Outline => crate::theme::nsh::pressed(),
+        ButtonVariant::Quiet => crate::theme::nsh::secondary(),
     }
 }
 
-/// Crisp 0 px sharp-corner, 1 px hairline semantic status badge.
+/// Formats a finite floating-point readout to at most 3 decimal places with
+/// trailing zeros trimmed (and `-0` normalized to `0`).
+pub(in super::super) fn format_trimmed_number(value: f64) -> String {
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    let rounded = (value * 1_000.0).round() / 1_000.0;
+    let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+    let formatted = format!("{normalized:.3}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-0" {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Crisp 0 px sharp-corner semantic status badge with tonal surface fill.
 /// `Live` includes a pulsing vermilion status dot (respecting `reduce_motion()`).
 pub(in super::super) fn status_badge(
     w: Window,
@@ -69,31 +80,26 @@ pub(in super::super) fn status_badge(
 ) -> View {
     let t = w.colors();
     let label = label.into();
-    let (bg, border_color, fg) = match variant {
+    let (bg, fg) = match variant {
         BadgeVariant::Ink => (
-            crate::theme::nsh::foreground(),
             crate::theme::nsh::foreground(),
             crate::theme::nsh::background(),
         ),
         BadgeVariant::Accent => (
             crate::theme::nsh::accent(),
-            crate::theme::nsh::accent(),
             crate::theme::nsh::accent_foreground(),
         ),
         BadgeVariant::Outline | BadgeVariant::Live => (
-            crate::theme::nsh::card(),
-            crate::theme::nsh::border(),
-            crate::theme::nsh::foreground(),
+            crate::theme::nsh::secondary(),
+            crate::theme::nsh::secondary_foreground(),
         ),
     };
     let mut chip = row()
         .flex_shrink_0()
         .gap(px(4.))
         .h(px(18.))
-        .px(px(5.))
+        .px(px(6.))
         .rounded(px(t.radius_chip))
-        .border(px(1.))
-        .border_color(border_color)
         .bg(bg);
     if variant == BadgeVariant::Live {
         let pulse = animated_value(1.0);
@@ -160,9 +166,10 @@ pub(in super::super) fn panel_header(
     bar
 }
 
-/// Returns whether a non-icon command button should receive standard Cadio sharp-corner button chrome.
+/// Returns whether a non-icon command button should receive standard Cadio tonal button chrome.
 pub(super) fn is_standard_text_button(name: &str, special_prefix: bool) -> bool {
     !(special_prefix
+        || name.starts_with("tool:")
         || name.starts_with("source:mode:")
         || name.starts_with("compass:")
         || name.starts_with("start:")
@@ -170,17 +177,15 @@ pub(super) fn is_standard_text_button(name: &str, special_prefix: bool) -> bool 
         || name == "bore:source")
 }
 
-/// Applies Cadio sharp-corner outline button styling to a standard text command button.
+/// Applies Cadio borderless tonal button styling to a standard text command button.
 pub(super) fn style_standard_text_button(
     t: crate::theme::Tokens,
     body: View,
     allowed: Memo<bool>,
 ) -> View {
     body.h(px(t.control_height + 1.))
-        .border(px(1.))
-        .border_color(crate::theme::nsh::border)
-        .bg(crate::theme::nsh::card)
-        .hover(move |v| v.bg(crate::theme::nsh::secondary))
+        .bg(crate::theme::nsh::secondary)
+        .hover(move |v| v.bg(crate::theme::nsh::pressed))
         .opacity(move || if allowed.get() { 1_f32 } else { 0.42_f32 })
 }
 
@@ -191,16 +196,14 @@ pub(super) fn count_chip(t: crate::theme::Tokens, label: impl Fn() -> String + '
             .font_family("monospace")
             .text_size(px(t.text_micro))
             .text_color(crate::theme::nsh::secondary_foreground)
-            .px(px(5.))
-            .py(px(1.))
+            .px(px(6.))
+            .py(px(2.))
             .rounded(px(t.radius_chip))
-            .border(px(1.))
-            .border_color(crate::theme::nsh::border)
-            .bg(crate::theme::nsh::card),
+            .bg(crate::theme::nsh::secondary),
     )
 }
 
-/// Reactive 0 px sharp-corner, 1 px hairline, 24 px desktop-density button
+/// Reactive 0 px sharp-corner, borderless 24 px desktop-density button
 /// wired directly to `nsh-ui-sdk` `use_button_parts`.
 pub(in super::super) fn reactive_button(
     w: Window,
@@ -221,24 +224,14 @@ pub(in super::super) fn reactive_button(
         .h(px(t.control_height + 1.))
         .px(px(8.))
         .rounded(px(t.radius_control))
-        .border(px(1.))
         .bg(move || button_colors(variant()).0)
-        .border_color(move || button_colors(variant()).1)
         .opacity(move || if disabled() { 0.42_f32 } else { 1_f32 })
-        .hover(move |s| {
-            let v = variant();
-            let s = s.bg(button_hover_bg(v));
-            if v == ButtonVariant::Quiet {
-                s.border_color(crate::theme::nsh::border)
-            } else {
-                s
-            }
-        })
+        .hover(move |s| s.bg(button_hover_bg(variant())))
         .child(
             text(label)
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(t.text_ui))
-                .text_color(move || button_colors(variant()).2),
+                .text_color(move || button_colors(variant()).1),
         );
     parts.bind_trigger_with_presence(body)
 }
@@ -274,23 +267,13 @@ pub(in super::super) fn tab_trigger_view(
         .h(px(t.control_height + 1.))
         .px(px(8.))
         .rounded(px(t.radius_control))
-        .border(px(1.))
         .bg(move || button_colors(variant()).0)
-        .border_color(move || button_colors(variant()).1)
-        .hover(move |s| {
-            let v = variant();
-            let s = s.bg(button_hover_bg(v));
-            if v == ButtonVariant::Quiet {
-                s.border_color(crate::theme::nsh::border)
-            } else {
-                s
-            }
-        })
+        .hover(move |s| s.bg(button_hover_bg(variant())))
         .child(
             text(label.into())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(t.text_ui))
-                .text_color(move || button_colors(variant()).2),
+                .text_color(move || button_colors(variant()).1),
         )
 }
 
@@ -570,5 +553,16 @@ mod tests {
         assert!(matches_task_refusal(&card("ui.task_commit"), "doc.fillet"));
         assert!(matches_task_refusal(&card("ui.task_param"), "doc.fillet"));
         assert!(!matches_task_refusal(&card("doc.box"), "doc.fillet"));
+    }
+
+    #[test]
+    fn format_trimmed_number_trims_trailing_zeros_and_clamps_precision() {
+        assert_eq!(format_trimmed_number(0.0), "0");
+        assert_eq!(format_trimmed_number(-0.0001), "0");
+        assert_eq!(format_trimmed_number(1.4), "1.4");
+        assert_eq!(format_trimmed_number(0.012766077953152566), "0.013");
+        assert_eq!(format_trimmed_number(1.145389870078079), "1.145");
+        assert_eq!(format_trimmed_number(0.5997339220468476), "0.6");
+        assert_eq!(format_trimmed_number(-2.5), "-2.5");
     }
 }

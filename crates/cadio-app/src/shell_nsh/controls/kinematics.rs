@@ -52,9 +52,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                         .child(
                             control(w, "run", "Sweep")
                                 .h(px(18.))
-                                .px(px(5.))
-                                .border(px(1.))
-                                .border_color(crate::theme::nsh::accent)
+                                .px(px(6.))
                                 .bg(crate::theme::nsh::accent_soft),
                         ),
                 )

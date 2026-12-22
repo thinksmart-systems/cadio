@@ -373,28 +373,31 @@ pub(super) fn history(w: Window) -> impl IntoElement {
         if at == 0 {
             chips = chips.child(rollback_marker());
         }
-        for (raw_idx, id, name, badge, icon, selected, bore, bore_active) in features.iter() {
+        for (raw_idx, id, name, _badge, icon, selected, bore, bore_active) in features.iter() {
             let i = *raw_idx;
             let picked = *selected && !*bore_active;
             let rolled_back = i >= at;
+            let chip_label = name
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(name.as_str())
+                .to_owned();
             type TokenColor = fn() -> AdaptiveColor;
-            let (background, ink, border): (TokenColor, TokenColor, TokenColor) = if rolled_back {
+            let (background, ink): (TokenColor, TokenColor) = if rolled_back {
                 (
-                    crate::theme::nsh::card,
+                    crate::theme::nsh::muted,
                     crate::theme::nsh::muted_foreground,
-                    crate::theme::nsh::border,
                 )
             } else if picked {
                 (
                     crate::theme::nsh::accent_soft,
                     crate::theme::nsh::accent_ink,
-                    crate::theme::nsh::accent,
                 )
             } else {
                 (
-                    crate::theme::nsh::card,
+                    crate::theme::nsh::secondary,
                     crate::theme::nsh::secondary_foreground,
-                    crate::theme::nsh::border,
                 )
             };
             let body = view()
@@ -409,29 +412,16 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 .overflow_hidden()
                 .px(px(8.))
                 .rounded(px(t.radius_control))
-                .border(px(1.))
-                .border_color(border)
                 .bg(background)
                 .hover(move |v| v.bg(crate::theme::nsh::pressed))
                 .child(glyph(&t, *icon, picked, 13.))
                 .child(
-                    text(name.clone())
+                    text(chip_label)
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(0.))
                         .truncate()
                         .text_color(ink)
                         .text_size(px(t.text_caption)),
-                )
-                .child(
-                    text(badge.clone())
-                        .max_w(px(56.))
-                        .truncate()
-                        .text_size(px(t.text_micro))
-                        .text_color(if picked {
-                            crate::theme::nsh::accent_ink as fn() -> AdaptiveColor
-                        } else {
-                            crate::theme::nsh::muted_foreground
-                        }),
                 );
             chips = chips.child(super::parameters::feature_button(
                 w,

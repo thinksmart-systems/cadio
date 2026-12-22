@@ -317,7 +317,7 @@ fn lines(w: Window) -> View {
     let mut list = scroll()
         .element_ref(&editor)
         .flex_1()
-        .h_full()
+        .min_h(px(0.))
         .on_layout(move |_: &Bounds<Points>| {
             if let Some(n) = jump {
                 anchor.scroll_to(
@@ -683,6 +683,7 @@ pub(super) fn panel(w: Window) -> View {
                             .bg(crate::theme::nsh::card)
                             .language("rust")
                             .soft_wrap(false)
+                            .scroll_beyond_last_line(false)
                             .tab_size(4u32)
                             .auto_focus(true)
                             .value(move || SharedString::from(content.get()))

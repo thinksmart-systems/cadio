@@ -19,16 +19,27 @@ pub(super) fn tree_entries(
     let instances: Vec<CustomFeatureInstance> = w.read(|s| s.session().custom_features().to_vec());
     let t = w.colors();
     let mut rail = col()
-        .ml(px(15.))
+        .w_full()
+        .min_w(px(0.))
         .pl(px(5.))
         .border_l(px(1.))
         .border_color(crate::theme::nsh::border);
 
+    let (internal_operands, visible_rows): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|r| r.internal_operand);
+    let expanded_keys = expanded.get();
+
     if instances.is_empty() {
-        for feature in rows {
+        for feature in visible_rows {
             rail = rail.child(assembly_browser::feature(w, feature));
         }
-        return rail;
+        rail = append_internal_operands(w, rail, internal_operands, expanded, &expanded_keys);
+        return view()
+            .w_full()
+            .min_w(px(0.))
+            .pl(px(14.))
+            .pr(px(4.))
+            .child(rail);
     }
 
     let mut owner_of: BTreeMap<String, usize> = BTreeMap::new();
@@ -42,7 +53,7 @@ pub(super) fn tree_entries(
     let mut order: Vec<Entry> = Vec::new();
     let mut emitted = vec![false; instances.len()];
 
-    for row_item in rows {
+    for row_item in visible_rows {
         if let Some(&inst_idx) = owner_of.get(&row_item.id) {
             if !emitted[inst_idx] {
                 emitted[inst_idx] = true;
@@ -54,7 +65,6 @@ pub(super) fn tree_entries(
         }
     }
 
-    let expanded_keys = expanded.get();
     for entry in order {
         match entry {
             Entry::Plain(feature) => {
@@ -213,16 +223,91 @@ pub(super) fn tree_entries(
 
                 if is_open {
                     let mut child_rail = col()
-                        .ml(px(14.))
+                        .w_full()
+                        .min_w(px(0.))
                         .pl(px(5.))
                         .border_l(px(1.))
                         .border_color(crate::theme::nsh::border);
                     for member in members {
                         child_rail = child_rail.child(assembly_browser::feature(w, member));
                     }
-                    rail = rail.child(child_rail);
+                    rail = rail.child(view().w_full().min_w(px(0.)).pl(px(12.)).child(child_rail));
                 }
             }
+        }
+    }
+    rail = append_internal_operands(w, rail, internal_operands, expanded, &expanded_keys);
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .pl(px(14.))
+        .pr(px(4.))
+        .child(rail)
+}
+
+fn append_internal_operands(
+    w: Window,
+    mut rail: View,
+    operands: Vec<assembly_browser::FeatureRow>,
+    expanded: Signal<Vec<String>>,
+    expanded_keys: &[String],
+) -> View {
+    if operands.is_empty() {
+        return rail;
+    }
+    let t = w.colors();
+    const KEY: &str = "internal_operands";
+    let is_open = expanded_keys.iter().any(|k| k == KEY);
+    let toggle = use_button_parts(ButtonPartsConfig::new(
+        "cadio.tree:internal_operands:toggle",
+        if is_open {
+            "Hide internal operands"
+        } else {
+            "Show internal operands"
+        },
+        move || {
+            let mut next = expanded.get_untracked();
+            if let Some(pos) = next.iter().position(|k| k == KEY) {
+                next.remove(pos);
+            } else {
+                next.push(KEY.to_owned());
+            }
+            expanded.set(next);
+            Ok(())
+        },
+    ));
+    let header = pane(
+        w,
+        "tree:internal_operands",
+        toggle.bind_trigger(
+            row()
+                .w_full()
+                .min_w(px(0.))
+                .h(px(22.))
+                .px(px(4.))
+                .gap(px(4.))
+                .items_center()
+                .cursor(Cursor::Pointer)
+                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                .child(
+                    text(if is_open { "▾" } else { "▸" })
+                        .text_size(px(t.text_micro))
+                        .text_color(crate::theme::nsh::dim),
+                )
+                .child(
+                    text(format!("Internal operands ({})", operands.len()))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(t.text_micro))
+                        .text_color(crate::theme::nsh::dim),
+                ),
+        ),
+    );
+    rail = rail.child(header);
+    if is_open {
+        for feature in operands {
+            rail = rail.child(assembly_browser::feature(w, feature));
         }
     }
     rail
