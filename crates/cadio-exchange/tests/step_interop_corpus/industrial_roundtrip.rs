@@ -13,6 +13,9 @@ use cadio_model::{Body, BodyKind, CurveDef, CurveRef, Profile, SurfaceDef, Toler
 
 use crate::TempFile;
 
+#[path = "../support/mod.rs"]
+mod support;
+
 #[test]
 fn corpus_g_rounded_corner_tangent_cylinder_secondary_fillet_roundtrip() {
     let tol = Tolerance::default();
@@ -268,6 +271,8 @@ END-ISO-10303-21;
         direction: direction * -1.0,
         length,
     });
+    let edge = reversed_edge_body.edges[idx].id;
+    support::forget_edge_pcurves(&mut reversed_edge_body, edge);
     reversed_edge_body.edges[idx].curve = rev_cref;
     let tmp_rev = TempFile::new("writer_reversed_edge.step");
     write_step(tmp_rev.path(), &reversed_edge_body, Unit::Millimetre)

@@ -647,6 +647,20 @@ pub(super) fn emit_body_brep(
         )?);
     }
 
+    // A diagnostic import may be inspectable even when it cannot be
+    // represented by the solid entities emitted below.
+    if body.kind != BodyKind::Solid {
+        return Err(StepError::Unsupported(
+            "STEP solid export requires a solid body".into(),
+        ));
+    }
+    cadio_kernel::validate::validate(body).map_err(|error| {
+        StepError::Unsupported(format!(
+            "STEP export requires a closed solid: {}",
+            error.check()
+        ))
+    })?;
+
     // Emit `EDGE_CURVE` oriented along `edge.vertices[0] -> edge.vertices[1]`. When an edge's
     // stored curve runs backwards (`edge.vertices[0]` is closer to the curve end than its start),
     // emit a reversed curve definition so STEP readers and round-trips see `.T.` alignment.
