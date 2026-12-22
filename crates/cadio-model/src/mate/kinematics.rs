@@ -1,0 +1,988 @@
+//! Deterministic closed-loop kinematic assembly solver.
+//!
+//! Extends [`super::solve_mate_tree`] with closed-loop kinematic resolution for planar and 3D
+//! rigid-body mechanisms including:
+//! - Slider-crank (R-R-P) loops
+//! - Articulated radial engine master-rod + link-rod loops
+//! - Four-bar (R-R-R) linkages
+//! - Rigid / fastened chains and driven revolute/slider joints attached to any solved body
+//!
+//! Branch selection is anchored deterministically to `base_placements`, so sweeping a driven
+//! joint across `0..360` degrees never flips assembly configuration. Every mate constraint is
+//! verified after solving so over-constrained or geometrically impossible configurations return
+//! a clean [`MateError`].
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::geometry::Vector3;
+use crate::occurrence::OccurrencePlacement;
+
+use super::{
+    AssemblyMate, IDENTITY_ROT, MateDofKind, MateError, MateKind, RigidTransform, SolvedMateInfo,
+    SolvedMateTree, TopologyAnchor, clean_zero, col, rotation_matrix, solve_mate_tree,
+    solve_single_mate,
+};
+
+const POS_TOL: f64 = 1e-4;
+const AXIS_DOT_TOL: f64 = 1e-4;
+const ANGLE_TOL_DEG: f64 = 1e-3;
+const ZERO_LEN: f64 = 1e-9;
+
+/// Solve a general assembly mate graph including both open chains and closed kinematic loops.
+///
+/// - For acyclic directed forests (no cycles, no multi-parent children, and no explicit
+///   `grounded` overrides), delegates directly to [`solve_mate_tree`] so all existing
+///   open-chain behavior is preserved identically.
+/// - For graphs containing closed kinematic loops or multi-parent bodies, decomposes the
+///   mechanism iteratively into exact analytical rigid propagations, R-R-P slider-crank /
+///   articulated link-rod dyads, R-R-R four-bar dyads, and two-pin rod closures, using
+///   `base_placements` for deterministic branch selection.
+/// - Verifies every mate constraint after solving and refuses over-constrained, unsolvable,
+///   or non-finite configurations with [`MateError`].
+pub fn solve_kinematic_assembly(
+    base_placements: &BTreeMap<String, OccurrencePlacement>,
+    mates: &[AssemblyMate],
+    grounded: &[String],
+) -> Result<SolvedMateTree, MateError> {
+    validate_kinematic_inputs(base_placements, mates, grounded)?;
+
+    if grounded.is_empty() && is_directed_forest(base_placements, mates) {
+        return solve_mate_tree(base_placements, mates);
+    }
+
+    let base_tfs: BTreeMap<String, RigidTransform> = base_placements
+        .iter()
+        .map(|(id, p)| (id.clone(), RigidTransform::from_placement(*p)))
+        .collect();
+
+    let roots = determine_grounded_roots(base_placements, mates, grounded);
+    let mut solved: BTreeMap<String, RigidTransform> = BTreeMap::new();
+    for root in &roots {
+        if let Some(&tf) = base_tfs.get(root) {
+            solved.insert(root.clone(), tf);
+        }
+    }
+
+    let mut adj: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (idx, mate) in mates.iter().enumerate() {
+        adj.entry(mate.parent.entity.clone()).or_default().push(idx);
+        adj.entry(mate.child.entity.clone()).or_default().push(idx);
+    }
+
+    // Main iterative decomposition loop.
+    loop {
+        // 1. Propagate all fully-determining edges (Fastened, driven Revolute, driven Slider).
+        let mut progressed = false;
+        while propagate_rigid_and_driven(&mut solved, mates, &adj)? {
+            progressed = true;
+        }
+
+        // 2. Solve any rod body connected by two FreeRevolute mates to already-solved bodies.
+        if solve_two_pin_rod(&mut solved, mates, &adj)? {
+            continue;
+        }
+
+        // 3. Solve R-R-P dyads (slider-crank / articulated radial link-rod).
+        if solve_rrp_dyad(&base_tfs, &mut solved, mates, &adj)? {
+            continue;
+        }
+
+        // 4. Solve R-R-R dyads (four-bar / two-rod triangle).
+        if solve_rrr_dyad(&base_tfs, &mut solved, mates, &adj)? {
+            continue;
+        }
+
+        // 5. Handle remaining open-chain / underconstrained single-edge bodies (e.g. partial
+        //    replay before a loop is closed, or non-rigid open-chain mates like Coincident).
+        if propagate_open_single_edge(base_placements, &mut solved, mates, &adj)? {
+            continue;
+        }
+
+        if !progressed {
+            break;
+        }
+    }
+
+    // Any completely isolated (unmated) occurrence keeps its base placement.
+    for (id, &tf) in &base_tfs {
+        solved.entry(id.clone()).or_insert(tf);
+    }
+
+    // Check if any mated body remained unsolved.
+    for mate in mates {
+        if !solved.contains_key(&mate.parent.entity) || !solved.contains_key(&mate.child.entity) {
+            return Err(MateError::Unsolvable {
+                reason: format!(
+                    "could not resolve kinematic loop containing mate `{}` (`{}` <-> `{}`)",
+                    mate.id, mate.parent.entity, mate.child.entity
+                ),
+            });
+        }
+    }
+
+    // Verify EVERY mate constraint against the solved transforms and build SolvedMateInfo.
+    let mut solved_mates = Vec::with_capacity(mates.len());
+    for mate in mates {
+        let p_tf = solved[&mate.parent.entity];
+        let c_tf = solved[&mate.child.entity];
+        let dof = verify_and_describe_mate(mate, p_tf, c_tf)?;
+        solved_mates.push(SolvedMateInfo {
+            id: mate.id.clone(),
+            parent_entity: mate.parent.entity.clone(),
+            child_entity: mate.child.entity.clone(),
+            kind: mate.kind.clone(),
+            dof,
+        });
+    }
+
+    let placements: BTreeMap<String, OccurrencePlacement> = solved
+        .into_iter()
+        .map(|(id, tf)| (id, tf.to_placement()))
+        .collect();
+
+    Ok(SolvedMateTree {
+        placements,
+        mates: solved_mates,
+        roots,
+    })
+}
+
+fn validate_kinematic_inputs(
+    base_placements: &BTreeMap<String, OccurrencePlacement>,
+    mates: &[AssemblyMate],
+    grounded: &[String],
+) -> Result<(), MateError> {
+    for placement in base_placements.values() {
+        if !placement.is_finite() {
+            return Err(MateError::NonFinite);
+        }
+    }
+    for g in grounded {
+        if !base_placements.contains_key(g) {
+            return Err(MateError::InvalidAnchor {
+                reason: format!("unknown grounded occurrence `{g}`"),
+            });
+        }
+    }
+    let mut seen_ids = BTreeSet::new();
+    for mate in mates {
+        if !seen_ids.insert(mate.id.clone()) {
+            return Err(MateError::DuplicateMateId {
+                id: mate.id.clone(),
+            });
+        }
+        mate.validate()?;
+        if !base_placements.contains_key(&mate.parent.entity) {
+            return Err(MateError::InvalidAnchor {
+                reason: format!("unknown parent occurrence `{}`", mate.parent.entity),
+            });
+        }
+        if !base_placements.contains_key(&mate.child.entity) {
+            return Err(MateError::InvalidAnchor {
+                reason: format!("unknown child occurrence `{}`", mate.child.entity),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn is_directed_forest(
+    base_placements: &BTreeMap<String, OccurrencePlacement>,
+    mates: &[AssemblyMate],
+) -> bool {
+    let mut children = BTreeSet::new();
+    for mate in mates {
+        if !children.insert(mate.child.entity.as_str()) {
+            return false;
+        }
+    }
+    // Also reject undirected cycles (which happen only if a component has no root, i.e., a
+    // directed cycle when every node has in-degree <= 1).
+    super::detect_cycles(base_placements, mates).is_ok()
+}
+
+fn determine_grounded_roots(
+    base_placements: &BTreeMap<String, OccurrencePlacement>,
+    mates: &[AssemblyMate],
+    grounded: &[String],
+) -> Vec<String> {
+    if !grounded.is_empty() {
+        let mut set: BTreeSet<String> = grounded.iter().cloned().collect();
+        // Also keep any completely unmated occurrence as a root.
+        let mut touched = BTreeSet::new();
+        for mate in mates {
+            touched.insert(mate.parent.entity.as_str());
+            touched.insert(mate.child.entity.as_str());
+        }
+        for occ in base_placements.keys() {
+            if !touched.contains(occ.as_str()) {
+                set.insert(occ.clone());
+            }
+        }
+        return set.into_iter().collect();
+    }
+
+    let mut has_incoming = BTreeSet::new();
+    for mate in mates {
+        has_incoming.insert(mate.child.entity.as_str());
+    }
+    let mut roots: Vec<String> = base_placements
+        .keys()
+        .filter(|occ| !has_incoming.contains(occ.as_str()))
+        .cloned()
+        .collect();
+    if roots.is_empty()
+        && let Some(first) = base_placements.keys().next()
+    {
+        roots.push(first.clone());
+    }
+    roots
+}
+
+fn is_fully_determining(kind: &MateKind) -> bool {
+    matches!(
+        kind,
+        MateKind::Fastened { .. } | MateKind::Revolute { .. } | MateKind::Slider { .. }
+    )
+}
+
+fn relative_transform_for_determined(kind: &MateKind) -> Option<RigidTransform> {
+    match *kind {
+        MateKind::Fastened { offset, angles } => Some(RigidTransform {
+            rot: rotation_matrix(angles[0], angles[1], angles[2]),
+            trans: offset,
+        }),
+        MateKind::Revolute { angle } => Some(RigidTransform {
+            rot: rotation_matrix(angle, 0.0, 0.0),
+            trans: [0.0, 0.0, 0.0],
+        }),
+        MateKind::Slider { offset } => Some(RigidTransform {
+            rot: IDENTITY_ROT,
+            trans: [0.0, 0.0, offset],
+        }),
+        _ => None,
+    }
+}
+
+fn propagate_rigid_and_driven(
+    solved: &mut BTreeMap<String, RigidTransform>,
+    mates: &[AssemblyMate],
+    adj: &BTreeMap<String, Vec<usize>>,
+) -> Result<bool, MateError> {
+    let mut changed = false;
+    let solved_keys: Vec<String> = solved.keys().cloned().collect();
+    for body_id in solved_keys {
+        let Some(edges) = adj.get(&body_id) else {
+            continue;
+        };
+        let body_tf = solved[&body_id];
+        for &idx in edges {
+            let mate = &mates[idx];
+            if !is_fully_determining(&mate.kind) {
+                continue;
+            }
+            let Some(rel) = relative_transform_for_determined(&mate.kind) else {
+                continue;
+            };
+            let (other_id, other_tf) = if mate.parent.entity == body_id {
+                if solved.contains_key(&mate.child.entity) {
+                    continue;
+                }
+                let p_local = mate.parent.local_frame()?;
+                let c_local = mate.child.local_frame()?;
+                let tf = body_tf
+                    .compose(p_local)
+                    .compose(rel)
+                    .compose(c_local.inverse());
+                (mate.child.entity.clone(), tf)
+            } else {
+                if solved.contains_key(&mate.parent.entity) {
+                    continue;
+                }
+                let p_local = mate.parent.local_frame()?;
+                let c_local = mate.child.local_frame()?;
+                let tf = body_tf
+                    .compose(c_local)
+                    .compose(rel.inverse())
+                    .compose(p_local.inverse());
+                (mate.parent.entity.clone(), tf)
+            };
+            solved.insert(other_id, other_tf);
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// Helper: given a mate incident to `entity`, return `(entity_anchor, other_anchor, other_entity)`.
+fn incident_anchors<'a>(
+    mate: &'a AssemblyMate,
+    entity: &str,
+) -> (&'a TopologyAnchor, &'a TopologyAnchor, &'a str) {
+    if mate.parent.entity == entity {
+        (&mate.parent, &mate.child, mate.child.entity.as_str())
+    } else {
+        (&mate.child, &mate.parent, mate.parent.entity.as_str())
+    }
+}
+
+/// Solve an unsolved rod body connected via two `FreeRevolute` mates to two already-solved bodies.
+fn solve_two_pin_rod(
+    solved: &mut BTreeMap<String, RigidTransform>,
+    mates: &[AssemblyMate],
+    adj: &BTreeMap<String, Vec<usize>>,
+) -> Result<bool, MateError> {
+    for (rod_id, edges) in adj {
+        if solved.contains_key(rod_id) {
+            continue;
+        }
+        let mut solved_pins = Vec::new();
+        for &idx in edges {
+            let mate = &mates[idx];
+            if !matches!(mate.kind, MateKind::FreeRevolute) {
+                continue;
+            }
+            let (rod_anchor, other_anchor, other_id) = incident_anchors(mate, rod_id);
+            if let Some(&other_tf) = solved.get(other_id) {
+                solved_pins.push((idx, rod_anchor, other_anchor, other_tf));
+            }
+        }
+        if solved_pins.len() < 2 {
+            continue;
+        }
+        let (_, rod_a1, other_a1, other_tf1) = solved_pins[0];
+        let (_, rod_a2, other_a2, other_tf2) = solved_pins[1];
+
+        let frame_a = other_tf1.compose(other_a1.local_frame()?);
+        let frame_b = other_tf2.compose(other_a2.local_frame()?);
+        let pin_a = vec3(frame_a.trans);
+        let pin_b = vec3(frame_b.trans);
+        let axis_n = col(&frame_a.rot, 2);
+
+        let r_a1 = rod_a1.local_frame()?;
+        let r_a2 = rod_a2.local_frame()?;
+        let rod_tf_0 = frame_a.compose(r_a1.inverse());
+        let p2_0 = vec3(rod_tf_0.compose(r_a2).trans);
+
+        let d0 = p2_0 - pin_a;
+        let d0_par = d0.dot(axis_n);
+        let d0_perp = d0 - axis_n * d0_par;
+        let rod_len = d0_perp.length();
+        if rod_len <= ZERO_LEN {
+            return Err(MateError::Unsolvable {
+                reason: format!(
+                    "rod `{rod_id}` has zero perpendicular distance between pin anchors"
+                ),
+            });
+        }
+
+        let target = pin_b - pin_a;
+        let target_par = target.dot(axis_n);
+        if (target_par - d0_par).abs() > POS_TOL {
+            return Err(MateError::Unsolvable {
+                reason: format!(
+                    "rod `{rod_id}` pin axial offset mismatch ({:.6} vs {:.6})",
+                    target_par, d0_par
+                ),
+            });
+        }
+        let target_perp = target - axis_n * target_par;
+        let target_len = target_perp.length();
+        if (target_len - rod_len).abs() > POS_TOL {
+            return Err(MateError::Unsolvable {
+                reason: format!(
+                    "rod `{rod_id}` pin distance mismatch: target {target_len:.6}, rod length {rod_len:.6}"
+                ),
+            });
+        }
+
+        let sin_term = axis_n.dot(d0_perp.cross(target_perp));
+        let cos_term = d0_perp.dot(target_perp);
+        let theta_deg = sin_term.atan2(cos_term).to_degrees();
+        let rod_tf = frame_a
+            .compose(RigidTransform {
+                rot: rotation_matrix(theta_deg, 0.0, 0.0),
+                trans: [0.0, 0.0, 0.0],
+            })
+            .compose(r_a1.inverse());
+        solved.insert(rod_id.clone(), rod_tf);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Solve an R-R-P dyad:
+/// - Unsolved rod `R` connected via `FreeRevolute` `e1` to solved `S1`
+/// - Unsolved piston `P` connected via `FreeSlider` `e3` to solved `S2`
+/// - `R` and `P` connected via `FreeRevolute` `e2`
+fn solve_rrp_dyad(
+    base_tfs: &BTreeMap<String, RigidTransform>,
+    solved: &mut BTreeMap<String, RigidTransform>,
+    mates: &[AssemblyMate],
+    adj: &BTreeMap<String, Vec<usize>>,
+) -> Result<bool, MateError> {
+    for (rod_id, rod_edges) in adj {
+        if solved.contains_key(rod_id) {
+            continue;
+        }
+        // Find a FreeRevolute from `rod_id` to an already-solved body `S1`.
+        let mut solved_rev = None;
+        for &idx in rod_edges {
+            let mate = &mates[idx];
+            if !matches!(mate.kind, MateKind::FreeRevolute) {
+                continue;
+            }
+            let (rod_a, other_a, other_id) = incident_anchors(mate, rod_id);
+            if let Some(&s1_tf) = solved.get(other_id) {
+                solved_rev = Some((idx, rod_a, other_a, other_id, s1_tf));
+                break;
+            }
+        }
+        let Some((e1_idx, rod_a1, s1_a1, s1_id, s1_tf)) = solved_rev else {
+            continue;
+        };
+
+        // Find a second FreeRevolute from `rod_id` to an unsolved piston `P` that has a
+        // FreeSlider to an already-solved body `S2`.
+        for &e2_idx in rod_edges {
+            if e2_idx == e1_idx {
+                continue;
+            }
+            let e2 = &mates[e2_idx];
+            if !matches!(e2.kind, MateKind::FreeRevolute) {
+                continue;
+            }
+            let (rod_a2, pis_a2, piston_id) = incident_anchors(e2, rod_id);
+            if solved.contains_key(piston_id) {
+                continue;
+            }
+            let Some(piston_edges) = adj.get(piston_id) else {
+                continue;
+            };
+            let mut slider_match = None;
+            for &e3_idx in piston_edges {
+                let e3 = &mates[e3_idx];
+                if !matches!(e3.kind, MateKind::FreeSlider) {
+                    continue;
+                }
+                let (pis_a3, s2_a3, s2_id) = incident_anchors(e3, piston_id);
+                if let Some(&s2_tf) = solved.get(s2_id) {
+                    slider_match = Some((pis_a3, s2_a3, s2_tf));
+                    break;
+                }
+            }
+            let Some((pis_a3, s2_a3, s2_tf)) = slider_match else {
+                continue;
+            };
+
+            // Solved pin A frame in world space.
+            let frame_a = s1_tf.compose(s1_a1.local_frame()?);
+            let pin_a = vec3(frame_a.trans);
+            let axis_n = col(&frame_a.rot, 2);
+
+            // Rod geometry in world space at theta = 0.
+            let r_a1 = rod_a1.local_frame()?;
+            let r_a2 = rod_a2.local_frame()?;
+            let rod_tf_0 = frame_a.compose(r_a1.inverse());
+            let p2_0 = vec3(rod_tf_0.compose(r_a2).trans);
+            let d0 = p2_0 - pin_a;
+            let d0_par = d0.dot(axis_n);
+            let d0_perp = d0 - axis_n * d0_par;
+            let rod_len = d0_perp.length();
+            if rod_len <= ZERO_LEN {
+                return Err(MateError::Unsolvable {
+                    reason: format!("rod `{rod_id}` has zero length perpendicular to pin axis"),
+                });
+            }
+
+            // Piston slider geometry in world space.
+            let frame_s = s2_tf.compose(s2_a3.local_frame()?);
+            let slider_axis = col(&frame_s.rot, 2);
+            let p_a3 = pis_a3.local_frame()?;
+            let p_a2 = pis_a2.local_frame()?;
+            let piston_tf_0 = frame_s.compose(p_a3.inverse());
+            let b0 = vec3(piston_tf_0.compose(p_a2).trans);
+
+            let w0 = b0 - pin_a;
+            let w0_par = w0.dot(axis_n);
+            let a_par = slider_axis.dot(axis_n);
+            let w0_perp = w0 - axis_n * w0_par;
+            let a_perp = slider_axis - axis_n * a_par;
+
+            let s = if a_par.abs() <= 1e-6 {
+                if (w0_par - d0_par).abs() > POS_TOL {
+                    return Err(MateError::Unsolvable {
+                        reason: format!(
+                            "R-R-P loop (`{rod_id}` / `{piston_id}`) axial plane mismatch ({:.6} vs {:.6})",
+                            w0_par, d0_par
+                        ),
+                    });
+                }
+                let qa = a_perp.dot(a_perp);
+                if qa <= ZERO_LEN {
+                    return Err(MateError::Unsolvable {
+                        reason: format!(
+                            "R-R-P loop (`{rod_id}` / `{piston_id}`) slider axis is parallel to revolute axis"
+                        ),
+                    });
+                }
+                let qb = w0_perp.dot(a_perp);
+                let qc = w0_perp.dot(w0_perp) - rod_len * rod_len;
+                let disc = qb * qb - qa * qc;
+                if disc < -1e-6 * rod_len * rod_len {
+                    return Err(MateError::Unsolvable {
+                        reason: format!(
+                            "rod `{rod_id}` (length {rod_len:.4}) cannot reach slider axis of `{piston_id}`"
+                        ),
+                    });
+                }
+                let sqrt_disc = disc.max(0.0).sqrt();
+                let s_plus = (-qb + sqrt_disc) / qa;
+                let s_minus = (-qb - sqrt_disc) / qa;
+
+                // Deterministic branch selection:
+                // - When the sliding body starts at the origin (or has zero projection along the
+                //   grounded slider's positive normal axis), deterministically pick `s_plus` (the
+                //   larger coordinate along the slider's positive normal axis, i.e. outward).
+                // - When `base_placements` already places the sliding body at a non-origin
+                //   reference pose along the slider axis, preserve continuity with it.
+                let piston_base_origin = vec3(base_tfs[piston_id].trans);
+                let piston_slide_proj = (piston_base_origin - vec3(frame_s.trans)).dot(slider_axis);
+                if piston_base_origin.length() <= ZERO_LEN || piston_slide_proj.abs() <= ZERO_LEN {
+                    s_plus
+                } else {
+                    let base_a = vec3(base_tfs[s1_id].compose(s1_a1.local_frame()?).trans);
+                    let base_b = vec3(base_tfs[piston_id].compose(p_a2).trans);
+                    let base_proj = (base_b - base_a).dot(a_perp);
+                    if base_proj >= 0.0 { s_plus } else { s_minus }
+                }
+            } else {
+                // Non-orthogonal 3D slider: axial offset determines `s` uniquely.
+                let s_val = (d0_par - w0_par) / a_par;
+                let perp_dist = (w0_perp + a_perp * s_val).length();
+                if (perp_dist - rod_len).abs() > POS_TOL {
+                    return Err(MateError::Unsolvable {
+                        reason: format!(
+                            "3D R-R-P loop (`{rod_id}` / `{piston_id}`) distance mismatch ({perp_dist:.6} vs {rod_len:.6})"
+                        ),
+                    });
+                }
+                s_val
+            };
+
+            // Final piston transform.
+            let piston_tf = RigidTransform {
+                rot: piston_tf_0.rot,
+                trans: [
+                    piston_tf_0.trans[0] + slider_axis.x * s,
+                    piston_tf_0.trans[1] + slider_axis.y * s,
+                    piston_tf_0.trans[2] + slider_axis.z * s,
+                ],
+            };
+
+            // Final rod transform: rotate around `axis_n` to align `p2_0` with `b_solved`.
+            let b_solved = b0 + slider_axis * s;
+            let target = b_solved - pin_a;
+            let target_perp = target - axis_n * target.dot(axis_n);
+            let sin_term = axis_n.dot(d0_perp.cross(target_perp));
+            let cos_term = d0_perp.dot(target_perp);
+            let theta_deg = sin_term.atan2(cos_term).to_degrees();
+            let rod_tf = frame_a
+                .compose(RigidTransform {
+                    rot: rotation_matrix(theta_deg, 0.0, 0.0),
+                    trans: [0.0, 0.0, 0.0],
+                })
+                .compose(r_a1.inverse());
+
+            solved.insert(piston_id.to_owned(), piston_tf);
+            solved.insert(rod_id.clone(), rod_tf);
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Solve an R-R-R dyad (four-bar linkage / two-rod triangle):
+/// - Unsolved rod `R1` connected via `FreeRevolute` `e1` to solved `S1`
+/// - Unsolved rod `R2` connected via `FreeRevolute` `e3` to solved `S2`
+/// - `R1` and `R2` connected via `FreeRevolute` `e2`
+fn solve_rrr_dyad(
+    base_tfs: &BTreeMap<String, RigidTransform>,
+    solved: &mut BTreeMap<String, RigidTransform>,
+    mates: &[AssemblyMate],
+    adj: &BTreeMap<String, Vec<usize>>,
+) -> Result<bool, MateError> {
+    for (r1_id, r1_edges) in adj {
+        if solved.contains_key(r1_id) {
+            continue;
+        }
+        let mut s1_pin = None;
+        for &idx in r1_edges {
+            let mate = &mates[idx];
+            if !matches!(mate.kind, MateKind::FreeRevolute) {
+                continue;
+            }
+            let (r1_a, s1_a, s1_id) = incident_anchors(mate, r1_id);
+            if let Some(&s1_tf) = solved.get(s1_id) {
+                s1_pin = Some((idx, r1_a, s1_a, s1_id, s1_tf));
+                break;
+            }
+        }
+        let Some((e1_idx, r1_a1, s1_a1, s1_id, s1_tf)) = s1_pin else {
+            continue;
+        };
+
+        for &e2_idx in r1_edges {
+            if e2_idx == e1_idx {
+                continue;
+            }
+            let e2 = &mates[e2_idx];
+            if !matches!(e2.kind, MateKind::FreeRevolute) {
+                continue;
+            }
+            let (r1_a2, r2_a2, r2_id) = incident_anchors(e2, r1_id);
+            if solved.contains_key(r2_id) {
+                continue;
+            }
+            let Some(r2_edges) = adj.get(r2_id) else {
+                continue;
+            };
+            let mut s2_pin = None;
+            for &e3_idx in r2_edges {
+                if e3_idx == e2_idx {
+                    continue;
+                }
+                let e3 = &mates[e3_idx];
+                if !matches!(e3.kind, MateKind::FreeRevolute) {
+                    continue;
+                }
+                let (r2_a3, s2_a3, s2_id) = incident_anchors(e3, r2_id);
+                if let Some(&s2_tf) = solved.get(s2_id) {
+                    s2_pin = Some((r2_a3, s2_a3, s2_id, s2_tf));
+                    break;
+                }
+            }
+            let Some((r2_a3, s2_a3, s2_id, s2_tf)) = s2_pin else {
+                continue;
+            };
+
+            let frame_a = s1_tf.compose(s1_a1.local_frame()?);
+            let frame_c = s2_tf.compose(s2_a3.local_frame()?);
+            let pin_a = vec3(frame_a.trans);
+            let pin_c = vec3(frame_c.trans);
+            let axis_n = col(&frame_a.rot, 2);
+
+            let r1_f1 = r1_a1.local_frame()?;
+            let r1_f2 = r1_a2.local_frame()?;
+            let d1_0 = vec3(frame_a.compose(r1_f1.inverse()).compose(r1_f2).trans) - pin_a;
+            let d1_par = d1_0.dot(axis_n);
+            let d1_perp = d1_0 - axis_n * d1_par;
+            let len1 = d1_perp.length();
+
+            let r2_f3 = r2_a3.local_frame()?;
+            let r2_f2 = r2_a2.local_frame()?;
+            let d2_0 = vec3(frame_c.compose(r2_f3.inverse()).compose(r2_f2).trans) - pin_c;
+            let d2_par = d2_0.dot(axis_n);
+            let d2_perp = d2_0 - axis_n * d2_par;
+            let len2 = d2_perp.length();
+
+            if len1 <= ZERO_LEN || len2 <= ZERO_LEN {
+                return Err(MateError::Unsolvable {
+                    reason: format!("R-R-R dyad (`{r1_id}` / `{r2_id}`) has zero link length"),
+                });
+            }
+
+            let ac = pin_c - pin_a;
+            let ac_perp = ac - axis_n * ac.dot(axis_n);
+            let dist = ac_perp.length();
+            if dist <= ZERO_LEN {
+                return Err(MateError::Unsolvable {
+                    reason: format!("R-R-R dyad (`{r1_id}` / `{r2_id}`) has coincident base pins"),
+                });
+            }
+            if dist > len1 + len2 + POS_TOL || dist < (len1 - len2).abs() - POS_TOL {
+                return Err(MateError::Unsolvable {
+                    reason: format!(
+                        "R-R-R dyad (`{r1_id}` / `{r2_id}`) cannot close: base distance {dist:.4}, links {len1:.4} & {len2:.4}"
+                    ),
+                });
+            }
+
+            let ex = ac_perp * (1.0 / dist);
+            let ey = axis_n.cross(ex);
+            let x = (len1 * len1 - len2 * len2 + dist * dist) / (2.0 * dist);
+            let h_sq = (len1 * len1 - x * x).max(0.0);
+            let h = h_sq.sqrt();
+
+            // Deterministic branch selection from `base_placements`.
+            let base_a = vec3(base_tfs[s1_id].compose(s1_a1.local_frame()?).trans);
+            let base_c = vec3(base_tfs[s2_id].compose(s2_a3.local_frame()?).trans);
+            let base_b = vec3(base_tfs[r1_id].compose(r1_f2).trans);
+            let base_sign = axis_n.dot((base_c - base_a).cross(base_b - base_a));
+            let sign = if base_sign >= 0.0 { 1.0 } else { -1.0 };
+
+            let target1_perp = ex * x + ey * (sign * h);
+            let pin_b_plane = pin_a + axis_n * d1_par + target1_perp;
+            let target2_perp = (pin_b_plane - pin_c) - axis_n * (pin_b_plane - pin_c).dot(axis_n);
+
+            let theta1 = axis_n
+                .dot(d1_perp.cross(target1_perp))
+                .atan2(d1_perp.dot(target1_perp))
+                .to_degrees();
+            let theta2 = axis_n
+                .dot(d2_perp.cross(target2_perp))
+                .atan2(d2_perp.dot(target2_perp))
+                .to_degrees();
+
+            let r1_tf = frame_a
+                .compose(RigidTransform {
+                    rot: rotation_matrix(theta1, 0.0, 0.0),
+                    trans: [0.0, 0.0, 0.0],
+                })
+                .compose(r1_f1.inverse());
+            let r2_tf = frame_c
+                .compose(RigidTransform {
+                    rot: rotation_matrix(theta2, 0.0, 0.0),
+                    trans: [0.0, 0.0, 0.0],
+                })
+                .compose(r2_f3.inverse());
+
+            solved.insert(r1_id.clone(), r1_tf);
+            solved.insert(r2_id.to_owned(), r2_tf);
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Propagate any remaining unsolved body that has only one incident mate (an open branch
+/// attached to the solved mechanism, or a partially constructed loop during incremental replay).
+fn propagate_open_single_edge(
+    base_placements: &BTreeMap<String, OccurrencePlacement>,
+    solved: &mut BTreeMap<String, RigidTransform>,
+    mates: &[AssemblyMate],
+    adj: &BTreeMap<String, Vec<usize>>,
+) -> Result<bool, MateError> {
+    for (body_id, edges) in adj {
+        if solved.contains_key(body_id) {
+            continue;
+        }
+        for &idx in edges {
+            let mate = &mates[idx];
+            if mate.child.entity == *body_id
+                && let Some(&parent_tf) = solved.get(&mate.parent.entity)
+            {
+                let parent_placement = parent_tf.to_placement();
+                let child_base = base_placements[body_id];
+                let (child_placement, _) = solve_single_mate(parent_placement, child_base, mate)?;
+                solved.insert(
+                    body_id.clone(),
+                    RigidTransform::from_placement(child_placement),
+                );
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn verify_and_describe_mate(
+    mate: &AssemblyMate,
+    parent_tf: RigidTransform,
+    child_tf: RigidTransform,
+) -> Result<MateDofKind, MateError> {
+    let p_world = parent_tf.compose(mate.parent.local_frame()?);
+    let c_world = child_tf.compose(mate.child.local_frame()?);
+
+    let p_orig = vec3(p_world.trans);
+    let c_orig = vec3(c_world.trans);
+    let p_u = col(&p_world.rot, 0);
+    let p_v = col(&p_world.rot, 1);
+    let p_n = col(&p_world.rot, 2);
+    let c_u = col(&c_world.rot, 0);
+    let c_n = col(&c_world.rot, 2);
+
+    match mate.kind {
+        MateKind::Fastened { offset, angles } => {
+            let rel = RigidTransform {
+                rot: rotation_matrix(angles[0], angles[1], angles[2]),
+                trans: offset,
+            };
+            let expected = p_world.compose(rel);
+            let pos_err = (vec3(expected.trans) - c_orig).length();
+            let n_err = 1.0 - col(&expected.rot, 2).dot(c_n);
+            let u_err = 1.0 - col(&expected.rot, 0).dot(c_u);
+            if pos_err > POS_TOL || n_err > AXIS_DOT_TOL || u_err > AXIS_DOT_TOL {
+                return Err(MateError::OverConstrained {
+                    reason: format!(
+                        "fastened mate `{}` violated (pos_err={pos_err:.5}, axis_err={:.5})",
+                        mate.id,
+                        n_err.max(u_err)
+                    ),
+                });
+            }
+            Ok(MateDofKind::Fixed)
+        }
+        MateKind::Revolute { angle } => {
+            let pos_err = (c_orig - p_orig).length();
+            let n_err = 1.0 - p_n.dot(c_n);
+            let solved_angle = clean_zero(c_u.dot(p_v).atan2(c_u.dot(p_u)).to_degrees());
+            let ang_err = angle_diff_deg(solved_angle, angle).abs();
+            if pos_err > POS_TOL || n_err > AXIS_DOT_TOL || ang_err > ANGLE_TOL_DEG {
+                return Err(MateError::OverConstrained {
+                    reason: format!(
+                        "revolute mate `{}` violated (pos_err={pos_err:.5}, n_err={n_err:.5}, ang_err={ang_err:.4}°)",
+                        mate.id
+                    ),
+                });
+            }
+            Ok(MateDofKind::Revolute {
+                axis_origin: p_world.trans,
+                axis_dir: [p_n.x, p_n.y, p_n.z],
+                angle,
+            })
+        }
+        MateKind::FreeRevolute => {
+            let pos_err = (c_orig - p_orig).length();
+            let n_err = 1.0 - p_n.dot(c_n).abs();
+            if pos_err > POS_TOL || n_err > AXIS_DOT_TOL {
+                return Err(MateError::OverConstrained {
+                    reason: format!(
+                        "free_revolute mate `{}` violated (pos_err={pos_err:.5}, n_err={n_err:.5})",
+                        mate.id
+                    ),
+                });
+            }
+            let solved_angle = clean_zero(c_u.dot(p_v).atan2(c_u.dot(p_u)).to_degrees());
+            Ok(MateDofKind::Revolute {
+                axis_origin: p_world.trans,
+                axis_dir: [p_n.x, p_n.y, p_n.z],
+                angle: solved_angle,
+            })
+        }
+        MateKind::Slider { offset } => {
+            let expected = p_orig + p_n * offset;
+            let pos_err = (c_orig - expected).length();
+            let n_err = 1.0 - p_n.dot(c_n);
+            let u_err = 1.0 - p_u.dot(c_u);
+            if pos_err > POS_TOL || n_err > AXIS_DOT_TOL || u_err > AXIS_DOT_TOL {
+                return Err(MateError::OverConstrained {
+                    reason: format!(
+                        "slider mate `{}` violated (pos_err={pos_err:.5}, n_err={n_err:.5}, u_err={u_err:.5})",
+                        mate.id
+                    ),
+                });
+            }
+            Ok(MateDofKind::Slider {
+                axis_origin: p_world.trans,
+                axis_dir: [p_n.x, p_n.y, p_n.z],
+                offset,
+            })
+        }
+        MateKind::FreeSlider => {
+            let diff = c_orig - p_orig;
+            let offset = clean_zero(diff.dot(p_n));
+            let radial_err = (diff - p_n * offset).length();
+            let n_err = 1.0 - p_n.dot(c_n);
+            let u_err = 1.0 - p_u.dot(c_u);
+            if radial_err > POS_TOL || n_err > AXIS_DOT_TOL || u_err > AXIS_DOT_TOL {
+                return Err(MateError::OverConstrained {
+                    reason: format!(
+                        "free_slider mate `{}` violated (radial_err={radial_err:.5}, n_err={n_err:.5}, u_err={u_err:.5})",
+                        mate.id
+                    ),
+                });
+            }
+            Ok(MateDofKind::Slider {
+                axis_origin: p_world.trans,
+                axis_dir: [p_n.x, p_n.y, p_n.z],
+                offset,
+            })
+        }
+        MateKind::Coincident => {
+            let pos_err = (c_orig - p_orig).length();
+            let n_err = 1.0 - p_n.dot(c_n);
+            if pos_err > POS_TOL || n_err > AXIS_DOT_TOL {
+                return Err(MateError::OverConstrained {
+                    reason: format!(
+                        "coincident mate `{}` violated (pos_err={pos_err:.5}, n_err={n_err:.5})",
+                        mate.id
+                    ),
+                });
+            }
+            Ok(MateDofKind::Planar)
+        }
+        MateKind::Distance { value } => {
+            let axial_err = ((c_orig - p_orig).dot(p_n) - value).abs();
+            let n_err = 1.0 - p_n.dot(c_n);
+            if axial_err > POS_TOL || n_err > AXIS_DOT_TOL {
+                return Err(MateError::OverConstrained {
+                    reason: format!(
+                        "distance mate `{}` violated (axial_err={axial_err:.5}, n_err={n_err:.5})",
+                        mate.id
+                    ),
+                });
+            }
+            Ok(MateDofKind::Planar)
+        }
+        MateKind::Concentric => {
+            let diff = c_orig - p_orig;
+            let radial_err = (diff - p_n * diff.dot(p_n)).length();
+            let n_err = 1.0 - p_n.dot(c_n).abs();
+            if radial_err > POS_TOL || n_err > AXIS_DOT_TOL {
+                return Err(MateError::OverConstrained {
+                    reason: format!(
+                        "concentric mate `{}` violated (radial_err={radial_err:.5}, n_err={n_err:.5})",
+                        mate.id
+                    ),
+                });
+            }
+            Ok(MateDofKind::Cylindrical)
+        }
+        MateKind::Parallel => {
+            let n_err = 1.0 - p_n.dot(c_n).abs();
+            if n_err > AXIS_DOT_TOL {
+                return Err(MateError::OverConstrained {
+                    reason: format!("parallel mate `{}` violated (n_err={n_err:.5})", mate.id),
+                });
+            }
+            Ok(MateDofKind::ParallelOrient)
+        }
+        MateKind::Perpendicular => {
+            let dot_err = p_n.dot(c_n).abs();
+            if dot_err > AXIS_DOT_TOL {
+                return Err(MateError::OverConstrained {
+                    reason: format!(
+                        "perpendicular mate `{}` violated (dot_err={dot_err:.5})",
+                        mate.id
+                    ),
+                });
+            }
+            Ok(MateDofKind::ParallelOrient)
+        }
+        MateKind::Angle { degrees } => {
+            let cos_target = degrees.to_radians().cos();
+            let cos_err = (p_n.dot(c_n) - cos_target).abs();
+            if cos_err > AXIS_DOT_TOL {
+                return Err(MateError::OverConstrained {
+                    reason: format!("angle mate `{}` violated (cos_err={cos_err:.5})", mate.id),
+                });
+            }
+            Ok(MateDofKind::ParallelOrient)
+        }
+    }
+}
+
+fn vec3(a: [f64; 3]) -> Vector3 {
+    Vector3::new(a[0], a[1], a[2])
+}
+
+fn angle_diff_deg(a: f64, b: f64) -> f64 {
+    let mut d = (a - b) % 360.0;
+    if d > 180.0 {
+        d -= 360.0;
+    } else if d < -180.0 {
+        d += 360.0;
+    }
+    d
+}

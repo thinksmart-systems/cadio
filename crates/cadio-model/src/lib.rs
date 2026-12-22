@@ -56,7 +56,7 @@ pub use geometry::{Axis, Point2, Point3, Vector2, Vector3};
 pub use index::BodyIndex;
 pub use mate::{
     AssemblyMate, MateDofKind, MateError, MateKind, SolvedMateInfo, SolvedMateTree, TopologyAnchor,
-    WorldFrame, anchor_world_frame, apply_mate_value, solve_mate_tree,
+    WorldFrame, anchor_world_frame, apply_mate_value, solve_kinematic_assembly, solve_mate_tree,
 };
 pub use nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 pub use occurrence::{

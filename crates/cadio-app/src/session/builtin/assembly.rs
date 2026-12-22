@@ -629,7 +629,7 @@ pub(super) fn mates(commands: &mut Vec<Command>) {
             None,
             |ctx, params| {
                 let mate = params.to_mate();
-                let _solved = ctx
+                let solved = ctx
                     .session
                     .add_mate(mate.clone())
                     .map_err(CommandError::Refused)?;
@@ -639,9 +639,35 @@ pub(super) fn mates(commands: &mut Vec<Command>) {
                     .iter()
                     .find(|m| m.id == mate.id)
                     .unwrap_or(&mate);
-                mate_entry_info(ctx.session, stored).ok_or_else(|| {
-                    CommandError::Refused(format!("failed to observe solved mate `{}`", mate.id))
-                })
+                if let Some(info) = mate_entry_info(ctx.session, stored) {
+                    Ok(info)
+                } else {
+                    let placed = ctx
+                        .session
+                        .features()
+                        .iter()
+                        .find(|feature| feature.id == stored.child.entity)
+                        .map(|feature| feature.placement.to_occurrence_placement())
+                        .unwrap_or_default();
+                    Ok(MateEntryInfo {
+                        id: stored.id.clone(),
+                        parent_entity: solved.parent_entity,
+                        child_entity: solved.child_entity,
+                        parent: stored.parent.clone(),
+                        child: stored.child.clone(),
+                        kind: solved.kind.clone(),
+                        dof: solved.dof,
+                        scalar_value: solved.kind.scalar_value(),
+                        solved_placement: MatePlacementInfo {
+                            x: placed.x,
+                            y: placed.y,
+                            z: placed.z,
+                            spin: placed.spin,
+                            tilt: placed.tilt,
+                            roll: placed.roll,
+                        },
+                    })
+                }
             },
         )
         .recorded()

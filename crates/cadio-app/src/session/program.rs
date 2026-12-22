@@ -968,7 +968,16 @@ pub(super) fn replay_traced(
         resolved.bindings,
     );
 
+    session.set_defer_mate_solve(true);
     for record in &mut resolved.document.program {
+        if record.command != cadio_model::commands::MATE && session.has_pending_deferred_mates() {
+            session
+                .flush_deferred_mates()
+                .map_err(|message| ProgramError::Refused {
+                    record: record.id.clone(),
+                    message,
+                })?;
+        }
         replay_record(registry, &mut session, &ui, record)?;
         // A source selector can be a face index. Bind it against this edit's own inputs,
         // before later edits change the result or the index is mistaken for a cell ID.
@@ -976,6 +985,15 @@ pub(super) fn replay_traced(
             session.record_cut_faces(record);
         }
         completed(record);
+    }
+    session.set_defer_mate_solve(false);
+    if session.has_pending_deferred_mates() {
+        session
+            .flush_deferred_mates()
+            .map_err(|message| ProgramError::Refused {
+                record: "mates".into(),
+                message,
+            })?;
     }
     session.apply_persisted_custom_feature_suppressions();
     if session.location.pinned {

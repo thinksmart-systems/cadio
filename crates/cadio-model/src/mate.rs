@@ -12,6 +12,9 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
+mod kinematics;
+pub use kinematics::solve_kinematic_assembly;
+
 use crate::geometry::Vector3;
 use crate::occurrence::OccurrencePlacement;
 
@@ -154,6 +157,12 @@ pub enum MateKind {
         #[serde(default)]
         offset: f64,
     },
+    /// Undriven coaxial revolute (pin/hinge) joint whose rotation angle is solved by the
+    /// kinematic solver.
+    FreeRevolute,
+    /// Undriven coaxial prismatic (slider) joint whose axial offset is solved by the
+    /// kinematic solver.
+    FreeSlider,
 }
 
 /// Shadow wire enum using empty struct variants so `deny_unknown_fields` rejects extra keys
@@ -185,6 +194,8 @@ enum MateKindWire {
         #[serde(default)]
         offset: f64,
     },
+    FreeRevolute {},
+    FreeSlider {},
 }
 
 impl<'de> Deserialize<'de> for MateKind {
@@ -202,6 +213,8 @@ impl<'de> Deserialize<'de> for MateKind {
             MateKindWire::Fastened { offset, angles } => Ok(MateKind::Fastened { offset, angles }),
             MateKindWire::Revolute { angle } => Ok(MateKind::Revolute { angle }),
             MateKindWire::Slider { offset } => Ok(MateKind::Slider { offset }),
+            MateKindWire::FreeRevolute {} => Ok(MateKind::FreeRevolute),
+            MateKindWire::FreeSlider {} => Ok(MateKind::FreeSlider),
         }
     }
 }
@@ -219,7 +232,15 @@ impl MateKind {
             MateKind::Fastened { .. } => "fastened",
             MateKind::Revolute { .. } => "revolute",
             MateKind::Slider { .. } => "slider",
+            MateKind::FreeRevolute => "free_revolute",
+            MateKind::FreeSlider => "free_slider",
         }
+    }
+
+    /// Return `true` when this mate represents an undriven kinematic joint (`free_revolute`
+    /// or `free_slider`) whose DOF is determined by closed-loop kinematic constraints.
+    pub fn is_free(&self) -> bool {
+        matches!(self, MateKind::FreeRevolute | MateKind::FreeSlider)
     }
 
     /// Return the scalar parameter of this mate kind if it is scalar-driven.
@@ -233,7 +254,9 @@ impl MateKind {
             | MateKind::Concentric
             | MateKind::Parallel
             | MateKind::Perpendicular
-            | MateKind::Fastened { .. } => None,
+            | MateKind::Fastened { .. }
+            | MateKind::FreeRevolute
+            | MateKind::FreeSlider => None,
         }
     }
 
@@ -260,7 +283,9 @@ impl MateKind {
             MateKind::Coincident
             | MateKind::Concentric
             | MateKind::Parallel
-            | MateKind::Perpendicular => Ok(()),
+            | MateKind::Perpendicular
+            | MateKind::FreeRevolute
+            | MateKind::FreeSlider => Ok(()),
             MateKind::Distance { value } => {
                 if value.is_finite() {
                     Ok(())
@@ -419,6 +444,10 @@ pub enum MateError {
     },
     /// Attempted to set a scalar value on a non-scalar mate kind.
     NonScalarKind { kind: String },
+    /// A closed kinematic loop has no real geometric solution (e.g. rod too short to reach).
+    Unsolvable { reason: String },
+    /// Conflicting or over-constrained mates cannot be satisfied simultaneously.
+    OverConstrained { reason: String },
 }
 
 impl fmt::Display for MateError {
@@ -443,6 +472,12 @@ impl fmt::Display for MateError {
             ),
             MateError::NonScalarKind { kind } => {
                 write!(f, "mate kind `{kind}` does not accept a scalar value")
+            }
+            MateError::Unsolvable { reason } => {
+                write!(f, "kinematic loop is unsolvable: {reason}")
+            }
+            MateError::OverConstrained { reason } => {
+                write!(f, "assembly mates are over-constrained: {reason}")
             }
         }
     }
@@ -693,6 +728,47 @@ fn solve_single_mate(
             (target, dof)
         }
         MateKind::Slider { offset } => {
+            let rel = RigidTransform {
+                rot: IDENTITY_ROT,
+                trans: [0.0, 0.0, offset],
+            };
+            let target = parent_world.compose(rel);
+            let dof = MateDofKind::Slider {
+                axis_origin: parent_world.trans,
+                axis_dir: [p_n.x, p_n.y, p_n.z],
+                offset,
+            };
+            (target, dof)
+        }
+        MateKind::FreeRevolute => {
+            let align = minimal_rotation(c0_n, p_n);
+            let aligned_u = Vector3::new(
+                align[0][0] * child_base_world.rot[0][0]
+                    + align[0][1] * child_base_world.rot[1][0]
+                    + align[0][2] * child_base_world.rot[2][0],
+                align[1][0] * child_base_world.rot[0][0]
+                    + align[1][1] * child_base_world.rot[1][0]
+                    + align[1][2] * child_base_world.rot[2][0],
+                align[2][0] * child_base_world.rot[0][0]
+                    + align[2][1] * child_base_world.rot[1][0]
+                    + align[2][2] * child_base_world.rot[2][0],
+            );
+            let p_v = col(&parent_world.rot, 1);
+            let angle = clean_zero(aligned_u.dot(p_v).atan2(aligned_u.dot(p_u)).to_degrees());
+            let rel = RigidTransform {
+                rot: rotation_matrix(angle, 0.0, 0.0),
+                trans: [0.0, 0.0, 0.0],
+            };
+            let target = parent_world.compose(rel);
+            let dof = MateDofKind::Revolute {
+                axis_origin: parent_world.trans,
+                axis_dir: [p_n.x, p_n.y, p_n.z],
+                angle,
+            };
+            (target, dof)
+        }
+        MateKind::FreeSlider => {
+            let offset = clean_zero((c0_origin - p_origin).dot(p_n));
             let rel = RigidTransform {
                 rot: IDENTITY_ROT,
                 trans: [0.0, 0.0, offset],
