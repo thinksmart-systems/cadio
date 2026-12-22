@@ -12,6 +12,7 @@ mod agent_presence;
 mod agent_window;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod agent_window_coedit;
+mod bench_manifest;
 mod capability_report;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod channel_equivalence;

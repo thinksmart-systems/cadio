@@ -1,4 +1,77 @@
-# Cadio Agent Benchmark Harness
+# Cadio 30-Task Frozen Agent Benchmark & Scorer
 
-- **Offline CI gate (zero live LLM API calls)**: `crates/cadio-app/tests/agent/headless_diagnostics.rs` (`just test-agent`) replays deterministic MCP sessions against `nema17_bracket`, `flanged_coupling`, `enclosure_shell`, and `bolted_flange`, asserting exact closed-form volume, valid topology, `observe.facts`, `observe.lint`, zero-GPU `view.capture`, and MCP turn/byte budgets.
-- **Opt-in live-LLM driver (manual / non-CI)**: `scripts/agent-bench/eval_live.py` drives `cadio mcp --headless` with a live LLM provider to measure Pass@1, Pass@3, tool turns, and token cost against the same closed-form verifier. Never invoked by CI.
+This harness implements the Weeks 3–4 repeatable evaluation contract from
+[`docs/product/roadmap.md`](../../docs/product/roadmap.md#weeks-34--compare-repeatable-outcomes).
+
+## Frozen Manifest (`tasks.json`)
+
+`scripts/agent-bench/tasks.json` (`schema_version: "agent-bench-v1"`) freezes **30 tasks**
+across three equal groups of 10, with reserved `unseen` variants and explicit negative /
+infeasible controls in every group:
+
+| Group | Total | `dev` | `unseen` | Nominal | Negative controls | Fixtures referenced |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `new_part` | 10 | 7 | 3 | 8 | 2 | Constructed from scratch via typed MCP commands |
+| `existing_edit` | 10 | 7 | 3 | 8 | 2 | `examples/verified-edits/pcb_enclosure.cadio`, `examples/benchmarks/enclosure_shell.cadio`, `examples/gallery/{motor_plate,heatsink_housing,stepped_shaft,bolted_flange,l_bracket}.cadio` |
+| `step_local_edit` | 10 | 7 | 3 | 8 | 2 | `fixtures/exchange/{trimmed-bspline-cap,trimmed-bspline-window,bored-bspline-cap,shared-equator,assembly-two-plates}.step` |
+| **Total** | **30** | **21** | **9** | **24** | **6** | |
+
+### Task Schema
+
+Each entry in `tasks.json` declares:
+- `id`, `group` (`new_part` | `existing_edit` | `step_local_edit`), `split` (`dev` | `unseen`), `expect_refusal` (`bool`), `title`, `prompt`
+- `fixture_path`: repository-relative `.cadio` or `.step` fixture (`null` for `new_part`)
+- `setup_actions` and `reference_actions`: deterministic offline replay commands (`$FIXTURE` resolves to `fixture_path`)
+- `oracle`:
+  - Nominal tasks: `expected_volume`, `volume_tolerance`, `expected_bodies`, `require_lint_clean`, optional `expected_bore_diameters`, `require_reopen_survival`, `require_step_readback`
+  - Negative controls: `expected_refusal_kinds`, `preserve_volume`, `volume_tolerance`, `expected_bodies`, `require_lint_clean`
+
+## Offline Verification vs Live Trials
+
+Offline replay is kept strictly separate from live LLM trials:
+
+1. **Offline CI & deterministic replay (zero LLM API calls, zero network)**:
+   - `scripts/agent-bench/scorer.py` replays all 30 tasks against `cadio mcp --headless --raw-tools`,
+     checking closed-form volume, `observe.facts`, `observe.lint`, `.cadio` save/reopen survival,
+     independent STEP export + fresh-session readback, and negative-control refusals.
+   - `scripts/tests/test_agent_bench.py` verifies manifest integrity, denominator retention for
+     timeouts/refusals/missing checks, channel separation (`gui`, `typed`, `mixed`), and
+     **zero false passes** on planted-defect controls.
+   - `crates/cadio-app/tests/agent/bench_manifest.rs` (`just test-agent`) validates `tasks.json`
+     and replays representative tasks + negative controls in Rust.
+
+   ```bash
+   # Validate manifest only
+   python3 scripts/agent-bench/scorer.py --mode validate-manifest
+
+   # Run full 30-task deterministic offline verification
+   CADIO_BIN=~/.cache/cadio-target/debug/cadio \
+     python3 scripts/agent-bench/scorer.py \
+       --mode offline-replay --channel typed \
+       --json-out /tmp/agent-bench-30.json --md-out /tmp/agent-bench-30.md
+
+   # Run offline Python unit & planted-defect tests
+   python3 -m unittest scripts/tests/test_agent_bench.py
+   ```
+
+2. **Opt-in live-LLM driver (manual / non-CI)**:
+   - `scripts/agent-bench/eval_live.py` requires **both** `--i-accept-live-api-spend` and a
+     positive `--max-budget-usd` cap, plus `OPENAI_API_KEY`. It never runs in CI.
+   - Emits the exact same `agent-bench-scorecard-v1` JSON + Markdown scorecard as `scorer.py`,
+     separated by channel (`gui`, `typed`, `mixed`).
+
+   ```bash
+   CADIO_BIN=~/.cache/cadio-target/debug/cadio \
+   OPENAI_API_KEY=... \
+   python3 scripts/agent-bench/eval_live.py \
+     --i-accept-live-api-spend --max-budget-usd 5.0 \
+     --model gpt-5.4 --channel typed --split dev --trials 3
+   ```
+
+## Scorecard Invariants
+
+- **Fixed denominator**: Timeouts, refusals, unexecuted tasks, and missing checks are always
+  retained in the 30-task denominator; a producer cannot inflate its score by dropping hard cases.
+- **Channel separation**: `gui`, `typed`, and `mixed` channels are scored separately in `by_channel`.
+- **Zero false passes**: An unrefused negative control or an accepted planted defect increments
+  `false_passes` and exits non-zero.
