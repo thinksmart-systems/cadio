@@ -814,3 +814,32 @@ fn wave13_validation_glyphs_anchors_and_persisted_projected_circle() {
         );
     }
 }
+
+#[test]
+fn explicit_lines_angle_residual_uses_explicit_endpoints_not_contour_segments() {
+    let mut pts = vec![
+        Point2::new(0.0, 0.0),
+        Point2::new(1.0, 0.0),
+        Point2::new(0.0, 1.0),
+        Point2::new(0.0, 2.0),
+    ];
+    let mut arcs = Vec::new();
+    let lines = [[0, 1], [2, 3]];
+    let constraints = [SketchConstraint::new(ConstraintKind::Angle {
+        a: 0,
+        b: 1,
+        value: 90.0,
+    })];
+    let report = solve_mixed_system2(
+        &mut pts,
+        &mut arcs,
+        Some(&lines),
+        &[],
+        &constraints,
+        &[],
+        None,
+        &cadio_kernel::constraint::SolveOptions::default(),
+    );
+    assert_eq!(report.status, ConstraintStatus::UnderConstrained(7));
+    assert!(report.residual < 1e-9, "unexpected residual: {report:?}");
+}

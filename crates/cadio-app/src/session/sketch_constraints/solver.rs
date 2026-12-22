@@ -136,9 +136,9 @@ pub fn solve_mixed_system2(
     // Warm-start the nonlinear solve without moving external anchors.
     let mut last_finite_pts = points.to_vec();
     let mut last_finite_arcs = arcs.to_vec();
-    if !constraints.is_empty() {
+    if !constraints.is_empty() && explicit_lines.is_none() {
         for _ in 0..16 {
-            let err = max_constraint_residual(points, arcs, constraints);
+            let err = max_constraint_residual(points, arcs, constraints, explicit_lines);
             if !err.is_finite() || err < EARLY_STOP_TOL {
                 had_non_finite |= !err.is_finite();
                 break;
@@ -609,7 +609,7 @@ pub fn solve_mixed_system2(
         }
     }
 
-    let model_residual = max_constraint_residual(points, arcs, constraints);
+    let model_residual = max_constraint_residual(points, arcs, constraints, explicit_lines);
     let residual = if model_residual.is_finite() {
         model_residual.max(kernel_report.residual)
     } else {
