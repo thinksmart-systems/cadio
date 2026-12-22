@@ -115,6 +115,29 @@ class AgentBenchTimeoutTests(unittest.TestCase):
                 cmd_override=hang_cmd,
             )
 
+    def test_run_offline_task_catches_crashing_subprocess_and_emits_failed_record(self) -> None:
+        manifest = scorer.load_manifest()
+        task = manifest["tasks"][0]
+        rec = scorer.run_offline_task(
+            task=task,
+            cadio_bin=sys.executable,
+            repo_root=REPO_ROOT,
+            channel="typed",
+            attempt=1,
+            timeout_sec=5.0,
+            cmd_override=[sys.executable, "-c", "import sys; sys.exit(1)"],
+        )
+        self.assertEqual(rec["status"], "subprocess_error")
+        self.assertFalse(rec["passed"])
+        self.assertTrue(rec["missing_check"])
+        self.assertFalse(rec["false_pass"])
+        self.assertFalse(rec["reopen_survived"])
+        self.assertFalse(rec["independent_readback_ok"])
+        report = scorer.score_trials(manifest, [rec], mode="offline_replay")
+        self.assertEqual(report["overall"]["scheduled"], 30)
+        self.assertEqual(report["overall"]["pass_at_1_count"], 0)
+        self.assertEqual(report["overall"]["missing_checks"], 30)
+
 
 class AgentBenchScorerTests(unittest.TestCase):
     def setUp(self) -> None:

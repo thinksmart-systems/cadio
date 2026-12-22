@@ -539,6 +539,7 @@ def run_offline_task(
     channel: str = "typed",
     attempt: int = 1,
     timeout_sec: float = 120.0,
+    cmd_override: list[str] | None = None,
 ) -> dict[str, Any]:
     """Execute one task's deterministic offline reference actions and verify its oracle."""
     work_dir = Path(tempfile.mkdtemp(prefix=f"cadio-bench-{task['id']}-"))
@@ -548,7 +549,7 @@ def run_offline_task(
     start = time.perf_counter()
     client: McpClient | None = None
     try:
-        client = McpClient(cadio_bin, allow_paths, timeout_sec=timeout_sec)
+        client = McpClient(cadio_bin, allow_paths, timeout_sec=timeout_sec, cmd_override=cmd_override)
         for action in task.get("setup_actions") or []:
             is_err, sc, _ = client.call_tool(
                 action["tool"], _substitute_args(action.get("args") or {}, fixture_abs)
@@ -617,6 +618,26 @@ def run_offline_task(
             "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
             "human_interventions": 0,
             "elapsed_ms": round(elapsed_ms, 2),
+            "checks": {},
+        }
+    except (RuntimeError, BrokenPipeError, OSError) as exc:
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        return {
+            "task_id": task["id"],
+            "channel": channel,
+            "attempt": attempt,
+            "status": "subprocess_error",
+            "passed": False,
+            "timed_out": False,
+            "refused": False,
+            "correct_refusal": False,
+            "false_pass": False,
+            "missing_check": True,
+            "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+            "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+            "human_interventions": 0,
+            "elapsed_ms": round(elapsed_ms, 2),
+            "error": str(exc),
             "checks": {},
         }
     finally:
