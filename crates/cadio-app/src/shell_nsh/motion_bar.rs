@@ -240,7 +240,6 @@ fn apply_target_value(
     let kind = target.kind;
     let name = target.name.clone();
     let ok = w.viewport_event(|wb| {
-        wb.end_task_preview();
         let fast = match kind {
             MotionKind::Param => {
                 let fast = wb
@@ -269,8 +268,8 @@ fn apply_target_value(
                 fast
             }
         };
-        if fast && save_recovery {
-            wb.save_active_recovery();
+        if fast {
+            wb.finish_fast_motion_edit(save_recovery);
         }
         if check_clash && let Ok(outcome) = wb.call("observe.clash", json!({ "highlight": false }))
         {
