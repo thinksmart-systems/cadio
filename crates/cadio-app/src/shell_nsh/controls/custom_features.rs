@@ -25,11 +25,11 @@ pub(super) fn tree_entries(
         .border_l(px(1.))
         .border_color(crate::theme::nsh::border);
 
-    let (internal_operands, visible_rows): (Vec<_>, Vec<_>) =
-        rows.into_iter().partition(|r| r.internal_operand);
     let expanded_keys = expanded.get();
 
     if instances.is_empty() {
+        let (internal_operands, visible_rows): (Vec<_>, Vec<_>) =
+            rows.into_iter().partition(|r| r.internal_operand);
         for feature in visible_rows {
             rail = rail.child(assembly_browser::feature(w, feature));
         }
@@ -48,6 +48,12 @@ pub(super) fn tree_entries(
             owner_of.insert(member.clone(), idx);
         }
     }
+
+    // Preserve rows owned by a custom feature so suppressing the instance keeps its
+    // grouped header and unsuppress toggle visible in the tree.
+    let (internal_operands, visible_rows): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|r| r.internal_operand && !owner_of.contains_key(&r.id));
 
     let mut member_rows: Vec<Vec<assembly_browser::FeatureRow>> = vec![Vec::new(); instances.len()];
     let mut order: Vec<Entry> = Vec::new();
