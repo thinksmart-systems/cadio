@@ -233,6 +233,14 @@ class AgentBenchScorerTests(unittest.TestCase):
                 [_passing_record(t0, channel="typed", attempt=1), _passing_record(t0, channel="typed", attempt=1)],
             )
 
+        # False pass on attempt 4 must STILL be counted in false_passes even though Pass@3 ignores attempt 4.
+        neg = next(t for t in self.manifest["tasks"] if t["expect_refusal"])
+        neg_fp = _passing_record(neg, channel="typed", attempt=4)
+        neg_fp.update({"refused": False, "correct_refusal": False, "false_pass": True, "passed": False, "status": "false_pass"})
+        fp_report = scorer.score_trials(self.manifest, [neg_fp], mode="live_trial")
+        self.assertEqual(fp_report["overall"]["false_passes"], 1)
+        self.assertEqual(fp_report["overall"]["pass_at_3_count"], 0)
+
     def test_channel_separation_scores_gui_typed_mixed_independently(self) -> None:
         records = [
             _passing_record(self.manifest["tasks"][0], channel="gui", elapsed_ms=500.0),

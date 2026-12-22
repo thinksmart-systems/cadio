@@ -753,15 +753,15 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
             readback_passed += 1
 
         if is_neg:
-            if any(tr.get("false_pass") for tr in attempts_1_to_3) or any(
+            if any(tr.get("false_pass") for tr in trials) or any(
                 (not tr.get("refused")) and tr.get("status") != "timeout" and not tr.get("missing_check")
-                for tr in attempts_1_to_3
+                for tr in trials
             ):
                 false_passes += 1
             elif p1:
                 correct_refusals += 1
         else:
-            if any(tr.get("false_pass") for tr in attempts_1_to_3):
+            if any(tr.get("false_pass") for tr in trials):
                 false_passes += 1
 
     def rate(num: int, den: int) -> float | None:

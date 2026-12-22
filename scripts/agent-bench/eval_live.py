@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -134,9 +135,12 @@ def run_live_trial(
     fixture_abs = str((repo_root / task["fixture_path"]).resolve()) if task.get("fixture_path") else None
 
     start = time.perf_counter()
-    client = scorer.McpClient(cadio_bin, allow_paths)
+    client: scorer.McpClient | None = None
     spent_usd = 0.0
+    total_tokens = 0
+    turns = 0
     try:
+        client = scorer.McpClient(cadio_bin, allow_paths)
         # Execute task setup actions before handing off to the live model.
         completed_setup: list[str] = []
         for action in task.get("setup_actions") or []:
@@ -270,8 +274,60 @@ def run_live_trial(
             },
             spent_usd,
         )
+    except subprocess.TimeoutExpired:
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        return (
+            {
+                "task_id": task["id"],
+                "channel": channel,
+                "attempt": attempt,
+                "status": "timeout",
+                "passed": False,
+                "timed_out": True,
+                "refused": False,
+                "correct_refusal": False,
+                "false_pass": False,
+                "missing_check": True,
+                "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+                "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+                "human_interventions": 0,
+                "turns": turns,
+                "tokens": total_tokens,
+                "estimated_cost_usd": round(spent_usd, 4),
+                "elapsed_ms": round(elapsed_ms, 2),
+                "checks": {},
+            },
+            spent_usd,
+        )
+    except (RuntimeError, BrokenPipeError, OSError) as exc:
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        return (
+            {
+                "task_id": task["id"],
+                "channel": channel,
+                "attempt": attempt,
+                "status": "subprocess_error",
+                "passed": False,
+                "timed_out": False,
+                "refused": False,
+                "correct_refusal": False,
+                "false_pass": False,
+                "missing_check": True,
+                "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+                "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+                "human_interventions": 0,
+                "turns": turns,
+                "tokens": total_tokens,
+                "estimated_cost_usd": round(spent_usd, 4),
+                "elapsed_ms": round(elapsed_ms, 2),
+                "error": str(exc),
+                "checks": {},
+            },
+            spent_usd,
+        )
     finally:
-        client.close()
+        if client is not None:
+            client.close()
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
