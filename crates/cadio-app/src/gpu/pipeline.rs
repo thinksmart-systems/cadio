@@ -204,6 +204,99 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let transmission = transmission::TransmissionPipeline::new(device);
+        let transmissive_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cadio transmissive"),
+            bind_group_layouts: &[Some(&bind_group_layout), Some(transmission.sample_layout())],
+            immediate_size: 0,
+        });
+        let surface_transmissive = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cadio surface transmissive"),
+            layout: Some(&transmissive_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_surface"),
+                compilation_options: Default::default(),
+                buffers: &[Some(VERTEX_LAYOUT)],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_transmissive"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: SCENE_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: cull,
+                front_face: wgpu::FrontFace::Ccw,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 5,
+                    slope_scale: 2.5,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
+        let surface_transmissive_section =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("cadio surface transmissive section"),
+                layout: Some(&transmissive_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_surface"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(VERTEX_LAYOUT)],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_transmissive_section"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: SCENE_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: 5,
+                        slope_scale: 2.5,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            });
         // The edge pass: the body's own lines, drawn into the same colour and depth as the
         // faces. An edge behind a wall is hidden by the same test that hides one wall behind
         // another, so nothing has to decide *which* face a line belongs to — which is what the
@@ -962,6 +1055,8 @@ impl Renderer {
             queue: queue.clone(),
             surface,
             surface_section,
+            surface_transmissive,
+            surface_transmissive_section,
             section_stencil,
             section_cap,
             studio_backdrop,
@@ -997,6 +1092,9 @@ impl Renderer {
             frame_readback: std::cell::RefCell::new(None),
             presentation: Presentation::new(device, &targets, &uniforms),
             targets,
+            transmission,
+            transmission_targets: std::cell::RefCell::new(None),
+            transmission_passes: std::cell::Cell::new(0),
             capture_target: std::cell::OnceCell::new(),
             pick_passes: std::cell::Cell::new(0),
             uniforms,
@@ -1028,6 +1126,7 @@ impl Renderer {
         self.width = width;
         self.height = height;
         self.targets = Targets::new(&self.device, width, height);
+        self.transmission_targets.get_mut().take();
         self.presentation
             .set_source(&self.device, &self.targets, &self.uniforms);
         self.capture_target.take();

@@ -33,6 +33,8 @@ pub const PBR_MAX_DYNAMIC_PACKS: usize = (PBR_MAX_LAYERS as usize) - BUILTIN_TEX
 pub const FLAG_TEXTURED: u32 = 1 << 0;
 /// Flag bit: normal map uses DirectX Y-down convention (e.g. Comfy Tatami, AmbientCG NormalDX).
 pub const FLAG_FLIP_NORMAL_Y: u32 = 1 << 1;
+/// Flag bit: thin-walled dielectric sheet (minimal refraction bending and volume absorption).
+pub const FLAG_THIN_WALLED: u32 = 1 << 2;
 
 /// Optional `material.json` manifest placed alongside external PBR texture maps.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -91,13 +93,15 @@ impl PbrTexturePack {
                 self.ao_strength.clamp(0.0, 1.0),
             ],
             layer_flags: [layer, flags, 0, 0],
+            transmission_params: [0.0, 1.5, 0.0, 0.04],
+            attenuation: [1.0, 1.0, 1.0, 1000.0],
         }
     }
 }
 
-/// GPU-side uniform descriptor for one material slot (48 bytes, std140-aligned).
+/// GPU-side storage descriptor for one material slot (80 bytes, 16-byte aligned).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PbrMaterialGpu {
     /// Linear base tint RGB (`[1,1,1]` when textured) + roughness / roughness scale in A.
     pub base_color_roughness: [f32; 4],
@@ -105,6 +109,29 @@ pub struct PbrMaterialGpu {
     pub params: [f32; 4],
     /// `[texture_layer, flags, 0, 0]`.
     pub layer_flags: [u32; 4],
+    /// `[transmission, ior, coat, coat_roughness]`.
+    pub transmission_params: [f32; 4],
+    /// `[attenuation_r, attenuation_g, attenuation_b, attenuation_distance_mm]`.
+    pub attenuation: [f32; 4],
+}
+
+impl Default for PbrMaterialGpu {
+    fn default() -> Self {
+        Self {
+            base_color_roughness: [0.0; 4],
+            params: [0.0; 4],
+            layer_flags: [0; 4],
+            transmission_params: [0.0, 1.5, 0.0, 0.04],
+            attenuation: [1.0, 1.0, 1.0, 1000.0],
+        }
+    }
+}
+
+impl PbrMaterialGpu {
+    /// Whether this GPU material slot uses screen-space dielectric transmission.
+    pub(crate) fn is_transmissive(&self) -> bool {
+        self.transmission_params[0] > 0.01
+    }
 }
 
 /// Manages the GPU PBR texture arrays, sampler, storage tables, and dynamic external packs.
@@ -269,10 +296,7 @@ impl PbrLibrary {
     /// Update global material slot 0 from a built-in preset.
     pub(crate) fn set_global_preset(&mut self, preset: MaterialPreset) {
         let gpu = preset.gpu_material();
-        if self.table.materials[0].base_color_roughness != gpu.base_color_roughness
-            || self.table.materials[0].params != gpu.params
-            || self.table.materials[0].layer_flags != gpu.layer_flags
-        {
+        if self.table.materials[0] != gpu {
             self.table.materials[0] = gpu;
             self.dirty = true;
         }
@@ -436,6 +460,11 @@ impl PbrLibrary {
                     .get(slot as usize)
                     .is_some_and(|m| (m.layer_flags[1] & FLAG_TEXTURED) != 0)
         })
+    }
+
+    /// Whether the 1-based entity index resolves to a transmissive material (`transmission > 0.01`).
+    pub(crate) fn is_entity_transmissive(&self, entity_index: u32) -> bool {
+        self.table.is_entity_transmissive(entity_index)
     }
 
     pub(crate) fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
@@ -1158,7 +1187,7 @@ mod tests {
 
     #[test]
     fn material_preset_roundtrips_and_wgsl_layout_matches() {
-        assert_eq!(std::mem::size_of::<PbrMaterialGpu>(), 48);
+        assert_eq!(std::mem::size_of::<PbrMaterialGpu>(), 80);
         assert_eq!(std::mem::size_of::<PbrGlobals>(), 16);
         for &preset in MaterialPreset::ALL {
             assert_eq!(MaterialPreset::parse(preset.as_str()), Some(preset));

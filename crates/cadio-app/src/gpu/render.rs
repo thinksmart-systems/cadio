@@ -66,6 +66,7 @@ impl Renderer {
     ) -> Mesh {
         let mut vertices: Vec<Vertex> = Vec::new();
         let mut section_parts: Vec<SectionPartRange> = Vec::new();
+        let mut entity_ranges: Vec<EntityMeshRange> = Vec::new();
         for (visible, entity) in scene.iter().filter(|entity| drawn(entity)).enumerate() {
             let visible = visible as u32;
             let start = vertices.len();
@@ -81,8 +82,12 @@ impl Renderer {
                 let segments = band.segments(camera, viewport);
                 push_band(&mut vertices, band, pack(visible, owner), segments);
             }
+            let (part_min, part_max) = if vertices.len() > start {
+                mesh_bounds(&vertices[start..])
+            } else {
+                ([0.0; 3], [0.0; 3])
+            };
             if entity.closed && vertices.len() > start {
-                let (part_min, part_max) = mesh_bounds(&vertices[start..]);
                 section_parts.push(SectionPartRange {
                     start: start as u32,
                     count: (vertices.len() - start) as u32,
@@ -105,7 +110,20 @@ impl Renderer {
                     }
                 }
             }
+            entity_ranges.push(EntityMeshRange {
+                visible,
+                face_start: start as u32,
+                face_count: (vertices.len() - start) as u32,
+                edge_start: 0,
+                edge_count: 0,
+                center: [
+                    0.5 * (part_min[0] + part_max[0]),
+                    0.5 * (part_min[1] + part_max[1]),
+                    0.5 * (part_min[2] + part_max[2]),
+                ],
+            });
         }
+        let reference_start = vertices.len() as u32;
         if reference {
             studio::motor(&mut vertices);
         }
@@ -149,7 +167,8 @@ impl Renderer {
         // line carries both the identity of the face it bounds and its own edge identity.
         let mut edge_vertices: Vec<Vertex> = Vec::new();
         for (visible, entity) in scene.iter().filter(|entity| drawn(entity)).enumerate() {
-            let visible = visible as u32;
+            let edge_start = edge_vertices.len() as u32;
+            let visible_u32 = visible as u32;
             // The lines are the model's own edges, sampled from the projection: a circle stays a
             // circle at any zoom. There is deliberately no fallback that synthesises them from the
             // faces' polygon boundaries — that fallback drew a cap's rim as its fifty-point ring
@@ -163,9 +182,13 @@ impl Renderer {
                 push_line(
                     &mut edge_vertices,
                     &points,
-                    pack(visible, owner),
-                    pack(visible, index),
+                    pack(visible_u32, owner),
+                    pack(visible_u32, index),
                 );
+            }
+            if let Some(range) = entity_ranges.get_mut(visible) {
+                range.edge_start = edge_start;
+                range.edge_count = (edge_vertices.len() as u32) - edge_start;
             }
         }
         let edge_count = edge_vertices.len() as u32;
@@ -187,6 +210,8 @@ impl Renderer {
             shadows,
             ground_catcher,
             section_parts,
+            entity_ranges,
+            reference_start,
         }
     }
 
@@ -333,6 +358,11 @@ impl Renderer {
     /// How many identity passes have been read back for picking.
     pub fn pick_passes(&self) -> u64 {
         self.pick_passes.get()
+    }
+
+    /// How many 2-pass screen-space transmission frames have been encoded (0 for pure opaque scenes).
+    pub fn transmission_passes(&self) -> u64 {
+        self.transmission_passes.get()
     }
 
     /// The identity a pick packs: the drawn entity's index and the face inside it.
@@ -627,7 +657,12 @@ impl Renderer {
         pass.draw(0..mesh.count, 0..1);
     }
 
-    fn encode_shadow_map(&self, mesh: &Mesh, encoder: &mut wgpu::CommandEncoder) {
+    fn encode_shadow_map(
+        &self,
+        mesh: &Mesh,
+        opaque_ranges: Option<&[EntityMeshRange]>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("cadio shadow map"),
             color_attachments: &[],
@@ -646,7 +681,21 @@ impl Renderer {
         pass.set_pipeline(&self.shadow_map);
         pass.set_bind_group(0, &self.shadow_bind_group, &[]);
         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-        pass.draw(0..mesh.count, 0..1);
+        if let Some(ranges) = opaque_ranges {
+            for range in ranges {
+                if range.face_count > 0 {
+                    pass.draw(
+                        range.face_start..(range.face_start + range.face_count),
+                        0..1,
+                    );
+                }
+            }
+            if mesh.count > mesh.reference_start {
+                pass.draw(mesh.reference_start..mesh.count, 0..1);
+            }
+        } else {
+            pass.draw(0..mesh.count, 0..1);
+        }
     }
 
     fn encode_scene(
@@ -662,14 +711,37 @@ impl Renderer {
             bytemuck::bytes_of(&self.uniforms(mesh, view_projection)),
         );
 
-        if self.studio_shadows(mesh) {
-            self.encode_ids(mesh, encoder);
-            self.encode_shadow_map(mesh, encoder);
-        }
         let ghost = self.ghost.get();
         let faces = self.faces.get();
         let edges_on = self.edges_on.get();
         let section_active = self.section_active();
+
+        let mut opaque_ranges: Vec<EntityMeshRange> = Vec::new();
+        let mut transmissive_ranges: Vec<EntityMeshRange> = Vec::new();
+        if mesh.count > 0 && !ghost && faces {
+            let pbr = self.pbr.borrow();
+            for &range in &mesh.entity_ranges {
+                if pbr.is_entity_transmissive(range.visible + 1) {
+                    transmissive_ranges.push(range);
+                } else {
+                    opaque_ranges.push(range);
+                }
+            }
+        }
+        let use_transmission = !transmissive_ranges.is_empty();
+
+        if self.studio_shadows(mesh) {
+            self.encode_ids(mesh, encoder);
+            self.encode_shadow_map(
+                mesh,
+                if use_transmission {
+                    Some(&opaque_ranges)
+                } else {
+                    None
+                },
+                encoder,
+            );
+        }
         let mut active_section_parts: Vec<SectionPartRange> = Vec::new();
         if section_active && mesh.count > 0 && !ghost && faces {
             let plane = self.section_plane.get();
@@ -712,6 +784,21 @@ impl Renderer {
                 !highlights.is_empty(),
             )
         };
+
+        if use_transmission {
+            self.encode_scene_two_pass(
+                mesh,
+                &opaque_ranges,
+                &mut transmissive_ranges,
+                &active_section_parts,
+                section_active,
+                edges_on,
+                has_face_highlights,
+                has_any_highlights,
+                encoder,
+            );
+            return;
+        }
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -855,6 +942,340 @@ impl Renderer {
                 pass.draw(0..gizmos.sweep_count, 0..1);
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_scene_two_pass(
+        &self,
+        mesh: &Mesh,
+        opaque_ranges: &[EntityMeshRange],
+        transmissive_ranges: &mut [EntityMeshRange],
+        active_section_parts: &[SectionPartRange],
+        section_active: bool,
+        edges_on: bool,
+        has_face_highlights: bool,
+        has_any_highlights: bool,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let studio_pbr = self.studio_pbr_stage(mesh);
+        let eye = self.camera_eye.get();
+        let depth_key = |center: [f32; 3]| -> f32 {
+            if eye[3] > 0.5 {
+                let dx = center[0] - eye[0];
+                let dy = center[1] - eye[1];
+                let dz = center[2] - eye[2];
+                dx * dx + dy * dy + dz * dz
+            } else {
+                -(center[0] * eye[0] + center[1] * eye[1] + center[2] * eye[2])
+            }
+        };
+        // Sort transmissive bodies back-to-front so nearer glass renders cleanly over farther glass.
+        transmissive_ranges.sort_by(|a, b| depth_key(b.center).total_cmp(&depth_key(a.center)));
+
+        // Pass 1: Opaque geometry, opaque section caps, ground shadow, and opaque edges.
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cadio opaque pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.targets.colour,
+                    resolve_target: Some(&self.targets.resolved),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.targets.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let bg = self.bind_group.borrow();
+            if studio_pbr {
+                pass.set_pipeline(&self.studio_backdrop);
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            if !opaque_ranges.is_empty() || mesh.count > mesh.reference_start {
+                pass.set_pipeline(if section_active {
+                    &self.surface_section
+                } else {
+                    &self.surface
+                });
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                for range in opaque_ranges {
+                    if range.face_count > 0 {
+                        pass.draw(
+                            range.face_start..(range.face_start + range.face_count),
+                            0..1,
+                        );
+                    }
+                }
+                if mesh.count > mesh.reference_start {
+                    pass.draw(mesh.reference_start..mesh.count, 0..1);
+                }
+            }
+            if section_active && !active_section_parts.is_empty() {
+                let pbr = self.pbr.borrow();
+                for (idx, part) in active_section_parts.iter().enumerate() {
+                    if pbr.is_entity_transmissive(part.visible + 1) {
+                        continue;
+                    }
+                    pass.set_pipeline(&self.section_stencil);
+                    pass.set_bind_group(0, &*bg, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.draw(part.start..(part.start + part.count), 0..1);
+
+                    let cap_start = (idx as u32) * 6;
+                    pass.set_pipeline(&self.section_cap);
+                    pass.set_stencil_reference(0);
+                    pass.set_bind_group(0, &*bg, &[]);
+                    pass.set_vertex_buffer(0, self.section_cap_buffer.slice(..));
+                    pass.draw(cap_start..(cap_start + 6), 0..1);
+                }
+            }
+            if self.studio_shadows(mesh) {
+                pass.set_pipeline(&self.ground_shadow);
+                pass.set_bind_group(0, &*bg, &[]);
+                let (buf, count) = if studio_pbr {
+                    (&mesh.ground_catcher.0, mesh.ground_catcher.1)
+                } else {
+                    (&mesh.shadows.0, mesh.shadows.1)
+                };
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..count, 0..1);
+            }
+            if edges_on && mesh.edge_count > 0 {
+                pass.set_pipeline(&self.edges);
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.set_vertex_buffer(0, mesh.edges.slice(..));
+                for range in opaque_ranges {
+                    if range.edge_count > 0 {
+                        pass.draw(
+                            range.edge_start..(range.edge_start + range.edge_count),
+                            0..1,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Downsample resolved opaque scene into the 5-level blurred mip chain.
+        {
+            let mut cached = self.transmission_targets.borrow_mut();
+            let needs_create = cached
+                .as_ref()
+                .is_none_or(|t| !t.matches(self.width, self.height));
+            if needs_create {
+                *cached = Some(self.transmission.create_targets(
+                    &self.device,
+                    self.width,
+                    self.height,
+                ));
+            }
+            if let Some(ref trans_targets) = *cached {
+                self.transmission.encode_blur_chain(
+                    encoder,
+                    self.targets.resolved.texture(),
+                    trans_targets,
+                );
+            }
+        }
+
+        // Pass 2: Transmissive bodies sampling the blurred mip chain, plus overlays & gizmos.
+        // When multiple transmissive bodies exist, refresh the resolved mip chain between
+        // back-to-front layers (up to 8 layers) so nearer glass refracts and preserves farther
+        // transmissive bodies' tint, blur, and reflections instead of overwriting them.
+        const MAX_LAYERED_TRANSMISSION_REFRESHES: usize = 8;
+        let split_count = transmissive_ranges
+            .len()
+            .saturating_sub(1)
+            .min(MAX_LAYERED_TRANSMISSION_REFRESHES);
+        for range in &transmissive_ranges[..split_count] {
+            if range.face_count == 0 {
+                continue;
+            }
+            {
+                let trans_targets = self.transmission_targets.borrow();
+                let Some(ref trans_targets) = *trans_targets else {
+                    return;
+                };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("cadio transmissive layer pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.targets.colour,
+                        resolve_target: Some(&self.targets.resolved),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.targets.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let bg = self.bind_group.borrow();
+                pass.set_pipeline(if section_active {
+                    &self.surface_transmissive_section
+                } else {
+                    &self.surface_transmissive
+                });
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.set_bind_group(1, trans_targets.sample_bind_group(), &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.draw(
+                    range.face_start..(range.face_start + range.face_count),
+                    0..1,
+                );
+            }
+            if let Some(ref trans_targets) = *self.transmission_targets.borrow() {
+                self.transmission.encode_blur_chain(
+                    encoder,
+                    self.targets.resolved.texture(),
+                    trans_targets,
+                );
+            }
+        }
+        {
+            let trans_targets = self.transmission_targets.borrow();
+            let Some(ref trans_targets) = *trans_targets else {
+                return;
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cadio transmissive pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.targets.colour,
+                    resolve_target: Some(&self.targets.resolved),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Discard,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.targets.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let bg = self.bind_group.borrow();
+            pass.set_pipeline(if section_active {
+                &self.surface_transmissive_section
+            } else {
+                &self.surface_transmissive
+            });
+            pass.set_bind_group(0, &*bg, &[]);
+            pass.set_bind_group(1, trans_targets.sample_bind_group(), &[]);
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            for range in &transmissive_ranges[split_count..] {
+                if range.face_count > 0 {
+                    pass.draw(
+                        range.face_start..(range.face_start + range.face_count),
+                        0..1,
+                    );
+                }
+            }
+            if section_active && !active_section_parts.is_empty() {
+                let pbr = self.pbr.borrow();
+                for (idx, part) in active_section_parts.iter().enumerate() {
+                    if !pbr.is_entity_transmissive(part.visible + 1) {
+                        continue;
+                    }
+                    pass.set_pipeline(&self.section_stencil);
+                    pass.set_bind_group(0, &*bg, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.draw(part.start..(part.start + part.count), 0..1);
+
+                    let cap_start = (idx as u32) * 6;
+                    pass.set_pipeline(&self.section_cap);
+                    pass.set_stencil_reference(0);
+                    pass.set_bind_group(0, &*bg, &[]);
+                    pass.set_vertex_buffer(0, self.section_cap_buffer.slice(..));
+                    pass.draw(cap_start..(cap_start + 6), 0..1);
+                }
+            }
+            if has_face_highlights && mesh.count > 0 {
+                pass.set_pipeline(&self.highlight_faces);
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.draw(0..mesh.count, 0..1);
+            }
+            if edges_on && mesh.edge_count > 0 {
+                pass.set_pipeline(&self.edges);
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.set_vertex_buffer(0, mesh.edges.slice(..));
+                for range in transmissive_ranges.iter() {
+                    if range.edge_count > 0 {
+                        pass.draw(
+                            range.edge_start..(range.edge_start + range.edge_count),
+                            0..1,
+                        );
+                    }
+                }
+            }
+            if has_any_highlights && mesh.edge_count > 0 {
+                pass.set_pipeline(&self.highlight_lines);
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.set_vertex_buffer(0, mesh.edges.slice(..));
+                pass.draw(0..mesh.edge_count, 0..1);
+            }
+            let gizmos = self.gizmos.borrow();
+            if gizmos.solid_count > 0
+                && let Some(ref solid_buffer) = gizmos.solid_buffer
+            {
+                pass.set_pipeline(&self.gizmo_xray);
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.set_vertex_buffer(0, solid_buffer.slice(..));
+                pass.draw(0..gizmos.solid_count, 0..1);
+
+                pass.set_pipeline(&self.gizmo_solid);
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.set_vertex_buffer(0, solid_buffer.slice(..));
+                pass.draw(0..gizmos.solid_count, 0..1);
+            }
+            if gizmos.sweep_count > 0
+                && let Some(ref sweep_buffer) = gizmos.sweep_buffer
+            {
+                pass.set_pipeline(&self.gizmo_sweep);
+                pass.set_bind_group(0, &*bg, &[]);
+                pass.set_vertex_buffer(0, sweep_buffer.slice(..));
+                pass.draw(0..gizmos.sweep_count, 0..1);
+            }
+        }
+        self.transmission_passes
+            .set(self.transmission_passes.get() + 1);
     }
 
     /// Encode a CAD frame into an RGBA8 or BGRA8 UNORM native compositor attachment.

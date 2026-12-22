@@ -1,6 +1,6 @@
 //! Studio surface material presets and OpenPBR / Principled BSDF v2 dielectric parameters.
 
-use super::pbr::{FLAG_TEXTURED, PbrMaterialGpu};
+use super::pbr::{FLAG_TEXTURED, FLAG_THIN_WALLED, PbrMaterialGpu};
 
 /// Physical OpenPBR / Principled BSDF v2 dielectric & clearcoat parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -264,11 +264,26 @@ impl MaterialPreset {
     /// Full GPU material descriptor for this preset.
     pub(crate) fn gpu_material(self) -> PbrMaterialGpu {
         let (base_color_roughness, metallic) = self.studio_uniforms();
+        let diel = self.dielectric_params();
+        let thin_flag = if diel.thin_walled {
+            FLAG_THIN_WALLED
+        } else {
+            0
+        };
+        let transmission_params = [diel.transmission, diel.ior, diel.coat, diel.coat_roughness];
+        let attenuation = [
+            diel.attenuation_color[0],
+            diel.attenuation_color[1],
+            diel.attenuation_color[2],
+            diel.attenuation_distance,
+        ];
         match self.texture_layer() {
             None => PbrMaterialGpu {
                 base_color_roughness,
                 params: [metallic, 0.0, 0.0, 0.0],
-                layer_flags: [0, 0, 0, 0],
+                layer_flags: [0, thin_flag, 0, 0],
+                transmission_params,
+                attenuation,
             },
             Some(layer) => {
                 // Fine physical triplanar tile scales (mm) keep weave/knurl crisp at real CAD dimensions.
@@ -291,7 +306,9 @@ impl MaterialPreset {
                 PbrMaterialGpu {
                     base_color_roughness: tint_rough,
                     params: [metallic, tile_mm, normal_strength, ao_strength],
-                    layer_flags: [layer, FLAG_TEXTURED, 0, 0],
+                    layer_flags: [layer, FLAG_TEXTURED | thin_flag, 0, 0],
+                    transmission_params,
+                    attenuation,
                 }
             }
         }

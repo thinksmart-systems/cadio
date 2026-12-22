@@ -198,7 +198,12 @@ impl Targets {
         Self {
             colour: attachment("cadio colour", SCENE_FORMAT, super::SAMPLES, render),
             depth: attachment("cadio depth", super::DEPTH, super::SAMPLES, render),
-            resolved: attachment("cadio resolved", SCENE_FORMAT, 1, sampled),
+            resolved: attachment(
+                "cadio resolved",
+                SCENE_FORMAT,
+                1,
+                sampled | wgpu::TextureUsages::COPY_SRC,
+            ),
             ids: attachment(
                 "cadio ids",
                 wgpu::TextureFormat::R32Uint,

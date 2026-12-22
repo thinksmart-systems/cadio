@@ -25,6 +25,7 @@ mod open_surface;
 mod ring_orientation;
 mod studio_rt;
 mod surface_display_matrix;
+mod transmission;
 mod viewport_craft;
 mod wall_coverage;
 mod winding_compare;
