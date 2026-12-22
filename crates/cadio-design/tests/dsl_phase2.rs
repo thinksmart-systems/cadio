@@ -1143,3 +1143,44 @@ pub fn rig() -> Assembly {
         "expected ref_axis [0, 1, 0] when normal=[1, 0, 0], got [{rx}, {ry}, {rz}]"
     );
 }
+
+#[test]
+fn grounded_standalone_part_does_not_prevent_solving_disconnected_mated_component() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+pub fn base() -> Part {
+    Part::new("base").box_("body", 20.0.mm(), 20.0.mm(), 2.0.mm(), 2.0.mm())
+}
+
+pub fn rail() -> Part {
+    Part::new("rail").box_("body", 10.0.mm(), 10.0.mm(), 2.0.mm(), 2.0.mm())
+}
+
+pub fn carriage() -> Part {
+    Part::new("carriage").box_("body", 6.0.mm(), 6.0.mm(), 2.0.mm(), 2.0.mm())
+}
+
+pub fn rig() -> Assembly {
+    Assembly::build("rig", |asm| {
+        let _standalone = asm.place(base, Placement::at_x(-40.0.mm())).grounded();
+        let r = asm.place(rail, Placement::at_x(10.0.mm()));
+        let c = asm.add(carriage);
+        asm.slider("slide", r.origin(), c.origin()).driven(15.0);
+    })
+}
+"#;
+
+    let evaluated = eval_rust_dsl(source)
+        .expect("disconnected mated component must solve alongside grounded base");
+    let rail = find_occurrence(&evaluated.document, "rig/rail#1");
+    let carriage = find_occurrence(&evaluated.document, "rig/carriage#1");
+    assert!((rail.x - 10.0).abs() < 1e-4 && rail.z.abs() < 1e-4);
+    assert!(
+        (carriage.x - 10.0).abs() < 1e-4 && (carriage.z - 15.0).abs() < 1e-4,
+        "carriage expected at (10, 0, 15), got ({:.4}, {:.4}, {:.4})",
+        carriage.x,
+        carriage.y,
+        carriage.z
+    );
+}

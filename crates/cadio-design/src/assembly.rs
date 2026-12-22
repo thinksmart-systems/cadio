@@ -942,6 +942,9 @@ fn solve_leaves_with_mates(
             }
         }
     }
+    if !grounded.is_empty() {
+        seed_ungrounded_components(&resolvable, &mut grounded);
+    }
 
     let solved = solve_kinematic_assembly(&base_placements, &resolvable, &grounded)
         .map_err(|err| err.to_string())?;
@@ -959,6 +962,67 @@ fn solve_leaves_with_mates(
         .map(|info| (info.child_entity, info.id))
         .collect();
     Ok(driven_by)
+}
+
+fn seed_ungrounded_components(mates: &[AssemblyMate], grounded: &mut Vec<String>) {
+    let mut in_degree: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut undirected: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for m in mates {
+        let p = m.parent.entity.as_str();
+        let c = m.child.entity.as_str();
+        in_degree.entry(p).or_insert(0);
+        *in_degree.entry(c).or_insert(0) += 1;
+        undirected.entry(p).or_default().push(c);
+        undirected.entry(c).or_default().push(p);
+    }
+
+    let explicit: BTreeSet<String> = grounded.iter().cloned().collect();
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut extra: Vec<String> = Vec::new();
+    for &start in undirected.keys() {
+        if !visited.insert(start) {
+            continue;
+        }
+        let mut comp = vec![start];
+        let mut idx = 0;
+        while idx < comp.len() {
+            let node = comp[idx];
+            idx += 1;
+            if let Some(neighbors) = undirected.get(node) {
+                for &next in neighbors {
+                    if visited.insert(next) {
+                        comp.push(next);
+                    }
+                }
+            }
+        }
+        if comp.iter().any(|&n| explicit.contains(n)) {
+            continue;
+        }
+        let mut comp_roots: Vec<&str> = comp
+            .iter()
+            .copied()
+            .filter(|n| in_degree.get(n).copied().unwrap_or(0) == 0)
+            .collect();
+        comp_roots.sort_unstable();
+        if comp_roots.is_empty() {
+            let comp_set: BTreeSet<&str> = comp.iter().copied().collect();
+            let chosen = mates
+                .iter()
+                .find_map(|m| comp_set.get(m.parent.entity.as_str()).copied())
+                .or_else(|| comp.iter().copied().min());
+            if let Some(root) = chosen {
+                extra.push(root.to_owned());
+            }
+        } else {
+            extra.extend(comp_roots.into_iter().map(str::to_owned));
+        }
+    }
+    for id in extra {
+        if !grounded.contains(&id) {
+            grounded.push(id);
+        }
+    }
 }
 
 pub(crate) fn resolve_leaf_entity(leaves: &[Leaf], entity: &str) -> String {
