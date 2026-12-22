@@ -166,24 +166,28 @@ impl FaceQuery {
         self.refine(FaceSelector::Sides)
     }
 
-    pub fn max_axis(self, axis: Axis) -> Self {
-        self.refine(FaceSelector::MaxAxis { axis })
+    pub fn max_axis(self, axis: impl crate::anchor::IntoModelAxis) -> Self {
+        self.refine(FaceSelector::MaxAxis {
+            axis: axis.into_model_axis(),
+        })
     }
 
-    pub fn min_axis(self, axis: Axis) -> Self {
-        self.refine(FaceSelector::MinAxis { axis })
+    pub fn min_axis(self, axis: impl crate::anchor::IntoModelAxis) -> Self {
+        self.refine(FaceSelector::MinAxis {
+            axis: axis.into_model_axis(),
+        })
     }
 
-    pub fn coord_gt(self, axis: Axis, value: impl IntoMm) -> Self {
+    pub fn coord_gt(self, axis: impl crate::anchor::IntoModelAxis, value: impl IntoMm) -> Self {
         self.refine(FaceSelector::CoordGt {
-            axis,
+            axis: axis.into_model_axis(),
             value: value.into_mm(),
         })
     }
 
-    pub fn coord_lt(self, axis: Axis, value: impl IntoMm) -> Self {
+    pub fn coord_lt(self, axis: impl crate::anchor::IntoModelAxis, value: impl IntoMm) -> Self {
         self.refine(FaceSelector::CoordLt {
-            axis,
+            axis: axis.into_model_axis(),
             value: value.into_mm(),
         })
     }

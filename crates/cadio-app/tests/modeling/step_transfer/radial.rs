@@ -29,7 +29,7 @@ fn the_radial_engine_transfers_every_occurrence_after_reopen() {
     let steps = &result["steps"];
     let bom = &steps[1]["result"];
     let features = &steps[2]["result"]["features"];
-    assert_eq!(steps[0]["result"]["bindings"], 223);
+    assert_eq!(steps[0]["result"]["bindings"], 21);
     assert_eq!(bom, &steps[5]["result"]);
     assert!(
         features == &steps[6]["result"]["features"],

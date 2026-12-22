@@ -9,7 +9,9 @@
 //! See `docs/adr/0022-a-design-is-a-rust-source.md` for the authored form and
 //! `docs/adr/0023-a-rule-is-declared-and-evaluated.md` for rules and their answers.
 
+pub mod anchor;
 pub mod assembly;
+pub mod assembly_build;
 pub mod body;
 pub mod cache;
 pub mod config;
@@ -21,6 +23,7 @@ pub mod export;
 pub mod interval;
 pub mod lift;
 pub mod manifest;
+pub mod material;
 pub mod outline;
 pub mod part;
 pub mod placement;
@@ -31,15 +34,20 @@ pub mod source;
 pub mod stdlib;
 pub mod unit;
 
+pub use anchor::{Anchor, Axis, IntoAxisDir, IntoModelAxis, IntoOriginMm};
 pub use assembly::{Assembly, BomRow, Fit, Mate, Occurrence};
+pub use assembly_build::{
+    AnchorRef, AssemblyBuilder, InstanceRef, IntoPartDef, PartDef, RevoluteJointBuilder,
+    SliderJointBuilder, SubAssemblyRef,
+};
 pub use body::{Circle, Cylinder, Plate};
 pub use cache::{Build, Cache};
 pub use cadio_model::commands::{
     DefeatureMode, DirectionRef, ExplicitPlane, PlaneRef, ReplaceSurface, SweepCurve,
 };
 pub use cadio_model::{
-    AssemblyMate, Axis, EdgeSelector, FaceSelector, MateDofKind, MateError, MateKind,
-    SolvedMateTree, SurfaceKindFilter, TopologyAnchor,
+    AssemblyMate, EdgeSelector, FaceSelector, MateDofKind, MateError, MateKind, SolvedMateTree,
+    SurfaceKindFilter, TopologyAnchor,
 };
 pub use config::{
     Configuration, ConfigurationBomRow, ConfigurationError, ConfigurationExport,
@@ -59,11 +67,13 @@ pub use manifest::{
     DESIGN_BIN, DESIGN_SOURCE, ExportFormat, Exports, FailOn, Manifest, ManifestError, design_bin,
     manifest_template, rename_entry,
 };
+pub use material::Material;
 pub use outline::{Closed, Open, OpenProfile, Profile};
 pub use part::{
-    CREATE_CYLINDER, CREATE_SLOT, CUT_HOLE, Confirmation, Feature, IntoDefeatureMode,
-    IntoDirectionRef, IntoPlaneRef, IntoSweepPath, LoftSection, PLACE, Part, REVOLVE,
-    SET_CONSTRAINTS, SET_HIDDEN, SweepOptions, SweepSpineInput, TORUS, body_command,
+    BodyRef, CREATE_CYLINDER, CREATE_SLOT, CUT_HOLE, Confirmation, Feature, IntoDefeatureMode,
+    IntoDirectionRef, IntoPlaneRef, IntoSweepPath, IntoSweepProfile, LoftSection, PLACE, Part,
+    PartBuilder, REVOLVE, SET_CONSTRAINTS, SET_HIDDEN, SweepCurveExt, SweepOptions,
+    SweepProfileInput, SweepSpineInput, TORUS, body_command,
 };
 pub use placement::Placement;
 pub use rules::{Context, Exit, Refusal, Rule, Status};
@@ -83,8 +93,31 @@ pub use stdlib::{
     washer,
 };
 pub use unit::{
-    Centimetre, Inch, Length, Metre, Millimetre, Unit, centimetres, inches, metres, mm,
+    Angle, AngleExt, Centimetre, Inch, IntoDeg, Length, LengthExt, Metre, Millimetre, Unit,
+    centimetres, deg, inches, metres, mm, rad,
 };
+
+/// Ergonomic imports for authoring `cadio-design` parts and assemblies.
+pub mod prelude {
+    pub use crate::anchor::{Anchor, Axis, IntoAxisDir, IntoModelAxis, IntoOriginMm};
+    pub use crate::assembly::{Assembly, BomRow, Fit, Mate, Occurrence};
+    pub use crate::assembly_build::{
+        AnchorRef, AssemblyBuilder, InstanceRef, IntoPartDef, PartDef, RevoluteJointBuilder,
+        SliderJointBuilder, SubAssemblyRef,
+    };
+    pub use crate::material::Material;
+    pub use crate::outline::Profile;
+    pub use crate::part::{BodyRef, Part, PartBuilder, SweepCurveExt};
+    pub use crate::placement::Placement;
+    pub use crate::rules::Rule;
+    pub use crate::selector::{EdgeQuery, FaceQuery, edges, faces};
+    pub use crate::sketch::{IntoMm, Plane, Sketch};
+    pub use crate::unit::{
+        Angle, AngleExt, IntoDeg, Length, LengthExt, centimetres, deg, inches, metres, mm, rad,
+    };
+    pub use cadio_model::commands::SweepCurve;
+    pub use cadio_model::{MateKind, TopologyAnchor};
+}
 
 use cadio_model::{Document, DocumentId, Record};
 

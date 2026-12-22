@@ -6,6 +6,7 @@
 //! line is what the source editor reports as the place to change (`crates/cadio-design/src/
 //! source.rs`), because one statement builds one feature per iteration.
 
+mod build;
 mod builders;
 mod eval;
 mod eval_helpers;
@@ -15,13 +16,16 @@ mod params;
 mod resolve;
 mod selectors;
 
+pub use build::{BodyRef, PartBuilder};
+pub(crate) use builders::circle_sweep_source_recipe;
 pub(crate) use params::{
     CutHoleParams, CylinderParams, PlaceParams, RevolveParams, SetConstraintsParams,
-    SetHiddenParams, SlotParams, TorusParams,
+    SetHiddenParams, SlotParams, TorusParams, clamped_uniform_knots,
 };
 pub use params::{
     ExtrudeToLimitOptions, IntoDefeatureMode, IntoDirectionRef, IntoExtrudeProfile, IntoPlaneRef,
-    IntoSweepPath, LoftOptions, LoftSection, SweepOptions, SweepSpineInput,
+    IntoSweepPath, IntoSweepProfile, LoftOptions, LoftSection, SweepCurveExt, SweepOptions,
+    SweepProfileInput, SweepSpineInput,
 };
 use resolve::{
     build_profile_from_outline, resolve_edge_list, resolve_face_selector, resolve_plane_word,
@@ -42,6 +46,7 @@ use cadio_model::commands::{
     NurbsCurveSpec, NurbsSurfaceSpec, OCCURRENCE, OFFSET_FACES, OccurrenceParams,
     OffsetFacesParams, OverflowMode, PARTITION, PartitionKeepMode, PartitionParams, PlaneRef,
     ProfileArc, REPLACE_FACE, ReplaceFaceParams, SWEEP, ShellParams, SweepParams, SweepPath,
+    SweepSourceRecipe,
 };
 use cadio_model::{
     Body, CustomFeatureInstance, Document, DocumentId, NurbsCurve, NurbsSurface, Profile, Record,
@@ -51,8 +56,8 @@ use serde_json::{Value, json};
 
 use crate::design::{Duplicate, FeatureError, FeatureId};
 use crate::placement::Placement;
-use crate::sketch::{ConstraintBuilder, ExtrudedSketch, SketchConstraint};
-use crate::unit::mm;
+use crate::sketch::{ConstraintBuilder, ExtrudedSketch, IntoMm, SketchConstraint};
+use crate::unit::{IntoDeg, mm};
 
 /// Command name for attaching persistent 2D sketch constraints to a profile feature.
 pub const SET_CONSTRAINTS: &str = "doc.set_constraints";
@@ -104,6 +109,7 @@ pub struct Part {
     placement: crate::placement::Placement,
     pub(crate) custom_features: Vec<CustomFeatureInstance>,
     pub(crate) entity_materials: BTreeMap<String, String>,
+    anchors: BTreeMap<String, crate::anchor::Anchor>,
 }
 
 impl Part {
@@ -119,7 +125,44 @@ impl Part {
             placement: crate::placement::Placement::origin(),
             custom_features: Vec::new(),
             entity_materials: BTreeMap::new(),
+            anchors: BTreeMap::new(),
         }
+    }
+
+    /// Declare a named mechanical anchor on this part (`origin` in mm, `axis` as [`crate::Axis`]
+    /// or `[f64; 3]`), auto-computing a deterministic orthonormal reference axis.
+    pub fn anchor(
+        mut self,
+        id: impl Into<String>,
+        origin: impl crate::anchor::IntoOriginMm,
+        axis: impl crate::anchor::IntoAxisDir,
+    ) -> Self {
+        if let Ok(anchor) = crate::anchor::Anchor::new(id, origin, axis) {
+            self.anchors.insert(anchor.id.clone(), anchor);
+        }
+        self
+    }
+
+    /// Fallible variant of [`Part::anchor`] used by the DSL evaluator.
+    pub fn try_anchor(
+        mut self,
+        id: impl Into<String>,
+        origin: impl crate::anchor::IntoOriginMm,
+        axis: impl crate::anchor::IntoAxisDir,
+    ) -> Result<Self, String> {
+        let anchor = crate::anchor::Anchor::new(id, origin, axis)?;
+        self.anchors.insert(anchor.id.clone(), anchor);
+        Ok(self)
+    }
+
+    /// Named mechanical anchors declared on this part.
+    pub fn anchors(&self) -> &BTreeMap<String, crate::anchor::Anchor> {
+        &self.anchors
+    }
+
+    /// Look up a named mechanical anchor by ID.
+    pub fn get_anchor(&self, id: &str) -> Option<&crate::anchor::Anchor> {
+        self.anchors.get(id)
     }
 
     /// Declare a named scalar parameter expression on this part.

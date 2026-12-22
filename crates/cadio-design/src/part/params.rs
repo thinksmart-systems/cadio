@@ -769,3 +769,94 @@ impl IntoSweepPath for String {
         SweepSpineInput::Path(SweepPath::Text(self))
     }
 }
+
+/// Profile input accepted by [`super::Part::sweep`] and [`super::Part::sweep_with`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SweepProfileInput {
+    /// Name of a previously declared profile/sketch/body feature on the same part.
+    Feature(String),
+    /// Inline circular profile centered at the origin (`Profile::circle(r)`).
+    Circle { radius: f64 },
+}
+
+/// Conversion into a [`SweepProfileInput`] for [`super::Part::sweep`].
+pub trait IntoSweepProfile {
+    fn into_sweep_profile(self) -> SweepProfileInput;
+}
+
+impl IntoSweepProfile for &str {
+    fn into_sweep_profile(self) -> SweepProfileInput {
+        SweepProfileInput::Feature(self.to_owned())
+    }
+}
+
+impl IntoSweepProfile for String {
+    fn into_sweep_profile(self) -> SweepProfileInput {
+        SweepProfileInput::Feature(self)
+    }
+}
+
+impl IntoSweepProfile for &String {
+    fn into_sweep_profile(self) -> SweepProfileInput {
+        SweepProfileInput::Feature(self.clone())
+    }
+}
+
+impl IntoSweepProfile for crate::outline::Profile<crate::outline::Closed> {
+    fn into_sweep_profile(self) -> SweepProfileInput {
+        match self.circle_radius() {
+            Some(radius) => SweepProfileInput::Circle { radius },
+            None => panic!(
+                "inline `Profile<Closed>` in `Part::sweep` currently supports `Profile::circle(radius)`"
+            ),
+        }
+    }
+}
+
+impl IntoSweepProfile for super::BodyRef {
+    fn into_sweep_profile(self) -> SweepProfileInput {
+        SweepProfileInput::Feature(self.id().to_owned())
+    }
+}
+
+impl IntoSweepProfile for &super::BodyRef {
+    fn into_sweep_profile(self) -> SweepProfileInput {
+        SweepProfileInput::Feature(self.id().to_owned())
+    }
+}
+
+/// Compute a clamped uniform knot vector of length `control_count + degree + 1` on `[0.0, 1.0]`.
+pub(crate) fn clamped_uniform_knots(degree: usize, control_count: usize) -> Vec<f64> {
+    let total = control_count + degree + 1;
+    let mut knots = Vec::with_capacity(total);
+    if control_count <= degree {
+        knots.resize(total, 0.0);
+        return knots;
+    }
+    let interior = control_count - degree - 1;
+    knots.extend(std::iter::repeat_n(0.0, degree + 1));
+    for j in 1..=interior {
+        knots.push(j as f64 / (interior + 1) as f64);
+    }
+    knots.extend(std::iter::repeat_n(1.0, degree + 1));
+    knots
+}
+
+/// Ergonomic convenience constructors for [`SweepCurve`].
+pub trait SweepCurveExt {
+    /// Construct a clamped uniform B-spline (`weights = 1.0`) from `degree` and `control` points.
+    fn nurbs(degree: usize, control: impl Into<Vec<[f64; 3]>>) -> SweepCurve;
+}
+
+impl SweepCurveExt for SweepCurve {
+    fn nurbs(degree: usize, control: impl Into<Vec<[f64; 3]>>) -> SweepCurve {
+        let control = control.into();
+        let n = control.len();
+        SweepCurve::Nurbs {
+            degree,
+            control,
+            weights: vec![1.0; n],
+            knots: clamped_uniform_knots(degree, n),
+        }
+    }
+}

@@ -20,8 +20,8 @@ impl EvalCtx<'_> {
         } else {
             (None, 1)
         };
-        let major = expect_scalar(&args[first], arg_exprs[first].span(), self.source)?;
-        let minor = expect_scalar(&args[first + 1], arg_exprs[first + 1].span(), self.source)?;
+        let major = expect_into_mm(&args[first], arg_exprs[first].span(), self.source)?;
+        let minor = expect_into_mm(&args[first + 1], arg_exprs[first + 1].span(), self.source)?;
         self.ensure_feature_id_free(&tp.part, &id, span)?;
         tp.part = match name {
             Some(name) => tp.part.torus_named(&id, &name, major.value, minor.value),

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::Location;
 
+use cadio_kernel::kinematics::solve_kinematic_assembly;
 use cadio_model::commands::{
     FIT, FitParams, MATE, MateParams, OCCURRENCE, PATTERN_CIRCULAR, PATTERN_LINEAR,
     PatternCircularParams, PatternLinearParams,
@@ -23,7 +24,7 @@ use crate::unit::{Length, Millimetre, mm};
 
 /// Leaf names count placements per parent and definition. A BOM quantity
 /// still gives one address. A pattern reserves one address per placement.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct LeafNames(BTreeMap<(String, String), usize>);
 
 impl LeafNames {
@@ -37,7 +38,7 @@ impl LeafNames {
         (format!("{parent}/{definition}#"), first)
     }
 
-    fn next_id(&mut self, parent: &str, definition: &str) -> String {
+    pub(crate) fn next_id(&mut self, parent: &str, definition: &str) -> String {
         let (prefix, n) = self.allocate(parent, definition, 1);
         format!("{prefix}{n}")
     }
@@ -209,6 +210,8 @@ pub struct Assembly {
     occurrences: Vec<Occurrence>,
     fits: Vec<Fit>,
     mates: Vec<Mate>,
+    anchors: BTreeMap<String, crate::anchor::Anchor>,
+    grounded: Vec<String>,
 }
 
 impl Assembly {
@@ -219,7 +222,77 @@ impl Assembly {
             occurrences: Vec::new(),
             fits: Vec::new(),
             mates: Vec::new(),
+            anchors: BTreeMap::new(),
+            grounded: Vec::new(),
         }
+    }
+
+    /// Named mechanical anchors declared on this assembly.
+    pub fn anchors(&self) -> &BTreeMap<String, crate::anchor::Anchor> {
+        &self.anchors
+    }
+
+    /// Look up a named mechanical anchor by ID.
+    pub fn get_anchor(&self, id: &str) -> Option<&crate::anchor::Anchor> {
+        self.anchors.get(id)
+    }
+
+    /// Occurrence entity IDs explicitly marked as grounded kinematic roots.
+    pub fn grounded(&self) -> &[String] {
+        &self.grounded
+    }
+
+    pub(crate) fn insert_anchor(&mut self, anchor: crate::anchor::Anchor) {
+        self.anchors.insert(anchor.id.clone(), anchor);
+    }
+
+    pub(crate) fn mark_grounded(&mut self, entity_id: String) {
+        if !self.grounded.iter().any(|id| id == &entity_id) {
+            self.grounded.push(entity_id);
+        }
+    }
+
+    pub(crate) fn extend_grounded(&mut self, entity_ids: impl IntoIterator<Item = String>) {
+        for entity_id in entity_ids {
+            self.mark_grounded(entity_id);
+        }
+    }
+
+    pub(crate) fn push_kinematic_mate(
+        &mut self,
+        id: String,
+        parent: TopologyAnchor,
+        child: TopologyAnchor,
+        kind: MateKind,
+        at: SourceLocation,
+    ) -> Result<(), String> {
+        let params = MateParams {
+            id,
+            parent,
+            child,
+            kind,
+        };
+        cadio_model::commands::validate_assembly(
+            MATE,
+            &serde_json::to_value(&params).map_err(|error| error.to_string())?,
+        )?;
+        if params.parent.entity == params.child.entity {
+            return Err(format!(
+                "mate `{}` cannot mate `{}` to itself",
+                params.id, params.parent.entity
+            ));
+        }
+        if self.mates.iter().any(|m| m.id == params.id) {
+            return Err(cadio_model::MateError::DuplicateMateId { id: params.id }.to_string());
+        }
+        self.mates.push(Mate {
+            id: params.id,
+            parent: params.parent,
+            child: params.child,
+            kind: params.kind,
+            at,
+        });
+        Ok(())
     }
 
     /// The assembly's name, which qualifies the records it writes.
@@ -426,16 +499,28 @@ impl Assembly {
         let mut all_mates: Vec<AssemblyMate> =
             self.mates.iter().map(Mate::to_assembly_mate).collect();
         all_mates.push(candidate);
-        let mut dummy_base = BTreeMap::new();
-        for m in &all_mates {
-            dummy_base
-                .entry(m.parent.entity.clone())
-                .or_insert_with(OccurrencePlacement::at_origin);
-            dummy_base
-                .entry(m.child.entity.clone())
-                .or_insert_with(OccurrencePlacement::at_origin);
+        if all_mates.iter().all(|m| !m.kind.is_free()) {
+            let mut dummy_base = BTreeMap::new();
+            for m in &all_mates {
+                dummy_base
+                    .entry(m.parent.entity.clone())
+                    .or_insert_with(OccurrencePlacement::at_origin);
+                dummy_base
+                    .entry(m.child.entity.clone())
+                    .or_insert_with(OccurrencePlacement::at_origin);
+            }
+            solve_mate_tree(&dummy_base, &all_mates).map_err(|error| error.to_string())?;
+        } else {
+            if params.parent.entity == params.child.entity {
+                return Err(format!(
+                    "mate `{}` cannot mate `{}` to itself",
+                    params.id, params.parent.entity
+                ));
+            }
+            if self.mates.iter().any(|m| m.id == params.id) {
+                return Err(cadio_model::MateError::DuplicateMateId { id: params.id }.to_string());
+            }
         }
-        solve_mate_tree(&dummy_base, &all_mates).map_err(|error| error.to_string())?;
         self.mates.push(Mate {
             id: params.id,
             parent: params.parent,
@@ -835,7 +920,18 @@ fn solve_leaves_with_mates(
         return Ok(BTreeMap::new());
     }
 
-    let solved = solve_mate_tree(&base_placements, &resolvable).map_err(|err| err.to_string())?;
+    let mut grounded = Vec::new();
+    for asm in assemblies {
+        for raw in asm.grounded() {
+            let resolved = resolve_leaf_entity(leaves, raw);
+            if base_placements.contains_key(&resolved) && !grounded.contains(&resolved) {
+                grounded.push(resolved);
+            }
+        }
+    }
+
+    let solved = solve_kinematic_assembly(&base_placements, &resolvable, &grounded)
+        .map_err(|err| err.to_string())?;
     for leaf in leaves.iter_mut() {
         if let Some(&placement) = solved.placements.get(&leaf.id) {
             leaf.placement = Placement::from_occurrence_placement(placement);

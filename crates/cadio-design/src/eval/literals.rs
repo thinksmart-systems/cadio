@@ -1467,9 +1467,15 @@ impl EvalCtx<'_> {
                         angles: Box::new(angles),
                     }))
                 }
-                _ => Err(self
-                    .source
-                    .err(span, format!("unsupported struct literal `{name}`"))),
+                _ => {
+                    if let Some(val) = self.eval_user_struct_literal(&name, field_vals, span)? {
+                        Ok(val)
+                    } else {
+                        Err(self
+                            .source
+                            .err(span, format!("unsupported struct literal `{name}`")))
+                    }
+                }
             },
         }
     }

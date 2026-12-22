@@ -3,6 +3,7 @@
 use std::marker::PhantomData;
 
 use crate::body::Plate;
+use crate::sketch::IntoMm;
 use crate::unit::{Length, Millimetre};
 
 /// The state of an outline being drawn.
@@ -18,8 +19,9 @@ pub struct OpenProfile;
 
 /// Points in a plane, in the document's unit.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Profile<S> {
+pub struct Profile<S = Closed> {
     points: Vec<[f64; 2]>,
+    circle_radius: Option<f64>,
     state: PhantomData<S>,
 }
 
@@ -28,6 +30,7 @@ impl Profile<Open> {
     pub fn from_points(points: impl IntoIterator<Item = [f64; 2]>) -> Self {
         Self {
             points: points.into_iter().collect(),
+            circle_radius: None,
             state: PhantomData,
         }
     }
@@ -56,12 +59,29 @@ impl Profile<Open> {
         }
         Ok(Profile {
             points: self.points,
+            circle_radius: None,
             state: PhantomData,
         })
     }
 }
 
 impl Profile<Closed> {
+    /// A closed circular profile centered at the origin with the given `radius`.
+    ///
+    /// Can be passed directly to [`crate::Part::sweep`] without creating a helper sketch.
+    pub fn circle(radius: impl IntoMm) -> Self {
+        Self {
+            points: Vec::new(),
+            circle_radius: Some(radius.into_mm()),
+            state: PhantomData,
+        }
+    }
+
+    /// Radius when this profile was created with [`Profile::circle`].
+    pub fn circle_radius(&self) -> Option<f64> {
+        self.circle_radius
+    }
+
     /// The corners of the loop, in order.
     pub fn points(&self) -> &[[f64; 2]] {
         &self.points

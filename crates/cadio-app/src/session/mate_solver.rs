@@ -462,19 +462,6 @@ pub fn solve_assembly_mates(
     solve_assembly_mates_with_options(base_placements, mates, &SolveOptions::default())
 }
 
-/// Fast-path placement solve for interactive motion playback: returns `SolvedMateTree` directly
-/// without running Jacobian DOF/redundancy analysis on acyclic mate trees.
-pub fn solve_assembly_mates_placements(
-    base_placements: &BTreeMap<String, OccurrencePlacement>,
-    mates: &[AssemblyMate],
-) -> Result<SolvedMateTree, MateSolverError> {
-    let graph = inspect_mate_graph(base_placements, mates)?;
-    if !graph.has_cycles {
-        return Ok(solve_mate_tree(base_placements, mates)?);
-    }
-    Ok(solve_assembly_mates(base_placements, mates)?.to_solved_mate_tree())
-}
-
 /// Solve an assembly mate graph with explicit [`SolveOptions`].
 pub fn solve_assembly_mates_with_options(
     base_placements: &BTreeMap<String, OccurrencePlacement>,
