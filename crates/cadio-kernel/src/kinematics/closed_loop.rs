@@ -356,14 +356,14 @@ fn solve_two_pin_rod(
             }
             let (rod_anchor, other_anchor, other_id) = incident_anchors(mate, rod_id);
             if let Some(&other_tf) = solved.get(other_id) {
-                solved_pins.push((idx, rod_anchor, other_anchor, other_tf));
+                solved_pins.push((idx, rod_anchor, other_anchor, other_id, other_tf));
             }
         }
         if solved_pins.len() < 2 {
             continue;
         }
-        let (_, rod_a1, other_a1, other_tf1) = solved_pins[0];
-        let (_, rod_a2, other_a2, other_tf2) = solved_pins[1];
+        let (_, rod_a1, other_a1, other_id1, other_tf1) = solved_pins[0];
+        let (_, rod_a2, other_a2, _, other_tf2) = solved_pins[1];
 
         let frame_a = other_tf1.compose(other_a1.local_frame()?);
         let frame_b = other_tf2.compose(other_a2.local_frame()?);
@@ -373,63 +373,88 @@ fn solve_two_pin_rod(
 
         let r_a1 = rod_a1.local_frame()?;
         let r_a2 = rod_a2.local_frame()?;
-        let rod_tf_0 = frame_a.compose(r_a1.inverse());
-        let p2_0 = vec3(rod_tf_0.compose(r_a2).trans);
 
-        let d0 = p2_0 - pin_a;
-        let d0_par = d0.dot(axis_n);
-        let d0_perp = d0 - axis_n * d0_par;
-        let rod_len = d0_perp.length();
+        // `FreeRevolute` permits both parallel and antiparallel pin normals. Prefer the alignment
+        // matching `base_tfs`, and try the opposite orientation if axial/radial closure requires it.
+        let flip_x_180 = RigidTransform {
+            rot: [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]],
+            trans: [0.0, 0.0, 0.0],
+        };
+        let base_other_n = col(&base_tfs[other_id1].compose(other_a1.local_frame()?).rot, 2);
+        let base_rod_n = col(&base_tfs[rod_id].compose(r_a1).rot, 2);
+        let candidates = if base_other_n.dot(base_rod_n) < 0.0 {
+            [frame_a.compose(flip_x_180), frame_a]
+        } else {
+            [frame_a, frame_a.compose(flip_x_180)]
+        };
 
         let target = pin_b - pin_a;
         let target_par = target.dot(axis_n);
-        if (target_par - d0_par).abs() > POS_TOL {
-            return Err(MateError::Unsolvable {
-                reason: format!(
-                    "rod `{rod_id}` pin axial offset mismatch ({:.6} vs {:.6})",
-                    target_par, d0_par
-                ),
-            });
-        }
         let target_perp = target - axis_n * target_par;
         let target_len = target_perp.length();
-        if (target_len - rod_len).abs() > POS_TOL {
-            return Err(MateError::Unsolvable {
-                reason: format!(
-                    "rod `{rod_id}` pin distance mismatch: target {target_len:.6}, rod length {rod_len:.6}"
-                ),
-            });
-        }
 
-        let theta_deg = if rod_len <= ZERO_LEN {
-            // Coaxial two-bearing configuration: both pins lie on `axis_n` with matching axial
-            // separation, leaving one rotational DOF. Retain the reference spin from `base_tfs`.
-            let base_r_a1 = base_tfs[rod_id].compose(r_a1);
-            let base_u = col(&base_r_a1.rot, 0);
-            let base_u_perp = base_u - axis_n * base_u.dot(axis_n);
-            if base_u_perp.length() > ZERO_LEN {
-                let frame_u = col(&frame_a.rot, 0);
-                let frame_v = col(&frame_a.rot, 1);
-                base_u_perp
-                    .dot(frame_v)
-                    .atan2(base_u_perp.dot(frame_u))
-                    .to_degrees()
-            } else {
-                0.0
+        let mut last_err: Option<MateError> = None;
+        for frame_a_cand in candidates {
+            let axis_cand = col(&frame_a_cand.rot, 2);
+            let rod_tf_0 = frame_a_cand.compose(r_a1.inverse());
+            let p2_0 = vec3(rod_tf_0.compose(r_a2).trans);
+
+            let d0 = p2_0 - pin_a;
+            let d0_par = d0.dot(axis_n);
+            let d0_perp = d0 - axis_n * d0_par;
+            let rod_len = d0_perp.length();
+
+            if (target_par - d0_par).abs() > POS_TOL {
+                last_err = Some(MateError::Unsolvable {
+                    reason: format!(
+                        "rod `{rod_id}` pin axial offset mismatch ({:.6} vs {:.6})",
+                        target_par, d0_par
+                    ),
+                });
+                continue;
             }
-        } else {
-            let sin_term = axis_n.dot(d0_perp.cross(target_perp));
-            let cos_term = d0_perp.dot(target_perp);
-            sin_term.atan2(cos_term).to_degrees()
-        };
-        let rod_tf = frame_a
-            .compose(RigidTransform {
-                rot: rotation_matrix(theta_deg, 0.0, 0.0),
-                trans: [0.0, 0.0, 0.0],
-            })
-            .compose(r_a1.inverse());
-        solved.insert(rod_id.clone(), rod_tf);
-        return Ok(true);
+            if (target_len - rod_len).abs() > POS_TOL {
+                last_err = Some(MateError::Unsolvable {
+                    reason: format!(
+                        "rod `{rod_id}` pin distance mismatch: target {target_len:.6}, rod length {rod_len:.6}"
+                    ),
+                });
+                continue;
+            }
+
+            let theta_deg = if rod_len <= ZERO_LEN {
+                // Coaxial two-bearing configuration: both pins lie on `axis_n` with matching axial
+                // separation, leaving one rotational DOF. Retain the reference spin from `base_tfs`.
+                let base_r_a1 = base_tfs[rod_id].compose(r_a1);
+                let base_u = col(&base_r_a1.rot, 0);
+                let base_u_perp = base_u - axis_cand * base_u.dot(axis_cand);
+                if base_u_perp.length() > ZERO_LEN {
+                    let frame_u = col(&frame_a_cand.rot, 0);
+                    let frame_v = col(&frame_a_cand.rot, 1);
+                    base_u_perp
+                        .dot(frame_v)
+                        .atan2(base_u_perp.dot(frame_u))
+                        .to_degrees()
+                } else {
+                    0.0
+                }
+            } else {
+                let sin_term = axis_cand.dot(d0_perp.cross(target_perp));
+                let cos_term = d0_perp.dot(target_perp);
+                sin_term.atan2(cos_term).to_degrees()
+            };
+            let rod_tf = frame_a_cand
+                .compose(RigidTransform {
+                    rot: rotation_matrix(theta_deg, 0.0, 0.0),
+                    trans: [0.0, 0.0, 0.0],
+                })
+                .compose(r_a1.inverse());
+            solved.insert(rod_id.clone(), rod_tf);
+            return Ok(true);
+        }
+        if let Some(err) = last_err {
+            return Err(err);
+        }
     }
     Ok(false)
 }
