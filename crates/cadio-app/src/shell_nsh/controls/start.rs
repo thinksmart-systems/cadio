@@ -167,6 +167,53 @@ pub(super) fn page(w: Window) -> View {
             action.bind_trigger(item),
         )
     };
+    let new_doc_entry = {
+        let params = json!({"name": "workspace:new"});
+        let action = use_button_parts(ButtonPartsConfig::new(
+            "cadio.workspace:new",
+            "New document",
+            move || {
+                w.workbench_event(|s| {
+                    s.workspace_action("workspace:new");
+                    Ok(())
+                });
+                Ok(())
+            },
+        ));
+        let item = row()
+            .w_full()
+            .h(px(47.))
+            .overflow_hidden()
+            .items_center()
+            .gap(px(10.))
+            .px(px(5.))
+            .bg(crate::theme::nsh::card)
+            .border_b(px(1.))
+            .border_color(crate::theme::nsh::border)
+            .hover(|v| v.bg(crate::theme::nsh::secondary))
+            .child(ribbon::glyph(&t, crate::icons::CadioIcon::Plus, true, 15.))
+            .child(
+                text("New document")
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(t.text_body))
+                    .text_color(crate::theme::nsh::foreground),
+            )
+            .child(
+                text(format!("{}    ›", super::super::shortcuts::label("ctrl-n")))
+                    .flex_shrink_0()
+                    .text_size(px(t.text_caption))
+                    .text_color(crate::theme::nsh::dim),
+            );
+        named(
+            w,
+            "workspace:new".into(),
+            Some("ui.workspace".into()),
+            Some(params),
+            action.bind_trigger(item),
+        )
+    };
     let mut list = col()
         .w(px(if narrow { right } else { room * 0.30 }))
         .flex_shrink_0()
@@ -182,10 +229,7 @@ pub(super) fn page(w: Window) -> View {
                 .text_color(crate::theme::nsh::foreground)
                 .mb(px(24.)),
         )
-        .child(entry(
-            workspace::action(w, "workspace:new", "＋    New document", false),
-            &super::super::shortcuts::label("ctrl-n"),
-        ))
+        .child(new_doc_entry)
         .child(entry(
             button(w, "start:open", "Open file…", "ui.picker", json!({})),
             &super::super::shortcuts::label("ctrl-o"),
