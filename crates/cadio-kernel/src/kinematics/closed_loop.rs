@@ -805,35 +805,57 @@ fn solve_rrr_dyad(
             let ac = pin_c - pin_a;
             let ac_perp = ac - axis_n * ac.dot(axis_n);
             let dist = ac_perp.length();
-            if dist <= ZERO_LEN {
-                return Err(MateError::Unsolvable {
-                    reason: format!("R-R-R dyad (`{r1_id}` / `{r2_id}`) has coincident base pins"),
-                });
-            }
-            if dist > len1 + len2 + POS_TOL || dist < (len1 - len2).abs() - POS_TOL {
-                return Err(MateError::Unsolvable {
-                    reason: format!(
-                        "R-R-R dyad (`{r1_id}` / `{r2_id}`) cannot close: base distance {dist:.4}, links {len1:.4} & {len2:.4}"
-                    ),
-                });
-            }
-
-            let ex = ac_perp * (1.0 / dist);
-            let ey = axis_n.cross(ex);
-            let x = (len1 * len1 - len2 * len2 + dist * dist) / (2.0 * dist);
-            let h_sq = (len1 * len1 - x * x).max(0.0);
-            let h = h_sq.sqrt();
-
-            // Deterministic branch selection from `base_placements` in the base reference frame.
             let base_frame_a = base_tfs[s1_id].compose(s1_local);
-            let base_axis_n = col(&base_frame_a.rot, 2);
-            let base_a = vec3(base_frame_a.trans);
-            let base_c = vec3(base_tfs[s2_id].compose(s2_local).trans);
-            let base_b = vec3(base_tfs[r1_id].compose(r1_f2).trans);
-            let base_sign = base_axis_n.dot((base_c - base_a).cross(base_b - base_a));
-            let sign = if base_sign >= 0.0 { 1.0 } else { -1.0 };
+            let target1_perp = if dist <= ZERO_LEN {
+                if (len1 - len2).abs() > POS_TOL {
+                    return Err(MateError::Unsolvable {
+                        reason: format!(
+                            "R-R-R dyad (`{r1_id}` / `{r2_id}`) has coincident base pins with unequal link lengths ({len1:.4} vs {len2:.4})"
+                        ),
+                    });
+                }
+                // Coincident equal-radius circles: retain the reference orientation from
+                // `base_tfs` mapped into `frame_a` so carrier rotations stay continuous.
+                let base_b_local = vec3(
+                    base_frame_a
+                        .inverse()
+                        .compose(base_tfs[r1_id])
+                        .compose(r1_f2)
+                        .trans,
+                );
+                let local_xy = Vector3::new(base_b_local.x, base_b_local.y, 0.0);
+                let ref_dir = if local_xy.length() > ZERO_LEN {
+                    let u = local_xy * (1.0 / local_xy.length());
+                    col(&frame_a.rot, 0) * u.x + col(&frame_a.rot, 1) * u.y
+                } else {
+                    d1_perp * (1.0 / len1)
+                };
+                ref_dir * len1
+            } else {
+                if dist > len1 + len2 + POS_TOL || dist < (len1 - len2).abs() - POS_TOL {
+                    return Err(MateError::Unsolvable {
+                        reason: format!(
+                            "R-R-R dyad (`{r1_id}` / `{r2_id}`) cannot close: base distance {dist:.4}, links {len1:.4} & {len2:.4}"
+                        ),
+                    });
+                }
 
-            let target1_perp = ex * x + ey * (sign * h);
+                let ex = ac_perp * (1.0 / dist);
+                let ey = axis_n.cross(ex);
+                let x = (len1 * len1 - len2 * len2 + dist * dist) / (2.0 * dist);
+                let h_sq = (len1 * len1 - x * x).max(0.0);
+                let h = h_sq.sqrt();
+
+                // Deterministic branch selection from `base_placements` in the base reference frame.
+                let base_axis_n = col(&base_frame_a.rot, 2);
+                let base_a = vec3(base_frame_a.trans);
+                let base_c = vec3(base_tfs[s2_id].compose(s2_local).trans);
+                let base_b = vec3(base_tfs[r1_id].compose(r1_f2).trans);
+                let base_sign = base_axis_n.dot((base_c - base_a).cross(base_b - base_a));
+                let sign = if base_sign >= 0.0 { 1.0 } else { -1.0 };
+
+                ex * x + ey * (sign * h)
+            };
             let pin_b_plane = pin_a + axis_n * d1_par + target1_perp;
             let target2_perp = (pin_b_plane - pin_c) - axis_n * (pin_b_plane - pin_c).dot(axis_n);
 

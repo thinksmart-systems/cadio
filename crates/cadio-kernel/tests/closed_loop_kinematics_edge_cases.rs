@@ -440,3 +440,86 @@ fn rrp_dyad_with_antiparallel_rod_normals_and_axial_step_solves_cleanly() {
     assert_close(p_pin.origin[1], 0.0, 1e-6, "piston pin y");
     assert_close(p_pin.origin[2], 5.0, 1e-6, "piston pin z");
 }
+
+#[test]
+fn rhombus_four_bar_with_coincident_base_pins_solves_cleanly() {
+    // All four links have length 10; at crank angle 0°, crank tip coincides with rocker pivot
+    // at (10, 0, 0). Equal coupler/rocker lengths must solve cleanly along the reference pose.
+    let mut base = BTreeMap::new();
+    base.insert("ground".to_owned(), OccurrencePlacement::at_origin());
+    base.insert("crank".to_owned(), OccurrencePlacement::at_origin());
+    base.insert(
+        "coupler".to_owned(),
+        OccurrencePlacement {
+            x: 10.0,
+            spin: 90.0,
+            ..OccurrencePlacement::at_origin()
+        },
+    );
+    base.insert(
+        "rocker".to_owned(),
+        OccurrencePlacement {
+            x: 10.0,
+            spin: 90.0,
+            ..OccurrencePlacement::at_origin()
+        },
+    );
+    let mates = vec![
+        AssemblyMate {
+            id: "crank_ground".to_owned(),
+            parent: anchor(
+                "ground",
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                "g0",
+            ),
+            child: anchor(
+                "crank",
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                "c0",
+            ),
+            kind: MateKind::Revolute { angle: 0.0 },
+        },
+        z_free_rev(
+            "crank_coupler",
+            "crank",
+            [10.0, 0.0, 0.0],
+            "coupler",
+            [0.0, 0.0, 0.0],
+        ),
+        z_free_rev(
+            "coupler_rocker",
+            "coupler",
+            [10.0, 0.0, 0.0],
+            "rocker",
+            [10.0, 0.0, 0.0],
+        ),
+        z_free_rev(
+            "rocker_ground",
+            "ground",
+            [10.0, 0.0, 0.0],
+            "rocker",
+            [0.0, 0.0, 0.0],
+        ),
+    ];
+
+    let solved = solve_kinematic_assembly(&base, &mates, &["ground".to_owned()])
+        .expect("equal-link coincident-pin four-bar must solve");
+    let k_tip = anchor_world_frame(
+        &mates[2].parent,
+        *solved.placement("coupler").expect("coupler"),
+    )
+    .expect("coupler tip");
+    let r_tip = anchor_world_frame(
+        &mates[2].child,
+        *solved.placement("rocker").expect("rocker"),
+    )
+    .expect("rocker tip");
+    assert_close(k_tip.origin[0], 10.0, 1e-6, "pin B x");
+    assert_close(k_tip.origin[1], 10.0, 1e-6, "pin B y");
+    assert_close(r_tip.origin[0], 10.0, 1e-6, "rocker tip x");
+    assert_close(r_tip.origin[1], 10.0, 1e-6, "rocker tip y");
+}
