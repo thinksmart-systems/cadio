@@ -233,13 +233,15 @@ fn apply_target_value(
     target: &MotionTarget,
     value: f64,
     check_clash: bool,
+    save_recovery: bool,
     current_value: Signal<f64>,
     clash_count: Signal<Option<usize>>,
 ) {
     let kind = target.kind;
     let name = target.name.clone();
     let ok = w.viewport_event(|wb| {
-        match kind {
+        wb.end_task_preview();
+        let fast = match kind {
             MotionKind::Param => {
                 let fast = wb
                     .session_mut()
@@ -251,6 +253,7 @@ fn apply_target_value(
                         json!({ "name": name, "expr": format!("{value:.4}") }),
                     )?;
                 }
+                fast
             }
             MotionKind::Mate => {
                 let fast = wb
@@ -263,7 +266,11 @@ fn apply_target_value(
                         json!({ "id": name, "value": value }),
                     )?;
                 }
+                fast
             }
+        };
+        if fast && save_recovery {
+            wb.save_active_recovery();
         }
         if check_clash && let Ok(outcome) = wb.call("observe.clash", json!({ "highlight": false }))
         {
@@ -473,6 +480,7 @@ pub(super) fn overlay(w: Window) -> View {
                         &scrub_target,
                         val,
                         clash_enabled.get_untracked(),
+                        true,
                         current_value,
                         clash_count,
                     );
@@ -586,6 +594,7 @@ pub(super) fn overlay(w: Window) -> View {
                         &step_back_target,
                         next,
                         clash_enabled.get_untracked(),
+                        true,
                         current_value,
                         clash_count,
                     );
@@ -610,6 +619,7 @@ pub(super) fn overlay(w: Window) -> View {
                         &step_fwd_target,
                         next,
                         clash_enabled.get_untracked(),
+                        true,
                         current_value,
                         clash_count,
                     );
@@ -673,6 +683,8 @@ pub(super) fn overlay(w: Window) -> View {
                 // Orbit, and OS events between frames (unlike `set_interval`, whose next
                 // deadline falls into the past whenever a tick exceeds `TICK_MS`).
                 nsh_core::element::spawn(async move {
+                    let mut last_recovery_save = std::time::Instant::now();
+                    let mut pending_recovery = false;
                     while open.get_untracked() && playing.get_untracked() {
                         let frame_start = std::time::Instant::now();
                         let mut should_stop = false;
@@ -694,14 +706,23 @@ pub(super) fn overlay(w: Window) -> View {
                                     1.0,
                                     looping.get_untracked(),
                                 );
+                                let save_now = last_recovery_save.elapsed()
+                                    >= std::time::Duration::from_secs(2);
                                 apply_target_value(
                                     w,
                                     &target,
                                     next,
                                     clash_enabled.get_untracked(),
+                                    save_now,
                                     current_value,
                                     clash_count,
                                 );
+                                if save_now {
+                                    last_recovery_save = std::time::Instant::now();
+                                    pending_recovery = false;
+                                } else {
+                                    pending_recovery = true;
+                                }
                                 should_stop = stop;
                             } else {
                                 should_stop = true;
@@ -717,6 +738,12 @@ pub(super) fn overlay(w: Window) -> View {
                             .saturating_sub(frame_start.elapsed())
                             .max(min_yield);
                         nsh_core::element::timer(delay).await;
+                    }
+                    if pending_recovery {
+                        w.viewport_event(|wb| {
+                            wb.save_active_recovery();
+                            Ok(())
+                        });
                     }
                 });
             }

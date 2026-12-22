@@ -47,6 +47,11 @@ impl Workbench {
         }
     }
 
+    /// Persist a recovery snapshot for the active tab if it has unsaved edits.
+    pub(in crate::shell_nsh) fn save_active_recovery(&mut self) {
+        self.save_recovery(self.active);
+    }
+
     pub(super) fn after_edit(&mut self, id: &str, before: (u64, u64)) {
         let tab = &self.tabs[self.active];
         let Some(recovery) = &mut self.recovery else {
