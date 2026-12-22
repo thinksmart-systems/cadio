@@ -103,7 +103,7 @@ pub(super) fn panels(w: Window) -> View {
                     .w_full()
                     .max_h(px(220.))
                     .bg(crate::theme::nsh::card)
-                    .child(scroll().flex_1().min_h(px(0.)).child(rows))
+                    .child(scroll().child(rows))
                     .child(button(w, "switcher:close", "Close", "ui.escape", json!({}))),
             )
         }))
