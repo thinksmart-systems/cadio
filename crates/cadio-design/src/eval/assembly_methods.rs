@@ -715,7 +715,7 @@ impl EvalCtx<'_> {
                 ab.ta.tracked_anchors.insert(id, tracked);
                 Ok(Value::AssemblyBuilderRef)
             }
-            "pattern_circular" => {
+            "pattern_circular" | "pattern_circular_full" => {
                 let (def, anchors, p, axis_origin, axis_dir, count, angle_degrees, quantity_each) =
                     if args.len() == 4 {
                         let (def, anchors) =
@@ -760,7 +760,8 @@ impl EvalCtx<'_> {
                                 "`.pattern_circular(...)` expects a `Placement`",
                             ));
                         };
-                        let axis_origin = expect_vec3(&args[2], arg_exprs[2].span(), self.source)?;
+                        let axis_origin =
+                            expect_origin_mm(&args[2], arg_exprs[2].span(), self.source)?;
                         let axis_dir = expect_axis_dir(
                             &args[3],
                             arg_exprs[3].span(),

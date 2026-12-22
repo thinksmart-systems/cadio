@@ -1039,4 +1039,46 @@ pub fn top() -> Assembly {
         a1.x,
         a1.y
     );
+    assert!(
+        b1.grounded,
+        "emitted document occurrence must persist explicit grounded flag"
+    );
+    assert!(
+        !a1.grounded,
+        "non-grounded parent occurrence must not be marked grounded"
+    );
+}
+
+#[test]
+fn evaluator_dispatches_pattern_circular_full_builder_method() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+pub fn bolt() -> Part {
+    Part::new("bolt").cylinder("body", 2.0.mm(), 8.0.mm())
+}
+
+pub fn flange() -> Assembly {
+    Assembly::build("flange", |asm| {
+        let _bolts = asm.pattern_circular_full(
+            bolt,
+            Placement::at_x(20.0.mm()),
+            [0.0.mm(), 0.0.mm(), 0.0.mm()],
+            Axis::Z,
+            4,
+            180.0,
+            1,
+        );
+    })
+}
+"#;
+
+    let evaluated = eval_rust_dsl(source).expect("pattern_circular_full must evaluate in DSL");
+    let occs: Vec<_> = evaluated
+        .document
+        .program
+        .iter()
+        .filter(|r| r.command == cadio_model::commands::OCCURRENCE)
+        .collect();
+    assert_eq!(occs.len(), 4);
 }

@@ -40,6 +40,13 @@ pub struct OccurrenceParams {
     /// The six placement fields are relative to that mount.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assembly_path: Vec<crate::AssemblyFrame>,
+    /// Whether this occurrence is explicitly grounded as a fixed kinematic root.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub grounded: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl OccurrenceParams {

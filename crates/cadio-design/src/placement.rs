@@ -167,6 +167,7 @@ impl Placement {
             quantity: i64::from(quantity),
             assembly_path: Vec::new(),
             unit: None,
+            grounded: false,
         }
     }
 

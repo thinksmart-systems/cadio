@@ -87,6 +87,9 @@ impl Leaf {
             params.assembly_path = self.frames(assemblies);
             params.validate_path()?;
         }
+        params.grounded = assemblies
+            .iter()
+            .any(|a| a.grounded().iter().any(|g| g == &self.id));
         Ok(Record::new(
             self.id.clone(),
             OCCURRENCE,
