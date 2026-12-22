@@ -1218,3 +1218,35 @@ pub fn jig() -> Assembly {
         "emitted document must include the inline Part's feature record"
     );
 }
+
+#[test]
+fn assembly_builder_fit_accepts_instance_ref_handles() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+pub fn shaft() -> Part {
+    Part::new("shaft").cylinder("body", 5.0.mm(), 20.0.mm())
+}
+
+pub fn bore() -> Part {
+    Part::new("bore").tube("body", 10.0.mm(), 5.05.mm(), 20.0.mm())
+}
+
+pub fn joint() -> Assembly {
+    Assembly::build("joint", |asm| {
+        let s = asm.add(shaft).grounded();
+        let b = asm.add(bore);
+        asm.fit(&s, &b, 0.05.mm(), 0.02.mm());
+    })
+}
+"#;
+
+    let evaluated = eval_rust_dsl(source).expect("asm.fit(&s, &b, ...) must evaluate in DSL");
+    let fit_count = evaluated
+        .document
+        .program
+        .iter()
+        .filter(|r| r.command == cadio_model::commands::FIT)
+        .count();
+    assert_eq!(fit_count, 1);
+}

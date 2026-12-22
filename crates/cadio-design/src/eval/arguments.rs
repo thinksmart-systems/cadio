@@ -272,6 +272,7 @@ pub(super) fn expect_str(
 ) -> Result<String, DslEvalError> {
     match val {
         Value::Str(s) | Value::BodyRef(s) => Ok(s.clone()),
+        Value::InstanceRef(inst) => Ok(inst.entity_id.clone()),
         other => Err(source.err(
             span,
             format!(
