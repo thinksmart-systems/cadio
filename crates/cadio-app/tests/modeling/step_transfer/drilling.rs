@@ -283,3 +283,71 @@ fn centred_cross_drills_share_their_seam_in_the_project_and_the_mesh() {
         );
     }
 }
+
+#[test]
+fn moving_an_oblique_drill_into_a_bore_rebuilds_both_walls_on_reopen() {
+    let tmp = crate::support::TempDirGuard::new("crossed-bores");
+    let mesh_path = tmp.path("separate.3mf");
+    let project = tmp.path("block.cadio");
+    let before = tmp.path("separate.step");
+    let after = tmp.path("crossed.step");
+    let reopened = tmp.path("reopened.step");
+    let mut driver = Driver::new();
+    for (command, params) in [
+        (
+            "doc.create_body",
+            json!({"width":40,"height":40,"below":20,"above":20}),
+        ),
+        ("doc.create_cylinder", json!({"radius":3,"height":100})),
+        ("doc.place", json!({"id":"f2","x":0})),
+        ("doc.cut", json!({"target":"f1","tool":"f2"})),
+        ("doc.create_cylinder", json!({"radius":5,"height":100})),
+        ("doc.place", json!({"id":"f4","y":9,"roll":75})),
+        ("doc.cut", json!({"target":"f3","tool":"f4"})),
+        ("doc.export_step", json!({"id":"f5","path":before})),
+        ("doc.export_3mf", json!({"id":"f5","path":mesh_path})),
+        ("doc.place", json!({"id":"f4","y":4,"roll":75})),
+        ("doc.export_step", json!({"id":"f5","path":after})),
+        ("doc.save", json!({"path":project})),
+    ] {
+        driver.call(command, params).unwrap();
+    }
+    let mut opened = Driver::new();
+    opened.call("doc.open", json!({"path":project})).unwrap();
+    opened
+        .call("doc.export_step", json!({"id":"f5","path":reopened}))
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&after).unwrap(),
+        std::fs::read(&reopened).unwrap()
+    );
+    let volume = |path: &std::path::Path| {
+        let (body, _) = cadio_exchange::read_step(path).unwrap();
+        cadio_kernel::validate::validate(&body).unwrap();
+        cadio_kernel::mass::try_volume(&body).unwrap()
+    };
+    let sin = 75_f64.to_radians().sin();
+    let separate = 64000. - 40. * std::f64::consts::PI * (9. + 25. / sin);
+    assert!((volume(&before) - separate).abs() < 1e-6);
+    let model = cadio_exchange::read_3mf(&mesh_path).expect("manufacturing mesh");
+    assert_eq!(model.objects.len(), 1);
+    let mesh = &model.objects[0].triangles;
+    assert!(cadio_kernel::is_closed(mesh));
+    assert!((cadio_kernel::mesh_volume(mesh) - separate).abs() < 0.2);
+    // At ordinate y the common cut is a parallelogram. Integrate
+    // 4 sqrt((9-y²)(25-(y-4)²)) / sin(75°) from -1 to 3.
+    let overlap = 144.529107;
+    let expected = separate + overlap;
+    for state in [&driver, &opened] {
+        let part = state
+            .session()
+            .document_feature("f5")
+            .unwrap()
+            .body
+            .as_deref()
+            .unwrap();
+        let actual = cadio_kernel::mass::try_volume(part).unwrap();
+        assert!((actual - expected).abs() < 1e-4, "{actual} vs {expected}");
+    }
+    assert!((volume(&reopened) - expected).abs() < 1e-4);
+}

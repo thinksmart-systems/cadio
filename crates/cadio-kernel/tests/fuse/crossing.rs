@@ -1,19 +1,49 @@
 use super::*;
 
+// At fixed y the two strips overlap in a parallelogram of area
+// width_a * width_b / sin(angle). Integrate with a cosine substitution.
+// The cylinders extend past the intersection in both directions.
+fn common_volume(a: f64, b: f64, offset: f64, sin: f64) -> f64 {
+    let (lo, hi) = ((-a).max(offset - b), a.min(offset + b));
+    let half = (hi - lo) / 2.;
+    let step = PI / 2048.;
+    (0..2048)
+        .map(|k| {
+            let (s, c) = ((k as f64 + 0.5) * step).sin_cos();
+            let y = (lo + hi) / 2. + half * c;
+            let width = |r: f64, y: f64| 2. * (r * r - y * y).sqrt();
+            width(a, y) * width(b, y - offset) * half * s * step / sin
+        })
+        .sum()
+}
+
+#[test]
+fn crossing_bores_remove_the_same_material_in_either_order() {
+    let tol = Tolerance::for_scale(40.);
+    let centre = Point3::default();
+    let block = boxed(centre, vector(40., 40., 40.));
+    let first = cylinder(centre, vector(0., 0., 1.), 3., 100.);
+    let second = cylinder(Point3::new(0., 4., 0.), vector(1., 0., 0.), 5., 100.);
+    let expected = 64000. - 40. * PI * (9. + 25.) + common_volume(3., 5., 4., 1.);
+    for (a, b) in [(&first, &second), (&second, &first)] {
+        let drill = |base: &Body, tool: &Body| {
+            general_fuse(base, tool, BooleanOperation::Removal, tol)
+                .expect("drilled solid")
+                .body
+        };
+        let body = drill(&drill(&block, a), b);
+        assert_solid(&body, "interior trims on both bore walls");
+        let volume = mass::try_volume(&body).expect("signed material");
+        assert!((volume - expected).abs() < 1e-4, "{volume} vs {expected}");
+    }
+}
+
 #[test]
 fn winding_cuts_and_side_holes_select_the_same_material_in_either_order() {
     let centre = Point3::new(20., -30., 7.);
     let pin = cylinder(centre, vector(0., 0., 1.), 3., 12.);
     let shaft = cylinder(centre, vector(1., 0., 0.), 5., 12.);
-    // Cross sections at y = 3 sin(t) are rectangles with sides
-    // 6 cos(t) and 2 sqrt(25 - 9 sin²(t)). Independent midpoint integral.
-    let step = FRAC_PI_2 / 1024.;
-    let common = (0..1024)
-        .map(|k| {
-            let (s, c) = ((k as f64 + 0.5) * step).sin_cos();
-            72. * c * c * (25. - 9. * s * s).sqrt() * step
-        })
-        .sum::<f64>();
+    let common = common_volume(3., 5., 0., 1.);
     let tol = Tolerance::default();
     for (a, b, volume) in [(&pin, &shaft, 108. * PI), (&shaft, &pin, 300. * PI)] {
         for (op, expected) in [
@@ -167,18 +197,7 @@ fn inclined_and_offset_crossings_bound_the_whole_intersection() {
             5.,
             32.,
         );
-        // At fixed y the two strips overlap in a parallelogram of area
-        // width_a * width_b / sin(angle). Integrate with a cosine substitution.
-        let half = 5. - offset / 2.;
-        let step = PI / 2048.;
-        let expected = (0..2048)
-            .map(|k| {
-                let (s, c) = ((k as f64 + 0.5) * step).sin_cos();
-                let y = offset / 2. + half * c;
-                let width = |y: f64| 2. * (25. - y * y).sqrt();
-                width(y) * width(y - offset) * half * s * step / sin
-            })
-            .sum::<f64>();
+        let expected = common_volume(5., 5., offset, sin);
         for (one, two) in [(&a, &b), (&b, &a)] {
             let common = general_fuse(
                 one,
@@ -574,4 +593,24 @@ fn a_drill_cannot_leave_a_tangent_web() {
             }
         }
     }
+}
+
+#[test]
+fn oblique_bore_rims_are_paired_along_the_axis() {
+    let block = boxed(Point3::default(), vector(40., 40., 40.));
+    let (sin, cos) = 75_f64.to_radians().sin_cos();
+    let axis = vector(sin, 0., cos);
+    let cutter = cylinder(Point3::new(0., 4., 0.), axis, 5., 100.);
+    let tol = Tolerance::for_scale(40.);
+    let drilled = general_fuse(&block, &cutter, BooleanOperation::Removal, tol)
+        .expect("tilted through bore")
+        .body;
+    let expected = 64000. - 40. * PI * 25. / sin;
+    let mesh = tessellate(&drilled, tol).expect("oblique cylinder");
+    assert!(is_closed(&mesh));
+    // Joining opposite rim points can leave a closed mesh with zero
+    // signed wall contribution even though the solid is correct.
+    assert!((mass::volume(&drilled) - expected).abs() < 1e-5);
+    let actual = cadio_kernel::tessellate::mesh_volume(&mesh);
+    assert!((actual - expected).abs() < 0.2, "{actual} vs {expected}");
 }

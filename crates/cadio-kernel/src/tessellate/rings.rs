@@ -527,13 +527,13 @@ pub(super) fn band_rings(
         // arc has no way round: its two rims are paired point for point by their own sampling.
         orient_ring(&mut low, axis);
         orient_ring(&mut high, axis);
-        // Two rims of one wall are the same circle at two heights, but each is read from its own
-        // curve, and two curves of one circle may start at different angles. Pairing them by
-        // index without lining the starts up twists the band: it closes, and it encloses the
-        // wrong volume.
+        // Match across generators. On oblique cuts a shorter axial
+        // distance can put the spatially nearest point on the far
+        // side of the cylinder, twisting a closed strip by half a turn.
         if let Some(start) = low.first().copied()
             && let Some((offset, _)) = high.iter().enumerate().min_by(|(_, one), (_, other)| {
-                one.distance(start).total_cmp(&other.distance(start))
+                let across = |p: Point3| axis.cross(p - start).length();
+                across(**one).total_cmp(&across(**other))
             })
         {
             high.rotate_left(offset);
