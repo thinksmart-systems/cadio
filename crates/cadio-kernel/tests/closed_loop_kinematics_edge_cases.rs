@@ -366,3 +366,77 @@ fn two_pin_rod_with_antiparallel_normals_and_axial_step_solves_cleanly() {
     assert_close(p2.origin[1], 0.0, 1e-6, "pin2 y");
     assert_close(p2.origin[2], 5.0, 1e-6, "pin2 z");
 }
+
+#[test]
+fn rrp_dyad_with_antiparallel_rod_normals_and_axial_step_solves_cleanly() {
+    let mut base = BTreeMap::new();
+    for id in ["ground", "rod", "piston"] {
+        base.insert(id.to_owned(), OccurrencePlacement::at_origin());
+    }
+    let mates = vec![
+        AssemblyMate {
+            id: "rod_ground".to_owned(),
+            parent: anchor(
+                "ground",
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                "g0",
+            ),
+            child: anchor(
+                "rod",
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0],
+                [1.0, 0.0, 0.0],
+                "r0",
+            ),
+            kind: MateKind::FreeRevolute,
+        },
+        AssemblyMate {
+            id: "rod_piston".to_owned(),
+            parent: anchor(
+                "rod",
+                [10.0, 0.0, 5.0],
+                [0.0, 0.0, -1.0],
+                [1.0, 0.0, 0.0],
+                "r1",
+            ),
+            child: anchor(
+                "piston",
+                [10.0, 0.0, 5.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                "p1",
+            ),
+            kind: MateKind::FreeRevolute,
+        },
+        AssemblyMate {
+            id: "piston_slider".to_owned(),
+            parent: anchor(
+                "ground",
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                "gs",
+            ),
+            child: anchor(
+                "piston",
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                "ps",
+            ),
+            kind: MateKind::FreeSlider,
+        },
+    ];
+    let solved = solve_kinematic_assembly(&base, &mates, &["ground".to_owned()])
+        .expect("antiparallel R-R-P dyad with axial step must solve");
+    let p_pin = anchor_world_frame(
+        &mates[1].child,
+        *solved.placement("piston").expect("piston"),
+    )
+    .expect("piston pin");
+    assert_close(p_pin.origin[0], 10.0, 1e-6, "piston pin x");
+    assert_close(p_pin.origin[1], 0.0, 1e-6, "piston pin y");
+    assert_close(p_pin.origin[2], 5.0, 1e-6, "piston pin z");
+}

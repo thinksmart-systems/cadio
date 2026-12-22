@@ -376,17 +376,13 @@ fn solve_two_pin_rod(
 
         // `FreeRevolute` permits both parallel and antiparallel pin normals. Prefer the alignment
         // matching `base_tfs`, and try the opposite orientation if axial/radial closure requires it.
-        let flip_x_180 = RigidTransform {
-            rot: [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]],
-            trans: [0.0, 0.0, 0.0],
-        };
-        let base_other_n = col(&base_tfs[other_id1].compose(other_a1.local_frame()?).rot, 2);
-        let base_rod_n = col(&base_tfs[rod_id].compose(r_a1).rot, 2);
-        let candidates = if base_other_n.dot(base_rod_n) < 0.0 {
-            [frame_a.compose(flip_x_180), frame_a]
-        } else {
-            [frame_a, frame_a.compose(flip_x_180)]
-        };
+        let candidates = preferred_revolute_alignments(
+            frame_a,
+            base_tfs[other_id1],
+            other_a1.local_frame()?,
+            base_tfs[rod_id],
+            r_a1,
+        );
 
         let target = pin_b - pin_a;
         let target_par = target.dot(axis_n);
@@ -524,24 +520,13 @@ fn solve_rrp_dyad(
             };
 
             // Solved pin A frame in world space.
-            let frame_a = s1_tf.compose(s1_a1.local_frame()?);
+            let s1_local = s1_a1.local_frame()?;
+            let frame_a = s1_tf.compose(s1_local);
             let pin_a = vec3(frame_a.trans);
             let axis_n = col(&frame_a.rot, 2);
 
-            // Rod geometry in world space at theta = 0.
             let r_a1 = rod_a1.local_frame()?;
             let r_a2 = rod_a2.local_frame()?;
-            let rod_tf_0 = frame_a.compose(r_a1.inverse());
-            let p2_0 = vec3(rod_tf_0.compose(r_a2).trans);
-            let d0 = p2_0 - pin_a;
-            let d0_par = d0.dot(axis_n);
-            let d0_perp = d0 - axis_n * d0_par;
-            let rod_len = d0_perp.length();
-            if rod_len <= ZERO_LEN {
-                return Err(MateError::Unsolvable {
-                    reason: format!("rod `{rod_id}` has zero length perpendicular to pin axis"),
-                });
-            }
 
             // Piston slider geometry in world space.
             let frame_s = s2_tf.compose(s2_a3.local_frame()?);
@@ -557,101 +542,135 @@ fn solve_rrp_dyad(
             let w0_perp = w0 - axis_n * w0_par;
             let a_perp = slider_axis - axis_n * a_par;
 
-            let s = if a_par.abs() <= 1e-6 {
-                if (w0_par - d0_par).abs() > POS_TOL {
-                    return Err(MateError::Unsolvable {
-                        reason: format!(
-                            "R-R-P loop (`{rod_id}` / `{piston_id}`) axial plane mismatch ({:.6} vs {:.6})",
-                            w0_par, d0_par
-                        ),
+            // `FreeRevolute` permits both parallel and antiparallel pin normals. Prefer the
+            // reference alignment from `base_tfs` and try the opposite orientation if needed.
+            let candidates = preferred_revolute_alignments(
+                frame_a,
+                base_tfs[s1_id],
+                s1_local,
+                base_tfs[rod_id],
+                r_a1,
+            );
+            let mut last_err: Option<MateError> = None;
+            for frame_a_cand in candidates {
+                let axis_cand = col(&frame_a_cand.rot, 2);
+                let rod_tf_0 = frame_a_cand.compose(r_a1.inverse());
+                let p2_0 = vec3(rod_tf_0.compose(r_a2).trans);
+                let d0 = p2_0 - pin_a;
+                let d0_par = d0.dot(axis_n);
+                let d0_perp = d0 - axis_n * d0_par;
+                let rod_len = d0_perp.length();
+                if rod_len <= ZERO_LEN {
+                    last_err = Some(MateError::Unsolvable {
+                        reason: format!("rod `{rod_id}` has zero length perpendicular to pin axis"),
                     });
+                    continue;
                 }
-                let qa = a_perp.dot(a_perp);
-                if qa <= ZERO_LEN {
-                    return Err(MateError::Unsolvable {
-                        reason: format!(
-                            "R-R-P loop (`{rod_id}` / `{piston_id}`) slider axis is parallel to revolute axis"
-                        ),
-                    });
-                }
-                let qb = w0_perp.dot(a_perp);
-                let qc = w0_perp.dot(w0_perp) - rod_len * rod_len;
-                let disc = qb * qb - qa * qc;
-                if disc < -1e-6 * rod_len * rod_len {
-                    return Err(MateError::Unsolvable {
-                        reason: format!(
-                            "rod `{rod_id}` (length {rod_len:.4}) cannot reach slider axis of `{piston_id}`"
-                        ),
-                    });
-                }
-                let sqrt_disc = disc.max(0.0).sqrt();
-                let s_plus = (-qb + sqrt_disc) / qa;
-                let s_minus = (-qb - sqrt_disc) / qa;
 
-                // Deterministic branch selection:
-                // - When the sliding body starts at the origin (or has zero projection along the
-                //   grounded slider's positive normal axis), deterministically pick `s_plus` (the
-                //   larger coordinate along the slider's positive normal axis, i.e. outward).
-                // - When `base_placements` already places the sliding body at a non-origin
-                //   reference pose along the slider axis, preserve continuity with it.
-                let base_frame_s = base_tfs[s2_id].compose(s2_a3.local_frame()?);
-                let base_slider_axis = col(&base_frame_s.rot, 2);
-                let piston_base_origin = vec3(base_tfs[piston_id].trans);
-                let piston_slide_proj =
-                    (piston_base_origin - vec3(base_frame_s.trans)).dot(base_slider_axis);
-                if piston_base_origin.length() <= ZERO_LEN || piston_slide_proj.abs() <= ZERO_LEN {
-                    s_plus
+                let s = if a_par.abs() <= 1e-6 {
+                    if (w0_par - d0_par).abs() > POS_TOL {
+                        last_err = Some(MateError::Unsolvable {
+                            reason: format!(
+                                "R-R-P loop (`{rod_id}` / `{piston_id}`) axial plane mismatch ({:.6} vs {:.6})",
+                                w0_par, d0_par
+                            ),
+                        });
+                        continue;
+                    }
+                    let qa = a_perp.dot(a_perp);
+                    if qa <= ZERO_LEN {
+                        return Err(MateError::Unsolvable {
+                            reason: format!(
+                                "R-R-P loop (`{rod_id}` / `{piston_id}`) slider axis is parallel to revolute axis"
+                            ),
+                        });
+                    }
+                    let qb = w0_perp.dot(a_perp);
+                    let qc = w0_perp.dot(w0_perp) - rod_len * rod_len;
+                    let disc = qb * qb - qa * qc;
+                    if disc < -1e-6 * rod_len * rod_len {
+                        last_err = Some(MateError::Unsolvable {
+                            reason: format!(
+                                "rod `{rod_id}` (length {rod_len:.4}) cannot reach slider axis of `{piston_id}`"
+                            ),
+                        });
+                        continue;
+                    }
+                    let sqrt_disc = disc.max(0.0).sqrt();
+                    let s_plus = (-qb + sqrt_disc) / qa;
+                    let s_minus = (-qb - sqrt_disc) / qa;
+
+                    // Deterministic branch selection:
+                    // - When the sliding body starts at the origin (or has zero projection along the
+                    //   grounded slider's positive normal axis), deterministically pick `s_plus` (the
+                    //   larger coordinate along the slider's positive normal axis, i.e. outward).
+                    // - When `base_placements` already places the sliding body at a non-origin
+                    //   reference pose along the slider axis, preserve continuity with it.
+                    let base_frame_s = base_tfs[s2_id].compose(s2_a3.local_frame()?);
+                    let base_slider_axis = col(&base_frame_s.rot, 2);
+                    let piston_base_origin = vec3(base_tfs[piston_id].trans);
+                    let piston_slide_proj =
+                        (piston_base_origin - vec3(base_frame_s.trans)).dot(base_slider_axis);
+                    if piston_base_origin.length() <= ZERO_LEN
+                        || piston_slide_proj.abs() <= ZERO_LEN
+                    {
+                        s_plus
+                    } else {
+                        let base_frame_a = base_tfs[s1_id].compose(s1_local);
+                        let base_axis_n = col(&base_frame_a.rot, 2);
+                        let base_a = vec3(base_frame_a.trans);
+                        let base_b = vec3(base_tfs[piston_id].compose(p_a2).trans);
+                        let base_a_perp =
+                            base_slider_axis - base_axis_n * base_slider_axis.dot(base_axis_n);
+                        let base_proj = (base_b - base_a).dot(base_a_perp);
+                        if base_proj >= 0.0 { s_plus } else { s_minus }
+                    }
                 } else {
-                    let base_frame_a = base_tfs[s1_id].compose(s1_a1.local_frame()?);
-                    let base_axis_n = col(&base_frame_a.rot, 2);
-                    let base_a = vec3(base_frame_a.trans);
-                    let base_b = vec3(base_tfs[piston_id].compose(p_a2).trans);
-                    let base_a_perp =
-                        base_slider_axis - base_axis_n * base_slider_axis.dot(base_axis_n);
-                    let base_proj = (base_b - base_a).dot(base_a_perp);
-                    if base_proj >= 0.0 { s_plus } else { s_minus }
-                }
-            } else {
-                // Non-orthogonal 3D slider: axial offset determines `s` uniquely.
-                let s_val = (d0_par - w0_par) / a_par;
-                let perp_dist = (w0_perp + a_perp * s_val).length();
-                if (perp_dist - rod_len).abs() > POS_TOL {
-                    return Err(MateError::Unsolvable {
-                        reason: format!(
-                            "3D R-R-P loop (`{rod_id}` / `{piston_id}`) distance mismatch ({perp_dist:.6} vs {rod_len:.6})"
-                        ),
-                    });
-                }
-                s_val
-            };
+                    // Non-orthogonal 3D slider: axial offset determines `s` uniquely.
+                    let s_val = (d0_par - w0_par) / a_par;
+                    let perp_dist = (w0_perp + a_perp * s_val).length();
+                    if (perp_dist - rod_len).abs() > POS_TOL {
+                        last_err = Some(MateError::Unsolvable {
+                            reason: format!(
+                                "3D R-R-P loop (`{rod_id}` / `{piston_id}`) distance mismatch ({perp_dist:.6} vs {rod_len:.6})"
+                            ),
+                        });
+                        continue;
+                    }
+                    s_val
+                };
 
-            // Final piston transform.
-            let piston_tf = RigidTransform {
-                rot: piston_tf_0.rot,
-                trans: [
-                    piston_tf_0.trans[0] + slider_axis.x * s,
-                    piston_tf_0.trans[1] + slider_axis.y * s,
-                    piston_tf_0.trans[2] + slider_axis.z * s,
-                ],
-            };
+                // Final piston transform.
+                let piston_tf = RigidTransform {
+                    rot: piston_tf_0.rot,
+                    trans: [
+                        piston_tf_0.trans[0] + slider_axis.x * s,
+                        piston_tf_0.trans[1] + slider_axis.y * s,
+                        piston_tf_0.trans[2] + slider_axis.z * s,
+                    ],
+                };
 
-            // Final rod transform: rotate around `axis_n` to align `p2_0` with `b_solved`.
-            let b_solved = b0 + slider_axis * s;
-            let target = b_solved - pin_a;
-            let target_perp = target - axis_n * target.dot(axis_n);
-            let sin_term = axis_n.dot(d0_perp.cross(target_perp));
-            let cos_term = d0_perp.dot(target_perp);
-            let theta_deg = sin_term.atan2(cos_term).to_degrees();
-            let rod_tf = frame_a
-                .compose(RigidTransform {
-                    rot: rotation_matrix(theta_deg, 0.0, 0.0),
-                    trans: [0.0, 0.0, 0.0],
-                })
-                .compose(r_a1.inverse());
+                // Final rod transform: rotate around `axis_cand` to align `p2_0` with `b_solved`.
+                let b_solved = b0 + slider_axis * s;
+                let target = b_solved - pin_a;
+                let target_perp = target - axis_n * target.dot(axis_n);
+                let sin_term = axis_cand.dot(d0_perp.cross(target_perp));
+                let cos_term = d0_perp.dot(target_perp);
+                let theta_deg = sin_term.atan2(cos_term).to_degrees();
+                let rod_tf = frame_a_cand
+                    .compose(RigidTransform {
+                        rot: rotation_matrix(theta_deg, 0.0, 0.0),
+                        trans: [0.0, 0.0, 0.0],
+                    })
+                    .compose(r_a1.inverse());
 
-            solved.insert(piston_id.to_owned(), piston_tf);
-            solved.insert(rod_id.clone(), rod_tf);
-            return Ok(true);
+                solved.insert(piston_id.to_owned(), piston_tf);
+                solved.insert(rod_id.clone(), rod_tf);
+                return Ok(true);
+            }
+            if let Some(err) = last_err {
+                return Err(err);
+            }
         }
     }
     Ok(false)
@@ -721,22 +740,58 @@ fn solve_rrr_dyad(
                 continue;
             };
 
-            let frame_a = s1_tf.compose(s1_a1.local_frame()?);
-            let frame_c = s2_tf.compose(s2_a3.local_frame()?);
+            let s1_local = s1_a1.local_frame()?;
+            let s2_local = s2_a3.local_frame()?;
+            let frame_a = s1_tf.compose(s1_local);
+            let frame_c = s2_tf.compose(s2_local);
             let pin_a = vec3(frame_a.trans);
             let pin_c = vec3(frame_c.trans);
             let axis_n = col(&frame_a.rot, 2);
 
             let r1_f1 = r1_a1.local_frame()?;
             let r1_f2 = r1_a2.local_frame()?;
-            let d1_0 = vec3(frame_a.compose(r1_f1.inverse()).compose(r1_f2).trans) - pin_a;
+            let r2_f3 = r2_a3.local_frame()?;
+            let r2_f2 = r2_a2.local_frame()?;
+
+            let a_candidates = preferred_revolute_alignments(
+                frame_a,
+                base_tfs[s1_id],
+                s1_local,
+                base_tfs[r1_id],
+                r1_f1,
+            );
+            let c_candidates = preferred_revolute_alignments(
+                frame_c,
+                base_tfs[s2_id],
+                s2_local,
+                base_tfs[r2_id],
+                r2_f3,
+            );
+
+            // Pick the first alignment pair whose axial planes meet at pin B (preferring base pose).
+            let mut chosen = (a_candidates[0], c_candidates[0]);
+            'pair: for &fa in &a_candidates {
+                let d1 = vec3(fa.compose(r1_f1.inverse()).compose(r1_f2).trans) - pin_a;
+                let z1 = pin_a.dot(axis_n) + d1.dot(axis_n);
+                for &fc in &c_candidates {
+                    let d2 = vec3(fc.compose(r2_f3.inverse()).compose(r2_f2).trans) - pin_c;
+                    let z2 = pin_c.dot(axis_n) + d2.dot(axis_n);
+                    if (z1 - z2).abs() <= POS_TOL {
+                        chosen = (fa, fc);
+                        break 'pair;
+                    }
+                }
+            }
+            let (frame_a_use, frame_c_use) = chosen;
+            let axis_a_use = col(&frame_a_use.rot, 2);
+            let axis_c_use = col(&frame_c_use.rot, 2);
+
+            let d1_0 = vec3(frame_a_use.compose(r1_f1.inverse()).compose(r1_f2).trans) - pin_a;
             let d1_par = d1_0.dot(axis_n);
             let d1_perp = d1_0 - axis_n * d1_par;
             let len1 = d1_perp.length();
 
-            let r2_f3 = r2_a3.local_frame()?;
-            let r2_f2 = r2_a2.local_frame()?;
-            let d2_0 = vec3(frame_c.compose(r2_f3.inverse()).compose(r2_f2).trans) - pin_c;
+            let d2_0 = vec3(frame_c_use.compose(r2_f3.inverse()).compose(r2_f2).trans) - pin_c;
             let d2_par = d2_0.dot(axis_n);
             let d2_perp = d2_0 - axis_n * d2_par;
             let len2 = d2_perp.length();
@@ -770,10 +825,10 @@ fn solve_rrr_dyad(
             let h = h_sq.sqrt();
 
             // Deterministic branch selection from `base_placements` in the base reference frame.
-            let base_frame_a = base_tfs[s1_id].compose(s1_a1.local_frame()?);
+            let base_frame_a = base_tfs[s1_id].compose(s1_local);
             let base_axis_n = col(&base_frame_a.rot, 2);
             let base_a = vec3(base_frame_a.trans);
-            let base_c = vec3(base_tfs[s2_id].compose(s2_a3.local_frame()?).trans);
+            let base_c = vec3(base_tfs[s2_id].compose(s2_local).trans);
             let base_b = vec3(base_tfs[r1_id].compose(r1_f2).trans);
             let base_sign = base_axis_n.dot((base_c - base_a).cross(base_b - base_a));
             let sign = if base_sign >= 0.0 { 1.0 } else { -1.0 };
@@ -782,23 +837,22 @@ fn solve_rrr_dyad(
             let pin_b_plane = pin_a + axis_n * d1_par + target1_perp;
             let target2_perp = (pin_b_plane - pin_c) - axis_n * (pin_b_plane - pin_c).dot(axis_n);
 
-            let axis_c = col(&frame_c.rot, 2);
-            let theta1 = axis_n
+            let theta1 = axis_a_use
                 .dot(d1_perp.cross(target1_perp))
                 .atan2(d1_perp.dot(target1_perp))
                 .to_degrees();
-            let theta2 = axis_c
+            let theta2 = axis_c_use
                 .dot(d2_perp.cross(target2_perp))
                 .atan2(d2_perp.dot(target2_perp))
                 .to_degrees();
 
-            let r1_tf = frame_a
+            let r1_tf = frame_a_use
                 .compose(RigidTransform {
                     rot: rotation_matrix(theta1, 0.0, 0.0),
                     trans: [0.0, 0.0, 0.0],
                 })
                 .compose(r1_f1.inverse());
-            let r2_tf = frame_c
+            let r2_tf = frame_c_use
                 .compose(RigidTransform {
                     rot: rotation_matrix(theta2, 0.0, 0.0),
                     trans: [0.0, 0.0, 0.0],
@@ -1050,6 +1104,28 @@ fn angle_diff_deg(a: f64, b: f64) -> f64 {
 }
 
 const IDENTITY_ROT: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+const FLIP_X_180: RigidTransform = RigidTransform {
+    rot: [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]],
+    trans: [0.0, 0.0, 0.0],
+};
+
+/// Return the two permitted `FreeRevolute` alignments (parallel and antiparallel pin normals),
+/// ordered to prefer the orientation matching `base_tfs`.
+fn preferred_revolute_alignments(
+    frame: RigidTransform,
+    base_parent_tf: RigidTransform,
+    parent_local: RigidTransform,
+    base_child_tf: RigidTransform,
+    child_local: RigidTransform,
+) -> [RigidTransform; 2] {
+    let base_parent_n = col(&base_parent_tf.compose(parent_local).rot, 2);
+    let base_child_n = col(&base_child_tf.compose(child_local).rot, 2);
+    if base_parent_n.dot(base_child_n) < 0.0 {
+        [frame.compose(FLIP_X_180), frame]
+    } else {
+        [frame, frame.compose(FLIP_X_180)]
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct RigidTransform {
