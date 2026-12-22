@@ -510,8 +510,65 @@ pub(super) fn task_text_field(w: Window, key: String, label: String) -> View {
                     .test_id(&format!("task:field:{key}"))
                     .value(move || value.get())
                     .h(px(t.control_height))
+                    .tabular_nums()
                     .text_color(crate::theme::nsh::foreground)
                     .bg(crate::theme::nsh::secondary),
             ),
         )
+}
+
+/// Returns `true` when `card` belongs to the active task's modeling command or its
+/// commit/parameter validation dispatch (`ui.task_commit` / `ui.task_param`).
+fn matches_task_refusal(card: &crate::refusal::RefusalCard, task_command: &str) -> bool {
+    card.command == task_command
+        || matches!(card.command.as_str(), "ui.task_commit" | "ui.task_param")
+}
+
+/// Reserved two-row feedback slot for task validation/refusal hints so errors
+/// never shift the Apply / Cancel action row below (Kubai 028 & 022).
+pub(super) fn task_feedback_slot(w: Window, command: String) -> View {
+    let t = w.colors();
+    let feedback = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            let active = s.task.as_ref().is_some_and(|task| task.command == command);
+            if !active {
+                return None;
+            }
+            s.refusal_card()
+                .filter(|c| matches_task_refusal(c, &command))
+                .map(|c| format!("{} — {}", c.reason, c.recovery_hint()))
+        })
+    });
+    view()
+        .h(px(t.row_height * 2.))
+        .justify_center()
+        .overflow_hidden()
+        .child(
+            text(move || feedback.get().unwrap_or_default())
+                .tabular_nums()
+                .text_size(px(t.text_caption))
+                .text_color(crate::theme::nsh::warning),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_feedback_matches_modeling_and_task_commit_refusals() {
+        let card = |command: &str| crate::refusal::RefusalCard {
+            command: command.into(),
+            params: json!({}),
+            reason: "invalid dimension".into(),
+            targets: vec![],
+            numeric_param: None,
+            exclusive_min: None,
+        };
+        assert!(matches_task_refusal(&card("doc.fillet"), "doc.fillet"));
+        assert!(matches_task_refusal(&card("ui.task_commit"), "doc.fillet"));
+        assert!(matches_task_refusal(&card("ui.task_param"), "doc.fillet"));
+        assert!(!matches_task_refusal(&card("doc.box"), "doc.fillet"));
+    }
 }

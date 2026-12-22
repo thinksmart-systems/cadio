@@ -1,6 +1,7 @@
 //! Document bar, host caption insets and file actions.
 use super::*;
 pub(super) fn app_bar(w: Window) -> View {
+    provide_context(hover_warmup::HoverGroup::new());
     let t = w.colors();
     let tabs = computed(move || {
         w.changed.get();
