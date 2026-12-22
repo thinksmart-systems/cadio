@@ -209,7 +209,7 @@ pub(super) fn page(w: Window) -> View {
         named(
             w,
             "workspace:new".into(),
-            Some("ui.workspace".into()),
+            Some("system.press".into()),
             Some(params),
             action.bind_trigger(item),
         )
