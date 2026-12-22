@@ -24,6 +24,8 @@ fn GestureRoot() -> impl IntoElement {
     on_host_event("test.refresh", move |_| changed.update(|n| *n += 1));
     cadio_app::shell_nsh::native_workbench(w, changed)
 }
+pub(crate) type ScrollReportEntry = (NodeId, String, Bounds<Points>, Size<Points>, f32, f32);
+
 pub(crate) struct Mounted {
     pub(crate) state: Rc<RefCell<Workbench>>,
     core: Core<ApproxTextEngine>,
@@ -35,6 +37,9 @@ pub(crate) struct Mounted {
     input_values: BTreeMap<NodeId, String>,
     children: BTreeMap<NodeId, Vec<NodeId>>,
     parents: BTreeMap<NodeId, NodeId>,
+    scroll_nodes: std::collections::BTreeSet<NodeId>,
+    scroll_contents: BTreeMap<NodeId, Size<Points>>,
+    frames: BTreeMap<NodeId, Bounds<Points>>,
 
     pub(crate) clipboard: std::sync::Arc<nsh_core::clipboard::MemoryClipboard>,
     ids: BTreeMap<String, NodeId>,
@@ -83,6 +88,9 @@ impl Mounted {
             input_values: Default::default(),
             children: Default::default(),
             parents: Default::default(),
+            scroll_nodes: Default::default(),
+            scroll_contents: Default::default(),
+            frames: Default::default(),
             clipboard,
             state,
             ids: Default::default(),
@@ -111,6 +119,53 @@ impl Mounted {
     pub(crate) fn core_mut(&mut self) -> &mut Core<ApproxTextEngine> {
         &mut self.core
     }
+    pub(crate) fn scroll_report(&self) -> Vec<ScrollReportEntry> {
+        self.scroll_nodes
+            .iter()
+            .filter_map(|&id| {
+                let frame = self.frames.get(&id).copied()?;
+                let content = self.scroll_contents.get(&id).copied().unwrap_or_default();
+                let mut cur = id;
+                let mut label = String::new();
+                for _ in 0..6 {
+                    if let Some(name) = self.names.get(&cur) {
+                        label = name.clone();
+                        break;
+                    }
+                    if let Some(&p) = self.parents.get(&cur) {
+                        cur = p;
+                    } else {
+                        break;
+                    }
+                }
+                let mut max_child_w = 0.0_f32;
+                let mut max_child_h = 0.0_f32;
+                if let Some(kids) = self.children.get(&id) {
+                    // Built-in overlay scrollbars are inserted as the last child at viewport size;
+                    // measure only content children (first child when a decoration overlay is appended).
+                    let content_kids = if kids.len() >= 2
+                        && kids
+                            .last()
+                            .and_then(|k| self.frames.get(k))
+                            .is_some_and(|kf| {
+                                (kf.size.width.0 - frame.size.width.0).abs() <= 0.5
+                                    && (kf.size.height.0 - frame.size.height.0).abs() <= 0.5
+                            }) {
+                        &kids[..kids.len() - 1]
+                    } else {
+                        kids.as_slice()
+                    };
+                    for &kid in content_kids {
+                        if let Some(kf) = self.frames.get(&kid) {
+                            max_child_w = max_child_w.max(kf.origin.x.0 + kf.size.width.0);
+                            max_child_h = max_child_h.max(kf.origin.y.0 + kf.size.height.0);
+                        }
+                    }
+                }
+                Some((id, label, frame, content, max_child_w, max_child_h))
+            })
+            .collect()
+    }
     pub(crate) fn commit(&mut self) {
         // A layout event may start an element_ref.measure() task. Its answer
         // is returned on the next commit and resumed by the following turn.
@@ -119,8 +174,17 @@ impl Mounted {
             if let Some(batch) = self.core.commit() {
                 for item in &batch.items {
                     match item {
-                        MountItem::Create { id, .. } => {
+                        MountItem::Create { id, kind } => {
                             self.live_nodes.insert(*id);
+                            if *kind == nsh_core::ViewKind::Scroll {
+                                self.scroll_nodes.insert(*id);
+                            }
+                        }
+                        MountItem::Frame { id, frame } => {
+                            self.frames.insert(*id, *frame);
+                        }
+                        MountItem::ScrollContent { id, size } => {
+                            self.scroll_contents.insert(*id, *size);
                         }
                         MountItem::Insert { parent, child, .. } => {
                             if let Some(old_parent) = self.parents.insert(*child, *parent)
@@ -187,6 +251,9 @@ impl Mounted {
                         MountItem::Keymap(keys) => self.keys = keys.clone(),
                         MountItem::Delete { id } => {
                             self.live_nodes.remove(id);
+                            self.scroll_nodes.remove(id);
+                            self.scroll_contents.remove(id);
+                            self.frames.remove(id);
                             self.texts.remove(id);
                             self.input_values.remove(id);
                             if let Some(parent) = self.parents.remove(id)

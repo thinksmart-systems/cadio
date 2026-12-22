@@ -60,6 +60,15 @@ pub(super) fn tools(w: Window, active: RibbonTab) -> impl IntoElement {
                         } else {
                             crate::theme::nsh::card()
                         }
+                    })
+                    .hover(move |v| {
+                        v.bg(move || {
+                            if selected.get() {
+                                crate::theme::nsh::accent_soft()
+                            } else {
+                                crate::theme::nsh::secondary()
+                            }
+                        })
                     });
                 if icon {
                     b.w(px(27.)).px(px(0.))

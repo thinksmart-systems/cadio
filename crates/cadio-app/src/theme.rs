@@ -410,9 +410,44 @@ pub mod nsh {
         DEFAULT_NSH_TOKENS.clone()
     }
 
-    /// Apply Cadio's default design tokens to the active NSH core without rebuilding views.
+    /// Apply Cadio's default design tokens and overlay scrollbar theme to the active NSH core.
     pub fn apply_default() {
         nsh_core::element::set_tokens(default_tokens());
+        nsh_base::set_scrollbar_theme(Some(scrollbar_theme()));
+    }
+
+    /// Slim, translucent macOS/CAD-grade overlay scrollbar theme derived from NSH semantic tokens.
+    pub fn scrollbar_theme() -> nsh_base::ScrollbarTheme {
+        let mut motion = nsh_base::ScrollbarMotion::default();
+        motion.idle = 1200.0;
+        motion.enter = 120.0;
+        motion.exit = 220.0;
+        motion.entrance = nsh_base::ScrollbarEntrance::Fade;
+        motion.thumb_hover_entrance = nsh_base::ScrollbarEntrance::Fade;
+
+        let mut vertical = nsh_base::ScrollbarLook::default();
+        vertical.class =
+            Some("absolute inset-y-0 right-0 w-[9px] px-[2px] py-[4px] bg-transparent".into());
+        vertical.thumb_class = Some(
+            "w-full rounded-full bg-foreground/20 hover:bg-foreground/40 active:bg-foreground/55"
+                .into(),
+        );
+
+        let mut horizontal = nsh_base::ScrollbarLook::default();
+        horizontal.class =
+            Some("absolute inset-x-0 bottom-0 h-[8px] py-[2px] px-[4px] bg-transparent".into());
+        horizontal.thumb_class = Some(
+            "h-full rounded-full bg-foreground/20 hover:bg-foreground/40 active:bg-foreground/55"
+                .into(),
+        );
+
+        let mut theme = nsh_base::ScrollbarTheme::default();
+        theme.mode = nsh_base::ScrollbarMode::Hover;
+        theme.motion = motion;
+        theme.min_thumb_length = nsh_core::geometry::px(32.0);
+        theme.vertical = Some(vertical);
+        theme.horizontal = Some(horizontal);
+        theme
     }
 
     /// Apply any standard NSH `cssVars` theme JSON at runtime without rebuilding views.
@@ -786,6 +821,35 @@ pub mod nsh {
             assert_eq!(crate::theme::concentric_radius(0.0, 4.0), 0.0);
             assert_eq!(crate::theme::concentric_radius(8.0, 4.0), 4.0);
             assert_eq!(crate::theme::concentric_radius(4.0, 6.0), 0.0);
+        }
+
+        #[test]
+        fn scrollbar_theme_uses_slim_translucent_token_overlay() {
+            let theme = scrollbar_theme();
+            assert_eq!(theme.mode, nsh_base::ScrollbarMode::Hover);
+            assert_eq!(theme.min_thumb_length.0, 32.0);
+            let v = theme.vertical.expect("vertical scrollbar look");
+            assert!(
+                v.class
+                    .as_deref()
+                    .is_some_and(|c| c.contains("bg-transparent") && c.contains("w-[9px]"))
+            );
+            assert!(v.thumb_class.as_deref().is_some_and(|c| {
+                c.contains("rounded-full")
+                    && c.contains("bg-foreground/20")
+                    && c.contains("hover:bg-foreground/40")
+            }));
+            let h = theme.horizontal.expect("horizontal scrollbar look");
+            assert!(
+                h.class
+                    .as_deref()
+                    .is_some_and(|c| c.contains("bg-transparent") && c.contains("h-[8px]"))
+            );
+            assert!(
+                h.thumb_class
+                    .as_deref()
+                    .is_some_and(|c| c.contains("rounded-full") && c.contains("bg-foreground/20"))
+            );
         }
     }
 }

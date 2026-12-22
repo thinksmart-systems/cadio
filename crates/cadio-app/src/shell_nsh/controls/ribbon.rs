@@ -327,15 +327,15 @@ fn resolved(w: Window, info: ribbon::ResolvedTile, tier: Tier, contextual: bool)
                 crate::theme::nsh::card()
             }
         })
-        .border(px(1.))
-        .border_color(move || {
-            if active.get() {
-                crate::theme::nsh::accent()
-            } else {
-                crate::theme::nsh::card()
-            }
+        .hover(move |v| {
+            v.bg(move || {
+                if active.get() {
+                    crate::theme::nsh::accent_soft()
+                } else {
+                    crate::theme::nsh::secondary()
+                }
+            })
         })
-        .hover(move |v| v.bg(crate::theme::nsh::secondary))
         .active(move |v| v.bg(crate::theme::nsh::pressed))
         .child(dynamic(move || {
             let chosen = active.get();

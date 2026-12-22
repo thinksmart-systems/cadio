@@ -302,6 +302,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
 }
 
 fn mate_preview_buttons(w: Window) -> View {
+    let mates_open = signal(None::<bool>);
     let mates = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -323,25 +324,117 @@ fn mate_preview_buttons(w: Window) -> View {
             if items.is_empty() {
                 return view();
             }
-            let mut group = col();
+            let t = w.colors();
+            let default_open = items.len() <= 5;
+            let is_open = mates_open.get().unwrap_or(default_open);
+            let toggle = use_button_parts(ButtonPartsConfig::new(
+                "cadio.inspector.mates.toggle",
+                if is_open {
+                    "Collapse Mates"
+                } else {
+                    "Expand Mates"
+                },
+                move || {
+                    let current = mates_open.get_untracked().unwrap_or(default_open);
+                    mates_open.set(Some(!current));
+                    Ok(())
+                },
+            ));
+            let header = pane(
+                w,
+                "inspector:mates:toggle",
+                toggle.bind_trigger(
+                    row()
+                        .w_full()
+                        .h(px(t.row_height))
+                        .px(px(6.))
+                        .gap(px(5.))
+                        .items_center()
+                        .bg(crate::theme::nsh::card)
+                        .hover(|s| s.bg(crate::theme::nsh::secondary()))
+                        .child(
+                            text(if is_open { "▾" } else { "▸" })
+                                .text_size(px(t.text_micro))
+                                .text_color(crate::theme::nsh::dim),
+                        )
+                        .child(
+                            text("MATES")
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(t.text_micro))
+                                .text_color(crate::theme::nsh::muted_foreground),
+                        )
+                        .child(
+                            text(items.len().to_string())
+                                .font_family("monospace")
+                                .text_size(px(t.text_micro))
+                                .text_color(crate::theme::nsh::dim),
+                        ),
+                ),
+            );
+            let mut group = col()
+                .w_full()
+                .min_w(px(0.))
+                .border_b(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .child(header);
+            if !is_open {
+                return pane(w, "inspector:mates", group);
+            }
             for (id, val) in items {
-                let row = col()
-                    .child(button(
-                        w,
-                        format!("mate:preview:{id}"),
-                        format!("Preview {id}"),
-                        "ui.mate_preview",
-                        json!({"id":id,"value":val}),
-                    ))
-                    .child(document_metadata::mate_slider(w, id.clone(), val))
-                    .child(button(
-                        w,
-                        format!("inspector:mate:remove:{id}"),
-                        "Remove mate",
-                        "doc.remove_mate",
-                        json!({"id":id}),
-                    ));
-                group = group.child(pane(w, format!("inspector:mate:{id}"), row));
+                let item_block = col()
+                    .w_full()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .px(px(6.))
+                    .py(px(3.))
+                    .border_t(px(1.))
+                    .border_color(crate::theme::nsh::border)
+                    .child(
+                        row()
+                            .w_full()
+                            .min_w(px(0.))
+                            .gap(px(6.))
+                            .child(
+                                text(id.clone())
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(t.text_caption))
+                                    .text_color(crate::theme::nsh::foreground),
+                            )
+                            .child(document_metadata::mate_slider(w, id.clone(), val)),
+                    )
+                    .child(
+                        row()
+                            .gap(px(4.))
+                            .child(
+                                ui::command_button(
+                                    w,
+                                    format!("mate:preview:{id}"),
+                                    "Preview",
+                                    "ui.mate_preview",
+                                    json!({"id":id,"value":val}),
+                                    ui::ButtonVariant::Outline,
+                                )
+                                .h(px(18.))
+                                .px(px(6.)),
+                            )
+                            .child(
+                                ui::command_button(
+                                    w,
+                                    format!("inspector:mate:remove:{id}"),
+                                    "Remove",
+                                    "doc.remove_mate",
+                                    json!({"id":id}),
+                                    ui::ButtonVariant::Quiet,
+                                )
+                                .h(px(18.))
+                                .px(px(5.)),
+                            ),
+                    );
+                group = group.child(pane(w, format!("inspector:mate:{id}"), item_block));
             }
             pane(w, "inspector:mates", group)
         }))
@@ -358,7 +451,7 @@ fn mate_preview_buttons(w: Window) -> View {
                         }
                         s.mate_preview
                             .as_ref()
-                            .map(|(_, value)| value.to_string())
+                            .map(|(_, value)| ui::format_trimmed_number(*value))
                             .unwrap_or_default()
                     })
                 },
@@ -389,7 +482,7 @@ fn mate_preview_buttons(w: Window) -> View {
                                             }
                                             s.mate_preview
                                                 .as_ref()
-                                                .map(|(_, value)| value.to_string())
+                                                .map(|(_, value)| ui::format_trimmed_number(*value))
                                                 .unwrap_or_default()
                                         })
                                     })

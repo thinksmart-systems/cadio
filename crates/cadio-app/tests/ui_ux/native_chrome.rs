@@ -1402,3 +1402,44 @@ fn adaptive_blends_distinguish_body_indices_from_vertical_edge_positions() {
         }
     }
 }
+
+#[test]
+fn scroll_containers_match_content_extent_at_retina_scale() {
+    let mut reference: std::collections::BTreeMap<String, (f32, f32)> = Default::default();
+    for scale in [1.0_f32, 2.0_f32] {
+        let mut w = Workbench::new();
+        w.call(
+            "doc.load_text",
+            json!({"text": include_str!("../../../../examples/gallery/motor_plate.cadio")}),
+        )
+        .unwrap();
+        let a = Mounted::scaled(w, 1440., 900., scale);
+        let report = a.scroll_report();
+        assert!(!report.is_empty(), "expected mounted scroll containers");
+        for (_, label, _frame, content, cw, ch) in report {
+            if label == "browser" || label == "panel:properties" {
+                assert!(
+                    (content.height.0 - ch).abs() <= 2.0,
+                    "scale={scale} {label}: scroll content height ({}) diverged from child height ({ch})",
+                    content.height.0
+                );
+                if scale == 1.0 {
+                    reference.insert(label, (content.width.0, content.height.0));
+                } else if let Some(&(w1, h1)) = reference.get(&label) {
+                    assert!(
+                        (content.width.0 - w1).abs() <= 1.0 && (content.height.0 - h1).abs() <= 1.0,
+                        "Retina scale={scale} must not double-scale scroll extent for {label}: 1x=({w1},{h1}), 2x=({},{})",
+                        content.width.0,
+                        content.height.0
+                    );
+                }
+            } else if label == "history" {
+                assert!(
+                    (content.width.0 - cw).abs() <= 2.0,
+                    "scale={scale} {label}: horizontal scroll content width ({}) diverged from child width ({cw})",
+                    content.width.0
+                );
+            }
+        }
+    }
+}

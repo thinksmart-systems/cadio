@@ -290,7 +290,7 @@ pub(super) fn page(w: Window) -> View {
             .min_h(px(0.))
             .bg(crate::theme::nsh::card)
             .child(
-                scroll().flex_1().child(
+                scroll().flex_1().min_h(px(0.)).child(
                     col()
                         .w_full()
                         .items_center()

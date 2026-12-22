@@ -453,7 +453,7 @@ pub(super) fn panel(w: Window) -> View {
                     .px(px(8.))
                     .pt(px(6.))
                     .child(picked)
-                    .child(scroll().flex_1().child(body)),
+                    .child(scroll().flex_1().min_h(px(0.)).child(body)),
             ),
     )
 }

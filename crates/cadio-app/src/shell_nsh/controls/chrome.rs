@@ -1,5 +1,35 @@
 //! Document bar, host caption insets and file actions.
 use super::*;
+
+/// Prefer the root assembly namespace (e.g. `radial5`) when an assembly is loaded
+/// and `session.name()` still reflects the first placed part definition (`crankcase_half`).
+pub(super) fn display_document_name(session: &crate::session::Session) -> String {
+    let raw = session.name();
+    let mut asm_prefix: Option<&str> = None;
+    for feature in session.features() {
+        if feature.occurrence().is_none() {
+            continue;
+        }
+        let Some((prefix, _)) = feature.id.split_once('/') else {
+            continue;
+        };
+        if prefix.is_empty() {
+            continue;
+        }
+        match asm_prefix {
+            None => asm_prefix = Some(prefix),
+            Some(existing) if existing == prefix => {}
+            Some(_) => return raw.to_owned(),
+        }
+    }
+    if let Some(prefix) = asm_prefix
+        && prefix != raw
+    {
+        return prefix.to_owned();
+    }
+    raw.to_owned()
+}
+
 pub(super) fn app_bar(w: Window) -> View {
     provide_context(hover_warmup::HoverGroup::new());
     let t = w.colors();
@@ -129,12 +159,20 @@ pub(super) fn app_bar(w: Window) -> View {
     } else {
         bar = bar
             .child(dynamic(move || {
-                let (name, dirty) = tabs
+                let (fallback_name, dirty) = tabs
                     .get()
                     .into_iter()
                     .next()
                     .map(|tab| (tab.name, tab.dirty))
                     .unwrap_or_else(|| ("Untitled".to_owned(), false));
+                let name = w.read(|s| {
+                    let display = display_document_name(s.session());
+                    if display.is_empty() {
+                        fallback_name
+                    } else {
+                        display
+                    }
+                });
                 button(
                     w,
                     "appbar:switcher",
@@ -204,10 +242,15 @@ fn document_tab(w: Window, tab: crate::session::builtin::TabSummaryInfo, cap: f3
     let t = w.colors();
     let active = tab.active;
     let index = tab.index;
-    let label = if tab.dirty {
-        format!("{}*", tab.name)
+    let display_name = if active {
+        w.read(|s| display_document_name(s.session()))
     } else {
         tab.name
+    };
+    let label = if tab.dirty {
+        format!("{display_name}*")
+    } else {
+        display_name
     };
     let name = format!("appbar:tab:{index}");
     let parts = use_button_parts(ButtonPartsConfig::new(
