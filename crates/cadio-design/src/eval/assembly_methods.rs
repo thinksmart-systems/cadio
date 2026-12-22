@@ -473,7 +473,7 @@ impl EvalCtx<'_> {
     }
 
     fn resolve_part_def(
-        &self,
+        &mut self,
         val: &Value,
         span: Span,
     ) -> Result<(String, BTreeMap<String, TrackedAnchor>), DslEvalError> {
@@ -496,7 +496,23 @@ impl EvalCtx<'_> {
                     .unwrap_or_default();
                 Ok((name.clone(), anchors))
             }
-            Value::Part(tp) => Ok((tp.part.name().to_owned(), collect(tp))),
+            Value::Part(tp) => {
+                let name = tp.part.name().to_owned();
+                let anchors = collect(tp);
+                if let Some(existing) = self.parts.iter().find(|p| p.part.name() == name) {
+                    if existing.part.features() != tp.part.features() {
+                        return Err(self.source.err(
+                            span,
+                            format!(
+                                "conflicting inline part definition `{name}` with different geometry"
+                            ),
+                        ));
+                    }
+                } else {
+                    self.parts.push(tp.clone());
+                }
+                Ok((name, anchors))
+            }
             other => Err(self.source.err(
                 span,
                 format!(

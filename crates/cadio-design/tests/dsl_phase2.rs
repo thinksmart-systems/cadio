@@ -1184,3 +1184,37 @@ pub fn rig() -> Assembly {
         carriage.z
     );
 }
+
+#[test]
+fn inline_part_values_placed_in_assembly_register_definitions_and_deduplicate() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+fn make_pin() -> Part {
+    Part::new("pin").cylinder("body", 2.0.mm(), 10.0.mm())
+}
+
+pub fn jig() -> Assembly {
+    Assembly::build("jig", |asm| {
+        asm.add(make_pin()).grounded();
+        asm.place(make_pin(), Placement::at_x(20.0.mm()));
+    })
+}
+"#;
+
+    let evaluated = eval_rust_dsl(source).expect("inline Part placements must register definition");
+    assert_eq!(
+        evaluated.parts.len(),
+        1,
+        "identical inline Part values must deduplicate to one definition"
+    );
+    assert_eq!(evaluated.parts[0].name(), "pin");
+    assert!(
+        evaluated
+            .document
+            .program
+            .iter()
+            .any(|r| r.id == "pin/body" || r.id == "body"),
+        "emitted document must include the inline Part's feature record"
+    );
+}
