@@ -365,3 +365,28 @@ fn analytic_second_derivatives_match_differences_and_classify_tangency() {
         }
     }
 }
+
+#[test]
+fn short_tangent_intervals_are_independent_of_face_order() {
+    let first = tube(1.);
+    let upright = Domain::new(0., TAU, -3., 3.);
+    for (offset, touches) in [(7.999, true), (8.001, false)] {
+        let other = SurfaceDef::Cylinder {
+            origin: Point3::new(2., 0., offset),
+            axis: Vector3::new(0., 0., -1.),
+            radius: 1.,
+        };
+        let domain = Domain::new(0., TAU, -5., 5.);
+        for (a, da, b, db) in [
+            (&first, upright, &other, domain),
+            (&other, domain, &first, upright),
+        ] {
+            let result = intersect_surfaces(a, da, b, db, Tolerance::default()).unwrap();
+            assert_eq!(
+                matches!(result, SsiOutcome::TangentLine { .. }),
+                touches,
+                "{result:?}"
+            );
+        }
+    }
+}
