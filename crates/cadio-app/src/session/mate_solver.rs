@@ -418,7 +418,7 @@ pub fn inspect_mate_graph(
 ///
 /// Uses closed-form [`solve_mate_tree`] for acyclic forests and analytical
 /// [`solve_kinematic_assembly`] for closed kinematic loops, falling back to `AssemblySystem3`
-/// only for general non-dyad geometric loops without free joints.
+/// for general non-dyad geometric or mixed loops.
 pub fn solve_assembly_mates_placements(
     base_placements: &BTreeMap<String, OccurrencePlacement>,
     mates: &[AssemblyMate],
@@ -427,27 +427,23 @@ pub fn solve_assembly_mates_placements(
     if !graph.has_cycles {
         return Ok(solve_mate_tree(base_placements, mates)?);
     }
-    match solve_kinematic_assembly(base_placements, mates, &graph.grounded) {
-        Ok(solved) => Ok(solved),
-        Err(err) if mates.iter().any(|m| m.kind.is_free()) => Err(MateSolverError::Mate(err)),
-        Err(_) => {
-            let options = SolveOptions::default();
-            let first_attempt =
-                solve_loop_from_seed(base_placements, base_placements, &graph, mates, &options)?;
-            match first_attempt {
-                Ok(outcome) => Ok(outcome.to_solved_mate_tree()),
-                Err(first_err) => {
-                    let spanning_seed =
-                        spanning_forest_seed(base_placements, &graph.grounded, mates);
-                    if let Some(seed) = spanning_seed
-                        && let Ok(Ok(outcome)) =
-                            solve_loop_from_seed(base_placements, &seed, &graph, mates, &options)
-                    {
-                        return Ok(outcome.to_solved_mate_tree());
-                    }
-                    Err(first_err)
-                }
+    if let Ok(solved) = solve_kinematic_assembly(base_placements, mates, &graph.grounded) {
+        return Ok(solved);
+    }
+    let options = SolveOptions::default();
+    let first_attempt =
+        solve_loop_from_seed(base_placements, base_placements, &graph, mates, &options)?;
+    match first_attempt {
+        Ok(outcome) => Ok(outcome.to_solved_mate_tree()),
+        Err(first_err) => {
+            let spanning_seed = spanning_forest_seed(base_placements, &graph.grounded, mates);
+            if let Some(seed) = spanning_seed
+                && let Ok(Ok(outcome)) =
+                    solve_loop_from_seed(base_placements, &seed, &graph, mates, &options)
+            {
+                return Ok(outcome.to_solved_mate_tree());
             }
+            Err(first_err)
         }
     }
 }
@@ -500,33 +496,27 @@ pub fn solve_assembly_mates_with_options(
 
     // Closed-loop / multi-parent solve: try exact analytical kinematic decomposition first
     // (deterministic branch selection anchored to `base_placements`, zero drift).
-    match solve_kinematic_assembly(base_placements, mates, &graph.grounded) {
-        Ok(solved) => {
-            let built =
-                build_assembly_system(base_placements, &solved.placements, &graph.grounded, mates)?;
-            let mut system = built.system;
-            let report = system.solve(options)?;
-            let (part_dofs, redundant_constraints, conflicting_constraints) =
-                summarize_kinematics(&system, &built.occ_to_body, options);
-            return Ok(AssemblySolveOutcome {
-                placements: solved.placements,
-                mates: solved.mates,
-                roots: solved.roots,
-                residual: report.residual,
-                rank: report.rank,
-                dof: report.dof,
-                status: report.status,
-                has_cycles: true,
-                mate_count: mates.len(),
-                part_dofs,
-                redundant_constraints,
-                conflicting_constraints,
-            });
-        }
-        Err(err) if mates.iter().any(|m| m.kind.is_free()) => {
-            return Err(MateSolverError::Mate(err));
-        }
-        Err(_) => {}
+    if let Ok(solved) = solve_kinematic_assembly(base_placements, mates, &graph.grounded) {
+        let built =
+            build_assembly_system(base_placements, &solved.placements, &graph.grounded, mates)?;
+        let mut system = built.system;
+        let report = system.solve(options)?;
+        let (part_dofs, redundant_constraints, conflicting_constraints) =
+            summarize_kinematics(&system, &built.occ_to_body, options);
+        return Ok(AssemblySolveOutcome {
+            placements: solved.placements,
+            mates: solved.mates,
+            roots: solved.roots,
+            residual: report.residual,
+            rank: report.rank,
+            dof: report.dof,
+            status: report.status,
+            has_cycles: true,
+            mate_count: mates.len(),
+            part_dofs,
+            redundant_constraints,
+            conflicting_constraints,
+        });
     }
 
     // Fallback numerical SO(3) closed-loop solve for general non-dyad geometric constraints:

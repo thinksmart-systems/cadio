@@ -685,3 +685,69 @@ fn kinematic_sweep_refuses_invalid_inputs_and_grounded_target() {
     .unwrap_err();
     assert!(bad_tol.contains("tolerance"));
 }
+
+#[test]
+fn geometric_loop_alongside_disconnected_free_joint_falls_back_to_numerical_solver() {
+    // 3-4-5 Coincident triangle loop plus a disconnected ground2/arm FreeRevolute pair.
+    let mut base = BTreeMap::new();
+    base.insert("ground".to_owned(), OccurrencePlacement::at_origin());
+    base.insert(
+        "link_a".to_owned(),
+        OccurrencePlacement {
+            x: 0.2,
+            y: 0.3,
+            z: 0.0,
+            spin: 80.0,
+            tilt: 0.0,
+            roll: 0.0,
+        },
+    );
+    base.insert(
+        "link_b".to_owned(),
+        OccurrencePlacement {
+            x: 0.5,
+            y: 3.1,
+            z: 0.0,
+            spin: -35.0,
+            tilt: 0.0,
+            roll: 0.0,
+        },
+    );
+    base.insert("ground2".to_owned(), OccurrencePlacement::at_origin());
+    base.insert("arm".to_owned(), OccurrencePlacement::at_origin());
+
+    let mates = vec![
+        AssemblyMate {
+            id: "m1".to_owned(),
+            parent: anchor("ground", [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            child: anchor("link_a", [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            kind: MateKind::Coincident,
+        },
+        AssemblyMate {
+            id: "m2".to_owned(),
+            parent: anchor("link_a", [3.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            child: anchor("link_b", [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            kind: MateKind::Coincident,
+        },
+        AssemblyMate {
+            id: "m3".to_owned(),
+            parent: anchor("ground", [4.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            child: anchor("link_b", [5.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            kind: MateKind::Coincident,
+        },
+        AssemblyMate {
+            id: "free_arm".to_owned(),
+            parent: anchor("ground2", [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            child: anchor("arm", [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            kind: MateKind::FreeRevolute,
+        },
+    ];
+
+    let placed = solve_assembly_mates_placements(&base, &mates).unwrap();
+    let tip = anchor_world_frame(&mates[1].parent, placed.placements["link_a"]).unwrap();
+    assert!(close(tip.origin[0], 0.0, 1e-6));
+    assert!(close(tip.origin[1], 3.0, 1e-6));
+
+    let outcome = solve_assembly_mates(&base, &mates).unwrap();
+    assert!(outcome.residual <= 1e-9);
+}
