@@ -941,3 +941,28 @@ pub fn rig() -> Assembly {
         "early return must skip second occurrence"
     );
 }
+
+#[test]
+fn part_builder_delegated_methods_accept_typed_lengths() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+pub fn bracket() -> Part {
+    Part::build("bracket", |p| {
+        let body = p.box_("base", 20.0.mm(), 20.0.mm(), 2.0.mm(), 10.0.mm());
+        let beveled = p.chamfer("bevel", &body, [0], 1.0.mm());
+        let _rounded = p.fillet_edges("round", &beveled, [1], 0.5.mm());
+        p.datum_plane("mid", "xy", 5.0.mm());
+    })
+}
+"#;
+
+    let evaluated =
+        eval_rust_dsl(source).expect("typed lengths on PartBuilder methods must evaluate");
+    let part = evaluated
+        .parts
+        .iter()
+        .find(|p| p.name() == "bracket")
+        .expect("bracket part present");
+    assert_eq!(part.features().len(), 4);
+}

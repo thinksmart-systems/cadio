@@ -176,10 +176,10 @@ impl EvalCtx<'_> {
                 check_arity(method, args, 6, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let name = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
-                let w = expect_scalar(&args[2], arg_exprs[2].span(), self.source)?;
-                let h = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
-                let b = expect_scalar(&args[4], arg_exprs[4].span(), self.source)?;
-                let a = expect_scalar(&args[5], arg_exprs[5].span(), self.source)?;
+                let w = expect_into_mm(&args[2], arg_exprs[2].span(), self.source)?;
+                let h = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
+                let b = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?;
+                let a = expect_into_mm(&args[5], arg_exprs[5].span(), self.source)?;
                 self.validate_box(
                     &tp.part, &id, None, w.value, h.value, b.value, a.value, span,
                 )?;
@@ -200,10 +200,10 @@ impl EvalCtx<'_> {
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let plane = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let name = expect_str(&args[2], arg_exprs[2].span(), self.source)?;
-                let w = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
-                let h = expect_scalar(&args[4], arg_exprs[4].span(), self.source)?;
-                let b = expect_scalar(&args[5], arg_exprs[5].span(), self.source)?;
-                let a = expect_scalar(&args[6], arg_exprs[6].span(), self.source)?;
+                let w = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
+                let h = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?;
+                let b = expect_into_mm(&args[5], arg_exprs[5].span(), self.source)?;
+                let a = expect_into_mm(&args[6], arg_exprs[6].span(), self.source)?;
                 self.validate_box(
                     &tp.part,
                     &id,
@@ -280,9 +280,9 @@ impl EvalCtx<'_> {
                 check_arity(method, args, 5, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let plane = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
-                let length = expect_scalar(&args[2], arg_exprs[2].span(), self.source)?;
-                let width = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
-                let height = expect_scalar(&args[4], arg_exprs[4].span(), self.source)?;
+                let length = expect_into_mm(&args[2], arg_exprs[2].span(), self.source)?;
+                let width = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
+                let height = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?;
                 self.ensure_feature_id_free(&tp.part, &id, span)?;
                 tp.part = tp
                     .part
@@ -300,9 +300,9 @@ impl EvalCtx<'_> {
                 check_arity(method, args, 5, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let name = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
-                let length = expect_scalar(&args[2], arg_exprs[2].span(), self.source)?;
-                let width = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
-                let height = expect_scalar(&args[4], arg_exprs[4].span(), self.source)?;
+                let length = expect_into_mm(&args[2], arg_exprs[2].span(), self.source)?;
+                let width = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
+                let height = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?;
                 self.ensure_feature_id_free(&tp.part, &id, span)?;
                 tp.part = tp
                     .part
@@ -321,9 +321,9 @@ impl EvalCtx<'_> {
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let plane = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let name = expect_str(&args[2], arg_exprs[2].span(), self.source)?;
-                let length = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
-                let width = expect_scalar(&args[4], arg_exprs[4].span(), self.source)?;
-                let height = expect_scalar(&args[5], arg_exprs[5].span(), self.source)?;
+                let length = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
+                let width = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?;
+                let height = expect_into_mm(&args[5], arg_exprs[5].span(), self.source)?;
                 self.ensure_feature_id_free(&tp.part, &id, span)?;
                 tp.part = tp.part.slot_on_named(
                     &id,
@@ -378,10 +378,10 @@ impl EvalCtx<'_> {
                 check_arity(method, args, 6, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let name = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
-                let inner = expect_scalar(&args[2], arg_exprs[2].span(), self.source)?;
-                let outer = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
-                let top = expect_scalar(&args[4], arg_exprs[4].span(), self.source)?;
-                let height = expect_scalar(&args[5], arg_exprs[5].span(), self.source)?;
+                let inner = expect_into_mm(&args[2], arg_exprs[2].span(), self.source)?;
+                let outer = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
+                let top = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?;
+                let height = expect_into_mm(&args[5], arg_exprs[5].span(), self.source)?;
                 self.ensure_feature_id_free(&tp.part, &id, span)?;
                 let angle = TrackedScalar::implicit(
                     360.0,
@@ -508,7 +508,7 @@ impl EvalCtx<'_> {
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let edges = expect_usize_list(&args[2], arg_exprs[2].span(), self.source)?;
-                let radius = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
+                let radius = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
                 let cmd = Command::Fillet(FilletParams::new(
                     target.clone(),
                     Some(edges.clone()),
@@ -527,7 +527,7 @@ impl EvalCtx<'_> {
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let seed_edge = expect_usize(&args[2], arg_exprs[2].span(), self.source)?;
-                let radius = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
+                let radius = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
                 let cmd = Command::Fillet(FilletParams {
                     id: target.clone(),
                     seed_edge: Some(seed_edge),
@@ -548,7 +548,7 @@ impl EvalCtx<'_> {
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let edges = expect_usize_list(&args[2], arg_exprs[2].span(), self.source)?;
-                let chordal_width = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
+                let chordal_width = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
                 let cmd = Command::Fillet(FilletParams {
                     id: target.clone(),
                     edges: Some(edges.clone()),
@@ -569,7 +569,7 @@ impl EvalCtx<'_> {
                 check_arity(method, args, 3, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let plane_name = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
-                let offset = expect_scalar(&args[2], arg_exprs[2].span(), self.source)?;
+                let offset = expect_into_mm(&args[2], arg_exprs[2].span(), self.source)?;
                 let cmd = Command::DatumPlane(DatumPlaneParams {
                     plane: Some(plane_name.clone()),
                     offset: offset.value,
@@ -588,7 +588,7 @@ impl EvalCtx<'_> {
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let name = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let plane_name = expect_str(&args[2], arg_exprs[2].span(), self.source)?;
-                let offset = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
+                let offset = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
                 let cmd = Command::DatumPlane(DatumPlaneParams {
                     name: Some(name.clone()),
                     plane: Some(plane_name.clone()),
@@ -695,7 +695,7 @@ impl EvalCtx<'_> {
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let edges = expect_usize_list(&args[2], arg_exprs[2].span(), self.source)?;
-                let distance = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
+                let distance = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
                 let cmd = Command::Chamfer(ChamferParams {
                     id: target.clone(),
                     edges: Some(edges.clone()),
@@ -719,7 +719,7 @@ impl EvalCtx<'_> {
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let seed_edge = expect_usize(&args[2], arg_exprs[2].span(), self.source)?;
-                let distance = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
+                let distance = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
                 let cmd = Command::Chamfer(ChamferParams {
                     id: target.clone(),
                     seed_edge: Some(seed_edge),
@@ -742,8 +742,8 @@ impl EvalCtx<'_> {
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let edge = expect_usize(&args[2], arg_exprs[2].span(), self.source)?;
-                let r0 = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
-                let r1 = expect_scalar(&args[4], arg_exprs[4].span(), self.source)?;
+                let r0 = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
+                let r1 = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?;
                 let cmd = Command::FilletVariable(FilletVariableParams {
                     id: target.clone(),
                     edge: Some(edge),
@@ -998,7 +998,7 @@ impl EvalCtx<'_> {
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 let faces = expect_u64_list(&args[2], arg_exprs[2].span(), self.source)?;
-                let distance = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
+                let distance = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
                 let cmd = Command::OffsetFaces(OffsetFacesParams {
                     id: target.clone(),
                     faces: faces.clone(),
