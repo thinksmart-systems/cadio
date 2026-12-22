@@ -433,7 +433,7 @@ impl PlacedGeom {
 }
 
 fn resolve_pick_geom(session: &Session, pick: &Pick) -> Option<PlacedGeom> {
-    let feature = find_feature(session, &pick.entity.to_string())?;
+    let feature = find_feature(session, pick.entity.as_ref())?;
     let body = feature.body.as_ref()?;
     let place = feature.placement;
     match pick.kind {
@@ -563,7 +563,7 @@ fn measure_single_edge(
     unit: &str,
     entities: Vec<String>,
 ) -> MeasureReport {
-    let Some(feature) = find_feature(session, &pick.entity.to_string()) else {
+    let Some(feature) = find_feature(session, pick.entity.as_ref()) else {
         return empty_measure(unit, entities);
     };
     let Some(body) = feature.body.as_ref() else {
@@ -714,7 +714,7 @@ fn measure_single_face(
     unit: &str,
     entities: Vec<String>,
 ) -> MeasureReport {
-    let Some(feature) = find_feature(session, &pick.entity.to_string()) else {
+    let Some(feature) = find_feature(session, pick.entity.as_ref()) else {
         return empty_measure(unit, entities);
     };
     let Some(body) = feature.body.as_ref() else {

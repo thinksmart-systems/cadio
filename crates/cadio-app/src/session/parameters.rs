@@ -605,6 +605,12 @@ impl Session {
         let eval_bindings = doc.resolve_bindings().map_err(|err| err.to_string())?;
 
         if doc.program != self.program {
+            if self.try_fast_placement_update(&doc, &eval_params, &eval_bindings, true)? {
+                return Ok(EvaluatedParameters {
+                    parameters: eval_params,
+                    bindings: eval_bindings,
+                });
+            }
             let mut replayed =
                 program::rebuild(registry, &doc, self).map_err(|err| err.to_string())?;
             replayed.document.parameters = doc.parameters;
@@ -628,6 +634,394 @@ impl Session {
             parameters: eval_params,
             bindings: eval_bindings,
         })
+    }
+
+    /// Lightweight motion-playback parameter update: attempts the placement-only fast path
+    /// without cloning undo checkpoints or serializing the full document. Returns `Ok(true)`
+    /// when applied in place, or `Ok(false)` when a full B-Rep rebuild is required.
+    pub fn try_set_motion_parameter(&mut self, name: &str, value: f64) -> Result<bool, String> {
+        if !value.is_finite() {
+            return Err(format!("non-finite motion value for `{name}`"));
+        }
+        if !cadio_model::is_valid_identifier(name) {
+            return Err(format!("invalid parameter identifier `{name}`"));
+        }
+        if name == "pi" || name == "PI" {
+            return Err(format!("cannot shadow built-in constant `{name}`"));
+        }
+        let mut next_parameters = self.document.parameters.clone();
+        next_parameters.insert(name.to_owned(), format!("{value:.4}"));
+        // Only clone the program records actually targeted by bindings (e.g. 21 driven mates
+        // instead of all 600+ B-Rep construction records in a large assembly).
+        let bound_ids: BTreeSet<&str> = self
+            .document
+            .bindings
+            .keys()
+            .filter_map(|target| cadio_model::parse_binding_target(target).map(|(id, _)| id))
+            .collect();
+        let bound_indices: Vec<usize> = self
+            .program
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, rec)| bound_ids.contains(rec.id.as_str()).then_some(idx))
+            .collect();
+        let mut mini_doc = cadio_model::Document::new(
+            self.document.id.clone(),
+            self.document.name.clone(),
+            self.document.units,
+        );
+        mini_doc.program = bound_indices
+            .iter()
+            .map(|&idx| self.program[idx].clone())
+            .collect();
+        mini_doc.parameters = next_parameters;
+        mini_doc.bindings = self.document.bindings.clone();
+        mini_doc.configurations = self.document.configurations.clone();
+        mini_doc.active_configuration = self.document.active_configuration.clone();
+
+        let eval_params = mini_doc
+            .evaluate_parameters()
+            .map_err(|err| err.to_string())?;
+        let eval_bindings = mini_doc.resolve_bindings().map_err(|err| err.to_string())?;
+
+        let mut changed_records: Vec<(usize, cadio_model::Record)> = Vec::new();
+        for (&prog_idx, new_rec) in bound_indices.iter().zip(mini_doc.program) {
+            if self.program[prog_idx] != new_rec {
+                changed_records.push((prog_idx, new_rec));
+            }
+        }
+        if changed_records.is_empty() {
+            let changed = self.document.parameters != mini_doc.parameters;
+            self.document.parameters = mini_doc.parameters;
+            self.document.evaluated_parameters = eval_params;
+            self.document.evaluated_bindings = eval_bindings;
+            if changed {
+                self.mark_motion_edited();
+            }
+            return Ok(true);
+        }
+        self.apply_fast_record_updates(
+            changed_records,
+            mini_doc.parameters,
+            mini_doc.bindings,
+            mini_doc.configurations,
+            mini_doc.active_configuration,
+            &eval_params,
+            &eval_bindings,
+            false,
+        )
+    }
+
+    /// Lightweight motion-playback scalar mate update: solves assembly placements in place
+    /// without cloning an undo checkpoint per animation tick.
+    pub fn try_set_motion_mate_value(&mut self, id: &str, value: f64) -> Result<bool, String> {
+        if !value.is_finite() || id.trim().is_empty() {
+            return Err("invalid motion mate value".to_owned());
+        }
+        if !self.document.mates.iter().any(|m| m.id == id) {
+            return Ok(false);
+        }
+        let mut candidate = self.document.mates.clone();
+        cadio_model::mate::apply_mate_value(&mut candidate, id, value)
+            .map_err(|err| err.to_string())?;
+        let base = self.build_base_placements();
+        let active_mates: Vec<cadio_model::mate::AssemblyMate> = candidate
+            .iter()
+            .filter(|m| base.contains_key(&m.parent.entity) && base.contains_key(&m.child.entity))
+            .cloned()
+            .collect();
+        let solved = mate_solver::solve_assembly_mates_placements(&base, &active_mates)
+            .map_err(|err| err.to_string())?;
+        let dependents = self.dependent_bodies_after_mates(&solved)?;
+        for (feat_id, placement) in base {
+            self.document
+                .base_placements
+                .entry(feat_id)
+                .or_insert(placement);
+        }
+        self.document.mates = candidate;
+        self.apply_solved_placements(&solved);
+        self.document.solved_mates = Some(solved);
+        self.install_dependent_bodies(dependents);
+        let params = serde_json::json!({ "id": id, "value": value });
+        let updated_trailing = self.program.last_mut().is_some_and(|last| {
+            let prefix = format!("{}.", last.id);
+            if last.command == cadio_model::commands::SET_MATE_VALUE
+                && last.params.get("id").and_then(serde_json::Value::as_str) == Some(id)
+                && !self
+                    .document
+                    .bindings
+                    .keys()
+                    .any(|k| k.starts_with(&prefix))
+            {
+                last.params = params.clone();
+                true
+            } else {
+                false
+            }
+        });
+        if !updated_trailing {
+            self.record(
+                cadio_model::commands::SET_MATE_VALUE,
+                params,
+                &serde_json::json!({ "id": id }),
+                Vec::new(),
+            );
+        }
+        self.mark_motion_edited();
+        self.pending = None;
+        self.invalidate_caches();
+        Ok(true)
+    }
+
+    /// Fast path for parameter updates that only change mate values or occurrence placements
+    /// without mutating any B-Rep geometry, features, or program structure.
+    fn try_fast_placement_update(
+        &mut self,
+        doc: &cadio_model::Document,
+        eval_params: &BTreeMap<String, f64>,
+        eval_bindings: &BTreeMap<String, f64>,
+        record_undo: bool,
+    ) -> Result<bool, String> {
+        if doc.program.len() != self.program.len() {
+            return Ok(false);
+        }
+        let changed_records: Vec<(usize, cadio_model::Record)> = self
+            .program
+            .iter()
+            .zip(doc.program.iter())
+            .enumerate()
+            .filter(|&(_, (old, new))| old != new)
+            .map(|(idx, (_, new))| (idx, new.clone()))
+            .collect();
+        self.apply_fast_record_updates(
+            changed_records,
+            doc.parameters.clone(),
+            doc.bindings.clone(),
+            doc.configurations.clone(),
+            doc.active_configuration.clone(),
+            eval_params,
+            eval_bindings,
+            record_undo,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_fast_record_updates(
+        &mut self,
+        changed_records: Vec<(usize, cadio_model::Record)>,
+        parameters: BTreeMap<String, String>,
+        bindings: BTreeMap<String, String>,
+        configurations: BTreeMap<String, cadio_model::Configuration>,
+        active_configuration: Option<String>,
+        eval_params: &BTreeMap<String, f64>,
+        eval_bindings: &BTreeMap<String, f64>,
+        record_undo: bool,
+    ) -> Result<bool, String> {
+        use cadio_model::commands::{
+            MATE, MateParams, OCCURRENCE, OccurrenceParams, PATTERN_CIRCULAR, PATTERN_LINEAR,
+            SET_MATE_VALUE, SetMateValueParams,
+        };
+
+        if changed_records.is_empty() || self.rollback != self.document.features.len() {
+            return Ok(false);
+        }
+
+        let mut mate_updates = Vec::new();
+        let mut mate_value_updates = Vec::new();
+        let mut occurrence_updates = Vec::new();
+
+        for &(idx, ref new) in &changed_records {
+            let old = &self.program[idx];
+            if old.id != new.id || old.command != new.command || old.resolved != new.resolved {
+                return Ok(false);
+            }
+            match old.command.as_str() {
+                MATE => {
+                    let (Ok(old_p), Ok(new_p)) = (
+                        serde_json::from_value::<MateParams>(old.params.clone()),
+                        serde_json::from_value::<MateParams>(new.params.clone()),
+                    ) else {
+                        return Ok(false);
+                    };
+                    if old_p.id != new_p.id
+                        || !self.document.mates.iter().any(|m| m.id == new_p.id)
+                        || has_later_mate_mutation(&self.program[idx + 1..], &new_p.id)
+                    {
+                        return Ok(false);
+                    }
+                    let mate = new_p.to_mate();
+                    mate.validate().map_err(|err| err.to_string())?;
+                    mate_updates.push(mate);
+                }
+                SET_MATE_VALUE => {
+                    let (Ok(old_p), Ok(new_p)) = (
+                        serde_json::from_value::<SetMateValueParams>(old.params.clone()),
+                        serde_json::from_value::<SetMateValueParams>(new.params.clone()),
+                    ) else {
+                        return Ok(false);
+                    };
+                    if old_p.id != new_p.id
+                        || !self.document.mates.iter().any(|m| m.id == new_p.id)
+                        || has_later_mate_mutation(&self.program[idx + 1..], &new_p.id)
+                    {
+                        return Ok(false);
+                    }
+                    mate_value_updates.push((new_p.id, new_p.value));
+                }
+                OCCURRENCE => {
+                    let (Ok(old_p), Ok(new_p)) = (
+                        serde_json::from_value::<OccurrenceParams>(old.params.clone()),
+                        serde_json::from_value::<OccurrenceParams>(new.params.clone()),
+                    ) else {
+                        return Ok(false);
+                    };
+                    if old_p.definition != new_p.definition
+                        || old_p.quantity != new_p.quantity
+                        || old_p.unit != new_p.unit
+                        || old_p.assembly_path != new_p.assembly_path
+                        || new_p.unit.is_some()
+                    {
+                        return Ok(false);
+                    }
+                    let world = new_p.world_placement();
+                    if !world.is_finite() {
+                        return Ok(false);
+                    }
+                    let Some(created) = old.resolved.get("created") else {
+                        return Ok(false);
+                    };
+                    if created.len() != 1 {
+                        return Ok(false);
+                    }
+                    let feat_id = created[0].clone();
+                    if !self
+                        .document
+                        .features
+                        .iter()
+                        .any(|f| f.id == feat_id && !f.suppressed)
+                    {
+                        return Ok(false);
+                    }
+                    let later_touches_occ = self.program[idx + 1..].iter().any(|rec| {
+                        rec.resolved
+                            .get("beside")
+                            .is_some_and(|ids| ids.iter().any(|id| id == &feat_id))
+                            || match rec.command.as_str() {
+                                "doc.place" | SET_PARAMS | "doc.delete" | "doc.set_suppressed" => {
+                                    rec.params.get("id").and_then(serde_json::Value::as_str)
+                                        == Some(feat_id.as_str())
+                                        || rec
+                                            .resolved
+                                            .get("target")
+                                            .is_some_and(|ids| ids.iter().any(|id| id == &feat_id))
+                                }
+                                PATTERN_LINEAR | PATTERN_CIRCULAR => {
+                                    rec.params
+                                        .get("definition")
+                                        .and_then(serde_json::Value::as_str)
+                                        == Some(feat_id.as_str())
+                                }
+                                _ => false,
+                            }
+                    });
+                    if later_touches_occ {
+                        return Ok(false);
+                    }
+                    occurrence_updates.push((feat_id, world, new.params.clone()));
+                }
+                _ => return Ok(false),
+            }
+        }
+
+        if mate_updates.is_empty() && mate_value_updates.is_empty() && occurrence_updates.is_empty()
+        {
+            return Ok(false);
+        }
+
+        let mut candidate_mates = self.document.mates.clone();
+        for updated in mate_updates {
+            if let Some(slot) = candidate_mates.iter_mut().find(|m| m.id == updated.id) {
+                *slot = updated;
+            }
+        }
+        for (id, value) in mate_value_updates {
+            cadio_model::mate::apply_mate_value(&mut candidate_mates, &id, value)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let mut base = self.build_base_placements();
+        for (feat_id, world, _) in &occurrence_updates {
+            base.insert(feat_id.clone(), *world);
+        }
+
+        let solved = if !candidate_mates.is_empty() {
+            let active_mates: Vec<cadio_model::mate::AssemblyMate> = candidate_mates
+                .iter()
+                .filter(|m| {
+                    base.contains_key(&m.parent.entity) && base.contains_key(&m.child.entity)
+                })
+                .cloned()
+                .collect();
+            Some(
+                mate_solver::solve_assembly_mates_placements(&base, &active_mates)
+                    .map_err(|err| err.to_string())?,
+            )
+        } else {
+            None
+        };
+
+        let dependents = if let Some(ref solved_tree) = solved {
+            self.dependent_bodies_after_mates(solved_tree)?
+        } else {
+            let occ_tree = cadio_model::mate::SolvedMateTree {
+                roots: Vec::new(),
+                mates: Vec::new(),
+                placements: occurrence_updates
+                    .iter()
+                    .map(|(id, wp, _)| (id.clone(), *wp))
+                    .collect(),
+            };
+            self.dependent_bodies_after_mates(&occ_tree)?
+        };
+
+        if record_undo {
+            self.checkpoint();
+        }
+        for (feat_id, world, params) in occurrence_updates {
+            self.document.base_placements.insert(feat_id.clone(), world);
+            if let Some(feature) = self.document.features.iter_mut().find(|f| f.id == feat_id) {
+                feature.placement = Placement::from_degrees(
+                    world.x, world.y, world.z, world.spin, world.tilt, world.roll,
+                )
+                .normalised();
+                feature.recipe = Some(Recipe::new(OCCURRENCE, params));
+            }
+        }
+        if let Some(solved_tree) = solved {
+            for (id, placement) in base {
+                self.document.base_placements.entry(id).or_insert(placement);
+            }
+            self.document.mates = candidate_mates;
+            self.apply_solved_placements(&solved_tree);
+            self.document.solved_mates = Some(solved_tree);
+        }
+        self.install_dependent_bodies(dependents);
+        for (prog_idx, new_rec) in changed_records {
+            self.program[prog_idx] = new_rec;
+        }
+        self.document.parameters = parameters;
+        self.document.bindings = bindings;
+        self.document.configurations = configurations;
+        self.document.active_configuration = active_configuration;
+        self.document.evaluated_parameters = eval_params.clone();
+        self.document.evaluated_bindings = eval_bindings.clone();
+        if !record_undo {
+            self.mark_motion_edited();
+        }
+        self.pending = None;
+        self.invalidate_caches();
+        Ok(true)
     }
 
     /// Validate parameters and bindings, resolve binding values into matching `program` records,
@@ -879,5 +1273,219 @@ impl Session {
                 Ok((removed_key, None))
             }
         }
+    }
+}
+
+fn has_later_mate_mutation(later: &[Record], mate_id: &str) -> bool {
+    use cadio_model::commands::{MATE, REMOVE_MATE, SET_MATE_VALUE};
+    later.iter().any(|rec| {
+        matches!(rec.command.as_str(), MATE | REMOVE_MATE | SET_MATE_VALUE)
+            && rec.params.get("id").and_then(serde_json::Value::as_str) == Some(mate_id)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn test_registry() -> Registry {
+        Registry::new(builtin())
+    }
+
+    fn placement_of(session: &Session, id: &str) -> Placement {
+        session
+            .features()
+            .iter()
+            .find(|f| f.id == id)
+            .expect("feature present")
+            .placement
+    }
+
+    fn body_ptrs(session: &Session) -> BTreeMap<String, usize> {
+        session
+            .features()
+            .iter()
+            .filter_map(|f| {
+                f.body
+                    .as_ref()
+                    .map(|b| (f.id.clone(), Arc::as_ptr(b) as usize))
+            })
+            .collect()
+    }
+
+    fn call_cmd(
+        registry: &Registry,
+        session: &mut Session,
+        id: &str,
+        params: serde_json::Value,
+    ) -> serde_json::Value {
+        let ui = UiSnapshot::default();
+        registry
+            .call(id, params, session, &ui)
+            .expect("command succeeds")
+            .result
+    }
+
+    #[test]
+    fn set_parameter_mate_binding_takes_fast_path_and_matches_full_rebuild() {
+        let registry = test_registry();
+        let mut session = Session::new();
+
+        let def_a = call_cmd(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 10.0, "above": 10.0 }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let def_b = call_cmd(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({ "width": 30.0, "height": 6.0, "above": 6.0 }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let occ_base = call_cmd(
+            &registry,
+            &mut session,
+            cadio_model::commands::OCCURRENCE,
+            json!({ "definition": def_a, "x": 0.0, "y": 0.0, "z": 0.0 }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let occ_arm = call_cmd(
+            &registry,
+            &mut session,
+            cadio_model::commands::OCCURRENCE,
+            json!({ "definition": def_b, "x": 0.0, "y": 0.0, "z": 0.0 }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        call_cmd(
+            &registry,
+            &mut session,
+            cadio_model::commands::MATE,
+            json!({
+                "id": "crank_rev",
+                "parent": { "entity": occ_base, "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0] },
+                "child": { "entity": occ_arm, "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0] },
+                "kind": { "kind": "revolute", "angle": 0.0 }
+            }),
+        );
+
+        let mate_record_id = session
+            .program()
+            .iter()
+            .find(|r| r.command == cadio_model::commands::MATE)
+            .unwrap()
+            .id
+            .clone();
+
+        session.set_parameter(&registry, "crank_deg", "0").unwrap();
+        session
+            .bind_parameter(
+                &registry,
+                &format!("{mate_record_id}.kind.angle"),
+                Some("crank_deg"),
+            )
+            .unwrap();
+
+        let before_ptrs = body_ptrs(&session);
+        let before_placement = placement_of(&session, &occ_arm);
+
+        session.set_parameter(&registry, "crank_deg", "90").unwrap();
+
+        let after_ptrs = body_ptrs(&session);
+        assert_eq!(
+            before_ptrs, after_ptrs,
+            "fast path must reuse existing B-Rep bodies without rebuilding"
+        );
+
+        let fast_placement = placement_of(&session, &occ_arm);
+        assert!(
+            (fast_placement.spin - before_placement.spin).abs() > 1.0,
+            "mate-bound parameter update must move child occurrence"
+        );
+
+        // Compare against a full program::rebuild of the saved document.
+        let saved = program::save(&session);
+        let rebuilt = program::rebuild(&registry, &saved, &session).unwrap();
+        let rebuilt_placement = placement_of(&rebuilt, &occ_arm);
+        assert!((fast_placement.x - rebuilt_placement.x).abs() < 1e-9);
+        assert!((fast_placement.y - rebuilt_placement.y).abs() < 1e-9);
+        assert!((fast_placement.z - rebuilt_placement.z).abs() < 1e-9);
+        assert!((fast_placement.spin - rebuilt_placement.spin).abs() < 1e-9);
+        assert!((fast_placement.tilt - rebuilt_placement.tilt).abs() < 1e-9);
+        assert!((fast_placement.roll - rebuilt_placement.roll).abs() < 1e-9);
+
+        // Undo and redo must stay intact and accurate.
+        assert!(session.undo());
+        assert_eq!(session.evaluated_parameters().get("crank_deg"), Some(&0.0));
+        assert!((placement_of(&session, &occ_arm).spin - before_placement.spin).abs() < 1e-9);
+        assert!(session.redo());
+        assert_eq!(session.evaluated_parameters().get("crank_deg"), Some(&90.0));
+        assert!((placement_of(&session, &occ_arm).spin - fast_placement.spin).abs() < 1e-9);
+    }
+
+    #[test]
+    fn set_parameter_occurrence_placement_takes_fast_path_and_matches_full_rebuild() {
+        let registry = test_registry();
+        let mut session = Session::new();
+
+        let def_a = call_cmd(
+            &registry,
+            &mut session,
+            "doc.create_body",
+            json!({ "width": 10.0, "height": 10.0, "above": 10.0 }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let occ_id = call_cmd(
+            &registry,
+            &mut session,
+            cadio_model::commands::OCCURRENCE,
+            json!({ "definition": def_a, "x": 5.0, "y": 0.0, "z": 0.0 }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let occ_record_id = session
+            .program()
+            .iter()
+            .find(|r| r.command == cadio_model::commands::OCCURRENCE)
+            .unwrap()
+            .id
+            .clone();
+
+        session.set_parameter(&registry, "offset_x", "5").unwrap();
+        session
+            .bind_parameter(&registry, &format!("{occ_record_id}.x"), Some("offset_x"))
+            .unwrap();
+
+        let before_ptrs = body_ptrs(&session);
+        session.set_parameter(&registry, "offset_x", "42").unwrap();
+        assert_eq!(
+            before_ptrs,
+            body_ptrs(&session),
+            "occurrence placement fast path must reuse existing B-Rep bodies"
+        );
+        assert!((placement_of(&session, &occ_id).x - 42.0).abs() < 1e-9);
+
+        let saved = program::save(&session);
+        let rebuilt = program::rebuild(&registry, &saved, &session).unwrap();
+        assert!((placement_of(&rebuilt, &occ_id).x - 42.0).abs() < 1e-9);
+
+        assert!(session.undo());
+        assert!((placement_of(&session, &occ_id).x - 5.0).abs() < 1e-9);
     }
 }

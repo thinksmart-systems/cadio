@@ -35,6 +35,7 @@ mod presentation;
 mod render;
 mod studio;
 mod transmission;
+mod upload;
 
 use crate::session::Capture;
 pub use pathtrace::render_studio_rt;
@@ -200,6 +201,18 @@ struct SectionPartRange {
     bounds_max: [f32; 3],
 }
 
+#[derive(Clone, Debug)]
+struct EntityMeshSlice {
+    id: cadio_viewer::EntityId,
+    face_start: usize,
+    face_len: usize,
+    edge_start: usize,
+    edge_len: usize,
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    closed: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct EntityMeshRange {
     visible: u32,
@@ -213,10 +226,12 @@ struct EntityMeshRange {
 pub struct Mesh {
     generation: u64,
     vertices: wgpu::Buffer,
+    vertex_capacity: usize,
     count: u32,
     /// The body's own edges, as line pairs: they share the depth buffer with the faces, so an
     /// edge behind a wall is hidden by the same test that hides a wall behind another.
     edges: wgpu::Buffer,
+    edge_capacity: usize,
     pub edge_count: u32,
     bounds_min: [f32; 3],
     bounds_max: [f32; 3],
@@ -225,12 +240,21 @@ pub struct Mesh {
     section_parts: Vec<SectionPartRange>,
     entity_ranges: Vec<EntityMeshRange>,
     reference_start: u32,
+    cpu_vertices: Vec<Vertex>,
+    cpu_edges: Vec<Vertex>,
+    entity_slices: Vec<EntityMeshSlice>,
+    reference: bool,
 }
 
 impl Mesh {
     /// Monotonic upload generation counter for verifying GPU mesh cache reuse.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// How many face vertices the mesh carries on the GPU.
+    pub fn vertex_count(&self) -> u32 {
+        self.count
     }
 
     /// How many line segments the mesh carries: a test that reads pixels has to know whether
@@ -265,12 +289,14 @@ pub struct Renderer {
     shadow_map: wgpu::RenderPipeline,
     shadow_depth: wgpu::TextureView,
     shadow_bind_group: wgpu::BindGroup,
+    shadow_map_key: std::cell::Cell<Option<(u64, bool)>>,
     edge_colour: std::cell::Cell<[f32; 4]>,
     section_plane: std::cell::Cell<[f32; 4]>,
     material: std::cell::Cell<MaterialPreset>,
     camera_eye: std::cell::Cell<[f32; 4]>,
     ground_shadow_on: std::cell::Cell<bool>,
     dark_theme: std::cell::Cell<bool>,
+    studio_backdrop_enabled: std::cell::Cell<bool>,
     /// Device pixels per logical pixel: a line is a logical width, so it scales with the screen.
     line_scale: std::cell::Cell<f32>,
     /// See-through: faces translucent, every edge drawn, nothing depth-tested away.

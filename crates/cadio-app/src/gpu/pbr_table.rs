@@ -60,6 +60,18 @@ impl PbrTable {
         grew || changed
     }
 
+    /// Zero all entity slots past `drawn_count`. Returns whether any slot changed.
+    pub(crate) fn clear_slots_after(&mut self, drawn_count: usize) -> bool {
+        let mut changed = false;
+        for slot in self.entity_slots.iter_mut().skip(drawn_count + 1) {
+            if *slot != 0 {
+                *slot = 0;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Whether the 1-based entity index resolves to a transmissive material (`transmission > 0.01`).
     pub(crate) fn is_entity_transmissive(&self, entity_index: u32) -> bool {
         let slot = self

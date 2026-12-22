@@ -220,6 +220,193 @@ fn check_names_entity(query: &str, id: &str) -> bool {
     })
 }
 
+pub(super) fn software_model(
+    mut paint: Painter,
+    wb: &Workbench,
+    vp: Viewport,
+    dark: bool,
+) -> Painter {
+    let v = wb.session().view();
+    let style = v.display();
+    let patch = wb.review().pending.as_ref();
+    let scene = displayed_scene(wb);
+    let diagnostics = Diagnostics::read(
+        wb,
+        scene
+            .iter()
+            .filter(|e| gpu::drawn(e))
+            .map(|e| Cow::Owned(e.id.to_string())),
+    );
+    let frame = if style.paints_faces() {
+        cadio_viewer::Frame::build(&scene, v.camera(), vp)
+    } else {
+        cadio_viewer::Frame::wireframe(&scene, v.camera(), vp)
+    };
+    let Some(frame) = frame else {
+        return paint;
+    };
+    let t = crate::theme::tokens(dark);
+    for mut item in frame.items {
+        let id = item.entity.to_string();
+        let diff = source_tint(wb, &id, &t)
+            .or_else(|| patch.and_then(|p| patch_tint(p, &id, &t)))
+            .map(|(c, _)| c);
+        let tint = |kind, index| {
+            let matches = |p: &cadio_viewer::Pick| {
+                wb.previewed_task().is_none()
+                    && p.entity == item.entity
+                    && (p.kind == PickKind::Entity || (p.kind == kind && p.index == index))
+            };
+            if let Some((c, _)) = diagnostics.tint(&id, &t) {
+                Some(c)
+            } else if v.selection().picks().iter().any(matches)
+                || wb
+                    .review()
+                    .rollback_preview
+                    .as_ref()
+                    .and_then(|p| p.bore)
+                    .is_some_and(|b| kind == PickKind::Face && index == b.face)
+            {
+                Some(color!(t, accent))
+            } else if v.selection().preselect().is_some_and(matches) {
+                Some(color!(t, accent_ink))
+            } else {
+                diff
+            }
+        };
+        if style.paints_faces() {
+            item.faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+            // A planar model face can contain hundreds of adjacent polygons. A
+            // separate antialiased fill on each leaves dark internal seams. Fill
+            // consecutive pieces of the same face and shade as one compound path;
+            // boundaries of holes remain boundaries and painter order is preserved.
+            for group in item.faces.chunk_by(|a, b| {
+                a.face_index == b.face_index && (a.shade * 255.).round() == (b.shade * 255.).round()
+            }) {
+                let first = &group[0];
+                let base = tint(PickKind::Face, first.face_index).unwrap_or(color!(t, body_face));
+                let color = nsh_core::Rgba {
+                    r: base.r * first.shade,
+                    g: base.g * first.shade,
+                    b: base.b * first.shade,
+                    a: if style.see_through() { 0.36 } else { base.a },
+                };
+                paint = paint.begin_path().fill_color(color);
+                for face in group {
+                    if let Some((a, rest)) = face.points.split_first() {
+                        paint = paint.move_to(a.x, a.y);
+                        for p in rest {
+                            paint = paint.line_to(p.x, p.y);
+                        }
+                        paint = paint.close_path();
+                    }
+                }
+                paint = paint.fill();
+            }
+        }
+        if style.paints_edges() {
+            for edge in item.edges {
+                let ink =
+                    tint(PickKind::Edge, edge.edge_index).unwrap_or(if style.paints_faces() {
+                        color!(t, body_edge)
+                    } else {
+                        color!(t, ink)
+                    });
+                paint = paint.begin_path().stroke_color(ink);
+                if let Some((a, rest)) = edge.points.split_first() {
+                    paint = paint.move_to(a.x, a.y);
+                    for p in rest {
+                        paint = paint.line_to(p.x, p.y);
+                    }
+                    paint = paint.stroke();
+                }
+            }
+        }
+    }
+    paint
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct MeshLodKey {
+    distance_bucket: i32,
+    viewport_width_bucket: u32,
+    viewport_height_bucket: u32,
+    ortho: bool,
+}
+
+impl MeshLodKey {
+    pub(super) fn from(camera: &CameraState, vp: Viewport) -> Self {
+        let dist = camera.distance().max(1.0e-4);
+        Self {
+            distance_bucket: (dist.log2() * 2.0).round() as i32,
+            viewport_width_bucket: vp.width.round() as u32 / 64,
+            viewport_height_bucket: vp.height.round() as u32 / 64,
+            ortho: camera.projection() == cadio_viewer::Projection::Orthographic,
+        }
+    }
+}
+
+pub(super) fn geometry_caption(session: &crate::session::Session) -> String {
+    if let Some(pending) = session.pending() {
+        return match pending.error.as_deref() {
+            Some(error) => format!("cannot build: {error}"),
+            None => {
+                let size = pending.size();
+                format!("preview · {size:.2} · not in the document yet")
+            }
+        };
+    }
+    let count = session.features().len();
+    if count == 0 {
+        return "empty document · nothing built yet".into();
+    }
+    let bodies = if count == 1 { "body" } else { "bodies" };
+    match session.source() {
+        Source::Empty => format!("no geometry yet · {count} {bodies}"),
+        Source::Kernel => String::new(),
+        Source::Fixture => format!("fixture geometry · {count} {bodies} · not a modelled solid"),
+        Source::Mixed => format!("kernel + fixture · {count} {bodies}"),
+    }
+}
+
+pub(super) fn source_tint(
+    wb: &Workbench,
+    id: &str,
+    t: &crate::theme::Tokens,
+) -> Option<(nsh_core::Rgba, f32)> {
+    let (affected, refused) = wb.source_tints();
+    if affected.iter().any(|entity| entity == id) {
+        Some((
+            if refused {
+                color!(t, axis_x)
+            } else {
+                color!(t, ok)
+            },
+            0.38,
+        ))
+    } else if wb.source_hover_ids().iter().any(|entity| entity == id) {
+        Some((color!(t, accent), 0.32))
+    } else {
+        None
+    }
+}
+
+pub(super) fn patch_tint(
+    patch: &crate::review::PendingPatchReview,
+    id: &str,
+    t: &crate::theme::Tokens,
+) -> Option<(nsh_core::Rgba, f32)> {
+    if id.starts_with(crate::review::PATCH_ADDED_PREFIX) {
+        Some((color!(t, ok), 0.34))
+    } else if id.starts_with(crate::review::PATCH_MODIFIED_PREFIX) {
+        Some((color!(t, warning), 0.34))
+    } else if patch.removed_ids.iter().any(|removed| removed == id) {
+        Some((color!(t, axis_x), 0.28))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

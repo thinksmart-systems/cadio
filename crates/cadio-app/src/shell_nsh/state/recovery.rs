@@ -47,6 +47,26 @@ impl Workbench {
         }
     }
 
+    /// Persist a recovery snapshot for the active tab if it has unsaved edits.
+    pub(in crate::shell_nsh) fn save_active_recovery(&mut self) {
+        self.save_recovery(self.active);
+    }
+
+    /// Mirror `Workbench::call_with_policy`'s preview cleanup and optional recovery save
+    /// after a successful fast-path motion edit.
+    pub(in crate::shell_nsh) fn finish_fast_motion_edit(&mut self, save_recovery: bool) {
+        self.end_task_preview();
+        self.clear_sweep();
+        if self.mate_preview.take().is_some() {
+            self.clear_task_scene();
+        }
+        self.cancel_gizmo();
+        self.cancel_source_scrub();
+        if save_recovery {
+            self.save_active_recovery();
+        }
+    }
+
     pub(super) fn after_edit(&mut self, id: &str, before: (u64, u64)) {
         let tab = &self.tabs[self.active];
         let Some(recovery) = &mut self.recovery else {

@@ -10,8 +10,8 @@ use serde_json::json;
 
 use super::controls::{Window, pane};
 
-const DEFAULT_STEPS: f64 = 48.0;
-const TICK_MS: u64 = 83;
+const DEFAULT_STEPS: f64 = 180.0;
+const TICK_MS: u64 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MotionKind {
@@ -29,13 +29,91 @@ pub(crate) struct MotionTarget {
     pub default_range: (f64, f64),
 }
 
+fn param_unit(name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with("_deg")
+        || lower.ends_with("deg")
+        || lower.ends_with("_angle")
+        || lower.ends_with("angle")
+    {
+        "°"
+    } else {
+        ""
+    }
+}
+
+fn is_screaming_constant(name: &str) -> bool {
+    let mut has_alpha = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphabetic() {
+            has_alpha = true;
+            if ch.is_ascii_lowercase() {
+                return false;
+            }
+        }
+    }
+    has_alpha
+}
+
+/// Collect parameter names transitively referenced by `session.bindings()`, returning
+/// `(all_bound_params, mate_bound_params)`.
+fn bound_parameter_sets(
+    session: &crate::session::Session,
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
+    use cadio_model::commands::{MATE, SET_MATE_VALUE};
+    let params = session.parameters();
+    let mate_records: std::collections::BTreeSet<&str> = session
+        .program()
+        .iter()
+        .filter(|r| matches!(r.command.as_str(), MATE | SET_MATE_VALUE))
+        .map(|r| r.id.as_str())
+        .collect();
+
+    let mut all_bound = std::collections::BTreeSet::new();
+    let mut mate_bound = std::collections::BTreeSet::new();
+
+    let expand = |seed: Vec<&str>, out: &mut std::collections::BTreeSet<String>| {
+        let mut queue = seed;
+        while let Some(expr) = queue.pop() {
+            if let Ok(idents) = cadio_model::referenced_identifiers(expr) {
+                for ident in idents {
+                    if let Some(param_expr) = params.get(&ident)
+                        && out.insert(ident)
+                    {
+                        queue.push(param_expr.as_str());
+                    }
+                }
+            }
+        }
+    };
+
+    let all_seeds: Vec<&str> = session.bindings().values().map(String::as_str).collect();
+    expand(all_seeds, &mut all_bound);
+
+    let mate_seeds: Vec<&str> = session
+        .bindings()
+        .iter()
+        .filter_map(|(target, expr)| {
+            let (record_id, _) = cadio_model::parse_binding_target(target)?;
+            mate_records.contains(record_id).then_some(expr.as_str())
+        })
+        .collect();
+    expand(mate_seeds, &mut mate_bound);
+
+    (all_bound, mate_bound)
+}
+
 /// Discover all numeric parameters and scalar assembly mates available to animate.
 pub(crate) fn collect_targets(session: &crate::session::Session) -> Vec<MotionTarget> {
-    let mut targets = Vec::new();
     let active_cfg_overrides = session
         .active_configuration()
         .and_then(|name| session.configurations().get(name));
+    let (bound_params, mate_bound_params) = bound_parameter_sets(session);
 
+    let mut param_candidates = Vec::new();
     for (name, expr) in session.parameters() {
         if active_cfg_overrides.is_some_and(|cfg| cfg.parameters.contains_key(name)) {
             continue;
@@ -46,13 +124,34 @@ pub(crate) fn collect_targets(session: &crate::session::Session) -> Vec<MotionTa
         if !value.is_finite() {
             continue;
         }
+        let is_bound = bound_params.contains(name);
+        let is_mate_bound = mate_bound_params.contains(name);
+        param_candidates.push((is_bound, is_mate_bound, name.clone(), value));
+    }
+
+    let has_bound = param_candidates.iter().any(|(is_bound, _, _, _)| *is_bound);
+    if has_bound {
+        param_candidates.retain(|(is_bound, _, _, _)| *is_bound);
+    }
+
+    param_candidates.sort_by(|a, b| {
+        (!a.1)
+            .cmp(&(!b.1))
+            .then_with(|| is_screaming_constant(&a.2).cmp(&is_screaming_constant(&b.2)))
+            .then_with(|| a.2.to_ascii_lowercase().cmp(&b.2.to_ascii_lowercase()))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    let mut targets = Vec::new();
+    for (_, _, name, value) in param_candidates {
+        let unit = param_unit(&name);
         targets.push(MotionTarget {
             kind: MotionKind::Param,
             name: name.clone(),
             label: format!("param: {name}"),
-            unit: "",
+            unit,
             value,
-            default_range: default_range_for(MotionKind::Param, "", value),
+            default_range: default_range_for(MotionKind::Param, unit, value),
         });
     }
 
@@ -134,24 +233,43 @@ fn apply_target_value(
     target: &MotionTarget,
     value: f64,
     check_clash: bool,
+    save_recovery: bool,
+    current_value: Signal<f64>,
     clash_count: Signal<Option<usize>>,
 ) {
     let kind = target.kind;
     let name = target.name.clone();
-    w.workbench_event(|wb| {
-        match kind {
+    let ok = w.viewport_event(|wb| {
+        let fast = match kind {
             MotionKind::Param => {
-                wb.call(
-                    "doc.set_parameter",
-                    json!({ "name": name, "expr": format!("{value:.4}") }),
-                )?;
+                let fast = wb
+                    .session_mut()
+                    .try_set_motion_parameter(&name, value)
+                    .map_err(crate::session::CommandError::Refused)?;
+                if !fast {
+                    wb.call(
+                        "doc.set_parameter",
+                        json!({ "name": name, "expr": format!("{value:.4}") }),
+                    )?;
+                }
+                fast
             }
             MotionKind::Mate => {
-                wb.call(
-                    cadio_model::commands::SET_MATE_VALUE,
-                    json!({ "id": name, "value": value }),
-                )?;
+                let fast = wb
+                    .session_mut()
+                    .try_set_motion_mate_value(&name, value)
+                    .map_err(crate::session::CommandError::Refused)?;
+                if !fast {
+                    wb.call(
+                        cadio_model::commands::SET_MATE_VALUE,
+                        json!({ "id": name, "value": value }),
+                    )?;
+                }
+                fast
             }
+        };
+        if fast {
+            wb.finish_fast_motion_edit(save_recovery);
         }
         if check_clash && let Ok(outcome) = wb.call("observe.clash", json!({ "highlight": false }))
         {
@@ -164,10 +282,13 @@ fn apply_target_value(
         }
         Ok(())
     });
+    if ok {
+        current_value.set(value);
+    }
 }
 
 fn refresh_clash(w: Window, clash_count: Signal<Option<usize>>) {
-    w.workbench_event(|wb| {
+    w.viewport_event(|wb| {
         if let Ok(outcome) = wb.call("observe.clash", json!({ "highlight": false })) {
             let count = outcome
                 .result
@@ -252,10 +373,14 @@ pub(super) fn overlay(w: Window) -> View {
     let range_start = signal(0.0_f64);
     let range_end = signal(100.0_f64);
     let range_key: Signal<Option<(MotionKind, String)>> = signal(None);
+    let value_sync_key: Signal<Option<(u64, MotionKind, String)>> = signal(None);
+    let current_value = signal(0.0_f64);
+    let active_target: Signal<Option<MotionTarget>> = signal(None);
     let playing = signal(false);
     let looping = signal(true);
     let clash_enabled = signal(false);
     let clash_count: Signal<Option<usize>> = signal(None);
+    let tick_busy = std::rc::Rc::new(std::cell::Cell::new(false));
 
     let targets = computed(move || {
         w.changed.get();
@@ -273,6 +398,8 @@ pub(super) fn overlay(w: Window) -> View {
                 if playing.get_untracked() {
                     playing.set(false);
                 }
+                active_target.set(None);
+                value_sync_key.set(None);
                 return view();
             }
             let t = w.colors();
@@ -309,15 +436,19 @@ pub(super) fn overlay(w: Window) -> View {
                 range_start.set(current_target.default_range.0);
                 range_end.set(current_target.default_range.1);
             }
+            let sync_key = (
+                w.changed.get_untracked(),
+                current_target.kind,
+                current_target.name.clone(),
+            );
+            if value_sync_key.get_untracked().as_ref() != Some(&sync_key) {
+                value_sync_key.set(Some(sync_key));
+                current_value.set(current_target.value);
+            }
+            active_target.set(Some(current_target.clone()));
 
             let start = range_start.get();
             let end = range_end.get();
-            let span = end - start;
-            let frac = if span.abs() > 1e-9 {
-                ((current_target.value - start) / span).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
 
             let target_count = list.len();
             let prev_target = move || {
@@ -348,6 +479,8 @@ pub(super) fn overlay(w: Window) -> View {
                         &scrub_target,
                         val,
                         clash_enabled.get_untracked(),
+                        true,
+                        current_value,
                         clash_count,
                     );
                 }
@@ -372,7 +505,17 @@ pub(super) fn overlay(w: Window) -> View {
                             .left(px(0.))
                             .top(px(0.))
                             .bottom(px(0.))
-                            .w(px((frac * 212.0) as f32))
+                            .w(move || {
+                                let s = range_start.get();
+                                let e = range_end.get();
+                                let span = e - s;
+                                let frac = if span.abs() > 1e-9 {
+                                    ((current_value.get() - s) / span).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                px((frac * 212.0) as f32)
+                            })
                             .rounded(px(t.radius_control))
                             .bg(crate::theme::nsh::accent_soft),
                     )
@@ -386,6 +529,7 @@ pub(super) fn overlay(w: Window) -> View {
 
             let step_back_target = current_target.clone();
             let step_fwd_target = current_target.clone();
+            let unit = current_target.unit;
             let is_playing = playing.get();
             let is_looping = looping.get();
             let is_clash = clash_enabled.get();
@@ -412,12 +556,9 @@ pub(super) fn overlay(w: Window) -> View {
             }
             header = header
                 .child(
-                    text(format!(
-                        "{:.2}{}",
-                        current_target.value, current_target.unit
-                    ))
-                    .text_size(px(t.text_caption))
-                    .text_color(crate::theme::nsh::accent_ink),
+                    text(move || format!("{:.2}{unit}", current_value.get()))
+                        .text_size(px(t.text_caption))
+                        .text_color(crate::theme::nsh::accent_ink),
                 )
                 .child(chip_button(t, "×", false, move || {
                     playing.set(false);
@@ -440,7 +581,7 @@ pub(super) fn overlay(w: Window) -> View {
                 .gap(px(4.))
                 .child(chip_button(t, "‹", false, move || {
                     let (next, _) = step_motion_value(
-                        step_back_target.value,
+                        current_value.get_untracked(),
                         range_start.get_untracked(),
                         range_end.get_untracked(),
                         DEFAULT_STEPS,
@@ -452,6 +593,8 @@ pub(super) fn overlay(w: Window) -> View {
                         &step_back_target,
                         next,
                         clash_enabled.get_untracked(),
+                        true,
+                        current_value,
                         clash_count,
                     );
                 }))
@@ -463,7 +606,7 @@ pub(super) fn overlay(w: Window) -> View {
                 ))
                 .child(chip_button(t, "›", false, move || {
                     let (next, _) = step_motion_value(
-                        step_fwd_target.value,
+                        current_value.get_untracked(),
                         range_start.get_untracked(),
                         range_end.get_untracked(),
                         DEFAULT_STEPS,
@@ -475,6 +618,8 @@ pub(super) fn overlay(w: Window) -> View {
                         &step_fwd_target,
                         next,
                         clash_enabled.get_untracked(),
+                        true,
+                        current_value,
                         clash_count,
                     );
                 }))
@@ -531,36 +676,75 @@ pub(super) fn overlay(w: Window) -> View {
         }))
         .child(dynamic(move || {
             if open.get() && playing.get() {
-                nsh_core::element::set_interval(
-                    std::time::Duration::from_millis(TICK_MS),
-                    move || {
-                        let list = w.read(|wb| collect_targets(wb.session()));
-                        if list.is_empty() {
-                            playing.set(false);
-                            return;
+                let tick_busy = tick_busy.clone();
+                // Non-starving frame-paced loop: await a real timer yield AFTER each step
+                // completes so the nsh-engine event loop always processes Pause, Close,
+                // Orbit, and OS events between frames (unlike `set_interval`, whose next
+                // deadline falls into the past whenever a tick exceeds `TICK_MS`).
+                nsh_core::element::spawn(async move {
+                    let mut last_recovery_save = std::time::Instant::now();
+                    let mut pending_recovery = false;
+                    while open.get_untracked() && playing.get_untracked() {
+                        let frame_start = std::time::Instant::now();
+                        let mut should_stop = false;
+                        if !tick_busy.replace(true) {
+                            struct TickGuard(std::rc::Rc<std::cell::Cell<bool>>);
+                            impl Drop for TickGuard {
+                                fn drop(&mut self) {
+                                    self.0.set(false);
+                                }
+                            }
+                            let _guard = TickGuard(tick_busy.clone());
+
+                            if let Some(target) = active_target.get_untracked() {
+                                let (next, stop) = step_motion_value(
+                                    current_value.get_untracked(),
+                                    range_start.get_untracked(),
+                                    range_end.get_untracked(),
+                                    DEFAULT_STEPS,
+                                    1.0,
+                                    looping.get_untracked(),
+                                );
+                                let save_now = last_recovery_save.elapsed()
+                                    >= std::time::Duration::from_secs(2);
+                                apply_target_value(
+                                    w,
+                                    &target,
+                                    next,
+                                    clash_enabled.get_untracked(),
+                                    save_now,
+                                    current_value,
+                                    clash_count,
+                                );
+                                if save_now {
+                                    last_recovery_save = std::time::Instant::now();
+                                    pending_recovery = false;
+                                } else {
+                                    pending_recovery = true;
+                                }
+                                should_stop = stop;
+                            } else {
+                                should_stop = true;
+                            }
                         }
-                        let idx = selected_idx.get_untracked().min(list.len() - 1);
-                        let target = &list[idx];
-                        let (next, should_stop) = step_motion_value(
-                            target.value,
-                            range_start.get_untracked(),
-                            range_end.get_untracked(),
-                            DEFAULT_STEPS,
-                            1.0,
-                            looping.get_untracked(),
-                        );
-                        apply_target_value(
-                            w,
-                            target,
-                            next,
-                            clash_enabled.get_untracked(),
-                            clash_count,
-                        );
                         if should_stop {
                             playing.set(false);
+                            break;
                         }
-                    },
-                );
+                        let target_period = std::time::Duration::from_millis(TICK_MS);
+                        let min_yield = std::time::Duration::from_millis(4);
+                        let delay = target_period
+                            .saturating_sub(frame_start.elapsed())
+                            .max(min_yield);
+                        nsh_core::element::timer(delay).await;
+                    }
+                    if pending_recovery {
+                        w.viewport_event(|wb| {
+                            wb.save_active_recovery();
+                            Ok(())
+                        });
+                    }
+                });
             }
             view()
         }))
@@ -596,5 +780,115 @@ mod tests {
             (0.0, 50.0)
         );
         assert_eq!(default_range_for(MotionKind::Param, "", 80.0), (0.0, 160.0));
+        assert_eq!(param_unit("crank_deg"), "°");
+        assert_eq!(param_unit("deg"), "°");
+        assert_eq!(param_unit("cam_angle"), "°");
+        assert_eq!(param_unit("angle"), "°");
+        assert_eq!(param_unit("stroke"), "");
+    }
+
+    #[test]
+    fn collect_targets_prioritizes_bound_crank_deg_over_unbound_uppercase_constants() {
+        let registry = crate::session::Registry::new(crate::session::builtin());
+        let ui = crate::session::UiSnapshot::default();
+        let mut session = crate::session::Session::new();
+        let def_a = registry
+            .call(
+                "doc.create_body",
+                json!({ "width": 20.0, "height": 10.0, "above": 10.0 }),
+                &mut session,
+                &ui,
+            )
+            .unwrap()
+            .result["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let def_b = registry
+            .call(
+                "doc.create_body",
+                json!({ "width": 20.0, "height": 6.0, "above": 6.0 }),
+                &mut session,
+                &ui,
+            )
+            .unwrap()
+            .result["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let occ_a = registry
+            .call(
+                cadio_model::commands::OCCURRENCE,
+                json!({ "definition": def_a, "x": 0.0, "y": 0.0, "z": 0.0 }),
+                &mut session,
+                &ui,
+            )
+            .unwrap()
+            .result["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let occ_b = registry
+            .call(
+                cadio_model::commands::OCCURRENCE,
+                json!({ "definition": def_b, "x": 0.0, "y": 0.0, "z": 0.0 }),
+                &mut session,
+                &ui,
+            )
+            .unwrap()
+            .result["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        registry
+            .call(
+                cadio_model::commands::MATE,
+                json!({
+                    "id": "crank_rev",
+                    "parent": { "entity": occ_a, "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0] },
+                    "child": { "entity": occ_b, "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0] },
+                    "kind": { "kind": "revolute", "angle": 0.0 }
+                }),
+                &mut session,
+                &ui,
+            )
+            .unwrap();
+        let mate_record_id = session
+            .program()
+            .iter()
+            .find(|r| r.command == cadio_model::commands::MATE)
+            .unwrap()
+            .id
+            .clone();
+
+        session
+            .set_parameter(&registry, "CRANK_THROW", "13.0")
+            .unwrap();
+        session
+            .set_parameter(&registry, "KNUCKLE_RADIUS", "18.0")
+            .unwrap();
+        session
+            .set_parameter(&registry, "crank_deg", "0.0")
+            .unwrap();
+        session
+            .bind_parameter(
+                &registry,
+                &format!("{mate_record_id}.kind.angle"),
+                Some("crank_deg"),
+            )
+            .unwrap();
+
+        let targets = collect_targets(&session);
+        let first = targets.first().expect("at least one motion target");
+        assert_eq!(first.kind, MotionKind::Param);
+        assert_eq!(first.name, "crank_deg");
+        assert_eq!(first.unit, "°");
+        assert_eq!(first.default_range, (0.0, 360.0));
+        assert!(
+            !targets
+                .iter()
+                .any(|t| t.kind == MotionKind::Param && t.name == "CRANK_THROW"),
+            "unbound uppercase constants should be filtered out when bound parameters exist"
+        );
     }
 }

@@ -50,6 +50,16 @@ impl EntityId {
     pub fn new(id: &str) -> Self {
         Self(Arc::from(id))
     }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for EntityId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
 }
 
 impl From<&str> for EntityId {

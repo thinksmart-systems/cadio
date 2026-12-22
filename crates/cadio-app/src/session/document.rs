@@ -510,12 +510,16 @@ impl Session {
     }
 
     pub(super) fn invalidate_scene_cache(&mut self) {
-        *self.scene_cache.borrow_mut() = None;
+        if let Some(cache) = self.scene_cache.borrow_mut().as_mut() {
+            cache.mark_stale();
+        }
         *self.clash_cache.borrow_mut() = None;
     }
 
     pub(super) fn invalidate_caches(&mut self) {
-        *self.scene_cache.borrow_mut() = None;
+        if let Some(cache) = self.scene_cache.borrow_mut().as_mut() {
+            cache.mark_stale();
+        }
         *self.clash_cache.borrow_mut() = None;
         self.clash_eval = None;
     }

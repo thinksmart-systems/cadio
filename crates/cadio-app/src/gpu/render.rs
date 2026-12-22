@@ -3,218 +3,6 @@
 use super::*;
 
 impl Renderer {
-    /// How finely the curved faces have to be drawn at this projection, in chords per band.
-    ///
-    /// The same rule the CPU frame uses — a chord every few pixels, and a piece per degree of
-    /// turning — bucketed so a dolly does not rebuild the mesh on every frame.
-    pub fn density(
-        scene: &[cadio_viewer::SceneEntity],
-        camera: &cadio_viewer::CameraState,
-        viewport: cadio_viewer::Viewport,
-    ) -> usize {
-        scene
-            .iter()
-            .filter(|entity| drawn(entity))
-            .flat_map(|entity| entity.bands.iter())
-            .map(|band| band.segments(camera, viewport))
-            .max()
-            .unwrap_or(48)
-            // Bucketed to eight chords, not to a power of two: rounding 360 up to 512 would spend
-            // forty per cent more triangles to draw the same wall.
-            .clamp(16, 512)
-            .div_ceil(8)
-            * 8
-    }
-
-    /// How finely the model's edges have to be drawn at this projection, in chords per curve.
-    ///
-    /// Tracked separately from curved bands so zooming in or fitting after a resize still
-    /// re-uploads faceted circular edges even when `density` stays fixed at 360 or 48.
-    pub fn edge_density(
-        scene: &[cadio_viewer::SceneEntity],
-        camera: &cadio_viewer::CameraState,
-        viewport: cadio_viewer::Viewport,
-    ) -> usize {
-        scene
-            .iter()
-            .filter(|entity| drawn(entity))
-            .flat_map(|entity| entity.edges.iter())
-            .map(|curve| curve.segments(camera, viewport))
-            .max()
-            .unwrap_or(1)
-            .clamp(1, 4096)
-            .div_ceil(8)
-            * 8
-    }
-
-    /// The scene as a vertex buffer. Call it when the model changes, not every frame.
-    pub fn upload(
-        &self,
-        scene: &[cadio_viewer::SceneEntity],
-        camera: &cadio_viewer::CameraState,
-        viewport: cadio_viewer::Viewport,
-    ) -> Mesh {
-        self.upload_studio(scene, camera, viewport, false)
-    }
-
-    pub(crate) fn upload_studio(
-        &self,
-        scene: &[cadio_viewer::SceneEntity],
-        camera: &cadio_viewer::CameraState,
-        viewport: cadio_viewer::Viewport,
-        reference: bool,
-    ) -> Mesh {
-        let mut vertices: Vec<Vertex> = Vec::new();
-        let mut section_parts: Vec<SectionPartRange> = Vec::new();
-        let mut entity_ranges: Vec<EntityMeshRange> = Vec::new();
-        for (visible, entity) in scene.iter().filter(|entity| drawn(entity)).enumerate() {
-            let visible = visible as u32;
-            let start = vertices.len();
-            // An identity has to say which entity as well as which face: two bodies both have
-            // a face nought. The two are packed into one integer, which is what the id pass
-            // writes and what a pick unpacks.
-            push_entity_faces(&mut vertices, entity, visible);
-            for (piece, band) in entity.bands.iter().enumerate() {
-                let owner = entity.band_owners.get(piece).copied().unwrap_or(piece);
-                // A band is drawn as finely as it is large on screen, not at a fixed rate: the
-                // count comes from the projection, which is the difference between a wall and a
-                // run of facets when a person zooms in.
-                let segments = band.segments(camera, viewport);
-                push_band(&mut vertices, band, pack(visible, owner), segments);
-            }
-            let (part_min, part_max) = if vertices.len() > start {
-                mesh_bounds(&vertices[start..])
-            } else {
-                ([0.0; 3], [0.0; 3])
-            };
-            if entity.closed && vertices.len() > start {
-                section_parts.push(SectionPartRange {
-                    start: start as u32,
-                    count: (vertices.len() - start) as u32,
-                    visible,
-                    bounds_min: part_min,
-                    bounds_max: part_max,
-                });
-            }
-            // An open surface has no material side, so culling would erase it whenever a person looks
-            // from behind: it is carried twice, the second copy wound the other way round with its
-            // normals flipped. A closed body — every face of the model — needs none of this.
-            if !entity.closed {
-                let owned: Vec<Vertex> = vertices[start..].to_vec();
-                for triangle in owned.chunks(3) {
-                    for vertex in [triangle[0], triangle[2], triangle[1]] {
-                        vertices.push(Vertex {
-                            normal: [-vertex.normal[0], -vertex.normal[1], -vertex.normal[2]],
-                            ..vertex
-                        });
-                    }
-                }
-            }
-            entity_ranges.push(EntityMeshRange {
-                visible,
-                face_start: start as u32,
-                face_count: (vertices.len() - start) as u32,
-                edge_start: 0,
-                edge_count: 0,
-                center: [
-                    0.5 * (part_min[0] + part_max[0]),
-                    0.5 * (part_min[1] + part_max[1]),
-                    0.5 * (part_min[2] + part_max[2]),
-                ],
-            });
-        }
-        let reference_start = vertices.len() as u32;
-        if reference {
-            studio::motor(&mut vertices);
-        }
-        let empty = vertices.is_empty();
-        let (bounds_min, bounds_max) = if empty {
-            ([0.0; 3], [0.0; 3])
-        } else {
-            mesh_bounds(&vertices)
-        };
-        if empty {
-            // An empty scene still needs a buffer to bind.
-            vertices.push(Vertex {
-                position: [0.0; 3],
-                normal: [0.0, 0.0, 1.0],
-                id: 0,
-                other: [0.0; 3],
-                side: 0.0,
-                edge_id: 0,
-            });
-        }
-        let count = if empty { 0 } else { vertices.len() as u32 };
-        let shadows = studio::shadows(
-            &self.device,
-            &vertices,
-            (bounds_min, bounds_max),
-            camera.z_up(),
-            reference,
-        );
-        let ground_catcher =
-            build_ground_catcher(&self.device, (bounds_min, bounds_max), camera.z_up());
-        let vertices = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cadio vertices"),
-                contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-        // The lines are the faces' own boundaries: a box's twelve edges, a ring's four rims, a
-        // tube's two. Taking them from the faces rather than from a separate edge list means the
-        // line and the surface it bounds cannot disagree about where the body is — and every
-        // line carries both the identity of the face it bounds and its own edge identity.
-        let mut edge_vertices: Vec<Vertex> = Vec::new();
-        for (visible, entity) in scene.iter().filter(|entity| drawn(entity)).enumerate() {
-            let edge_start = edge_vertices.len() as u32;
-            let visible_u32 = visible as u32;
-            // The lines are the model's own edges, sampled from the projection: a circle stays a
-            // circle at any zoom. There is deliberately no fallback that synthesises them from the
-            // faces' polygon boundaries — that fallback drew a cap's rim as its fifty-point ring
-            // *and* drew the far side's rings through the body, because a boundary is not an edge
-            // and carries no identity. A scene with no edges draws no lines.
-            for (index, curve) in entity.edges.iter().enumerate() {
-                // A scene that states its edges without owners still draws them: the identity falls
-                // back to the first face, which is what a one-face body means.
-                let owner = entity.edge_owners.get(index).copied().unwrap_or(0);
-                let points = curve.sampled(camera, viewport);
-                push_line(
-                    &mut edge_vertices,
-                    &points,
-                    pack(visible_u32, owner),
-                    pack(visible_u32, index),
-                );
-            }
-            if let Some(range) = entity_ranges.get_mut(visible) {
-                range.edge_start = edge_start;
-                range.edge_count = (edge_vertices.len() as u32) - edge_start;
-            }
-        }
-        let edge_count = edge_vertices.len() as u32;
-        let edges = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cadio edges"),
-                contents: bytemuck::cast_slice(&edge_vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-        Mesh {
-            generation: NEXT_MESH_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            vertices,
-            count,
-            edges,
-            edge_count,
-            bounds_min,
-            bounds_max,
-            shadows,
-            ground_catcher,
-            section_parts,
-            entity_ranges,
-            reference_start,
-        }
-    }
-
     /// How many device pixels a logical pixel is, which is what a line's width is measured in.
     pub fn set_line_scale(&self, scale: f32) {
         self.line_scale.set(scale.max(0.25));
@@ -283,6 +71,14 @@ impl Renderer {
     /// Select dark (`true`) or light (`false`) studio cyclorama theme (defaults to `true`).
     pub fn set_dark_theme(&self, dark: bool) {
         self.dark_theme.set(dark);
+    }
+
+    /// Enable or disable the opaque studio cyclorama backdrop (defaults to `true`).
+    ///
+    /// Interactive CAD viewports disable this so the engineering sheet and ground grid stay visible
+    /// beneath transparent clears while keeping full PBR surface shading and soft ground shadows.
+    pub fn set_studio_backdrop(&self, enabled: bool) {
+        self.studio_backdrop_enabled.set(enabled);
     }
 
     /// Replace the 3D viewport gizmo primitives rendered on top of the scene (defaults empty).
@@ -732,15 +528,23 @@ impl Renderer {
 
         if self.studio_shadows(mesh) {
             self.encode_ids(mesh, encoder);
-            self.encode_shadow_map(
-                mesh,
-                if use_transmission {
-                    Some(&opaque_ranges)
-                } else {
+            let shadow_key = (mesh.generation, self.studio_pbr_stage(mesh));
+            if self.shadow_map_key.get() != Some(shadow_key) || use_transmission {
+                self.encode_shadow_map(
+                    mesh,
+                    if use_transmission {
+                        Some(&opaque_ranges)
+                    } else {
+                        None
+                    },
+                    encoder,
+                );
+                self.shadow_map_key.set(if use_transmission {
                     None
-                },
-                encoder,
-            );
+                } else {
+                    Some(shadow_key)
+                });
+            }
         }
         let mut active_section_parts: Vec<SectionPartRange> = Vec::new();
         if section_active && mesh.count > 0 && !ghost && faces {
@@ -831,7 +635,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             let studio_pbr = self.studio_pbr_stage(mesh);
-            if studio_pbr {
+            if studio_pbr && self.studio_backdrop_enabled.get() {
                 pass.set_pipeline(&self.studio_backdrop);
                 pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
                 pass.draw(0..3, 0..1);
@@ -1001,7 +805,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             let bg = self.bind_group.borrow();
-            if studio_pbr {
+            if studio_pbr && self.studio_backdrop_enabled.get() {
                 pass.set_pipeline(&self.studio_backdrop);
                 pass.set_bind_group(0, &*bg, &[]);
                 pass.draw(0..3, 0..1);
@@ -1402,61 +1206,4 @@ fn directional_shadow_matrix(
         [forward[0] * sz, forward[1] * sz, forward[2] * sz, tz],
         [0.0, 0.0, 0.0, 1.0],
     ]
-}
-
-/// Build an automatic ground shadow catcher plane positioned cleanly beneath the model's
-/// lowest bound, sized to catch angled directional PCF shadows and subtle contact AO.
-fn build_ground_catcher(
-    device: &wgpu::Device,
-    (bounds_min, bounds_max): ([f32; 3], [f32; 3]),
-    z_up: bool,
-) -> (wgpu::Buffer, u32) {
-    let (cx, cy, cz, qx, qy, inner) = if z_up {
-        let cx = (bounds_min[0] + bounds_max[0]) * 0.5;
-        let cy = (bounds_min[1] + bounds_max[1]) * 0.5;
-        let rx = ((bounds_max[0] - bounds_min[0]) * 0.5).max(0.25);
-        let ry = ((bounds_max[1] - bounds_min[1]) * 0.5).max(0.25);
-        let h = (bounds_max[2] - bounds_min[2]).max(0.25);
-        let eps = (rx.max(ry) * 0.002).clamp(0.002, 0.05);
-        let qx = (rx * 2.6 + h * 0.9).max(rx * 2.8);
-        let qy = (ry * 2.6 + h * 1.1).max(ry * 2.8);
-        (cx, cy, bounds_min[2] - eps, qx, qy, [rx / qx, ry / qy, 1.0])
-    } else {
-        let cx = (bounds_min[0] + bounds_max[0]) * 0.5;
-        let cz = (bounds_min[2] + bounds_max[2]) * 0.5;
-        let rx = ((bounds_max[0] - bounds_min[0]) * 0.5).max(0.25);
-        let rz = ((bounds_max[2] - bounds_min[2]) * 0.5).max(0.25);
-        let h = (bounds_max[1] - bounds_min[1]).max(0.25);
-        let eps = (rx.max(rz) * 0.002).clamp(0.002, 0.05);
-        let qx = (rx * 2.6 + h * 0.9).max(rx * 2.8);
-        let qz = (rz * 2.6 + h * 0.9).max(rz * 2.8);
-        (cx, bounds_min[1] - eps, cz, qx, qz, [rx / qx, rz / qz, 0.0])
-    };
-    let corner = |dx: f32, dz: f32, u: f32, v: f32| Vertex {
-        position: if z_up {
-            [cx + dx, cy + dz, cz]
-        } else {
-            [cx + dx, cy, cz + dz]
-        },
-        normal: [u, v, 0.0],
-        id: 0,
-        other: inner,
-        side: 0.0,
-        edge_id: 0,
-    };
-    let p0 = corner(-qx, -qy, -1.0, -1.0);
-    let p1 = corner(-qx, qy, -1.0, 1.0);
-    let p2 = corner(qx, qy, 1.0, 1.0);
-    let p3 = corner(qx, -qy, 1.0, -1.0);
-    let quad = if z_up {
-        [p0, p2, p1, p0, p3, p2]
-    } else {
-        [p0, p1, p2, p0, p2, p3]
-    };
-    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("cadio ground shadow catcher"),
-        contents: bytemuck::cast_slice(&quad),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
-    (buffer, quad.len() as u32)
 }
