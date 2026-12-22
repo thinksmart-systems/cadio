@@ -244,6 +244,7 @@ impl EvalCtx<'_> {
             part: Part::new(name),
             feature_metas: Vec::new(),
             explicit_binds: Vec::new(),
+            tracked_anchors: BTreeMap::new(),
         });
         self.push_scope();
         self.insert_var(
@@ -253,7 +254,10 @@ impl EvalCtx<'_> {
                 mutable: true,
             },
         );
+        let saved_return = self.pending_return.take();
         let body_res = self.eval_expr(&closure.body);
+        let _closure_return = self.pending_return.take();
+        self.pending_return = saved_return;
         self.pop_scope();
         let tp = self.active_part_builders.pop();
         body_res?;
@@ -650,7 +654,47 @@ impl EvalCtx<'_> {
 
         let (profile_opt, source_opt, profile_input) = match &args[1] {
             Value::CircleProfile(radius) => {
-                push_scalar_field("source.params.radius", radius, active_loop, &mut fields);
+                let neg_radius = TrackedScalar {
+                    value: clean_zero(-radius.value),
+                    origin: radius.origin.clone(),
+                    model_expr: radius.model_expr.as_deref().map(|e| format!("-({e})")),
+                    refs_param: radius.refs_param,
+                };
+                let diag_val = clean_zero(radius.value * std::f64::consts::FRAC_1_SQRT_2);
+                let pos_diag = TrackedScalar {
+                    value: diag_val,
+                    origin: radius.origin.clone(),
+                    model_expr: radius
+                        .model_expr
+                        .as_deref()
+                        .map(|e| format!("(({e}) / sqrt(2))")),
+                    refs_param: radius.refs_param,
+                };
+                let neg_diag = TrackedScalar {
+                    value: clean_zero(-diag_val),
+                    origin: radius.origin.clone(),
+                    model_expr: radius
+                        .model_expr
+                        .as_deref()
+                        .map(|e| format!("-((({e}) / sqrt(2)))")),
+                    refs_param: radius.refs_param,
+                };
+                for (path, scalar) in [
+                    ("source.params.points[0][0]", radius),
+                    ("source.params.points[1][1]", radius),
+                    ("source.params.points[2][0]", &neg_radius),
+                    ("source.params.points[3][1]", &neg_radius),
+                    ("source.params.arcs[0].through[0]", &pos_diag),
+                    ("source.params.arcs[0].through[1]", &pos_diag),
+                    ("source.params.arcs[1].through[0]", &neg_diag),
+                    ("source.params.arcs[1].through[1]", &pos_diag),
+                    ("source.params.arcs[2].through[0]", &neg_diag),
+                    ("source.params.arcs[2].through[1]", &neg_diag),
+                    ("source.params.arcs[3].through[0]", &pos_diag),
+                    ("source.params.arcs[3].through[1]", &neg_diag),
+                ] {
+                    push_scalar_field(path, scalar, active_loop, &mut fields);
+                }
                 let recipe = crate::part::circle_sweep_source_recipe(radius.value);
                 (
                     None,

@@ -46,6 +46,7 @@ impl EvalCtx<'_> {
                     part: Part::new(name),
                     feature_metas: Vec::new(),
                     explicit_binds: Vec::new(),
+                    tracked_anchors: BTreeMap::new(),
                 }))
             }
             "faces" | "cadio_design::faces" | "cadio_design::selector::faces" => {
@@ -69,6 +70,7 @@ impl EvalCtx<'_> {
                     occurrence_metas: Vec::new(),
                     fit_metas: Vec::new(),
                     mate_metas: Vec::new(),
+                    tracked_anchors: BTreeMap::new(),
                 }))
             }
             "TopologyAnchor::new"

@@ -432,11 +432,16 @@ fn showcase_radial_5_aircraft_engine_evaluates_cleanly_with_declarative_kinemati
         .filter(|r| r.command == cadio_model::commands::OCCURRENCE)
         .count();
     assert_eq!(occ_count, 477, "expected 477 total occurrences");
+    let driven_bindings: Vec<_> = evaluated
+        .document
+        .bindings
+        .iter()
+        .filter(|(k, _)| k.contains(".kind."))
+        .collect();
     assert_eq!(
-        evaluated.document.bindings.len(),
+        driven_bindings.len(),
         21,
-        "expected 21 live driven bindings (crank_drive + 10 valves + 10 pushrods), got {:?}",
-        evaluated.document.bindings
+        "expected 21 live driven bindings (crank_drive + 10 valves + 10 pushrods), got {driven_bindings:?}"
     );
 
     // Verify closed-loop kinematics across 5 crank angles.
@@ -487,11 +492,16 @@ fn showcase_v_twin_engine_4stroke_evaluates_cleanly_with_declarative_kinematics(
         .filter(|r| r.command == cadio_model::commands::OCCURRENCE)
         .count();
     assert_eq!(occ_count, 236, "expected 236 total occurrences");
+    let driven_bindings: Vec<_> = evaluated
+        .document
+        .bindings
+        .iter()
+        .filter(|(k, _)| k.contains(".kind."))
+        .collect();
     assert_eq!(
-        evaluated.document.bindings.len(),
+        driven_bindings.len(),
         10,
-        "expected 10 live driven bindings (crank_drive + cam_drive + 4 valves + 4 rockers), got {:?}",
-        evaluated.document.bindings
+        "expected 10 live driven bindings (crank_drive + cam_drive + 4 valves + 4 rockers), got {driven_bindings:?}"
     );
 
     // Verify closed-loop slider-crank & 1:2 camshaft kinematics across 4 crank angles.
@@ -735,5 +745,199 @@ pub fn rig() -> Assembly {
         pipe.x,
         pipe.y,
         pipe.z
+    );
+}
+
+#[test]
+fn parameterized_inline_circle_sweep_binds_profile_coordinates() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+#[param(range = 1.0..=10.0)]
+pub const TUBE_R: f64 = 2.0;
+
+pub fn tube() -> Part {
+    Part::new("tube").sweep(
+        "body",
+        Profile::circle(TUBE_R.mm()),
+        SweepCurve::nurbs(2, vec![[0.0, 0.0, 0.0], [5.0, 5.0, 0.0], [10.0, 0.0, 0.0]]),
+    )
+}
+"#;
+
+    let mut evaluated = eval_rust_dsl(source).expect("parameterized circle sweep must evaluate");
+    assert!(
+        evaluated
+            .document
+            .bindings
+            .keys()
+            .any(|k| k.ends_with(".source.params.points[0][0]")),
+        "expected profile coordinate bindings, got: {:?}",
+        evaluated.document.bindings
+    );
+    assert!(
+        !evaluated
+            .document
+            .bindings
+            .keys()
+            .any(|k| k.ends_with(".source.params.radius")),
+        "must not emit nonexistent source.params.radius binding"
+    );
+
+    evaluated
+        .document
+        .parameters
+        .insert("TUBE_R".to_owned(), "4.0".to_owned());
+    let resolved = evaluated
+        .document
+        .resolve_bindings()
+        .expect("resolve_bindings after changing TUBE_R");
+    let p0x = resolved
+        .iter()
+        .find(|(k, _)| k.ends_with(".source.params.points[0][0]"))
+        .map(|(_, v)| *v)
+        .expect("points[0][0] resolved");
+    let p2x = resolved
+        .iter()
+        .find(|(k, _)| k.ends_with(".source.params.points[2][0]"))
+        .map(|(_, v)| *v)
+        .expect("points[2][0] resolved");
+    let a0x = resolved
+        .iter()
+        .find(|(k, _)| k.ends_with(".source.params.arcs[0].through[0]"))
+        .map(|(_, v)| *v)
+        .expect("arcs[0].through[0] resolved");
+    assert!((p0x - 4.0).abs() < 1e-6);
+    assert!((p2x - (-4.0)).abs() < 1e-6);
+    assert!((a0x - 4.0 * std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+}
+
+#[test]
+fn named_mechanical_anchors_preserve_parameter_bindings_in_mates() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+#[param(range = 10.0..=50.0)]
+pub const PIN_Y: f64 = 20.0;
+
+#[param(range = 0.0..=1.0)]
+pub const TILT: f64 = 0.2;
+
+pub fn base() -> Part {
+    Part::new("base")
+        .cylinder("body", 10.0.mm(), 5.0.mm())
+        .anchor("pin", [0.0.mm(), PIN_Y.mm(), 0.0.mm()], [0.0, TILT, 1.0])
+}
+
+pub fn arm() -> Part {
+    Part::new("arm")
+        .box_("bar", 6.0.mm(), 30.0.mm(), 2.0.mm(), 2.0.mm())
+        .anchor("hole", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z)
+}
+
+pub fn rig() -> Assembly {
+    Assembly::build("rig", |asm| {
+        let b = asm.add(base).grounded();
+        let a = asm.add(arm);
+        asm.revolute("j_pin", b.anchor("pin"), a.anchor("hole")).free();
+    })
+}
+"#;
+
+    let mut evaluated = eval_rust_dsl(source).expect("parameterized anchor rig must evaluate");
+    assert!(
+        evaluated
+            .document
+            .bindings
+            .keys()
+            .any(|k| k.ends_with(".parent.origin[1]")),
+        "expected parent.origin[1] binding, got: {:?}",
+        evaluated.document.bindings
+    );
+    assert!(
+        evaluated
+            .document
+            .bindings
+            .keys()
+            .any(|k| k.ends_with(".parent.normal[1]")),
+        "expected parent.normal[1] binding, got: {:?}",
+        evaluated.document.bindings
+    );
+
+    evaluated
+        .document
+        .parameters
+        .insert("PIN_Y".to_owned(), "35.0".to_owned());
+    evaluated
+        .document
+        .parameters
+        .insert("TILT".to_owned(), "0.5".to_owned());
+    let resolved = evaluated
+        .document
+        .resolve_bindings()
+        .expect("resolve_bindings after updating PIN_Y and TILT");
+    let origin_y = resolved
+        .iter()
+        .find(|(k, _)| k.ends_with(".parent.origin[1]"))
+        .map(|(_, v)| *v)
+        .expect("parent.origin[1] resolved");
+    let normal_y = resolved
+        .iter()
+        .find(|(k, _)| k.ends_with(".parent.normal[1]"))
+        .map(|(_, v)| *v)
+        .expect("parent.normal[1] resolved");
+    assert!((origin_y - 35.0).abs() < 1e-6);
+    assert!((normal_y - (0.5 / (1.25_f64).sqrt())).abs() < 1e-6);
+}
+
+#[test]
+fn early_return_inside_part_and_assembly_builder_closures_is_isolated() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+pub const INCLUDE_EXTRA: f64 = 0.0;
+
+pub fn block() -> Part {
+    Part::build("block", |p| {
+        p.box_("base", 20.0.mm(), 20.0.mm(), 2.0.mm(), 10.0.mm());
+        if INCLUDE_EXTRA < 0.5 {
+            return;
+        }
+        p.cylinder("boss", 4.0.mm(), 15.0.mm());
+    })
+}
+
+pub fn rig() -> Assembly {
+    Assembly::build("rig", |asm| {
+        let _b = asm.add(block).grounded();
+        if INCLUDE_EXTRA < 0.5 {
+            return;
+        }
+        asm.place(block, Placement::at_x(40.0.mm()));
+    })
+}
+"#;
+
+    let evaluated = eval_rust_dsl(source).expect("early return inside builder closures must work");
+    let block_part = evaluated
+        .parts
+        .iter()
+        .find(|p| p.name() == "block")
+        .expect("block part present");
+    assert_eq!(
+        block_part.features().len(),
+        1,
+        "early return must skip boss feature"
+    );
+    let occ_records: Vec<_> = evaluated
+        .document
+        .program
+        .iter()
+        .filter(|r| r.command == "doc.occurrence")
+        .collect();
+    assert_eq!(
+        occ_records.len(),
+        1,
+        "early return must skip second occurrence"
     );
 }

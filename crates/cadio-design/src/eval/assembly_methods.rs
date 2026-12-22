@@ -20,10 +20,122 @@ pub(super) struct ActiveAssemblyBuilder {
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct TrackedAnchor {
+    pub(super) anchor: Anchor,
+    pub(super) origin: [TrackedScalar; 3],
+    pub(super) normal: [TrackedScalar; 3],
+    pub(super) ref_axis: [TrackedScalar; 3],
+}
+
+impl TrackedAnchor {
+    fn from_anchor(anchor: Anchor, line: usize, active_loop: Option<usize>) -> Self {
+        let mk = |arr: [f64; 3], label: &str| {
+            [
+                TrackedScalar::implicit(arr[0], label, line, active_loop),
+                TrackedScalar::implicit(arr[1], label, line, active_loop),
+                TrackedScalar::implicit(arr[2], label, line, active_loop),
+            ]
+        };
+        let origin = mk(anchor.origin, "anchor.origin");
+        let normal = mk(anchor.normal, "anchor.normal");
+        let ref_axis = mk(anchor.ref_axis, "anchor.ref_axis");
+        Self {
+            anchor,
+            origin,
+            normal,
+            ref_axis,
+        }
+    }
+
+    fn from_origin_axis(
+        anchor: Anchor,
+        origin: [TrackedScalar; 3],
+        axis: [TrackedScalar; 3],
+        line: usize,
+        active_loop: Option<usize>,
+    ) -> Self {
+        let axis_refs_param = axis.iter().any(|s| s.refs_param);
+        let normal = if axis_refs_param
+            && let (Some(e0), Some(e1), Some(e2)) = (
+                axis[0].model_expr.as_deref(),
+                axis[1].model_expr.as_deref(),
+                axis[2].model_expr.as_deref(),
+            ) {
+            let norm_denom = format!("sqrt(({e0}) * ({e0}) + ({e1}) * ({e1}) + ({e2}) * ({e2}))");
+            std::array::from_fn(|i| {
+                let ei = [e0, e1, e2][i];
+                TrackedScalar {
+                    value: anchor.normal[i],
+                    origin: axis[i].origin.clone(),
+                    model_expr: Some(format!("(({ei}) / ({norm_denom}))")),
+                    refs_param: true,
+                }
+            })
+        } else {
+            std::array::from_fn(|i| {
+                TrackedScalar::implicit(anchor.normal[i], "anchor.normal", line, active_loop)
+            })
+        };
+
+        let ref_axis = if axis_refs_param
+            && let (Some(nx), Some(ny), Some(nz)) = (
+                normal[0].model_expr.as_deref(),
+                normal[1].model_expr.as_deref(),
+                normal[2].model_expr.as_deref(),
+            ) {
+            let proj = if anchor.normal[0].abs() < 0.9 {
+                [
+                    format!("(1 - ({nx}) * ({nx}))"),
+                    format!("(-({nx}) * ({ny}))"),
+                    format!("(-({nx}) * ({nz}))"),
+                ]
+            } else {
+                [
+                    format!("(-({ny}) * ({nx}))"),
+                    format!("(1 - ({ny}) * ({ny}))"),
+                    format!("(-({ny}) * ({nz}))"),
+                ]
+            };
+            let proj_denom = format!(
+                "sqrt(({}) * ({}) + ({}) * ({}) + ({}) * ({}))",
+                proj[0], proj[0], proj[1], proj[1], proj[2], proj[2]
+            );
+            std::array::from_fn(|i| TrackedScalar {
+                value: anchor.ref_axis[i],
+                origin: normal[i].origin.clone(),
+                model_expr: Some(format!("(({}) / ({proj_denom}))", proj[i])),
+                refs_param: true,
+            })
+        } else {
+            std::array::from_fn(|i| {
+                TrackedScalar::implicit(anchor.ref_axis[i], "anchor.ref_axis", line, active_loop)
+            })
+        };
+
+        Self {
+            anchor,
+            origin,
+            normal,
+            ref_axis,
+        }
+    }
+
+    fn to_topology_anchor(&self, entity: String) -> TrackedTopologyAnchor {
+        TrackedTopologyAnchor::from_tracked(
+            entity,
+            self.origin.clone(),
+            self.normal.clone(),
+            self.ref_axis.clone(),
+            self.anchor.id.clone(),
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct TrackedInstanceRef {
     pub(super) entity_id: String,
     pub(super) definition: String,
-    pub(super) anchors: BTreeMap<String, Anchor>,
+    pub(super) anchors: BTreeMap<String, TrackedAnchor>,
 }
 
 #[derive(Clone, Debug)]
@@ -31,7 +143,7 @@ pub(super) struct TrackedSubAssemblyRef {
     pub(super) name: String,
     pub(super) anchor_entity: Option<(String, Placement)>,
     pub(super) leaf_ids: Vec<String>,
-    pub(super) anchors: BTreeMap<String, Anchor>,
+    pub(super) anchors: BTreeMap<String, TrackedAnchor>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -251,21 +363,28 @@ impl EvalCtx<'_> {
         check_arity("anchor", args, 3, span, self.source)?;
         let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
         let origin = expect_origin_mm(&args[1], arg_exprs[1].span(), self.source)?;
+        let active_loop = self.active_loop();
         let axis = expect_axis_dir(
             &args[2],
             arg_exprs[2].span(),
             self.source,
             line,
-            self.active_loop(),
+            active_loop,
         )?;
         tp.part = tp
             .part
             .try_anchor(
-                id,
+                id.clone(),
                 [origin[0].value, origin[1].value, origin[2].value],
                 [axis[0].value, axis[1].value, axis[2].value],
             )
             .map_err(|err| self.source.err(span, err))?;
+        if let Some(anchor) = tp.part.anchors().get(&id).cloned() {
+            tp.tracked_anchors.insert(
+                id,
+                TrackedAnchor::from_origin_axis(anchor, origin, axis, line, active_loop),
+            );
+        }
         Ok(Value::Part(tp))
     }
 
@@ -321,6 +440,7 @@ impl EvalCtx<'_> {
                 occurrence_metas: Vec::new(),
                 fit_metas: Vec::new(),
                 mate_metas: Vec::new(),
+                tracked_anchors: BTreeMap::new(),
             },
             leaf_names: LeafNames::default(),
             rigid_sub_assemblies: Vec::new(),
@@ -333,7 +453,10 @@ impl EvalCtx<'_> {
                 mutable: true,
             },
         );
+        let saved_return = self.pending_return.take();
         let body_res = self.eval_expr(&closure.body);
+        let _closure_return = self.pending_return.take();
+        self.pending_return = saved_return;
         self.pop_scope();
         let finalize_res = if body_res.is_ok() {
             self.finalize_active_rigid_sub_assemblies(span)
@@ -354,18 +477,27 @@ impl EvalCtx<'_> {
         &self,
         val: &Value,
         span: Span,
-    ) -> Result<(String, BTreeMap<String, Anchor>), DslEvalError> {
+    ) -> Result<(String, BTreeMap<String, TrackedAnchor>), DslEvalError> {
+        let line = self.source.line_col(span).0;
+        let collect = |tp: &TrackedPart| -> BTreeMap<String, TrackedAnchor> {
+            let mut out = tp.tracked_anchors.clone();
+            for (k, anchor) in tp.part.anchors() {
+                out.entry(k.clone())
+                    .or_insert_with(|| TrackedAnchor::from_anchor(anchor.clone(), line, None));
+            }
+            out
+        };
         match val {
             Value::PartRef(name) | Value::Str(name) => {
                 let anchors = self
                     .parts
                     .iter()
                     .find(|tp| tp.part.name() == name)
-                    .map(|tp| tp.part.anchors().clone())
+                    .map(collect)
                     .unwrap_or_default();
                 Ok((name.clone(), anchors))
             }
-            Value::Part(tp) => Ok((tp.part.name().to_owned(), tp.part.anchors().clone())),
+            Value::Part(tp) => Ok((tp.part.name().to_owned(), collect(tp))),
             other => Err(self.source.err(
                 span,
                 format!(
@@ -536,11 +668,17 @@ impl EvalCtx<'_> {
                         line,
                     });
                 }
+                let mut sub_anchors = sub.tracked_anchors.clone();
+                for (k, anchor) in sub.assembly.anchors() {
+                    sub_anchors
+                        .entry(k.clone())
+                        .or_insert_with(|| TrackedAnchor::from_anchor(anchor.clone(), line, None));
+                }
                 Ok(Value::SubAssemblyRef(TrackedSubAssemblyRef {
                     name: mount_name,
                     anchor_entity,
                     leaf_ids,
-                    anchors: sub.assembly.anchors().clone(),
+                    anchors: sub_anchors,
                 }))
             }
             "anchor" => {
@@ -555,11 +693,18 @@ impl EvalCtx<'_> {
                     active_loop,
                 )?;
                 let anchor = Anchor::new(
-                    id,
+                    id.clone(),
                     [origin[0].value, origin[1].value, origin[2].value],
                     [axis[0].value, axis[1].value, axis[2].value],
                 )
                 .map_err(|err| self.source.err(span, err))?;
+                let tracked = TrackedAnchor::from_origin_axis(
+                    anchor.clone(),
+                    origin,
+                    axis,
+                    line,
+                    active_loop,
+                );
                 let ab = self.active_assembly_builders.last_mut().ok_or_else(|| {
                     self.source.err(
                         span,
@@ -567,6 +712,7 @@ impl EvalCtx<'_> {
                     )
                 })?;
                 ab.ta.assembly.insert_anchor(anchor);
+                ab.ta.tracked_anchors.insert(id, tracked);
                 Ok(Value::AssemblyBuilderRef)
             }
             "pattern_circular" => {
@@ -1021,12 +1167,9 @@ impl EvalCtx<'_> {
                         ),
                     ));
                 };
-                Ok(Value::TopologyAnchor(Box::new(anchor_to_tracked(
-                    inst.entity_id,
-                    anchor,
-                    line,
-                    self.active_loop(),
-                ))))
+                Ok(Value::TopologyAnchor(Box::new(
+                    anchor.to_topology_anchor(inst.entity_id),
+                )))
             }
             "origin" => {
                 check_arity(method, args, 0, span, self.source)?;
@@ -1045,12 +1188,13 @@ impl EvalCtx<'_> {
             }
             "origin_axis" => {
                 check_arity(method, args, 1, span, self.source)?;
+                let active_loop = self.active_loop();
                 let axis = expect_axis_dir(
                     &args[0],
                     arg_exprs[0].span(),
                     self.source,
                     line,
-                    self.active_loop(),
+                    active_loop,
                 )?;
                 let anchor = Anchor::new(
                     "origin",
@@ -1058,12 +1202,17 @@ impl EvalCtx<'_> {
                     [axis[0].value, axis[1].value, axis[2].value],
                 )
                 .map_err(|err| self.source.err(span, err))?;
-                Ok(Value::TopologyAnchor(Box::new(anchor_to_tracked(
-                    inst.entity_id,
-                    &anchor,
+                let zero = || TrackedScalar::implicit(0.0, "anchor.origin", line, active_loop);
+                let tracked = TrackedAnchor::from_origin_axis(
+                    anchor,
+                    [zero(), zero(), zero()],
+                    axis,
                     line,
-                    self.active_loop(),
-                ))))
+                    active_loop,
+                );
+                Ok(Value::TopologyAnchor(Box::new(
+                    tracked.to_topology_anchor(inst.entity_id),
+                )))
             }
             "id" => {
                 check_arity(method, args, 0, span, self.source)?;
@@ -1100,7 +1249,7 @@ impl EvalCtx<'_> {
             "anchor" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let name = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
-                let Some(anchor) = sub.anchors.get(&name) else {
+                let Some(tracked_anchor) = sub.anchors.get(&name) else {
                     return Err(self.source.err(
                         arg_exprs[0].span(),
                         format!("sub-assembly `{}` has no anchor `{name}`", sub.name),
@@ -1115,7 +1264,14 @@ impl EvalCtx<'_> {
                         ),
                     ));
                 };
-                let local_anchor = anchor.inverse_transformed_by(*local_placement);
+                if *local_placement == Placement::origin() {
+                    return Ok(Value::TopologyAnchor(Box::new(
+                        tracked_anchor.to_topology_anchor(entity_id.clone()),
+                    )));
+                }
+                let local_anchor = tracked_anchor
+                    .anchor
+                    .inverse_transformed_by(*local_placement);
                 Ok(Value::TopologyAnchor(Box::new(anchor_to_tracked(
                     entity_id.clone(),
                     &local_anchor,

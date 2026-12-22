@@ -61,8 +61,8 @@ use arguments::{
     strip_mate_prefix, value_kind_name,
 };
 use assembly_methods::{
-    ActiveAssemblyBuilder, TrackedInstanceRef, TrackedPendingJoint, TrackedSubAssemblyRef,
-    parse_param_attr,
+    ActiveAssemblyBuilder, TrackedAnchor, TrackedInstanceRef, TrackedPendingJoint,
+    TrackedSubAssemblyRef, parse_param_attr,
 };
 use helpers::{UserStructDef, eval_comparison, expect_into_deg, parse_material_path};
 use lowering::{build_evaluated_design, locked_placement_meta};
@@ -462,6 +462,7 @@ struct TrackedPart {
     part: Part,
     feature_metas: Vec<FeatureMeta>,
     explicit_binds: Vec<ExplicitBind>,
+    tracked_anchors: BTreeMap<String, TrackedAnchor>,
 }
 
 #[derive(Clone, Debug)]
@@ -470,6 +471,7 @@ struct TrackedAssembly {
     occurrence_metas: Vec<FeatureMeta>,
     fit_metas: Vec<FeatureMeta>,
     mate_metas: Vec<FeatureMeta>,
+    tracked_anchors: BTreeMap<String, TrackedAnchor>,
 }
 
 #[derive(Clone, Debug)]
