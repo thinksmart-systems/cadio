@@ -424,15 +424,14 @@ impl ModelRenderer {
             tracer.reset_accumulation();
         }
         if !presented_rt {
+            let lod = MeshLodKey::from(camera, vp);
             if self.last_paint == Some(paint_key)
-                && self
-                    .mesh
-                    .as_ref()
-                    .is_some_and(|m| Arc::ptr_eq(&m.geometry, geometry))
+                && self.mesh.as_ref().is_some_and(|m| {
+                    Arc::ptr_eq(&m.geometry, geometry) && (interacting || m.lod == lod)
+                })
             {
                 renderer.encode_present(&target, format, frame.encoder());
             } else {
-                let lod = MeshLodKey::from(camera, vp);
                 let needs_upload = match self.mesh.as_mut() {
                     Some(cached) if Arc::ptr_eq(&cached.geometry, geometry) => {
                         if interacting || cached.lod == lod {
@@ -1142,7 +1141,6 @@ pub(super) fn viewport(
     });
     let schedule_settle = {
         let frame = frame.clone();
-        let state = state.clone();
         let settle_gen = wheel_settle_gen.clone();
         move || {
             frame.lock().unwrap_or_else(|e| e.into_inner()).interacting = true;
@@ -1150,13 +1148,10 @@ pub(super) fn viewport(
             settle_gen.set(next_gen);
             let gen_ref = settle_gen.clone();
             let f = frame.clone();
-            let s = state.clone();
             nsh_core::element::set_timeout(Duration::from_millis(180), move || {
                 if gen_ref.get() == next_gen {
                     f.lock().unwrap_or_else(|e| e.into_inner()).interacting = false;
-                    if s.borrow().session().view().render_mode() == RenderMode::StudioRt {
-                        wake.update(|n| *n = n.wrapping_add(1));
-                    }
+                    wake.update(|n| *n = n.wrapping_add(1));
                 }
             });
         }
