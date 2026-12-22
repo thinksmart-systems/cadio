@@ -12,8 +12,8 @@ use super::super::builtin::MatePlacementInfo;
 use super::super::{Placement, Session};
 use super::numerical::{build_assembly_system, soft_target_seed, solve_loop_from_seed};
 use super::{
-    AssemblySolveOutcome, MateGraphInfo, MateSolverError, inspect_mate_graph,
-    rigid_body_to_placement, solve_assembly_mates,
+    AssemblySolveOutcome, MateGraphInfo, MateSolverError, inspect_mate_graph_with_grounded,
+    rigid_body_to_placement, solve_assembly_mates_with_grounded,
 };
 
 fn default_true() -> bool {
@@ -118,6 +118,27 @@ pub fn drag_assembly_dof(
     delta: Option<[f64; 3]>,
     value: Option<f64>,
 ) -> Result<AssemblySolveOutcome, MateSolverError> {
+    drag_assembly_dof_with_grounded(
+        base_placements,
+        current_placements,
+        mates,
+        target,
+        delta,
+        value,
+        &[],
+    )
+}
+
+/// Interactive DOF drag honoring explicitly grounded occurrence IDs.
+pub fn drag_assembly_dof_with_grounded(
+    base_placements: &BTreeMap<String, OccurrencePlacement>,
+    current_placements: &BTreeMap<String, OccurrencePlacement>,
+    mates: &[AssemblyMate],
+    target: &str,
+    delta: Option<[f64; 3]>,
+    value: Option<f64>,
+    explicit_grounded: &[String],
+) -> Result<AssemblySolveOutcome, MateSolverError> {
     if target.trim().is_empty() {
         return Err(MateSolverError::InvalidTarget {
             reason: "drag target cannot be empty".to_owned(),
@@ -134,7 +155,7 @@ pub fn drag_assembly_dof(
         return Err(MateSolverError::Mate(MateError::NonFinite));
     }
 
-    let graph = inspect_mate_graph(base_placements, mates)?;
+    let graph = inspect_mate_graph_with_grounded(base_placements, mates, explicit_grounded)?;
     let mut seed = base_placements.clone();
     for (id, placement) in current_placements {
         if seed.contains_key(id) {
@@ -151,7 +172,7 @@ pub fn drag_assembly_dof(
         if let Some(scalar) = value {
             updated_mates[mate_idx].kind =
                 updated_mates[mate_idx].kind.with_scalar_value(scalar)?;
-            return solve_assembly_mates(&seed, &updated_mates);
+            return solve_assembly_mates_with_grounded(&seed, &updated_mates, explicit_grounded);
         }
         let child_id = updated_mates[mate_idx].child.entity.clone();
         if let Some([dx, dy, dz]) = delta {
@@ -192,7 +213,11 @@ pub fn drag_assembly_dof(
             [idx] => {
                 let mut updated_mates = mates.to_vec();
                 updated_mates[*idx].kind = updated_mates[*idx].kind.with_scalar_value(scalar)?;
-                return solve_assembly_mates(&seed, &updated_mates);
+                return solve_assembly_mates_with_grounded(
+                    &seed,
+                    &updated_mates,
+                    explicit_grounded,
+                );
             }
             [] => {
                 return Err(MateSolverError::InvalidTarget {
@@ -345,7 +370,9 @@ pub fn sweep_assembly_kinematics(
         .cloned()
         .collect();
 
-    let graph = inspect_mate_graph(&base, &active_mates).map_err(|e| e.to_string())?;
+    let grounded = session.grounded_occurrences();
+    let graph = inspect_mate_graph_with_grounded(&base, &active_mates, &grounded)
+        .map_err(|e| e.to_string())?;
 
     let target_occ_id = if let Some(mate) = active_mates.iter().find(|m| m.id == params.target) {
         mate.child.entity.clone()

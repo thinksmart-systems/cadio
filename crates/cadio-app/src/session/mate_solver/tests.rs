@@ -767,3 +767,29 @@ fn geometric_loop_alongside_disconnected_free_joint_falls_back_to_numerical_solv
     let slider_outcome = solve_assembly_mates(&base, &slider_mates).unwrap();
     assert!(close(slider_outcome.placements["arm"].spin, 0.0, 1e-6));
 }
+
+#[test]
+fn drag_assembly_dof_with_grounded_preserves_grounded_mate_child() {
+    let mut base = BTreeMap::new();
+    base.insert("parent".to_owned(), OccurrencePlacement::at_origin());
+    base.insert(
+        "child".to_owned(),
+        OccurrencePlacement {
+            z: 20.0,
+            ..OccurrencePlacement::at_origin()
+        },
+    );
+    let mates = vec![AssemblyMate {
+        id: "slide".to_owned(),
+        parent: TopologyAnchor::new("parent", [0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], "p"),
+        child: TopologyAnchor::new("child", [0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], "c"),
+        kind: MateKind::Slider { offset: 5.0 },
+    }];
+    let grounded = vec!["child".to_owned()];
+    let dragged =
+        drag_assembly_dof_with_grounded(&base, &base, &mates, "slide", None, Some(12.0), &grounded)
+            .expect("scalar drag with grounded child");
+    // Child stays fixed at z=20; parent moves to z=8 so child_z - parent_z == 12.
+    assert!(close(dragged.placements["child"].z, 20.0, 1e-4));
+    assert!(close(dragged.placements["parent"].z, 8.0, 1e-4));
+}

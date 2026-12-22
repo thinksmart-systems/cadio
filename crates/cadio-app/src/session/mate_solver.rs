@@ -27,7 +27,8 @@ use cadio_model::mate::{AssemblyMate, MateError, SolvedMateInfo, SolvedMateTree,
 
 pub use kinematics::{
     KinematicClashPair, KinematicSweepOutcome, KinematicWaypointOutcome,
-    ObserveKinematicSweepParams, drag_assembly_dof, sweep_assembly_kinematics,
+    ObserveKinematicSweepParams, drag_assembly_dof, drag_assembly_dof_with_grounded,
+    sweep_assembly_kinematics,
 };
 use numerical::{
     build_assembly_system, solve_loop_from_seed, spanning_forest_seed, validate_inputs,

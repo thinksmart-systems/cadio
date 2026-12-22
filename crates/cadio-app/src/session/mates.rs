@@ -465,13 +465,15 @@ impl Session {
             }
         }
 
-        let outcome = mate_solver::drag_assembly_dof(
+        let grounded = self.grounded_occurrences();
+        let outcome = mate_solver::drag_assembly_dof_with_grounded(
             &base,
             &current,
             &active_mates,
             &params.target,
             eff_delta,
             eff_value,
+            &grounded,
         )
         .map_err(|error| error.to_string())?;
 
