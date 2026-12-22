@@ -105,10 +105,25 @@ pub(super) fn trace(arcs: &[Arc], node_count: usize) -> Vec<Vec<usize>> {
         let mut current = half;
         while !visited[current] {
             visited[current] = true;
-            cycle.push(current);
+            // A dangling cut returns along its own twin. It separates no
+            // cells and cannot become a seam in the material boundary.
+            if cycle.last() == Some(&(current ^ 1)) {
+                cycle.pop();
+            } else {
+                cycle.push(current);
+            }
             current = next[current];
         }
-        cycles.push(cycle);
+        // The walk may start halfway along such a branch.
+        let mut head = 0;
+        while head < cycle.len() && cycle[head] == (cycle[cycle.len() - 1] ^ 1) {
+            head += 1;
+            cycle.pop();
+        }
+        if head < cycle.len() {
+            cycle.drain(..head);
+            cycles.push(cycle);
+        }
     }
     cycles
 }

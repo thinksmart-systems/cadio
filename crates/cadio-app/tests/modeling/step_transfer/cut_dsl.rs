@@ -187,3 +187,62 @@ fn a_second_cut_must_remove_material_on_creation_and_rebuild() {
     // The bores' first moments cancel: 4 × (-2) + 1 × 8 = 0.
     checked_step_solid(&out, 8, 2000. - 50. * std::f64::consts::PI, 0.);
 }
+
+#[test]
+fn a_blind_cut_can_move_across_a_bore_but_cannot_stop_at_zero_web() {
+    let dir = TempDirGuard::new("blind-web");
+    let mut d = super::cut_stock(-1.);
+    d.call("doc.create_cylinder", json!({"radius":2,"height":24}))
+        .unwrap();
+    let depth = 0.001;
+    let pose = |x: f64| json!({"id":"f4","x":x,"z":17.-depth});
+    d.call("doc.place", pose(3.001)).unwrap();
+    d.call("doc.cut", json!({"target":"f3","tool":"f4"}))
+        .unwrap();
+    let distance = 3.999_f64;
+    d.call("doc.place", pose(distance - 1.)).unwrap();
+    let snapshot = |d: &mut Driver| d.call("observe.document", json!({})).unwrap().result;
+    let before = snapshot(&mut d);
+    d.call("doc.place", pose(3.)).expect_err("zero web");
+    assert_eq!(snapshot(&mut d), before);
+
+    let saved = dir.path("blind.cadio");
+    let step = dir.path("blind.step");
+    let mesh = dir.path("blind.3mf");
+    d.call("doc.save", json!({"path":saved})).unwrap();
+    let mut reopened = Driver::new();
+    reopened.call("doc.open", json!({"path":saved})).unwrap();
+    reopened
+        .call("doc.export_step", json!({"path":step}))
+        .unwrap();
+    reopened
+        .call("doc.export_3mf", json!({"path":mesh}))
+        .unwrap();
+    // Two uses alone miss a folded strip. The neighbouring triangles
+    // must traverse each printed edge in opposite directions.
+    let triangles = cadio_exchange::read_3mf(&mesh).unwrap().build_triangles();
+    assert!(!triangles.is_empty());
+    let key = |p: cadio_model::Point3| [p.x, p.y, p.z].map(f64::to_bits);
+    let mut edges = std::collections::BTreeSet::new();
+    for t in triangles {
+        for (a, b) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            assert!(
+                edges.insert((key(a), key(b))),
+                "duplicated direction {a:?} to {b:?}"
+            );
+        }
+    }
+    assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
+
+    // The overlap of two radius-2 disks is already empty along the through bore.
+    let lens = 8. * (distance / 4.).acos() - distance * 0.5 * (16. - distance * distance).sqrt();
+    let disk = 4. * std::f64::consts::PI;
+    let expected = 2000. - disk * 10. - (disk - lens) * depth;
+    let body = cadio_exchange::read_step(&step).unwrap().0;
+    cadio_kernel::validate::validate(&body).unwrap();
+    assert!((cadio_kernel::mass::try_volume(&body).unwrap() - expected).abs() < 1e-6);
+    if let Some(solids) = super::measure_solids(&step) {
+        assert_eq!(solids.len(), 1);
+        assert!((solids[0][12] - expected).abs() < 1e-6);
+    }
+}

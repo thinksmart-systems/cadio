@@ -1037,3 +1037,60 @@ fn the_section_of_a_slender_ring_tracks_the_curvature_along_the_cut() {
         assert!((radius(branch) - 50. - sign * 0.96_f64.sqrt()).abs() <= tol.linear());
     }
 }
+
+#[test]
+fn a_short_common_interval_still_has_both_transverse_branches() {
+    let axis = Vector3::new(0., 0., 1.);
+    let first = tube(axis, Point3::new(-1., 0., 0.), 2.);
+    let second = tube(axis, Point3::new(2.999, 0., 0.), 2.);
+    let stock = Domain::new(0., TAU, -3., 3.);
+    let tool = Domain::new(0., TAU, 2.999, 26.999);
+    let tol = Tolerance::for_scale(26.);
+    for (a, da, b, db) in [
+        (&first, stock, &second, tool),
+        (&second, tool, &first, stock),
+    ] {
+        let found = branches(intersect_surfaces(a, da, b, db, tol).expect("bounded charts"));
+        assert_eq!(found.len(), 2);
+        let mut signs = Vec::new();
+        for branch in found {
+            assert!(!branch.closed && branch.max_error <= tol.linear());
+            let start = branch.curve_3d.point_at(0.);
+            let end = branch.curve_3d.point_at(1.);
+            assert!((start.z.min(end.z) - 2.999).abs() <= tol.linear());
+            assert!((start.z.max(end.z) - 3.).abs() <= tol.linear());
+            for point in [start, end] {
+                assert!((point.x - 0.9995).abs() <= tol.linear());
+                assert!((point.y.abs() - (4. - 1.9995_f64.powi(2)).sqrt()).abs() <= tol.linear());
+            }
+            signs.push(start.y.is_sign_positive());
+        }
+        assert_ne!(signs[0], signs[1]);
+    }
+}
+
+#[test]
+fn parallel_generators_stay_straight_through_the_interior_of_a_long_trace() {
+    let axis = Vector3::new(0., 0., 1.);
+    let a = tube(axis, Point3::new(-1., 0., -12.), 2.);
+    let b = tube(axis, Point3::new(2.999, 0., 0.), 2.);
+    let tol = Tolerance::for_scale(25.);
+    let found = branches(
+        intersect_surfaces(
+            &a,
+            Domain::new(0., TAU, 7., 17.),
+            &b,
+            Domain::new(0., TAU, 0., 24.),
+            tol,
+        )
+        .expect("near-tangent section"),
+    );
+    assert_eq!(found.len(), 2);
+    let y = (4. - 1.9995_f64.powi(2)).sqrt();
+    for branch in found {
+        for i in 0..=256 {
+            let p = branch.curve_3d.point_at(f64::from(i) / 256.);
+            assert!((p.y.abs() - y).abs() <= tol.linear() * 0.01);
+        }
+    }
+}

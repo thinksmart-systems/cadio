@@ -408,7 +408,14 @@ pub(super) fn trimmed_periodic_band(
     };
     let ring0 = normalize_ring(&rings[0], &parameter[0], turn0);
     let ring1 = normalize_ring(&rings[1], &parameter[1], turn1);
-    if ring0.len() < 3 || ring1.len() < 3 {
+    // Interpolating a height at each longitude requires a graph.
+    // A vertical run or a return in U can fold the strip over itself.
+    // Keep those runs in the full chart for triangulation.
+    if [&ring0, &ring1].into_iter().any(|r| {
+        r.len() < 3
+            || !r.is_sorted_by(|a, b| a.0 + tolerance.angular() < b.0)
+            || r[r.len() - 1].0 + tolerance.angular() >= r[0].0 + tau
+    }) {
         return None;
     }
 
@@ -621,7 +628,7 @@ fn stitch_periodic_rings(
 /// chains and both copies of the seam as one outer wire. Keep every 3D sample
 /// so the adjoining caps and hole walls use exactly the same chords.
 fn open_perforated_band(rings: &mut Vec<Vec<Point3>>, uv: &mut Vec<Vec<Point3>>, period: f64) {
-    if uv.len() < 3 {
+    if uv.len() < 2 {
         return;
     }
     let mut rims = Vec::new();

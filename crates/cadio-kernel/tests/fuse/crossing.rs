@@ -635,3 +635,27 @@ fn a_blind_drill_cannot_leave_a_short_tangent_web() {
         }
     }
 }
+
+#[test]
+fn partial_drill_lens_preserves_the_two_short_wall_edges() {
+    let stock = boxed(Point3::new(0., 0., 0.), vector(20., 16., 6.));
+    let tool = |x, z| cylinder(Point3::new(x, 0., z), vector(0., 0., 1.), 2., 10.);
+    let drilled = cadio_kernel::cut(&stock, &tool(-1., 0.)).unwrap();
+    for distance in [3.999_f64, 2.] {
+        for depth in [5., 0.1, 0.01, 0.001] {
+            for side in [-1., 1.] {
+                let next = tool(distance - 1., side * (8. - depth));
+                let body = cadio_kernel::cut(&drilled, &next).expect("overlapping blind hole");
+                assert_solid(&body, "blind overlap");
+                let overlap = 8. * (distance / 4.).acos()
+                    - 0.5 * distance * (16. - distance * distance).sqrt();
+                let expected = 1920. - 24. * PI - (4. * PI - overlap) * depth;
+                let measured = mass::try_volume(&body).unwrap();
+                assert!(
+                    (measured - expected).abs() < 1e-6,
+                    "{measured} vs {expected}"
+                );
+            }
+        }
+    }
+}
