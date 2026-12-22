@@ -2,7 +2,7 @@
 
 ### Requirement: Design sources can declare and deterministically evaluate 3D-printing DFM rules
 
-`cadio-design` SHALL provide `Rule::max_overhang(limit, build_axis)` and `Rule::print_clearance(process)` (`Fdm`, `Sla`, `Sls`) evaluated deterministically by `cadio-kernel`. Overhang evaluation SHALL ignore faces resting on the build plate (`z == z_min` within tolerance), measure maximum overhang angles against the build axis, and report both the measured worst-case angle and the offending persistent `FaceId`s.
+`cadio-design` SHALL provide `Rule::max_overhang(limit, build_axis)` and `Rule::print_clearance(process)` (`Fdm`, `Sla`, `Sls`) evaluated deterministically by `cadio-kernel`. Overhang evaluation SHALL ignore faces resting on the build plate (where projection onto the unit `build_axis` equals the body's minimum projection `min_proj` within tolerance), measure maximum overhang angles against the build axis, and report both the measured worst-case angle and the offending persistent `FaceId`s.
 
 #### Scenario: Steep unsupported overhang fails the max_overhang rule with offending face IDs
 

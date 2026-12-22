@@ -19,5 +19,5 @@ Preserves `docs/architecture.md` strictly:
 - When encountering cubic/quadratic Beziers or splines, report explicit approximation status (`approximated: true`, chord tolerance) in the Exchange import report per `CONTEXT.md`'s **Exchange** definition; refuse open or self-crossing loops by name.
 
 ### 3. Deterministic Overhang Evaluation
-- For each face of a body, evaluate outward unit normals against `-build_dir` (sampling analytic faces closed-form and NURBS faces on a deterministic parameter grid) to compute the maximum overhang angle from vertical, ignoring bottom build-plate contact faces (`z == z_min` within tolerance).
+- For each face of a body, evaluate outward unit normals against `-build_dir` (sampling analytic faces closed-form and NURBS faces on a deterministic parameter grid) to compute the maximum overhang angle from vertical, ignoring build-plate contact faces whose projection onto the unit `build_dir` equals the body's minimum projection (`dot(p, build_dir) == min_proj` within tolerance).
 - Report `{ worst_overhang_deg, offending_faces: Vec<FaceId>, build_dir, limit_deg }` deterministically (`BTreeMap`/`BTreeSet`).
