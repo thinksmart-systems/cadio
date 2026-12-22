@@ -21,6 +21,7 @@ use cadio_kernel::constraint::{
     AssemblySystem3, ConstraintError, ConstraintStatus, Point3, RigidBody3, SolveOptions, Vector3,
     rotation_increment,
 };
+use cadio_kernel::kinematics::solve_kinematic_assembly;
 use cadio_model::OccurrencePlacement;
 use cadio_model::mate::{AssemblyMate, MateError, SolvedMateInfo, SolvedMateTree, solve_mate_tree};
 
@@ -413,6 +414,40 @@ pub fn inspect_mate_graph(
     })
 }
 
+/// Fast placement-only solve for assembly mates without computing dense Jacobian DOF diagnostics.
+///
+/// Uses closed-form [`solve_mate_tree`] for acyclic forests and analytical
+/// [`solve_kinematic_assembly`] for closed kinematic loops, falling back to `AssemblySystem3`
+/// for general non-dyad geometric or mixed loops.
+pub fn solve_assembly_mates_placements(
+    base_placements: &BTreeMap<String, OccurrencePlacement>,
+    mates: &[AssemblyMate],
+) -> Result<SolvedMateTree, MateSolverError> {
+    let graph = inspect_mate_graph(base_placements, mates)?;
+    if !graph.has_cycles {
+        return Ok(solve_mate_tree(base_placements, mates)?);
+    }
+    if let Ok(solved) = solve_kinematic_assembly(base_placements, mates, &graph.grounded) {
+        return Ok(solved);
+    }
+    let options = SolveOptions::default();
+    let first_attempt =
+        solve_loop_from_seed(base_placements, base_placements, &graph, mates, &options)?;
+    match first_attempt {
+        Ok(outcome) => Ok(outcome.to_solved_mate_tree()),
+        Err(first_err) => {
+            let spanning_seed = spanning_forest_seed(base_placements, &graph.grounded, mates);
+            if let Some(seed) = spanning_seed
+                && let Ok(Ok(outcome)) =
+                    solve_loop_from_seed(base_placements, &seed, &graph, mates, &options)
+            {
+                return Ok(outcome.to_solved_mate_tree());
+            }
+            Err(first_err)
+        }
+    }
+}
+
 /// Solve an assembly mate graph using default solver tolerances.
 ///
 /// - For acyclic forests, uses [`solve_mate_tree`] for closed-form exact placements and
@@ -472,8 +507,34 @@ pub fn solve_assembly_mates_with_options(
         });
     }
 
-    // Closed-loop / multi-parent solve: try base_placements first to preserve branch choice,
-    // and if trapped in an antipodal saddle, retry once from a spanning-forest seed.
+    // Closed-loop / multi-parent solve: try exact analytical kinematic decomposition first
+    // (deterministic branch selection anchored to `base_placements`, zero drift).
+    if let Ok(solved) = solve_kinematic_assembly(base_placements, mates, &graph.grounded) {
+        let built =
+            build_assembly_system(base_placements, &solved.placements, &graph.grounded, mates)?;
+        let mut system = built.system;
+        let report = system.solve(options)?;
+        let (part_dofs, redundant_constraints, conflicting_constraints) =
+            summarize_kinematics(&system, &built.occ_to_body, options);
+        return Ok(AssemblySolveOutcome {
+            placements: solved.placements,
+            mates: solved.mates,
+            roots: solved.roots,
+            residual: report.residual,
+            rank: report.rank,
+            dof: report.dof,
+            status: report.status,
+            has_cycles: true,
+            mate_count: mates.len(),
+            part_dofs,
+            redundant_constraints,
+            conflicting_constraints,
+        });
+    }
+
+    // Fallback numerical SO(3) closed-loop solve for general non-dyad geometric constraints:
+    // try base_placements first to preserve branch choice, and if trapped in an antipodal saddle,
+    // retry once from a spanning-forest seed.
     let first_attempt =
         solve_loop_from_seed(base_placements, base_placements, &graph, mates, options)?;
     match first_attempt {

@@ -688,6 +688,8 @@ pub(super) fn emit_mate_kind(
         MateKind::Concentric => w.push_str("MateKind::Concentric"),
         MateKind::Parallel => w.push_str("MateKind::Parallel"),
         MateKind::Perpendicular => w.push_str("MateKind::Perpendicular"),
+        MateKind::FreeRevolute => w.push_str("MateKind::FreeRevolute"),
+        MateKind::FreeSlider => w.push_str("MateKind::FreeSlider"),
         MateKind::Distance { value } => {
             w.push_str("MateKind::Distance { value: ");
             w.push_field(

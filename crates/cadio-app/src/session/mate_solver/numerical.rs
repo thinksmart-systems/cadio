@@ -339,7 +339,18 @@ pub(super) fn build_assembly_system(
     let mut occ_to_body = BTreeMap::new();
     let mut constraint_mate_owner = Vec::new();
 
+    // Only include occurrences that participate in at least one mate so large assemblies
+    // with hundreds of unmated static parts never inflate the dense Jacobian.
+    let mut mated_occs: BTreeSet<&str> = BTreeSet::new();
+    for mate in mates {
+        mated_occs.insert(mate.parent.entity.as_str());
+        mated_occs.insert(mate.child.entity.as_str());
+    }
+
     for (id, base) in base_placements {
+        if !mated_occs.contains(id.as_str()) {
+            continue;
+        }
         let seed = seed_placements.get(id).copied().unwrap_or(*base);
         let rigid = placement_to_rigid_body(seed);
         let body_id = system.add_body(rigid.origin, rigid.rotation)?;
@@ -497,6 +508,14 @@ fn lower_mate_constraints(
             system.parallel_axis(parent_id, p.n, child_id, c.n)?;
             system.perpendicular_axis(parent_id, p.v, child_id, c.u)?;
         }
+        MateKind::FreeRevolute => {
+            system.coincident_point(parent_id, p.origin, child_id, c.origin)?;
+            system.parallel_axis(parent_id, p.n, child_id, c.n)?;
+        }
+        MateKind::FreeSlider => {
+            system.coaxial(parent_id, p.origin, p.n, child_id, c.origin, c.n)?;
+            system.perpendicular_axis(parent_id, p.v, child_id, c.u)?;
+        }
     }
     Ok(())
 }
@@ -534,10 +553,33 @@ pub(super) fn solve_loop_from_seed(
         }));
     }
 
-    let mut placements = BTreeMap::new();
+    let mut placements = base_placements.clone();
     for (occ_id, &body_id) in &built.occ_to_body {
         let body = system.body(body_id)?;
         placements.insert(occ_id.clone(), rigid_body_to_placement(body));
+    }
+
+    // `coaxial` + `perpendicular_axis(p.v, c.u)` admits 180° flipped axes/reference frames;
+    // reject reversed `FreeSlider` orientations so callers retry from the spanning-forest seed
+    // (which aligns frames directionally) or refuse genuinely incompatible loops.
+    for (mate_idx, mate) in mates.iter().enumerate() {
+        if matches!(mate.kind, MateKind::FreeSlider) {
+            let p_world = anchor_world_frame(&mate.parent, placements[&mate.parent.entity])?;
+            let c_world = anchor_world_frame(&mate.child, placements[&mate.child.entity])?;
+            let n_dot = p_world.normal[0] * c_world.normal[0]
+                + p_world.normal[1] * c_world.normal[1]
+                + p_world.normal[2] * c_world.normal[2];
+            let u_dot = p_world.ref_axis[0] * c_world.ref_axis[0]
+                + p_world.ref_axis[1] * c_world.ref_axis[1]
+                + p_world.ref_axis[2] * c_world.ref_axis[2];
+            if n_dot < 1.0 - 1e-4 || u_dot < 1.0 - 1e-4 {
+                return Ok(Err(MateSolverError::Inconsistent {
+                    residual: (1.0 - n_dot).max(1.0 - u_dot),
+                    conflicting_mates: vec![mate.id.clone()],
+                    conflicting_indices: vec![mate_idx],
+                }));
+            }
+        }
     }
 
     let mut solved_mates = Vec::with_capacity(mates.len());
@@ -556,6 +598,46 @@ pub(super) fn solve_loop_from_seed(
                 axis_dir: p_world.normal,
                 offset,
             },
+            MateKind::FreeRevolute => {
+                let c_placed = placements[&mate.child.entity];
+                let c_world = anchor_world_frame(&mate.child, c_placed)?;
+                let cu = Vector3::new(
+                    c_world.ref_axis[0],
+                    c_world.ref_axis[1],
+                    c_world.ref_axis[2],
+                );
+                let pu = Vector3::new(
+                    p_world.ref_axis[0],
+                    p_world.ref_axis[1],
+                    p_world.ref_axis[2],
+                );
+                let pv = Vector3::new(
+                    p_world.binormal[0],
+                    p_world.binormal[1],
+                    p_world.binormal[2],
+                );
+                let angle = cu.dot(pv).atan2(cu.dot(pu)).to_degrees();
+                MateDofKind::Revolute {
+                    axis_origin: p_world.origin,
+                    axis_dir: p_world.normal,
+                    angle,
+                }
+            }
+            MateKind::FreeSlider => {
+                let c_placed = placements[&mate.child.entity];
+                let c_world = anchor_world_frame(&mate.child, c_placed)?;
+                let diff = Vector3::new(
+                    c_world.origin[0] - p_world.origin[0],
+                    c_world.origin[1] - p_world.origin[1],
+                    c_world.origin[2] - p_world.origin[2],
+                );
+                let pn = Vector3::new(p_world.normal[0], p_world.normal[1], p_world.normal[2]);
+                MateDofKind::Slider {
+                    axis_origin: p_world.origin,
+                    axis_dir: p_world.normal,
+                    offset: diff.dot(pn),
+                }
+            }
             MateKind::Coincident | MateKind::Distance { .. } => MateDofKind::Planar,
             MateKind::Concentric => MateDofKind::Cylindrical,
             MateKind::Parallel | MateKind::Perpendicular | MateKind::Angle { .. } => {

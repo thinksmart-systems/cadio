@@ -28,6 +28,8 @@ impl Session {
             design_replay_note: None,
             expected_id: None,
             statement_record: false,
+            defer_mate_solve: false,
+            deferred_mates_pending: false,
             beside: None,
             brep_scope: brep_scope::BRepScope::default(),
             location: Default::default(),

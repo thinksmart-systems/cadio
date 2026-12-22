@@ -165,6 +165,67 @@ impl Session {
         self.invalidate_scene_cache();
     }
 
+    /// Enable or disable deferred mate solving during batch document replay.
+    pub(super) fn set_defer_mate_solve(&mut self, defer: bool) {
+        self.defer_mate_solve = defer;
+    }
+
+    /// Return `true` when one or more mates were buffered during deferred replay and have not
+    /// yet been solved.
+    pub(super) fn has_pending_deferred_mates(&self) -> bool {
+        self.deferred_mates_pending
+    }
+
+    fn validate_mate_endpoints_exist(
+        &self,
+        mate: &cadio_model::mate::AssemblyMate,
+    ) -> Result<(), String> {
+        for (role, entity_id) in [
+            ("parent", &mate.parent.entity),
+            ("child", &mate.child.entity),
+        ] {
+            if !self.document.features.iter().any(|f| f.id == *entity_id) {
+                return Err(cadio_model::mate::MateError::InvalidAnchor {
+                    reason: format!("unknown {role} occurrence `{entity_id}`"),
+                }
+                .to_string());
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_deferred_mate_endpoints(&self) -> Result<(), String> {
+        for mate in &self.document.mates {
+            self.validate_mate_endpoints_exist(mate)?;
+        }
+        Ok(())
+    }
+
+    /// Solve all mates buffered during deferred replay in one pass and apply solved placements.
+    pub(super) fn flush_deferred_mates(&mut self) -> Result<(), String> {
+        if !self.deferred_mates_pending {
+            return Ok(());
+        }
+        self.deferred_mates_pending = false;
+        self.validate_deferred_mate_endpoints()?;
+        let base = self.build_base_placements();
+        for (id, placement) in &base {
+            self.document
+                .base_placements
+                .entry(id.clone())
+                .or_insert(*placement);
+        }
+        let active_mates = self.active_mates(&base);
+        let solved = mate_solver::solve_assembly_mates_placements(&base, &active_mates)
+            .map_err(|error| error.to_string())?;
+        let dependents = self.dependent_bodies_after_mates(&solved)?;
+        self.apply_solved_placements(&solved);
+        self.document.solved_mates = (!self.document.mates.is_empty()).then_some(solved);
+        self.install_dependent_bodies(dependents);
+        self.invalidate_caches();
+        Ok(())
+    }
+
     pub(super) fn solve_placements(&mut self) -> Result<(), String> {
         if self.document.mates.is_empty() {
             self.document.solved_mates = None;
@@ -178,9 +239,8 @@ impl Session {
                 .or_insert(*placement);
         }
         let active_mates = self.active_mates(&base);
-        let solved = mate_solver::solve_assembly_mates(&base, &active_mates)
-            .map_err(|error| error.to_string())?
-            .to_solved_mate_tree();
+        let solved = mate_solver::solve_assembly_mates_placements(&base, &active_mates)
+            .map_err(|error| error.to_string())?;
         self.apply_solved_placements(&solved);
         self.document.solved_mates = Some(solved);
         Ok(())
@@ -192,12 +252,30 @@ impl Session {
         mate: cadio_model::mate::AssemblyMate,
     ) -> Result<cadio_model::mate::SolvedMateInfo, String> {
         mate.validate().map_err(|error| error.to_string())?;
+        if self.defer_mate_solve {
+            if self.document.mates.iter().any(|m| m.id == mate.id) {
+                return Err(cadio_model::mate::MateError::DuplicateMateId {
+                    id: mate.id.clone(),
+                }
+                .to_string());
+            }
+            self.validate_mate_endpoints_exist(&mate)?;
+            let info = cadio_model::mate::SolvedMateInfo {
+                id: mate.id.clone(),
+                parent_entity: mate.parent.entity.clone(),
+                child_entity: mate.child.entity.clone(),
+                kind: mate.kind.clone(),
+                dof: cadio_model::mate::MateDofKind::Fixed,
+            };
+            self.document.mates.push(mate);
+            self.deferred_mates_pending = true;
+            return Ok(info);
+        }
         let base = self.build_base_placements();
         let mut candidate = self.document.mates.clone();
         candidate.push(mate.clone());
-        let outcome = mate_solver::solve_assembly_mates(&base, &candidate)
+        let solved = mate_solver::solve_assembly_mates_placements(&base, &candidate)
             .map_err(|error| error.to_string())?;
-        let solved = outcome.to_solved_mate_tree();
         let info = solved
             .mate(&mate.id)
             .cloned()
@@ -224,9 +302,8 @@ impl Session {
             .filter(|mate| mate.id != id)
             .cloned()
             .collect();
-        let outcome = mate_solver::solve_assembly_mates(&base, &remaining)
+        let solved = mate_solver::solve_assembly_mates_placements(&base, &remaining)
             .map_err(|error| error.to_string())?;
-        let solved = outcome.to_solved_mate_tree();
         self.commit_mate_solution(base, remaining, solved)
     }
 
@@ -244,9 +321,8 @@ impl Session {
         cadio_model::mate::apply_mate_value(&mut candidate, id, value)
             .map_err(|error| error.to_string())?;
         let base = self.build_base_placements();
-        let outcome = mate_solver::solve_assembly_mates(&base, &candidate)
+        let solved = mate_solver::solve_assembly_mates_placements(&base, &candidate)
             .map_err(|error| error.to_string())?;
-        let solved = outcome.to_solved_mate_tree();
         let info = solved
             .mate(id)
             .cloned()
@@ -287,8 +363,7 @@ impl Session {
         cadio_model::mate::apply_mate_value(&mut candidate, id, value)
             .map_err(|error| error.to_string())?;
         let base = self.build_base_placements();
-        mate_solver::solve_assembly_mates(&base, &candidate)
-            .map(|outcome| outcome.to_solved_mate_tree())
+        mate_solver::solve_assembly_mates_placements(&base, &candidate)
             .map_err(|error| error.to_string())
     }
 

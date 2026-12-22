@@ -329,4 +329,139 @@ pub fn slider() -> Part {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn motion_sweep_resolves_closed_loop_kinematic_mates_for_clash_check() {
+        let mut host = Host::new();
+        call_host(
+            &mut host,
+            "doc.set_parameter",
+            json!({ "name": "crank_deg", "expr": "0" }),
+            vec![],
+        )
+        .expect("declare crank_deg");
+
+        // Create a 6x6x6 cube definition and place 5 occurrences for a planar slider-crank:
+        // ground, crank (R=10), rod (L=30), piston (at y=40 TDC / y=20 BDC), and tdc_stop (y=40).
+        // Separate ground/crank/rod in Z so only piston and tdc_stop share Z=0 and can clash.
+        let part_id = call_host(
+            &mut host,
+            "doc.create_body",
+            json!({ "width": 6.0, "height": 6.0, "below": 3.0, "above": 3.0 }),
+            vec![],
+        )
+        .expect("create_body")["id"]
+            .as_str()
+            .expect("part id")
+            .to_owned();
+
+        let place = |host: &mut Host, x: f64, y: f64, z: f64| -> String {
+            call_host(
+                host,
+                "doc.occurrence",
+                json!({ "definition": part_id, "x": x, "y": y, "z": z }),
+                vec![],
+            )
+            .expect("occurrence")["id"]
+                .as_str()
+                .expect("occ id")
+                .to_owned()
+        };
+
+        let ground = place(&mut host, 0.0, -20.0, -40.0);
+        let crank = place(&mut host, 0.0, 0.0, 20.0);
+        let rod = place(&mut host, 0.0, 10.0, 40.0);
+        let piston = place(&mut host, 0.0, 40.0, 0.0);
+        let _tdc_stop = place(&mut host, 0.0, 40.0, 0.0);
+
+        // 1. Driven crank revolute about +Z (anchor at ground (0,20,60) -> world (0,0,20)).
+        call_host(
+            &mut host,
+            cadio_model::commands::MATE,
+            json!({
+                "id": "crank_drive",
+                "parent": { "entity": ground, "origin": [0.0, 20.0, 60.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0], "label": "main" },
+                "child":  { "entity": crank,  "origin": [0.0, 0.0, 0.0],   "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0], "label": "axis" },
+                "kind": { "kind": "revolute", "angle": 0.0 }
+            }),
+            vec![],
+        )
+        .expect("crank_drive");
+
+        // 2. Rod big end free revolute on crankpin at crank (0, 10, 20) -> world (0, 10, 40).
+        call_host(
+            &mut host,
+            cadio_model::commands::MATE,
+            json!({
+                "id": "big_end",
+                "parent": { "entity": crank, "origin": [0.0, 10.0, 20.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0], "label": "pin" },
+                "child":  { "entity": rod,   "origin": [0.0, 0.0, 0.0],   "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0], "label": "big" },
+                "kind": { "kind": "free_revolute" }
+            }),
+            vec![],
+        )
+        .expect("big_end");
+
+        // 3. Piston free slider along +Y axis at world Z=0 (ground local (0, 20, 40)).
+        call_host(
+            &mut host,
+            cadio_model::commands::MATE,
+            json!({
+                "id": "piston_slider",
+                "parent": { "entity": ground, "origin": [0.0, 20.0, 40.0], "normal": [0.0, 1.0, 0.0], "ref_axis": [0.0, 0.0, 1.0], "label": "bore" },
+                "child":  { "entity": piston, "origin": [0.0, 0.0, 0.0],   "normal": [0.0, 1.0, 0.0], "ref_axis": [0.0, 0.0, 1.0], "label": "skirt" },
+                "kind": { "kind": "free_slider" }
+            }),
+            vec![],
+        )
+        .expect("piston_slider");
+
+        // 4. Rod small end (L=30, z=-40 to meet piston at world Z=0) free revolute to piston wrist pin.
+        call_host(
+            &mut host,
+            cadio_model::commands::MATE,
+            json!({
+                "id": "wrist_pin",
+                "parent": { "entity": rod,    "origin": [0.0, 30.0, -40.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0], "label": "small" },
+                "child":  { "entity": piston, "origin": [0.0, 0.0, 0.0],    "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0], "label": "wp" },
+                "kind": { "kind": "free_revolute" }
+            }),
+            vec![],
+        )
+        .expect("wrist_pin");
+
+        // Bind crank_drive record's kind.angle to `crank_deg`.
+        let crank_record_id = host
+            .session()
+            .program()
+            .iter()
+            .find(|r| {
+                r.command == cadio_model::commands::MATE
+                    && r.params.get("id").and_then(Value::as_str) == Some("crank_drive")
+            })
+            .map(|r| r.id.clone())
+            .expect("crank_drive record id");
+        call_host(
+            &mut host,
+            "doc.bind_parameter",
+            json!({ "target": format!("{crank_record_id}.kind.angle"), "expr": "crank_deg" }),
+            vec![],
+        )
+        .expect("bind crank_drive angle");
+
+        let spec = parse_motion_check_spec("crank_deg=0..360:2").expect("valid motion spec");
+        let (reports, total) = run_motion_checks(&mut host, &[spec]).expect("kinematic sweep");
+        assert_eq!(reports.len(), 2);
+        // Phase 0 (0°): piston at y=40 overlaps tdc_stop at y=40.
+        assert_eq!(reports[0]["value"], json!(0.0));
+        assert_eq!(reports[0]["clash_count"], json!(1));
+        // Phase 1 (180°): piston retracted to y=20, clear of tdc_stop at y=40.
+        assert_eq!(reports[1]["value"], json!(180.0));
+        assert_eq!(reports[1]["clash_count"], json!(0));
+        assert_eq!(total, 1);
+        assert_eq!(
+            host.session().parameters().get("crank_deg"),
+            Some(&"0".to_owned())
+        );
+    }
 }

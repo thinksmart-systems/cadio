@@ -905,6 +905,8 @@ pub struct Session {
     /// and its boolean combines two solids where a click's boolean combines two outlines: the
     /// record a design writes names the bodies its own statements built.
     statement_record: bool,
+    defer_mate_solve: bool,
+    deferred_mates_pending: bool,
     beside: Option<String>,
     /// Persistent per-feature B-Rep topological lineage scope backed by `CellTracker`.
     brep_scope: brep_scope::BRepScope,
