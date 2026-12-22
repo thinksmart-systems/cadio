@@ -502,27 +502,6 @@ pub fn solve_assembly_mates_with_options(
     // (deterministic branch selection anchored to `base_placements`, zero drift).
     match solve_kinematic_assembly(base_placements, mates, &graph.grounded) {
         Ok(solved) => {
-            let mut mated_occs: BTreeSet<&str> = BTreeSet::new();
-            for mate in mates {
-                mated_occs.insert(mate.parent.entity.as_str());
-                mated_occs.insert(mate.child.entity.as_str());
-            }
-            if mated_occs.len() > 24 {
-                return Ok(AssemblySolveOutcome {
-                    placements: solved.placements,
-                    mates: solved.mates,
-                    roots: solved.roots,
-                    residual: 0.0,
-                    rank: 0,
-                    dof: 0,
-                    status: ConstraintStatus::WellConstrained,
-                    has_cycles: true,
-                    mate_count: mates.len(),
-                    part_dofs: Vec::new(),
-                    redundant_constraints: Vec::new(),
-                    conflicting_constraints: Vec::new(),
-                });
-            }
             let built =
                 build_assembly_system(base_placements, &solved.placements, &graph.grounded, mates)?;
             let mut system = built.system;

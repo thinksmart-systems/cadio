@@ -477,11 +477,11 @@ fn solve_rrp_dyad(
                 }
                 let (pis_a3, s2_a3, s2_id) = incident_anchors(e3, piston_id);
                 if let Some(&s2_tf) = solved.get(s2_id) {
-                    slider_match = Some((pis_a3, s2_a3, s2_tf));
+                    slider_match = Some((pis_a3, s2_a3, s2_id, s2_tf));
                     break;
                 }
             }
-            let Some((pis_a3, s2_a3, s2_tf)) = slider_match else {
+            let Some((pis_a3, s2_a3, s2_id, s2_tf)) = slider_match else {
                 continue;
             };
 
@@ -556,14 +556,21 @@ fn solve_rrp_dyad(
                 //   larger coordinate along the slider's positive normal axis, i.e. outward).
                 // - When `base_placements` already places the sliding body at a non-origin
                 //   reference pose along the slider axis, preserve continuity with it.
+                let base_frame_s = base_tfs[s2_id].compose(s2_a3.local_frame()?);
+                let base_slider_axis = col(&base_frame_s.rot, 2);
                 let piston_base_origin = vec3(base_tfs[piston_id].trans);
-                let piston_slide_proj = (piston_base_origin - vec3(frame_s.trans)).dot(slider_axis);
+                let piston_slide_proj =
+                    (piston_base_origin - vec3(base_frame_s.trans)).dot(base_slider_axis);
                 if piston_base_origin.length() <= ZERO_LEN || piston_slide_proj.abs() <= ZERO_LEN {
                     s_plus
                 } else {
-                    let base_a = vec3(base_tfs[s1_id].compose(s1_a1.local_frame()?).trans);
+                    let base_frame_a = base_tfs[s1_id].compose(s1_a1.local_frame()?);
+                    let base_axis_n = col(&base_frame_a.rot, 2);
+                    let base_a = vec3(base_frame_a.trans);
                     let base_b = vec3(base_tfs[piston_id].compose(p_a2).trans);
-                    let base_proj = (base_b - base_a).dot(a_perp);
+                    let base_a_perp =
+                        base_slider_axis - base_axis_n * base_slider_axis.dot(base_axis_n);
+                    let base_proj = (base_b - base_a).dot(base_a_perp);
                     if base_proj >= 0.0 { s_plus } else { s_minus }
                 }
             } else {
@@ -724,11 +731,13 @@ fn solve_rrr_dyad(
             let h_sq = (len1 * len1 - x * x).max(0.0);
             let h = h_sq.sqrt();
 
-            // Deterministic branch selection from `base_placements`.
-            let base_a = vec3(base_tfs[s1_id].compose(s1_a1.local_frame()?).trans);
+            // Deterministic branch selection from `base_placements` in the base reference frame.
+            let base_frame_a = base_tfs[s1_id].compose(s1_a1.local_frame()?);
+            let base_axis_n = col(&base_frame_a.rot, 2);
+            let base_a = vec3(base_frame_a.trans);
             let base_c = vec3(base_tfs[s2_id].compose(s2_a3.local_frame()?).trans);
             let base_b = vec3(base_tfs[r1_id].compose(r1_f2).trans);
-            let base_sign = axis_n.dot((base_c - base_a).cross(base_b - base_a));
+            let base_sign = base_axis_n.dot((base_c - base_a).cross(base_b - base_a));
             let sign = if base_sign >= 0.0 { 1.0 } else { -1.0 };
 
             let target1_perp = ex * x + ey * (sign * h);

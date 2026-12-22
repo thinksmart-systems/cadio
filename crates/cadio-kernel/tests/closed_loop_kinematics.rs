@@ -1328,3 +1328,158 @@ fn four_bar_linkage_with_antiparallel_rocker_pin_normals_solves_cleanly() {
         assert_close(k_tip.origin[2], r_tip.origin[2], 1e-6, "pin B z");
     }
 }
+
+#[test]
+fn four_bar_on_tilting_carrier_preserves_branch_past_90_degrees() {
+    // A four-bar linkage mounted on a `carrier` driven to rotate about +X from 0° to 150°.
+    // The linkage's branch in the carrier's local frame must not flip when crossing 90°.
+    let mut base = BTreeMap::new();
+    base.insert("ground".to_owned(), OccurrencePlacement::at_origin());
+    base.insert("carrier".to_owned(), OccurrencePlacement::at_origin());
+    base.insert("crank".to_owned(), OccurrencePlacement::at_origin());
+    base.insert(
+        "coupler".to_owned(),
+        OccurrencePlacement {
+            x: 15.0,
+            y: 0.0,
+            z: 0.0,
+            ..OccurrencePlacement::at_origin()
+        },
+    );
+    base.insert(
+        "rocker".to_owned(),
+        OccurrencePlacement {
+            x: 40.0,
+            y: 25.0,
+            z: 0.0,
+            ..OccurrencePlacement::at_origin()
+        },
+    );
+
+    let mut expected_local_y = None;
+    for tilt_deg in [0.0_f64, 45.0, 90.0, 120.0, 150.0] {
+        let mates = vec![
+            AssemblyMate {
+                id: "carrier_tilt".to_owned(),
+                parent: anchor(
+                    "ground",
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    "gx",
+                ),
+                child: anchor(
+                    "carrier",
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    "cx",
+                ),
+                kind: MateKind::Revolute { angle: tilt_deg },
+            },
+            AssemblyMate {
+                id: "crank_carrier".to_owned(),
+                parent: anchor(
+                    "carrier",
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "c0",
+                ),
+                child: anchor(
+                    "crank",
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "k0",
+                ),
+                kind: MateKind::Revolute { angle: 30.0 },
+            },
+            AssemblyMate {
+                id: "crank_coupler".to_owned(),
+                parent: anchor(
+                    "crank",
+                    [15.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "k1",
+                ),
+                child: anchor(
+                    "coupler",
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "p0",
+                ),
+                kind: MateKind::FreeRevolute,
+            },
+            AssemblyMate {
+                id: "coupler_rocker".to_owned(),
+                parent: anchor(
+                    "coupler",
+                    [35.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "p1",
+                ),
+                child: anchor(
+                    "rocker",
+                    [25.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "r1",
+                ),
+                kind: MateKind::FreeRevolute,
+            },
+            AssemblyMate {
+                id: "rocker_carrier".to_owned(),
+                parent: anchor(
+                    "carrier",
+                    [40.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "c1",
+                ),
+                child: anchor(
+                    "rocker",
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    "r0",
+                ),
+                kind: MateKind::FreeRevolute,
+            },
+        ];
+
+        let solved = solve_kinematic_assembly(&base, &mates, &["ground".to_owned()])
+            .expect("tilted-carrier four-bar must solve");
+        let carrier_p = *solved.placement("carrier").expect("carrier");
+        let pin_b_world = anchor_world_frame(
+            &mates[3].parent,
+            *solved.placement("coupler").expect("coupler"),
+        )
+        .expect("pin B world");
+        let pin_b_in_carrier = OccurrencePlacement {
+            x: pin_b_world.origin[0],
+            y: pin_b_world.origin[1],
+            z: pin_b_world.origin[2],
+            ..OccurrencePlacement::at_origin()
+        }
+        .relative_to(carrier_p);
+
+        match expected_local_y {
+            None => {
+                assert!(pin_b_in_carrier.y > 0.0, "expected +Y branch at 0°");
+                expected_local_y = Some(pin_b_in_carrier.y);
+            }
+            Some(ref_y) => {
+                assert_close(
+                    pin_b_in_carrier.y,
+                    ref_y,
+                    1e-6,
+                    &format!("carrier-local pin B y at tilt={tilt_deg}°"),
+                );
+            }
+        }
+    }
+}
