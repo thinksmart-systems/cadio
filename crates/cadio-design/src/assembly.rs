@@ -355,7 +355,7 @@ impl Assembly {
             )?;
         }
         let mut sources = Vec::new();
-        if unit.fits.is_empty() && unit.mates.is_empty() {
+        if unit.fits.is_empty() && unit.mates.is_empty() && unit.grounded.is_empty() {
             return Ok((self, sources));
         }
 
@@ -373,13 +373,23 @@ impl Assembly {
                 targets.insert(child, vec![id]);
             }
         }
+        for grounded_id in &unit.grounded {
+            if let Some(mapped) = targets
+                .get(grounded_id)
+                .or_else(|| targets.get(&format!("{}/{grounded_id}", unit.name)))
+            {
+                for id in mapped {
+                    self.mark_grounded(id.clone());
+                }
+            }
+        }
         let mounted = MountedRules::resolve(unit, &targets)?;
         for (index, fit) in mounted.fits {
             self = self.fit(&fit.a, &fit.b, mm(fit.declared), mm(fit.tolerance))?;
             sources.push(index);
         }
         for (_, mate) in mounted.mates {
-            self = self.mate(&mate.id, mate.parent, mate.child, mate.kind)?;
+            self.push_kinematic_mate(mate.id, mate.parent, mate.child, mate.kind, mate.at)?;
         }
         Ok((self, sources))
     }

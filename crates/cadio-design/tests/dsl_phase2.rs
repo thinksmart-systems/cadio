@@ -966,3 +966,77 @@ pub fn bracket() -> Part {
         .expect("bracket part present");
     assert_eq!(part.features().len(), 4);
 }
+
+#[test]
+fn mounting_sub_assembly_preserves_grounded_mate_child_and_driven_closed_loop() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+pub fn link_a() -> Part {
+    Part::new("link_a")
+        .box_("body", 10.0.mm(), 4.0.mm(), 2.0.mm(), 2.0.mm())
+        .anchor("p0", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z)
+        .anchor("p1", [10.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z)
+}
+
+pub fn link_b() -> Part {
+    Part::new("link_b")
+        .box_("body", 10.0.mm(), 4.0.mm(), 2.0.mm(), 2.0.mm())
+        .anchor("p0", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z)
+        .anchor("p1", [10.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z)
+}
+
+pub fn link_c() -> Part {
+    Part::new("link_c")
+        .box_("body", 10.0.mm(), 4.0.mm(), 2.0.mm(), 2.0.mm())
+        .anchor("p0", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z)
+        .anchor("p1", [10.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z)
+}
+
+fn grounded_child_sub() -> Assembly {
+    Assembly::build("sub_grounded", |u| {
+        let a = u.place(link_a, Placement::origin());
+        // Ground the mate child at x = 25 so the parent must move to meet it, not vice versa.
+        let b = u.place(link_b, Placement::at_x(25.0.mm())).grounded();
+        u.fastened("a_to_b", a.anchor("p1"), b.anchor("p0"));
+    })
+}
+
+fn driven_loop_sub() -> Assembly {
+    Assembly::build("sub_loop", |u| {
+        let a = u.place(link_a, Placement::origin()).grounded();
+        let b = u.place(link_b, Placement::at_x(10.0.mm()));
+        let c = u.place(link_c, Placement::at(5.0.mm(), 5.0.mm(), 0.0.mm()));
+        u.revolute("j_ab", a.anchor("p1"), b.anchor("p0")).driven(120.0);
+        u.revolute("j_bc", b.anchor("p1"), c.anchor("p0")).driven(120.0);
+        u.revolute("j_ca", c.anchor("p1"), a.anchor("p0")).driven(120.0);
+    })
+}
+
+pub fn top() -> Assembly {
+    Assembly::build("top", |asm| {
+        asm.place_assembly("g", grounded_child_sub(), Placement::origin());
+        asm.place_assembly("l", driven_loop_sub(), Placement::at_y(40.0.mm()));
+    })
+}
+"#;
+
+    let evaluated = eval_rust_dsl(source)
+        .expect("mounting grounded child and all-driven closed loop must succeed");
+    // In `grounded_child_sub`, `link_b#1` was grounded at x=25, so `link_b#1` stays at x=25
+    // and `link_a#1` moves to x=15 so `link_a.p1` (+10) meets `link_b.p0` (25).
+    let b1 = find_occurrence(&evaluated.document, "top/link_b#1");
+    let a1 = find_occurrence(&evaluated.document, "top/link_a#1");
+    assert!(
+        (b1.x - 25.0).abs() < 1e-4 && b1.y.abs() < 1e-4,
+        "grounded child link_b#1 should stay at (25, 0), got ({:.4}, {:.4})",
+        b1.x,
+        b1.y
+    );
+    assert!(
+        (a1.x - 15.0).abs() < 1e-4 && a1.y.abs() < 1e-4,
+        "parent link_a#1 should move to (15, 0), got ({:.4}, {:.4})",
+        a1.x,
+        a1.y
+    );
+}
