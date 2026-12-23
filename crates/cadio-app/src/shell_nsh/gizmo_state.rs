@@ -8,6 +8,7 @@ pub(in crate::shell_nsh) struct GizmoState {
     pub(in crate::shell_nsh) inline: Option<(String, String)>,
     pub(in crate::shell_nsh) hover: Option<String>,
     pub(in crate::shell_nsh) drag: Option<GizmoDrag>,
+    pub(in crate::shell_nsh) joint: crate::shell_nsh::viewport::joint_gizmo::JointGizmoState,
     preview: Option<Vec<SceneEntity>>,
     generation: u64,
     revision: u64,
@@ -26,6 +27,9 @@ impl Workbench {
 
     pub(in crate::shell_nsh) fn gizmo(&self) -> &GizmoState {
         &self.tabs[self.active].gizmo
+    }
+    pub(in crate::shell_nsh) fn gizmo_mut(&mut self) -> &mut GizmoState {
+        &mut self.tabs[self.active].gizmo
     }
     pub(in crate::shell_nsh) fn gizmo_preview_scene(&self) -> Option<&[SceneEntity]> {
         self.gizmo().preview.as_deref()
@@ -321,9 +325,19 @@ impl Workbench {
         Ok(())
     }
     pub(in crate::shell_nsh) fn cancel_gizmo(&mut self) -> bool {
-        let g = &mut self.tabs[self.active].gizmo;
-        let active =
-            g.drag.take().is_some() | g.inline.take().is_some() | g.preview.take().is_some();
+        let tab = &mut self.tabs[self.active];
+        let joint_drag = tab.gizmo.joint.drag.take();
+        if let Some(drag) = &joint_drag
+            && drag.edit_started
+        {
+            tab.session.end_edit();
+        }
+        tab.gizmo.joint.hover = false;
+        let g = &mut tab.gizmo;
+        let active = joint_drag.is_some()
+            | g.drag.take().is_some()
+            | g.inline.take().is_some()
+            | g.preview.take().is_some();
         g.hover = None;
         g.error = None;
         if active {

@@ -582,6 +582,9 @@ impl Workbench {
             self.end_task_preview();
         }
         let had_context = (self.sketch_open(), self.drawing().is_open());
+        if self.joint_drag_active() && matches!(id, "doc.undo" | "doc.redo") {
+            let _ = self.end_joint_drag();
+        }
         let result = self.dispatch(id, params.clone(), policy);
         if result.is_ok()
             && matches!(
