@@ -41,6 +41,7 @@ mod motion_bar;
 mod native_panel;
 mod parameters;
 mod review;
+pub mod share;
 mod shortcuts;
 mod source;
 pub mod state;

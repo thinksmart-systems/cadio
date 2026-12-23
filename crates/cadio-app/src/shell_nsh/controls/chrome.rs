@@ -205,8 +205,22 @@ pub(super) fn app_bar(w: Window) -> View {
                 bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
             }
         }
+        if w.read(|s| s.window_width >= 760.) {
+            bar = bar
+                .child(super::super::focus::parameters_toggle(w))
+                .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
+                .child(ribbon::menu_button(
+                    w,
+                    crate::ribbon::RibbonMenu::Export,
+                    "appbar:topbar_export",
+                    "Export ▾",
+                ))
+                .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
+                .child(super::super::share::trigger(w));
+        } else {
+            bar = bar.child(super::super::focus::parameters_toggle(w));
+        }
         return bar
-            .child(super::super::focus::parameters_toggle(w))
             .child(button(
                 w,
                 "appbar:palette",
@@ -240,41 +254,61 @@ pub(super) fn app_bar(w: Window) -> View {
             bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
         }
     }
-    bar.child(super::super::focus::mode_switch(w, true))
-        .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
-        .child(button(
-            w,
-            "appbar:palette",
-            "Commands",
-            "ui.palette",
-            json!({}),
-        ))
-        .child(button(
-            w,
-            "appbar:agent",
-            "✳   Agent",
-            "ui.toggle_agent",
-            json!({}),
-        ))
-        .child(workspace::action(
-            w,
-            "workspace:system",
-            "Auto",
-            w.read(|s| s.follow_system),
-        ))
-        .child(theme())
+    bar = bar
+        .child(super::super::focus::mode_switch(w, true))
+        .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
+    let show_top_bar_share = w.read(|s| s.window_width >= 760.);
+    if show_top_bar_share {
+        bar = bar
+            .child(ribbon::menu_button(
+                w,
+                crate::ribbon::RibbonMenu::Export,
+                "appbar:export",
+                "Export ▾",
+            ))
+            .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
+            .child(super::super::share::trigger(w));
+    }
+    bar.child(button(
+        w,
+        "appbar:palette",
+        "Commands",
+        "ui.palette",
+        json!({}),
+    ))
+    .child(button(
+        w,
+        "appbar:agent",
+        "✳   Agent",
+        "ui.toggle_agent",
+        json!({}),
+    ))
+    .child(workspace::action(
+        w,
+        "workspace:system",
+        "Auto",
+        w.read(|s| s.follow_system),
+    ))
+    .child(theme())
 }
 
 pub(super) fn file_tools(w: Window) -> View {
-    row()
+    let show_top_bar_share = w.read(|s| s.window_width >= 760.);
+    let tools = row()
         .child(button(w, "appbar:open", "Open…", "ui.picker", json!({})))
-        .child(button(w, "appbar:save", "Save", "doc.save", json!({})))
-        .child(ribbon::menu_button(
-            w,
-            crate::ribbon::RibbonMenu::Export,
-            "appbar:export",
-            "Export ▾",
-        ))
+        .child(button(w, "appbar:save", "Save", "doc.save", json!({})));
+    if !show_top_bar_share {
+        tools
+            .child(ribbon::menu_button(
+                w,
+                crate::ribbon::RibbonMenu::Export,
+                "appbar:export",
+                "Export ▾",
+            ))
+            .child(super::super::share::trigger(w))
+    } else {
+        tools
+    }
 }
 
 fn document_tab(w: Window, tab: crate::session::builtin::TabSummaryInfo, cap: f32) -> View {

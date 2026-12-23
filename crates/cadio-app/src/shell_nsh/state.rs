@@ -84,6 +84,7 @@ pub struct Workbench {
     pub(super) quit_dialog: bool,
     pub(super) ribbon: String,
     pub(super) ribbon_menu: Option<crate::ribbon::RibbonMenu>,
+    pub(super) share_open: bool,
     pub(super) menu: Option<super::inspector::Menu>,
     pub(super) dock_split: bool,
     pub(super) metrics_collapsed: bool,
@@ -156,6 +157,7 @@ impl Workbench {
             quit_dialog: false,
             ribbon: "Model".into(),
             ribbon_menu: None,
+            share_open: false,
             menu: None,
             dock_split: false,
             metrics_collapsed: false,
@@ -528,12 +530,20 @@ impl Workbench {
     }
 
     pub(super) fn toggle_ribbon_menu(&mut self, menu: crate::ribbon::RibbonMenu) -> CallOutcome {
+        self.share_open = false;
         self.ribbon_menu = (self.ribbon_menu != Some(menu)).then_some(menu);
         done(json!({"menu": menu.as_str(), "open": self.ribbon_menu.is_some()}))
     }
 
+    pub(super) fn toggle_share_popover(&mut self) -> CallOutcome {
+        self.ribbon_menu = None;
+        self.share_open = !self.share_open;
+        done(json!({"open": self.share_open}))
+    }
+
     pub(super) fn dismiss(&mut self) {
         self.ribbon_menu = None;
+        self.share_open = false;
         if self.tabs.get(self.active).is_some() {
             self.cancel_gizmo();
         }
@@ -916,7 +926,10 @@ impl Workbench {
             }
             "ui.escape" => {
                 let _: builtin::NoParams = parsed(params.clone())?;
-                let escaped = if self.ribbon_menu.take().is_some() {
+                let escaped = if self.share_open {
+                    self.share_open = false;
+                    Some("share")
+                } else if self.ribbon_menu.take().is_some() {
                     Some("ribbon_menu")
                 } else if self.menu.take().is_some() {
                     Some("menu")
@@ -1270,6 +1283,14 @@ impl Workbench {
                     return Ok(done(
                         json!({"name":p.name,"command":"system.press","result":action?.result}),
                     ));
+                }
+                if p.name == "appbar:share" {
+                    return Ok(self.toggle_share_popover());
+                }
+                if p.name == "share:route_export" {
+                    self.share_open = false;
+                    self.ribbon_menu = Some(crate::ribbon::RibbonMenu::Export);
+                    return Ok(done(json!({"menu": "export", "open": true})));
                 }
                 if let Some(menu) = crate::ribbon::RibbonMenu::from_handle(&p.name) {
                     return Ok(self.toggle_ribbon_menu(menu));
