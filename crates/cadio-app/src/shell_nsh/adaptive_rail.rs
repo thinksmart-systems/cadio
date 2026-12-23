@@ -52,7 +52,7 @@ fn agent_shortcut() -> &'static str {
 
 /// Keys that can dispatch contextual Adaptive Context Rail actions in Focus mode.
 pub(in crate::shell_nsh) const RAIL_SHORTCUT_KEYS: &[&str] =
-    &["e", "o", "s", "m", "f", "c", "g", "h", "mod+i"];
+    &["e", "o", "s", "m", "f", "c", "v", "g", "h", "mod+i"];
 
 /// Resolve a keyboard chord to the matching enabled Adaptive Context Rail action in Focus mode.
 pub(in crate::shell_nsh) fn rail_shortcut_action(
@@ -220,9 +220,9 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
                     enabled: wb.control_available("ui.begin_chamfer", Some(&chamfer_params)),
                 },
                 RailAction {
-                    key: "offset",
-                    label: "Offset",
-                    shortcut: "O",
+                    key: "variable_fillet",
+                    label: "Var Fillet",
+                    shortcut: "V",
                     command: "ui.task",
                     params: var_fillet_params.clone(),
                     active: active_task_cmd == Some("doc.fillet_variable"),
@@ -310,7 +310,13 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
     if actions.iter().all(|a| !a.enabled) {
         return None;
     }
-    actions.retain(|a| a.enabled || matches!(a.key, "ask_agent" | "measure" | "offset" | "sketch"));
+    actions.retain(|a| {
+        a.enabled
+            || matches!(
+                a.key,
+                "ask_agent" | "measure" | "offset" | "sketch" | "variable_fillet"
+            )
+    });
     Some(RailModel { kind, actions })
 }
 

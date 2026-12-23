@@ -422,7 +422,7 @@ fn adaptive_context_rail_filters_by_selection_and_live_measurement_strip_updates
     assert!(a.has("focus:adaptive_rail"));
     assert!(a.has("focus:rail:fillet"));
     assert!(a.has("focus:rail:chamfer"));
-    assert!(a.has("focus:rail:offset"));
+    assert!(a.has("focus:rail:variable_fillet"));
     assert!(a.has("focus:rail:measure"));
     assert!(a.has("focus:rail:ask_agent"));
     assert!(!a.has("focus:rail:extrude"));
