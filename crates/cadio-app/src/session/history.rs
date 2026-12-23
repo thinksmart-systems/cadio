@@ -57,15 +57,17 @@ impl Session {
     fn checkpoint_with_authored_source(&mut self, clear_authored_source: bool) {
         // Replay has no matching program prefix to restore. A live drag
         // records the state before its first change only.
-        if self.recording && (!self.editing || !self.edit_snapshot) {
-            self.undo.push(Checkpoint {
-                document: self.document.clone(),
-                program: self.program.clone(),
-                scope: self.brep_scope.clone(),
-                location: None,
-            });
+        if self.recording {
+            if !self.editing || !self.edit_snapshot {
+                self.undo.push(Checkpoint {
+                    document: self.document.clone(),
+                    program: self.program.clone(),
+                    scope: self.brep_scope.clone(),
+                    location: None,
+                });
+                self.edit_snapshot = self.editing;
+            }
             self.redo.clear();
-            self.edit_snapshot = self.editing;
         }
         if clear_authored_source {
             self.document.authored_rust_source = None;
