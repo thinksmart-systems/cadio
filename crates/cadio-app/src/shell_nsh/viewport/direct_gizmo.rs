@@ -498,7 +498,22 @@ pub(in crate::shell_nsh) fn active_target(wb: &Workbench) -> Option<ActiveDirect
         let current_radius = feature.fillet.as_ref().map_or(0.0, |f| f.radius);
         let provenance = session
             .ast_ownership_for_feature_param(&feature.id, "radius")
-            .or_else(|| session.ast_ownership_for_feature_param(&feature.id, "distance"))
+            .filter(|(idx, _)| {
+                session
+                    .program()
+                    .get(*idx)
+                    .is_some_and(|r| r.command == cadio_model::commands::FILLET)
+            })
+            .or_else(|| {
+                session
+                    .ast_ownership_for_feature_param(&feature.id, "distance")
+                    .filter(|(idx, _)| {
+                        session
+                            .program()
+                            .get(*idx)
+                            .is_some_and(|r| r.command == cadio_model::commands::CHAMFER)
+                    })
+            })
             .map(|(_, owner)| provenance_from_ownership(session, owner));
         return Some(ActiveDirectTarget {
             kind: DirectKind::EdgeBlend {
@@ -646,8 +661,14 @@ pub(in crate::shell_nsh) fn resolve_command(
                 let has_vertical = vertical_edges.as_ref().is_some_and(|v| !v.is_empty());
                 let radius = effective_edge_fillet_radius(*current_radius, has_vertical, delta);
                 if let Some(source) = session.authored_rust_source() {
-                    if let Some((_, ast_owner)) =
-                        session.ast_ownership_for_feature_param(feature_id, "radius")
+                    if has_vertical
+                        && *current_radius > 0.0
+                        && let Some((rec_idx, ast_owner)) =
+                            session.ast_ownership_for_feature_param(feature_id, "radius")
+                        && session
+                            .program()
+                            .get(rec_idx)
+                            .is_some_and(|r| r.command == cadio_model::commands::FILLET)
                         && ast_owner.is_writable()
                     {
                         let next_source =
@@ -681,8 +702,12 @@ pub(in crate::shell_nsh) fn resolve_command(
             } else {
                 let distance = delta.abs().clamp(MIN_BLEND_DIM, MAX_BLEND_DIM);
                 if let Some(source) = session.authored_rust_source() {
-                    if let Some((_, ast_owner)) =
+                    if let Some((rec_idx, ast_owner)) =
                         session.ast_ownership_for_feature_param(feature_id, "distance")
+                        && session
+                            .program()
+                            .get(rec_idx)
+                            .is_some_and(|r| r.command == cadio_model::commands::CHAMFER)
                         && ast_owner.is_writable()
                     {
                         let next_source =

@@ -630,3 +630,38 @@ fn shallow_chamfer_bevel_face_uses_face_offset_not_primitive_resize() {
     let plan = resolve_command(wb.session(), &target, 1.0).expect("resolve bevel offset");
     assert_eq!(plan.command, cadio_model::commands::OFFSET_FACES);
 }
+
+#[test]
+fn cylinder_edge_drag_does_not_rewrite_cylinder_radius() {
+    let source = r#"use cadio_design::prelude::*;
+
+pub fn shaft() -> Part {
+    Part::new("shaft").cylinder("body", 6.0.mm(), 10.0.mm())
+}
+"#;
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    wb.call("doc.apply_rust_dsl", json!({"source": source}))
+        .expect("apply rust dsl");
+
+    let feature_id = wb.session().features()[0].id.clone();
+    let pick = cadio_viewer::Pick {
+        entity: cadio_viewer::EntityId::new(&feature_id),
+        kind: PickKind::Edge,
+        index: 0,
+        depth: 0.0,
+    };
+    let sel = wb.session_mut().view_mut().selection_mut();
+    sel.hover(Some(pick));
+    sel.click(false);
+
+    let target = active_target(&wb).expect("active cylinder edge target");
+    assert!(
+        target.provenance.is_none(),
+        "cylinder radius must not be misattributed as fillet provenance"
+    );
+    let err = resolve_command(wb.session(), &target, 1.0)
+        .expect_err("dragging a cylinder rim must not rewrite the cylinder radius");
+    assert!(err.contains("Authored Rust source"));
+    assert_eq!(wb.session().authored_rust_source(), Some(source));
+}
