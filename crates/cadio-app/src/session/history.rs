@@ -39,7 +39,8 @@ impl Session {
     }
 
     /// Capture one pre-drag undo checkpoint inside an active edit group without marking
-    /// the group dirty yet. [`Session::end_edit`] retains this single step only if a
+    /// the group dirty or clearing redo yet. Motion fast-path updates clear redo once an
+    /// update succeeds, and [`Session::end_edit`] retains this single step only if a
     /// subsequent fast-path motion update mutates the document.
     pub fn capture_motion_drag_checkpoint(&mut self) {
         if self.recording && self.editing && !self.edit_snapshot {
@@ -49,7 +50,6 @@ impl Session {
                 scope: self.brep_scope.clone(),
                 location: None,
             });
-            self.redo.clear();
             self.edit_snapshot = true;
         }
     }

@@ -24,7 +24,7 @@ const TAG_HEIGHT_PX: f32 = 22.0;
 const TAG_MARGIN_PX: f32 = 10.0;
 const ANCHOR_TICK_HALF_PX: f32 = 2.0;
 const REVOLUTE_SNAP_DEG: f64 = 15.0;
-const SLIDER_SNAP_MM: f64 = 1.0;
+const SLIDER_SNAP_UNIT: f64 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::shell_nsh) enum JointKind {
@@ -55,6 +55,7 @@ pub(in crate::shell_nsh) struct ActiveJoint {
     pub origin: Vec3,
     pub axis: Vec3,
     pub value: f64,
+    pub unit_label: &'static str,
     pub target: JointDriveTarget,
 }
 
@@ -103,18 +104,24 @@ fn clean_zero_f64(v: f64) -> f64 {
     if v.abs() < 1e-4 { 0.0 } else { v }
 }
 
-/// Format the Swiss engineering tag readout (`↻ 142.0° ↔` for Revolute, `↔ 12.0 mm` for Slider).
-pub(in crate::shell_nsh) fn tag_label(kind: JointKind, value: f64) -> String {
+/// Format the Swiss engineering tag readout (`↻ 142.0° ↔` for Revolute, `↔ 12.0 <unit>` for Slider).
+pub(in crate::shell_nsh) fn tag_label(kind: JointKind, value: f64, unit_label: &str) -> String {
     let v = clean_zero_f64(value);
     match kind {
         JointKind::Revolute => format!("↻ {v:.1}° ↔"),
-        JointKind::Slider => format!("↔ {v:.1} mm"),
+        JointKind::Slider => format!("↔ {v:.1} {unit_label}"),
     }
 }
 
-fn resolve_drive_target(session: &crate::session::Session, mate_id: &str) -> JointDriveTarget {
+fn resolve_drive_target(
+    session: &crate::session::Session,
+    mate_id: &str,
+) -> Option<JointDriveTarget> {
     use cadio_model::commands::{MATE, SET_MATE_VALUE};
 
+    let active_cfg_overrides = session
+        .active_configuration()
+        .and_then(|name| session.configurations().get(name));
     let bindings = session.bindings();
     if !bindings.is_empty() {
         let params = session.parameters();
@@ -129,25 +136,33 @@ fn resolve_drive_target(session: &crate::session::Session, mate_id: &str) -> Joi
                 let key = format!("{}.{field}", rec.id);
                 if let Some(expr) = bindings.get(&key) {
                     let ident = expr.trim();
+                    if active_cfg_overrides.is_some_and(|cfg| {
+                        cfg.parameters.contains_key(ident)
+                            || cadio_model::referenced_identifiers(expr).is_ok_and(|ids| {
+                                ids.iter().any(|id| cfg.parameters.contains_key(id))
+                            })
+                    }) {
+                        return None;
+                    }
                     if cadio_model::is_valid_identifier(ident)
                         && params
                             .get(ident)
                             .and_then(|v| v.trim().parse::<f64>().ok())
                             .is_some_and(f64::is_finite)
                     {
-                        return JointDriveTarget::Parameter {
+                        return Some(JointDriveTarget::Parameter {
                             name: ident.to_owned(),
                             mate_id: mate_id.to_owned(),
-                        };
+                        });
                     }
                 }
             }
             break;
         }
     }
-    JointDriveTarget::Mate {
+    Some(JointDriveTarget::Mate {
         mate_id: mate_id.to_owned(),
-    }
+    })
 }
 
 fn from_solved_mate(
@@ -181,7 +196,7 @@ fn from_solved_mate(
     if !origin.x.is_finite() || !origin.y.is_finite() || !origin.z.is_finite() {
         return None;
     }
-    let target = resolve_drive_target(session, &info.id);
+    let target = resolve_drive_target(session, &info.id)?;
     Some(ActiveJoint {
         mate_id: info.id.clone(),
         parent_entity: info.parent_entity.clone(),
@@ -190,6 +205,7 @@ fn from_solved_mate(
         origin,
         axis,
         value,
+        unit_label: session.unit().as_str(),
         target,
     })
 }
@@ -394,7 +410,7 @@ pub(in crate::shell_nsh) fn leader_geometry(
         return None;
     }
 
-    let label = tag_label(joint.kind, joint.value);
+    let label = tag_label(joint.kind, joint.value, joint.unit_label);
     let tag_w = (label.chars().count() as f32 * text_ui * 0.64 + TAG_PAD_X_PX * 2.0).ceil();
     let tag_h = TAG_HEIGHT_PX;
 
@@ -652,7 +668,7 @@ pub(in crate::shell_nsh) fn project_drag_value(
     let snapped = if coarse {
         let step = match drag.joint.kind {
             JointKind::Revolute => REVOLUTE_SNAP_DEG,
-            JointKind::Slider => SLIDER_SNAP_MM,
+            JointKind::Slider => SLIDER_SNAP_UNIT,
         };
         (raw / step).round() * step
     } else {
@@ -999,7 +1015,10 @@ mod tests {
         let joint = active_joint(&wb).expect("active revolute joint");
         assert_eq!(joint.mate_id, "crank_drive");
         assert_eq!(joint.kind, JointKind::Revolute);
-        assert_eq!(tag_label(joint.kind, joint.value), "↻ 60.0° ↔");
+        assert_eq!(
+            tag_label(joint.kind, joint.value, joint.unit_label),
+            "↻ 60.0° ↔"
+        );
 
         let prims = primitives(&wb);
         assert!(
@@ -1099,7 +1118,10 @@ mod tests {
         let joint = active_joint(&wb).expect("active slider joint");
         assert_eq!(joint.mate_id, "slide_x");
         assert_eq!(joint.kind, JointKind::Slider);
-        assert_eq!(tag_label(joint.kind, joint.value), "↔ 12.0 mm");
+        assert_eq!(
+            tag_label(joint.kind, joint.value, joint.unit_label),
+            "↔ 12.0 mm"
+        );
 
         let prims = primitives(&wb);
         let arrow_count = prims
@@ -1277,5 +1299,97 @@ mod tests {
             .parse()
             .expect("numeric");
         assert!((restored_val - 12.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn slider_readout_respects_document_unit() {
+        let (mut wb, _base, carriage) = create_slider_workbench();
+        wb.session_mut().set_units(cadio_model::Unit::Inch);
+        wb.call("select.entity", json!({"entity": carriage}))
+            .expect("select carriage");
+        let joint = active_joint(&wb).expect("inch slider joint");
+        assert_eq!(joint.unit_label, "in");
+        assert_eq!(tag_label(joint.kind, 1.5, joint.unit_label), "↔ 1.5 in");
+    }
+
+    #[test]
+    fn refused_drag_preserves_redo_history_and_undo_depth() {
+        let (mut wb, _ground, crank, _coupler, _rocker) = create_four_bar_workbench();
+        wb.call(
+            cadio_model::commands::SET_MATE_VALUE,
+            json!({"id": "crank_drive", "value": 70.0}),
+        )
+        .expect("set mate 70");
+        wb.call("doc.undo", json!({})).expect("undo to seed redo");
+        assert_eq!(wb.session().redo_depth(), 1);
+        let undo_before = wb.session().undo_depth();
+
+        wb.call("select.entity", json!({"entity": crank}))
+            .expect("select crank");
+        let joint = active_joint(&wb).expect("revolute joint");
+        let cam = *wb.session().view().camera();
+        let vp = wb.session().view().viewport();
+        let t = crate::theme::tokens(false);
+        let geom = leader_geometry(&joint, &cam, vp, t.text_ui).expect("leader");
+        let start = [
+            geom.tag_pos.x + geom.tag_size[0] * 0.5,
+            geom.tag_pos.y + geom.tag_size[1] * 0.5,
+        ];
+        assert!(wb.begin_joint_drag_at(start));
+        // Pointing at a non-existent mate target forces the first apply_motion_value to fail.
+        if let Some(drag) = wb.gizmo_mut().joint.drag.as_mut() {
+            drag.joint.target = JointDriveTarget::Mate {
+                mate_id: "missing_mate".to_owned(),
+            };
+        }
+        assert!(
+            wb.move_joint_drag([start[0] + 40.0, start[1]], false)
+                .is_err()
+        );
+        wb.end_joint_drag().expect("end failed drag");
+
+        assert_eq!(wb.session().undo_depth(), undo_before);
+        assert_eq!(
+            wb.session().redo_depth(),
+            1,
+            "failed drag must not discard existing redo history"
+        );
+    }
+
+    #[test]
+    fn configuration_overridden_parameter_is_not_offered_for_joint_drag() {
+        let (mut wb, _base, carriage) = create_slider_workbench();
+        wb.call(
+            "doc.set_parameter",
+            json!({"name": "stroke", "expr": "12.0"}),
+        )
+        .expect("set_parameter");
+        let mate_rec_id = wb
+            .session()
+            .program()
+            .iter()
+            .rev()
+            .find(|r| r.command == cadio_model::commands::MATE)
+            .expect("mate record")
+            .id
+            .clone();
+        wb.call(
+            "doc.bind_parameter",
+            json!({"target": format!("{mate_rec_id}.kind.offset"), "expr": "stroke"}),
+        )
+        .expect("bind_parameter");
+        wb.call(
+            "doc.set_configuration",
+            json!({"name": "long", "parameters": {"stroke": 24.0}}),
+        )
+        .expect("set_configuration");
+        wb.call("doc.activate_configuration", json!({"name": "long"}))
+            .expect("activate_configuration");
+        wb.call("select.entity", json!({"entity": carriage}))
+            .expect("select carriage");
+        assert!(
+            active_joint(&wb).is_none(),
+            "configuration-overridden joint parameter must not silently mutate base parameter"
+        );
     }
 }
