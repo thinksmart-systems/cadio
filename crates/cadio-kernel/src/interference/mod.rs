@@ -844,6 +844,7 @@ struct SeparatingHull {
     axes: Vec<Vector3>,
     faces: Vec<(FaceBulge, Vec<Point3>)>,
     triangles: Vec<Triangle>,
+    shell_probes: Vec<[f64; 3]>,
     tri_bvh: Bvh,
     ray_grid: RayGrid,
 }
@@ -874,8 +875,10 @@ impl SeparatingHull {
             }
         };
         let mut face_kind = std::collections::BTreeMap::new();
-        for shell in &body.shells {
+        let mut face_shell = std::collections::BTreeMap::new();
+        for (shell_idx, shell) in body.shells.iter().enumerate() {
             for face in &shell.faces {
+                face_shell.insert(face.id, shell_idx);
                 let kind = match body.surface(face.surface) {
                     Some(SurfaceDef::Plane { normal, .. }) => {
                         push_axis(&mut axes, *normal);
@@ -900,9 +903,17 @@ impl SeparatingHull {
         let mut faces = Vec::with_capacity(tess.len());
         let mut triangles = Vec::new();
         let mut tri_boxes = Vec::new();
+        let mut shell_probe_slots: Vec<Option<[f64; 3]>> = vec![None; body.shells.len()];
         for (fid, tris) in tess {
             if tris.is_empty() {
                 continue;
+            }
+            if let Some(&shell_idx) = face_shell.get(&fid)
+                && let Some(slot) = shell_probe_slots.get_mut(shell_idx)
+                && slot.is_none()
+            {
+                let p = tris[0].a;
+                *slot = Some([p.x, p.y, p.z]);
             }
             let kind = face_kind.get(&fid).copied().unwrap_or(FaceBulge::Curved);
             let mut pts = Vec::with_capacity(tris.len() * 3);
@@ -921,15 +932,28 @@ impl SeparatingHull {
         if faces.is_empty() || axes.is_empty() {
             return None;
         }
+        let mut shell_probes: Vec<[f64; 3]> = shell_probe_slots.into_iter().flatten().collect();
+        if shell_probes.is_empty()
+            && let Some(t) = triangles.first()
+        {
+            shell_probes.push([t.a.x, t.a.y, t.a.z]);
+        }
         let tri_bvh = Bvh::build(&tri_boxes);
         let ray_grid = RayGrid::of(&triangles);
         Some(Self {
             axes,
             faces,
             triangles,
+            shell_probes,
             tri_bvh,
             ray_grid,
         })
+    }
+
+    fn any_component_inside(&self, other: &Self) -> bool {
+        self.shell_probes
+            .iter()
+            .any(|&p| other.ray_grid.crossings(p, &other.triangles) % 2 == 1)
     }
 
     /// Conservative `[min, max]` projection interval of this body along unit axis `axis`.
@@ -979,23 +1003,9 @@ impl SeparatingHull {
                 .any(|(ia, ib)| {
                     !tris_separated_by_plane(&self.triangles[ia], &other.triangles[ib], margin)
                 });
-        if !any_close_pair {
-            let a_in_b = self.triangles.first().is_some_and(|t| {
-                other
-                    .ray_grid
-                    .crossings([t.a.x, t.a.y, t.a.z], &other.triangles)
-                    % 2
-                    == 1
-            });
-            let b_in_a = other.triangles.first().is_some_and(|t| {
-                self.ray_grid
-                    .crossings([t.a.x, t.a.y, t.a.z], &self.triangles)
-                    % 2
-                    == 1
-            });
-            if !a_in_b && !b_in_a {
-                return true;
-            }
+        if !any_close_pair && !self.any_component_inside(other) && !other.any_component_inside(self)
+        {
+            return true;
         }
         false
     }
@@ -1018,23 +1028,9 @@ impl SeparatingHull {
             .any(|(ia, ib)| {
                 !tris_separated_by_plane(&self.triangles[ia], &other.triangles[ib], margin)
             });
-        if !any_close_pair {
-            let a_in_b = self.triangles.first().is_some_and(|t| {
-                other
-                    .ray_grid
-                    .crossings([t.a.x, t.a.y, t.a.z], &other.triangles)
-                    % 2
-                    == 1
-            });
-            let b_in_a = other.triangles.first().is_some_and(|t| {
-                self.ray_grid
-                    .crossings([t.a.x, t.a.y, t.a.z], &self.triangles)
-                    % 2
-                    == 1
-            });
-            if !a_in_b && !b_in_a {
-                return true;
-            }
+        if !any_close_pair && !self.any_component_inside(other) && !other.any_component_inside(self)
+        {
+            return true;
         }
         false
     }
