@@ -22,6 +22,7 @@ pub mod driver;
 mod features;
 mod finishes;
 pub mod fixture;
+mod focus_params;
 mod history;
 mod imports;
 mod interference;
@@ -799,6 +800,7 @@ struct Document {
     evaluated_bindings: std::collections::BTreeMap<String, f64>,
     authored_rust_source: Option<String>,
     ast_bindings: Option<cadio_design::AstBindingMap>,
+    declared_params: Vec<cadio_design::DeclaredParam>,
     mates: Vec<cadio_model::mate::AssemblyMate>,
     solved_mates: Option<cadio_model::mate::SolvedMateTree>,
     base_placements: std::collections::BTreeMap<String, cadio_model::OccurrencePlacement>,
@@ -833,6 +835,7 @@ impl Default for Document {
             evaluated_bindings: std::collections::BTreeMap::new(),
             authored_rust_source: None,
             ast_bindings: None,
+            declared_params: Vec::new(),
             mates: Vec::new(),
             solved_mates: None,
             base_placements: std::collections::BTreeMap::new(),

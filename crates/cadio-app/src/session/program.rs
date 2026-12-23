@@ -863,7 +863,14 @@ fn copy_configurations(session: &Session, document: &mut Document) {
 pub(crate) fn rust_edit(
     session: &Session,
     source: &str,
-) -> Result<(Document, cadio_design::AstBindingMap), String> {
+) -> Result<
+    (
+        Document,
+        cadio_design::AstBindingMap,
+        Vec<cadio_design::DeclaredParam>,
+    ),
+    String,
+> {
     let evaluated = cadio_design::eval_rust_dsl(source).map_err(|error| error.to_string())?;
     let mut document = evaluated.document;
     document.id = session.document.id.clone();
@@ -887,7 +894,7 @@ pub(crate) fn rust_edit(
     }
     document.entity_materials = merged_materials;
     copy_configurations(session, &mut document);
-    Ok((document, evaluated.bindings))
+    Ok((document, evaluated.bindings, evaluated.declared_params))
 }
 
 /// Review the selected model and every other named configuration. An unselected

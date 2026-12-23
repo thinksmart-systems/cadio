@@ -185,6 +185,43 @@ pub(super) fn app_bar(w: Window) -> View {
             }))
             .child(view().flex_1().min_w_0().window_drag(true).h_full());
     }
+    let focus_mode = w.read(Workbench::focus_mode);
+    if focus_mode {
+        let focus_switch = super::super::focus::mode_switch(w, false);
+        if centered {
+            if multiple {
+                bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
+            }
+            bar = bar.child(
+                view()
+                    .absolute()
+                    .top(px(0.))
+                    .left(move || px(w.read(|s| s.window_width) * 0.5 - 65.0))
+                    .child(focus_switch),
+            );
+        } else {
+            bar = bar.child(focus_switch);
+            if !multiple {
+                bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
+            }
+        }
+        return bar
+            .child(super::super::focus::parameters_toggle(w))
+            .child(button(
+                w,
+                "appbar:palette",
+                "Commands",
+                "ui.palette",
+                json!({}),
+            ))
+            .child(workspace::action(
+                w,
+                "workspace:system",
+                "Auto",
+                w.read(|s| s.follow_system),
+            ))
+            .child(theme());
+    }
     let mode = workspace::modes(w);
     if centered {
         if multiple {
@@ -203,27 +240,29 @@ pub(super) fn app_bar(w: Window) -> View {
             bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
         }
     }
-    bar.child(button(
-        w,
-        "appbar:palette",
-        "Commands",
-        "ui.palette",
-        json!({}),
-    ))
-    .child(button(
-        w,
-        "appbar:agent",
-        "✳   Agent",
-        "ui.toggle_agent",
-        json!({}),
-    ))
-    .child(workspace::action(
-        w,
-        "workspace:system",
-        "Auto",
-        w.read(|s| s.follow_system),
-    ))
-    .child(theme())
+    bar.child(super::super::focus::mode_switch(w, true))
+        .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
+        .child(button(
+            w,
+            "appbar:palette",
+            "Commands",
+            "ui.palette",
+            json!({}),
+        ))
+        .child(button(
+            w,
+            "appbar:agent",
+            "✳   Agent",
+            "ui.toggle_agent",
+            json!({}),
+        ))
+        .child(workspace::action(
+            w,
+            "workspace:system",
+            "Auto",
+            w.read(|s| s.follow_system),
+        ))
+        .child(theme())
 }
 
 pub(super) fn file_tools(w: Window) -> View {

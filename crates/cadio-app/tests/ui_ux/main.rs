@@ -49,6 +49,8 @@ mod icon_contact_sheet;
 mod native_chrome;
 #[cfg(feature = "nsh-workbench")]
 mod native_drawing_links;
+#[cfg(feature = "nsh-workbench")]
+mod native_focus;
 
 #[cfg(feature = "nsh-workbench")]
 mod native_assembly_browser;

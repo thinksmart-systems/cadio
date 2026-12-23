@@ -220,6 +220,7 @@ impl Session {
             evaluated_bindings: evaluated.evaluated_bindings,
             authored_rust_source: None,
             ast_bindings: None,
+            declared_params: Vec::new(),
             mates: evaluated.mate_state.mates,
             solved_mates: evaluated.mate_state.solved_mates,
             base_placements: evaluated.mate_state.base_placements,

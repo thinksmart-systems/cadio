@@ -45,6 +45,10 @@ pub(crate) struct Workspace {
     pub sheet: Sheet,
     pub expanded: bool,
     pub review: bool,
+    /// Swiss / Orthographic Industrial Focus mode (collapses Pro chrome for full-bleed viewport).
+    pub focus: bool,
+    /// Right-hand `PARAMETERS` drawer in Focus mode (collapsed by default).
+    pub focus_parameters: bool,
 }
 
 impl Default for Workspace {
@@ -54,6 +58,8 @@ impl Default for Workspace {
             sheet: Sheet::Auto,
             expanded: false,
             review: false,
+            focus: false,
+            focus_parameters: false,
         }
     }
 }

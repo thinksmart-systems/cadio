@@ -382,7 +382,7 @@ impl Workbench {
         } else {
             let doc = if rust {
                 crate::session::program::rust_edit(&tab.session, &candidate)
-                    .map(|(document, _)| document)
+                    .map(|(document, _, _)| document)
             } else {
                 cadio_model::Document::parse(&candidate).map_err(|e| e.to_string())
             };

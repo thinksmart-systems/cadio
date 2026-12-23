@@ -57,8 +57,8 @@ pub use custom_feature::{CustomFeature, CustomFeatureError, CustomFeatureRegistr
 pub use design::{Duplicate, FeatureError, FeatureId, Finding, Outcome};
 pub use dsl_tokens::{DslToken, DslTokenKind, tokenize_rust_dsl};
 pub use eval::{
-    AstBindingMap, AstOwnership, DslEvalError, EvaluatedDesign, eval_rust_dsl,
-    eval_rust_dsl_with_overrides, rewrite_ast_binding,
+    AstBindingMap, AstOwnership, DeclaredParam, DslEvalError, EvaluatedDesign, eval_rust_dsl,
+    eval_rust_dsl_with_overrides, rewrite_ast_binding, rewrite_param_literal,
 };
 pub use export::{Checked, ExportError};
 pub use interval::Interval;

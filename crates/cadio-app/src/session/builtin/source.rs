@@ -227,7 +227,7 @@ pub(super) fn apply_rust_dsl_source(
     session: &mut Session,
     source: &str,
 ) -> Result<ApplyRustDslInfo, CommandError> {
-    let (document, ownership) =
+    let (document, ownership, declared_params) =
         crate::session::program::rust_edit(session, source).map_err(CommandError::Refused)?;
     let records = document.program.len();
     let parameters = document.parameters.len();
@@ -235,7 +235,7 @@ pub(super) fn apply_rust_dsl_source(
     let ownership_entries = ownership.len();
     let mut replayed = replay_editable(registry, &document, ReplayLocation::of(session))
         .map_err(|error| CommandError::Refused(error.to_string()))?;
-    replayed.set_rust_dsl_state(Some(source.to_owned()), Some(ownership));
+    replayed.set_rust_dsl_state(Some(source.to_owned()), Some(ownership), declared_params);
     session.replace_with(replayed);
     Ok(ApplyRustDslInfo {
         records,

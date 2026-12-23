@@ -30,6 +30,7 @@ impl Session {
         self.redo.clear();
         self.document.authored_rust_source = None;
         self.document.ast_bindings = None;
+        self.document.declared_params.clear();
         if self.editing {
             self.edit_dirty = true;
         } else {
@@ -54,6 +55,7 @@ impl Session {
         if clear_authored_source {
             self.document.authored_rust_source = None;
             self.document.ast_bindings = None;
+            self.document.declared_params.clear();
         }
         if self.editing {
             self.edit_dirty = true;

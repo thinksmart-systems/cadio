@@ -25,7 +25,42 @@ impl Workbench {
     }
 
     pub(in crate::shell_nsh) fn mode_tools(&self, mode: Mode) -> bool {
-        !self.workspace.expanded && self.ribbon == "Model" && self.mode() == mode
+        !self.workspace.focus
+            && !self.workspace.expanded
+            && self.ribbon == "Model"
+            && self.mode() == mode
+    }
+
+    /// Whether the window is currently in Swiss Focus mode (`Focus | Pro`).
+    pub fn focus_mode(&self) -> bool {
+        self.workspace.focus
+    }
+
+    /// Whether the Focus-mode `PARAMETERS` drawer is currently expanded.
+    pub fn focus_parameters_open(&self) -> bool {
+        self.workspace.focus && self.workspace.focus_parameters
+    }
+
+    /// Commit a Focus-mode parameter slider edit as one atomic undo step with `.rs` write-back.
+    pub(in crate::shell_nsh) fn commit_focus_parameter(
+        &mut self,
+        name: &str,
+        start_value: f64,
+        final_value: f64,
+        used_fast_path: bool,
+    ) -> Result<(), CommandError> {
+        self.tabs[self.active]
+            .session
+            .commit_focus_parameter(
+                &self.registry,
+                name,
+                start_value,
+                final_value,
+                used_fast_path,
+            )
+            .map_err(refusal)?;
+        self.finish_fast_motion_edit(true);
+        Ok(())
     }
 
     pub(in crate::shell_nsh) fn mode(&self) -> Mode {
@@ -88,8 +123,26 @@ impl Workbench {
                 *details = !*details;
             }
             "workspace:new" if self.start => self.start = false,
+            "workspace:focus" => {
+                self.start = false;
+                ws.focus = true;
+            }
+            "workspace:pro" => {
+                self.start = false;
+                ws.focus = false;
+            }
+            "workspace:parameters" => {
+                self.start = false;
+                if ws.focus {
+                    ws.focus_parameters = !ws.focus_parameters;
+                } else {
+                    ws.focus = true;
+                    ws.focus_parameters = true;
+                }
+            }
             "workspace:model" | "workspace:code" | "workspace:review" => {
                 self.start = false;
+                ws.focus = false;
                 if !matches!(self.ribbon.as_str(), "Sketch" | "Drawing") {
                     self.ribbon = "Model".into();
                 }
