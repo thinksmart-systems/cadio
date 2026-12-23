@@ -1,11 +1,12 @@
 //! Document bar, host caption insets and file actions.
 use super::*;
 
-/// Prefer the root assembly namespace (e.g. `radial5`) when an assembly is loaded
+/// Prefer the root assembly namespace (e.g. `radial5`) or file stem when an assembly is loaded
 /// and `session.name()` still reflects the first placed part definition (`crankcase_half`).
 pub(super) fn display_document_name(session: &crate::session::Session) -> String {
     let raw = session.name();
     let mut asm_prefix: Option<&str> = None;
+    let mut multi_prefix = false;
     for feature in session.features() {
         if feature.occurrence().is_none() {
             continue;
@@ -19,13 +20,31 @@ pub(super) fn display_document_name(session: &crate::session::Session) -> String
         match asm_prefix {
             None => asm_prefix = Some(prefix),
             Some(existing) if existing == prefix => {}
-            Some(_) => return raw.to_owned(),
+            Some(_) => {
+                multi_prefix = true;
+                break;
+            }
         }
     }
-    if let Some(prefix) = asm_prefix
+    if !multi_prefix
+        && let Some(prefix) = asm_prefix
         && prefix != raw
     {
         return prefix.to_owned();
+    }
+    if let Some(stem) = session
+        .path()
+        .and_then(|p| std::path::Path::new(p).file_stem())
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        && (raw.is_empty()
+            || raw == "Untitled"
+            || session
+                .features()
+                .iter()
+                .any(|f| f.id.starts_with(&format!("{raw}/"))))
+    {
+        return stem.to_owned();
     }
     raw.to_owned()
 }

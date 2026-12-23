@@ -96,8 +96,21 @@ pub fn native_workbench(
             state, changed, camera_rev, viewport,
         ))
         .child(
-            nsh_ui_sdk::AgentPresenceOverlay::new(presence)
-                .style(crate::theme::nsh::agent_cursor_style()),
+            // Keep the top-left origin aligned with the window for targeted control reticles,
+            // while lifting the bottom edge above the status bar so fallback `Agent · <cmd>`
+            // pills never overlap the status strip.
+            view()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .right(px(0.))
+                .bottom(px(crate::theme::NATIVE_STATUS_BAR + 4.))
+                .pointer_events(nsh_core::PointerEvents::None)
+                .focusable(false)
+                .child(
+                    nsh_ui_sdk::AgentPresenceOverlay::new(presence)
+                        .style(crate::theme::nsh::agent_cursor_style()),
+                ),
         )
 }
 

@@ -297,3 +297,107 @@ fn nested_diameter_follows_the_leaf_through_save_and_rebuild() {
     reopened.call("doc.undo", json!({})).unwrap();
     assert_eq!(export(&mut reopened), original);
 }
+
+#[test]
+fn hidden_definitions_collapse_to_bottom_and_mate_bindings_separate_from_parameters() {
+    let mut app = Mounted::sized(Workbench::new(), 1440., 960.);
+    // Create a hidden definition body and two visible occurrences.
+    app.call(
+        "doc.create_body",
+        json!({"width":20.,"height":10.,"below":5.,"above":5.}),
+    )
+    .unwrap();
+    app.call("doc.set_hidden", json!({"id":"f1","hidden":true}))
+        .unwrap();
+    app.call(
+        "doc.occurrence",
+        json!({"definition":"f1","quantity":1,"x":40.}),
+    )
+    .unwrap();
+    app.call(
+        "doc.occurrence",
+        json!({"definition":"f1","quantity":1,"x":80.}),
+    )
+    .unwrap();
+
+    // Visible occurrences appear directly; hidden definition is collapsed under `tree:hidden_definitions`.
+    let occ_handle = app.handle("tree:feature:f2");
+    let hidden_group = app.handle("tree:hidden_definitions");
+    assert!(
+        occ_handle.y < hidden_group.y,
+        "visible occurrence ({}) should appear above Hidden / Definitions ({})",
+        occ_handle.y,
+        hidden_group.y
+    );
+    assert!(
+        !app.has("tree:feature:f1"),
+        "hidden definition should be collapsed by default"
+    );
+
+    // Add a user parameter, a normal feature binding, and a mate binding.
+    app.call("doc.set_parameter", json!({"name":"lift","expr":"1.4"}))
+        .unwrap();
+    app.call(
+        "doc.bind_parameter",
+        json!({"record_id":"h1","field":"width","expr":"lift * 10"}),
+    )
+    .unwrap();
+    app.call(
+        "doc.mate",
+        json!({
+            "id": "m1",
+            "parent": {"entity": "f2", "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0]},
+            "child": {"entity": "f3", "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0]},
+            "kind": {"kind": "slider", "offset": 0.0}
+        }),
+    )
+    .unwrap();
+    let mate_record_id = app
+        .state
+        .borrow()
+        .session()
+        .program()
+        .last()
+        .unwrap()
+        .id
+        .clone();
+    app.call(
+        "doc.bind_parameter",
+        json!({"record_id": mate_record_id, "field": "kind.offset", "expr": "lift * 0.5"}),
+    )
+    .unwrap();
+
+    // Feature parameter binding stays visible under PARAMETERS; mate binding is separated
+    // into its own collapsed MATE BINDINGS section.
+    assert!(app.has("inspector:parameters"));
+    assert!(app.has("binding:h1.width"));
+    assert!(app.has("inspector:mate_bindings"));
+    assert!(
+        !app.has(&format!("binding:{mate_record_id}.kind.offset")),
+        "mate binding should be collapsed inside MATE BINDINGS by default"
+    );
+}
+
+#[test]
+fn toggle_text_switches_to_code_view_and_windows_large_source_fast() {
+    let mut app = Mounted::sized(Workbench::new(), 1440., 960.);
+    app.call(
+        "doc.create_body",
+        json!({"width":20.,"height":10.,"below":5.,"above":5.}),
+    )
+    .unwrap();
+    app.call("ui.toggle_text", json!({})).unwrap();
+    assert!(
+        app.has("text:pane"),
+        "ui.toggle_text must mount the Code/Source pane"
+    );
+    assert!(
+        app.has("source:program") || app.has("source:rust"),
+        "Code/Source content must be visible after ui.toggle_text"
+    );
+    app.call("ui.toggle_text", json!({})).unwrap();
+    assert!(
+        !app.has("text:pane"),
+        "second ui.toggle_text must close the Code/Source pane"
+    );
+}

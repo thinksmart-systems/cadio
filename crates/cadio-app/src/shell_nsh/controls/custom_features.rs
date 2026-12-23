@@ -27,12 +27,31 @@ pub(super) fn tree_entries(
 
     let expanded_keys = expanded.get();
 
+    let large_tree = rows.len() > 24;
     if instances.is_empty() {
-        let (internal_operands, visible_rows): (Vec<_>, Vec<_>) =
-            rows.into_iter().partition(|r| r.internal_operand);
-        for feature in visible_rows {
-            rail = rail.child(assembly_browser::feature(w, feature));
+        let mut visible_rows = Vec::new();
+        let mut hidden_rows = Vec::new();
+        let mut internal_operands = Vec::new();
+        for row_item in rows {
+            if row_item.internal_operand {
+                internal_operands.push(row_item);
+            } else if row_item.hidden && (large_tree || row_item.group_key.is_none()) {
+                hidden_rows.push(row_item);
+            } else {
+                visible_rows.push(row_item);
+            }
         }
+        rail = append_visible_rows(w, rail, visible_rows, expanded, &expanded_keys);
+        rail = append_collapsible_group(
+            w,
+            rail,
+            hidden_rows,
+            expanded,
+            &expanded_keys,
+            "hidden_definitions",
+            "tree:hidden_definitions",
+            "Hidden / Definitions",
+        );
         rail = append_internal_operands(w, rail, internal_operands, expanded, &expanded_keys);
         return view()
             .w_full()
@@ -51,9 +70,20 @@ pub(super) fn tree_entries(
 
     // Preserve rows owned by a custom feature so suppressing the instance keeps its
     // grouped header and unsuppress toggle visible in the tree.
-    let (internal_operands, visible_rows): (Vec<_>, Vec<_>) = rows
-        .into_iter()
-        .partition(|r| r.internal_operand && !owner_of.contains_key(&r.id));
+    let mut visible_rows = Vec::new();
+    let mut hidden_rows = Vec::new();
+    let mut internal_operands = Vec::new();
+    for row_item in rows {
+        if owner_of.contains_key(&row_item.id) {
+            visible_rows.push(row_item);
+        } else if row_item.internal_operand {
+            internal_operands.push(row_item);
+        } else if row_item.hidden && (large_tree || row_item.group_key.is_none()) {
+            hidden_rows.push(row_item);
+        } else {
+            visible_rows.push(row_item);
+        }
+    }
 
     let mut member_rows: Vec<Vec<assembly_browser::FeatureRow>> = vec![Vec::new(); instances.len()];
     let mut order: Vec<Entry> = Vec::new();
@@ -242,6 +272,16 @@ pub(super) fn tree_entries(
             }
         }
     }
+    rail = append_collapsible_group(
+        w,
+        rail,
+        hidden_rows,
+        expanded,
+        &expanded_keys,
+        "hidden_definitions",
+        "tree:hidden_definitions",
+        "Hidden / Definitions",
+    );
     rail = append_internal_operands(w, rail, internal_operands, expanded, &expanded_keys);
     view()
         .w_full()
@@ -251,32 +291,158 @@ pub(super) fn tree_entries(
         .child(rail)
 }
 
-fn append_internal_operands(
+/// Order visible assembly occurrences first, and for large assemblies (>24 visible items)
+/// group occurrences sharing a part definition into collapsible part folders.
+fn append_visible_rows(
     w: Window,
     mut rail: View,
-    operands: Vec<assembly_browser::FeatureRow>,
+    visible_rows: Vec<assembly_browser::FeatureRow>,
     expanded: Signal<Vec<String>>,
     expanded_keys: &[String],
 ) -> View {
-    if operands.is_empty() {
+    let has_occurrences = visible_rows.iter().any(|r| r.group_key.is_some());
+    if visible_rows.len() <= 24 || !has_occurrences {
+        for feature in visible_rows {
+            rail = rail.child(assembly_browser::feature(w, feature));
+        }
+        return rail;
+    }
+
+    let mut groups: Vec<(String, Vec<assembly_browser::FeatureRow>)> = Vec::new();
+    let mut group_index: BTreeMap<String, usize> = BTreeMap::new();
+    let mut standalone = Vec::new();
+    for row_item in visible_rows {
+        if let Some(key) = row_item.group_key.clone() {
+            if let Some(&idx) = group_index.get(&key) {
+                groups[idx].1.push(row_item);
+            } else {
+                let idx = groups.len();
+                group_index.insert(key.clone(), idx);
+                groups.push((key, vec![row_item]));
+            }
+        } else {
+            standalone.push(row_item);
+        }
+    }
+
+    let t = w.colors();
+    for (group_name, mut members) in groups {
+        if members.len() == 1 {
+            rail = rail.child(assembly_browser::feature(w, members.remove(0)));
+            continue;
+        }
+        let key = format!("group:{group_name}");
+        let any_selected = members.iter().any(|m| m.selected);
+        let is_open = any_selected || expanded_keys.iter().any(|k| k == &key);
+        let toggle_key = key.clone();
+        let toggle = use_button_parts(ButtonPartsConfig::new(
+            format!("cadio.tree:group:{group_name}"),
+            format!(
+                "{} {group_name} ({})",
+                if is_open { "Collapse" } else { "Expand" },
+                members.len()
+            ),
+            move || {
+                let mut next = expanded.get_untracked();
+                if let Some(pos) = next.iter().position(|k| k == &toggle_key) {
+                    next.remove(pos);
+                } else {
+                    next.push(toggle_key.clone());
+                }
+                expanded.set(next);
+                Ok(())
+            },
+        ));
+        let header = pane(
+            w,
+            format!("tree:group:{group_name}"),
+            toggle.bind_trigger(
+                row()
+                    .w_full()
+                    .min_w(px(0.))
+                    .h(px(t.row_height))
+                    .px(px(4.))
+                    .gap(px(4.))
+                    .items_center()
+                    .rounded(px(t.radius_control))
+                    .cursor(Cursor::Pointer)
+                    .bg(if any_selected {
+                        crate::theme::nsh::accent_soft()
+                    } else {
+                        crate::theme::nsh::card()
+                    })
+                    .hover(|v| v.bg(crate::theme::nsh::secondary))
+                    .child(
+                        text(if is_open { "▾" } else { "▸" })
+                            .text_size(px(t.text_micro))
+                            .text_color(crate::theme::nsh::dim),
+                    )
+                    .child(
+                        text(group_name)
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(t.text_ui))
+                            .text_color(crate::theme::nsh::foreground),
+                    )
+                    .child(
+                        text(format!("×{}", members.len()))
+                            .flex_shrink_0()
+                            .tabular_nums()
+                            .text_size(px(t.text_micro))
+                            .text_color(crate::theme::nsh::dim),
+                    ),
+            ),
+        );
+        rail = rail.child(header);
+        if is_open {
+            let mut child_rail = col()
+                .w_full()
+                .min_w(px(0.))
+                .pl(px(5.))
+                .border_l(px(1.))
+                .border_color(crate::theme::nsh::border);
+            for member in members {
+                child_rail = child_rail.child(assembly_browser::feature(w, member));
+            }
+            rail = rail.child(view().w_full().min_w(px(0.)).pl(px(10.)).child(child_rail));
+        }
+    }
+    for feature in standalone {
+        rail = rail.child(assembly_browser::feature(w, feature));
+    }
+    rail
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_collapsible_group(
+    w: Window,
+    mut rail: View,
+    items: Vec<assembly_browser::FeatureRow>,
+    expanded: Signal<Vec<String>>,
+    expanded_keys: &[String],
+    expand_key: &'static str,
+    handle_name: &'static str,
+    title: &'static str,
+) -> View {
+    if items.is_empty() {
         return rail;
     }
     let t = w.colors();
-    const KEY: &str = "internal_operands";
-    let is_open = expanded_keys.iter().any(|k| k == KEY);
+    let is_open = expanded_keys.iter().any(|k| k == expand_key);
     let toggle = use_button_parts(ButtonPartsConfig::new(
-        "cadio.tree:internal_operands:toggle",
+        format!("cadio.{handle_name}:toggle"),
         if is_open {
-            "Hide internal operands"
+            format!("Hide {title}")
         } else {
-            "Show internal operands"
+            format!("Show {title}")
         },
         move || {
             let mut next = expanded.get_untracked();
-            if let Some(pos) = next.iter().position(|k| k == KEY) {
+            if let Some(pos) = next.iter().position(|k| k == expand_key) {
                 next.remove(pos);
             } else {
-                next.push(KEY.to_owned());
+                next.push(expand_key.to_owned());
             }
             expanded.set(next);
             Ok(())
@@ -284,7 +450,7 @@ fn append_internal_operands(
     ));
     let header = pane(
         w,
-        "tree:internal_operands",
+        handle_name,
         toggle.bind_trigger(
             row()
                 .w_full()
@@ -301,7 +467,7 @@ fn append_internal_operands(
                         .text_color(crate::theme::nsh::dim),
                 )
                 .child(
-                    text(format!("Internal operands ({})", operands.len()))
+                    text(format!("{title} ({})", items.len()))
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
@@ -312,11 +478,30 @@ fn append_internal_operands(
     );
     rail = rail.child(header);
     if is_open {
-        for feature in operands {
+        for feature in items {
             rail = rail.child(assembly_browser::feature(w, feature));
         }
     }
     rail
+}
+
+fn append_internal_operands(
+    w: Window,
+    rail: View,
+    operands: Vec<assembly_browser::FeatureRow>,
+    expanded: Signal<Vec<String>>,
+    expanded_keys: &[String],
+) -> View {
+    append_collapsible_group(
+        w,
+        rail,
+        operands,
+        expanded,
+        expanded_keys,
+        "internal_operands",
+        "tree:internal_operands",
+        "Internal operands",
+    )
 }
 
 enum Entry {

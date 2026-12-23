@@ -249,17 +249,25 @@ fn heading(w: Window, title: &str, detail: &str) -> View {
 pub(super) fn pair(w: Window, label: &str, value: String) -> View {
     let t = w.colors();
     row()
+        .w_full()
+        .min_w(px(0.))
+        .overflow_hidden()
+        .gap(px(6.))
         .px(px(5.))
         .h(px(t.row_height - 2.))
         .child(
             text(label.to_owned())
                 .text_size(px(t.text_body))
                 .text_color(crate::theme::nsh::dim)
-                .flex_1(),
+                .flex_1()
+                .min_w(px(0.))
+                .truncate(),
         )
         .child(
             text(value)
+                .flex_shrink_0()
                 .font_family("monospace")
+                .tabular_nums()
                 .text_size(px(t.text_caption))
                 .text_color(crate::theme::nsh::foreground),
         )
@@ -361,7 +369,8 @@ pub(super) fn tree(w: Window) -> View {
         if d.features().iter().any(|f| f.occurrence().is_some()) {
             list = list.child(heading(w, "Bill of materials", ""));
             for r in d.bom() {
-                list = list.child(pair(w, &r.name, format!("× {}", r.quantity)))
+                let name = assembly_browser::clean_display_name(&r.name, &r.definition);
+                list = list.child(pair(w, &name, format!("× {}", r.quantity)))
             }
         }
         list.child(heading(w, "Source", ""))

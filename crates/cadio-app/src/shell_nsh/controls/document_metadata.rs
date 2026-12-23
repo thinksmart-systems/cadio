@@ -2,22 +2,26 @@
 use super::*;
 
 pub(super) fn panel(w: Window) -> impl IntoElement {
+    let mate_bindings_open = signal(false);
     let model = computed(move || {
         w.changed.get();
         w.read(|s| {
             let d = s.session();
+            let mate_ids: std::collections::BTreeSet<String> =
+                d.mates().iter().map(|m| m.id.clone()).collect();
             (
                 d.parameters().clone(),
                 d.evaluated_parameters().clone(),
                 d.configurations().keys().cloned().collect::<Vec<_>>(),
                 d.active_configuration().unwrap_or("base").to_owned(),
                 d.bindings().clone(),
+                mate_ids,
                 d.selected_body_inputs(),
             )
         })
     });
     dynamic(move || {
-        let (parameters, evaluated, configs, active, bindings, selected) = model.get();
+        let (parameters, evaluated, configs, active, bindings, mate_ids, selected) = model.get();
         let t = w.colors();
         let title = |label| {
             text(label)
@@ -114,18 +118,87 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 .is_some_and(|(_, inputs)| inputs.contains(&n));
             list = list.child(parameter(w, n, expr, value, input));
         }
+        let mut feature_bindings = Vec::new();
+        let mut mate_bindings = Vec::new();
         for (target, expr) in bindings {
-            if let Some((_, key)) = target.split_once('.') {
-                list = list.child(pane(
-                    w,
-                    format!("binding:{target}"),
-                    view()
-                        .h(px(t.row_height - 3.))
-                        .child(caption(format!("{key} = {expr}"))),
-                ));
+            if let Some((record, key)) = target.split_once('.') {
+                let record = record.to_owned();
+                let key = key.to_owned();
+                if mate_ids.contains(&record) || key.starts_with("kind.") {
+                    mate_bindings.push((target, record, key, expr));
+                } else {
+                    feature_bindings.push((target, key, expr));
+                }
             }
         }
-        panel.child(pane(w, "inspector:parameters", list))
+        for (target, key, expr) in feature_bindings {
+            let line = format!("{key} = {expr}");
+            list = list.child(pane(
+                w,
+                format!("binding:{target}"),
+                view()
+                    .h(px(t.row_height - 3.))
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .tooltip(tooltip_text(t, line.clone()))
+                    .child(caption(line)),
+            ));
+        }
+        panel = panel.child(pane(w, "inspector:parameters", list));
+        if !mate_bindings.is_empty() {
+            let open = mate_bindings_open.get();
+            let toggle = use_button_parts(ButtonPartsConfig::new(
+                "cadio.inspector:mate_bindings:toggle",
+                if open {
+                    "Collapse mate bindings"
+                } else {
+                    "Expand mate bindings"
+                },
+                move || {
+                    mate_bindings_open.set(!mate_bindings_open.get_untracked());
+                    Ok(())
+                },
+            ));
+            let mut mates_section = col()
+                .gap(px(2.))
+                .pt(px(5.))
+                .border_t(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .child(
+                    toggle.bind_trigger(
+                        row()
+                            .h(px(t.row_height))
+                            .gap(px(4.))
+                            .cursor(Cursor::Pointer)
+                            .hover(|v| v.bg(crate::theme::nsh::secondary))
+                            .child(
+                                text(if open { "▾" } else { "▸" })
+                                    .text_size(px(t.text_micro))
+                                    .text_color(crate::theme::nsh::dim),
+                            )
+                            .child(title("MATE BINDINGS"))
+                            .child(caption(mate_bindings.len().to_string())),
+                    ),
+                );
+            if open {
+                for (target, record, key, expr) in mate_bindings {
+                    let short_key = key.strip_prefix("kind.").unwrap_or(&key);
+                    let line = format!("{record}.{short_key} = {expr}");
+                    mates_section = mates_section.child(pane(
+                        w,
+                        format!("binding:{target}"),
+                        view()
+                            .h(px(t.row_height - 3.))
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .tooltip(tooltip_text(t, line.clone()))
+                            .child(caption(line)),
+                    ));
+                }
+            }
+            panel = panel.child(pane(w, "inspector:mate_bindings", mates_section));
+        }
+        panel
     })
 }
 

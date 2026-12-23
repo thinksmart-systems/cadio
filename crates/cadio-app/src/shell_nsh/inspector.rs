@@ -373,16 +373,117 @@ pub(super) fn history(w: Window) -> impl IntoElement {
         if at == 0 {
             chips = chips.child(rollback_marker());
         }
-        for (raw_idx, id, name, _badge, icon, selected, bore, bore_active) in features.iter() {
-            let i = *raw_idx;
-            let picked = *selected && !*bore_active;
-            let rolled_back = i >= at;
-            let chip_label = name
-                .rsplit('/')
+        let chip_label_for = |name: &str| -> String {
+            name.rsplit('/')
                 .next()
                 .filter(|s| !s.is_empty())
-                .unwrap_or(name.as_str())
-                .to_owned();
+                .unwrap_or(name)
+                .to_owned()
+        };
+        // For large assemblies (>40 features), coalesce consecutive identical chip labels
+        // on the same side of the rollback marker and window around the active focus so
+        // the timeline stays legible and responsive without repeating hundreds of chips.
+        struct HistoryChip<'a> {
+            raw_idx: usize,
+            id: &'a str,
+            name: &'a str,
+            label: String,
+            count: usize,
+            icon: CadioIcon,
+            selected: bool,
+            bore: Option<usize>,
+            bore_active: bool,
+            rolled_back: bool,
+            ends_at_rollback: bool,
+        }
+        let coalesce = features.len() > 40;
+        let mut entries: Vec<HistoryChip<'_>> = Vec::with_capacity(features.len().min(64));
+        for (raw_idx, id, name, _badge, icon, selected, bore, bore_active) in features.iter() {
+            let i = *raw_idx;
+            let rolled_back = i >= at;
+            let label = chip_label_for(name);
+            let ends_at_rollback = i + 1 == at;
+            let can_merge = coalesce
+                && !*selected
+                && bore.is_none()
+                && !*bore_active
+                && entries.last().is_some_and(|prev| {
+                    !prev.selected
+                        && prev.bore.is_none()
+                        && !prev.bore_active
+                        && prev.rolled_back == rolled_back
+                        && !prev.ends_at_rollback
+                        && prev.label == label
+                });
+            if can_merge {
+                if let Some(prev) = entries.last_mut() {
+                    prev.raw_idx = i;
+                    prev.id = id.as_str();
+                    prev.name = name.as_str();
+                    prev.count += 1;
+                    prev.ends_at_rollback = ends_at_rollback;
+                }
+            } else {
+                entries.push(HistoryChip {
+                    raw_idx: i,
+                    id: id.as_str(),
+                    name: name.as_str(),
+                    label,
+                    count: 1,
+                    icon: *icon,
+                    selected: *selected,
+                    bore: *bore,
+                    bore_active: *bore_active,
+                    rolled_back,
+                    ends_at_rollback,
+                });
+            }
+        }
+        const MAX_VISIBLE_CHIPS: usize = 60;
+        let (window_start, window_end) = if entries.len() > MAX_VISIBLE_CHIPS {
+            let focus = entries
+                .iter()
+                .position(|e| e.selected)
+                .or_else(|| entries.iter().position(|e| e.ends_at_rollback))
+                .unwrap_or_else(|| entries.len().saturating_sub(1));
+            let half = MAX_VISIBLE_CHIPS / 2;
+            let start = focus
+                .saturating_sub(half)
+                .min(entries.len() - MAX_VISIBLE_CHIPS);
+            (start, start + MAX_VISIBLE_CHIPS)
+        } else {
+            (0, entries.len())
+        };
+        let overflow_pill = |count: usize, title: &str| {
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_shrink_0()
+                .h(px(t.history_chip_height))
+                .px(px(6.))
+                .rounded(px(t.radius_control))
+                .bg(crate::theme::nsh::muted)
+                .child(
+                    text(format!("+{count} {title}"))
+                        .tabular_nums()
+                        .text_size(px(t.text_micro))
+                        .text_color(crate::theme::nsh::muted_foreground),
+                )
+        };
+        if window_start > 0 {
+            let omitted: usize = entries[..window_start].iter().map(|e| e.count).sum();
+            chips = chips.child(overflow_pill(omitted, "earlier"));
+        }
+        for entry in &entries[window_start..window_end] {
+            let i = entry.raw_idx;
+            let picked = entry.selected && !entry.bore_active;
+            let rolled_back = entry.rolled_back;
+            let chip_label = if entry.count > 1 {
+                format!("{} ×{}", entry.label, entry.count)
+            } else {
+                entry.label.clone()
+            };
             type TokenColor = fn() -> AdaptiveColor;
             let (background, ink): (TokenColor, TokenColor) = if rolled_back {
                 (
@@ -414,7 +515,7 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 .rounded(px(t.radius_control))
                 .bg(background)
                 .hover(move |v| v.bg(crate::theme::nsh::pressed))
-                .child(glyph(&t, *icon, picked, 13.))
+                .child(glyph(&t, entry.icon, picked, 13.))
                 .child(
                     text(chip_label)
                         .flex_1()
@@ -425,22 +526,22 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 );
             chips = chips.child(super::parameters::feature_button(
                 w,
-                id,
+                entry.id,
                 Some(i + 1),
-                name.clone(),
+                entry.name.to_owned(),
                 body,
             ));
-            if let Some(face) = bore.filter(|_| !rolled_back) {
-                let bore_active = *bore_active;
+            if let Some(face) = entry.bore.filter(|_| !rolled_back) {
+                let bore_active = entry.bore_active;
                 chips = chips
                     .child(view().w(px(12.)).h(px(1.)).bg(crate::theme::nsh::border))
                     .child(
                         button(
                             w,
-                            format!("operation:bore:{id}"),
+                            format!("operation:bore:{}", entry.id),
                             "Bore",
                             "select.face",
-                            json!({"entity":id,"index":face}),
+                            json!({"entity":entry.id,"index":face}),
                         )
                         .h(px(t.history_chip_height))
                         .border_b(px(2.))
@@ -453,9 +554,13 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                         }),
                     );
             }
-            if i + 1 == at {
+            if entry.ends_at_rollback {
                 chips = chips.child(rollback_marker());
             }
+        }
+        if window_end < entries.len() {
+            let omitted: usize = entries[window_end..].iter().map(|e| e.count).sum();
+            chips = chips.child(overflow_pill(omitted, "more"));
         }
         let transport = view()
             .flex()
@@ -501,13 +606,22 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 .border_t(px(1.))
                 .border_color(crate::theme::nsh::border)
                 .bg(crate::theme::nsh::card)
-                .child(scroll().horizontal().flex_1().min_w_0().child(chips))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .overflow_hidden()
+                        .pr(px(4.))
+                        .child(scroll().horizontal().w_full().h_full().child(chips)),
+                )
                 .child(
                     text(if features.is_empty() {
                         "0".into()
                     } else {
                         format!("{logical_at}/{}", features.len())
                     })
+                    .flex_shrink_0()
                     .tabular_nums()
                     .text_size(px(t.text_micro))
                     .text_color(crate::theme::nsh::secondary_foreground)
@@ -516,7 +630,7 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                     .rounded(px(t.radius_chip))
                     .bg(crate::theme::nsh::secondary),
                 )
-                .child(transport),
+                .child(transport.flex_shrink_0()),
         )
     })
 }
