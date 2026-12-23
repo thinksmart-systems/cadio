@@ -325,9 +325,19 @@ impl Workbench {
         Ok(())
     }
     pub(in crate::shell_nsh) fn cancel_gizmo(&mut self) -> bool {
-        let g = &mut self.tabs[self.active].gizmo;
-        let active =
-            g.drag.take().is_some() | g.inline.take().is_some() | g.preview.take().is_some();
+        let tab = &mut self.tabs[self.active];
+        let joint_drag = tab.gizmo.joint.drag.take();
+        if let Some(drag) = &joint_drag
+            && drag.edit_started
+        {
+            tab.session.end_edit();
+        }
+        tab.gizmo.joint.hover = false;
+        let g = &mut tab.gizmo;
+        let active = joint_drag.is_some()
+            | g.drag.take().is_some()
+            | g.inline.take().is_some()
+            | g.preview.take().is_some();
         g.hover = None;
         g.error = None;
         if active {

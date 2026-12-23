@@ -1392,4 +1392,66 @@ mod tests {
             "configuration-overridden joint parameter must not silently mutate base parameter"
         );
     }
+
+    #[test]
+    fn undo_during_active_joint_drag_ends_edit_and_restores_pre_drag_pose() {
+        let (mut wb, _base, carriage) = create_slider_workbench();
+        wb.call("select.entity", json!({"entity": carriage}))
+            .expect("select carriage");
+        let joint = active_joint(&wb).expect("slider joint");
+        let cam = *wb.session().view().camera();
+        let vp = wb.session().view().viewport();
+        let wpp = m::world_per_px_at(&cam, vp, joint.origin).expect("wpp");
+        let start = cam
+            .project(joint.origin + joint.axis * (JOINT_ARROW_PX * 0.5 * wpp), vp)
+            .expect("start")
+            .screen;
+        let moved = cam
+            .project(
+                joint.origin + joint.axis * (JOINT_ARROW_PX * 0.5 * wpp + 6.0),
+                vp,
+            )
+            .expect("moved")
+            .screen;
+        let after = cam
+            .project(
+                joint.origin + joint.axis * (JOINT_ARROW_PX * 0.5 * wpp + 12.0),
+                vp,
+            )
+            .expect("after")
+            .screen;
+
+        let initial_undo = wb.session().undo_depth();
+        assert!(wb.begin_joint_drag_at([start.x, start.y]));
+        wb.move_joint_drag([moved.x, moved.y], true).expect("drag");
+        assert!(wb.joint_drag_active());
+
+        // Pressing Cmd+Z before mouse release must end the active drag cleanly and restore 12.0.
+        wb.call("doc.undo", json!({})).expect("mid-drag undo");
+        assert!(!wb.joint_drag_active());
+        assert_eq!(wb.session().undo_depth(), initial_undo);
+        assert_eq!(wb.session().redo_depth(), 1);
+        let restored_x = wb
+            .session()
+            .solved_mates()
+            .unwrap()
+            .placement(&carriage)
+            .unwrap()
+            .x;
+        assert!((restored_x - 12.0).abs() < 1e-3);
+
+        // Subsequent mouse moves before mouse release must be no-ops and preserve redo.
+        wb.move_joint_drag([after.x, after.y], true)
+            .expect("post-undo move is no-op");
+        wb.end_joint_drag().expect("post-undo release is no-op");
+        assert_eq!(wb.session().redo_depth(), 1);
+        let still_x = wb
+            .session()
+            .solved_mates()
+            .unwrap()
+            .placement(&carriage)
+            .unwrap()
+            .x;
+        assert!((still_x - 12.0).abs() < 1e-3);
+    }
 }
