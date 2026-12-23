@@ -340,15 +340,14 @@ fn literal(w: Window, id: String, tok: Literal) -> View {
     )
 }
 
-fn lines(w: Window, page_start: Signal<usize>, consumed_jump: Signal<Option<usize>>) -> View {
+fn lines(w: Window, page_start: Signal<usize>) -> View {
     let t = w.colors();
     let rust = w.read(|s| s.source().mode == SourceMode::Rust);
     let editor = element_ref();
     let anchor = editor;
     let jump = w.read(|s| s.source().line);
-    let active_jump = jump.filter(|&n| consumed_jump.get_untracked() != Some(n));
     let current_start = page_start.get();
-    let windowed = w.read(|s| windowed_rows(s, current_start, active_jump));
+    let windowed = w.read(|s| windowed_rows(s, current_start, jump));
     let total_lines = windowed.total_lines;
     let start_idx = windowed.start_idx;
     let end_idx = windowed.end_idx;
@@ -426,7 +425,7 @@ fn lines(w: Window, page_start: Signal<usize>, consumed_jump: Signal<Option<usiz
         v = if !has_tools {
             v.child(label)
         } else if rust {
-            if active_jump.is_some_and(|n| n > line) {
+            if jump.is_some_and(|n| n > line) {
                 preceding_tools += 1;
             }
             view()
@@ -454,7 +453,7 @@ fn lines(w: Window, page_start: Signal<usize>, consumed_jump: Signal<Option<usiz
         .flex_1()
         .min_h(px(0.))
         .on_layout(move |_: &Bounds<Points>| {
-            if let Some(n) = active_jump {
+            if let Some(n) = jump {
                 let rel = n.saturating_sub(1).saturating_sub(start_idx);
                 anchor.scroll_to(
                     point(
@@ -553,7 +552,7 @@ fn lines(w: Window, page_start: Signal<usize>, consumed_jump: Signal<Option<usiz
                 .child(
                     local_button(w, "source:page:prev", "Prev", move || {
                         if has_prev {
-                            consumed_jump.set(jump);
+                            w.clear_source_jump();
                             page_start.set(prev_start);
                         }
                     })
@@ -562,7 +561,7 @@ fn lines(w: Window, page_start: Signal<usize>, consumed_jump: Signal<Option<usiz
                 .child(
                     local_button(w, "source:page:next", "Next", move || {
                         if has_next {
-                            consumed_jump.set(jump);
+                            w.clear_source_jump();
                             page_start.set(next_start);
                         }
                     })
@@ -852,7 +851,6 @@ pub(super) fn panel(w: Window) -> View {
             }
         }));
     let page_start = signal(0usize);
-    let consumed_jump = signal(None::<usize>);
     let editors = dynamic(move || {
         let (mode, edit, _, _) = layout.get();
         let mut r = view().flex().flex_row().w_full().flex_1().min_h(px(0.));
@@ -901,7 +899,7 @@ pub(super) fn panel(w: Window) -> View {
         if !edit {
             r = r.child(dynamic(move || {
                 row_key.get();
-                lines(w, page_start, consumed_jump)
+                lines(w, page_start)
             }));
         }
         r
