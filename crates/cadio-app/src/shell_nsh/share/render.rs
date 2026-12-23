@@ -147,6 +147,7 @@ pub struct ShareSnapshot {
     pub section: SectionPlane,
     pub isolated: Option<String>,
     pub explode: f32,
+    pub rollback: usize,
     pub(crate) motion_target: Option<MotionTarget>,
 }
 
@@ -190,6 +191,7 @@ impl ShareSnapshot {
             section,
             isolated: view.isolated().map(str::to_owned),
             explode: view.explode(),
+            rollback: session.rollback(),
             motion_target,
         }
     }
@@ -613,6 +615,7 @@ fn render_motion_sweep_gif(
     })?;
     shadow.view_mut().set_isolated(snapshot.isolated.clone());
     shadow.view_mut().set_explode(snapshot.explode);
+    shadow.set_rollback(snapshot.rollback);
 
     let ui = UiSnapshot::default();
     let (start, end) = sweep_range_for_target(target);
@@ -658,6 +661,7 @@ fn render_motion_sweep_gif(
                     })?;
             }
         }
+        shadow.set_rollback(snapshot.rollback);
         if let Some(frame_bounds) = shadow.scene_bounds() {
             union_bounds = Some(match union_bounds {
                 Some(acc) => acc.union(frame_bounds),
