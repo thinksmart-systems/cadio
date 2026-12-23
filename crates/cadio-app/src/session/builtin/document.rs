@@ -455,6 +455,13 @@ pub(super) fn files(commands: &mut Vec<Command>) {
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
                 let contents = if is_rust_path {
                     let document = crate::session::program::save(ctx.session);
+                    if !document.configurations.is_empty()
+                        || document.active_configuration.is_some()
+                    {
+                        return Err(CommandError::Refused(format!(
+                            "cannot save {path} as Rust DSL without losing named configurations; save as .cadio instead"
+                        )));
+                    }
                     if let Some(authored) = ctx.session.authored_rust_source() {
                         let eval_materials = cadio_design::eval_rust_dsl(authored)
                             .ok()
