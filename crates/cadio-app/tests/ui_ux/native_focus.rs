@@ -215,3 +215,68 @@ pub fn rig() -> Assembly {
     assert!(!a.state.borrow().focus_parameters_open());
     assert!(!a.has("focus:parameters_drawer"));
 }
+
+#[test]
+fn focus_mode_suppresses_agent_dock_and_replays_structural_integer_params() {
+    let source = r#"use cadio_design::prelude::*;
+
+#[param(range = 1..=6)]
+const rib_count: usize = 2;
+
+pub fn flange() -> Part {
+    let mut part = Part::new("flange").cylinder("body", 15.0.mm(), 6.0.mm());
+    for i in 0..rib_count {
+        part = part.box_(&format!("rib_{i}"), 3.0.mm(), 3.0.mm(), 2.0.mm(), 2.0.mm());
+    }
+    part
+}
+"#;
+
+    let mut a = Mounted::sized(Workbench::new(), 1440., 900.);
+    a.call("doc.apply_rust_dsl", json!({"source": source}))
+        .unwrap();
+    // Open Agent dock in Pro mode before switching to Focus.
+    a.call("ui.toggle_agent", json!({})).unwrap();
+    assert!(a.has("agent:journal"));
+
+    // Switching to Focus must suppress the Agent dock while preserving `agent_open` for Pro.
+    a.click("workspace:focus");
+    assert!(!a.has("agent:journal"));
+    assert!(!a.has("panel:properties"));
+    let vp = a.handle("viewport");
+    assert!(
+        vp.width >= 1438.,
+        "Focus viewport must remain full-bleed even when Agent was open: {vp:?}"
+    );
+
+    // Structural integer parameter controlling a loop must NOT claim placement-only fast path,
+    // and committing it must actually rebuild the topology (2 ribs -> 4 ribs).
+    let initial_features = a.state.borrow().session().features().len();
+    let fast = a
+        .state
+        .borrow_mut()
+        .session_mut()
+        .try_set_focus_parameter_preview("rib_count", 4.0)
+        .expect("preview returns Ok(false) for integer param");
+    assert!(!fast, "integer loop parameter must not use fast path");
+
+    let undo_before = a.state.borrow().session().undo_depth();
+    {
+        let registry = cadio_app::session::Registry::new(cadio_app::session::builtin::builtin());
+        a.state
+            .borrow_mut()
+            .session_mut()
+            .commit_focus_parameter(&registry, "rib_count", 2.0, 4.0, true)
+            .expect("structural integer param replays cleanly even if caller passed fast=true");
+    }
+    assert_eq!(a.state.borrow().session().undo_depth(), undo_before + 1);
+    assert_eq!(
+        a.state.borrow().session().features().len(),
+        initial_features + 2,
+        "replaying rib_count=4 must add 2 ribs to the model"
+    );
+
+    // Returning to Pro restores the Agent dock untouched.
+    a.click("workspace:pro");
+    assert!(a.has("agent:journal"));
+}

@@ -281,6 +281,11 @@ const bore: Length = 21.0.mm();
 #[param(range = 1..=8)]
 const rib_count: usize = 4;
 
+const BASE_COUNT: usize = 4;
+
+#[param(range = 1..=8)]
+const alias_count: usize = BASE_COUNT;
+
 #[param(range = 5.0..=25.0)]
 const radius: Length = bore / 2.0;
 
@@ -294,7 +299,7 @@ pub fn flange() -> Part {
 }
 "#;
         let eval = eval_rust_dsl(source).expect("valid parametric design");
-        assert_eq!(eval.declared_params.len(), 4);
+        assert_eq!(eval.declared_params.len(), 5);
 
         assert_eq!(eval.declared_params[0].name, "crank_deg");
         assert_eq!(eval.declared_params[0].value, 45.0);
@@ -312,10 +317,18 @@ pub fn flange() -> Part {
         assert!(eval.declared_params[2].is_integer);
         assert!(eval.declared_params[2].ownership.is_writable());
 
-        assert_eq!(eval.declared_params[3].name, "radius");
+        assert_eq!(eval.declared_params[3].name, "alias_count");
+        assert!(eval.declared_params[3].is_integer);
         assert!(!eval.declared_params[3].ownership.is_writable());
         assert!(matches!(
             eval.declared_params[3].ownership,
+            AstOwnership::FormulaLocked { .. }
+        ));
+
+        assert_eq!(eval.declared_params[4].name, "radius");
+        assert!(!eval.declared_params[4].ownership.is_writable());
+        assert!(matches!(
+            eval.declared_params[4].ownership,
             AstOwnership::FormulaLocked { .. }
         ));
 
@@ -333,7 +346,15 @@ pub fn flange() -> Part {
         assert_eq!(reeval.declared_params[0].value, 142.5);
         assert_eq!(reeval.declared_params[1].value, 24.0);
         assert_eq!(reeval.declared_params[2].value, 6.0);
-        assert_eq!(reeval.declared_params[3].value, 12.0);
+        assert_eq!(reeval.declared_params[3].value, 4.0);
+        assert_eq!(reeval.declared_params[4].value, 12.0);
+
+        let alias_err = rewrite_param_literal(source, "alias_count", 6.0)
+            .expect_err("integer alias param must be formula-locked");
+        assert!(
+            matches!(alias_err, EditError::FormulaLocked { .. }),
+            "got {alias_err:?}"
+        );
 
         let err = rewrite_param_literal(source, "radius", 15.0)
             .expect_err("formula-locked param must be refused");

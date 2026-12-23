@@ -13,11 +13,22 @@ impl Session {
     /// Attempts `try_set_motion_parameter` without pushing an undo checkpoint while preserving
     /// `authored_rust_source`, `ast_bindings`, and `declared_params` so release can write back
     /// the `.rs` literal and commit a single atomic undo step.
+    ///
+    /// Returns `Ok(false)` immediately for integer `#[param]` constants (which can control loops
+    /// or structural counts) so they always commit via full DSL replay.
     pub fn try_set_focus_parameter_preview(
         &mut self,
         name: &str,
         value: f64,
     ) -> Result<bool, String> {
+        if self
+            .document
+            .declared_params
+            .iter()
+            .any(|p| p.name == name && p.is_integer)
+        {
+            return Ok(false);
+        }
         let saved_source = self.document.authored_rust_source.clone();
         let saved_bindings = self.document.ast_bindings.clone();
         let saved_declared = self.document.declared_params.clone();
@@ -50,10 +61,15 @@ impl Session {
             return Ok(());
         }
 
-        let has_declared_param = self.document.declared_params.iter().any(|p| p.name == name);
+        let declared_param = self
+            .document
+            .declared_params
+            .iter()
+            .find(|p| p.name == name)
+            .cloned();
 
         if let Some(source) = self.document.authored_rust_source.clone()
-            && has_declared_param
+            && let Some(param) = declared_param
         {
             let rewritten = match cadio_design::rewrite_param_literal(&source, name, final_value) {
                 Ok(edited) => edited,
@@ -65,23 +81,28 @@ impl Session {
                 }
             };
 
-            if used_fast_path {
-                // Restore pre-drag pose in-place, record exactly one undo checkpoint capturing
-                // both pre-drag pose and original `.rs` source, then re-apply final pose +
-                // updated `.rs` metadata without triggering a B-Rep rebuild.
-                let _ = self.try_set_focus_parameter_preview(name, start_value)?;
-                self.checkpoint_preserving_authored_source();
+            if used_fast_path && !param.is_integer {
                 let evaluated =
                     cadio_design::eval_rust_dsl(&rewritten).map_err(|err| err.to_string())?;
-                self.try_set_focus_parameter_preview(name, final_value)?;
-                self.set_rust_dsl_state(
-                    Some(rewritten),
-                    Some(evaluated.bindings),
-                    evaluated.declared_params,
-                );
-                return Ok(());
+                if is_placement_only_program_delta(&self.program, &evaluated.document.program) {
+                    // Restore pre-drag pose in-place, record exactly one undo checkpoint capturing
+                    // both pre-drag pose and original `.rs` source, then re-apply final pose +
+                    // updated `.rs` metadata without triggering a B-Rep rebuild.
+                    let _ = self.try_set_focus_parameter_preview(name, start_value)?;
+                    self.checkpoint_preserving_authored_source();
+                    self.try_set_focus_parameter_preview(name, final_value)?;
+                    self.set_rust_dsl_state(
+                        Some(rewritten),
+                        Some(evaluated.bindings),
+                        evaluated.declared_params,
+                    );
+                    return Ok(());
+                }
             }
 
+            if used_fast_path {
+                let _ = self.try_set_focus_parameter_preview(name, start_value);
+            }
             let (document, ownership, declared_params) = program::rust_edit(self, &rewritten)?;
             let mut replayed =
                 program::replay_editable(registry, &document, program::ReplayLocation::of(self))
@@ -101,4 +122,25 @@ impl Session {
         self.set_parameter(registry, name, &format!("{final_value:.4}"))
             .map(|_| ())
     }
+}
+
+/// Returns `true` only when `next` has the exact same program structure as `current` and every
+/// differing record is a placement/mate update (`doc.place`, `doc.mate`, `doc.set_mate_value`).
+fn is_placement_only_program_delta(
+    current: &[cadio_model::Record],
+    next: &[cadio_model::Record],
+) -> bool {
+    use cadio_model::commands::{MATE, SET_MATE_VALUE};
+    if current.len() != next.len() {
+        return false;
+    }
+    current.iter().zip(next.iter()).all(|(old, new)| {
+        if old.id != new.id || old.command != new.command {
+            return false;
+        }
+        if old.params == new.params {
+            return true;
+        }
+        matches!(old.command.as_str(), "doc.place" | MATE | SET_MATE_VALUE)
+    })
 }

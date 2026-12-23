@@ -1082,6 +1082,9 @@ pub(super) fn workbench_with_camera(
         dock_override,
     );
     let side = computed(move || {
+        if focus_mode.get() {
+            return dock::Side::Closed;
+        }
         dock::resolve_side(dock::DockInputs {
             side_open: side_open.get(),
             diff_open: diff_open.get(),

@@ -861,7 +861,7 @@ impl<'a> EvalCtx<'a> {
                             expr: self.source.slice(item.expr.span()).trim().to_owned(),
                             value: *value as f64,
                         }
-                    } else if *is_literal {
+                    } else if *is_literal && is_direct_int_literal_expr(&item.expr) {
                         AstOwnership::SingleVar {
                             name: name.clone(),
                             def_line: *span_line,
@@ -1309,6 +1309,22 @@ fn classify_return_type(
             ty.span(),
             format!("unsupported function return type `{other}`; expected `Part` or `Assembly`"),
         )),
+    }
+}
+
+fn is_direct_int_literal_expr(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(_),
+            ..
+        }) => true,
+        syn::Expr::Unary(syn::ExprUnary {
+            op: syn::UnOp::Neg(_),
+            expr: inner,
+            ..
+        }) => is_direct_int_literal_expr(inner),
+        syn::Expr::Group(group) => is_direct_int_literal_expr(&group.expr),
+        _ => false,
     }
 }
 
