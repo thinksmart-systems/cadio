@@ -16,7 +16,8 @@ use serde_json::json;
 
 use crate::session::{
     CaptureStyle, Registry, SectionAxis, SectionPlane, Session, UiSnapshot,
-    rebuild::{RebuildError, RebuildSink, replay_document_cancellable},
+    program::ReplayLocation,
+    rebuild::{RebuildError, RebuildSink, replay_document_cancellable_with_prior_scope},
 };
 
 use super::super::motion_bar::{MotionKind, MotionTarget, collect_targets};
@@ -137,6 +138,7 @@ pub struct SharePresetRow {
 pub struct ShareSnapshot {
     pub document_name: String,
     pub document: cadio_model::Document,
+    pub location: ReplayLocation,
     pub scene: Vec<SceneEntity>,
     pub bounds: Option<Bounds>,
     pub camera: CameraState,
@@ -179,6 +181,7 @@ impl ShareSnapshot {
         Self {
             document_name: sanitize_stem(session.name()),
             document: crate::session::program::save(session),
+            location: ReplayLocation::of(session),
             scene: session.scene(),
             bounds: session.scene_bounds(),
             camera: *session.view().camera(),
@@ -596,13 +599,18 @@ fn render_motion_sweep_gif(
     });
     let registry = Registry::new(crate::session::builtin::builtin());
     let sink = RebuildSink::new_for_test(0, cancel.clone());
-    let mut shadow =
-        replay_document_cancellable(&registry, &snapshot.document, &sink, 0).map_err(|err| {
-            match err {
-                RebuildError::Cancelled { .. } => ShareError::Cancelled,
-                other => ShareError::Failed(format!("shadow replay failed: {other}")),
-            }
-        })?;
+    let mut shadow = replay_document_cancellable_with_prior_scope(
+        &registry,
+        &snapshot.document,
+        &sink,
+        0,
+        None,
+        snapshot.location.clone(),
+    )
+    .map_err(|err| match err {
+        RebuildError::Cancelled { .. } => ShareError::Cancelled,
+        other => ShareError::Failed(format!("shadow replay failed: {other}")),
+    })?;
     shadow.view_mut().set_isolated(snapshot.isolated.clone());
     shadow.view_mut().set_explode(snapshot.explode);
 
