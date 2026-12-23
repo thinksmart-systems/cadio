@@ -263,7 +263,7 @@ pub(super) fn app_bar(w: Window) -> View {
             .child(ribbon::menu_button(
                 w,
                 crate::ribbon::RibbonMenu::Export,
-                "appbar:export",
+                "appbar:topbar_export",
                 "Export ▾",
             ))
             .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
@@ -296,16 +296,15 @@ pub(super) fn file_tools(w: Window) -> View {
     let show_top_bar_share = w.read(|s| s.window_width >= 760.);
     let tools = row()
         .child(button(w, "appbar:open", "Open…", "ui.picker", json!({})))
-        .child(button(w, "appbar:save", "Save", "doc.save", json!({})));
+        .child(button(w, "appbar:save", "Save", "doc.save", json!({})))
+        .child(ribbon::menu_button(
+            w,
+            crate::ribbon::RibbonMenu::Export,
+            "appbar:export",
+            "Export ▾",
+        ));
     if !show_top_bar_share {
-        tools
-            .child(ribbon::menu_button(
-                w,
-                crate::ribbon::RibbonMenu::Export,
-                "appbar:export",
-                "Export ▾",
-            ))
-            .child(super::super::share::trigger(w))
+        tools.child(super::super::share::trigger(w))
     } else {
         tools
     }

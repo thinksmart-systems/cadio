@@ -760,9 +760,18 @@ pub(super) fn menu_overlay(w: Window) -> impl IntoElement {
             ),
         };
         let (x, y) = w.read(|s| {
-            s.handles
-                .get(handle)
-                .map(|h| (h.x, h.y + h.height + 2.))
+            let anchor = s.handles.get(handle).or_else(|| {
+                (menu == RibbonMenu::Export)
+                    .then(|| s.handles.get("appbar:topbar_export"))
+                    .flatten()
+            });
+            anchor
+                .map(|h| {
+                    (
+                        h.x.min((s.window_width - 176.).max(0.)),
+                        h.y + h.height + 2.,
+                    )
+                })
                 .unwrap_or((
                     8.,
                     t.app_bar_height + t.tabs_height + t.ribbon_tiles_height + 10.,

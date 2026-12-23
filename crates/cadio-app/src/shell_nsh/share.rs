@@ -666,7 +666,7 @@ mod tests {
                 != Some(AgentErrorCode::NotFound)
         };
 
-        assert!(mounted(&mut harness, "cadio.appbar:export"));
+        assert!(mounted(&mut harness, "cadio.appbar:topbar_export"));
         assert!(mounted(&mut harness, "cadio.appbar:share"));
         assert!(!state.borrow().share_open);
 

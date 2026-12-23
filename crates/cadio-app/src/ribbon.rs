@@ -44,7 +44,7 @@ impl RibbonMenu {
     #[cfg(feature = "nsh-workbench")]
     pub(crate) fn from_handle(name: &str) -> Option<Self> {
         match name {
-            "appbar:export" => Some(Self::Export),
+            "appbar:export" | "appbar:topbar_export" => Some(Self::Export),
             "toolbar:dropdown:boolean" => Some(Self::Boolean),
             _ => None,
         }
