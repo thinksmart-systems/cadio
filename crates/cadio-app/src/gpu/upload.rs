@@ -523,7 +523,7 @@ impl Renderer {
     }
 }
 
-fn tessellate_entity_faces(
+pub(super) fn tessellate_entity_faces(
     vertices: &mut Vec<Vertex>,
     entity: &cadio_viewer::SceneEntity,
     visible: u32,

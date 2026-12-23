@@ -723,6 +723,15 @@ impl Renderer {
                 pass.set_vertex_buffer(0, mesh.edges.slice(..));
                 pass.draw(0..mesh.edge_count, 0..1);
             }
+            let ghost_preview = self.ghost_preview_buf.borrow();
+            if ghost_preview.vertex_count > 0
+                && let Some(ref preview_buffer) = ghost_preview.vertex_buffer
+            {
+                pass.set_pipeline(&self.ghost_preview);
+                pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
+                pass.set_vertex_buffer(0, preview_buffer.slice(..));
+                pass.draw(0..ghost_preview.vertex_count, 0..1);
+            }
             let gizmos = self.gizmos.borrow();
             if gizmos.solid_count > 0
                 && let Some(ref solid_buffer) = gizmos.solid_buffer

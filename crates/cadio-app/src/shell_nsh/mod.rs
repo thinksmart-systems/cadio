@@ -21,6 +21,7 @@ macro_rules! color {
 
 mod agent;
 pub use agent::request_agent_startup;
+pub mod agent_bar;
 mod alan_bar;
 mod controls;
 mod design;

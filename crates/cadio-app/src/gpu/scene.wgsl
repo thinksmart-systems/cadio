@@ -875,3 +875,21 @@ fn fs_gizmo_solid(in: GizmoOut) -> @location(0) vec4<f32> {
 fn fs_gizmo_sweep(in: GizmoOut) -> @location(0) vec4<f32> {
     return vec4<f32>(in.colour.rgb, in.colour.a * 0.24);
 }
+
+@fragment
+fn fs_ghost_preview(in: GizmoOut) -> @location(0) vec4<f32> {
+    if (clipped(in.world_pos)) {
+        discard;
+    }
+    let v = view_dir(in.world_pos);
+    var n = normalize(in.normal);
+    if (dot(n, v) < 0.0) {
+        n = -n;
+    }
+    let l_key = normalize(uniforms.light.xyz);
+    let diff = dot(n, l_key) * 0.5 + 0.5;
+    let fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.2);
+    let lit = in.colour.rgb * (0.52 + 0.48 * diff) + in.colour.rgb * (0.28 * fresnel);
+    let alpha = clamp(in.colour.a + 0.16 * fresnel, 0.0, 0.85);
+    return vec4<f32>(lit, alpha);
+}

@@ -1096,7 +1096,7 @@ pub(super) fn workbench_with_camera(
             override_tab: dock_override.get(),
         })
     });
-    let showing_side_diff = computed(move || side.get() == dock::Side::Diff);
+    let showing_side_diff = computed(move || side.get() == dock::Side::Diff || focus_mode.get());
     let inspector = computed(move || side.get() == dock::Side::Properties);
     let status = computed(move || {
         changed.get();
@@ -1273,6 +1273,7 @@ pub(super) fn workbench_with_camera(
                                         dock_override.set(Some(dock::Side::Diff));
                                     },
                                 ))
+                                .child(super::agent_bar::overlay(w))
                                 .child(inspection::annotation(w))
                                 .child(super::inspector::context(w))
                                 .on_context_menu(move |e: &nsh_core::ContextMenuEvent| {

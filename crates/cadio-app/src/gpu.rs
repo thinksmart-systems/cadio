@@ -22,6 +22,7 @@
 pub mod bvh;
 mod environment;
 mod geometry;
+pub mod ghost_preview;
 pub mod pathtrace;
 mod pathtrace_gbuffer;
 mod pathtrace_hw;
@@ -38,6 +39,7 @@ mod transmission;
 mod upload;
 
 use crate::session::Capture;
+pub use ghost_preview::{GhostDeltaKind, GhostPreviewEntry};
 pub use pathtrace::render_studio_rt;
 pub use pbr::{MaterialPreset, PbrPackManifest, PbrTexturePack, load_pbr_pack_from_dir};
 use presentation::{Presentation, SCENE_FORMAT, Targets};
@@ -278,6 +280,7 @@ pub struct Renderer {
     ground_shadow: wgpu::RenderPipeline,
     ghost_surface: wgpu::RenderPipeline,
     ghost_edges: wgpu::RenderPipeline,
+    ghost_preview: wgpu::RenderPipeline,
     edges: wgpu::RenderPipeline,
     highlight_faces: wgpu::RenderPipeline,
     highlight_lines: wgpu::RenderPipeline,
@@ -307,6 +310,7 @@ pub struct Renderer {
     edges_on: std::cell::Cell<bool>,
     highlights: std::cell::RefCell<Vec<Highlight>>,
     gizmos: std::cell::RefCell<GizmoBuffers>,
+    ghost_preview_buf: std::cell::RefCell<ghost_preview::GhostPreviewBuffers>,
     section_cap_buffer: wgpu::Buffer,
     pick_cache: std::cell::RefCell<Option<PickCache>>,
     pick_readback: std::cell::RefCell<Option<wgpu::Buffer>>,
