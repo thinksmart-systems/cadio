@@ -14,5 +14,14 @@
 - [ ] Add `Rule::max_overhang(limit, build_axis)` and `Rule::print_clearance(Process::{Fdm, Sla, Sls})` to `cadio-design` and `eval.rs`, integrated into `rules::check_with_assembly`.
 - [ ] Add closed-form overhang tests (e.g. 45° chamfer pass vs 60° cantilever overhang fail naming exact `FaceId`) and print-clearance pass/fail tests.
 
-## 4. Verification Gates
+## 4. CNC Machinability DFM Rules & CLI Gate
+- [ ] Implement deterministic `evaluate_cnc_machinability` in `cadio-kernel` (concave internal corner radius check, BVH-backed tool-axis undercut visibility check supporting multi-setup axes, and pocket depth-to-radius/width aspect ratio check).
+- [ ] Add `Rule::min_internal_fillet(min_radius, tool_axis)`, `Rule::no_undercuts(tool_axes)`, and `Rule::max_pocket_aspect_ratio(max_ratio, tool_axis)` to `cadio-design` and `eval.rs`, integrated into `rules::check_with_assembly`.
+- [ ] Surface 3D-printing & CNC DFM findings in `observe.lint` and add `--strict-dfm` to `cadio eval`.
+- [ ] Add closed-form CNC DFM tests (sharp internal pocket corner fail vs filleted pass, T-slot undercut fail under 3-axis `Axis::Z` vs pass when accessible, deep narrow slot aspect-ratio fail).
+
+## 5. Lightweight Z-Sweep Print Preview
+- [ ] Add a `Print Preview` Z-sweep control in `cadio-app` (`shell_nsh`) driving the live section plane from build-plate `min_proj` to `max_proj` with overhang face highlighting.
+
+## 6. Verification Gates
 - [ ] Run `just fmt-check`, `just source-size`, `just arch-check`, `just deterministic-collections`, `just deny`, `just clippy`, `just test-fast`, `just test-dsl`, and `just spec-check`.
