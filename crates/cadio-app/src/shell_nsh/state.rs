@@ -1446,31 +1446,8 @@ impl Workbench {
             self.tabs[self.active].source.refusal = Some(error.to_string());
         }
         // A replacement can have exactly the old revision and history position.
-        let replaced = matches!(id, "doc.new" | "doc.open" | "doc.recover");
-        if result.is_ok()
-            && (replaced
-                || matches!(
-                    id,
-                    "doc.load_text" | "doc.apply_patch" | "doc.apply_rust_dsl"
-                ))
-        {
-            if replaced {
-                // The saved wizard selection belongs to the document just replaced.
-                self.typed = Default::default();
-                self.dismiss();
-                let tab = &mut self.tabs[self.active];
-                tab.sketch = None;
-                tab.reports = Default::default();
-                if let Some(rebuild) = &mut tab.rebuild {
-                    rebuild.scheduler.cancel();
-                }
-            }
-            self.tabs[self.active].document_generation += 1;
-            self.dismiss_review();
-            self.reset_source();
-            if id == "doc.open" && self.session().authored_rust_source().is_some() {
-                self.tabs[self.active].source.mode = builtin::SourceMode::Rust;
-            }
+        if result.is_ok() {
+            self.finish_document_replacement(id);
         }
         if result.is_ok()
             && matches!(

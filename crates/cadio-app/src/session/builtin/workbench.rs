@@ -166,7 +166,11 @@ pub(super) fn open_replayed_session(
         }
         let mut replayed = replay_editable(registry, &document, ReplayLocation::file(path))
             .map_err(|error| CommandError::Refused(format!("cannot replay {path}: {error}")))?;
-        replayed.set_rust_dsl_state(Some(text), Some(evaluated.bindings));
+        replayed.set_rust_dsl_state(
+            Some(text),
+            Some(evaluated.bindings),
+            evaluated.declared_params,
+        );
         replayed.mark_saved(path.to_owned());
         replayed.view_mut().reset_inspection();
         crate::session::program::remember(path);

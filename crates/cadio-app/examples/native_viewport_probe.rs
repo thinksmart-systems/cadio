@@ -90,7 +90,10 @@ fn main() -> std::process::ExitCode {
             });
         }
     });
-    cadio_app::shell_nsh::launch(std::env::args_os().nth(1).map(PathBuf::from))
+    cadio_app::shell_nsh::launch(cadio_app::shell_nsh::LaunchOptions {
+        path: std::env::args_os().nth(1).map(PathBuf::from),
+        ..Default::default()
+    })
 }
 
 /// The compositor can also display a CGImage. Match both the mounted viewport
