@@ -44,8 +44,8 @@ use std::f64::consts::{FRAC_PI_4, TAU};
 use cadio_model::nurbs::NurbsCurve;
 use cadio_model::{
     Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop,
-    PCurve, Plane, Point2, Point3, Profile, Segment, Sense, Shell, SurfaceDef, SurfaceRef,
-    Tolerance, Vector3, Vertex,
+    PCurve, Plane, Point2, Point3, Profile, Segment, Sense, Shell, SolidBoundary, SurfaceDef,
+    SurfaceRef, Tolerance, Vector3, Vertex,
 };
 
 use crate::capability::Capability;
@@ -283,6 +283,9 @@ pub fn sweep_hollow_tube(
             &inner_rows,
             true,
         )?;
+        let owner = builder.id();
+        body.shells[0].boundary = Some(SolidBoundary::Outer(owner));
+        body.shells[1].boundary = Some(SolidBoundary::Void(owner));
     } else {
         open_hollow_wall(
             &mut builder,

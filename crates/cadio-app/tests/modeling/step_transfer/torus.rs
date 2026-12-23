@@ -174,3 +174,41 @@ fn hollow_sweep_rejects_offset_circular_profile() {
         "non-origin-centered circular profile must be rejected by circular_profile_radius"
     );
 }
+
+#[test]
+fn closed_spine_hollow_sweep_exports_step_with_void_boundary() {
+    let spine = cadio_model::CurveDef::circle(
+        cadio_model::Point3::new(0.0, 0.0, 0.0),
+        cadio_model::Vector3::new(0.0, 0.0, 1.0),
+        30.0,
+    );
+    let body = cadio_kernel::loft::sweep_hollow_tube(
+        5.0,
+        3.5,
+        &spine,
+        cadio_kernel::loft::SweepOptions::default(),
+        cadio_model::Tolerance::default(),
+    )
+    .expect("closed hollow sweep");
+    assert_eq!(body.shells.len(), 2);
+    assert!(matches!(
+        body.shells[0].boundary,
+        Some(cadio_model::SolidBoundary::Outer(_))
+    ));
+    assert!(matches!(
+        body.shells[1].boundary,
+        Some(cadio_model::SolidBoundary::Void(_))
+    ));
+    let step_path = std::env::temp_dir().join(format!(
+        "cadio-closed-hollow-sweep-{}.step",
+        std::process::id()
+    ));
+    cadio_exchange::write_step(&step_path, &body, cadio_model::Unit::Millimetre)
+        .expect("STEP export of closed hollow sweep");
+    let step = std::fs::read_to_string(&step_path).expect("read exported STEP");
+    let _ = std::fs::remove_file(&step_path);
+    assert!(
+        step.contains("BREP_WITH_VOIDS"),
+        "expected BREP_WITH_VOIDS in exported STEP"
+    );
+}
