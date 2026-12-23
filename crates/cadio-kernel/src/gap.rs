@@ -156,17 +156,18 @@ pub(crate) fn bodies_within_tolerance_indexed(
     {
         return Ok(false);
     }
-    let (hit, had_ssi_error) = meet_checked(one, other, tolerance);
+    let (hit, inconclusive) = meet_checked(one, other, tolerance);
     if hit.is_some()
         || contained_indexed(one, other, tolerance).is_some()
         || contained_indexed(other, one, tolerance).is_some()
     {
         return Ok(true);
     }
-    // When every overlapping face pair was conclusively checked by exact surface-surface
-    // intersection with zero intersections and neither solid is contained in the other, two
-    // closed solids cannot share any interior volume (Jordan-Brouwer separation).
-    if !had_ssi_error && one.body.kind == BodyKind::Solid && other.body.kind == BodyKind::Solid {
+    // Only short-circuit when every overlapping face pair was mathematically proven
+    // `SsiOutcome::Disjoint` and neither solid is contained in the other (Jordan-Brouwer
+    // separation). Any SSI error or sampled-out transverse/coincident branch is treated as
+    // inconclusive and falls through to the distance sweep.
+    if !inconclusive && one.body.kind == BodyKind::Solid && other.body.kind == BodyKind::Solid {
         return Ok(false);
     }
     let forward = sweep(one, other, tolerance, None, threshold, Some(threshold));
@@ -289,7 +290,7 @@ fn meet_checked(
     other: &BodyFaces<'_>,
     tolerance: Tolerance,
 ) -> (Option<[EntityId; 2]>, bool) {
-    let mut had_ssi_error = false;
+    let mut inconclusive = false;
     for (left_index, right_index) in one.tree.overlap_pairs(&other.tree) {
         let (Some(left), Some(right)) = (one.faces.get(left_index), other.faces.get(right_index))
         else {
@@ -315,12 +316,16 @@ fn meet_checked(
             tolerance,
         );
         let Ok(outcome) = outcome else {
-            had_ssi_error = true;
+            inconclusive = true;
             continue;
         };
+        if matches!(outcome, SsiOutcome::Disjoint) {
+            continue;
+        }
         let (Some(left_bounds), Some(right_bounds)) =
             (one.bounds[left_index], other.bounds[right_index])
         else {
+            inconclusive = true;
             continue;
         };
         if touches(
@@ -342,10 +347,13 @@ fn meet_checked(
             left_bounds.union(right_bounds).diagonal(),
             tolerance,
         ) {
-            return (Some([left.id, right.id]), had_ssi_error);
+            return (Some([left.id, right.id]), inconclusive);
         }
+        // `touches` tests finite parameter samples on transverse/coincident branches, which can
+        // miss a narrow overlap inside nonrectangular trims; keep the distance fallback active.
+        inconclusive = true;
     }
-    (None, had_ssi_error)
+    (None, inconclusive)
 }
 
 /// One face, read with the body that carries it.
