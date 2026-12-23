@@ -175,6 +175,30 @@ pub fn rig() -> Assembly {
         .to_owned();
     assert!(restored_src.contains("const crank_deg: f64 = 30.0; // inline comment"));
 
+    // Previewing and cancelling (returning to start_value) must preserve redo history.
+    let redo_before = a.state.borrow().session().redo_depth();
+    assert!(redo_before > 0);
+    assert!(
+        a.state
+            .borrow_mut()
+            .session_mut()
+            .try_set_focus_parameter_preview("crank_deg", 75.0)
+            .expect("preview succeeds")
+    );
+    {
+        let registry = cadio_app::session::Registry::new(cadio_app::session::builtin::builtin());
+        a.state
+            .borrow_mut()
+            .session_mut()
+            .commit_focus_parameter(&registry, "crank_deg", 30.0, 30.0, true)
+            .expect("no-op commit restores start_value");
+    }
+    assert_eq!(
+        a.state.borrow().session().redo_depth(),
+        redo_before,
+        "preview + no-op cancel must preserve redo history"
+    );
+
     // 2. Geometry-affecting parameter commit (`bore`): 1 undo step + `.rs` rewrite + derived `radius`.
     {
         let registry = cadio_app::session::Registry::new(cadio_app::session::builtin::builtin());

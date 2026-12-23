@@ -29,10 +29,21 @@ impl Session {
         {
             return Ok(false);
         }
+        let saved_redo = std::mem::take(&mut self.redo);
+        let saved_dirty = self.dirty;
         let saved_source = self.document.authored_rust_source.clone();
         let saved_bindings = self.document.ast_bindings.clone();
         let saved_declared = self.document.declared_params.clone();
-        let applied = self.try_set_motion_parameter(name, value)?;
+        let applied = match self.try_set_motion_parameter(name, value) {
+            Ok(applied) => applied,
+            Err(err) => {
+                self.redo = saved_redo;
+                self.dirty = saved_dirty;
+                return Err(err);
+            }
+        };
+        self.redo = saved_redo;
+        self.dirty = saved_dirty;
         if applied {
             self.document.authored_rust_source = saved_source;
             self.document.ast_bindings = saved_bindings;
