@@ -517,6 +517,24 @@ fn render_turntable_gif(
     })
 }
 
+/// Compute a geometry-safe sweep range for `target`.
+///
+/// Positive non-angular dimensional parameters (e.g. `width`, `radius`, `height`)
+/// cannot sweep through `0.0` without producing degenerate B-Rep geometry, so any
+/// zero-anchored default range is narrowed to `[0.5 * value, 1.5 * value]`.
+pub(crate) fn sweep_range_for_target(target: &MotionTarget) -> (f64, f64) {
+    let (start, end) = target.default_range;
+    if target.kind == MotionKind::Param
+        && target.unit != "°"
+        && target.value.is_finite()
+        && target.value > 0.0
+        && start <= 0.0
+    {
+        return (target.value * 0.5, target.value * 1.5);
+    }
+    (start, end)
+}
+
 fn render_motion_sweep_gif(
     snapshot: &ShareSnapshot,
     width: u32,
@@ -551,7 +569,7 @@ fn render_motion_sweep_gif(
 
     let base_cam = fitted_camera(snapshot, width, height);
     let ui = UiSnapshot::default();
-    let (start, end) = target.default_range;
+    let (start, end) = sweep_range_for_target(target);
     let denom = (frames.saturating_sub(1)).max(1) as f64;
     let mut png_frames = Vec::with_capacity(frames);
 
@@ -783,7 +801,7 @@ mod tests {
                 &ui,
             )
             .expect("set parameter");
-        registry
+        let created = registry
             .call(
                 "doc.create_body",
                 json!({ "width": 40.0, "height": 28.0, "above": 18.0 }),
@@ -791,6 +809,18 @@ mod tests {
                 &ui,
             )
             .expect("create body");
+        let record_id = created.result["id"]
+            .as_str()
+            .expect("created body id")
+            .to_owned();
+        registry
+            .call(
+                "doc.bind_parameter",
+                json!({ "record_id": record_id, "field": "width", "expr": "width" }),
+                &mut session,
+                &ui,
+            )
+            .expect("bind width parameter to body");
         session
     }
 

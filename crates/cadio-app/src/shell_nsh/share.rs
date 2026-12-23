@@ -16,8 +16,10 @@ pub use render::{
 use std::path::PathBuf;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
+
+static NEXT_SHARE_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
 use ely_nsh_base::{
     BadgeVariant, ButtonVariant, ProgressBarVariant, Size, badge, button, progress_bar,
@@ -36,6 +38,7 @@ enum UiRenderState {
     #[default]
     Idle,
     Running {
+        job_id: u64,
         progress: ShareProgress,
         cancel: Arc<AtomicBool>,
     },
@@ -52,14 +55,16 @@ impl PartialEq for UiRenderState {
             (Self::Idle, Self::Idle) => true,
             (
                 Self::Running {
+                    job_id: ja,
                     progress: a,
                     cancel: ca,
                 },
                 Self::Running {
+                    job_id: jb,
                     progress: b,
                     cancel: cb,
                 },
-            ) => a == b && Arc::ptr_eq(ca, cb),
+            ) => ja == jb && a == b && Arc::ptr_eq(ca, cb),
             (
                 Self::Ready {
                     artifact: a,
@@ -73,6 +78,52 @@ impl PartialEq for UiRenderState {
             (Self::Status(a), Self::Status(b)) => a == b,
             _ => false,
         }
+    }
+}
+
+/// Apply a background worker event only if it belongs to the currently active job.
+/// Returns `None` when `event_job_id` has been superseded by a newer render job.
+fn apply_worker_event(
+    active_job_id: u64,
+    event_job_id: u64,
+    event: ShareWorkerEvent,
+    current: UiRenderState,
+) -> Option<(UiRenderState, Option<String>)> {
+    if active_job_id != event_job_id {
+        return None;
+    }
+    match event {
+        ShareWorkerEvent::Progress(progress) => match current {
+            UiRenderState::Running { job_id, cancel, .. } if job_id == event_job_id => Some((
+                UiRenderState::Running {
+                    job_id,
+                    progress,
+                    cancel,
+                },
+                None,
+            )),
+            _ => None,
+        },
+        ShareWorkerEvent::Finished(outcome) => match outcome {
+            Ok(artifact) => {
+                let status = format!(
+                    "Showcase ready: {} ({} KB)",
+                    artifact.suggested_filename,
+                    (artifact.bytes.len() / 1024).max(1)
+                );
+                Some((
+                    UiRenderState::Ready {
+                        artifact,
+                        saved_path: None,
+                    },
+                    Some(status),
+                ))
+            }
+            Err(err) => {
+                let message = err.to_string();
+                Some((UiRenderState::Status(message.clone()), Some(message)))
+            }
+        },
     }
 }
 
@@ -158,6 +209,7 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
         w.read(|s| s.share_open)
     });
     let render_state = signal(UiRenderState::Idle);
+    let active_job_id = signal(0_u64);
     let popover = use_popover_parts(PopoverPartsConfig::new(
         "cadio.share:popover",
         "Share visual showcase",
@@ -216,7 +268,7 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
 
         let mut list = col().w_full();
         for item in rows {
-            list = list.child(preset_row_view(w, item, render_state));
+            list = list.child(preset_row_view(w, item, render_state, active_job_id));
         }
 
         let activity = activity_section(w, render_state);
@@ -255,7 +307,9 @@ fn activity_section(w: Window, render_state: Signal<UiRenderState>) -> impl Into
         let t = w.colors();
         match render_state.get() {
             UiRenderState::Idle => view().hidden(),
-            UiRenderState::Running { progress, cancel } => {
+            UiRenderState::Running {
+                progress, cancel, ..
+            } => {
                 let pct = progress.percent();
                 let label = progress.label();
                 let cancel_flag = cancel.clone();
@@ -431,7 +485,12 @@ fn footer_section(w: Window) -> View {
         .child(export_link)
 }
 
-fn preset_row_view(w: Window, item: SharePresetRow, render_state: Signal<UiRenderState>) -> View {
+fn preset_row_view(
+    w: Window,
+    item: SharePresetRow,
+    render_state: Signal<UiRenderState>,
+    active_job_id: Signal<u64>,
+) -> View {
     let t = w.colors();
     let preset = item.preset;
     let enabled = item.enabled;
@@ -443,7 +502,7 @@ fn preset_row_view(w: Window, item: SharePresetRow, render_state: Signal<UiRende
             if !enabled {
                 return Err("preset is not available for the current document".to_owned());
             }
-            start_background_render(w, preset, render_state);
+            start_background_render(w, preset, render_state, active_job_id);
             Ok(())
         },
     ));
@@ -528,10 +587,17 @@ fn preset_row_view(w: Window, item: SharePresetRow, render_state: Signal<UiRende
     named(w, handle_name, None, None, parts.bind_trigger(content))
 }
 
-fn start_background_render(w: Window, preset: SharePreset, render_state: Signal<UiRenderState>) {
+fn start_background_render(
+    w: Window,
+    preset: SharePreset,
+    render_state: Signal<UiRenderState>,
+    active_job_id: Signal<u64>,
+) {
     if let UiRenderState::Running { cancel, .. } = render_state.get_untracked() {
         cancel.store(true, Ordering::Relaxed);
     }
+    let job_id = NEXT_SHARE_JOB_ID.fetch_add(1, Ordering::Relaxed);
+    active_job_id.set(job_id);
     let snapshot = w.read(|s| ShareSnapshot::capture_from(s.session(), s.dark));
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = async_channel::bounded::<ShareWorkerEvent>(64);
@@ -540,48 +606,35 @@ fn start_background_render(w: Window, preset: SharePreset, render_state: Signal<
     match spawn_share_job(snapshot, preset, config, cancel.clone(), Some(tx)) {
         Ok(job) => {
             render_state.set(UiRenderState::Running {
+                job_id,
                 progress: job.progress(),
                 cancel,
             });
             spawn(async move {
                 let mut job = Some(job);
                 while let Ok(event) = rx.recv().await {
-                    match event {
-                        ShareWorkerEvent::Progress(progress) => {
-                            if let UiRenderState::Running { cancel, .. } =
-                                render_state.get_untracked()
-                            {
-                                render_state.set(UiRenderState::Running { progress, cancel });
-                            }
+                    let finished = matches!(event, ShareWorkerEvent::Finished(_));
+                    let current_active = active_job_id.get_untracked();
+                    if current_active != job_id {
+                        break;
+                    }
+                    if let Some((next_state, status_msg)) = apply_worker_event(
+                        current_active,
+                        job_id,
+                        event,
+                        render_state.get_untracked(),
+                    ) {
+                        if let Some(msg) = status_msg {
+                            w.workbench_event(|s| {
+                                s.status = msg;
+                                Ok(())
+                            });
                         }
-                        ShareWorkerEvent::Finished(outcome) => {
-                            let _ = job.take();
-                            match outcome {
-                                Ok(artifact) => {
-                                    w.workbench_event(|s| {
-                                        s.status = format!(
-                                            "Showcase ready: {} ({} KB)",
-                                            artifact.suggested_filename,
-                                            (artifact.bytes.len() / 1024).max(1)
-                                        );
-                                        Ok(())
-                                    });
-                                    render_state.set(UiRenderState::Ready {
-                                        artifact,
-                                        saved_path: None,
-                                    });
-                                }
-                                Err(err) => {
-                                    let message = err.to_string();
-                                    w.workbench_event(|s| {
-                                        s.status = message.clone();
-                                        Ok(())
-                                    });
-                                    render_state.set(UiRenderState::Status(message));
-                                }
-                            }
-                            break;
-                        }
+                        render_state.set(next_state);
+                    }
+                    if finished {
+                        let _ = job.take();
+                        break;
                     }
                 }
             });
@@ -694,6 +747,79 @@ mod tests {
         assert_eq!(
             state.borrow().ribbon_menu,
             Some(crate::ribbon::RibbonMenu::Export)
+        );
+    }
+
+    #[test]
+    fn superseded_job_events_do_not_overwrite_newer_running_job() {
+        use super::{
+            ShareArtifact, ShareError, SharePreset, ShareProgress, ShareWorkerEvent, UiRenderState,
+            apply_worker_event,
+        };
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let new_cancel = Arc::new(AtomicBool::new(false));
+        let new_progress = ShareProgress {
+            preset: SharePreset::SectionCutawayGif,
+            completed: 2,
+            total: 24,
+            stage: "RENDERING",
+        };
+        let active_state = UiRenderState::Running {
+            job_id: 2,
+            progress: new_progress.clone(),
+            cancel: new_cancel.clone(),
+        };
+
+        // Superseded job #1 reporting Cancelled must be ignored.
+        assert_eq!(
+            apply_worker_event(
+                2,
+                1,
+                ShareWorkerEvent::Finished(Err(ShareError::Cancelled)),
+                active_state.clone(),
+            ),
+            None
+        );
+
+        // Superseded job #1 reporting a stale completed artifact must also be ignored.
+        let stale_artifact = ShareArtifact {
+            preset: SharePreset::TurntableGif,
+            bytes: b"GIF89a".to_vec(),
+            suggested_filename: "stale.gif".to_owned(),
+            frame_count: 3,
+        };
+        assert_eq!(
+            apply_worker_event(
+                2,
+                1,
+                ShareWorkerEvent::Finished(Ok(stale_artifact)),
+                active_state.clone(),
+            ),
+            None
+        );
+
+        // Current job #2 progress updates cleanly.
+        let updated = ShareProgress {
+            completed: 3,
+            ..new_progress
+        };
+        let applied = apply_worker_event(
+            2,
+            2,
+            ShareWorkerEvent::Progress(updated.clone()),
+            active_state,
+        );
+        assert_eq!(
+            applied,
+            Some((
+                UiRenderState::Running {
+                    job_id: 2,
+                    progress: updated,
+                    cancel: new_cancel,
+                },
+                None,
+            ))
         );
     }
 }
