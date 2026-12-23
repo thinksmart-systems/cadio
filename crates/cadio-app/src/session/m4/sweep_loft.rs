@@ -363,7 +363,7 @@ fn execute_sweep(
                 })?;
             cadio_kernel::loft::sweep_hollow_tube(
                 outer_radius,
-                inner_radius,
+                inner_radius * scale,
                 curve,
                 options,
                 Tolerance::default(),
