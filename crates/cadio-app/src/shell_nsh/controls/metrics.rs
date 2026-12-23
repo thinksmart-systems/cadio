@@ -31,7 +31,7 @@ pub(super) fn card(w: Window, compact: bool) -> impl IntoElement {
                     source,
                     heading,
                     d.unit().as_str(),
-                    d.name().to_owned(),
+                    chrome::display_document_name(d),
                     d.features().len(),
                 )
             })

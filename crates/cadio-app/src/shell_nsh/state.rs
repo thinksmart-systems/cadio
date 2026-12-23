@@ -606,8 +606,14 @@ impl Workbench {
         {
             self.workspace.review = false;
             if self.panels().source {
+                self.agent_open = false;
                 self.workspace.sheet = crate::workspace::Sheet::Side;
                 self.workspace.layout_mut(crate::workspace::Mode::Code).side = true;
+                if !matches!(self.ribbon.as_str(), "Sketch" | "Drawing") {
+                    self.ribbon = "Model".into();
+                }
+            } else {
+                self.cancel_source_scrub();
             }
         }
         let after = (self.active_tab_id(), self.session().revision());

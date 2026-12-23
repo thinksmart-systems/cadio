@@ -109,6 +109,9 @@ impl Window {
         self.state.with(|s| s.borrow_mut().edit_rust_buffer(text));
         self.notify();
     }
+    pub(super) fn clear_source_jump(self) {
+        self.state.with(|s| s.borrow_mut().clear_source_jump());
+    }
     pub(super) fn drawing_markup(self) -> Option<std::sync::Arc<str>> {
         self.state.with(|s| s.borrow_mut().drawing_markup())
     }

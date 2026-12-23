@@ -10,6 +10,16 @@ use crate::{
 use nsh_core::{element::input, prelude::*};
 use serde_json::json;
 
+/// Maximum number of source lines rendered in a single window so large `.cadio`
+/// documents (e.g. 200 KB+ assemblies) open in milliseconds without spiking memory.
+const SOURCE_WINDOW_LINES: usize = 160;
+/// Documents larger than this byte threshold skip mounting a full-file multiline text
+/// input alongside the line viewer in Program mode.
+const LARGE_PROGRAM_INPUT_BYTES: usize = 32 * 1024;
+/// Documents larger than this many lines use windowed line rendering and skip
+/// building thousands of per-literal scrubbers across the entire file.
+const MAX_FULL_RENDER_LINES: usize = 250;
+
 struct Literal {
     line: usize,
     nth: usize,
@@ -23,6 +33,125 @@ struct Row {
     literals: Vec<Literal>,
     locks: Vec<String>,
     selected: bool,
+}
+
+struct WindowedRows {
+    total_lines: usize,
+    start_idx: usize,
+    end_idx: usize,
+    rows: Vec<Row>,
+}
+
+fn windowed_rows(w: &Workbench, page_start: usize, jump: Option<usize>) -> WindowedRows {
+    let program = w.source_text();
+    let rust = w.source().mode == SourceMode::Rust;
+    let total_program_lines = program.lines().count();
+    // Fast path for large Program documents: avoid parsing every JSON line or building
+    // thousands of literal scrubbers; slice directly to the visible window.
+    if !rust && total_program_lines > MAX_FULL_RENDER_LINES {
+        let (start_idx, end_idx) = compute_window(total_program_lines, page_start, jump);
+        let selected = w.session().selected_feature_ids();
+        let rows = program
+            .lines()
+            .enumerate()
+            .skip(start_idx)
+            .take(end_idx - start_idx)
+            .map(|(i, textline)| Row {
+                syntax: Vec::new(),
+                line: i + 1,
+                text: textline.to_owned(),
+                literals: Vec::new(),
+                locks: Vec::new(),
+                selected: selected.iter().any(|id| textline.contains(id.as_str())),
+            })
+            .collect();
+        return WindowedRows {
+            total_lines: total_program_lines,
+            start_idx,
+            end_idx,
+            rows,
+        };
+    }
+
+    // Fast path for large Rust documents: tokenize only the visible window instead of the
+    // entire lifted/authored file.
+    if rust && total_program_lines > MAX_FULL_RENDER_LINES {
+        let text = if let Some(authored) = w.session().authored_rust_source() {
+            authored.to_owned()
+        } else {
+            rust_source_snapshot(w.session(), &program).0
+        };
+        let total_lines = text.lines().count();
+        let (start_idx, end_idx) = compute_window(total_lines, page_start, jump);
+        let window_lines: Vec<&str> = text
+            .lines()
+            .skip(start_idx)
+            .take(end_idx - start_idx)
+            .collect();
+        let window_text = window_lines.join("\n");
+        let mut syntax = vec![Vec::new()];
+        for token in cadio_design::tokenize_rust_dsl(&window_text) {
+            for (i, part) in token.slice(&window_text).split('\n').enumerate() {
+                if i != 0 {
+                    syntax.push(Vec::new());
+                }
+                if !part.is_empty()
+                    && let Some(line) = syntax.last_mut()
+                {
+                    line.push((token.kind, part.to_owned()));
+                }
+            }
+        }
+        let mut syntax = syntax.into_iter();
+        let selected = w.session().selected_feature_ids();
+        let rows = window_lines
+            .into_iter()
+            .enumerate()
+            .map(|(offset, textline)| Row {
+                syntax: syntax.next().unwrap_or_default(),
+                line: start_idx + offset + 1,
+                text: textline.to_owned(),
+                literals: Vec::new(),
+                locks: Vec::new(),
+                selected: selected.iter().any(|id| textline.contains(id.as_str())),
+            })
+            .collect();
+        return WindowedRows {
+            total_lines,
+            start_idx,
+            end_idx,
+            rows,
+        };
+    }
+
+    let all = rows(w);
+    let total_lines = all.len();
+    WindowedRows {
+        total_lines,
+        start_idx: 0,
+        end_idx: total_lines,
+        rows: all,
+    }
+}
+
+fn compute_window(total_lines: usize, page_start: usize, jump: Option<usize>) -> (usize, usize) {
+    if total_lines <= SOURCE_WINDOW_LINES {
+        return (0, total_lines);
+    }
+    let max_start = total_lines.saturating_sub(SOURCE_WINDOW_LINES);
+    let start = if let Some(target_line) = jump {
+        let target_idx = target_line.saturating_sub(1);
+        if target_idx < page_start || target_idx >= page_start + SOURCE_WINDOW_LINES {
+            target_idx
+                .saturating_sub(SOURCE_WINDOW_LINES / 4)
+                .min(max_start)
+        } else {
+            page_start.min(max_start)
+        }
+    } else {
+        page_start.min(max_start)
+    };
+    (start, (start + SOURCE_WINDOW_LINES).min(total_lines))
 }
 
 fn rows(w: &Workbench) -> Vec<Row> {
@@ -211,15 +340,20 @@ fn literal(w: Window, id: String, tok: Literal) -> View {
     )
 }
 
-fn lines(w: Window) -> View {
+fn lines(w: Window, page_start: Signal<usize>) -> View {
     let t = w.colors();
     let rust = w.read(|s| s.source().mode == SourceMode::Rust);
     let editor = element_ref();
     let anchor = editor;
     let jump = w.read(|s| s.source().line);
+    let current_start = page_start.get();
+    let windowed = w.read(|s| windowed_rows(s, current_start, jump));
+    let total_lines = windowed.total_lines;
+    let start_idx = windowed.start_idx;
+    let end_idx = windowed.end_idx;
     let mut col = view().flex().flex_col().flex_none();
     let mut preceding_tools = 0;
-    for r in w.read(rows) {
+    for r in windowed.rows {
         let line = r.line;
         let prefix = if rust { "source:rust:" } else { "source:" };
         let mut v = view()
@@ -320,10 +454,11 @@ fn lines(w: Window) -> View {
         .min_h(px(0.))
         .on_layout(move |_: &Bounds<Points>| {
             if let Some(n) = jump {
+                let rel = n.saturating_sub(1).saturating_sub(start_idx);
                 anchor.scroll_to(
                     point(
                         px(0.),
-                        px((n.saturating_sub(1) as f32) * 21. + preceding_tools as f32 * 25.),
+                        px((rel as f32) * 21. + preceding_tools as f32 * 25.),
                     ),
                     false,
                 );
@@ -376,6 +511,64 @@ fn lines(w: Window) -> View {
         }
         list = list.child(detail);
     }
+    let mut container = view()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .h_full()
+        .min_h(px(0.))
+        .on_mouse_leave(move |_: &MouseEvent| {
+            let _ = w.run("ui.source_hover", json!({}));
+        });
+    if total_lines > SOURCE_WINDOW_LINES {
+        let has_prev = start_idx > 0;
+        let has_next = end_idx < total_lines;
+        let prev_start = start_idx.saturating_sub(SOURCE_WINDOW_LINES);
+        let next_start =
+            (start_idx + SOURCE_WINDOW_LINES).min(total_lines.saturating_sub(SOURCE_WINDOW_LINES));
+        container = container.child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_shrink_0()
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(4.))
+                .border_b(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .bg(crate::theme::nsh::muted)
+                .child(
+                    text(format!(
+                        "Lines {}–{} of {total_lines}",
+                        start_idx + 1,
+                        end_idx
+                    ))
+                    .flex_1()
+                    .tabular_nums()
+                    .text_size(px(t.text_micro))
+                    .text_color(crate::theme::nsh::dim),
+                )
+                .child(
+                    local_button(w, "source:page:prev", "Prev", move || {
+                        if has_prev {
+                            w.clear_source_jump();
+                            page_start.set(prev_start);
+                        }
+                    })
+                    .h(px(20.)),
+                )
+                .child(
+                    local_button(w, "source:page:next", "Next", move || {
+                        if has_next {
+                            w.clear_source_jump();
+                            page_start.set(next_start);
+                        }
+                    })
+                    .h(px(20.)),
+                ),
+        );
+    }
     pane(
         w,
         if rust {
@@ -383,14 +576,7 @@ fn lines(w: Window) -> View {
         } else {
             "source:program"
         },
-        view()
-            .flex()
-            .flex_1()
-            .h_full()
-            .on_mouse_leave(move |_: &MouseEvent| {
-                let _ = w.run("ui.source_hover", json!({}));
-            })
-            .child(list),
+        container.child(list),
     )
 }
 
@@ -664,10 +850,13 @@ pub(super) fn panel(w: Window) -> View {
                 view()
             }
         }));
+    let page_start = signal(0usize);
     let editors = dynamic(move || {
         let (mode, edit, _, _) = layout.get();
         let mut r = view().flex().flex_row().w_full().flex_1().min_h(px(0.));
-        if edit || mode == SourceMode::Program {
+        let mount_program_input = mode == SourceMode::Program
+            && w.read(|s| s.source_text().len() <= LARGE_PROGRAM_INPUT_BYTES);
+        if edit || mount_program_input {
             r = r.child(pane(
                 w,
                 if edit {
@@ -710,7 +899,7 @@ pub(super) fn panel(w: Window) -> View {
         if !edit {
             r = r.child(dynamic(move || {
                 row_key.get();
-                lines(w)
+                lines(w, page_start)
             }));
         }
         r

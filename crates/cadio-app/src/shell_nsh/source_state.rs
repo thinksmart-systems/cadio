@@ -86,6 +86,10 @@ impl Workbench {
         }
     }
 
+    pub(in crate::shell_nsh) fn clear_source_jump(&mut self) {
+        self.tabs[self.active].source.line = None;
+    }
+
     pub(in crate::shell_nsh) fn scrub_target(&self) -> Option<(usize, usize, f64)> {
         self.source()
             .scrub

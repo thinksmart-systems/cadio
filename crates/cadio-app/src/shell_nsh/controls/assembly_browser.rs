@@ -166,8 +166,37 @@ pub(super) struct FeatureRow {
     status: Option<&'static str>,
     pub(super) selected: bool,
     sketch: bool,
-    hidden: bool,
+    pub(super) hidden: bool,
     pub(super) internal_operand: bool,
+    pub(super) group_key: Option<String>,
+}
+
+/// Strip internal boolean recipe suffixes (`a__od difference b__id`) and generic `/body`
+/// tails so Model Tree and Bill of Materials rows show clean, readable part names.
+pub(super) fn clean_display_name(raw: &str, fallback_id: &str) -> String {
+    let base = raw
+        .split(" difference ")
+        .next()
+        .and_then(|s| s.split(" union ").next())
+        .and_then(|s| s.split(" intersect ").next())
+        .unwrap_or(raw)
+        .trim();
+    let cleaned = if let Some((prefix, tail)) = base.rsplit_once('/') {
+        let tail = tail.split("__").next().unwrap_or(tail);
+        if tail.is_empty() || tail == "body" {
+            prefix.to_owned()
+        } else {
+            format!("{prefix}/{tail}")
+        }
+    } else {
+        base.split("__").next().unwrap_or(base).to_owned()
+    };
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        fallback_id.to_owned()
+    } else {
+        cleaned.to_owned()
+    }
 }
 
 pub(super) fn feature_rows(s: &Workbench) -> Vec<FeatureRow> {
@@ -194,13 +223,17 @@ pub(super) fn feature_rows(s: &Workbench) -> Vec<FeatureRow> {
                 ),
                 None => (CadioIcon::ExtrudeBody, "Fixture geometry".into()),
             };
-            if let Some(occ) = f.occurrence() {
-                let definition = definitions
+            let group_key = if let Some(occ) = f.occurrence() {
+                let raw_def = definitions
                     .get(occ.definition.as_str())
                     .copied()
                     .unwrap_or(&occ.definition);
-                detail.push_str(&format!(" · {definition} ×{}", occ.quantity));
-            }
+                let clean_def = clean_display_name(raw_def, &occ.definition);
+                detail.push_str(&format!(" · {clean_def} ×{}", occ.quantity));
+                Some(clean_def)
+            } else {
+                None
+            };
             let placement = &f.placement;
             if [placement.x, placement.y, placement.z]
                 .iter()
@@ -228,7 +261,7 @@ pub(super) fn feature_rows(s: &Workbench) -> Vec<FeatureRow> {
             };
             FeatureRow {
                 id: f.id.clone(),
-                title: f.name.clone(),
+                title: clean_display_name(&f.name, &f.id),
                 detail,
                 icon,
                 status,
@@ -242,6 +275,7 @@ pub(super) fn feature_rows(s: &Workbench) -> Vec<FeatureRow> {
                     .is_some_and(|r| r.command == "doc.create_profile"),
                 hidden: f.hidden,
                 internal_operand: f.suppressed && f.id.contains("__"),
+                group_key,
             }
         })
         .collect()
@@ -258,6 +292,7 @@ pub(super) fn feature(w: Window, feature: FeatureRow) -> View {
         sketch,
         hidden,
         internal_operand: _,
+        group_key: _,
     } = feature;
     let context_id = id.clone();
     let t = w.colors();
@@ -402,12 +437,13 @@ pub(super) fn bill(w: Window) -> View {
         let row_metas: Vec<TableRowMeta> = rows
             .iter()
             .map(|r| {
+                let display_name = clean_display_name(&r.name, &r.definition);
                 let volume = r
                     .volume
                     .map_or_else(|| "Unavailable".into(), |v| format!("{v:.2} {}³", r.unit));
                 TableRowMeta::new(
                     r.definition.clone(),
-                    format!("{} ×{} · {volume}", r.name, r.quantity),
+                    format!("{display_name} ×{} · {volume}", r.quantity),
                 )
             })
             .collect();
@@ -416,29 +452,55 @@ pub(super) fn bill(w: Window) -> View {
             "Bill of materials",
             row_metas,
         ));
-        let mut list = col().gap(px(2.)).child(
-            text("Bill of materials")
-                .text_color(crate::theme::nsh::foreground)
-                .text_size(px(t.text_body)),
-        );
+        let mut list = col()
+            .w_full()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .gap(px(2.))
+            .child(
+                text("Bill of materials")
+                    .text_color(crate::theme::nsh::foreground)
+                    .text_size(px(t.text_body)),
+            );
         if rows.is_empty() {
             list = list
                 .child(text("No occurrences yet").text_color(crate::theme::nsh::muted_foreground));
         }
         for r in rows {
+            let display_name = clean_display_name(&r.name, &r.definition);
             let volume = r
                 .volume
                 .map_or_else(|| "Unavailable".into(), |v| format!("{v:.2} {}³", r.unit));
-            let label = format!("{} ×{} · {volume}", r.name, r.quantity);
+            let metric = format!("×{} · {volume}", r.quantity);
+            let label = format!("{display_name} {metric}");
             list = list.child(pane(
                 w,
                 format!("bom:row:{}", r.definition),
                 table.bind_row(
-                    row().min_h(px(t.row_height)).child(
-                        text(label.clone())
-                            .text_color(crate::theme::nsh::foreground)
-                            .text_size(px(t.text_caption)),
-                    ),
+                    row()
+                        .w_full()
+                        .min_w(px(0.))
+                        .min_h(px(t.row_height))
+                        .gap(px(6.))
+                        .px(px(4.))
+                        .overflow_hidden()
+                        .items_center()
+                        .tooltip(tooltip_text(t, label.clone()))
+                        .child(
+                            text(display_name)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_color(crate::theme::nsh::foreground)
+                                .text_size(px(t.text_caption)),
+                        )
+                        .child(
+                            text(metric)
+                                .flex_shrink_0()
+                                .tabular_nums()
+                                .text_color(crate::theme::nsh::dim)
+                                .text_size(px(t.text_micro)),
+                        ),
                     r.definition,
                     label,
                 ),
@@ -446,4 +508,32 @@ pub(super) fn bill(w: Window) -> View {
         }
         pane(w, "bom", table.bind_root(list))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_display_name;
+
+    #[test]
+    fn clean_display_name_strips_boolean_recipes_and_operand_suffixes() {
+        assert_eq!(
+            clean_display_name(
+                "crankcase_half/case_body__od difference crankcase_half/case_body__id",
+                "crankcase_half/case_body"
+            ),
+            "crankcase_half/case_body"
+        );
+        assert_eq!(
+            clean_display_name(
+                "flange_washer/body__od difference flange_washer/body__id",
+                "flange_washer/body"
+            ),
+            "flange_washer"
+        );
+        assert_eq!(
+            clean_display_name("flange_bolt/body", "flange_bolt/body"),
+            "flange_bolt"
+        );
+        assert_eq!(clean_display_name("plate", "f1"), "plate");
+    }
 }
