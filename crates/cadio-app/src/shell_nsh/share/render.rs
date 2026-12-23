@@ -606,11 +606,11 @@ fn render_motion_sweep_gif(
     shadow.view_mut().set_isolated(snapshot.isolated.clone());
     shadow.view_mut().set_explode(snapshot.explode);
 
-    let base_cam = fitted_camera(snapshot, width, height);
     let ui = UiSnapshot::default();
     let (start, end) = sweep_range_for_target(target);
     let denom = (frames.saturating_sub(1)).max(1) as f64;
-    let mut png_frames = Vec::with_capacity(frames);
+    let mut frame_scenes = Vec::with_capacity(frames);
+    let mut union_bounds = snapshot.bounds;
 
     for idx in 0..frames {
         if cancel.load(Ordering::Relaxed) {
@@ -619,8 +619,8 @@ fn render_motion_sweep_gif(
         on_progress(ShareProgress {
             preset: SharePreset::MotionSweepGif,
             completed: idx,
-            total: frames,
-            stage: "RENDERING",
+            total: frames * 2,
+            stage: "SOLVING",
         });
         let t = idx as f64 / denom;
         let value = start + (end - start) * t;
@@ -650,9 +650,33 @@ fn render_motion_sweep_gif(
                     })?;
             }
         }
-        let scene = shadow.scene();
+        if let Some(frame_bounds) = shadow.scene_bounds() {
+            union_bounds = Some(match union_bounds {
+                Some(acc) => acc.union(frame_bounds),
+                None => frame_bounds,
+            });
+        }
+        frame_scenes.push(shadow.scene());
+    }
+
+    let mut base_cam = snapshot.camera;
+    if let Some(bounds) = union_bounds {
+        base_cam.fit(bounds, Viewport::new(width as f32, height as f32));
+    }
+
+    let mut png_frames = Vec::with_capacity(frames);
+    for (idx, scene) in frame_scenes.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ShareError::Cancelled);
+        }
+        on_progress(ShareProgress {
+            preset: SharePreset::MotionSweepGif,
+            completed: frames + idx,
+            total: frames * 2,
+            stage: "RENDERING",
+        });
         let capture = crate::gpu::capture_styled(
-            &scene,
+            scene,
             &base_cam,
             width,
             height,
@@ -668,8 +692,8 @@ fn render_motion_sweep_gif(
     }
     on_progress(ShareProgress {
         preset: SharePreset::MotionSweepGif,
-        completed: frames,
-        total: frames,
+        completed: frames * 2,
+        total: frames * 2,
         stage: "ENCODING",
     });
     let bytes = crate::eval_cli::gif::encode_png_frames_to_gif(&png_frames, fps)
