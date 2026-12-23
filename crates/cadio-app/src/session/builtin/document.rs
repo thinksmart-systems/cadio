@@ -449,7 +449,20 @@ pub(super) fn files(commands: &mut Vec<Command>) {
             |ctx, params| {
                 let path =
                     crate::session::program::save_destination(ctx.session, params.path.as_deref());
-                let document = crate::session::program::save(ctx.session);
+                let is_rust_path = std::path::Path::new(&path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
+                let contents = if is_rust_path {
+                    if let Some(authored) = ctx.session.authored_rust_source() {
+                        authored.to_owned()
+                    } else {
+                        let document = crate::session::program::save(ctx.session);
+                        cadio_design::lift_document(&document).source
+                    }
+                } else {
+                    crate::session::program::save(ctx.session).to_text()
+                };
                 if let Some(parent) = std::path::Path::new(&path).parent() {
                     std::fs::create_dir_all(parent).map_err(|error| {
                         CommandError::Refused(format!(
@@ -458,7 +471,7 @@ pub(super) fn files(commands: &mut Vec<Command>) {
                         ))
                     })?;
                 }
-                std::fs::write(&path, document.to_text()).map_err(|error| {
+                std::fs::write(&path, contents).map_err(|error| {
                     CommandError::Refused(format!("cannot write {path}: {error}"))
                 })?;
                 ctx.session.mark_saved(path.clone());

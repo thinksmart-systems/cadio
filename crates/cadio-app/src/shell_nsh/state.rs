@@ -523,6 +523,9 @@ impl Workbench {
         } else {
             self.add_tab(candidate);
         }
+        if self.session().authored_rust_source().is_some() {
+            self.tabs[self.active].source.mode = builtin::SourceMode::Rust;
+        }
         self.fit_open_document();
         Ok(self.tab_result(!fresh, !fresh, false))
     }
@@ -1428,6 +1431,9 @@ impl Workbench {
             self.tabs[self.active].document_generation += 1;
             self.dismiss_review();
             self.reset_source();
+            if id == "doc.open" && self.session().authored_rust_source().is_some() {
+                self.tabs[self.active].source.mode = builtin::SourceMode::Rust;
+            }
         }
         if result.is_ok()
             && matches!(

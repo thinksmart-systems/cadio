@@ -1,12 +1,13 @@
 use cadio_app::distribution;
 
 const TOP_USAGE: &str = "\
-usage: cadio [OPTIONS] [document.cadio]
+usage: cadio [OPTIONS] [document.cadio|design.rs]
        cadio <COMMAND> [ARGS]
 
 DESKTOP OPTIONS:
   --agent            Start the local agent Unix-socket channel on launch
   --light            Launch with light viewport theme
+  --new-instance     Launch a separate Cadio window instead of forwarding to a running instance
   -V, --version      Print Cadio version
   -h, --help         Show this help message
 
@@ -304,19 +305,20 @@ fn main() -> std::process::ExitCode {
 
     #[cfg(all(feature = "nsh", any(target_os = "macos", target_os = "linux")))]
     {
-        let mut path = None;
-        for arg in first.into_iter().chain(args) {
-            match arg.as_str() {
-                "--nsh" | "--light" => {}
-                "--agent" => cadio_app::shell_nsh::request_agent_startup(),
-                _ if !arg.starts_with('-') && path.is_none() => path = Some(arg.into()),
-                _ => {
-                    eprintln!("{TOP_USAGE}");
-                    std::process::exit(2);
-                }
+        let parsed = match parse_desktop_args(first.into_iter().chain(args)) {
+            Ok(parsed) => parsed,
+            Err(()) => {
+                eprintln!("{TOP_USAGE}");
+                std::process::exit(2);
             }
+        };
+        if parsed.agent {
+            cadio_app::shell_nsh::request_agent_startup();
         }
-        cadio_app::shell_nsh::launch(path)
+        cadio_app::shell_nsh::launch(cadio_app::shell_nsh::LaunchOptions {
+            path: parsed.path,
+            new_instance: parsed.new_instance,
+        })
     }
     #[cfg(not(all(feature = "nsh", any(target_os = "macos", target_os = "linux"))))]
     {
@@ -324,5 +326,68 @@ fn main() -> std::process::ExitCode {
             "This build provides the headless CLI only. Build with nsh on macOS or Linux to open a window."
         );
         std::process::ExitCode::FAILURE
+    }
+}
+
+#[cfg(any(
+    all(feature = "nsh", any(target_os = "macos", target_os = "linux")),
+    test
+))]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DesktopCliArgs {
+    path: Option<std::path::PathBuf>,
+    agent: bool,
+    new_instance: bool,
+}
+
+#[cfg(any(
+    all(feature = "nsh", any(target_os = "macos", target_os = "linux")),
+    test
+))]
+fn parse_desktop_args(args: impl IntoIterator<Item = String>) -> Result<DesktopCliArgs, ()> {
+    let mut parsed = DesktopCliArgs::default();
+    for arg in args {
+        match arg.as_str() {
+            "--nsh" | "--light" => {}
+            "--agent" => parsed.agent = true,
+            "--new-instance" => parsed.new_instance = true,
+            _ if !arg.starts_with('-') && parsed.path.is_none() => parsed.path = Some(arg.into()),
+            _ => return Err(()),
+        }
+    }
+    Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DesktopCliArgs, TOP_USAGE, parse_desktop_args};
+    use std::path::PathBuf;
+
+    #[test]
+    fn desktop_args_accepts_rs_path_and_new_instance_flag() {
+        let parsed = parse_desktop_args([
+            "--new-instance".to_owned(),
+            "--agent".to_owned(),
+            "examples/showcase/radial_5_aircraft_engine.rs".to_owned(),
+        ])
+        .expect("valid desktop args");
+        assert_eq!(
+            parsed,
+            DesktopCliArgs {
+                path: Some(PathBuf::from(
+                    "examples/showcase/radial_5_aircraft_engine.rs"
+                )),
+                agent: true,
+                new_instance: true,
+            }
+        );
+    }
+
+    #[test]
+    fn desktop_args_rejects_unknown_flags_and_duplicate_paths() {
+        assert!(parse_desktop_args(["--unknown-flag".to_owned()]).is_err());
+        assert!(parse_desktop_args(["a.rs".to_owned(), "b.cadio".to_owned()]).is_err());
+        assert!(TOP_USAGE.contains("--new-instance"));
+        assert!(TOP_USAGE.contains("design.rs"));
     }
 }

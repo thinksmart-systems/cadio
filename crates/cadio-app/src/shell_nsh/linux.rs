@@ -12,13 +12,33 @@ struct WorkbenchWindow {
     view: Rc<AppView>,
 }
 
-pub(super) fn run(root: Root, path: Option<String>) -> glib::ExitCode {
+fn application_flags(new_instance: bool) -> gio::ApplicationFlags {
+    if new_instance {
+        gio::ApplicationFlags::HANDLES_OPEN | gio::ApplicationFlags::NON_UNIQUE
+    } else {
+        gio::ApplicationFlags::HANDLES_OPEN
+    }
+}
+
+fn forwarding_notice(path: Option<&str>) -> String {
+    match path {
+        Some(path) => format!(
+            "cadio: forwarded `{path}` to the existing Cadio instance \
+             (pass --new-instance to open a separate window)"
+        ),
+        None => "cadio: activated the existing Cadio instance \
+                 (pass --new-instance to open a separate window)"
+            .to_owned(),
+    }
+}
+
+pub(super) fn run(root: Root, path: Option<String>, new_instance: bool) -> glib::ExitCode {
     const APP_ID: &str = "systems.thinksmart.cadio";
     glib::set_prgname(Some(APP_ID));
     let app = gtk::Application::builder()
         .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_OPEN)
-        .register_session(true)
+        .flags(application_flags(new_instance))
+        .register_session(!new_instance)
         .build();
     let shown = Rc::new(RefCell::new(None::<WorkbenchWindow>));
     let main = shown.clone();
@@ -83,7 +103,42 @@ pub(super) fn run(root: Root, path: Option<String>) -> glib::ExitCode {
             }
         }
     });
+    if !new_instance {
+        if let Err(error) = app.register(gio::Cancellable::NONE) {
+            eprintln!("cadio: warning: could not register D-Bus application: {error}");
+        } else if app.is_remote() {
+            eprintln!("{}", forwarding_notice(path.as_deref()));
+        }
+    }
     let mut args = vec!["cadio".to_string()];
     args.extend(path);
     app.run_with_args(&args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{application_flags, forwarding_notice};
+    use nsh_platform_linux::gtk4::gio;
+
+    #[test]
+    fn new_instance_sets_non_unique_flag() {
+        let single = application_flags(false);
+        assert!(single.contains(gio::ApplicationFlags::HANDLES_OPEN));
+        assert!(!single.contains(gio::ApplicationFlags::NON_UNIQUE));
+
+        let independent = application_flags(true);
+        assert!(independent.contains(gio::ApplicationFlags::HANDLES_OPEN));
+        assert!(independent.contains(gio::ApplicationFlags::NON_UNIQUE));
+    }
+
+    #[test]
+    fn forwarding_notice_explains_remote_handoff_and_flag() {
+        let with_path = forwarding_notice(Some("examples/showcase/radial_5_aircraft_engine.rs"));
+        assert!(with_path.contains("radial_5_aircraft_engine.rs"));
+        assert!(with_path.contains("--new-instance"));
+
+        let without_path = forwarding_notice(None);
+        assert!(without_path.contains("existing Cadio instance"));
+        assert!(without_path.contains("--new-instance"));
+    }
 }

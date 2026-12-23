@@ -214,4 +214,80 @@ mod tests {
         assert!(saved.is_err());
         assert!(!written);
     }
+
+    #[test]
+    fn opening_rust_dsl_file_loads_geometry_populates_source_and_preserves_rs_on_save() {
+        let source = "\
+use cadio_design::prelude::*;
+
+pub fn block() -> Part {
+    Part::new(\"block\")
+        .box_(\"body\", 20.0.mm(), 10.0.mm(), 5.0.mm(), 5.0.mm())
+        .material(Material::BrushedAluminum)
+}
+";
+        let path =
+            std::env::temp_dir().join(format!("cadio-open-rs-test-{}.rs", std::process::id()));
+        std::fs::write(&path, source).unwrap();
+
+        let mut w = Workbench::at_start();
+        let opened = w.open_path(&path).expect("open .rs file via ui.open_tab");
+        assert_eq!(opened.result["created"], false);
+        assert!(!w.start);
+        assert_eq!(w.session().path(), path.to_str());
+        assert_eq!(w.session().authored_rust_source(), Some(source));
+        assert_eq!(w.source().mode, builtin::SourceMode::Rust);
+        assert_eq!(w.source_display(), source);
+        assert!(
+            w.session()
+                .computed_features()
+                .iter()
+                .any(|f| f.body.is_some()),
+            "evaluated .rs file must produce B-Rep geometry"
+        );
+
+        // Direct `doc.open` on the same `.rs` file must also succeed and keep Rust DSL state.
+        w.call("doc.open", json!({"path": path, "discard": true}))
+            .expect("doc.open on .rs file");
+        assert_eq!(w.session().authored_rust_source(), Some(source));
+        assert_eq!(w.source().mode, builtin::SourceMode::Rust);
+
+        // Saving an opened `.rs` file must write Rust DSL rather than overwriting with `.cadio`.
+        w.call("doc.save", json!({})).expect("doc.save on .rs file");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(saved, source);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn opening_invalid_rust_dsl_file_returns_structured_refusal_without_replacing_document() {
+        let bad_path =
+            std::env::temp_dir().join(format!("cadio-bad-rs-test-{}.rs", std::process::id()));
+        std::fs::write(&bad_path, "pub fn broken( -> Part { ??? }").unwrap();
+
+        let mut w = Workbench::new();
+        w.call("doc.create_body", json!({})).unwrap();
+        let before_features = w.session().features().len();
+
+        let err = w
+            .open_path(&bad_path)
+            .expect_err("broken .rs file must return a structured error");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Rust DSL"),
+            "expected structured Rust DSL error, got: {msg}"
+        );
+        assert!(
+            !msg.contains("expected a # cadio-document header"),
+            "must not fall through to .cadio parser: {msg}"
+        );
+        assert_eq!(w.session().features().len(), before_features);
+
+        let doc_open_err = w
+            .call("doc.open", json!({"path": bad_path, "discard": true}))
+            .expect_err("doc.open on broken .rs file must refuse");
+        assert!(doc_open_err.to_string().contains("Rust DSL"));
+
+        std::fs::remove_file(bad_path).unwrap();
+    }
 }

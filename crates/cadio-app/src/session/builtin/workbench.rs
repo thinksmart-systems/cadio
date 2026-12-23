@@ -138,12 +138,40 @@ pub fn document_tab_title(session: &Session) -> String {
     title
 }
 
+fn is_rust_dsl_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+}
+
 pub(super) fn open_replayed_session(
     registry: &Registry,
     path: &str,
 ) -> Result<(Session, String), CommandError> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| CommandError::Refused(format!("cannot read {path}: {error}")))?;
+    if is_rust_dsl_path(path) {
+        let evaluated = cadio_design::eval_rust_dsl(&text).map_err(|error| {
+            CommandError::Refused(format!("cannot evaluate Rust DSL {path}: {error}"))
+        })?;
+        let mut document = evaluated.document;
+        if document.name.trim().is_empty()
+            && let Some(stem) = std::path::Path::new(path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+        {
+            document.name = stem.to_owned();
+        }
+        let mut replayed = replay_editable(registry, &document, ReplayLocation::file(path))
+            .map_err(|error| CommandError::Refused(format!("cannot replay {path}: {error}")))?;
+        replayed.set_rust_dsl_state(Some(text), Some(evaluated.bindings));
+        replayed.mark_saved(path.to_owned());
+        replayed.view_mut().reset_inspection();
+        crate::session::program::remember(path);
+        return Ok((replayed, document.name));
+    }
     let document = cadio_model::Document::parse(&text)
         .map_err(|error| CommandError::Refused(error.to_string()))?;
     let mut replayed = replay_editable(registry, &document, ReplayLocation::file(path))
