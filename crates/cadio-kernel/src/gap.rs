@@ -563,7 +563,7 @@ fn contained_indexed(
     outer: &BodyFaces<'_>,
     tolerance: Tolerance,
 ) -> Option<[EntityId; 2]> {
-    if inner.body.kind != BodyKind::Solid {
+    if inner.body.kind != BodyKind::Solid || outer.body.kind != BodyKind::Solid {
         return None;
     }
     let (Some(inner_bounds), Some(outer_bounds)) = (inner.overall, outer.overall) else {
