@@ -455,11 +455,27 @@ pub(super) fn files(commands: &mut Vec<Command>) {
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
                 let contents = if is_rust_path {
                     let document = crate::session::program::save(ctx.session);
+                    if document.units != cadio_model::Unit::Millimetre {
+                        return Err(CommandError::Refused(format!(
+                            "cannot save {path} as standalone Rust DSL without losing document units ({}); save as .cadio instead",
+                            document.units.as_str(),
+                        )));
+                    }
                     if !document.configurations.is_empty()
                         || document.active_configuration.is_some()
                     {
                         return Err(CommandError::Refused(format!(
                             "cannot save {path} as Rust DSL without losing named configurations; save as .cadio instead"
+                        )));
+                    }
+                    if !document.custom_features.is_empty() {
+                        return Err(CommandError::Refused(format!(
+                            "cannot save {path} as Rust DSL without losing custom feature metadata/suppression; save as .cadio instead"
+                        )));
+                    }
+                    if !document.links.is_empty() {
+                        return Err(CommandError::Refused(format!(
+                            "cannot save {path} as Rust DSL without losing external document links; save as .cadio instead"
                         )));
                     }
                     if let Some(authored) = ctx.session.authored_rust_source() {
