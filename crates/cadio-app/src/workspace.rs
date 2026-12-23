@@ -49,6 +49,10 @@ pub(crate) struct Workspace {
     pub focus: bool,
     /// Right-hand `PARAMETERS` drawer in Focus mode (collapsed by default).
     pub focus_parameters: bool,
+    /// Bottom-center Swiss Canvas-Native Agent Bar expanded state (`⌘I` / click).
+    pub agent_bar_expanded: bool,
+    /// Whether the Canvas-Native Agent Bar is refining a proposed patch.
+    pub agent_bar_refine: bool,
 }
 
 impl Default for Workspace {
@@ -60,6 +64,8 @@ impl Default for Workspace {
             review: false,
             focus: false,
             focus_parameters: false,
+            agent_bar_expanded: false,
+            agent_bar_refine: false,
         }
     }
 }

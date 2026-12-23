@@ -1049,6 +1049,7 @@ impl Renderer {
             &shadow_depth,
             &studio,
         );
+        let ghost_preview = ghost_preview::create_pipeline(device, &layout, &shader);
         let targets = Targets::new(device, width, height);
         Self {
             device: device.clone(),
@@ -1063,6 +1064,7 @@ impl Renderer {
             ground_shadow,
             ghost_surface,
             ghost_edges,
+            ghost_preview,
             edges,
             highlight_faces,
             highlight_lines,
@@ -1088,6 +1090,9 @@ impl Renderer {
             edges_on: std::cell::Cell::new(true),
             highlights: std::cell::RefCell::new(Vec::new()),
             gizmos: std::cell::RefCell::new(GizmoBuffers::default()),
+            ghost_preview_buf: std::cell::RefCell::new(
+                ghost_preview::GhostPreviewBuffers::default(),
+            ),
             section_cap_buffer,
             pick_cache: std::cell::RefCell::new(None),
             pick_readback: std::cell::RefCell::new(None),

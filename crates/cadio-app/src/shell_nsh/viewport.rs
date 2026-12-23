@@ -69,6 +69,7 @@ struct Snapshot {
     view: CameraView,
     highlights: Vec<gpu::Highlight>,
     gizmos: Vec<gpu::GizmoPrimitive>,
+    ghost_preview: Vec<gpu::GhostPreviewEntry>,
     display: DisplayStyle,
     render_mode: RenderMode,
     material: MaterialPreset,
@@ -266,9 +267,15 @@ impl Snapshot {
                     || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits(),
             ))
         });
+        let ghost_preview = review
+            .pending
+            .as_ref()
+            .map(|p| p.ghost_preview_entries(dark))
+            .unwrap_or_default();
         Self {
             paint_revision,
             gizmos,
+            ghost_preview,
             epoch,
             rt_scene_rev,
             geometry,
@@ -372,7 +379,8 @@ impl ModelRenderer {
         let rt_eligible = snapshot.render_mode == RenderMode::StudioRt
             && !interacting
             && snapshot.display.paints_faces()
-            && !snapshot.display.see_through();
+            && !snapshot.display.see_through()
+            && snapshot.ghost_preview.is_empty();
         let mut presented_rt = false;
         if rt_eligible {
             let tracer = self.path_tracer.get_or_insert_with(|| {
@@ -521,6 +529,7 @@ impl ModelRenderer {
                 renderer.set_dark_theme(snapshot.dark);
                 renderer.set_studio_backdrop(snapshot.render_mode == RenderMode::StudioRt);
                 renderer.set_highlights(&snapshot.highlights);
+                renderer.set_ghost_preview(&snapshot.ghost_preview, camera, vp);
                 renderer.set_gizmos(&snapshot.gizmos);
                 renderer.encode_display(&cached.mesh, matrix, &target, format, frame.encoder());
                 self.last_paint = Some(paint_key);
@@ -1454,27 +1463,28 @@ fn displayed_scene_shared(wb: &Workbench) -> Arc<Vec<Arc<SceneEntity>>> {
     {
         return wb.session().scene_shared();
     }
-    Arc::new(
-        displayed_scene(wb)
-            .into_owned()
-            .into_iter()
-            .map(Arc::new)
-            .collect(),
-    )
+    let mut scene = displayed_scene_base(wb).into_owned();
+    if let Some(patch) = &wb.review().pending {
+        patch.project_opaque(&mut scene);
+    }
+    Arc::new(scene.into_iter().map(Arc::new).collect())
 }
 
-/// Both presenters must display the same non-mutating preview.
-pub(super) fn displayed_scene(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
+fn displayed_scene_base(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
     if let Some(p) = &wb.review().rollback_preview {
         return Cow::Borrowed(&p.scene);
     }
-    let mut scene = wb
-        .source_preview_scene()
+    wb.source_preview_scene()
         .or_else(|| wb.gizmo_preview_scene())
         .or_else(|| wb.task_preview_scene())
         .or_else(|| wb.sweep_scene())
         .map(Cow::Borrowed)
-        .unwrap_or_else(|| Cow::Owned(wb.session().scene()));
+        .unwrap_or_else(|| Cow::Owned(wb.session().scene()))
+}
+
+/// Both presenters must display the same non-mutating preview.
+pub(super) fn displayed_scene(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
+    let mut scene = displayed_scene_base(wb);
     if let Some(patch) = &wb.review().pending {
         patch.project(scene.to_mut());
     }

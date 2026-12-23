@@ -723,6 +723,10 @@ impl Renderer {
                 pass.set_vertex_buffer(0, mesh.edges.slice(..));
                 pass.draw(0..mesh.edge_count, 0..1);
             }
+            {
+                let bg = self.bind_group.borrow();
+                self.draw_ghost_preview(&mut pass, &bg);
+            }
             let gizmos = self.gizmos.borrow();
             if gizmos.solid_count > 0
                 && let Some(ref solid_buffer) = gizmos.solid_buffer
@@ -1055,6 +1059,7 @@ impl Renderer {
                 pass.set_vertex_buffer(0, mesh.edges.slice(..));
                 pass.draw(0..mesh.edge_count, 0..1);
             }
+            self.draw_ghost_preview(&mut pass, &bg);
             let gizmos = self.gizmos.borrow();
             if gizmos.solid_count > 0
                 && let Some(ref solid_buffer) = gizmos.solid_buffer

@@ -12,6 +12,7 @@ pub(crate) struct PendingPatchReview {
     pub review: crate::session::builtin::PatchReview,
     pub added_entities: Vec<SceneEntity>,
     pub modified_entities: Vec<SceneEntity>,
+    pub removed_entities: Vec<SceneEntity>,
     pub hidden_sources: Vec<String>,
     pub added_ids: Vec<String>,
     pub removed_ids: Vec<String>,
@@ -52,6 +53,54 @@ impl PendingPatchReview {
         }
         scene.extend(self.added_entities.iter().cloned());
         scene.extend(self.modified_entities.iter().cloned());
+    }
+
+    /// Hide modified and removed base entities from the opaque GPU pass so unchanged geometry
+    /// renders normally while added/modified/removed deltas render in the translucent 3D Ghost
+    /// Preview pass.
+    pub(crate) fn project_opaque(&self, scene: &mut [SceneEntity]) {
+        for entity in scene.iter_mut() {
+            let id = entity.id.to_string();
+            if self.hidden_sources.iter().any(|hidden| hidden == &id)
+                || self.removed_ids.iter().any(|removed| removed == &id)
+            {
+                entity.visible = false;
+            }
+        }
+    }
+
+    /// Build GPU 3D Ghost Preview entries for this pending patch using Cadio's semantic theme
+    /// tokens: emerald green (`ok`) for added/modified positive delta and Signal Vermilion
+    /// (`accent`) for removed delta.
+    pub(crate) fn ghost_preview_entries(&self, dark: bool) -> Vec<crate::gpu::GhostPreviewEntry> {
+        let t = crate::theme::tokens(dark);
+        let added_rgba = crate::gpu::linear(t.ok.r, t.ok.g, t.ok.b, 0.44);
+        let removed_rgba = crate::gpu::linear(t.accent.r, t.accent.g, t.accent.b, 0.38);
+        let mut entries = Vec::with_capacity(
+            self.added_entities.len() + self.modified_entities.len() + self.removed_entities.len(),
+        );
+        for ent in &self.added_entities {
+            entries.push(crate::gpu::GhostPreviewEntry {
+                entity: std::sync::Arc::new(ent.clone()),
+                kind: crate::gpu::GhostDeltaKind::Added,
+                rgba: added_rgba,
+            });
+        }
+        for ent in &self.modified_entities {
+            entries.push(crate::gpu::GhostPreviewEntry {
+                entity: std::sync::Arc::new(ent.clone()),
+                kind: crate::gpu::GhostDeltaKind::Added,
+                rgba: added_rgba,
+            });
+        }
+        for ent in &self.removed_entities {
+            entries.push(crate::gpu::GhostPreviewEntry {
+                entity: std::sync::Arc::new(ent.clone()),
+                kind: crate::gpu::GhostDeltaKind::Removed,
+                rgba: removed_rgba,
+            });
+        }
+        entries
     }
 
     pub(crate) fn new(
@@ -107,6 +156,7 @@ impl PendingPatchReview {
 
         let mut added_entities = Vec::new();
         let mut modified_entities = Vec::new();
+        let mut removed_entities = Vec::new();
         let mut hidden_sources = Vec::new();
         let mut added_ids = Vec::new();
         let mut removed_ids = Vec::new();
@@ -189,6 +239,7 @@ impl PendingPatchReview {
                         .find(|entity| entity.visible && entity.id.to_string() == old.id)
                     {
                         removed_wireframes.extend(base_ent.edge_rings());
+                        removed_entities.push(base_ent.clone());
                     }
                 }
             }
@@ -214,6 +265,7 @@ impl PendingPatchReview {
             review,
             added_entities,
             modified_entities,
+            removed_entities,
             hidden_sources,
             added_ids,
             removed_ids,

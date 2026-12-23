@@ -13,6 +13,7 @@ mod cpu_cull;
 mod culling_identity;
 mod display_target;
 mod freeform_loft_display;
+mod ghost_preview;
 mod gpu_highlights_wave2;
 mod gpu_modes;
 mod gpu_picking;

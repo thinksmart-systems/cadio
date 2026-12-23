@@ -123,6 +123,7 @@ pub struct Workbench {
     pub(super) agent_directory: Option<std::path::PathBuf>,
     sdk_bridge: Option<nsh_ui_sdk::LiveAgentBridge>,
     pub(super) alan_bar: super::alan_bar::AlanBarState,
+    pub(super) agent_bar_prompt: String,
     pub(super) agent_filter: builtin::AgentFilterName,
     journal_tabs: BTreeMap<u64, (u64, u64)>,
     restores: BTreeMap<u64, restore::Restore>,
@@ -202,6 +203,7 @@ impl Workbench {
             palette: false,
             query: String::new(),
             alan_bar: super::alan_bar::AlanBarState::default(),
+            agent_bar_prompt: String::new(),
             task: None,
             sweep: Default::default(),
             mate_preview: None,
@@ -960,7 +962,12 @@ impl Workbench {
                     self.dismiss();
                     Some("task")
                 } else if self.dismiss_review() {
+                    self.workspace.agent_bar_refine = false;
                     Some("patch")
+                } else if self.workspace.agent_bar_expanded {
+                    self.workspace.agent_bar_expanded = false;
+                    self.workspace.agent_bar_refine = false;
+                    Some("agent_bar")
                 } else if std::mem::take(&mut self.tabs[self.active].panels.marquee) {
                     Some("box_select")
                 } else if self.dismiss_dimension() {
@@ -1472,16 +1479,6 @@ impl Workbench {
             self.sync_task_slot();
         }
         result
-    }
-
-    fn record_refusal(&mut self, command: &str, params: &Value, reason: &str) {
-        self.tabs[self.active].refusal = Some(crate::refusal::RefusalCard::from_command(
-            &self.registry,
-            self.session(),
-            command,
-            params,
-            reason,
-        ));
     }
 }
 

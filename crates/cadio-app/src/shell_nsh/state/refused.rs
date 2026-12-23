@@ -6,6 +6,20 @@ impl Workbench {
         self.tabs[self.active].refusal.as_ref()
     }
 
+    pub(in crate::shell_nsh) fn dismiss_refusal(&mut self) {
+        self.tabs[self.active].refusal = None;
+    }
+
+    pub(super) fn record_refusal(&mut self, command: &str, params: &Value, reason: &str) {
+        self.tabs[self.active].refusal = Some(crate::refusal::RefusalCard::from_command(
+            &self.registry,
+            self.session(),
+            command,
+            params,
+            reason,
+        ));
+    }
+
     pub(super) fn recover_refusal(
         &mut self,
         params: Value,

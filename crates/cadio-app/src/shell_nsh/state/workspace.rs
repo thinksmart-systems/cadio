@@ -41,6 +41,61 @@ impl Workbench {
         self.workspace.focus && self.workspace.focus_parameters
     }
 
+    /// Whether the Swiss Canvas-Native Agent Bar is explicitly expanded (`⌘I` / click).
+    pub fn agent_bar_expanded(&self) -> bool {
+        self.workspace.agent_bar_expanded
+    }
+
+    /// Toggle the Swiss Canvas-Native Agent Bar between resting and expanded states (`⌘I`).
+    pub fn toggle_agent_bar(&mut self) {
+        self.workspace.agent_bar_expanded = !self.workspace.agent_bar_expanded;
+        if !self.workspace.agent_bar_expanded {
+            self.workspace.agent_bar_refine = false;
+        }
+    }
+
+    /// Active selection context (`@entity / @face / @edge · file.rs:line`) for the Agent Bar.
+    pub fn agent_bar_selection_context(
+        &self,
+    ) -> Option<crate::shell_nsh::agent_bar::AgentSelectionContext> {
+        crate::shell_nsh::agent_bar::collect_selection_context(self.session())
+    }
+
+    /// Active `RefusalCard` produced by a refused patch proposal or acceptance.
+    pub(in crate::shell_nsh) fn patch_refusal_card(&self) -> Option<&crate::refusal::RefusalCard> {
+        self.refusal_card().filter(|c| {
+            matches!(
+                c.command.as_str(),
+                "doc.patch" | "ui.patch_accept" | "doc.apply_patch"
+            )
+        })
+    }
+
+    /// Submit a prompt from the Canvas-Native Agent Bar, automatically attaching active selection
+    /// context (`@entity / @face / @edge · file.rs:line`) when present.
+    pub fn submit_agent_bar_prompt(&mut self, raw_prompt: &str) -> bool {
+        let trimmed = raw_prompt.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let full_prompt = match self.agent_bar_selection_context() {
+            Some(ctx) => format!("[{}] {trimmed}", ctx.display_badge),
+            None => trimmed.to_owned(),
+        };
+        let rev = self.session().revision();
+        let depth = self.session().undo_depth();
+        let origin = self.document_origin();
+        let ok = self
+            .alan_bar
+            .request_submit(&full_prompt, rev, depth, origin);
+        if ok {
+            self.agent_bar_prompt.clear();
+            self.workspace.agent_bar_expanded = true;
+            self.workspace.agent_bar_refine = false;
+        }
+        ok
+    }
+
     /// Commit a Focus-mode parameter slider edit as one atomic undo step with `.rs` write-back.
     pub(in crate::shell_nsh) fn commit_focus_parameter(
         &mut self,
@@ -139,6 +194,26 @@ impl Workbench {
                     ws.focus = true;
                     ws.focus_parameters = true;
                 }
+            }
+            "workspace:agent_bar_toggle" => {
+                self.start = false;
+                ws.agent_bar_expanded = !ws.agent_bar_expanded;
+                if !ws.agent_bar_expanded {
+                    ws.agent_bar_refine = false;
+                }
+            }
+            "workspace:agent_bar_open" => {
+                self.start = false;
+                ws.agent_bar_expanded = true;
+            }
+            "workspace:agent_bar_close" => {
+                ws.agent_bar_expanded = false;
+                ws.agent_bar_refine = false;
+            }
+            "workspace:agent_bar_refine" => {
+                self.start = false;
+                ws.agent_bar_expanded = true;
+                ws.agent_bar_refine = true;
             }
             "workspace:model" | "workspace:code" | "workspace:review" => {
                 self.start = false;

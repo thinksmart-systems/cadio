@@ -46,6 +46,21 @@ pub(super) fn install(w: Window) {
             bind(w, &key, id);
         }
     }
+    on_key_with(
+        "mod+i",
+        KeyOptions {
+            when: When::Auto,
+            ..Default::default()
+        },
+        move |_| {
+            w.workbench_event(|s| {
+                if !s.quit_dialog {
+                    s.toggle_agent_bar();
+                }
+                Ok(())
+            });
+        },
+    );
 }
 // Keep source submission local to the lifetime of the pane. A closed editor
 // must leave this keystroke available to the active native control.
