@@ -454,11 +454,33 @@ pub(super) fn files(commands: &mut Vec<Command>) {
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
                 let contents = if is_rust_path {
+                    let document = crate::session::program::save(ctx.session);
                     if let Some(authored) = ctx.session.authored_rust_source() {
+                        let eval_materials = cadio_design::eval_rust_dsl(authored)
+                            .ok()
+                            .map(|evaluated| evaluated.document.entity_materials);
+                        if eval_materials.as_ref() != Some(&document.entity_materials) {
+                            return Err(CommandError::Refused(format!(
+                                "cannot save {path} as Rust DSL without losing material edits made outside the Rust source; edit `.material(...)` in the Code pane or save as .cadio instead"
+                            )));
+                        }
                         authored.to_owned()
                     } else {
-                        let document = crate::session::program::save(ctx.session);
-                        cadio_design::lift_document(&document).source
+                        let lifted = cadio_design::lift_document(&document);
+                        if !lifted.is_complete() {
+                            let sample = lifted
+                                .unlifted
+                                .iter()
+                                .take(3)
+                                .map(|u| format!("{} ({})", u.record_id, u.command))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            return Err(CommandError::Refused(format!(
+                                "cannot save {path} as Rust DSL without losing {} unsupported record(s) [{sample}]; save as .cadio instead",
+                                lifted.unlifted.len(),
+                            )));
+                        }
+                        lifted.source
                     }
                 } else {
                     crate::session::program::save(ctx.session).to_text()
