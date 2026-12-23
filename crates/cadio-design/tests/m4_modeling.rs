@@ -543,3 +543,108 @@ fn lift_document_round_trips_all_m4_commands_and_tokenizes_contiguously() {
     assert_eq!(legacy_lifted.unlifted.len(), 1);
     assert_eq!(legacy_lifted.unlifted[0].command, "doc.sweep");
 }
+
+#[test]
+fn hollow_pipes_and_torus_tube_evaluate_via_fluent_builder_dsl_and_lift() {
+    let spine = SweepCurve::Circle {
+        centre: [0.0, 0.0, 0.0],
+        normal: [0.0, 0.0, 1.0],
+        radius: 20.0,
+        start: 0.0,
+        span: std::f64::consts::FRAC_PI_2,
+    };
+
+    // 1. Fluent Part API
+    let header_part = Part::new("exhaust_h").sweep(
+        "header",
+        cadio_design::Profile::annulus(4.0, 3.0),
+        spine.clone(),
+    );
+    let collector_part = Part::new("exhaust_c").torus_tube("collector", 50.0, 8.0, 6.5);
+    let header_body = header_part
+        .body_with(None)
+        .expect("evaluate fluent hollow pipe")
+        .body;
+    let collector_body = collector_part
+        .body_with(None)
+        .expect("evaluate fluent hollow torus")
+        .body;
+    let expected_header = 20.0 * std::f64::consts::FRAC_PI_2 * std::f64::consts::PI * (16.0 - 9.0);
+    let expected_collector =
+        2.0 * std::f64::consts::PI * std::f64::consts::PI * 50.0 * (64.0 - 42.25);
+    let header_vol = mass::volume(&header_body);
+    let collector_vol = mass::volume(&collector_body);
+    assert!(
+        (header_vol - expected_header).abs() / expected_header < 2e-2,
+        "header vol {header_vol} vs {expected_header}"
+    );
+    assert!(
+        (collector_vol - expected_collector).abs() < 1e-6,
+        "collector vol {collector_vol} vs {expected_collector}"
+    );
+
+    // 2. Imperative Part::build API
+    let built_pipe = Part::build("exhaust_bp", |p| {
+        p.sweep("header", cadio_design::Profile::annulus(4.0, 3.0), spine);
+    });
+    let built_ring = Part::build("exhaust_br", |p| {
+        p.torus_tube("collector", 50.0, 8.0, 6.5);
+    });
+    let (pipe_closed, _) = body_metrics(&built_pipe.body_with(None).expect("built pipe").body);
+    let (ring_closed, _) = body_metrics(&built_ring.body_with(None).expect("built ring").body);
+    assert!(pipe_closed);
+    assert!(ring_closed);
+
+    // 3. eval_rust_dsl parsing and evaluation for both fluent and Part::build
+    let source = r#"use cadio_design::{Part, Profile, SweepCurve, SweepOptions, UnitExt};
+
+pub fn header_part() -> Part {
+    Part::new("header_part")
+        .sweep(
+            "h",
+            Profile::annulus(4.0.mm(), 3.0.mm()),
+            SweepCurve::Circle {
+                centre: [0.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                radius: 20.0,
+                start: 0.0,
+                span: 1.5707963267948966,
+            },
+        )
+        .sweep_with(
+            "h2",
+            Profile::annulus(4.0.mm(), 3.0.mm()),
+            SweepCurve::Line {
+                start: [0.0, 0.0, 0.0],
+                end: [0.0, 0.0, 15.0],
+            },
+            SweepOptions::new().end_scale(0.85),
+        )
+        .torus_tube("ring", 50.0.mm(), 8.0.mm(), 6.5.mm())
+}
+"#;
+    let evaluated = eval_rust_dsl(source).expect("eval hollow DSL");
+    assert_eq!(evaluated.document.program.len(), 3);
+    assert_eq!(evaluated.document.program[0].command, SWEEP);
+    assert_eq!(evaluated.document.program[0].params["inner_radius"], 3.0);
+    assert_eq!(evaluated.document.program[1].command, SWEEP);
+    assert_eq!(evaluated.document.program[1].params["inner_radius"], 3.0);
+    assert_eq!(evaluated.document.program[1].params["end_scale"], 0.85);
+    assert_eq!(evaluated.document.program[2].command, cadio_design::TORUS);
+    assert_eq!(evaluated.document.program[2].params["inner_radius"], 6.5);
+
+    // 4. Lift round-trip for torus_tube
+    let ring_part = Part::new("ring_only").torus_tube("ring", 50.0, 8.0, 6.5);
+    let doc = ring_part
+        .try_program(Unit::Millimetre)
+        .expect("torus_tube program");
+    let lifted = lift_document(&doc);
+    assert!(lifted.is_complete(), "unlifted: {:?}", lifted.unlifted);
+    assert!(
+        lifted.source.contains(".torus_tube("),
+        "expected .torus_tube in lifted source:\n{}",
+        lifted.source
+    );
+    let re_eval = eval_rust_dsl(&lifted.source).expect("re-eval lifted torus_tube");
+    assert_eq!(re_eval.document.program[0].params["inner_radius"], 6.5);
+}

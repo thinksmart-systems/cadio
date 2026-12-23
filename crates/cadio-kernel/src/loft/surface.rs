@@ -256,6 +256,35 @@ pub(super) fn cap_surface(
     })
 }
 
+/// The flat annular ring patch joining an outer rim (`v = 0`) to a concentric inner rim (`v = 1`).
+pub(super) fn annular_cap_surface(
+    net: &Net,
+    outer_rim: &[Point3],
+    inner_rim: &[Point3],
+    window: Window,
+) -> Result<cadio_model::NurbsSurface, KernelError> {
+    let control: Vec<Vec<Point3>> = outer_rim
+        .iter()
+        .zip(inner_rim)
+        .map(|(outer, inner)| vec![*outer, *inner])
+        .collect();
+    let weights: Vec<Vec<f64>> = net.weights[2 * window.from..=2 * window.to]
+        .iter()
+        .map(|weight| vec![*weight, *weight])
+        .collect();
+    cadio_model::NurbsSurface::new(
+        2,
+        1,
+        control,
+        weights,
+        window_knots(window.pieces()),
+        vec![0.0, 0.0, 1.0, 1.0],
+    )
+    .map_err(|_| KernelError::Degenerate {
+        what: "the annular cap's own surface is not a well-formed rational B-spline surface",
+    })
+}
+
 /// The degree, knots and station parameters of a `v` direction through `rows` stations.
 ///
 /// The stations are spaced by the distance between them, not by their index. A loft whose sections

@@ -56,10 +56,10 @@ mod guides;
 mod surface;
 mod topology;
 
-use surface::{Panel, cap_surface, panel, panel_with_options, row_centre};
+use surface::{Panel, annular_cap_surface, cap_surface, panel, panel_with_options, row_centre};
 use topology::{
-    Cap, Ring, Trim, add_cap, add_edge, add_meridian, add_ring, add_wall, empty_body, finish,
-    ring_coedges, wall_sense,
+    AnnularCap, Cap, Ring, Trim, add_annular_cap, add_cap, add_edge, add_meridian, add_ring,
+    add_wall, add_wall_in_shell, empty_body, finish, ring_coedges, wall_sense,
 };
 
 /// What a sweep may add to the frame it carries the profile in.
@@ -194,6 +194,336 @@ pub fn sweep_along_curve(
     }
     let stations = sweep_stations(spine, closed, options)?;
     skin_stations(profile, &stations, closed, tolerance)
+}
+
+/// Sweep a hollow circular tube (outer radius `outer_radius`, inner bore radius `inner_radius`)
+/// along `spine`, carrying both concentric profiles in a rotation-minimizing frame.
+///
+/// An open spine produces a single watertight manifold genus-1 solid: outward-facing outer wall,
+/// inward-facing inner bore wall, and annular end caps at `t = 0` and `t = 1`. A closed spine
+/// produces a two-shell hollow ring solid (outer shell + inward-facing inner cavity shell).
+pub fn sweep_hollow_tube(
+    outer_radius: f64,
+    inner_radius: f64,
+    spine: &CurveDef,
+    options: SweepOptions,
+    tolerance: Tolerance,
+) -> Result<Body, KernelError> {
+    if !(tolerance.linear().is_finite()
+        && tolerance.linear() > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0)
+    {
+        return Err(KernelError::Degenerate {
+            what: "tolerance must be positive and finite",
+        });
+    }
+    if !outer_radius.is_finite()
+        || !inner_radius.is_finite()
+        || outer_radius <= 0.0
+        || inner_radius <= 0.0
+    {
+        return Err(KernelError::Degenerate {
+            what: "a hollow swept tube needs positive, finite outer and inner radii",
+        });
+    }
+    if inner_radius >= outer_radius {
+        return Err(KernelError::Degenerate {
+            what: "a hollow swept tube needs an inner radius strictly smaller than its outer radius",
+        });
+    }
+    check_options(options)?;
+    let closed = spine.is_closed();
+    if closed {
+        let turns = options.twist_radians / TAU;
+        if (turns - turns.round()).abs() > 1e-9 {
+            return Err(KernelError::unsupported(
+                Capability::Sweep,
+                "a closed spine closes only if the profile's twist is a whole number of turns, or \
+                 the two ends of the sweep would meet at different angles",
+            ));
+        }
+        if (options.end_scale - 1.0).abs() > 1e-12 {
+            return Err(KernelError::unsupported(
+                Capability::Sweep,
+                "a closed spine closes only at an end scale of one, or the two ends of the sweep \
+                 would meet at different sizes",
+            ));
+        }
+    }
+    let stations = sweep_stations(spine, closed, options)?;
+    let outer_net = profile_net(&Profile::circle(outer_radius))?;
+    let inner_net = profile_net(&Profile::circle(inner_radius))?;
+    let outer_rows: Vec<Vec<Point3>> = stations
+        .iter()
+        .map(|station| ring(&outer_net, station))
+        .collect();
+    let inner_rows: Vec<Vec<Point3>> = stations
+        .iter()
+        .map(|station| ring(&inner_net, station))
+        .collect();
+    let mut builder = Builder::new();
+    let mut body = empty_body(&mut builder, tolerance);
+    if closed {
+        closed_wall_in_shell(
+            &mut builder,
+            &mut body,
+            0,
+            &outer_net,
+            &stations,
+            &outer_rows,
+            false,
+        )?;
+        closed_wall_in_shell(
+            &mut builder,
+            &mut body,
+            1,
+            &inner_net,
+            &stations,
+            &inner_rows,
+            true,
+        )?;
+    } else {
+        open_hollow_wall(
+            &mut builder,
+            &mut body,
+            &outer_net,
+            &inner_net,
+            &stations,
+            &outer_rows,
+            &inner_rows,
+        )?;
+    }
+    finish(body)
+}
+
+/// Return the radius if `profile` is a single closed circular loop (e.g. from `Profile::circle`
+/// or a 4-arc circular outline), otherwise `None`.
+pub fn circular_profile_radius(profile: &Profile) -> Option<f64> {
+    if !profile.holes().is_empty() {
+        return None;
+    }
+    let segments = profile.segments();
+    if segments.is_empty() {
+        return None;
+    }
+    let mut found: Option<(Point2, f64)> = None;
+    let mut total_sweep = 0.0;
+    for segment in segments {
+        let Segment::Arc { centre, radius, .. } = *segment else {
+            return None;
+        };
+        if !radius.is_finite() || radius <= 0.0 {
+            return None;
+        }
+        match found {
+            Some((c0, r0)) => {
+                if (centre.x - c0.x).hypot(centre.y - c0.y) > r0 * 1e-6
+                    || (radius - r0).abs() > r0 * 1e-6
+                {
+                    return None;
+                }
+            }
+            None => found = Some((centre, radius)),
+        }
+        total_sweep += segment.sweep().abs();
+    }
+    if (total_sweep - TAU).abs() > 1e-5 {
+        return None;
+    }
+    found.map(|(_, r)| r)
+}
+
+fn flip_sense(sense: Sense) -> Sense {
+    match sense {
+        Sense::Forward => Sense::Reversed,
+        Sense::Reversed => Sense::Forward,
+    }
+}
+
+/// Build an open hollow tube: outer swept skin + reversed inner bore skin + annular end caps.
+fn open_hollow_wall(
+    builder: &mut Builder,
+    body: &mut Body,
+    outer_net: &Net,
+    inner_net: &Net,
+    stations: &[Station],
+    outer_rows: &[Vec<Point3>],
+    inner_rows: &[Vec<Point3>],
+) -> Result<(), KernelError> {
+    let last = outer_rows.len() - 1;
+    let half = outer_net.pieces / 2;
+    let windows = [
+        Window { from: 0, to: half },
+        Window {
+            from: half,
+            to: outer_net.pieces,
+        },
+    ];
+    let whole = Window {
+        from: 0,
+        to: outer_net.pieces,
+    };
+    let outer_low = add_ring(builder, body, outer_net, &outer_rows[0], whole)?;
+    let outer_high = add_ring(builder, body, outer_net, &outer_rows[last], whole)?;
+    let inner_low = add_ring(builder, body, inner_net, &inner_rows[0], whole)?;
+    let inner_high = add_ring(builder, body, inner_net, &inner_rows[last], whole)?;
+
+    let outer_weights: Vec<&[f64]> = outer_rows
+        .iter()
+        .map(|_| outer_net.weights.as_slice())
+        .collect();
+    let inner_weights: Vec<&[f64]> = inner_rows
+        .iter()
+        .map(|_| inner_net.weights.as_slice())
+        .collect();
+    let options = LoftOptions::default();
+    let middle = outer_rows.len() / 2;
+
+    // Outer wall panels (outward-facing).
+    let outer_panels: Vec<Panel> = windows
+        .iter()
+        .map(|window| panel_with_options(outer_rows, &outer_weights, *window, &options))
+        .collect::<Result<_, KernelError>>()?;
+    let mut outer_meridians = Vec::with_capacity(windows.len());
+    for (window, panel) in windows.iter().zip(&outer_panels) {
+        let corner = window.from;
+        outer_meridians.push(add_meridian(
+            builder,
+            body,
+            panel,
+            0,
+            [outer_low.vertices[corner], outer_high.vertices[corner]],
+        )?);
+    }
+    for (index, window) in windows.iter().enumerate() {
+        let panel = &outer_panels[index];
+        add_wall_in_shell(
+            builder,
+            body,
+            0,
+            Trim {
+                panel,
+                window: *window,
+                ring_from: window.from,
+                low: &outer_low,
+                high: &outer_high,
+                first: outer_meridians[index],
+                last: outer_meridians[(index + 1) % windows.len()],
+                sense: wall_sense(
+                    &panel.surface,
+                    &outer_rows[middle],
+                    *window,
+                    &stations[middle],
+                    panel.params[middle],
+                ),
+            },
+            false,
+        )?;
+    }
+
+    // Inner bore wall panels (inward-facing, reversed loop so end caps connect cleanly).
+    let inner_panels: Vec<Panel> = windows
+        .iter()
+        .map(|window| panel_with_options(inner_rows, &inner_weights, *window, &options))
+        .collect::<Result<_, KernelError>>()?;
+    let mut inner_meridians = Vec::with_capacity(windows.len());
+    for (window, panel) in windows.iter().zip(&inner_panels) {
+        let corner = window.from;
+        inner_meridians.push(add_meridian(
+            builder,
+            body,
+            panel,
+            0,
+            [inner_low.vertices[corner], inner_high.vertices[corner]],
+        )?);
+    }
+    for (index, window) in windows.iter().enumerate() {
+        let panel = &inner_panels[index];
+        let outward = wall_sense(
+            &panel.surface,
+            &inner_rows[middle],
+            *window,
+            &stations[middle],
+            panel.params[middle],
+        );
+        add_wall_in_shell(
+            builder,
+            body,
+            0,
+            Trim {
+                panel,
+                window: *window,
+                ring_from: window.from,
+                low: &inner_low,
+                high: &inner_high,
+                first: inner_meridians[index],
+                last: inner_meridians[(index + 1) % windows.len()],
+                sense: flip_sense(outward),
+            },
+            true,
+        )?;
+    }
+
+    // Annular end caps at t=0 and t=1.
+    let advance = |from: Point3, to: Point3| -> Result<Vector3, KernelError> {
+        (Vector3::from(to) - Vector3::from(from))
+            .normalized()
+            .ok_or(KernelError::Degenerate {
+                what: "two stations stand in one place, so the sweep has no side to cap",
+            })
+    };
+    for (outer_ring, inner_ring, from, to, outer_rim, way) in [
+        (
+            &outer_low,
+            &inner_low,
+            0usize,
+            1usize,
+            Sense::Reversed,
+            -1.0,
+        ),
+        (
+            &outer_high,
+            &inner_high,
+            last - 1,
+            last,
+            Sense::Forward,
+            1.0,
+        ),
+    ] {
+        let outward = advance(stations[from].centre, stations[to].centre)? * way;
+        let seams: Vec<_> = windows
+            .iter()
+            .map(|window| {
+                let corner = window.from;
+                add_edge(
+                    builder,
+                    body,
+                    CurveDef::line(
+                        outer_ring.columns[2 * corner],
+                        inner_ring.columns[2 * corner],
+                    ),
+                    [outer_ring.vertices[corner], inner_ring.vertices[corner]],
+                )
+            })
+            .collect();
+        for (index, window) in windows.iter().enumerate() {
+            add_annular_cap(
+                builder,
+                body,
+                outer_net,
+                AnnularCap {
+                    outer: outer_ring,
+                    inner: inner_ring,
+                    window: *window,
+                    seams: [seams[index], seams[(index + 1) % windows.len()]],
+                    outward,
+                    outer_rim,
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Loft through `sections`, in the order they are given.
@@ -535,6 +865,18 @@ fn closed_wall(
     stations: &[Station],
     rows: &[Vec<Point3>],
 ) -> Result<(), KernelError> {
+    closed_wall_in_shell(builder, body, 0, net, stations, rows, false)
+}
+
+fn closed_wall_in_shell(
+    builder: &mut Builder,
+    body: &mut Body,
+    shell_index: usize,
+    net: &Net,
+    stations: &[Station],
+    rows: &[Vec<Point3>],
+    invert_sense: bool,
+) -> Result<(), KernelError> {
     let last = stations.len() - 1;
     let middle = last / 2;
     let corner = net.pieces / 2;
@@ -593,21 +935,25 @@ fn closed_wall(
         let seam_station = &stations[*from + middle];
         for (half, window) in windows.iter().enumerate() {
             let panel = &panels[half];
-            let sense = wall_sense(
+            let mut sense = wall_sense(
                 &panel.surface,
                 &rows[*from + middle],
                 *window,
                 seam_station,
                 panel.params[middle],
             );
+            if invert_sense {
+                sense = flip_sense(sense);
+            }
             let (first, last) = if half == 0 {
                 (at_corner, at_middle)
             } else {
                 (at_middle, at_corner)
             };
-            add_wall(
+            add_wall_in_shell(
                 builder,
                 body,
+                shell_index,
                 Trim {
                     panel,
                     window: *window,
@@ -618,6 +964,7 @@ fn closed_wall(
                     last,
                     sense,
                 },
+                false,
             )?;
         }
     }

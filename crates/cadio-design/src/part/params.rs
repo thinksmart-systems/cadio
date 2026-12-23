@@ -21,6 +21,7 @@ pub(crate) struct CylinderParams {
 pub(crate) struct TorusParams {
     pub major_radius: f64,
     pub minor_radius: f64,
+    pub inner_radius: Option<f64>,
     pub name: Option<String>,
 }
 
@@ -38,6 +39,7 @@ impl TorusParams {
                 .get("minor_radius")
                 .and_then(Value::as_f64)
                 .unwrap_or(2.0),
+            inner_radius: obj.get("inner_radius").and_then(Value::as_f64),
             name: obj
                 .get("name")
                 .and_then(Value::as_str)
@@ -49,6 +51,9 @@ impl TorusParams {
         let mut map = serde_json::Map::new();
         map.insert("major_radius".to_owned(), json!(self.major_radius));
         map.insert("minor_radius".to_owned(), json!(self.minor_radius));
+        if let Some(inner_radius) = self.inner_radius {
+            map.insert("inner_radius".to_owned(), json!(inner_radius));
+        }
         if let Some(name) = &self.name {
             map.insert("name".to_owned(), json!(name));
         }
@@ -777,6 +782,11 @@ pub enum SweepProfileInput {
     Feature(String),
     /// Inline circular profile centered at the origin (`Profile::circle(r)`).
     Circle { radius: f64 },
+    /// Inline hollow annular profile centered at the origin (`Profile::annulus(outer, inner)`).
+    Annulus {
+        outer_radius: f64,
+        inner_radius: f64,
+    },
 }
 
 /// Conversion into a [`SweepProfileInput`] for [`super::Part::sweep`].
@@ -804,10 +814,16 @@ impl IntoSweepProfile for &String {
 
 impl IntoSweepProfile for crate::outline::Profile<crate::outline::Closed> {
     fn into_sweep_profile(self) -> SweepProfileInput {
+        if let Some((outer_radius, inner_radius)) = self.annulus_radii() {
+            return SweepProfileInput::Annulus {
+                outer_radius,
+                inner_radius,
+            };
+        }
         match self.circle_radius() {
             Some(radius) => SweepProfileInput::Circle { radius },
             None => panic!(
-                "inline `Profile<Closed>` in `Part::sweep` currently supports `Profile::circle(radius)`"
+                "inline `Profile<Closed>` in `Part::sweep` currently supports `Profile::circle(radius)` or `Profile::annulus(outer, inner)`"
             ),
         }
     }

@@ -279,6 +279,41 @@ pub(super) fn emit_part_feature(
         TORUS => {
             let p = TorusParams::from_json(&record.params)?;
             let start_line = w.current_line();
+            if let Some(inner_radius) = p.inner_radius
+                && p.name.is_none()
+            {
+                w.push_str(&format!("        .torus_tube({}, ", rust_str(feature_id)));
+                w.push_field(
+                    p.major_radius,
+                    record,
+                    record_index,
+                    "major_radius",
+                    "major_radius",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(
+                    p.minor_radius,
+                    record,
+                    record_index,
+                    "minor_radius",
+                    "minor_radius",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(
+                    inner_radius,
+                    record,
+                    record_index,
+                    "inner_radius",
+                    "inner_radius",
+                    bindings,
+                );
+                w.push_line(")");
+                let end_line = w.current_line() - 1;
+                w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
+                return Ok(Some(feature_id.to_owned()));
+            }
             match p.name.as_deref() {
                 None => w.push_str(&format!("        .torus({}, ", rust_str(feature_id))),
                 Some(name) => w.push_str(&format!(

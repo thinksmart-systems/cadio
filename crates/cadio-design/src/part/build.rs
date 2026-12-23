@@ -154,6 +154,19 @@ impl PartBuilder {
         BodyRef::new(id)
     }
 
+    /// Create a hollow ring torus (toroidal tube) centered at the origin (`doc.torus`).
+    #[track_caller]
+    pub fn torus_tube(
+        &mut self,
+        id: &str,
+        major_radius: impl IntoMm,
+        outer_minor_radius: impl IntoMm,
+        inner_minor_radius: impl IntoMm,
+    ) -> BodyRef {
+        self.update(|p| p.torus_tube(id, major_radius, outer_minor_radius, inner_minor_radius));
+        BodyRef::new(id)
+    }
+
     /// Create an extruded rounded slot on the XY plane (`doc.create_slot`).
     #[track_caller]
     pub fn slot(

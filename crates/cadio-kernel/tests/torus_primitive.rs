@@ -87,3 +87,69 @@ fn a_degenerate_or_spindle_torus_is_refused_with_a_typed_error() {
         );
     }
 }
+
+#[test]
+fn a_hollow_torus_tube_validates_and_matches_closed_form_volume_area_and_inertia() {
+    let (major, outer, inner) = (25.0, 6.0, 4.5);
+    let body = cadio_kernel::torus_tube(major, outer, inner, Tolerance::default())
+        .expect("a hollow torus tube");
+    validate(&body).expect("the hollow torus is a valid closed manifold");
+    assert_eq!(body.shells.len(), 2, "outer shell + inner cavity shell");
+    assert_eq!(body.face_count(), 2, "one outer and one inner torus face");
+    assert_eq!(body.shells[0].faces[0].sense, cadio_model::Sense::Forward);
+    assert_eq!(body.shells[1].faces[0].sense, cadio_model::Sense::Reversed);
+
+    let expected_volume = 2.0 * PI * PI * major * (outer * outer - inner * inner);
+    let expected_area = 4.0 * PI * PI * major * (outer + inner);
+    let vol = cadio_kernel::mass::volume(&body);
+    let area = cadio_kernel::mass::area(&body);
+    assert!(
+        (vol - expected_volume).abs() < 1e-8,
+        "hollow torus volume {vol} vs {expected_volume}"
+    );
+    assert!(
+        (area - expected_area).abs() < 1e-8,
+        "hollow torus area {area} vs {expected_area}"
+    );
+
+    let moments = cadio_kernel::mass::moments(&body).expect("exact hollow torus moments");
+    assert!(moments.centroid.distance(cadio_model::Point3::default()) < 1e-12);
+    let m_out = 2.0 * PI * PI * major * outer * outer;
+    let m_in = 2.0 * PI * PI * major * inner * inner;
+    let expected_axial = m_out * (major * major + 0.75 * outer * outer)
+        - m_in * (major * major + 0.75 * inner * inner);
+    assert!(
+        (moments.inertia[2][2] - expected_axial).abs() / expected_axial < 1e-12,
+        "axial inertia {} vs {expected_axial}",
+        moments.inertia[2][2]
+    );
+
+    let mesh = tessellate(&body, Tolerance::default()).expect("hollow torus mesh");
+    assert!(is_closed(&mesh), "the hollow torus mesh is watertight");
+    let meshed = mesh_volume(&mesh);
+    assert!(
+        (meshed - expected_volume).abs() / expected_volume < 1e-2,
+        "mesh volume {meshed} vs exact {expected_volume}"
+    );
+}
+
+#[test]
+fn invalid_hollow_torus_radii_are_refused() {
+    let tolerance = Tolerance::default();
+    for (major, outer, inner) in [
+        (10.0, 4.0, 4.0),
+        (10.0, 4.0, 5.0),
+        (10.0, 4.0, 0.0),
+        (10.0, 4.0, -1.0),
+        (4.0, 4.0, 2.0),
+        (3.0, 4.0, 2.0),
+        (10.0, f64::NAN, 2.0),
+    ] {
+        let error = cadio_kernel::torus_tube(major, outer, inner, tolerance)
+            .expect_err("invalid hollow torus must be refused");
+        assert!(
+            matches!(error, KernelError::Degenerate { .. }),
+            "({major}, {outer}, {inner}): {error:?}"
+        );
+    }
+}

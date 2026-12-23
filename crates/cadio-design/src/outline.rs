@@ -22,6 +22,7 @@ pub struct OpenProfile;
 pub struct Profile<S = Closed> {
     points: Vec<[f64; 2]>,
     circle_radius: Option<f64>,
+    inner_radius: Option<f64>,
     state: PhantomData<S>,
 }
 
@@ -31,6 +32,7 @@ impl Profile<Open> {
         Self {
             points: points.into_iter().collect(),
             circle_radius: None,
+            inner_radius: None,
             state: PhantomData,
         }
     }
@@ -60,6 +62,7 @@ impl Profile<Open> {
         Ok(Profile {
             points: self.points,
             circle_radius: None,
+            inner_radius: None,
             state: PhantomData,
         })
     }
@@ -73,13 +76,36 @@ impl Profile<Closed> {
         Self {
             points: Vec::new(),
             circle_radius: Some(radius.into_mm()),
+            inner_radius: None,
+            state: PhantomData,
+        }
+    }
+
+    /// A closed hollow annular profile centered at the origin with `outer_radius` and `inner_radius`.
+    ///
+    /// Can be passed directly to [`crate::Part::sweep`] or [`crate::Part::sweep_with`] to build
+    /// a watertight hollow curved pipe without creating a helper sketch.
+    pub fn annulus(outer_radius: impl IntoMm, inner_radius: impl IntoMm) -> Self {
+        Self {
+            points: Vec::new(),
+            circle_radius: Some(outer_radius.into_mm()),
+            inner_radius: Some(inner_radius.into_mm()),
             state: PhantomData,
         }
     }
 
     /// Radius when this profile was created with [`Profile::circle`].
     pub fn circle_radius(&self) -> Option<f64> {
-        self.circle_radius
+        if self.inner_radius.is_none() {
+            self.circle_radius
+        } else {
+            None
+        }
+    }
+
+    /// `(outer_radius, inner_radius)` when this profile was created with [`Profile::annulus`].
+    pub fn annulus_radii(&self) -> Option<(f64, f64)> {
+        self.circle_radius.zip(self.inner_radius)
     }
 
     /// The corners of the loop, in order.

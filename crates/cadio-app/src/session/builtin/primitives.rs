@@ -25,6 +25,9 @@ pub struct TorusParams {
     #[schemars(title = "Minor radius", range(min = 0.05, max = 100.0))]
     pub minor_radius: f64,
     #[serde(default)]
+    #[schemars(title = "Inner radius", range(min = 0.01, max = 99.9))]
+    pub inner_radius: Option<f64>,
+    #[serde(default)]
     pub name: Option<String>,
 }
 
@@ -376,7 +379,12 @@ pub(super) fn create(commands: &mut Vec<Command>) {
             |ctx, params, reply| {
                 let feature = ctx
                     .session
-                    .create_torus(params.major_radius, params.minor_radius, params.name)
+                    .create_torus_with_inner(
+                        params.major_radius,
+                        params.minor_radius,
+                        params.inner_radius,
+                        params.name,
+                    )
                     .map_err(CommandError::Refused)?;
                 Ok(reply.then(|| FeatureInfo::of(feature)))
             },

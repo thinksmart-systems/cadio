@@ -304,45 +304,81 @@ fn symmetric_tensor(axis: Vector3, across: f64, axial: f64) -> [[f64; 3]; 3] {
     inertia
 }
 
-/// A whole ring: `2 π² R r²` of material, `M (R² + 3 r²/4)` about its own axis and `M (R²/2 + 5 r²/8)`
-/// about any diameter of it.
+/// A whole ring (solid or hollow): `2 π² R (r_o² - r_i²)` of material,
+/// `M_o (R² + 3 r_o²/4) - M_i (R² + 3 r_i²/4)` about its own axis and
+/// `M_o (R²/2 + 5 r_o²/8) - M_i (R²/2 + 5 r_i²/8)` about any diameter of it.
 ///
 /// Both come from integrating `ρ` and `ρ² + z²` over the tube: `dV = ρ (R + ρ cos v) dρ dv dφ` leaves only
 /// the even powers of `cos v` behind, so the answer is the closed form rather than a quadrature.
 fn torus(body: &Body) -> Option<crate::mass::Moments> {
-    if !closed(body) || body.shells.len() != 1 || body.shells[0].faces.len() != 1 {
+    if !closed(body) || !(1..=2).contains(&body.shells.len()) {
         return None;
     }
-    let face = &body.shells[0].faces[0];
-    let surface = body.surface(face.surface)?;
-    let SurfaceDef::Torus {
-        centre,
-        axis,
-        major_radius,
-        minor_radius,
-    } = surface
-    else {
-        return None;
-    };
-    if !super::whole_torus(crate::tessellate::stated_domain(surface, face)) {
-        return None;
+    let mut forward: Option<(Point3, Vector3, f64, f64)> = None;
+    let mut reversed: Option<(Point3, Vector3, f64, f64)> = None;
+    for shell in &body.shells {
+        if shell.faces.len() != 1 {
+            return None;
+        }
+        let face = &shell.faces[0];
+        let surface = body.surface(face.surface)?;
+        let SurfaceDef::Torus {
+            centre,
+            axis,
+            major_radius,
+            minor_radius,
+        } = surface
+        else {
+            return None;
+        };
+        if !super::whole_torus(crate::tessellate::stated_domain(surface, face)) {
+            return None;
+        }
+        if !major_radius.is_finite()
+            || !minor_radius.is_finite()
+            || *minor_radius <= 0.0
+            || *major_radius < *minor_radius
+        {
+            return None;
+        }
+        let unit = axis.normalized()?;
+        let slot = match face.sense {
+            Sense::Forward => &mut forward,
+            Sense::Reversed => &mut reversed,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some((*centre, unit, *major_radius, *minor_radius));
     }
-    // A spindle torus passes through itself and bounds no region, which `volume` refuses by name.
-    if !major_radius.is_finite()
-        || !minor_radius.is_finite()
-        || *minor_radius <= 0.0
-        || *major_radius < *minor_radius
-    {
-        return None;
-    }
-    let unit = axis.normalized()?;
+    let (centre, unit, major_radius, outer_r) = forward?;
     let pi = std::f64::consts::PI;
-    let mass = 2.0 * pi * pi * major_radius * minor_radius * minor_radius;
-    let axial = mass * (major_radius * major_radius + 3.0 * minor_radius * minor_radius / 4.0);
-    let across =
-        mass * (major_radius * major_radius / 2.0 + 5.0 * minor_radius * minor_radius / 8.0);
+    let torus_terms = |r: f64| -> (f64, f64, f64) {
+        let m = 2.0 * pi * pi * major_radius * r * r;
+        let axial = m * (major_radius * major_radius + 3.0 * r * r / 4.0);
+        let across = m * (major_radius * major_radius / 2.0 + 5.0 * r * r / 8.0);
+        (m, axial, across)
+    };
+    let (m_out, axial_out, across_out) = torus_terms(outer_r);
+    let (mass, axial, across) = match reversed {
+        None => (m_out, axial_out, across_out),
+        Some((in_c, in_axis, in_major, inner_r)) => {
+            if in_c.distance(centre) > 1e-12
+                || in_axis.cross(unit).length() > 1e-12
+                || (in_major - major_radius).abs() > 1e-12
+                || inner_r >= outer_r
+            {
+                return None;
+            }
+            let (m_in, axial_in, across_in) = torus_terms(inner_r);
+            (m_out - m_in, axial_out - axial_in, across_out - across_in)
+        }
+    };
+    if mass <= 0.0 {
+        return None;
+    }
     Some(crate::mass::Moments {
-        centroid: *centre,
+        centroid: centre,
         inertia: symmetric_tensor(unit, across, axial),
     })
 }

@@ -660,8 +660,15 @@ impl EvalCtx<'_> {
             push_scalar_field("end_scale", &opts.end_scale, active_loop, &mut fields);
         }
 
-        let (profile_opt, source_opt, profile_input) = match &args[1] {
-            Value::CircleProfile(radius) => {
+        let (profile_opt, source_opt, inner_radius_opt, profile_input) = match &args[1] {
+            Value::CircleProfile(radius) | Value::AnnulusProfile { outer: radius, .. } => {
+                let inner_opt = match &args[1] {
+                    Value::AnnulusProfile { inner, .. } => {
+                        push_scalar_field("inner_radius", inner, active_loop, &mut fields);
+                        Some(inner.value)
+                    }
+                    _ => None,
+                };
                 let neg_radius = TrackedScalar {
                     value: clean_zero(-radius.value),
                     origin: self.formula_or_loop("-radius".to_owned(), line),
@@ -704,18 +711,22 @@ impl EvalCtx<'_> {
                     push_scalar_field(path, scalar, active_loop, &mut fields);
                 }
                 let recipe = crate::part::circle_sweep_source_recipe(radius.value);
-                (
-                    None,
-                    Some(recipe),
-                    crate::part::SweepProfileInput::Circle {
+                let input = match inner_opt {
+                    Some(inner_radius) => crate::part::SweepProfileInput::Annulus {
+                        outer_radius: radius.value,
+                        inner_radius,
+                    },
+                    None => crate::part::SweepProfileInput::Circle {
                         radius: radius.value,
                     },
-                )
+                };
+                (None, Some(recipe), inner_opt, input)
             }
             _ => {
                 let profile = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 (
                     Some(profile.clone()),
+                    None,
                     None,
                     crate::part::SweepProfileInput::Feature(profile),
                 )
@@ -729,6 +740,7 @@ impl EvalCtx<'_> {
             spine: spine_val,
             twist_radians,
             end_scale: opts.end_scale.value,
+            inner_radius: inner_radius_opt,
             ..Default::default()
         });
         self.validate_cmd(&tp.part, &id, &cmd, span)?;
@@ -755,6 +767,30 @@ impl EvalCtx<'_> {
                     opts.to_options(),
                 )
             }
+            (
+                crate::part::SweepProfileInput::Annulus {
+                    outer_radius,
+                    inner_radius,
+                },
+                TrackedSweepSpine::Curve(c),
+            ) => tp.part.sweep_with(
+                &id,
+                crate::outline::Profile::annulus(outer_radius, inner_radius),
+                c.to_sweep_curve(),
+                opts.to_options(),
+            ),
+            (
+                crate::part::SweepProfileInput::Annulus {
+                    outer_radius,
+                    inner_radius,
+                },
+                TrackedSweepSpine::Path(p),
+            ) => tp.part.sweep_with(
+                &id,
+                crate::outline::Profile::annulus(outer_radius, inner_radius),
+                p.to_sweep_path(),
+                opts.to_options(),
+            ),
         };
         tp.feature_metas.push(FeatureMeta { line, fields });
         Ok(Value::Part(tp))

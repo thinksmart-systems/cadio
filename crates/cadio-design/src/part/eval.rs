@@ -237,11 +237,20 @@ impl Part {
                             format!("`{}`: {error}", feature.id.qualified()),
                         )
                     })?;
-                    cadio_kernel::torus(
-                        params.major_radius,
-                        params.minor_radius,
-                        Tolerance::default(),
-                    )
+                    if let Some(inner_radius) = params.inner_radius {
+                        cadio_kernel::torus_tube(
+                            params.major_radius,
+                            params.minor_radius,
+                            inner_radius,
+                            Tolerance::default(),
+                        )
+                    } else {
+                        cadio_kernel::torus(
+                            params.major_radius,
+                            params.minor_radius,
+                            Tolerance::default(),
+                        )
+                    }
                     .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?
                 }
                 CREATE_SLOT => {

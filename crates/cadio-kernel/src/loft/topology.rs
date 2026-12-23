@@ -122,6 +122,18 @@ fn add_face(
     sense: Sense,
     coedges: Vec<(EntityId, Sense, PCurve)>,
 ) -> Result<(), KernelError> {
+    add_face_in_shell(builder, body, 0, surface, window, sense, coedges)
+}
+
+fn add_face_in_shell(
+    builder: &mut Builder,
+    body: &mut Body,
+    shell_index: usize,
+    surface: cadio_model::NurbsSurface,
+    window: Window,
+    sense: Sense,
+    coedges: Vec<(EntityId, Sense, PCurve)>,
+) -> Result<(), KernelError> {
     let id = builder.id();
     let reference = SurfaceRef(body.surfaces.len());
     body.surfaces.push(SurfaceDef::Nurbs(Box::new(surface)));
@@ -144,11 +156,10 @@ fn add_face(
         domain: Some(Domain::new(0.0, window.pieces() as f64, 0.0, 1.0)),
         tolerance: body.tolerance,
     };
-    // One shell: the faces bound one solid between them, and a shell each would be a solid each.
-    match body.shells.first_mut() {
-        Some(shell) => shell.faces.push(face),
-        None => body.shells.push(Shell::new(vec![face])),
+    while body.shells.len() <= shell_index {
+        body.shells.push(Shell::new(Vec::new()));
     }
+    body.shells[shell_index].faces.push(face);
     Ok(())
 }
 
@@ -207,6 +218,16 @@ pub(super) fn add_wall(
     body: &mut Body,
     trim: Trim,
 ) -> Result<(), KernelError> {
+    add_wall_in_shell(builder, body, 0, trim, false)
+}
+
+pub(super) fn add_wall_in_shell(
+    builder: &mut Builder,
+    body: &mut Body,
+    shell_index: usize,
+    trim: Trim,
+    reversed_loop: bool,
+) -> Result<(), KernelError> {
     let Trim {
         panel,
         window,
@@ -218,31 +239,68 @@ pub(super) fn add_wall(
         sense,
     } = trim;
     let width = window.pieces();
-    let mut coedges = ring_coedges(low, ring_from, ring_from + width, Sense::Forward, 0.0);
-    coedges.push((
-        last,
-        Sense::Forward,
-        PCurve::Line2 {
-            from: Point2::new(width as f64, 0.0),
-            to: Point2::new(width as f64, 1.0),
-        },
-    ));
-    coedges.extend(ring_coedges(
-        high,
-        ring_from,
-        ring_from + width,
-        Sense::Reversed,
-        1.0,
-    ));
-    coedges.push((
-        first,
-        Sense::Reversed,
-        PCurve::Line2 {
-            from: Point2::new(0.0, 0.0),
-            to: Point2::new(0.0, 1.0),
-        },
-    ));
-    add_face(builder, body, panel.surface.clone(), window, sense, coedges)
+    let coedges = if !reversed_loop {
+        let mut coedges = ring_coedges(low, ring_from, ring_from + width, Sense::Forward, 0.0);
+        coedges.push((
+            last,
+            Sense::Forward,
+            PCurve::Line2 {
+                from: Point2::new(width as f64, 0.0),
+                to: Point2::new(width as f64, 1.0),
+            },
+        ));
+        coedges.extend(ring_coedges(
+            high,
+            ring_from,
+            ring_from + width,
+            Sense::Reversed,
+            1.0,
+        ));
+        coedges.push((
+            first,
+            Sense::Reversed,
+            PCurve::Line2 {
+                from: Point2::new(0.0, 0.0),
+                to: Point2::new(0.0, 1.0),
+            },
+        ));
+        coedges
+    } else {
+        let mut coedges = ring_coedges(low, ring_from, ring_from + width, Sense::Reversed, 0.0);
+        coedges.push((
+            first,
+            Sense::Forward,
+            PCurve::Line2 {
+                from: Point2::new(0.0, 0.0),
+                to: Point2::new(0.0, 1.0),
+            },
+        ));
+        coedges.extend(ring_coedges(
+            high,
+            ring_from,
+            ring_from + width,
+            Sense::Forward,
+            1.0,
+        ));
+        coedges.push((
+            last,
+            Sense::Reversed,
+            PCurve::Line2 {
+                from: Point2::new(width as f64, 0.0),
+                to: Point2::new(width as f64, 1.0),
+            },
+        ));
+        coedges
+    };
+    add_face_in_shell(
+        builder,
+        body,
+        shell_index,
+        panel.surface.clone(),
+        window,
+        sense,
+        coedges,
+    )
 }
 
 /// The curve along `v` between two rings at one corner of the profile: the patch's own meridian.
@@ -336,6 +394,101 @@ pub(super) fn add_cap(
                 to: Point2::new(at, 1.0),
             },
         ));
+    }
+    add_face(builder, body, surface, window, face, coedges)
+}
+
+/// An annular cap's trim: joining an outer rim (`v = 0`) to an inner rim (`v = 1`).
+pub(super) struct AnnularCap<'a> {
+    pub(super) outer: &'a Ring,
+    pub(super) inner: &'a Ring,
+    pub(super) window: Window,
+    /// Radial seam edges from outer corner to inner corner at `[window.from, window.to]`.
+    pub(super) seams: [EntityId; 2],
+    /// Outward normal direction of this end cap.
+    pub(super) outward: Vector3,
+    /// How the cap walks the outer rim (`Reversed` at near cap, `Forward` at far cap).
+    pub(super) outer_rim: Sense,
+}
+
+/// One annular cap patch closing the ring between `outer` and `inner`.
+pub(super) fn add_annular_cap(
+    builder: &mut Builder,
+    body: &mut Body,
+    net: &Net,
+    cap: AnnularCap,
+) -> Result<(), KernelError> {
+    let AnnularCap {
+        outer,
+        inner,
+        window,
+        seams,
+        outward,
+        outer_rim,
+    } = cap;
+    let surface = annular_cap_surface(
+        net,
+        &outer.columns[2 * window.from..=2 * window.to],
+        &inner.columns[2 * window.from..=2 * window.to],
+        window,
+    )?;
+    let face = match crate::nurbs::normal(&surface, 0.5, 0.5) {
+        Some(normal) if normal.dot(outward) < 0.0 => Sense::Reversed,
+        _ => Sense::Forward,
+    };
+    let width = window.pieces() as f64;
+    let mut coedges = ring_coedges(outer, window.from, window.to, outer_rim, 0.0);
+    match outer_rim {
+        Sense::Reversed => {
+            coedges.push((
+                seams[0],
+                Sense::Forward,
+                PCurve::Line2 {
+                    from: Point2::new(0.0, 0.0),
+                    to: Point2::new(0.0, 1.0),
+                },
+            ));
+            coedges.extend(ring_coedges(
+                inner,
+                window.from,
+                window.to,
+                Sense::Forward,
+                1.0,
+            ));
+            coedges.push((
+                seams[1],
+                Sense::Reversed,
+                PCurve::Line2 {
+                    from: Point2::new(width, 0.0),
+                    to: Point2::new(width, 1.0),
+                },
+            ));
+        }
+        Sense::Forward => {
+            coedges.push((
+                seams[1],
+                Sense::Forward,
+                PCurve::Line2 {
+                    from: Point2::new(width, 0.0),
+                    to: Point2::new(width, 1.0),
+                },
+            ));
+            coedges.extend(ring_coedges(
+                inner,
+                window.from,
+                window.to,
+                Sense::Reversed,
+                1.0,
+            ));
+            coedges.push((
+                seams[0],
+                Sense::Reversed,
+                PCurve::Line2 {
+                    from: Point2::new(0.0, 0.0),
+                    to: Point2::new(0.0, 1.0),
+                },
+            ));
+        }
     }
     add_face(builder, body, surface, window, face, coedges)
 }

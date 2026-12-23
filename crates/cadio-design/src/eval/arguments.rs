@@ -937,7 +937,7 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::LengthMm(_) => "Length<Millimetre>",
         Value::AngleDeg(_) => "Angle",
         Value::Material(_) => "Material",
-        Value::CircleProfile(_) => "Profile",
+        Value::CircleProfile(_) | Value::AnnulusProfile { .. } => "Profile",
         Value::BodyRef(_) => "BodyRef",
         Value::PartBuilderRef(_) => "PartBuilder",
         Value::UserStruct { .. } => "struct",

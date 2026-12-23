@@ -258,7 +258,9 @@ impl EvalCtx<'_> {
                 Ok(Value::Part(tp))
             }
             "tube" => self.eval_tube(tp, args, arg_exprs, line, span),
-            "torus" | "torus_named" => self.eval_torus(tp, method, args, arg_exprs, line, span),
+            "torus" | "torus_named" | "torus_tube" => {
+                self.eval_torus(tp, method, args, arg_exprs, line, span)
+            }
             "slot" => {
                 check_arity(method, args, 4, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;

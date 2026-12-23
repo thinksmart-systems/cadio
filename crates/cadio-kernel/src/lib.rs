@@ -92,7 +92,7 @@ pub use sketch_edit::{
     CornerTrim, SketchEditError, chamfer_corner, extend_to_first_intersection, fillet_corner,
 };
 pub use tessellate::{Triangle, is_closed, mesh_volume, tessellate, tessellate_faces};
-pub use torus::torus;
+pub use torus::{torus, torus_tube};
 
 /// An orthonormal pair perpendicular to `axis`, from the model's own rule for a circle's frame.
 pub fn curve_basis(axis: cadio_model::Vector3) -> (cadio_model::Vector3, cadio_model::Vector3) {

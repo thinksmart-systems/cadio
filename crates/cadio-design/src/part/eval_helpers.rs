@@ -556,19 +556,42 @@ impl Part {
             twist_radians,
             end_scale: params.end_scale,
         };
+        let sweep_curve = |curve: &cadio_model::CurveDef| -> Result<Body, crate::rules::Refusal> {
+            if let Some(inner_radius) = params.inner_radius {
+                let outer_radius = cadio_kernel::loft::circular_profile_radius(&profile)
+                    .ok_or_else(|| {
+                        self.refusal(
+                            &feature.command,
+                            feature,
+                            "a hollow sweep (`inner_radius`) requires a circular outer profile"
+                                .to_owned(),
+                        )
+                    })?;
+                cadio_kernel::loft::sweep_hollow_tube(
+                    outer_radius,
+                    inner_radius,
+                    curve,
+                    options,
+                    Tolerance::default(),
+                )
+                .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))
+            } else {
+                cadio_kernel::loft::sweep_along_curve(
+                    &profile,
+                    curve,
+                    options,
+                    Tolerance::default(),
+                )
+                .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))
+            }
+        };
 
         if let Some(spine) = &params.spine {
             let curve = spine
                 .to_curve_def()
                 .and_then(|c| scale_curve_def(&c, scale))
                 .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
-            return cadio_kernel::loft::sweep_along_curve(
-                &profile,
-                &curve,
-                options,
-                Tolerance::default(),
-            )
-            .map_err(|error| self.refusal(&feature.command, feature, error.to_string()));
+            return sweep_curve(&curve);
         }
 
         let Some(path) = &params.path else {
@@ -584,13 +607,7 @@ impl Part {
                     .to_curve_def()
                     .and_then(|c| scale_curve_def(&c, scale))
                     .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
-                cadio_kernel::loft::sweep_along_curve(
-                    &profile,
-                    &curve,
-                    options,
-                    Tolerance::default(),
-                )
-                .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))
+                sweep_curve(&curve)
             }
             SweepPath::Points(points) => {
                 if points.len() == 2 {
@@ -605,14 +622,16 @@ impl Part {
                         points[1][2] * scale,
                     );
                     let curve = cadio_model::CurveDef::line(p0, p1);
-                    cadio_kernel::loft::sweep_along_curve(
-                        &profile,
-                        &curve,
-                        options,
-                        Tolerance::default(),
-                    )
-                    .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))
+                    sweep_curve(&curve)
                 } else {
+                    if params.inner_radius.is_some() {
+                        return Err(self.refusal(
+                            &feature.command,
+                            feature,
+                            "a hollow sweep (`inner_radius`) requires a 2-point line or analytic/NURBS spine curve"
+                                .to_owned(),
+                        ));
+                    }
                     if twist_radians != 0.0 || (params.end_scale - 1.0).abs() > 1e-12 {
                         return Err(self.refusal(
                             &feature.command,

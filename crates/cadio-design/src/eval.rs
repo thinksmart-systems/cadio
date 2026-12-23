@@ -637,6 +637,10 @@ enum Value {
     AngleDeg(TrackedScalar),
     Material(String),
     CircleProfile(TrackedScalar),
+    AnnulusProfile {
+        outer: TrackedScalar,
+        inner: TrackedScalar,
+    },
     BodyRef(String),
     PartBuilderRef(usize),
     AssemblyBuilderRef(usize),

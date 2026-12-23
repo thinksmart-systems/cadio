@@ -1069,3 +1069,128 @@ fn a_guided_loft_follows_its_curved_guide_rails() {
     };
     assert!(loft_sections_with_options(&sections, options, tolerance).is_err());
 }
+
+#[test]
+fn a_hollow_curved_pipe_validates_meshes_watertight_and_matches_annular_volume() {
+    // A quarter-turn 90° bend of radius R = 20 mm, outer r_o = 4 mm, inner r_i = 3 mm.
+    let bend_radius = 20.0;
+    let outer_r = 4.0;
+    let inner_r = 3.0;
+    let spine = CurveDef::arc(
+        point(0.0, 0.0, 0.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        bend_radius,
+        0.0,
+        PI * 0.5,
+    );
+    let tolerance = Tolerance::for_scale(bend_radius + outer_r);
+    let body = cadio_kernel::loft::sweep_hollow_tube(
+        outer_r,
+        inner_r,
+        &spine,
+        SweepOptions::default(),
+        tolerance,
+    )
+    .expect("hollow curved pipe");
+    validate(&body).expect("hollow curved pipe is a valid watertight genus-1 solid");
+    assert_eq!(body.shells.len(), 1, "single connected genus-1 shell");
+    assert_eq!(
+        body.face_count(),
+        8,
+        "2 outer wall + 2 inner wall + 2 near annular cap + 2 far annular cap"
+    );
+
+    let mesh = tessellate(&body, body.tolerance).expect("hollow pipe mesh");
+    assert!(is_closed(&mesh), "hollow curved pipe mesh is watertight");
+
+    let arc_len = bend_radius * PI * 0.5;
+    let expected_volume = arc_len * PI * (outer_r * outer_r - inner_r * inner_r);
+    let exact_vol = cadio_kernel::mass::volume(&body);
+    let meshed_vol = cadio_kernel::tessellate::mesh_volume(&mesh);
+    assert!(
+        relative(exact_vol, expected_volume) < 2e-2,
+        "hollow bend exact volume {exact_vol} vs {expected_volume}"
+    );
+    assert!(
+        relative(meshed_vol, expected_volume) < 3e-2,
+        "hollow bend mesh volume {meshed_vol} vs {expected_volume}"
+    );
+}
+
+#[test]
+fn a_hollow_straight_and_tapered_and_closed_tube_validate_and_reject_invalid_radii() {
+    let tolerance = Tolerance::default();
+
+    // Straight hollow pipe along Z: L = 12, ro = 4, ri = 2.5
+    let straight = CurveDef::line(point(0.0, 0.0, 0.0), point(0.0, 0.0, 12.0));
+    let pipe = cadio_kernel::loft::sweep_hollow_tube(
+        4.0,
+        2.5,
+        &straight,
+        SweepOptions::default(),
+        tolerance,
+    )
+    .expect("straight hollow pipe");
+    validate(&pipe).expect("straight hollow pipe validates");
+    let mesh = tessellate(&pipe, tolerance).expect("straight hollow pipe mesh");
+    assert!(is_closed(&mesh), "straight hollow pipe mesh closes");
+    let expected = 12.0 * PI * (4.0_f64.powi(2) - 2.5_f64.powi(2));
+    assert!(
+        relative(cadio_kernel::mass::volume(&pipe), expected) < 1e-2,
+        "straight hollow pipe volume {} vs {expected}",
+        cadio_kernel::mass::volume(&pipe)
+    );
+
+    // Tapered hollow pipe (end_scale = 0.75)
+    let tapered = cadio_kernel::loft::sweep_hollow_tube(
+        4.0,
+        2.5,
+        &straight,
+        SweepOptions {
+            twist_radians: 0.0,
+            end_scale: 0.75,
+        },
+        tolerance,
+    )
+    .expect("tapered hollow pipe");
+    validate(&tapered).expect("tapered hollow pipe validates");
+    assert!(is_closed(
+        &tessellate(&tapered, tolerance).expect("tapered mesh")
+    ));
+
+    // Closed hollow ring sweep
+    let ring = cadio_kernel::loft::sweep_hollow_tube(
+        2.0,
+        1.2,
+        &circular_spine(10.0),
+        SweepOptions::default(),
+        Tolerance::for_scale(24.0),
+    )
+    .expect("closed hollow ring sweep");
+    validate(&ring).expect("closed hollow ring sweep validates");
+    assert_eq!(ring.shells.len(), 2, "outer shell + inner cavity shell");
+    assert!(is_closed(
+        &tessellate(&ring, ring.tolerance).expect("closed hollow ring mesh")
+    ));
+    let ring_expected = 2.0 * PI * PI * 10.0 * (2.0_f64.powi(2) - 1.2_f64.powi(2));
+    assert!(
+        relative(cadio_kernel::mass::volume(&ring), ring_expected) < 2e-2,
+        "closed hollow ring volume {} vs {ring_expected}",
+        cadio_kernel::mass::volume(&ring)
+    );
+
+    // Invalid radii refused cleanly
+    for (outer, inner) in [(4.0, 4.0), (4.0, 5.0), (4.0, 0.0), (4.0, -1.0), (0.0, 0.0)] {
+        assert!(
+            cadio_kernel::loft::sweep_hollow_tube(
+                outer,
+                inner,
+                &straight,
+                SweepOptions::default(),
+                tolerance,
+            )
+            .is_err(),
+            "({outer}, {inner}) should be rejected"
+        );
+    }
+}

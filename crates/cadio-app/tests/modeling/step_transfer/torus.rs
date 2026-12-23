@@ -97,3 +97,43 @@ fn a_shaft_intersection_keeps_the_inside_band_across_the_seam() {
     assert!(is_closed(&mesh));
     assert!((mesh_volume(&mesh) / expected - 1.).abs() < 0.001);
 }
+
+#[test]
+fn hollow_torus_and_hollow_swept_pipe_replay_cleanly_across_save_and_open() {
+    let tmp = TempDirGuard::new("hollow-replay");
+    let doc = tmp.path("hollow.cadio");
+    let source = r#"use cadio_design::{Part, Profile, SweepCurve, UnitExt};
+pub fn manifold() -> Part {
+    Part::new("manifold")
+        .sweep(
+            "pipe",
+            Profile::annulus(4.0.mm(), 3.0.mm()),
+            SweepCurve::Circle {
+                centre: [0.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                radius: 20.0,
+                start: 0.0,
+                span: 1.5707963267948966,
+            },
+        )
+        .torus_tube("collector", 40.0.mm(), 7.0.mm(), 5.5.mm())
+}"#;
+    let result = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.apply_rust_dsl","params":{"source":source}},
+            {"id":"doc.save","params":{"path":doc}},
+            {"id":"doc.open","params":{"path":doc}},
+            {"id":"observe.report","params":{}}
+        ]),
+    );
+    let report = &result["steps"][3]["result"];
+    let expected_pipe = 20.0 * std::f64::consts::FRAC_PI_2 * PI * (16.0 - 9.0);
+    let expected_collector = 2.0 * PI * PI * 40.0 * (49.0 - 30.25);
+    let expected_total = expected_pipe + expected_collector;
+    let actual = report["volume"].as_f64().expect("reported total volume");
+    assert!(
+        (actual - expected_total).abs() / expected_total < 2e-2,
+        "replayed hollow total volume {actual} vs {expected_total}"
+    );
+}
