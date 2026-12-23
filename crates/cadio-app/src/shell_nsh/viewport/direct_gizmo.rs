@@ -217,17 +217,16 @@ fn place_dir(placement: Placement, d: Vec3) -> Vec3 {
     .unwrap_or(d)
 }
 
-fn plane_axes(plane_word: Option<&str>) -> (Vec3, Vec3, Vec3) {
-    let plane =
-        cadio_model::commands::plane(plane_word).unwrap_or_else(|_| cadio_model::Plane::xy());
+fn plane_axes(session: &Session, plane_word: Option<&str>) -> Option<(Vec3, Vec3, Vec3)> {
+    let plane = session.resolve_plane_frame(plane_word)?;
     let u = plane.x_axis;
     let v = plane.y_axis();
     let n = plane.normal;
-    (
+    Some((
         Vec3::new(u.x as f32, u.y as f32, u.z as f32),
         Vec3::new(v.x as f32, v.y as f32, v.z as f32),
         Vec3::new(n.x as f32, n.y as f32, n.z as f32),
-    )
+    ))
 }
 
 fn resolve_face_param_owner(
@@ -239,7 +238,9 @@ fn resolve_face_param_owner(
         return (None, None);
     };
     let plane = recipe.params.get("plane").and_then(Value::as_str);
-    let (local_u, local_v, local_n) = plane_axes(plane);
+    let Some((local_u, local_v, local_n)) = plane_axes(session, plane) else {
+        return (None, None);
+    };
     let world_u = place_dir(feature.placement, local_u);
     let world_v = place_dir(feature.placement, local_v);
     let world_n = place_dir(feature.placement, local_n);
@@ -582,18 +583,13 @@ pub(in crate::shell_nsh) fn resolve_command(
                     }
                 } else {
                     let note = owner.locked_reason.as_deref().map_or_else(
-                        || "Read-only source parameter: applied downstream offset_faces".to_owned(),
-                        |r| format!("{r}: applied downstream offset_faces"),
+                        || {
+                            "Read-only source parameter: edit in Parameters or Rust source"
+                                .to_owned()
+                        },
+                        |r| format!("{r}: edit the driving parameter in Parameters or Rust source"),
                     );
-                    return Ok(DirectCommandPlan {
-                        command: cadio_model::commands::OFFSET_FACES,
-                        params: json!({
-                            "id": feature_id,
-                            "faces": face_ids,
-                            "distance": delta,
-                        }),
-                        status_note: Some(note),
-                    });
+                    return Err(note);
                 }
             }
             Ok(DirectCommandPlan {
@@ -1205,13 +1201,19 @@ impl Workbench {
             ));
         }
         if let Some(err) = drag.error {
+            self.status = err.to_string();
             return Err(err);
         }
         if !drag.moved || drag.current_delta.abs() < 1e-6 {
             return Ok(());
         }
-        let plan = resolve_command(self.session(), &drag.target, drag.current_delta)
-            .map_err(CommandError::Refused)?;
+        let plan = match resolve_command(self.session(), &drag.target, drag.current_delta) {
+            Ok(plan) => plan,
+            Err(msg) => {
+                self.status = msg.clone();
+                return Err(CommandError::Refused(msg));
+            }
+        };
         self.call(plan.command, plan.params)?;
         if let Some(note) = plan.status_note {
             self.status = note;

@@ -41,9 +41,16 @@ fn focus_policy(id: &str) -> When {
     }
 }
 pub(super) fn install(w: Window) {
+    let mut bound = std::collections::BTreeSet::new();
     for (key, id) in w.read(declared) {
         if id != "doc.load_text" {
-            bind(w, &key, id);
+            bound.insert(key.clone());
+            bind(w, &key, Some(id));
+        }
+    }
+    for &key in super::adaptive_rail::RAIL_SHORTCUT_KEYS {
+        if !bound.contains(key) {
+            bind(w, key, None);
         }
     }
     on_key_with(
@@ -71,32 +78,57 @@ pub(super) fn install_source(w: Window) {
             .and_then(|c| c.shortcut)
             .map(chord)
     }) {
-        bind(w, &key, "doc.load_text");
+        bind(w, &key, Some("doc.load_text"));
         // Existing Mac editor users can still apply with physical Control+Return.
         if key == "mod+enter" && nsh_core::element::apple_keys() {
-            bind(w, "ctrl+enter", "doc.load_text");
+            bind(w, "ctrl+enter", Some("doc.load_text"));
         }
     }
 }
-fn bind(w: Window, key: &str, id: &'static str) {
+fn bind(w: Window, key: &str, id: Option<&'static str>) {
+    let key_owned = key.to_owned();
+    let when = id.map_or(When::NotEditing, focus_policy);
+    let over_focused = if id == Some("doc.load_text") {
+        nsh_core::keymap::OverFocused::Always
+    } else {
+        Default::default()
+    };
+    let pass_through = id == Some("select.next") || key.chars().count() == 1;
     on_key_with(
         key,
         KeyOptions {
-            when: focus_policy(id),
+            when,
             // The product Apply command owns this chord even while the Rust editor
             // has focus. Its ordinary Return still inserts an indented newline.
-            over_focused: if id == "doc.load_text" {
-                nsh_core::keymap::OverFocused::Always
-            } else {
-                Default::default()
-            },
+            over_focused,
             // Tab moves focus. Printable hotkeys can also belong to a focused
             // sketch canvas (e.g. the x in 8x4 or f in =flange).
-            pass_through: id == "select.next" || key.chars().count() == 1,
+            pass_through,
             ..Default::default()
         },
         move |_| {
-            if let Some((command, params)) = w.read(|s| action(s, id)) {
+            let resolved = w.read(|s| {
+                if !s.quit_dialog
+                    && !s.switcher
+                    && !s.picker
+                    && !s.palette
+                    && s.closing_tab().is_none()
+                    && s.menu.is_none()
+                    && s.ribbon_menu.is_none()
+                    && !s.source_scrubbing()
+                    && s.gizmo().inline.is_none()
+                    && !(s.panels().source && s.source().editing)
+                    && !s.sketch_open()
+                    && s.typed.active().is_none()
+                    && s.mate_preview.is_none()
+                    && s.task.is_none()
+                    && let Some(rail) = super::adaptive_rail::rail_shortcut_action(s, &key_owned)
+                {
+                    return Some(rail);
+                }
+                id.and_then(|cmd| action(s, cmd))
+            });
+            if let Some((command, params)) = resolved {
                 let _ = w.run(command, params);
             }
         },

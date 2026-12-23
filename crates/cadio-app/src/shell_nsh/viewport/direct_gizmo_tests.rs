@@ -193,28 +193,45 @@ pub fn plate() -> Part {
 
     let program_before = wb.session().program().len();
     let undo_before = wb.session().undo_depth();
-    drag_target_by_world_delta(&mut wb, 2.0, true);
-    wb.end_direct_drag().expect("commit locked fallback");
+    let declared_before = wb.session().declared_params().len();
+    assert!(declared_before > 0);
 
-    assert_eq!(wb.session().undo_depth(), undo_before + 1);
+    // Dragging a formula-locked face refuses cleanly without mutating or clearing authored source.
+    let cam = *wb.session().view().camera();
+    let vp = wb.session().view().viewport();
+    let wpp = m::world_per_px_at(&cam, vp, target.kind.origin()).expect("wpp");
+    let start_world = target.kind.origin() + target.kind.axis() * (FACE_ARROW_PX * wpp);
+    let end_world = start_world + target.kind.axis() * 2.0;
+    let start_screen = cam.project(start_world, vp).expect("start").screen;
+    let end_screen = cam.project(end_world, vp).expect("end").screen;
+
+    assert!(wb.begin_direct_drag_at([start_screen.x, start_screen.y]));
+    let move_err = wb
+        .move_direct_drag([end_screen.x, end_screen.y], true)
+        .expect_err("formula-locked face drag must refuse mutation");
+    assert!(move_err.to_string().contains("Formula-locked"));
+    let end_err = wb
+        .end_direct_drag()
+        .expect_err("release must surface locked provenance refusal");
+    assert!(end_err.to_string().contains("Formula-locked"));
+
+    assert_eq!(wb.session().undo_depth(), undo_before);
+    assert_eq!(wb.session().program().len(), program_before);
     assert_eq!(
-        wb.session().program().len(),
-        program_before + 1,
-        "locked face drag must append a downstream offset_faces record instead of rewriting formula"
+        wb.session().authored_rust_source(),
+        Some(source),
+        "authored Rust source must stay intact immediately after locked drag"
     );
     assert_eq!(
-        wb.session().program().last().expect("last record").command,
-        cadio_model::commands::OFFSET_FACES
+        wb.session().declared_params().len(),
+        declared_before,
+        "declared #[param] metadata must stay intact after locked drag"
     );
     assert!(
         wb.status.contains("Formula-locked"),
         "status must report locked provenance, got: {}",
         wb.status
     );
-
-    // Undo restores the original untouched `.rs` formula source verbatim.
-    wb.call("doc.undo", json!({})).expect("undo");
-    assert_eq!(wb.session().authored_rust_source(), Some(source));
 }
 
 #[test]
@@ -251,22 +268,105 @@ pub fn array() -> Part {
     );
 
     let program_before = wb.session().program().len();
-    drag_target_by_world_delta(&mut wb, 2.0, true);
-    wb.end_direct_drag().expect("commit loop-locked fallback");
+    let cam = *wb.session().view().camera();
+    let vp = wb.session().view().viewport();
+    let wpp = m::world_per_px_at(&cam, vp, target.kind.origin()).expect("wpp");
+    let start_world = target.kind.origin() + target.kind.axis() * (FACE_ARROW_PX * wpp);
+    let end_world = start_world + target.kind.axis() * 2.0;
+    let start_screen = cam.project(start_world, vp).expect("start").screen;
+    let end_screen = cam.project(end_world, vp).expect("end").screen;
 
-    assert_eq!(wb.session().program().len(), program_before + 1);
+    assert!(wb.begin_direct_drag_at([start_screen.x, start_screen.y]));
+    let move_err = wb
+        .move_direct_drag([end_screen.x, end_screen.y], true)
+        .expect_err("loop-locked face drag must refuse mutation");
+    assert!(move_err.to_string().contains("Loop-locked"));
+    let end_err = wb
+        .end_direct_drag()
+        .expect_err("release must surface loop-locked provenance refusal");
+    assert!(end_err.to_string().contains("Loop-locked"));
+
+    assert_eq!(wb.session().program().len(), program_before);
     assert_eq!(
-        wb.session().program().last().expect("last record").command,
-        cadio_model::commands::OFFSET_FACES
+        wb.session().authored_rust_source(),
+        Some(source),
+        "loop source must remain intact immediately after locked drag"
     );
     assert!(
         wb.status.contains("Loop-locked"),
         "status must report loop-locked provenance, got: {}",
         wb.status
     );
+}
 
-    wb.call("doc.undo", json!({})).expect("undo");
-    assert_eq!(wb.session().authored_rust_source(), Some(source));
+#[test]
+fn datum_plane_box_maps_extrusion_face_to_above_not_height() {
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    let datum_id = wb
+        .call(
+            cadio_model::commands::DATUM_PLANE,
+            json!({
+                "name": "front_datum",
+                "origin": [0.0, 0.0, 0.0],
+                "normal": [0.0, 1.0, 0.0],
+                "x_axis": [1.0, 0.0, 0.0]
+            }),
+        )
+        .expect("create xz-oriented datum plane")
+        .result["id"]
+        .as_str()
+        .expect("datum id")
+        .to_owned();
+    let box_id = wb
+        .call(
+            "doc.create_body",
+            json!({
+                "plane": datum_id,
+                "width": 20.0,
+                "height": 12.0,
+                "above": 6.0,
+                "below": 2.0
+            }),
+        )
+        .expect("create box on datum plane")
+        .result["id"]
+        .as_str()
+        .expect("box id")
+        .to_owned();
+
+    // Find the face whose outward normal aligns with the datum plane normal (+Y).
+    let body = wb
+        .session()
+        .document_feature(&box_id)
+        .and_then(|f| f.body.as_ref())
+        .expect("box body");
+    let face_count = body.shells.iter().flat_map(|s| s.faces.iter()).count();
+    let extrusion_face = (0..face_count)
+        .find(|&idx| {
+            wb.session()
+                .selected_planar_face(Some((&box_id, idx)))
+                .is_some_and(|frame| frame.normal.y > 0.9)
+        })
+        .expect("+Y extrusion face on datum plane");
+    wb.call(
+        "select.face",
+        json!({"entity": box_id, "index": extrusion_face}),
+    )
+    .expect("select extrusion face");
+
+    let target = active_target(&wb).expect("active face target");
+    match &target.kind {
+        DirectKind::FacePushPull { param_owner, .. } => {
+            let owner = param_owner.as_ref().expect("datum plane box above owner");
+            assert_eq!(
+                owner.key, "above",
+                "extrusion face on +Y datum must map to `above`, not `height`"
+            );
+            assert!((owner.base_value - 6.0).abs() < 1e-6);
+        }
+        other => panic!("expected FacePushPull, got {other:?}"),
+    }
 }
 
 #[test]

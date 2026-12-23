@@ -50,6 +50,30 @@ fn agent_shortcut() -> &'static str {
     }
 }
 
+/// Keys that can dispatch contextual Adaptive Context Rail actions in Focus mode.
+pub(in crate::shell_nsh) const RAIL_SHORTCUT_KEYS: &[&str] =
+    &["e", "o", "s", "m", "f", "c", "g", "h", "mod+i"];
+
+/// Resolve a keyboard chord to the matching enabled Adaptive Context Rail action in Focus mode.
+pub(in crate::shell_nsh) fn rail_shortcut_action(
+    wb: &Workbench,
+    key: &str,
+) -> Option<(&'static str, Value)> {
+    let model = actions_for_selection(wb)?;
+    let normalized = key.trim().to_ascii_lowercase();
+    let action = model.actions.into_iter().find(|a| {
+        if !a.enabled {
+            return false;
+        }
+        if a.key == "ask_agent" {
+            normalized == "mod+i"
+        } else {
+            a.shortcut.eq_ignore_ascii_case(&normalized)
+        }
+    })?;
+    Some((action.command, action.params))
+}
+
 /// Filter strictly to valid actions for the active selection in Focus mode.
 pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<RailModel> {
     if !wb.focus_mode()
