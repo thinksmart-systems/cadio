@@ -488,7 +488,9 @@ fn existing_fillet_outward_drag_adjusts_from_current_radius() {
         .expect("body")
         .edges
         .len();
+    // Pick a vertical boundary edge whose post-fillet index exceeds the 4 stock corners (>= 4).
     let vert_edge_idx = (0..edge_count)
+        .rev()
         .find(|&idx| {
             let pick = cadio_viewer::Pick {
                 entity: cadio_viewer::EntityId::new(&feature_id),
@@ -501,20 +503,33 @@ fn existing_fillet_outward_drag_adjusts_from_current_radius() {
             sel.click(false);
             wb.session()
                 .selected_vertical_edges(&feature_id)
-                .is_some_and(|v| v.len() == 1)
+                .is_some_and(|v| v.len() == 1 && v[0] >= 4)
         })
-        .expect("vertical edge on filleted body");
+        .expect("vertical boundary edge with index >= 4 on 4-corner filleted box");
 
     let target = active_target(&wb).expect("active edge target");
     assert_eq!(tag_label(&target), "R 3.00 ↔");
 
     let plan = resolve_command(wb.session(), &target, 1.0).expect("resolve outward +1.0");
     assert_eq!(plan.command, cadio_model::commands::FILLET);
+    assert!(
+        plan.params.get("edges").is_none(),
+        "adjusting an all-corner legacy fillet must preserve all-corner selection, got: {}",
+        plan.params
+    );
     let requested_r = plan.params["radius"].as_f64().expect("radius");
     assert!(
         (requested_r - 4.0).abs() < 1e-6,
         "outward +1.0 from R3.0 must request R4.0, got {requested_r}"
     );
+    wb.call(plan.command, plan.params)
+        .expect("rebuilding existing all-corner fillet to R4.0 must succeed");
+    let updated_fillet = wb.session().features()[0]
+        .fillet
+        .as_ref()
+        .expect("fillet preserved");
+    assert!((updated_fillet.radius - 4.0).abs() < 1e-6);
+    assert!(updated_fillet.edges.is_none());
     let mut dragging = target.clone();
     dragging.delta = 1.0;
     assert_eq!(tag_label(&dragging), "R 4.00 ↔");

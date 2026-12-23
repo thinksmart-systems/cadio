@@ -82,6 +82,7 @@ pub(in crate::shell_nsh) enum DirectKind {
         origin: Vec3,
         axis: Vec3,
         current_radius: f64,
+        existing_fillet_edges: Option<Vec<usize>>,
         unit_label: &'static str,
     },
 }
@@ -496,6 +497,7 @@ pub(in crate::shell_nsh) fn active_target(wb: &Workbench) -> Option<ActiveDirect
             .selected_vertical_edges(&feature.id)
             .filter(|v| v.len() == selected_edges.len());
         let current_radius = feature.fillet.as_ref().map_or(0.0, |f| f.radius);
+        let existing_fillet_edges = feature.fillet.as_ref().and_then(|f| f.edges.clone());
         let provenance = session
             .ast_ownership_for_feature_param(&feature.id, "radius")
             .filter(|(idx, _)| {
@@ -523,6 +525,7 @@ pub(in crate::shell_nsh) fn active_target(wb: &Workbench) -> Option<ActiveDirect
                 origin,
                 axis,
                 current_radius,
+                existing_fillet_edges,
                 unit_label,
             },
             delta: 0.0,
@@ -655,6 +658,7 @@ pub(in crate::shell_nsh) fn resolve_command(
             edge_ids,
             vertical_edges,
             current_radius,
+            existing_fillet_edges,
             ..
         } => {
             if delta > 0.0 {
@@ -689,7 +693,13 @@ pub(in crate::shell_nsh) fn resolve_command(
                     "id": feature_id,
                     "radius": radius,
                 });
-                if let Some(v) = vertical_edges.as_ref().filter(|v| !v.is_empty()) {
+                if has_vertical && *current_radius > 0.0 {
+                    // Preserve the existing legacy fillet's stock-edge selection rather than
+                    // passing post-fillet boundary edge indices (which outnumber stock corners).
+                    if let Some(edges) = existing_fillet_edges {
+                        params["edges"] = json!(edges);
+                    }
+                } else if let Some(v) = vertical_edges.as_ref().filter(|v| !v.is_empty()) {
                     params["edges"] = json!(v);
                 } else {
                     params["edge_ids"] = json!(edge_ids);
