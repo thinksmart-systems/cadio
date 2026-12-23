@@ -520,3 +520,113 @@ fn existing_fillet_outward_drag_adjusts_from_current_radius() {
     assert_eq!(tag_label(&dragging), "R 4.00 ↔");
     let _ = vert_edge_idx;
 }
+
+#[test]
+fn authored_rust_edge_drag_without_writable_blend_preserves_source_and_params() {
+    let source = r#"use cadio_design::prelude::*;
+
+#[param(range = 2.0..=20.0)]
+const thickness: Length = 5.0.mm();
+
+pub fn plate() -> Part {
+    Part::new("plate").box_("plate", 40.0.mm(), 30.0.mm(), 1.0.mm(), thickness)
+}
+"#;
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    wb.call("doc.apply_rust_dsl", json!({"source": source}))
+        .expect("apply rust dsl");
+
+    let feature_id = wb.session().features()[0].id.clone();
+    let pick = cadio_viewer::Pick {
+        entity: cadio_viewer::EntityId::new(&feature_id),
+        kind: PickKind::Edge,
+        index: 0,
+        depth: 0.0,
+    };
+    let sel = wb.session_mut().view_mut().selection_mut();
+    sel.hover(Some(pick));
+    sel.click(false);
+
+    let target = active_target(&wb).expect("active edge target");
+    let err = resolve_command(wb.session(), &target, 2.0)
+        .expect_err("edge fillet on authored Rust source without writable fillet must refuse");
+    assert!(err.contains("Authored Rust source"));
+    assert_eq!(wb.session().authored_rust_source(), Some(source));
+    assert!(!wb.session().declared_params().is_empty());
+}
+
+#[test]
+fn shallow_chamfer_bevel_face_uses_face_offset_not_primitive_resize() {
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    let box_id = wb
+        .call(
+            "doc.create_body",
+            json!({"width": 30.0, "height": 30.0, "above": 10.0, "below": 2.0}),
+        )
+        .expect("create box")
+        .result["id"]
+        .as_str()
+        .expect("box id")
+        .to_owned();
+
+    // Apply a shallow asymmetric chamfer (distance_a=0.5, distance_b=4.0 -> ~7° bevel,
+    // whose normal dot with +Z is ~0.992 > 0.9) on a top edge.
+    let top_face_idx = find_top_face_index(&wb, &box_id);
+    let body = wb.session().features()[0].body.as_ref().expect("body");
+    let top_face_id = body
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .nth(top_face_idx)
+        .expect("top face")
+        .id;
+    let top_edge_id = body
+        .edges
+        .iter()
+        .find(|e| body.index().faces_of_edge(e.id).contains(&top_face_id))
+        .expect("top edge")
+        .id
+        .value();
+    wb.call(
+        cadio_model::commands::CHAMFER,
+        json!({
+            "id": box_id,
+            "edge_ids": [top_edge_id],
+            "distance_a": 0.5,
+            "distance_b": 4.0
+        }),
+    )
+    .expect("shallow asymmetric chamfer");
+
+    // Locate the generated bevel face index using Recipe::is_generated_bevel_face.
+    let recipe = wb.session().features()[0].recipe.as_ref().expect("recipe");
+    let bevel_face_idx = wb.session().features()[0]
+        .body
+        .as_ref()
+        .expect("body")
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .position(|f| recipe.is_generated_bevel_face(f.id.value()))
+        .expect("bevel face index");
+
+    wb.call(
+        "select.face",
+        json!({"entity": box_id, "index": bevel_face_idx}),
+    )
+    .expect("select bevel face");
+    let target = active_target(&wb).expect("active face target");
+    match &target.kind {
+        DirectKind::FacePushPull { param_owner, .. } => {
+            assert!(
+                param_owner.is_none(),
+                "chamfer-generated bevel face must fall back to offset_faces, not resize primitive: {param_owner:?}"
+            );
+        }
+        other => panic!("expected FacePushPull, got {other:?}"),
+    }
+    let plan = resolve_command(wb.session(), &target, 1.0).expect("resolve bevel offset");
+    assert_eq!(plan.command, cadio_model::commands::OFFSET_FACES);
+}

@@ -232,11 +232,16 @@ fn plane_axes(session: &Session, plane_word: Option<&str>) -> Option<(Vec3, Vec3
 fn resolve_face_param_owner(
     session: &Session,
     feature: &Feature,
+    face_id: u64,
     normal: Vec3,
 ) -> (Option<ParamOwner>, Option<SourceProvenance>) {
     let Some(recipe) = feature.recipe.as_ref() else {
         return (None, None);
     };
+    // Generated chamfer bevel faces must never be misclassified as original primitive supports.
+    if recipe.is_generated_bevel_face(face_id) {
+        return (None, None);
+    }
     let plane = recipe.params.get("plane").and_then(Value::as_str);
     let Some((local_u, local_v, local_n)) = plane_axes(session, plane) else {
         return (None, None);
@@ -245,31 +250,32 @@ fn resolve_face_param_owner(
     let world_v = place_dir(feature.placement, local_v);
     let world_n = place_dir(feature.placement, local_n);
 
+    const AXIS_ALIGN_DOT: f32 = 0.999;
     let mapped: Option<(&'static str, f64)> = match recipe.command.as_str() {
         cadio_model::commands::CREATE_BODY => {
-            if normal.dot(world_n) > 0.9 {
+            if normal.dot(world_n) > AXIS_ALIGN_DOT {
                 Some(("above", 1.0))
-            } else if normal.dot(world_n) < -0.9 {
+            } else if normal.dot(world_n) < -AXIS_ALIGN_DOT {
                 Some(("below", 1.0))
-            } else if normal.dot(world_u).abs() > 0.9 {
+            } else if normal.dot(world_u).abs() > AXIS_ALIGN_DOT {
                 Some(("width", 2.0))
-            } else if normal.dot(world_v).abs() > 0.9 {
+            } else if normal.dot(world_v).abs() > AXIS_ALIGN_DOT {
                 Some(("height", 2.0))
             } else {
                 None
             }
         }
         "doc.create_cylinder" => {
-            if normal.dot(world_n).abs() > 0.9 {
+            if normal.dot(world_n).abs() > AXIS_ALIGN_DOT {
                 Some(("height", 2.0))
             } else {
                 None
             }
         }
         cadio_model::commands::CREATE_PROFILE => {
-            if normal.dot(world_n) > 0.9 {
+            if normal.dot(world_n) > AXIS_ALIGN_DOT {
                 Some(("above", 1.0))
-            } else if normal.dot(world_n) < -0.9 {
+            } else if normal.dot(world_n) < -AXIS_ALIGN_DOT {
                 Some(("below", 1.0))
             } else {
                 None
@@ -538,7 +544,7 @@ pub(in crate::shell_nsh) fn active_target(wb: &Workbench) -> Option<ActiveDirect
         .normalize()
         .unwrap_or(Vec3::new(0.0, 0.0, 1.0));
         let (param_owner, provenance) = if selected_faces.len() == 1 {
-            resolve_face_param_owner(session, feature, normal)
+            resolve_face_param_owner(session, feature, face_ids[0], normal)
         } else {
             (None, None)
         };
@@ -613,6 +619,12 @@ pub(in crate::shell_nsh) fn resolve_command(
                     return Err(note);
                 }
             }
+            if session.authored_rust_source().is_some() {
+                return Err(
+                    "Authored Rust source is read-only for direct face offsets: edit in Rust source"
+                        .into(),
+                );
+            }
             Ok(DirectCommandPlan {
                 command: cadio_model::commands::OFFSET_FACES,
                 params: json!({
@@ -633,6 +645,25 @@ pub(in crate::shell_nsh) fn resolve_command(
             if delta > 0.0 {
                 let has_vertical = vertical_edges.as_ref().is_some_and(|v| !v.is_empty());
                 let radius = effective_edge_fillet_radius(*current_radius, has_vertical, delta);
+                if let Some(source) = session.authored_rust_source() {
+                    if let Some((_, ast_owner)) =
+                        session.ast_ownership_for_feature_param(feature_id, "radius")
+                        && ast_owner.is_writable()
+                    {
+                        let next_source =
+                            cadio_design::rewrite_ast_binding(source, ast_owner, radius)
+                                .map_err(|e| e.to_string())?;
+                        return Ok(DirectCommandPlan {
+                            command: "doc.apply_rust_dsl",
+                            params: json!({ "source": next_source }),
+                            status_note: None,
+                        });
+                    }
+                    return Err(
+                        "Authored Rust source is read-only for direct edge fillets: add or edit .fillet() in Rust source"
+                            .into(),
+                    );
+                }
                 let mut params = json!({
                     "id": feature_id,
                     "radius": radius,
@@ -649,6 +680,25 @@ pub(in crate::shell_nsh) fn resolve_command(
                 })
             } else {
                 let distance = delta.abs().clamp(MIN_BLEND_DIM, MAX_BLEND_DIM);
+                if let Some(source) = session.authored_rust_source() {
+                    if let Some((_, ast_owner)) =
+                        session.ast_ownership_for_feature_param(feature_id, "distance")
+                        && ast_owner.is_writable()
+                    {
+                        let next_source =
+                            cadio_design::rewrite_ast_binding(source, ast_owner, distance)
+                                .map_err(|e| e.to_string())?;
+                        return Ok(DirectCommandPlan {
+                            command: "doc.apply_rust_dsl",
+                            params: json!({ "source": next_source }),
+                            status_note: None,
+                        });
+                    }
+                    return Err(
+                        "Authored Rust source is read-only for direct edge chamfers: add or edit .chamfer() in Rust source"
+                            .into(),
+                    );
+                }
                 Ok(DirectCommandPlan {
                     command: cadio_model::commands::CHAMFER,
                     params: json!({

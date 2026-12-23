@@ -85,3 +85,18 @@ impl Session {
         self.apply_body_edit(index, result.body, None, Some(&result.journal))
     }
 }
+
+impl crate::session::Recipe {
+    /// Returns true if `face_id` was created by a direct chamfer edit on this recipe.
+    pub(crate) fn is_generated_bevel_face(&self, face_id: u64) -> bool {
+        self.direct_edits.iter().any(|edit| {
+            matches!(
+                edit,
+                DirectEdit::Chamfer {
+                    generated_faces,
+                    ..
+                } if generated_faces.iter().any(|id| id.value() == face_id)
+            )
+        })
+    }
+}
