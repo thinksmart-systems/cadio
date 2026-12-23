@@ -131,3 +131,84 @@ fn gpu_ghost_preview_renders_added_emerald_and_removed_vermilion_over_unchanged(
     renderer.set_ghost_preview(&[], &camera, vp);
     assert_eq!(renderer.ghost_preview_counts(), (0, 0, 0));
 }
+
+#[test]
+fn gpu_ghost_preview_renders_over_transmissive_unchanged_body() {
+    let (width, height) = (300, 180);
+    let Some(renderer) = Renderer::new(width, height) else {
+        eprintln!("skipping transmissive ghost preview test: no wgpu adapter available");
+        return;
+    };
+
+    let unchanged = box_entity(
+        "unchanged",
+        Vec3::new(-24.0, 0.0, 0.0),
+        Vec3::new(6.0, 6.0, 6.0),
+    );
+    let added = Arc::new(box_entity(
+        "added_rib",
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(6.0, 6.0, 6.0),
+    ));
+    let removed = Arc::new(box_entity(
+        "removed_boss",
+        Vec3::new(24.0, 0.0, 0.0),
+        Vec3::new(6.0, 6.0, 6.0),
+    ));
+
+    let vp = Viewport::new(width as f32, height as f32);
+    let mut camera = CameraState::default();
+    camera.set_named_view(NamedView::Front);
+    let all_bounds = unchanged
+        .bounds()
+        .unwrap()
+        .union(added.bounds().unwrap())
+        .union(removed.bounds().unwrap());
+    camera.fit(all_bounds, vp);
+
+    let scene = [unchanged];
+    let mesh = renderer.upload(&scene, &camera, vp);
+    let mut overrides = std::collections::BTreeMap::new();
+    overrides.insert("unchanged".to_owned(), "clear_acrylic".to_owned());
+    renderer.apply_entity_materials(&scene, &overrides);
+
+    let tokens = cadio_app::theme::tokens(false);
+    let entries = vec![
+        GhostPreviewEntry {
+            entity: added,
+            kind: GhostDeltaKind::Added,
+            rgba: linear(tokens.ok.r, tokens.ok.g, tokens.ok.b, 0.50),
+        },
+        GhostPreviewEntry {
+            entity: removed,
+            kind: GhostDeltaKind::Removed,
+            rgba: linear(tokens.accent.r, tokens.accent.g, tokens.accent.b, 0.50),
+        },
+    ];
+
+    renderer.set_studio_backdrop(false);
+    renderer.set_camera(&camera);
+    renderer.set_ghost_preview(&entries, &camera, vp);
+
+    let matrix = camera.view_projection(vp).expect("usable camera");
+    let frame = renderer.render(&mesh, matrix);
+    let sample_rgb = |world: Vec3| -> [u8; 3] {
+        let p = camera.project(world, vp).expect("world point projects");
+        let x = (p.screen.x.round() as u32).clamp(0, width - 1);
+        let y = (p.screen.y.round() as u32).clamp(0, height - 1);
+        let idx = ((y * width + x) * 4) as usize;
+        [frame[idx + 2], frame[idx + 1], frame[idx]]
+    };
+
+    let added_px = sample_rgb(Vec3::new(0.0, 0.0, 0.0));
+    let removed_px = sample_rgb(Vec3::new(24.0, 0.0, 0.0));
+
+    assert!(
+        added_px[1] > added_px[0] + 10,
+        "transmissive path must still render added emerald ghost delta: {added_px:?}"
+    );
+    assert!(
+        removed_px[0] > removed_px[1] + 20 && removed_px[0] > removed_px[2] + 20,
+        "transmissive path must still render removed vermilion ghost delta: {removed_px:?}"
+    );
+}

@@ -160,4 +160,18 @@ impl Renderer {
             state.removed_vertices,
         )
     }
+
+    /// Encode the translucent 3D Ghost Preview delta draw call into an active scene render pass
+    /// (shared by both standard raster and two-pass transmission paths).
+    pub(super) fn draw_ghost_preview(&self, pass: &mut wgpu::RenderPass<'_>, bg: &wgpu::BindGroup) {
+        let ghost_preview = self.ghost_preview_buf.borrow();
+        if ghost_preview.vertex_count > 0
+            && let Some(ref preview_buffer) = ghost_preview.vertex_buffer
+        {
+            pass.set_pipeline(&self.ghost_preview);
+            pass.set_bind_group(0, bg, &[]);
+            pass.set_vertex_buffer(0, preview_buffer.slice(..));
+            pass.draw(0..ghost_preview.vertex_count, 0..1);
+        }
+    }
 }

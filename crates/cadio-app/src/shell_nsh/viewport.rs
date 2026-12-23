@@ -379,7 +379,8 @@ impl ModelRenderer {
         let rt_eligible = snapshot.render_mode == RenderMode::StudioRt
             && !interacting
             && snapshot.display.paints_faces()
-            && !snapshot.display.see_through();
+            && !snapshot.display.see_through()
+            && snapshot.ghost_preview.is_empty();
         let mut presented_rt = false;
         if rt_eligible {
             let tracer = self.path_tracer.get_or_insert_with(|| {
