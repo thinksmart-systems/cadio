@@ -143,6 +143,8 @@ pub struct ShareSnapshot {
     pub style: CaptureStyle,
     pub background: [u8; 3],
     pub section: SectionPlane,
+    pub isolated: Option<String>,
+    pub explode: f32,
     pub(crate) motion_target: Option<MotionTarget>,
 }
 
@@ -183,6 +185,8 @@ impl ShareSnapshot {
             style,
             background,
             section,
+            isolated: view.isolated().map(str::to_owned),
+            explode: view.explode(),
             motion_target,
         }
     }
@@ -400,7 +404,7 @@ pub fn render_share_preset(
     snapshot: &ShareSnapshot,
     preset: SharePreset,
     config: ShareRenderConfig,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     mut on_progress: impl FnMut(ShareProgress),
 ) -> Result<ShareArtifact, ShareError> {
     if cancel.load(Ordering::Relaxed) {
@@ -463,6 +467,40 @@ fn fitted_camera(snapshot: &ShareSnapshot, width: u32, height: u32) -> CameraSta
     cam
 }
 
+/// Expand `bounds` horizontally around its centre to enclose the full 360° yaw
+/// sweep so elongated bodies viewed end-on are never clipped at broadside.
+fn turntable_rotation_bounds(bounds: Bounds, z_up: bool) -> Bounds {
+    let c = bounds.center();
+    let max_r = bounds
+        .corners()
+        .into_iter()
+        .map(|p| {
+            let d = p - c;
+            if z_up { d.x.hypot(d.y) } else { d.x.hypot(d.z) }
+        })
+        .fold(0.0_f32, f32::max);
+    if z_up {
+        Bounds::new(
+            cadio_viewer::Vec3::new(c.x - max_r, c.y - max_r, bounds.min.z),
+            cadio_viewer::Vec3::new(c.x + max_r, c.y + max_r, bounds.max.z),
+        )
+    } else {
+        Bounds::new(
+            cadio_viewer::Vec3::new(c.x - max_r, bounds.min.y, c.z - max_r),
+            cadio_viewer::Vec3::new(c.x + max_r, bounds.max.y, c.z + max_r),
+        )
+    }
+}
+
+fn fitted_turntable_camera(snapshot: &ShareSnapshot, width: u32, height: u32) -> CameraState {
+    let mut cam = snapshot.camera;
+    if let Some(bounds) = snapshot.bounds {
+        let swept = turntable_rotation_bounds(bounds, cam.z_up());
+        cam.fit(swept, Viewport::new(width as f32, height as f32));
+    }
+    cam
+}
+
 fn render_turntable_gif(
     snapshot: &ShareSnapshot,
     width: u32,
@@ -472,7 +510,7 @@ fn render_turntable_gif(
     cancel: &AtomicBool,
     on_progress: &mut impl FnMut(ShareProgress),
 ) -> Result<ShareArtifact, ShareError> {
-    let base_cam = fitted_camera(snapshot, width, height);
+    let base_cam = fitted_turntable_camera(snapshot, width, height);
     let mut png_frames = Vec::with_capacity(frames);
     for idx in 0..frames {
         if cancel.load(Ordering::Relaxed) {
@@ -541,7 +579,7 @@ fn render_motion_sweep_gif(
     height: u32,
     frames: usize,
     fps: u16,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     on_progress: &mut impl FnMut(ShareProgress),
 ) -> Result<ShareArtifact, ShareError> {
     let target = snapshot.motion_target.as_ref().ok_or_else(|| {
@@ -557,8 +595,7 @@ fn render_motion_sweep_gif(
         stage: "REPLAYING",
     });
     let registry = Registry::new(crate::session::builtin::builtin());
-    let replay_cancel = Arc::new(AtomicBool::new(false));
-    let sink = RebuildSink::new_for_test(0, replay_cancel);
+    let sink = RebuildSink::new_for_test(0, cancel.clone());
     let mut shadow =
         replay_document_cancellable(&registry, &snapshot.document, &sink, 0).map_err(|err| {
             match err {
@@ -566,6 +603,8 @@ fn render_motion_sweep_gif(
                 other => ShareError::Failed(format!("shadow replay failed: {other}")),
             }
         })?;
+    shadow.view_mut().set_isolated(snapshot.isolated.clone());
+    shadow.view_mut().set_explode(snapshot.explode);
 
     let base_cam = fitted_camera(snapshot, width, height);
     let ui = UiSnapshot::default();
@@ -1004,5 +1043,48 @@ mod tests {
         );
         assert_eq!(session.revision(), rev_before);
         assert_eq!(session.undo_depth(), undo_before);
+    }
+
+    #[test]
+    fn turntable_camera_fits_elongated_body_across_full_rotation() {
+        let mut session = sample_session_with_param();
+        let registry = Registry::new(crate::session::builtin::builtin());
+        let ui = UiSnapshot::default();
+        registry
+            .call(
+                "doc.set_parameter",
+                json!({ "name": "width", "expr": "200" }),
+                &mut session,
+                &ui,
+            )
+            .expect("elongate body");
+        session
+            .view_mut()
+            .camera_mut()
+            .set_projection(cadio_viewer::Projection::Orthographic);
+        session
+            .view_mut()
+            .camera_mut()
+            .set_named_view(cadio_viewer::NamedView::Right);
+        let snapshot = ShareSnapshot::capture_from(&session, false);
+        let end_on = fitted_camera(&snapshot, 800, 600);
+        let full_rot = fitted_turntable_camera(&snapshot, 800, 600);
+        assert!(
+            full_rot.distance() > end_on.distance() * 1.5,
+            "turntable distance {} must exceed end-on distance {} for elongated body",
+            full_rot.distance(),
+            end_on.distance()
+        );
+    }
+
+    #[test]
+    fn snapshot_preserves_isolated_and_explode_display_state() {
+        let mut session = sample_session_with_param();
+        let body_id = session.features()[0].id.clone();
+        session.view_mut().set_isolated(Some(body_id.clone()));
+        session.view_mut().set_explode(35.0);
+        let snapshot = ShareSnapshot::capture_from(&session, false);
+        assert_eq!(snapshot.isolated.as_deref(), Some(body_id.as_str()));
+        assert!((snapshot.explode - 35.0).abs() < f32::EPSILON);
     }
 }
