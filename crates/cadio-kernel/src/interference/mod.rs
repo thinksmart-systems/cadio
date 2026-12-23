@@ -833,9 +833,8 @@ pub(crate) fn exact_interference_indexed(
 
 #[derive(Clone, Copy)]
 enum FaceBulge {
-    /// Planar faces have zero chordal sag along any direction.
-    Planar,
-    /// Cylinders and cones have zero chordal sag along their own axis.
+    /// Planes (along their normal) and cylinders/cones (along their axis) have zero chordal sag
+    /// along the stored unit direction, while curved trim boundaries still carry sag in-plane.
     Axial(Vector3),
     /// General curved surfaces carry a conservative coarse-mesh chordal sag margin.
     Curved,
@@ -880,7 +879,9 @@ impl SeparatingHull {
                 let kind = match body.surface(face.surface) {
                     Some(SurfaceDef::Plane { normal, .. }) => {
                         push_axis(&mut axes, *normal);
-                        FaceBulge::Planar
+                        normal
+                            .normalized()
+                            .map_or(FaceBulge::Curved, FaceBulge::Axial)
                     }
                     Some(SurfaceDef::Cylinder { axis, .. } | SurfaceDef::Cone { axis, .. }) => {
                         push_axis(&mut axes, *axis);
@@ -937,7 +938,6 @@ impl SeparatingHull {
         let mut hi = f64::NEG_INFINITY;
         for (kind, pts) in &self.faces {
             let bulge = match kind {
-                FaceBulge::Planar => 0.0,
                 FaceBulge::Axial(a) if a.dot(axis).abs() > 1.0 - 1e-6 => 0.0,
                 FaceBulge::Axial(_) | FaceBulge::Curved => SAT_CURVED_SAG_MARGIN,
             };
