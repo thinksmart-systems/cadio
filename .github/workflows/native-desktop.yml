@@ -47,7 +47,7 @@ jobs:
           cargo tree --locked --offline -p cadio-app --all-features --edges normal --prefix none --format '{p}' > all-features-graph.txt
           cmp graph.txt all-features-graph.txt
           if grep -E '^name = "gpui([_-]|")' Cargo.lock; then exit 1; fi
-          grep -q '^nsh-core v0\.10\.0' graph.txt
+          grep -q '^nsh-core v0\.10\.1' graph.txt
           if grep -Eq '^gpui([ -])|^nsh-core v0\.[0-9]\.' graph.txt; then exit 1; fi
       # CI runs the Linux headless suites separately on PRs. The package workflow
       # calls this workflow and still qualifies both suites before distribution.
