@@ -38,6 +38,22 @@ impl Session {
         }
     }
 
+    /// Capture one pre-drag undo checkpoint inside an active edit group without marking
+    /// the group dirty yet. [`Session::end_edit`] retains this single step only if a
+    /// subsequent fast-path motion update mutates the document.
+    pub fn capture_motion_drag_checkpoint(&mut self) {
+        if self.recording && self.editing && !self.edit_snapshot {
+            self.undo.push(Checkpoint {
+                document: self.document.clone(),
+                program: self.program.clone(),
+                scope: self.brep_scope.clone(),
+                location: None,
+            });
+            self.redo.clear();
+            self.edit_snapshot = true;
+        }
+    }
+
     fn checkpoint_with_authored_source(&mut self, clear_authored_source: bool) {
         // Replay has no matching program prefix to restore. A live drag
         // records the state before its first change only.

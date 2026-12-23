@@ -1,0 +1,81 @@
+use super::*;
+use crate::shell_nsh::state::Workbench;
+
+#[test]
+fn dragging_a_slot_dimension_displays_the_drag_geometry_over_the_task_preview() {
+    let mut wb = Workbench::new();
+    wb.resize_viewport(800., 600.);
+    let camera = wb.session_mut().view_mut().camera_mut();
+    *camera = CameraState::new(cadio_viewer::Vec3::ZERO, 50.);
+    camera.set_named_view(cadio_viewer::NamedView::Iso);
+    wb.call(
+        "ui.task",
+        json!({"command":"doc.create_slot","params":{"length":15.,"width":4.,"height":3.}}),
+    )
+    .unwrap();
+    assert!(wb.task_preview_scene().is_some());
+    let handle = wb
+        .projected_gizmos()
+        .into_iter()
+        .find(|p| p.handle.name == "gizmo:length")
+        .unwrap();
+    wb.begin_gizmo(&handle.handle.name, handle.tip).unwrap();
+    let point = cadio_viewer::Point2::new(
+        handle.tip.x + handle.screen_dir.x * 36.,
+        handle.tip.y + handle.screen_dir.y * 36.,
+    );
+    wb.move_gizmo(point, false).unwrap();
+
+    let drag = wb.gizmo().drag.as_ref().unwrap();
+    assert_ne!(drag.current_value, drag.start_value);
+    assert!(std::ptr::eq(
+        displayed_scene(&wb).as_ref(),
+        wb.gizmo_preview_scene().unwrap()
+    ));
+    assert_eq!(wb.session().undo_depth(), 0);
+    assert!(wb.session().features().is_empty());
+
+    wb.call("doc.create_body", json!({})).unwrap();
+    assert!(wb.gizmo_preview_scene().is_none());
+    assert_eq!(displayed_scene(&wb).len(), 2);
+}
+
+#[test]
+fn only_geometry_changes_replace_the_scene_and_only_view_changes_invalidate_picks() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({"width":12.,"height":10.,"above":2.,"below":1.}),
+    )
+    .unwrap();
+    let size = [800., 600.];
+    let first = Snapshot::new(&wb, size, None);
+    assert_eq!(first.geometry.ids.len(), 1);
+    wb.call("ui.toggle_agent", json!({})).unwrap();
+    let same_model = Snapshot::new(&wb, size, Some(&first));
+    assert_eq!(
+        same_model.paint_revision, first.paint_revision,
+        "opening a panel must not schedule a GPU model frame"
+    );
+    wb.call("select.face", json!({"entity":"f1","index":0}))
+        .unwrap();
+    let selected = Snapshot::new(&wb, size, Some(&first));
+    assert!(Arc::ptr_eq(&first.geometry, &selected.geometry));
+    assert_eq!(first.epoch, selected.epoch);
+    assert!(!selected.highlights.is_empty());
+    wb.call("view.render_mode", json!({"mode":"rt"})).unwrap();
+    let rt_snap = Snapshot::new(&wb, size, Some(&selected));
+    assert_eq!(rt_snap.render_mode, RenderMode::StudioRt);
+    assert_ne!(rt_snap.paint_revision, selected.paint_revision);
+    assert!(Arc::ptr_eq(&selected.geometry, &rt_snap.geometry));
+    wb.call("view.orbit", json!({"yaw":0.1,"pitch":0.2}))
+        .unwrap();
+    let orbited = Snapshot::new(&wb, size, Some(&selected));
+    assert!(Arc::ptr_eq(&selected.geometry, &orbited.geometry));
+    assert_ne!(orbited.epoch, selected.epoch);
+    wb.call("doc.undo", json!({})).unwrap();
+    let undone = Snapshot::new(&wb, size, Some(&orbited));
+    assert!(undone.geometry.ids.is_empty());
+    assert!(!Arc::ptr_eq(&undone.geometry, &orbited.geometry));
+    assert_ne!(undone.epoch, orbited.epoch);
+}

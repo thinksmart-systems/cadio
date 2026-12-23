@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod diagnostics;
+pub(in crate::shell_nsh) mod joint_gizmo;
 use diagnostics::{
     Diagnostics, FrameBudgetRecorder, MeshLodKey, geometry_caption, patch_tint, software_model,
     source_tint,
@@ -214,7 +215,7 @@ impl Snapshot {
             }
         }
         highlights.truncate(gpu::MAX_HIGHLIGHTS);
-        let gizmos = if wb.gizmo().drag.is_some()
+        let mut gizmos = if wb.gizmo().drag.is_some()
             || wb.previewed_task().is_some()
             || !selection.picks().is_empty()
         {
@@ -222,6 +223,7 @@ impl Snapshot {
         } else {
             Vec::new()
         };
+        gizmos.extend(joint_gizmo::primitives(wb));
         let material_override = v.material_override().map(str::to_owned);
         let session_materials = session.entity_materials();
         let (entity_materials, materials_changed) = match old {
@@ -848,6 +850,7 @@ pub(super) fn viewport(
     let publish = state.clone();
     let down = pointer.clone();
     let down_drag = drag_active.clone();
+    let down_frame = frame.clone();
     let move_drag = drag_active.clone();
     let leave_drag = drag_active.clone();
     let leave = controller.clone();
@@ -949,6 +952,15 @@ pub(super) fn viewport(
             surface.focus();
         }
         let vertex = press_state.borrow().sketch_vertex_at(point);
+        if !box_mode && vertex.is_none() && press_state.borrow_mut().begin_joint_drag_at(point) {
+            down_drag.set(true);
+            down_frame
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .interacting = true;
+            changed.update(|n| *n = n.wrapping_add(1));
+            return;
+        }
         if !box_mode && vertex.is_none() && press_state.borrow_mut().begin_ring_at(point) {
             changed.update(|n| *n = n.wrapping_add(1));
             return;
@@ -961,6 +973,32 @@ pub(super) fn viewport(
     });
     let gpu = gpu.on_mouse_move(move |e: &MouseEvent| {
         let p = [e.position.x.0, e.position.y.0];
+        if move_input.state.borrow().joint_drag_active() {
+            if e.pressed_button.is_none() {
+                move_drag.set(false);
+                let was_interacting = {
+                    let mut m = move_input.frame.lock().unwrap_or_else(|e| e.into_inner());
+                    std::mem::replace(&mut m.interacting, false)
+                };
+                if let Err(err) = move_input.state.borrow_mut().end_joint_drag() {
+                    eprintln!("joint drag release: {err}");
+                }
+                if was_interacting
+                    && move_input.state.borrow().session().view().render_mode()
+                        == RenderMode::StudioRt
+                {
+                    move_input.wake.update(|n| *n = n.wrapping_add(1));
+                }
+            } else if let Err(err) = move_input
+                .state
+                .borrow_mut()
+                .move_joint_drag(p, e.modifiers.shift)
+            {
+                eprintln!("joint drag: {err}");
+            }
+            changed.update(|n| *n = n.wrapping_add(1));
+            return;
+        }
         if move_input.state.borrow().gizmo().drag.is_some() {
             if let Err(e) = move_input
                 .state
@@ -1037,7 +1075,12 @@ pub(super) fn viewport(
                 move_drag.set(true);
                 marquee.set(Some((start, end)));
             }
-            None if e.pressed_button.is_none() => move_input.pick(p, false, e.modifiers.shift),
+            None if e.pressed_button.is_none() => {
+                if move_input.state.borrow_mut().update_joint_hover(p) {
+                    changed.update(|n| *n = n.wrapping_add(1));
+                }
+                move_input.pick(p, false, e.modifiers.shift);
+            }
             _ => {}
         }
     });
@@ -1051,7 +1094,18 @@ pub(super) fn viewport(
             return;
         }
         leave_drag.set(false);
-        leave.state.borrow_mut().end_sketch_vertex_drag();
+        let mut leave_wb = leave.state.borrow_mut();
+        leave_wb.end_sketch_vertex_drag();
+        let joint_changed = leave_wb.clear_joint_hover() || leave_wb.joint_drag_active();
+        if leave_wb.joint_drag_active()
+            && let Err(err) = leave_wb.end_joint_drag()
+        {
+            eprintln!("joint drag leave: {err}");
+        }
+        drop(leave_wb);
+        if joint_changed {
+            changed.update(|n| *n = n.wrapping_add(1));
+        }
         *pointer.borrow_mut() = Pointer::default();
         marquee.set(None);
         let was_interacting = {
@@ -1094,6 +1148,13 @@ pub(super) fn viewport(
         {
             input.wake.update(|n| *n = n.wrapping_add(1));
         }
+        if input.state.borrow().joint_drag_active() {
+            if let Err(e) = input.state.borrow_mut().end_joint_drag() {
+                eprintln!("joint drag release: {e}");
+            }
+            changed.update(|n| *n = n.wrapping_add(1));
+            return;
+        }
         if input.state.borrow().gizmo().drag.is_some() {
             if let Err(e) = input.state.borrow_mut().end_gizmo() {
                 eprintln!("gizmo release: {e}");
@@ -1134,7 +1195,10 @@ pub(super) fn viewport(
         // press and fires `on_press_up` mid-drag while the mouse button is still held.
         // Ignore `on_press_up` while a drag or gizmo interaction is active; `on_mouse_up`
         // handles the real button release.
-        if drag_active.get() || press_up_state.borrow().gizmo().drag.is_some() {
+        if drag_active.get()
+            || press_up_state.borrow().joint_drag_active()
+            || press_up_state.borrow().gizmo().drag.is_some()
+        {
             return;
         }
         finish_release([e.position.x.0, e.position.y.0], e.modifiers.shift);
@@ -1237,6 +1301,7 @@ pub(super) fn viewport(
             let wb = state.borrow();
             paint = software_model(paint, &wb, vp, is_dark);
             paint = super::gizmo::paint(paint, &wb);
+            paint = joint_gizmo::paint_software(paint, &wb);
             if size[0] > 0.
                 && size[1] > 0.
                 && !traced_software.replace(true)
@@ -1258,19 +1323,21 @@ pub(super) fn viewport(
         let tick = changed.get();
         let wb = marker_key_state.borrow();
         let has_patch = wb.review().pending.is_some();
+        let has_joint = joint_gizmo::active_joint(&wb).is_some();
         (
-            has_patch.then(|| (tick, camera_rev.get(), bounds.get())),
+            (has_patch || has_joint).then(|| (tick, camera_rev.get(), bounds.get())),
             marquee.get(),
             wb.dark,
         )
     });
     let marker = canvas(move || {
-        let (patch_state, marquee_rect, is_dark) = marker_key.get();
+        let (overlay_state_key, marquee_rect, is_dark) = marker_key.get();
         let mut p = Painter::new();
-        if let Some((_, _, [w, h])) = patch_state {
+        if let Some((_, _, [w, h])) = overlay_state_key {
             let wb = overlay_state.borrow();
+            let t = crate::theme::tokens(is_dark);
+            let vp = Viewport::new(w, h);
             if let Some(patch) = wb.review().pending.as_ref() {
-                let t = crate::theme::tokens(is_dark);
                 p = p
                     .begin_path()
                     .line_dash(&[px(4.), px(3.)])
@@ -1278,12 +1345,7 @@ pub(super) fn viewport(
                 for wire in &patch.removed_wireframes {
                     let mut start = true;
                     for v in wire {
-                        if let Some(projected) = wb
-                            .session()
-                            .view()
-                            .camera()
-                            .project(*v, Viewport::new(w, h))
-                        {
+                        if let Some(projected) = wb.session().view().camera().project(*v, vp) {
                             let a = projected.screen;
                             p = if start {
                                 p.move_to(a.x, a.y)
@@ -1297,6 +1359,16 @@ pub(super) fn viewport(
                     }
                 }
                 p = p.stroke().line_dash(&[]);
+            }
+            if let Some(joint) = joint_gizmo::active_joint(&wb)
+                && let Some(leader) = joint_gizmo::leader_geometry(
+                    &joint,
+                    wb.session().view().camera(),
+                    vp,
+                    t.text_ui,
+                )
+            {
+                p = joint_gizmo::paint_leader(p, &leader, is_dark);
             }
         }
         if let Some(([x, y], [u, v])) = marquee_rect {
@@ -1319,6 +1391,7 @@ pub(super) fn viewport(
     .right(px(0.))
     .bottom(px(0.))
     .pointer_events(PointerEvents::None);
+    let joint_tag = joint_gizmo::tag_overlay(rt_caption_state.clone(), changed, camera_rev, bounds);
     view()
         .flex_1()
         .relative()
@@ -1327,6 +1400,7 @@ pub(super) fn viewport(
         .child(under)
         .child(gpu)
         .child(marker)
+        .child(joint_tag)
         .child(
             view()
                 .absolute()
@@ -1408,86 +1482,4 @@ pub(super) fn displayed_scene(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::shell_nsh::state::Workbench;
-
-    #[test]
-    fn dragging_a_slot_dimension_displays_the_drag_geometry_over_the_task_preview() {
-        let mut wb = Workbench::new();
-        wb.resize_viewport(800., 600.);
-        let camera = wb.session_mut().view_mut().camera_mut();
-        *camera = CameraState::new(cadio_viewer::Vec3::ZERO, 50.);
-        camera.set_named_view(cadio_viewer::NamedView::Iso);
-        wb.call(
-            "ui.task",
-            json!({"command":"doc.create_slot","params":{"length":15.,"width":4.,"height":3.}}),
-        )
-        .unwrap();
-        assert!(wb.task_preview_scene().is_some());
-        let handle = wb
-            .projected_gizmos()
-            .into_iter()
-            .find(|p| p.handle.name == "gizmo:length")
-            .unwrap();
-        wb.begin_gizmo(&handle.handle.name, handle.tip).unwrap();
-        let point = cadio_viewer::Point2::new(
-            handle.tip.x + handle.screen_dir.x * 36.,
-            handle.tip.y + handle.screen_dir.y * 36.,
-        );
-        wb.move_gizmo(point, false).unwrap();
-
-        let drag = wb.gizmo().drag.as_ref().unwrap();
-        assert_ne!(drag.current_value, drag.start_value);
-        assert!(std::ptr::eq(
-            displayed_scene(&wb).as_ref(),
-            wb.gizmo_preview_scene().unwrap()
-        ));
-        assert_eq!(wb.session().undo_depth(), 0);
-        assert!(wb.session().features().is_empty());
-
-        wb.call("doc.create_body", json!({})).unwrap();
-        assert!(wb.gizmo_preview_scene().is_none());
-        assert_eq!(displayed_scene(&wb).len(), 2);
-    }
-
-    #[test]
-    fn only_geometry_changes_replace_the_scene_and_only_view_changes_invalidate_picks() {
-        let mut wb = Workbench::new();
-        wb.call(
-            "doc.create_body",
-            json!({"width":12.,"height":10.,"above":2.,"below":1.}),
-        )
-        .unwrap();
-        let size = [800., 600.];
-        let first = Snapshot::new(&wb, size, None);
-        assert_eq!(first.geometry.ids.len(), 1);
-        wb.call("ui.toggle_agent", json!({})).unwrap();
-        let same_model = Snapshot::new(&wb, size, Some(&first));
-        assert_eq!(
-            same_model.paint_revision, first.paint_revision,
-            "opening a panel must not schedule a GPU model frame"
-        );
-        wb.call("select.face", json!({"entity":"f1","index":0}))
-            .unwrap();
-        let selected = Snapshot::new(&wb, size, Some(&first));
-        assert!(Arc::ptr_eq(&first.geometry, &selected.geometry));
-        assert_eq!(first.epoch, selected.epoch);
-        assert!(!selected.highlights.is_empty());
-        wb.call("view.render_mode", json!({"mode":"rt"})).unwrap();
-        let rt_snap = Snapshot::new(&wb, size, Some(&selected));
-        assert_eq!(rt_snap.render_mode, RenderMode::StudioRt);
-        assert_ne!(rt_snap.paint_revision, selected.paint_revision);
-        assert!(Arc::ptr_eq(&selected.geometry, &rt_snap.geometry));
-        wb.call("view.orbit", json!({"yaw":0.1,"pitch":0.2}))
-            .unwrap();
-        let orbited = Snapshot::new(&wb, size, Some(&selected));
-        assert!(Arc::ptr_eq(&selected.geometry, &orbited.geometry));
-        assert_ne!(orbited.epoch, selected.epoch);
-        wb.call("doc.undo", json!({})).unwrap();
-        let undone = Snapshot::new(&wb, size, Some(&orbited));
-        assert!(undone.geometry.ids.is_empty());
-        assert!(!Arc::ptr_eq(&undone.geometry, &orbited.geometry));
-        assert_ne!(undone.epoch, orbited.epoch);
-    }
-}
+mod tests;

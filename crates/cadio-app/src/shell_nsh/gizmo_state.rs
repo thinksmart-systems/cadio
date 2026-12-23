@@ -8,6 +8,7 @@ pub(in crate::shell_nsh) struct GizmoState {
     pub(in crate::shell_nsh) inline: Option<(String, String)>,
     pub(in crate::shell_nsh) hover: Option<String>,
     pub(in crate::shell_nsh) drag: Option<GizmoDrag>,
+    pub(in crate::shell_nsh) joint: crate::shell_nsh::viewport::joint_gizmo::JointGizmoState,
     preview: Option<Vec<SceneEntity>>,
     generation: u64,
     revision: u64,
@@ -26,6 +27,9 @@ impl Workbench {
 
     pub(in crate::shell_nsh) fn gizmo(&self) -> &GizmoState {
         &self.tabs[self.active].gizmo
+    }
+    pub(in crate::shell_nsh) fn gizmo_mut(&mut self) -> &mut GizmoState {
+        &mut self.tabs[self.active].gizmo
     }
     pub(in crate::shell_nsh) fn gizmo_preview_scene(&self) -> Option<&[SceneEntity]> {
         self.gizmo().preview.as_deref()
