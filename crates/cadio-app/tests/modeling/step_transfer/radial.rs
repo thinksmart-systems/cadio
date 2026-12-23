@@ -36,17 +36,17 @@ fn the_radial_engine_transfers_every_occurrence_after_reopen() {
         features == &steps[6]["result"]["features"],
         "features changed on reopen"
     );
-    assert_eq!(steps[7]["result"]["definitions"], 82);
-    assert_eq!(steps[7]["result"]["instances"], 501);
+    assert_eq!(steps[7]["result"]["definitions"], 84);
+    assert_eq!(steps[7]["result"]["instances"], 506);
     let parts: Vec<_> = features
         .as_array()
         .unwrap()
         .iter()
         .filter(|f| f["hidden"] == false && f["suppressed"] == false)
         .collect();
-    assert_eq!(parts.len(), 501);
+    assert_eq!(parts.len(), 506);
     let rows = bom.as_array().unwrap();
-    assert_eq!(rows.len(), 82);
+    assert_eq!(rows.len(), 84);
     let mut remaining = parts.clone();
     for row in rows {
         let (group, rest): (Vec<_>, Vec<_>) = remaining
