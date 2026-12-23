@@ -280,3 +280,70 @@ pub fn flange() -> Part {
     a.click("workspace:pro");
     assert!(a.has("agent:journal"));
 }
+
+#[test]
+fn focus_commit_restores_preview_when_rewritten_dsl_fails_downstream_range() {
+    let source = r#"use cadio_design::prelude::*;
+
+#[param(range = 0.0..180.0)]
+const crank_deg: f64 = 30.0;
+
+#[param(range = 0.0..100.0)]
+const double_deg: f64 = crank_deg * 2.0;
+
+pub fn base() -> Part {
+    Part::new("base").cylinder("body", 10.0.mm(), 8.0.mm())
+}
+
+pub fn arm() -> Part {
+    Part::new("arm").box_("body", 20.0.mm(), 6.0.mm(), 2.0.mm(), 2.0.mm())
+}
+
+pub fn rig() -> Assembly {
+    Assembly::build("rig", |asm| {
+        let b = asm.place(base, Placement::origin()).grounded();
+        let a = asm.place(arm, Placement::at_z(8.0.mm()));
+        asm.revolute("crank", b.origin(), a.origin())
+            .driven(crank_deg);
+    })
+}
+"#;
+
+    let mut a = Mounted::sized(Workbench::new(), 1440., 900.);
+    a.call("doc.apply_rust_dsl", json!({"source": source}))
+        .unwrap();
+
+    // Preview crank_deg = 60.0 (valid for crank_deg, but double_deg = 120.0 violates 0..100).
+    let fast = a
+        .state
+        .borrow_mut()
+        .session_mut()
+        .try_set_focus_parameter_preview("crank_deg", 60.0)
+        .expect("preview succeeds");
+    assert!(fast);
+
+    let undo_before = a.state.borrow().session().undo_depth();
+    {
+        let registry = cadio_app::session::Registry::new(cadio_app::session::builtin::builtin());
+        let err = a
+            .state
+            .borrow_mut()
+            .session_mut()
+            .commit_focus_parameter(&registry, "crank_deg", 30.0, 60.0, true)
+            .expect_err("downstream range violation must fail commit");
+        assert!(err.contains("double_deg"), "unexpected error: {err}");
+    }
+    assert_eq!(a.state.borrow().session().undo_depth(), undo_before);
+    let restored_val = a
+        .state
+        .borrow()
+        .session()
+        .evaluated_parameters()
+        .get("crank_deg")
+        .copied()
+        .unwrap_or_default();
+    assert!(
+        (restored_val - 30.0).abs() < 1e-6,
+        "failed commit must restore pre-drag crank_deg=30.0, got {restored_val}"
+    );
+}

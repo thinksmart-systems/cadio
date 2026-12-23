@@ -160,7 +160,12 @@ fn rewrite_span(
     }
 
     let replacement = if as_integer {
-        format!("{}", new_value.round() as i64)
+        let trimmed = slice.strip_prefix('-').unwrap_or(slice);
+        let suffix = syn::parse_str::<syn::LitInt>(trimmed)
+            .ok()
+            .map(|lit| lit.suffix().to_owned())
+            .unwrap_or_default();
+        format!("{}{suffix}", new_value.round() as i64)
     } else {
         fmt_rust_float(new_value)
     };
@@ -177,6 +182,11 @@ fn is_numeric_literal_slice(slice: &str) -> bool {
     };
     if !first.is_ascii_digit() {
         return false;
+    }
+    if syn::parse_str::<syn::LitInt>(trimmed).is_ok()
+        || syn::parse_str::<syn::LitFloat>(trimmed).is_ok()
+    {
+        return true;
     }
     let clean: String = slice.chars().filter(|&c| c != '_').collect();
     let without_suffix = clean
@@ -279,7 +289,7 @@ const crank_deg: f64 = 45.0; // inline comment
 const bore: Length = 21.0.mm();
 
 #[param(range = 1..=8)]
-const rib_count: usize = 4;
+const rib_count: usize = 4usize;
 
 const BASE_COUNT: usize = 4;
 
@@ -341,7 +351,7 @@ pub fn flange() -> Part {
 
         let updated_int =
             rewrite_param_literal(&updated_bore, "rib_count", 6.0).expect("rewrite int");
-        assert!(updated_int.contains("const rib_count: usize = 6;"));
+        assert!(updated_int.contains("const rib_count: usize = 6usize;"));
         let reeval = eval_rust_dsl(&updated_int).expect("rewritten source re-evaluates");
         assert_eq!(reeval.declared_params[0].value, 142.5);
         assert_eq!(reeval.declared_params[1].value, 24.0);

@@ -82,9 +82,14 @@ impl Session {
             };
 
             if used_fast_path && !param.is_integer {
-                let evaluated =
-                    cadio_design::eval_rust_dsl(&rewritten).map_err(|err| err.to_string())?;
-                if is_placement_only_program_delta(&self.program, &evaluated.document.program) {
+                let evaluated = match cadio_design::eval_rust_dsl(&rewritten) {
+                    Ok(eval) => eval,
+                    Err(err) => {
+                        let _ = self.try_set_focus_parameter_preview(name, start_value);
+                        return Err(err.to_string());
+                    }
+                };
+                if program_matches_preview(&self.program, &evaluated.document.program) {
                     // Restore pre-drag pose in-place, record exactly one undo checkpoint capturing
                     // both pre-drag pose and original `.rs` source, then re-apply final pose +
                     // updated `.rs` metadata without triggering a B-Rep rebuild.
@@ -124,23 +129,12 @@ impl Session {
     }
 }
 
-/// Returns `true` only when `next` has the exact same program structure as `current` and every
-/// differing record is a placement/mate update (`doc.place`, `doc.mate`, `doc.set_mate_value`).
-fn is_placement_only_program_delta(
-    current: &[cadio_model::Record],
-    next: &[cadio_model::Record],
-) -> bool {
-    use cadio_model::commands::{MATE, SET_MATE_VALUE};
-    if current.len() != next.len() {
-        return false;
-    }
-    current.iter().zip(next.iter()).all(|(old, new)| {
-        if old.id != new.id || old.command != new.command {
-            return false;
-        }
-        if old.params == new.params {
-            return true;
-        }
-        matches!(old.command.as_str(), "doc.place" | MATE | SET_MATE_VALUE)
-    })
+/// Returns `true` only when the re-evaluated DSL program matches the live previewed program
+/// record-for-record (`id`, `command`, and `params`). Any structural or unbound placement delta
+/// falls back to full DSL replay.
+fn program_matches_preview(current: &[cadio_model::Record], next: &[cadio_model::Record]) -> bool {
+    current.len() == next.len()
+        && current.iter().zip(next.iter()).all(|(old, new)| {
+            old.id == new.id && old.command == new.command && old.params == new.params
+        })
 }
