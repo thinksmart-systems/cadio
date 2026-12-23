@@ -351,11 +351,22 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
                     hint: Some("Push / Pull · Release to commit".to_owned()),
                 })
             }
-            DirectKind::EdgeBlend { edge_ids, .. } => {
+            DirectKind::EdgeBlend {
+                edge_ids,
+                vertical_edges,
+                current_radius,
+                ..
+            } => {
                 let count = edge_ids.len();
                 let noun = if count == 1 { "edge" } else { "edges" };
+                let has_vertical = vertical_edges.as_ref().is_some_and(|v| !v.is_empty());
                 let op = if delta > 0.0 {
-                    format!("Fillet R {delta:.2} {unit}")
+                    let r = direct_gizmo::effective_edge_fillet_radius(
+                        *current_radius,
+                        has_vertical,
+                        delta,
+                    );
+                    format!("Fillet R {r:.2} {unit}")
                 } else if delta < 0.0 {
                     format!("Chamfer {:.2} {unit}", delta.abs())
                 } else {

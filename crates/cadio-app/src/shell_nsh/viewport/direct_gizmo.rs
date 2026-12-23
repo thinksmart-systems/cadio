@@ -384,6 +384,21 @@ fn edge_anchor_and_axis(entity: &SceneEntity, edge_index: usize) -> (Vec3, Vec3)
     (mid, radial)
 }
 
+/// Compute the effective fillet radius for an outward (`delta > 0`) edge drag,
+/// starting from the existing legacy fillet radius when editing a vertical edge.
+pub(in crate::shell_nsh) fn effective_edge_fillet_radius(
+    current_radius: f64,
+    has_vertical_edges: bool,
+    delta: f64,
+) -> f64 {
+    let base = if has_vertical_edges && current_radius > 0.0 {
+        current_radius
+    } else {
+        0.0
+    };
+    (base + delta).clamp(MIN_BLEND_DIM, MAX_BLEND_DIM)
+}
+
 /// Format the Swiss engineering readout tag for direct face push/pull or edge fillet/chamfer.
 pub(in crate::shell_nsh) fn tag_label(target: &ActiveDirectTarget) -> String {
     let delta = clean_zero_f64(target.delta);
@@ -395,12 +410,18 @@ pub(in crate::shell_nsh) fn tag_label(target: &ActiveDirectTarget) -> String {
                 format!("{delta:+.2} ↔")
             }
         }
-        DirectKind::EdgeBlend { current_radius, .. } => {
+        DirectKind::EdgeBlend {
+            current_radius,
+            vertical_edges,
+            ..
+        } => {
+            let has_vertical = vertical_edges.as_ref().is_some_and(|v| !v.is_empty());
             if delta > 0.0 {
-                format!("R {delta:.2} ↔")
+                let r = effective_edge_fillet_radius(*current_radius, has_vertical, delta);
+                format!("R {r:.2} ↔")
             } else if delta < 0.0 {
                 format!("C {:.2} ↔", delta.abs())
-            } else if *current_radius > 0.0 {
+            } else if has_vertical && *current_radius > 0.0 {
                 format!("R {current_radius:.2} ↔")
             } else {
                 "← Chamfer | Fillet →".to_owned()
@@ -606,10 +627,12 @@ pub(in crate::shell_nsh) fn resolve_command(
             feature_id,
             edge_ids,
             vertical_edges,
+            current_radius,
             ..
         } => {
             if delta > 0.0 {
-                let radius = delta.clamp(MIN_BLEND_DIM, MAX_BLEND_DIM);
+                let has_vertical = vertical_edges.as_ref().is_some_and(|v| !v.is_empty());
+                let radius = effective_edge_fillet_radius(*current_radius, has_vertical, delta);
                 let mut params = json!({
                     "id": feature_id,
                     "radius": radius,

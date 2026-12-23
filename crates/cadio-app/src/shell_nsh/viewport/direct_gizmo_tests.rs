@@ -459,3 +459,64 @@ fn edge_bidirectional_drag_outward_fillets_and_inward_chamfers() {
         cadio_model::commands::CHAMFER
     );
 }
+
+#[test]
+fn existing_fillet_outward_drag_adjusts_from_current_radius() {
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    let feature_id = wb
+        .call(
+            "doc.create_body",
+            json!({"width": 30.0, "height": 30.0, "above": 5.0, "below": 5.0}),
+        )
+        .expect("create_body")
+        .result["id"]
+        .as_str()
+        .expect("body id")
+        .to_owned();
+
+    // Apply an existing legacy fillet (R = 3.0) on all vertical edges.
+    wb.call(
+        cadio_model::commands::FILLET,
+        json!({"id": feature_id, "radius": 3.0}),
+    )
+    .expect("initial fillet");
+
+    let edge_count = wb.session().features()[0]
+        .body
+        .as_ref()
+        .expect("body")
+        .edges
+        .len();
+    let vert_edge_idx = (0..edge_count)
+        .find(|&idx| {
+            let pick = cadio_viewer::Pick {
+                entity: cadio_viewer::EntityId::new(&feature_id),
+                kind: PickKind::Edge,
+                index: idx,
+                depth: 0.0,
+            };
+            let sel = wb.session_mut().view_mut().selection_mut();
+            sel.hover(Some(pick));
+            sel.click(false);
+            wb.session()
+                .selected_vertical_edges(&feature_id)
+                .is_some_and(|v| v.len() == 1)
+        })
+        .expect("vertical edge on filleted body");
+
+    let target = active_target(&wb).expect("active edge target");
+    assert_eq!(tag_label(&target), "R 3.00 ↔");
+
+    let plan = resolve_command(wb.session(), &target, 1.0).expect("resolve outward +1.0");
+    assert_eq!(plan.command, cadio_model::commands::FILLET);
+    let requested_r = plan.params["radius"].as_f64().expect("radius");
+    assert!(
+        (requested_r - 4.0).abs() < 1e-6,
+        "outward +1.0 from R3.0 must request R4.0, got {requested_r}"
+    );
+    let mut dragging = target.clone();
+    dragging.delta = 1.0;
+    assert_eq!(tag_label(&dragging), "R 4.00 ↔");
+    let _ = vert_edge_idx;
+}
