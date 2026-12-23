@@ -24,7 +24,7 @@ Preserves `docs/architecture.md` strictly:
 
 ### 4. Deterministic CNC Machinability DFM (`cadio-kernel`)
 - **Internal vertical corner radius (`min_internal_fillet`)**: Identify concave edges parallel to `tool_axis` (sharp internal corners report `measured_radius = 0.0`) and concave cylindrical fillet faces parallel to `tool_axis` whose radius `< min_radius`; report persistent `EdgeId` / `FaceId`s and required minimum tool radius.
-- **3-Axis Undercuts (`no_undercuts`)**: For each face with a non-zero normal component against `+tool_axis` (or occluded from `+tool_axis` along deterministic sample rays against the body's own BVH), flag inaccessible undercut regions with exact `FaceId`s and approach axis. Support multi-setup axis lists (`[Axis::Z, Axis::NegZ]`) so 2-sided milled parts pass when every non-datum face is accessible from at least one setup.
+- **3-Axis Undercuts (`no_undercuts`)**: For each non-datum face, classify it as an undercut if its outward normal is back-facing relative to the tool approach (`dot(n, +tool_axis) < -tol`) OR if deterministic sample points on the face are occluded from `+tool_axis` by the body's own BVH; flag inaccessible undercut regions with exact `FaceId`s and approach axis. Support multi-setup axis lists (`[Axis::Z, Axis::NegZ]`) so 2-sided milled parts pass when every non-datum face is accessible from at least one setup.
 - **Pocket aspect ratio (`max_pocket_aspect_ratio`)**: Measure enclosed cavity depth along `tool_axis` against the minimum internal corner radius or narrowest slot width, reporting exact `depth / diameter` ratios exceeding `max_ratio`.
 
 ### 5. Lightweight Z-Sweep Layer Preview (`cadio-app`)
