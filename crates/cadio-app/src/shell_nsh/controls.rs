@@ -1023,12 +1023,15 @@ pub(super) fn workbench_with_camera(
     let dock = workspace::layout(w);
     let left_width = computed(move || dock.get().left_width.unwrap_or(208.));
     let right_width = computed(move || dock.get().right_width);
-    let browser_open = computed(move || dock.get().browser);
-    let side_open = computed(move || dock.get().side);
-    let history_open = computed(move || dock.get().history);
+    let focus_mode = watch(Workbench::focus_mode);
+    let focus_parameters_open = watch(Workbench::focus_parameters_open);
+    let browser_open = computed(move || !focus_mode.get() && dock.get().browser);
+    let side_open = computed(move || !focus_mode.get() && dock.get().side);
+    let history_open = computed(move || !focus_mode.get() && dock.get().history);
     let bar_state = watch_state(w, |s| {
         (
             s.mode(),
+            s.focus_mode(),
             s.window_width,
             s.follow_system,
             s.start,
@@ -1079,6 +1082,9 @@ pub(super) fn workbench_with_camera(
         dock_override,
     );
     let side = computed(move || {
+        if focus_mode.get() {
+            return dock::Side::Closed;
+        }
         dock::resolve_side(dock::DockInputs {
             side_open: side_open.get(),
             diff_open: diff_open.get(),
@@ -1104,7 +1110,7 @@ pub(super) fn workbench_with_camera(
     });
     let side_width = move || {
         right_width.get().unwrap_or_else(|| {
-            dock::default_width(side.get(), bar_state.get().1, review_mode.get())
+            dock::default_width(side.get(), bar_state.get().2, review_mode.get())
         })
     };
     col()
@@ -1157,14 +1163,15 @@ pub(super) fn workbench_with_camera(
         }))
         .child(dynamic(move || {
             dark.get();
-            if start.get() {
+            if start.get() || focus_mode.get() {
                 return view();
             }
             selected_ribbon.get();
             ribbon::render(w, inspector)
         }))
         .child(dynamic(move || {
-            if !sketch_open.get()
+            if focus_mode.get()
+                || !sketch_open.get()
                 || (selected_ribbon.get().0 == "Sketch" && !selected_ribbon.get().3)
             {
                 return view();
@@ -1349,6 +1356,14 @@ pub(super) fn workbench_with_camera(
                         ),
                     };
                     shell.child(view().w_full().flex_1().min_h(px(0.)).child(content))
+                }))
+                .child(dynamic(move || {
+                    dark.get();
+                    if focus_parameters_open.get() {
+                        super::focus::parameters_drawer(w)
+                    } else {
+                        view()
+                    }
                 })),
         )
         .child(dynamic(move || {

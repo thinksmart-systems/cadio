@@ -489,14 +489,16 @@ impl Session {
         self.document.ast_bindings.as_ref()
     }
 
-    /// Store or clear the user-authored Rust DSL source buffer and AST ownership map.
+    /// Store or clear the user-authored Rust DSL source buffer, AST ownership map, and declared params.
     pub fn set_rust_dsl_state(
         &mut self,
         authored_rust_source: Option<String>,
         ast_bindings: Option<cadio_design::AstBindingMap>,
+        declared_params: Vec<cadio_design::DeclaredParam>,
     ) {
         self.document.authored_rust_source = authored_rust_source;
         self.document.ast_bindings = ast_bindings;
+        self.document.declared_params = declared_params;
     }
 
     /// Creation records own their outputs. Only edits in place own their target.

@@ -26,6 +26,7 @@ mod controls;
 mod design;
 mod drawing;
 pub mod ely;
+mod focus;
 mod gizmo;
 pub use controls::workbench;
 mod hud;

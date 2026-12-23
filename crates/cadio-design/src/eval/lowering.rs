@@ -335,11 +335,13 @@ pub(super) fn build_evaluated_design(
         }
     }
 
+    let declared_params = ctx.declared_params;
     Ok(EvaluatedDesign {
         document,
         parts: raw_parts,
         assemblies: raw_assemblies,
         bindings: binding_map,
+        declared_params,
     })
 }
 

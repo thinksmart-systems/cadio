@@ -74,8 +74,8 @@ use tracked::{
     push_scalar_field, push_vec3_fields,
 };
 mod source_text;
-pub use source_text::rewrite_ast_binding;
 use source_text::{SourceIndex, fmt_rust_float};
+pub use source_text::{rewrite_ast_binding, rewrite_param_literal};
 
 const MAX_LOOP_ITERATIONS: usize = 10_000;
 
@@ -210,6 +210,25 @@ impl AstBindingMap {
     }
 }
 
+/// A top-level `const` parameter declared with `#[param]` or `#[param(range = lo..hi)]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeclaredParam {
+    /// Rust constant identifier (e.g. `crank_deg`, `BORE_DIAMETER`).
+    pub name: String,
+    /// Evaluated numeric value in canonical units (`mm` for lengths, `°` for angles, scalar otherwise).
+    pub value: f64,
+    /// Optional explicit bounds from `#[param(range = lo..hi)]` or `#[param(range = lo..=hi)]`.
+    pub range: Option<(f64, f64)>,
+    /// Display unit inferred from the typed value or name (`"mm"`, `"°"`, or `""`).
+    pub unit: String,
+    /// 1-based source line of the `const` declaration.
+    pub line: usize,
+    /// Whether the underlying `const` is an integer type (`usize`, `i64`, etc.).
+    pub is_integer: bool,
+    /// Strict AST ownership of the initializer (writable literal vs formula/loop-locked).
+    pub ownership: AstOwnership,
+}
+
 /// Result of evaluating a `cadio-design` Rust source string.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvaluatedDesign {
@@ -221,6 +240,8 @@ pub struct EvaluatedDesign {
     pub assemblies: Vec<Assembly>,
     /// Strict AST ownership map classifying every emitted numeric parameter.
     pub bindings: AstBindingMap,
+    /// Top-level `#[param]` / `#[param(range = ...)]` declarations in source order.
+    pub declared_params: Vec<DeclaredParam>,
 }
 
 impl EvaluatedDesign {
@@ -709,6 +730,7 @@ struct EvalCtx<'a> {
     call_depth: usize,
     pending_return: Option<Value>,
     parameters: BTreeMap<String, String>,
+    declared_params: Vec<DeclaredParam>,
     current_fn: String,
     parts: Vec<TrackedPart>,
     assemblies: Vec<TrackedAssembly>,
@@ -731,6 +753,7 @@ impl<'a> EvalCtx<'a> {
             call_depth: 0,
             pending_return: None,
             parameters: BTreeMap::new(),
+            declared_params: Vec::new(),
             current_fn: String::new(),
             parts: Vec::new(),
             assemblies: Vec::new(),
@@ -810,13 +833,55 @@ impl<'a> EvalCtx<'a> {
             {
                 self.register_param(&name, &value.to_string());
             }
-            if let Some((lo, hi)) = attr.range {
-                let numeric = match &bound.value {
-                    Value::Scalar(s) | Value::LengthMm(s) | Value::AngleDeg(s) => Some(s.value),
-                    Value::Int { value, .. } => Some(*value as f64),
-                    _ => None,
-                };
-                if let Some(v) = numeric
+            let declared = match &bound.value {
+                Value::LengthMm(s) => {
+                    Some((s.value, "mm".to_owned(), false, s.to_ownership(None, &name)))
+                }
+                Value::AngleDeg(s) => {
+                    Some((s.value, "°".to_owned(), false, s.to_ownership(None, &name)))
+                }
+                Value::Scalar(s) => Some((
+                    s.value,
+                    infer_declared_param_unit(&name).to_owned(),
+                    false,
+                    s.to_ownership(None, &name),
+                )),
+                Value::Int {
+                    value,
+                    span_line,
+                    byte_start,
+                    byte_end,
+                    is_literal,
+                    from_loop,
+                    ..
+                } => {
+                    let ownership = if let Some(loop_line) = from_loop {
+                        AstOwnership::LoopLocked {
+                            loop_line: *loop_line,
+                            expr: self.source.slice(item.expr.span()).trim().to_owned(),
+                            value: *value as f64,
+                        }
+                    } else if *is_literal && is_direct_int_literal_expr(&item.expr) {
+                        AstOwnership::SingleVar {
+                            name: name.clone(),
+                            def_line: *span_line,
+                            byte_start: *byte_start,
+                            byte_end: *byte_end,
+                            value: *value as f64,
+                        }
+                    } else {
+                        AstOwnership::FormulaLocked {
+                            expr: self.source.slice(item.expr.span()).trim().to_owned(),
+                            line,
+                            value: *value as f64,
+                        }
+                    };
+                    Some((*value as f64, String::new(), true, ownership))
+                }
+                _ => None,
+            };
+            if let Some((v, unit, is_integer, ownership)) = declared {
+                if let Some((lo, hi)) = attr.range
                     && (!v.is_finite() || v < lo || v > hi)
                 {
                     return Err(self.source.err(
@@ -826,6 +891,15 @@ impl<'a> EvalCtx<'a> {
                         ),
                     ));
                 }
+                self.declared_params.push(DeclaredParam {
+                    name: name.clone(),
+                    value: v,
+                    range: attr.range,
+                    unit,
+                    line,
+                    is_integer,
+                    ownership,
+                });
             }
         }
         self.insert_var(name, bound);
@@ -1235,6 +1309,37 @@ fn classify_return_type(
             ty.span(),
             format!("unsupported function return type `{other}`; expected `Part` or `Assembly`"),
         )),
+    }
+}
+
+fn is_direct_int_literal_expr(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(_),
+            ..
+        }) => true,
+        syn::Expr::Unary(syn::ExprUnary {
+            op: syn::UnOp::Neg(_),
+            expr: inner,
+            ..
+        }) => is_direct_int_literal_expr(inner),
+        syn::Expr::Group(group) => is_direct_int_literal_expr(&group.expr),
+        _ => false,
+    }
+}
+
+fn infer_declared_param_unit(name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with("_deg")
+        || lower.ends_with("deg")
+        || lower.ends_with("_angle")
+        || lower.ends_with("angle")
+    {
+        "°"
+    } else if lower.ends_with("_mm") {
+        "mm"
+    } else {
+        ""
     }
 }
 
