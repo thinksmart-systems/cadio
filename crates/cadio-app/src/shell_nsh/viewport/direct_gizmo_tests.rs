@@ -1,0 +1,361 @@
+use super::*;
+use serde_json::json;
+
+fn setup_viewport(wb: &mut Workbench) {
+    wb.resize_viewport(900.0, 640.0);
+    let cam = wb.session_mut().view_mut().camera_mut();
+    *cam = CameraState::new(Vec3::new(0.0, 0.0, 2.5), 75.0);
+    cam.set_named_view(cadio_viewer::NamedView::Iso);
+}
+
+fn find_top_face_index(wb: &Workbench, feature_id: &str) -> usize {
+    let body = wb
+        .session()
+        .document_feature(feature_id)
+        .and_then(|f| f.body.as_ref())
+        .expect("feature body");
+    let face_count = body.shells.iter().flat_map(|s| s.faces.iter()).count();
+    (0..face_count)
+        .find(|&idx| {
+            wb.session()
+                .selected_planar_face(Some((feature_id, idx)))
+                .is_some_and(|frame| frame.normal.z > 0.9)
+        })
+        .expect("top planar face (+Z)")
+}
+
+fn drag_target_by_world_delta(wb: &mut Workbench, world_delta: f32, coarse: bool) {
+    let target = active_target(wb).expect("active direct target");
+    let cam = *wb.session().view().camera();
+    let vp = wb.session().view().viewport();
+    let origin = target.kind.origin();
+    let axis = target.kind.axis();
+    let wpp = m::world_per_px_at(&cam, vp, origin).expect("wpp");
+    let tip_dist = if target.kind.is_edge() {
+        EDGE_ARROW_PX * wpp
+    } else {
+        FACE_ARROW_PX * wpp
+    };
+    let start_world = origin + axis * tip_dist;
+    let end_world = start_world + axis * world_delta;
+    let start_screen = cam.project(start_world, vp).expect("project start").screen;
+    let end_screen = cam.project(end_world, vp).expect("project end").screen;
+
+    assert!(
+        wb.begin_direct_drag_at([start_screen.x, start_screen.y]),
+        "begin_direct_drag_at must hit gizmo arrow"
+    );
+    assert!(wb.direct_drag_active());
+
+    // Step across intermediate frames to verify preview updates without pushing undo checkpoints.
+    let undo_before = wb.session().undo_depth();
+    for step in 1..=4 {
+        let t = step as f32 / 4.0;
+        let p = [
+            start_screen.x + (end_screen.x - start_screen.x) * t,
+            start_screen.y + (end_screen.y - start_screen.y) * t,
+        ];
+        wb.move_direct_drag(p, coarse).expect("move direct drag");
+        assert_eq!(
+            wb.session().undo_depth(),
+            undo_before,
+            "drag preview must not push undo steps"
+        );
+    }
+}
+
+#[test]
+fn face_push_pull_drag_previews_commits_one_undo_and_rewrites_rs_literal() {
+    let source = r#"use cadio_design::prelude::*;
+
+pub fn plate() -> Part {
+    Part::new("plate").box_("plate", 40.0.mm(), 30.0.mm(), 1.0.mm(), 5.0.mm())
+}
+"#;
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    wb.call("doc.apply_rust_dsl", json!({"source": source}))
+        .expect("apply rust dsl");
+
+    let feature_id = wb.session().features()[0].id.clone();
+    let top_idx = find_top_face_index(&wb, &feature_id);
+    wb.call(
+        "select.face",
+        json!({"entity": feature_id, "index": top_idx}),
+    )
+    .expect("select top face");
+
+    let target = active_target(&wb).expect("active face direct target");
+    match &target.kind {
+        DirectKind::FacePushPull { param_owner, .. } => {
+            let owner = param_owner.as_ref().expect("writable box above owner");
+            assert_eq!(owner.key, "above");
+            assert!((owner.base_value - 5.0).abs() < 1e-6);
+            assert!(owner.writable);
+        }
+        other => panic!("expected FacePushPull, got {other:?}"),
+    }
+    let prov = target.provenance.as_ref().expect("source provenance");
+    assert!(prov.locked_reason.is_none());
+    assert!(
+        prov.badge_label().contains(":4"),
+        "got {}",
+        prov.badge_label()
+    );
+
+    let prims = primitives(&wb);
+    assert!(
+        prims
+            .iter()
+            .any(|p| matches!(p.kind, gpu::GizmoMeshKind::Arrow { .. })),
+        "face gizmo must emit a 3D Arrow primitive"
+    );
+
+    let undo_before = wb.session().undo_depth();
+    drag_target_by_world_delta(&mut wb, 3.0, true);
+    assert!(
+        wb.gizmo_preview_scene().is_some(),
+        "live preview must render during drag"
+    );
+    let dragging = active_target(&wb).expect("dragging target");
+    assert_eq!(tag_label(&dragging), "+3.00 ↔");
+
+    wb.end_direct_drag().expect("commit face push/pull");
+    assert!(!wb.direct_drag_active());
+    assert!(wb.gizmo_preview_scene().is_none());
+    assert_eq!(
+        wb.session().undo_depth(),
+        undo_before + 1,
+        "release must commit exactly one atomic undo step"
+    );
+
+    let updated = wb
+        .session()
+        .authored_rust_source()
+        .expect("authored source preserved");
+    assert!(
+        updated.contains("8.0.mm()"),
+        "expected literal rewritten in place to 8.0.mm(), got:\n{updated}"
+    );
+    let height = wb.session().features()[0]
+        .recipe
+        .as_ref()
+        .and_then(|r| r.params.get("above"))
+        .and_then(Value::as_f64)
+        .expect("above param");
+    assert!((height - 8.0).abs() < 1e-6, "expected 8.0, got {height}");
+
+    // Single undo restores both geometry and original `.rs` source.
+    wb.call("doc.undo", json!({})).expect("undo");
+    assert_eq!(wb.session().authored_rust_source(), Some(source));
+}
+
+#[test]
+fn formula_locked_face_drag_preserves_source_and_appends_downstream_offset() {
+    let source = r#"use cadio_design::prelude::*;
+
+#[param(range = 2.0..=20.0)]
+const base_h: Length = 4.0.mm();
+
+const derived_h: Length = base_h + 1.0.mm();
+
+pub fn plate() -> Part {
+    Part::new("plate").box_("plate", 40.0.mm(), 30.0.mm(), 1.0.mm(), derived_h)
+}
+"#;
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    wb.call("doc.apply_rust_dsl", json!({"source": source}))
+        .expect("apply rust dsl");
+
+    let feature_id = wb.session().features()[0].id.clone();
+    let top_idx = find_top_face_index(&wb, &feature_id);
+    wb.call(
+        "select.face",
+        json!({"entity": feature_id, "index": top_idx}),
+    )
+    .expect("select top face");
+
+    let target = active_target(&wb).expect("active face target");
+    match &target.kind {
+        DirectKind::FacePushPull { param_owner, .. } => {
+            let owner = param_owner.as_ref().expect("formula-locked owner");
+            assert!(!owner.writable, "derived_h must be formula-locked");
+        }
+        other => panic!("expected FacePushPull, got {other:?}"),
+    }
+    let prov = target.provenance.as_ref().expect("locked provenance");
+    assert!(
+        prov.badge_label().starts_with("LOCKED · "),
+        "expected LOCKED provenance badge, got {}",
+        prov.badge_label()
+    );
+
+    let program_before = wb.session().program().len();
+    let undo_before = wb.session().undo_depth();
+    drag_target_by_world_delta(&mut wb, 2.0, true);
+    wb.end_direct_drag().expect("commit locked fallback");
+
+    assert_eq!(wb.session().undo_depth(), undo_before + 1);
+    assert_eq!(
+        wb.session().program().len(),
+        program_before + 1,
+        "locked face drag must append a downstream offset_faces record instead of rewriting formula"
+    );
+    assert_eq!(
+        wb.session().program().last().expect("last record").command,
+        cadio_model::commands::OFFSET_FACES
+    );
+    assert!(
+        wb.status.contains("Formula-locked"),
+        "status must report locked provenance, got: {}",
+        wb.status
+    );
+
+    // Undo restores the original untouched `.rs` formula source verbatim.
+    wb.call("doc.undo", json!({})).expect("undo");
+    assert_eq!(wb.session().authored_rust_source(), Some(source));
+}
+
+#[test]
+fn loop_locked_face_drag_preserves_loop_control_flow() {
+    let source = r#"use cadio_design::prelude::*;
+
+pub fn array() -> Part {
+    let mut part = Part::new("array");
+    for i in 0..2 {
+        part = part.box_(&format!("pad_{i}"), 12.0.mm(), 12.0.mm(), 1.0.mm(), 4.0.mm());
+    }
+    part
+}
+"#;
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    wb.call("doc.apply_rust_dsl", json!({"source": source}))
+        .expect("apply rust dsl");
+
+    let feature_id = wb.session().features()[0].id.clone();
+    let top_idx = find_top_face_index(&wb, &feature_id);
+    wb.call(
+        "select.face",
+        json!({"entity": feature_id, "index": top_idx}),
+    )
+    .expect("select loop pad top face");
+
+    let target = active_target(&wb).expect("active loop-locked face target");
+    let prov = target.provenance.as_ref().expect("loop provenance");
+    assert!(
+        prov.badge_label().starts_with("LOCKED · "),
+        "expected LOCKED provenance badge, got {}",
+        prov.badge_label()
+    );
+
+    let program_before = wb.session().program().len();
+    drag_target_by_world_delta(&mut wb, 2.0, true);
+    wb.end_direct_drag().expect("commit loop-locked fallback");
+
+    assert_eq!(wb.session().program().len(), program_before + 1);
+    assert_eq!(
+        wb.session().program().last().expect("last record").command,
+        cadio_model::commands::OFFSET_FACES
+    );
+    assert!(
+        wb.status.contains("Loop-locked"),
+        "status must report loop-locked provenance, got: {}",
+        wb.status
+    );
+
+    wb.call("doc.undo", json!({})).expect("undo");
+    assert_eq!(wb.session().authored_rust_source(), Some(source));
+}
+
+#[test]
+fn edge_bidirectional_drag_outward_fillets_and_inward_chamfers() {
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    let feature_id = wb
+        .call(
+            "doc.create_body",
+            json!({"width": 20.0, "height": 20.0, "above": 5.0, "below": 5.0}),
+        )
+        .expect("create_body")
+        .result["id"]
+        .as_str()
+        .expect("body id")
+        .to_owned();
+
+    let select_edge = |wb: &mut Workbench, idx: usize| {
+        let pick = cadio_viewer::Pick {
+            entity: cadio_viewer::EntityId::new(&feature_id),
+            kind: PickKind::Edge,
+            index: idx,
+            depth: 0.0,
+        };
+        let sel = wb.session_mut().view_mut().selection_mut();
+        sel.hover(Some(pick));
+        sel.click(false);
+    };
+
+    // Pick a vertical edge on the box.
+    let edge_count = wb.session().features()[0]
+        .body
+        .as_ref()
+        .expect("body")
+        .edges
+        .len();
+    let vert_edge_idx = (0..edge_count)
+        .find(|&idx| {
+            select_edge(&mut wb, idx);
+            wb.session()
+                .selected_vertical_edges(&feature_id)
+                .is_some_and(|v| v.len() == 1)
+        })
+        .expect("vertical edge index");
+    select_edge(&mut wb, vert_edge_idx);
+
+    let target = active_target(&wb).expect("active edge target");
+    assert!(target.kind.is_edge());
+    assert_eq!(tag_label(&target), "← Chamfer | Fillet →");
+
+    let prims = primitives(&wb);
+    let arrow_count = prims
+        .iter()
+        .filter(|p| matches!(p.kind, gpu::GizmoMeshKind::Arrow { .. }))
+        .count();
+    assert_eq!(
+        arrow_count, 2,
+        "edge gizmo must emit bidirectional outward/inward arrows"
+    );
+
+    // 1. Outward drag (+2.0) -> Fillet in one atomic undo step.
+    let undo_before = wb.session().undo_depth();
+    drag_target_by_world_delta(&mut wb, 2.0, true);
+    let fillet_tag = tag_label(&active_target(&wb).expect("dragging edge"));
+    assert!(
+        fillet_tag.starts_with("R "),
+        "outward drag must show fillet radius tag, got {fillet_tag}"
+    );
+    wb.end_direct_drag().expect("commit fillet");
+    assert_eq!(wb.session().undo_depth(), undo_before + 1);
+    assert_eq!(
+        wb.session().program().last().expect("last record").command,
+        cadio_model::commands::FILLET
+    );
+
+    // 2. Undo and drag inward (-2.0) -> Chamfer in one atomic undo step.
+    wb.call("doc.undo", json!({})).expect("undo fillet");
+    select_edge(&mut wb, vert_edge_idx);
+    let undo_before_chamfer = wb.session().undo_depth();
+    drag_target_by_world_delta(&mut wb, -2.0, true);
+    let chamfer_tag = tag_label(&active_target(&wb).expect("dragging edge inward"));
+    assert!(
+        chamfer_tag.starts_with("C "),
+        "inward drag must show chamfer distance tag, got {chamfer_tag}"
+    );
+    wb.end_direct_drag().expect("commit chamfer");
+    assert_eq!(wb.session().undo_depth(), undo_before_chamfer + 1);
+    assert_eq!(
+        wb.session().program().last().expect("last record").command,
+        cadio_model::commands::CHAMFER
+    );
+}

@@ -370,7 +370,7 @@ impl Workbench {
 
     // Most commands do not inspect source. Serializing the document on every
     // pointer move would put headless export work on the interaction path.
-    fn command_snapshot(&self) -> UiSnapshot {
+    pub(in crate::shell_nsh) fn command_snapshot(&self) -> UiSnapshot {
         let session = self.session();
         let camera = session.view().camera();
         UiSnapshot {
