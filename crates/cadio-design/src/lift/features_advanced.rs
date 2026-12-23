@@ -363,6 +363,11 @@ pub(super) fn emit_advanced_feature(
                     "`{SWEEP}` with embedded `source` recipe has no typed constructor"
                 ));
             }
+            if p.inner_radius.is_some() {
+                return Err(format!(
+                    "`{SWEEP}` with `inner_radius` has no lossless lifter yet"
+                ));
+            }
             let start_line = w.current_line();
             let profile_raw = p.profile.as_deref().or(p.on.as_deref());
             if let Some(profile) = profile_raw

@@ -654,6 +654,14 @@ impl Part {
                 }
             }
             SweepPath::Text(text) => {
+                if params.inner_radius.is_some() {
+                    return Err(self.refusal(
+                        &feature.command,
+                        feature,
+                        "a hollow sweep (`inner_radius`) requires a 2-point line or analytic/NURBS spine curve"
+                            .to_owned(),
+                    ));
+                }
                 if twist_radians != 0.0 || (params.end_scale - 1.0).abs() > 1e-12 {
                     return Err(self.refusal(
                         &feature.command,

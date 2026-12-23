@@ -279,9 +279,12 @@ pub(super) fn emit_part_feature(
         TORUS => {
             let p = TorusParams::from_json(&record.params)?;
             let start_line = w.current_line();
-            if let Some(inner_radius) = p.inner_radius
-                && p.name.is_none()
-            {
+            if let Some(inner_radius) = p.inner_radius {
+                if p.name.is_some() {
+                    return Err(format!(
+                        "`{TORUS}` with both `inner_radius` and `name` has no typed constructor"
+                    ));
+                }
                 w.push_str(&format!("        .torus_tube({}, ", rust_str(feature_id)));
                 w.push_field(
                     p.major_radius,
