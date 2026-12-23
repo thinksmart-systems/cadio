@@ -594,3 +594,109 @@ fn cadio_eval_reports_assembly_interferences_and_enforces_strict_mode() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn eval_cli_strict_connectivity_passes_touching_or_mated_and_fails_floating() {
+    let tmp = std::env::temp_dir().join(format!(
+        "cadio_eval_connectivity_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Touching + mated assembly: base touches collar, cap is linked to base by a clearance fit.
+    let connected_source = r#"
+use cadio_design::{Assembly, Part, Placement, mm};
+
+pub fn block() -> Part {
+    Part::new("block").box_("b", 10.0, 10.0, 5.0, 5.0)
+}
+
+pub fn product() -> Result<Assembly, String> {
+    let mut asm = Assembly::new("connected_asm");
+    asm = asm.place("block", Placement::at(mm(0.0), mm(0.0), mm(0.0)), 1)?;
+    asm = asm.place("block", Placement::at(mm(10.0), mm(0.0), mm(0.0)), 1)?;
+    asm = asm.place("block", Placement::at(mm(-10.1), mm(0.0), mm(0.0)), 1)?;
+    asm = asm.fit("connected_asm/block#1", "connected_asm/block#3", mm(0.1), mm(0.01))?;
+    Ok(asm)
+}
+"#;
+
+    // 2. Assembly with a floating detached body.
+    let floating_source = r#"
+use cadio_design::{Assembly, Part, Placement, mm};
+
+pub fn block() -> Part {
+    Part::new("block").box_("b", 10.0, 10.0, 5.0, 5.0)
+}
+
+pub fn floater() -> Part {
+    Part::new("floater").box_("f", 6.0, 6.0, 3.0, 3.0)
+}
+
+pub fn product() -> Result<Assembly, String> {
+    let mut asm = Assembly::new("floating_asm");
+    asm = asm.place("block", Placement::at(mm(0.0), mm(0.0), mm(0.0)), 1)?;
+    asm = asm.place("block", Placement::at(mm(10.0), mm(0.0), mm(0.0)), 1)?;
+    asm = asm.place("floater", Placement::at(mm(80.0), mm(0.0), mm(0.0)), 1)?;
+    Ok(asm)
+}
+"#;
+
+    let connected_path = tmp.join("connected.rs");
+    let floating_path = tmp.join("floating.rs");
+    let connected_report = tmp.join("connected_report.json");
+    let floating_report = tmp.join("floating_report.json");
+    let default_report = tmp.join("default_report.json");
+    std::fs::write(&connected_path, connected_source).unwrap();
+    std::fs::write(&floating_path, floating_source).unwrap();
+
+    // Without --strict-connectivity, floating assembly still exits 0 (and omits connectivity fields).
+    let exit_default = cadio_app::eval_cli::run(vec![
+        floating_path.display().to_string(),
+        "--report-json".to_owned(),
+        default_report.display().to_string(),
+    ]);
+    assert_eq!(exit_default, std::process::ExitCode::SUCCESS);
+    let default_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&default_report).unwrap()).unwrap();
+    assert!(default_json.get("component_count").is_none());
+
+    // Properly touching + fitted assembly passes --strict-connectivity.
+    let exit_connected = cadio_app::eval_cli::run(vec![
+        connected_path.display().to_string(),
+        "--strict-interference".to_owned(),
+        "--strict-connectivity".to_owned(),
+        "--report-json".to_owned(),
+        connected_report.display().to_string(),
+    ]);
+    assert_eq!(exit_connected, std::process::ExitCode::SUCCESS);
+    let conn_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&connected_report).unwrap()).unwrap();
+    assert_eq!(conn_json["component_count"], json!(1));
+    assert_eq!(conn_json["floating_count"], json!(0));
+    assert_eq!(conn_json["touching_body_count"], json!(2));
+
+    // Assembly with a floating body fails --strict-connectivity and names the floating body.
+    let exit_floating = cadio_app::eval_cli::run(vec![
+        floating_path.display().to_string(),
+        "--strict-connectivity".to_owned(),
+        "--report-json".to_owned(),
+        floating_report.display().to_string(),
+    ]);
+    assert_ne!(exit_floating, std::process::ExitCode::SUCCESS);
+    let float_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&floating_report).unwrap()).unwrap();
+    assert_eq!(float_json["component_count"], json!(2));
+    assert_eq!(float_json["floating_count"], json!(1));
+    assert_eq!(float_json["touching_body_count"], json!(2));
+    assert_eq!(
+        float_json["floating_bodies"],
+        json!(["floating_asm/floater#1"])
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -895,3 +895,120 @@ fn observe_topology_discovers_top_edges_for_headless_fillet_and_paginates() {
         "expected cylindrical face area 100π, got {cyl_area}"
     );
 }
+
+#[test]
+fn observe_lint_check_connectivity_detects_floating_bodies_and_disconnected_subassemblies() {
+    let registry = Registry::new(builtin());
+    let mut session = Session::new();
+
+    // Two touching bodies form 1 connected component.
+    let b1 = call_headless(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    )["id"]
+        .as_str()
+        .expect("b1")
+        .to_owned();
+    let b2 = call_headless(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    )["id"]
+        .as_str()
+        .expect("b2")
+        .to_owned();
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({ "id": b2, "x": 10.0, "y": 0.0, "z": 0.0 }),
+    );
+
+    let connected = call_headless(
+        &registry,
+        &mut session,
+        "observe.lint",
+        json!({ "check_connectivity": true }),
+    );
+    assert_eq!(connected["clean"], json!(true), "{connected}");
+    assert_eq!(connected["component_count"], json!(1));
+    assert_eq!(connected["touching_body_count"], json!(2));
+    assert!(connected.get("floating_bodies").is_none());
+
+    // Add a detached floating body far away -> fails with `floating_body`.
+    let b_float = call_headless(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    )["id"]
+        .as_str()
+        .expect("b_float")
+        .to_owned();
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({ "id": b_float, "x": 80.0, "y": 0.0, "z": 0.0 }),
+    );
+
+    // Add a second touching pair far away -> fails with `disconnected_component`.
+    let b_sub1 = call_headless(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    )["id"]
+        .as_str()
+        .expect("b_sub1")
+        .to_owned();
+    let b_sub2 = call_headless(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    )["id"]
+        .as_str()
+        .expect("b_sub2")
+        .to_owned();
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({ "id": b_sub1, "x": 0.0, "y": 80.0, "z": 0.0 }),
+    );
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.place",
+        json!({ "id": b_sub2, "x": 10.0, "y": 80.0, "z": 0.0 }),
+    );
+
+    let broken = call_headless(
+        &registry,
+        &mut session,
+        "observe.lint",
+        json!({ "check_connectivity": true }),
+    );
+    assert_eq!(broken["clean"], json!(false), "{broken}");
+    assert_eq!(broken["component_count"], json!(3));
+    assert_eq!(broken["touching_body_count"], json!(4));
+    assert_eq!(broken["floating_bodies"], json!([b_float]));
+    let findings = broken["findings"].as_array().expect("findings");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["code"] == "floating_body" && f["bodies"] == json!([b_float])),
+        "expected floating_body finding for {b_float}: {broken}"
+    );
+    assert!(
+        findings.iter().any(
+            |f| f["code"] == "disconnected_component" && f["bodies"] == json!([b_sub1, b_sub2])
+        ),
+        "expected disconnected_component finding for [{b_sub1}, {b_sub2}]: {broken}"
+    );
+    let _ = b1;
+}

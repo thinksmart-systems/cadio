@@ -679,6 +679,13 @@ pub struct LintParams {
     /// Include the full contact graph even when the assembly is clean.
     #[serde(default)]
     pub include_contacts: Option<bool>,
+    /// Check that all visible bodies form a single connected component, emitting
+    /// `floating_body` / `disconnected_component` findings when `component_count > 1`.
+    #[serde(default)]
+    pub check_connectivity: Option<bool>,
+    /// Optional surface-gap tolerance used for connectivity edges (defaults to `contact_tol`).
+    #[serde(default)]
+    pub connectivity_tol: Option<f64>,
 }
 
 /// One deterministic defect finding reported by `observe.lint`.
@@ -720,6 +727,14 @@ pub struct LintResult {
     pub findings: Vec<LintFinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contacts: Vec<ContactEdgeInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touching_body_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floating_bodies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<Vec<String>>,
 }
 
 fn compile_session_facts(session: &Session, id: Option<&str>) -> Result<FactsResult, CommandError> {
@@ -842,6 +857,62 @@ fn lint_body_checks(
     }
 }
 
+pub(crate) fn evaluate_connectivity_fast(
+    session: &Session,
+) -> Result<cadio_kernel::contact::ConnectivitySummary, String> {
+    let tolerance = cadio_model::Tolerance::default();
+    let placed = session.visible_placements()?;
+    let placed_bodies: Vec<(String, Cow<'_, cadio_model::Body>)> = placed
+        .iter()
+        .map(|pb| (pb.feature.id.clone(), pb.placement.apply_body(pb.body)))
+        .collect();
+    let refs: Vec<(String, &cadio_model::Body)> = placed_bodies
+        .iter()
+        .map(|(id, body)| (id.clone(), body.as_ref()))
+        .collect();
+    let extra_edges = session_connectivity_edges(session, &placed)?;
+    let default_contact_tol = cadio_kernel::contact::ContactTolerances::default().contact_tol;
+    Ok(cadio_kernel::contact::assembly_connectivity_fast(
+        &refs,
+        &extra_edges,
+        tolerance,
+        default_contact_tol,
+    ))
+}
+
+fn session_connectivity_edges(
+    session: &Session,
+    placed: &[crate::session::links::PlacedBody<'_>],
+) -> Result<Vec<(String, String)>, String> {
+    let mut edges = Vec::new();
+    for feature in session.computed_features().iter().filter(|f| !f.suppressed) {
+        let Some(recipe) = feature
+            .recipe
+            .as_ref()
+            .filter(|r| r.command == cadio_model::commands::FIT)
+        else {
+            continue;
+        };
+        let fit: cadio_model::commands::FitParams =
+            serde_json::from_value(recipe.params.clone()).map_err(|error| error.to_string())?;
+        let left = session.resolve_fit_targets(placed, &fit.a);
+        let right = session.resolve_fit_targets(placed, &fit.b);
+        for first in &left {
+            for second in &right {
+                if first.feature.id != second.feature.id {
+                    edges.push((first.feature.id.clone(), second.feature.id.clone()));
+                }
+            }
+        }
+    }
+    for mate in session.mates() {
+        if mate.parent.entity != mate.child.entity {
+            edges.push((mate.parent.entity.clone(), mate.child.entity.clone()));
+        }
+    }
+    Ok(edges)
+}
+
 fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, CommandError> {
     if let Some(mw) = params.min_wall
         && (!mw.is_finite() || mw <= 0.0)
@@ -870,6 +941,17 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         // When `contact_tol` exceeds the default `near_tol` and `near_tol` was omitted,
         // raise the effective `near_tol` so broad-phase pruning stays consistent.
         contact_tols.near_tol = contact_tols.contact_tol;
+    }
+    let effective_near_tol = contact_tols.near_tol;
+    if let Some(conn_tol) = params.connectivity_tol {
+        if !conn_tol.is_finite() || conn_tol < 0.0 {
+            return Err(CommandError::InvalidParams(
+                "`connectivity_tol` must be a non-negative finite number".to_owned(),
+            ));
+        }
+        if contact_tols.near_tol < conn_tol {
+            contact_tols.near_tol = conn_tol;
+        }
     }
 
     let tolerance = cadio_model::Tolerance::default();
@@ -993,6 +1075,16 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         contact_tols,
     );
 
+    let body_ids: Vec<String> = refs.iter().map(|(id, _)| id.clone()).collect();
+    let connectivity_extra_edges =
+        session_connectivity_edges(session, &placed).map_err(CommandError::Refused)?;
+    let connectivity = cadio_kernel::contact::assembly_connectivity(
+        &body_ids,
+        &graph,
+        &connectivity_extra_edges,
+        params.connectivity_tol,
+    );
+
     use cadio_kernel::contact::ContactState;
     let mut contact_edges = Vec::with_capacity(graph.pairs.len());
     for mut edge in graph.pairs {
@@ -1052,6 +1144,7 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
                 "INTERSECTING"
             }
             ContactState::Contact => "CONTACT",
+            ContactState::NearGap if edge.gap > effective_near_tol => "DISJOINT",
             ContactState::NearGap if !declared.is_empty() => "NEAR_GAP",
             ContactState::NearGap => {
                 findings.push(LintFinding {
@@ -1109,13 +1202,58 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
             value: None,
         });
     }
+    if params.check_connectivity == Some(true) && connectivity.component_count > 1 {
+        for id in &connectivity.floating_bodies {
+            findings.push(LintFinding {
+                code: "floating_body".to_owned(),
+                severity: "error".to_owned(),
+                message: format!(
+                    "body `{id}` is floating (not touching, fitted, or mated to any other body)"
+                ),
+                bodies: vec![id.clone()],
+                value: None,
+            });
+        }
+        for comp in connectivity
+            .components
+            .iter()
+            .skip(1)
+            .filter(|c| c.len() > 1)
+        {
+            findings.push(LintFinding {
+                code: "disconnected_component".to_owned(),
+                severity: "error".to_owned(),
+                message: format!(
+                    "disconnected sub-assembly of {} bodies ({}) is not connected to the main assembly",
+                    comp.len(),
+                    comp.join(", ")
+                ),
+                bodies: comp.clone(),
+                value: Some(comp.len() as f64),
+            });
+        }
+    }
     let clean = findings.is_empty();
     let include_contacts = !clean || params.include_contacts == Some(true);
+    let include_connectivity =
+        !clean || params.check_connectivity == Some(true) || params.include_contacts == Some(true);
     Ok(LintResult {
         clean,
         findings,
         contacts: if include_contacts {
             contact_edges
+        } else {
+            Vec::new()
+        },
+        component_count: include_connectivity.then_some(connectivity.component_count),
+        touching_body_count: include_connectivity.then_some(connectivity.touching_body_count),
+        floating_bodies: if include_connectivity {
+            connectivity.floating_bodies
+        } else {
+            Vec::new()
+        },
+        components: if include_connectivity {
+            connectivity.components
         } else {
             Vec::new()
         },
