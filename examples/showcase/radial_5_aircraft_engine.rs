@@ -438,27 +438,67 @@ pub fn exhaust_port_flange() -> Part {
     tube_part("exhaust_port_flange", 7.0, 3.0, 1.4, Material::PolishedBrass)
 }
 
-pub fn exhaust_collector_torus() -> Part {
-    Part::new("exhaust_collector_torus")
-        .torus_tube("ring", 78.0.mm(), 5.6.mm(), 4.2.mm())
+fn collector_arc_part(name: &str, start_deg: f64, span_deg: f64) -> Part {
+    Part::new(name)
+        .sweep(
+            "tube",
+            Profile::annulus(5.6.mm(), 4.2.mm()),
+            SweepCurve::Circle {
+                centre: [0.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                radius: 78.0,
+                start: start_deg.to_radians(),
+                span: span_deg.to_radians(),
+            },
+        )
         .material(Material::Copper)
+}
+
+pub fn exhaust_collector_arc_long() -> Part {
+    // 72.0° sector between adjacent header tees, trimmed 2.6° inside each brass tee sleeve
+    // so the open copper ends seat cleanly inside the sleeve without blocking the 3.0 mm radial port.
+    collector_arc_part("exhaust_collector_arc_long", 2.6, 66.8)
+}
+
+pub fn exhaust_collector_arc_outlet_left() -> Part {
+    // Sector from header 3 (241.2153°) to the bottom outlet tee (270.0°), leaving both tee bores open.
+    collector_arc_part("exhaust_collector_arc_outlet_left", 241.2153 + 2.6, 28.7847 - 2.6 - 3.6)
+}
+
+pub fn exhaust_collector_arc_outlet_right() -> Part {
+    // Sector from the bottom outlet tee (270.0°) to header 2 (313.2153°), leaving both tee bores open.
+    collector_arc_part("exhaust_collector_arc_outlet_right", 270.0 + 3.6, 43.2153 - 3.6 - 2.6)
 }
 
 pub fn exhaust_outlet_tee() -> Part {
     // Machined brass saddle outlet tee seated on the collector ring at (0, -78, -44),
-    // presenting a full-360° flat angled socket face along 35.4378° at distance 8.0 mm for the tailpipe.
+    // presenting a full-360° flat angled socket face along 35.4378° at distance 8.0 mm for the tailpipe,
+    // with both the 4.0 mm outlet passage and 5.885 mm sleeve bore drilled cleanly through.
     Part::build("exhaust_outlet_tee", |p| {
-        let sleeve_raw = p.tube("sleeve_raw", 7.1.mm(), 5.885.mm(), 13.0.mm());
+        let sleeve_raw = p.cylinder("sleeve_raw", 7.1.mm(), 13.0.mm());
         let sleeve = p.place_feature("sleeve", sleeve_raw, Placement::origin().rolled(90.0.deg()));
-        let boss_raw = p.tube("boss_raw", 5.4.mm(), 4.0.mm(), 2.2.mm());
+        let boss_raw = p.cylinder("boss_raw", 5.4.mm(), 3.0.mm());
         let boss = p.place_feature(
             "boss",
             boss_raw,
-            Placement::at(0.0.mm(), -4.000751.mm(), -5.621740.mm())
+            Placement::at(0.0.mm(), -3.768823.mm(), -5.295842.mm())
                 .tilted(35.4378.deg())
                 .rolled(180.0.deg()),
         );
-        let body = p.union("body", sleeve, boss);
+        let raw = p.union("raw", sleeve, boss);
+        let branch_bore_raw = p.cylinder("branch_bore_raw", 4.0.mm(), 10.0.mm());
+        let branch_bore = p.place_feature(
+            "branch_bore",
+            branch_bore_raw,
+            Placement::at(0.0.mm(), -2.899095.mm(), -4.073725.mm())
+                .tilted(35.4378.deg())
+                .rolled(180.0.deg()),
+        );
+        let with_branch = p.subtract("with_branch", raw, branch_bore);
+        let sleeve_bore_raw = p.cylinder("sleeve_bore_raw", 5.885.mm(), 15.0.mm());
+        let sleeve_bore =
+            p.place_feature("sleeve_bore", sleeve_bore_raw, Placement::origin().rolled(90.0.deg()));
+        let body = p.subtract("body", with_branch, sleeve_bore);
         p.material(body, Material::PolishedBrass);
     })
 }
@@ -469,17 +509,29 @@ pub fn exhaust_tailpipe() -> Part {
 
 pub fn exhaust_header_tee() -> Part {
     // Machined brass saddle tee collar seated around the collector ring at each header junction,
-    // sleeve along local X (tangent to torus) and hollow radial socket boss along local +Y to r = 86.0 mm.
+    // sleeve along local X (tangent to torus) and hollow radial socket boss along local +Y to r = 86.0 mm,
+    // with both the 3.0 mm radial header passage and 5.80 mm sleeve bore drilled cleanly through.
     Part::build("exhaust_header_tee", |p| {
-        let sleeve_raw = p.tube("sleeve_raw", 7.1.mm(), 5.80.mm(), 11.0.mm());
+        let sleeve_raw = p.cylinder("sleeve_raw", 7.1.mm(), 11.0.mm());
         let sleeve = p.place_feature("sleeve", sleeve_raw, Placement::origin().rolled(90.0.deg()));
-        let boss_raw = p.tube("boss_raw", 4.6.mm(), 3.0.mm(), 2.2.mm());
+        let boss_raw = p.cylinder("boss_raw", 4.6.mm(), 2.4.mm());
         let boss = p.place_feature(
             "boss",
             boss_raw,
-            Placement::at(0.0.mm(), 6.9.mm(), 0.0.mm()).tilted(-90.0.deg()),
+            Placement::at(0.0.mm(), 6.8.mm(), 0.0.mm()).tilted(-90.0.deg()),
         );
-        let body = p.union("body", sleeve, boss);
+        let raw = p.union("raw", sleeve, boss);
+        let branch_bore_raw = p.cylinder("branch_bore_raw", 3.0.mm(), 10.0.mm());
+        let branch_bore = p.place_feature(
+            "branch_bore",
+            branch_bore_raw,
+            Placement::at(0.0.mm(), 5.0.mm(), 0.0.mm()).tilted(-90.0.deg()),
+        );
+        let with_branch = p.subtract("with_branch", raw, branch_bore);
+        let sleeve_bore_raw = p.cylinder("sleeve_bore_raw", 5.80.mm(), 13.0.mm());
+        let sleeve_bore =
+            p.place_feature("sleeve_bore", sleeve_bore_raw, Placement::origin().rolled(90.0.deg()));
+        let body = p.subtract("body", with_branch, sleeve_bore);
         p.material(body, Material::PolishedBrass);
     })
 }
@@ -698,7 +750,14 @@ pub fn assembly() -> Assembly {
         asm.place(throttle_arm, Placement::at(16.0.mm(), 0.0.mm(), -49.9.mm()));
         asm.place(ignition_mount_ring, Placement::at_z(34.0.mm()));
         asm.place(ignition_ring, Placement::at_z(36.0.mm()));
-        asm.place(exhaust_collector_torus, Placement::at_z(-44.0.mm()));
+        for start_deg in [25.2153, 97.2153, 169.2153, 313.2153] {
+            asm.place(
+                exhaust_collector_arc_long,
+                Placement::at_z(-44.0.mm()).turned(start_deg.deg()),
+            );
+        }
+        asm.place(exhaust_collector_arc_outlet_left, Placement::at_z(-44.0.mm()));
+        asm.place(exhaust_collector_arc_outlet_right, Placement::at_z(-44.0.mm()));
         asm.pattern_circular(
             exhaust_header_tee,
             Placement::polar(78.0.mm(), 97.2153.deg(), -44.0.mm()).turned(7.2153.deg()),
