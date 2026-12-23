@@ -337,11 +337,24 @@ impl Session {
             "doc.torus" => {
                 let major_radius = value("major_radius", 10.0);
                 let minor_radius = value("minor_radius", 2.0);
-                cadio_kernel::torus(
-                    major_radius,
-                    minor_radius,
-                    cadio_model::Tolerance::default(),
-                )
+                if let Some(inner_radius) = recipe
+                    .params
+                    .get("inner_radius")
+                    .and_then(serde_json::Value::as_f64)
+                {
+                    cadio_kernel::torus_tube(
+                        major_radius,
+                        minor_radius,
+                        inner_radius,
+                        cadio_model::Tolerance::default(),
+                    )
+                } else {
+                    cadio_kernel::torus(
+                        major_radius,
+                        minor_radius,
+                        cadio_model::Tolerance::default(),
+                    )
+                }
             }
             other => return Err(format!("`{other}` cannot be rebuilt")),
         }

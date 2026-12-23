@@ -383,6 +383,12 @@ impl EvalCtx<'_> {
                 let r = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
                 Ok(Value::CircleProfile(r))
             }
+            "Profile::annulus" | "cadio_design::Profile::annulus" => {
+                check_arity(&fn_name, &args, 2, span, self.source)?;
+                let outer = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let inner = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
+                Ok(Value::AnnulusProfile { outer, inner })
+            }
             "body_command" | "cadio_design::body_command" => {
                 check_arity(&fn_name, &args, 4, span, self.source)?;
                 let w = expect_scalar(&args[0], c.args[0].span(), self.source)?;

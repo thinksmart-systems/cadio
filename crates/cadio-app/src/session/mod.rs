@@ -283,7 +283,10 @@ const RECIPE_PARAMS: &[(&str, &[&str])] = &[
     ),
     ("doc.create_slot", &["length", "width", "height", "plane"]),
     ("doc.create_cylinder", &["radius", "height"]),
-    ("doc.torus", &["major_radius", "minor_radius"]),
+    (
+        "doc.torus",
+        &["major_radius", "minor_radius", "inner_radius"],
+    ),
     (
         "doc.cut_hole",
         &[

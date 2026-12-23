@@ -173,6 +173,25 @@ impl Part {
         let params = TorusParams {
             major_radius: major_radius.into_mm(),
             minor_radius: minor_radius.into_mm(),
+            inner_radius: None,
+            name: None,
+        };
+        self.push_infallible(id, TORUS, params.to_json(), None)
+    }
+
+    /// Create a hollow ring torus (toroidal tube) centered at the origin in the XY plane (`doc.torus`).
+    #[track_caller]
+    pub fn torus_tube(
+        self,
+        id: &str,
+        major_radius: impl IntoMm,
+        outer_minor_radius: impl IntoMm,
+        inner_minor_radius: impl IntoMm,
+    ) -> Self {
+        let params = TorusParams {
+            major_radius: major_radius.into_mm(),
+            minor_radius: outer_minor_radius.into_mm(),
+            inner_radius: Some(inner_minor_radius.into_mm()),
             name: None,
         };
         self.push_infallible(id, TORUS, params.to_json(), None)
@@ -190,6 +209,7 @@ impl Part {
         let params = TorusParams {
             major_radius: major_radius.into_mm(),
             minor_radius: minor_radius.into_mm(),
+            inner_radius: None,
             name: Some(name.to_owned()),
         };
         self.push_infallible(id, TORUS, params.to_json(), None)
@@ -807,11 +827,19 @@ impl Part {
         spine: impl IntoSweepPath,
         options: SweepOptions,
     ) -> Self {
-        let (profile_id, source) = match profile.into_sweep_profile() {
-            SweepProfileInput::Feature(name) => (Some(self.resolve(&name)), None),
+        let (profile_id, source, inner_radius) = match profile.into_sweep_profile() {
+            SweepProfileInput::Feature(name) => (Some(self.resolve(&name)), None, None),
             SweepProfileInput::Circle { radius } => {
-                (None, Some(circle_sweep_source_recipe(radius)))
+                (None, Some(circle_sweep_source_recipe(radius)), None)
             }
+            SweepProfileInput::Annulus {
+                outer_radius,
+                inner_radius,
+            } => (
+                None,
+                Some(circle_sweep_source_recipe(outer_radius)),
+                Some(inner_radius),
+            ),
         };
         let (path, spine_curve) = match spine.into_sweep_path() {
             SweepSpineInput::Curve(curve) => (None, Some(Box::new(curve))),
@@ -831,6 +859,7 @@ impl Part {
                 spine: spine_curve,
                 twist_radians,
                 end_scale: options.end_scale,
+                inner_radius,
                 ..Default::default()
             }),
         )

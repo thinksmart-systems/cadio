@@ -526,10 +526,24 @@ impl Session {
         minor_radius: f64,
         name: Option<String>,
     ) -> Result<&Feature, String> {
-        let recipe = Recipe::new(
-            "doc.torus",
-            serde_json::json!({ "major_radius": major_radius, "minor_radius": minor_radius }),
-        );
+        self.create_torus_with_inner(major_radius, minor_radius, None, name)
+    }
+
+    pub fn create_torus_with_inner(
+        &mut self,
+        major_radius: f64,
+        minor_radius: f64,
+        inner_radius: Option<f64>,
+        name: Option<String>,
+    ) -> Result<&Feature, String> {
+        let mut params = serde_json::json!({
+            "major_radius": major_radius,
+            "minor_radius": minor_radius,
+        });
+        if let Some(inner_radius) = inner_radius {
+            params["inner_radius"] = serde_json::Value::from(inner_radius);
+        }
+        let recipe = Recipe::new("doc.torus", params);
         self.create_from(recipe, name)
     }
 

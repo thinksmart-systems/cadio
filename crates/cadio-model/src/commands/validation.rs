@@ -372,6 +372,24 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
                      ring torus needs a major radius greater than its minor radius"
                 ));
             }
+            if let Some(raw_inner) = params.get("inner_radius")
+                && !raw_inner.is_null()
+            {
+                let inner_radius = raw_inner
+                    .as_f64()
+                    .ok_or_else(|| "`doc.torus` requires numeric `inner_radius`".to_owned())?;
+                if !inner_radius.is_finite() || inner_radius <= 0.0 {
+                    return Err(format!(
+                        "`inner_radius` is {inner_radius}; a torus inner radius must be finite and positive"
+                    ));
+                }
+                if inner_radius >= minor_radius {
+                    return Err(format!(
+                        "`inner_radius` is {inner_radius} and `minor_radius` is {minor_radius}; a \
+                         hollow torus needs an inner radius strictly smaller than its outer minor radius"
+                    ));
+                }
+            }
             return Ok(());
         }
         _ => return Ok(()),
@@ -784,6 +802,13 @@ pub(super) fn validate_sweep(params: &SweepParams) -> Result<(), String> {
         return Err(format!(
             "`end_scale` is {}; end scale must be finite and positive",
             params.end_scale
+        ));
+    }
+    if let Some(inner_radius) = params.inner_radius
+        && (!inner_radius.is_finite() || inner_radius <= 0.0)
+    {
+        return Err(format!(
+            "`inner_radius` is {inner_radius}; hollow sweep inner radius must be finite and positive"
         ));
     }
     validate_unit(params.unit.as_deref())

@@ -568,6 +568,10 @@ pub struct SweepParams {
     #[serde(default = "default_end_scale", skip_serializing_if = "is_one_f64")]
     #[schemars(title = "End scale", range(min = 0.01, max = 100.0))]
     pub end_scale: f64,
+    /// Optional inner bore radius for a hollow circular tube sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Inner radius", range(min = 0.01, max = 500.0))]
+    pub inner_radius: Option<f64>,
     /// Optional name for the resulting body feature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -588,6 +592,7 @@ impl Default for SweepParams {
             twist_degrees: None,
             twist_radians: None,
             end_scale: default_end_scale(),
+            inner_radius: None,
             name: None,
             unit: None,
         }
