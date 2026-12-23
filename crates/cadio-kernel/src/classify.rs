@@ -686,6 +686,9 @@ fn face_extrema(
     }
     for rim in &chart.rims {
         for arc in &rim.arcs {
+            if best.is_some_and(|current| box_distance(&arc.bounds, point) >= current.distance) {
+                continue;
+            }
             let (distance, at, t) = arc_closest(arc, point);
             if best.is_none_or(|current| distance < current.distance) {
                 best = Some(Extremum {
@@ -1270,8 +1273,13 @@ fn point_near_box(point: Point3, aabb: Aabb3, margin: f64) -> bool {
         && point.z <= aabb.max.z + margin
 }
 
-/// The nearest point of a rim arc to `point`, refined on the arc's own curve after a scan seeds it.
+/// The nearest point of a rim arc to `point`, solved analytically for lines and circles or refined
+/// on the arc's own curve after a scan seeds it.
 fn arc_closest(arc: &RimArc, point: Point3) -> (f64, Point3, f64) {
+    if let Some((distance, at, own_t)) = point::analytic_curve_closest(&arc.curve, point) {
+        let t = if arc.reversed { 1.0 - own_t } else { own_t };
+        return (distance, at, t);
+    }
     let mut best = (f64::INFINITY, arc.space_at(0.0), 0.0);
     for step in 0..=arc.samples {
         let t = step as f64 / arc.samples as f64;

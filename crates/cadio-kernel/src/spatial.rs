@@ -251,20 +251,31 @@ impl Bvh {
     /// The traversal walks the two trees together and only tests item pairs whose node boxes
     /// overlap, so the result is exactly the brute-force answer.
     pub fn overlap_pairs(&self, other: &Bvh) -> Vec<(usize, usize)> {
+        self.overlap_pairs_within(other, 0.0)
+    }
+
+    /// Every pair of item indices whose boxes lie within `gap` of each other on every axis,
+    /// this tree's first, sorted ascending.
+    pub fn overlap_pairs_within(&self, other: &Bvh, gap: f64) -> Vec<(usize, usize)> {
         let mut pairs = Vec::new();
         if self.nodes.is_empty() || other.nodes.is_empty() {
             return pairs;
         }
         let mut stack = vec![(0, 0)];
         while let Some((a, b)) = stack.pop() {
-            if !self.nodes[a].bounds.intersects(&other.nodes[b].bounds) {
+            if !self.nodes[a]
+                .bounds
+                .expanded(gap)
+                .intersects(&other.nodes[b].bounds)
+            {
                 continue;
             }
             match (self.nodes[a].kind, other.nodes[b].kind) {
                 (NodeKind::Leaf { start: sa, end: ea }, NodeKind::Leaf { start: sb, end: eb }) => {
                     for (i, left) in &self.items[sa..ea] {
+                        let expanded = left.expanded(gap);
                         for (j, right) in &other.items[sb..eb] {
-                            if left.intersects(right) {
+                            if expanded.intersects(right) {
                                 pairs.push((*i, *j));
                             }
                         }

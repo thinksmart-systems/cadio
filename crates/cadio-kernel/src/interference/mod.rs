@@ -532,27 +532,57 @@ pub fn exact_interference(
     )
 }
 
-/// Measure each unordered pair in input order. A placed solid keeps
-/// its face index for this pass only. A refusal belongs to its pair.
+/// Measure each unordered pair in input order using a body-level BVH broad-phase and parallel
+/// narrow-phase evaluation. A refusal belongs to its pair.
 pub fn exact_interferences<'a>(
     bodies: impl IntoIterator<Item = &'a Body>,
     tolerance: Tolerance,
 ) -> impl Iterator<Item = (usize, usize, Result<Option<ExactHit>, KernelError>)> + 'a {
     let bodies: Vec<_> = bodies.into_iter().map(IndexedBody::new).collect();
     let count = bodies.len();
+    let candidates = broad_phase_all_pairs(&bodies, tolerance);
+    let mut evaluated: std::collections::BTreeMap<
+        (usize, usize),
+        Result<Option<ExactHit>, KernelError>,
+    > = eval_candidate_pairs(&bodies, &candidates, tolerance)
+        .into_iter()
+        .map(|(i, j, res)| ((i, j), res))
+        .collect();
     (0..count)
         .flat_map(move |i| (i + 1..count).map(move |j| (i, j)))
         .map(move |(i, j)| {
-            let hit = exact_interference_inner(&bodies[i], &bodies[j], tolerance);
-            (i, j, hit.map(|hit| hit.map(|(exact, _)| exact)))
+            let hit = evaluated.remove(&(i, j)).unwrap_or(Ok(None));
+            (i, j, hit)
         })
+}
+
+/// Evaluate all unordered pairs of `bodies` using a body-level [`Bvh`] broad-phase and parallel
+/// narrow-phase, returning only candidate pairs that produced a hit or error, in deterministic
+/// ascending `(i, j)` order.
+pub fn exact_interference_all_pairs<'a>(
+    bodies: impl IntoIterator<Item = &'a Body>,
+    tolerance: Tolerance,
+) -> Vec<(usize, usize, Result<ExactHit, KernelError>)> {
+    let bodies: Vec<_> = bodies.into_iter().map(IndexedBody::new).collect();
+    if bodies.len() < 2 {
+        return Vec::new();
+    }
+    let candidates = broad_phase_all_pairs(&bodies, tolerance);
+    eval_candidate_pairs(&bodies, &candidates, tolerance)
+        .into_iter()
+        .filter_map(|(i, j, res)| match res {
+            Ok(Some(hit)) => Some((i, j, Ok(hit))),
+            Ok(None) => None,
+            Err(err) => Some((i, j, Err(err))),
+        })
+        .collect()
 }
 
 /// Measure an explicit list of `(i, j)` index pairs into `bodies`, reusing each body's
 /// face BVH and separating-plane hull across all pairs.
 ///
-/// Evaluates pairs in parallel across available CPU cores using an atomic work-stealing cursor
-/// and sorts results back into the original pair order for deterministic output.
+/// Pre-filters pairs with body-level AABB broad-phase, evaluates surviving pairs in parallel
+/// across available CPU cores, and restores the original pair order for deterministic output.
 pub fn exact_interference_selected_pairs<'a>(
     bodies: impl IntoIterator<Item = &'a Body>,
     pairs: Vec<(usize, usize)>,
@@ -570,31 +600,10 @@ pub fn exact_interference_selected_pairs<'a>(
         return results.into_iter();
     }
 
-    let worker_count = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(pairs.len());
-    if worker_count <= 1 {
-        let results: Vec<_> = pairs
-            .into_iter()
-            .map(|(i, j)| {
-                let hit = exact_interference_inner(&bodies[i], &bodies[j], tolerance);
-                (i, j, hit.map(|hit| hit.map(|(exact, _)| exact)))
-            })
-            .collect();
-        return results.into_iter();
-    }
-
-    let bodies_ref = &bodies;
-    let pairs_ref = &pairs;
-    let cursor = std::sync::atomic::AtomicUsize::new(0);
-    let cursor_ref = &cursor;
-
-    // Pre-warm face AABBs/BVHs in parallel for referenced bodies so pair checks never contend
-    // on initial bounds computation; hulls and gap faces remain lazily initialized on demand.
     let referenced: Vec<usize> = {
-        let mut seen = vec![false; bodies_ref.len()];
+        let mut seen = vec![false; bodies.len()];
         let mut out = Vec::new();
-        for &(i, j) in pairs_ref {
+        for &(i, j) in &pairs {
             if let Some(slot) = seen.get_mut(i)
                 && !*slot
             {
@@ -610,25 +619,135 @@ pub fn exact_interference_selected_pairs<'a>(
         }
         out
     };
-    let warm_cursor = std::sync::atomic::AtomicUsize::new(0);
-    let warm_cursor_ref = &warm_cursor;
-    let referenced_ref = &referenced;
-    let warm_workers = worker_count.min(referenced_ref.len()).max(1);
+    warm_body_bounds(&bodies, &referenced, tolerance);
+
+    let tol = tolerance.linear();
+    let valid_tol = tol.is_finite()
+        && tol > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0;
+
+    let mut active_indices = Vec::new();
+    let mut active_pairs = Vec::new();
+    for (idx, &(i, j)) in pairs.iter().enumerate() {
+        let keep = !valid_tol
+            || match (bodies[i].bounds(tolerance), bodies[j].bounds(tolerance)) {
+                (Some((box_a, _)), Some((box_b, _))) => box_a.expanded(tol).intersects(box_b),
+                _ => true,
+            };
+        if keep {
+            active_indices.push(idx);
+            active_pairs.push((i, j));
+        }
+    }
+
+    let evaluated = eval_candidate_pairs(&bodies, &active_pairs, tolerance);
+    let mut results: Vec<(usize, usize, Result<Option<ExactHit>, KernelError>)> =
+        pairs.into_iter().map(|(i, j)| (i, j, Ok(None))).collect();
+    for (orig_idx, (_, _, hit)) in active_indices.into_iter().zip(evaluated) {
+        results[orig_idx].2 = hit;
+    }
+    results.into_iter()
+}
+
+fn warm_body_bounds(bodies: &[IndexedBody<'_>], indices: &[usize], tolerance: Tolerance) {
+    if indices.is_empty() {
+        return;
+    }
+    let worker_count = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(indices.len());
+    if worker_count <= 1 {
+        for &k in indices {
+            let _ = bodies[k].bounds(tolerance);
+        }
+        return;
+    }
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let cursor_ref = &cursor;
     std::thread::scope(|s| {
-        for _ in 0..warm_workers {
+        for _ in 0..worker_count {
             s.spawn(move || {
                 loop {
-                    let k = warm_cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if k >= referenced_ref.len() {
+                    let k = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if k >= indices.len() {
                         break;
                     }
-                    let _ = bodies_ref[referenced_ref[k]].bounds(tolerance);
+                    let _ = bodies[indices[k]].bounds(tolerance);
                 }
             });
         }
     });
+}
 
-    let mut indexed_results = Vec::with_capacity(pairs_ref.len());
+fn broad_phase_all_pairs(bodies: &[IndexedBody<'_>], tolerance: Tolerance) -> Vec<(usize, usize)> {
+    let count = bodies.len();
+    if count < 2 {
+        return Vec::new();
+    }
+    let tol = tolerance.linear();
+    if !(tol.is_finite()
+        && tol > 0.0
+        && tolerance.angular().is_finite()
+        && tolerance.angular() > 0.0)
+    {
+        return (0..count)
+            .flat_map(|i| (i + 1..count).map(move |j| (i, j)))
+            .collect();
+    }
+    let all: Vec<usize> = (0..count).collect();
+    warm_body_bounds(bodies, &all, tolerance);
+
+    let half_tol = tol * 0.5;
+    let mut bvh_items = Vec::with_capacity(count);
+    let mut degenerate = Vec::new();
+    for (i, body) in bodies.iter().enumerate() {
+        if let Some((aabb, _)) = body.bounds(tolerance) {
+            bvh_items.push((i, aabb.expanded(half_tol)));
+        } else {
+            degenerate.push(i);
+        }
+    }
+    let bvh = Bvh::build(&bvh_items);
+    let mut pairs = bvh.self_overlap_pairs();
+    if !degenerate.is_empty() {
+        for &d in &degenerate {
+            for other in 0..count {
+                if other != d {
+                    pairs.push((d.min(other), d.max(other)));
+                }
+            }
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+    }
+    pairs
+}
+
+fn eval_candidate_pairs(
+    bodies: &[IndexedBody<'_>],
+    pairs: &[(usize, usize)],
+    tolerance: Tolerance,
+) -> Vec<(usize, usize, Result<Option<ExactHit>, KernelError>)> {
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let worker_count = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(pairs.len());
+    if worker_count <= 1 {
+        return pairs
+            .iter()
+            .map(|&(i, j)| {
+                let hit = exact_interference_inner(&bodies[i], &bodies[j], tolerance)
+                    .map(|hit| hit.map(|(exact, _)| exact));
+                (i, j, hit)
+            })
+            .collect();
+    }
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let cursor_ref = &cursor;
+    let mut indexed_results = Vec::with_capacity(pairs.len());
     std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
@@ -636,11 +755,11 @@ pub fn exact_interference_selected_pairs<'a>(
                 let mut local = Vec::new();
                 loop {
                     let idx = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if idx >= pairs_ref.len() {
+                    if idx >= pairs.len() {
                         break;
                     }
-                    let (i, j) = pairs_ref[idx];
-                    let hit = exact_interference_inner(&bodies_ref[i], &bodies_ref[j], tolerance)
+                    let (i, j) = pairs[idx];
+                    let hit = exact_interference_inner(&bodies[i], &bodies[j], tolerance)
                         .map(|hit| hit.map(|(exact, _)| exact));
                     local.push((idx, i, j, hit));
                 }
@@ -653,16 +772,14 @@ pub fn exact_interference_selected_pairs<'a>(
             }
         }
     });
-
     indexed_results.sort_unstable_by_key(|(idx, _, _, _)| *idx);
     indexed_results
         .into_iter()
         .map(|(_, i, j, hit)| (i, j, hit))
-        .collect::<Vec<_>>()
-        .into_iter()
+        .collect()
 }
 
-struct IndexedBody<'a> {
+pub(crate) struct IndexedBody<'a> {
     body: &'a Body,
     bounds: std::sync::OnceLock<Option<(Aabb3, Bvh)>>,
     hull: std::sync::OnceLock<Option<SeparatingHull>>,
@@ -670,7 +787,7 @@ struct IndexedBody<'a> {
 }
 
 impl<'a> IndexedBody<'a> {
-    fn new(body: &'a Body) -> Self {
+    pub(crate) fn new(body: &'a Body) -> Self {
         Self {
             body,
             bounds: std::sync::OnceLock::new(),
@@ -679,7 +796,7 @@ impl<'a> IndexedBody<'a> {
         }
     }
 
-    fn bounds(&self, tolerance: Tolerance) -> Option<&(Aabb3, Bvh)> {
+    pub(crate) fn bounds(&self, tolerance: Tolerance) -> Option<&(Aabb3, Bvh)> {
         self.bounds
             .get_or_init(|| body_bounds_and_bvh(self.body, tolerance))
             .as_ref()
@@ -691,10 +808,27 @@ impl<'a> IndexedBody<'a> {
             .as_ref()
     }
 
-    fn gap_faces(&self, tolerance: Tolerance) -> &BodyFaces<'a> {
+    pub(crate) fn gap_faces(&self, tolerance: Tolerance) -> &BodyFaces<'a> {
         self.gap_faces
             .get_or_init(|| BodyFaces::of(self.body, tolerance))
     }
+
+    /// Returns `true` when this body and `other` are conservatively proven to be strictly farther
+    /// apart than `min_gap` (cannot be in contact or near-gap within `min_gap`).
+    pub(crate) fn separated_beyond(&self, other: &IndexedBody<'_>, min_gap: f64) -> bool {
+        let (Some(hull_a), Some(hull_b)) = (self.hull(), other.hull()) else {
+            return false;
+        };
+        hull_a.separated_beyond(hull_b, min_gap)
+    }
+}
+
+pub(crate) fn exact_interference_indexed(
+    a: &IndexedBody<'_>,
+    b: &IndexedBody<'_>,
+    tolerance: Tolerance,
+) -> Result<Option<ExactHit>, KernelError> {
+    Ok(exact_interference_inner(a, b, tolerance)?.map(|(exact, _)| exact))
 }
 
 #[derive(Clone, Copy)]
@@ -845,6 +979,45 @@ impl SeparatingHull {
                 .any(|(ia, ib)| {
                     !tris_separated_by_plane(&self.triangles[ia], &other.triangles[ib], margin)
                 });
+        if !any_close_pair {
+            let a_in_b = self.triangles.first().is_some_and(|t| {
+                other
+                    .ray_grid
+                    .crossings([t.a.x, t.a.y, t.a.z], &other.triangles)
+                    % 2
+                    == 1
+            });
+            let b_in_a = other.triangles.first().is_some_and(|t| {
+                self.ray_grid
+                    .crossings([t.a.x, t.a.y, t.a.z], &self.triangles)
+                    % 2
+                    == 1
+            });
+            if !a_in_b && !b_in_a {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns `true` when the two bodies are conservatively proven to be strictly farther apart
+    /// than `min_gap` (used by `assembly_contact_graph` to cull `DISJOINT` pairs before exact gap).
+    fn separated_beyond(&self, other: &Self, min_gap: f64) -> bool {
+        for &axis in self.axes.iter().chain(other.axes.iter()) {
+            let (lo_a, hi_a) = self.project(axis);
+            let (lo_b, hi_b) = other.project(axis);
+            if hi_a + min_gap < lo_b || hi_b + min_gap < lo_a {
+                return true;
+            }
+        }
+        let margin = 2.0 * SAT_CURVED_SAG_MARGIN + min_gap;
+        let any_close_pair = self
+            .tri_bvh
+            .overlap_pairs_within(&other.tri_bvh, min_gap)
+            .into_iter()
+            .any(|(ia, ib)| {
+                !tris_separated_by_plane(&self.triangles[ia], &other.triangles[ib], margin)
+            });
         if !any_close_pair {
             let a_in_b = self.triangles.first().is_some_and(|t| {
                 other
@@ -1281,123 +1454,4 @@ fn spacing_for(low: f64, high: f64, steps: usize) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use cadio_model::{Plane, Point3, Profile, Vector3};
-
-    /// The grid answers what counting every triangle answers: one ray, one parity, one answer.
-    #[test]
-    fn the_grid_and_the_whole_mesh_agree_on_every_sample() {
-        let plane = Plane::new(
-            Point3::new(0.0, 0.0, 5.0),
-            Vector3::new(0.0, 0.0, 1.0),
-            Vector3::new(1.0, 0.0, 0.0),
-        );
-        let body = crate::extrude_on(
-            &Profile::circle(10.0),
-            plane,
-            crate::Limit::offset(5.0),
-            crate::Limit::offset(5.0),
-            Tolerance::default(),
-        )
-        .expect("a cylinder");
-        let prepared = Prepared::of(&body, Tolerance::default()).expect("a prepared cylinder");
-        assert!(
-            prepared.triangles.len() > 50,
-            "a mesh worth indexing: {} triangles",
-            prepared.triangles.len()
-        );
-        let (mut inside_count, mut outside_count) = (0, 0);
-        for i in 0..12 {
-            for j in 0..12 {
-                for k in 0..12 {
-                    let point = [
-                        -11.0 + i as f64 * 2.0,
-                        -11.0 + j as f64 * 2.0,
-                        -1.0 + k as f64 * 1.1,
-                    ];
-                    let counted = prepared
-                        .triangles
-                        .iter()
-                        .filter(|triangle| crosses(triangle, point))
-                        .count()
-                        % 2
-                        == 1;
-                    assert_eq!(prepared.contains(point), counted, "at {point:?}");
-                    if counted {
-                        inside_count += 1;
-                    } else {
-                        outside_count += 1;
-                    }
-                }
-            }
-        }
-        // Both answers appear, so the agreement is not the agreement of a constant.
-        assert!(
-            inside_count > 0 && outside_count > 0,
-            "{inside_count}/{outside_count}"
-        );
-    }
-
-    #[test]
-    fn indexed_body_is_sync_and_selected_pairs_are_deterministic() {
-        fn assert_sync<T: Sync>() {}
-        assert_sync::<IndexedBody<'_>>();
-
-        let tol = Tolerance::default();
-        let make_box = |cx: f64| {
-            let plane = Plane::new(
-                Point3::new(cx, 0.0, 0.0),
-                Vector3::new(0.0, 0.0, 1.0),
-                Vector3::new(1.0, 0.0, 0.0),
-            );
-            crate::extrude_on(
-                &Profile::rectangle(10.0, 10.0),
-                plane,
-                crate::Limit::offset(5.0),
-                crate::Limit::offset(5.0),
-                tol,
-            )
-            .expect("box")
-        };
-
-        // 0 overlaps 1; 2 is disjoint; 3 overlaps 4.
-        let bodies = [
-            make_box(0.0),
-            make_box(5.0),
-            make_box(50.0),
-            make_box(100.0),
-            make_box(104.0),
-        ];
-        // Intentionally supply pairs in non-sorted order to verify output preserves input order.
-        let pairs = vec![(3, 4), (0, 2), (0, 1), (1, 2), (2, 4), (0, 4)];
-        let results: Vec<_> =
-            exact_interference_selected_pairs(&bodies, pairs.clone(), tol).collect();
-        assert_eq!(results.len(), pairs.len());
-        let out_pairs: Vec<(usize, usize)> = results.iter().map(|&(i, j, _)| (i, j)).collect();
-        assert_eq!(out_pairs, pairs);
-
-        // Pair (3, 4): overlap 6 x 10 x 10 = 600
-        let hit_34 = results[0]
-            .2
-            .as_ref()
-            .expect("ok")
-            .as_ref()
-            .expect("overlap");
-        assert!((hit_34.overlap_volume - 600.0).abs() < 1e-3);
-        // Pair (0, 2): disjoint
-        assert!(results[1].2.as_ref().expect("ok").is_none());
-        // Pair (0, 1): overlap 5 x 10 x 10 = 500
-        let hit_01 = results[2]
-            .2
-            .as_ref()
-            .expect("ok")
-            .as_ref()
-            .expect("overlap");
-        assert!((hit_01.overlap_volume - 500.0).abs() < 1e-3);
-        // Remaining pairs: disjoint
-        assert!(results[3].2.as_ref().expect("ok").is_none());
-        assert!(results[4].2.as_ref().expect("ok").is_none());
-        assert!(results[5].2.as_ref().expect("ok").is_none());
-    }
-}
+mod tests;

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mass::try_face_area;
 use crate::spatial::Aabb3;
-use crate::wall::{face_box, parameter_box, rim_points, wall_distribution};
+use crate::wall::{parameter_box, rim_points, wall_distribution};
 
 /// Compact deterministic geometric fact sheet for one exact B-Rep [`Body`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -238,25 +238,6 @@ pub(crate) fn compute_tight_body_bounds(
         Point3::new(min[0], min[1], min[2]),
         Point3::new(max[0], max[1], max[2]),
     ))
-}
-
-pub(crate) fn compute_body_aabb(
-    body: &Body,
-    faces: &[&Face],
-    tolerance: Tolerance,
-) -> Option<Aabb3> {
-    let mut acc: Option<Aabb3> = None;
-    for face in faces {
-        let Some(surface) = body.surface(face.surface) else {
-            continue;
-        };
-        let fbox = face_box(body, face, surface, tolerance);
-        acc = Some(match acc {
-            None => fbox,
-            Some(cur) => cur.union(fbox),
-        });
-    }
-    acc
 }
 
 struct PlaneAccum {
