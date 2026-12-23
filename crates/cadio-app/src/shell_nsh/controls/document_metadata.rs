@@ -124,7 +124,11 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             if let Some((record, key)) = target.split_once('.') {
                 let record = record.to_owned();
                 let key = key.to_owned();
-                if mate_ids.contains(&record) || key.starts_with("kind.") {
+                if mate_ids.contains(&record)
+                    || key.starts_with("kind.")
+                    || key.starts_with("parent.")
+                    || key.starts_with("child.")
+                {
                     mate_bindings.push((target, record, key, expr));
                 } else {
                     feature_bindings.push((target, key, expr));
