@@ -583,8 +583,8 @@ pub fn assembly() -> Assembly {
             Axis::Z,
             5,
         );
-        asm.place(exhaust_tailpipe, Placement::at(0.0.mm(), -92.0.mm(), -61.0.mm()).tilted(35.4378.deg()).rolled(180.0.deg()));
-        asm.place(exhaust_tail_tip, Placement::at(0.0.mm(), -101.8.mm(), -74.8.mm()).tilted(35.4378.deg()).rolled(180.0.deg()));
+        asm.place(exhaust_tailpipe, Placement::at(0.0.mm(), -88.67.mm(), -58.99.mm()).tilted(35.4378.deg()).rolled(180.0.deg()));
+        asm.place(exhaust_tail_tip, Placement::at(0.0.mm(), -96.38.mm(), -69.83.mm()).tilted(35.4378.deg()).rolled(180.0.deg()));
 
         // 2. Driven crankshaft & master connecting rod rigid sub-assemblies
         let crank = asm.place_assembly("crankshaft", crankshaft_unit(), Placement::origin());

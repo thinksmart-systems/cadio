@@ -141,7 +141,9 @@ fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
     if let Some(path) = props.path.get_untracked()
         && let Err(error) = workbench.open_path(std::path::Path::new(path.as_str()))
     {
-        eprintln!("Cannot open {path}: {error}");
+        let message = format!("Cannot open {path}: {error}");
+        eprintln!("{message}");
+        workbench.status = message;
     }
     let state = Rc::new(RefCell::new(workbench));
     let changed = signal(0_u64);
@@ -155,7 +157,9 @@ fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
             let mut w = state.borrow_mut();
             for path in paths {
                 if let Err(e) = w.open_path(&path) {
-                    w.status = e.to_string();
+                    let message = format!("Cannot open {}: {e}", path.display());
+                    eprintln!("{message}");
+                    w.status = message;
                 }
             }
             drop(w);
@@ -197,14 +201,23 @@ fn background_launch_requested() -> bool {
     nsh_ui_sdk::is_background_launch_requested(Some(CADIO_BACKGROUND_ENV))
 }
 
-/// Opens Cadio's native desktop host, optionally loading a saved document.
+/// Options controlling native desktop launch.
 #[cfg(feature = "nsh")]
-pub fn launch(path: Option<PathBuf>) -> ExitCode {
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LaunchOptions {
+    pub path: Option<PathBuf>,
+    pub new_instance: bool,
+}
+
+/// Opens Cadio's native desktop host, optionally loading a saved document or `.rs` design.
+#[cfg(feature = "nsh")]
+pub fn launch(options: LaunchOptions) -> ExitCode {
     #[cfg(target_os = "linux")]
     use nsh_platform_linux as platform;
     #[cfg(target_os = "macos")]
     use nsh_platform_macos as platform;
-    let path = match path
+    let path = match options
+        .path
         .map(PathBuf::into_os_string)
         .map(|p| p.into_string())
         .transpose()
@@ -228,18 +241,21 @@ pub fn launch(path: Option<PathBuf>) -> ExitCode {
     .url_schemes([nsh_core::file_type::FILE_SCHEME])
     .capabilities_json(r#"{"windows":{"kinds":["normal"],"levels":["normal"],"max":1},"picker":true,"clipboard":true,"host":["workbench.quit"]}"#);
     #[cfg(target_os = "linux")]
-    return linux::run(root, path).into();
+    return linux::run(root, path, options.new_instance).into();
     #[cfg(target_os = "macos")]
-    platform::run_app(
-        platform::AppSource::Rust(root),
-        platform::AppOptions {
-            title: "Cadio".to_owned(),
-            app_id: "systems.thinksmart.cadio".to_owned(),
-            size: (1440, 900),
-            background: background_launch_requested(),
-            ..Default::default()
-        },
-    )
+    {
+        let _ = options.new_instance;
+        platform::run_app(
+            platform::AppSource::Rust(root),
+            platform::AppOptions {
+                title: "Cadio".to_owned(),
+                app_id: "systems.thinksmart.cadio".to_owned(),
+                size: (1440, 900),
+                background: background_launch_requested(),
+                ..Default::default()
+            },
+        )
+    }
 }
 
 #[cfg(test)]

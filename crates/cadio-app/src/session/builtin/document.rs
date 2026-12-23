@@ -449,7 +449,65 @@ pub(super) fn files(commands: &mut Vec<Command>) {
             |ctx, params| {
                 let path =
                     crate::session::program::save_destination(ctx.session, params.path.as_deref());
-                let document = crate::session::program::save(ctx.session);
+                let is_rust_path = std::path::Path::new(&path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
+                let contents = if is_rust_path {
+                    let document = crate::session::program::save(ctx.session);
+                    if document.units != cadio_model::Unit::Millimetre {
+                        return Err(CommandError::Refused(format!(
+                            "cannot save {path} as standalone Rust DSL without losing document units ({}); save as .cadio instead",
+                            document.units.as_str(),
+                        )));
+                    }
+                    if !document.configurations.is_empty()
+                        || document.active_configuration.is_some()
+                    {
+                        return Err(CommandError::Refused(format!(
+                            "cannot save {path} as Rust DSL without losing named configurations; save as .cadio instead"
+                        )));
+                    }
+                    if !document.custom_features.is_empty() {
+                        return Err(CommandError::Refused(format!(
+                            "cannot save {path} as Rust DSL without losing custom feature metadata/suppression; save as .cadio instead"
+                        )));
+                    }
+                    if !document.links.is_empty() {
+                        return Err(CommandError::Refused(format!(
+                            "cannot save {path} as Rust DSL without losing external document links; save as .cadio instead"
+                        )));
+                    }
+                    if let Some(authored) = ctx.session.authored_rust_source() {
+                        let eval_materials = cadio_design::eval_rust_dsl(authored)
+                            .ok()
+                            .map(|evaluated| evaluated.document.entity_materials);
+                        if eval_materials.as_ref() != Some(&document.entity_materials) {
+                            return Err(CommandError::Refused(format!(
+                                "cannot save {path} as Rust DSL without losing material edits made outside the Rust source; edit `.material(...)` in the Code pane or save as .cadio instead"
+                            )));
+                        }
+                        authored.to_owned()
+                    } else {
+                        let lifted = cadio_design::lift_document(&document);
+                        if !lifted.is_complete() {
+                            let sample = lifted
+                                .unlifted
+                                .iter()
+                                .take(3)
+                                .map(|u| format!("{} ({})", u.record_id, u.command))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            return Err(CommandError::Refused(format!(
+                                "cannot save {path} as Rust DSL without losing {} unsupported record(s) [{sample}]; save as .cadio instead",
+                                lifted.unlifted.len(),
+                            )));
+                        }
+                        lifted.source
+                    }
+                } else {
+                    crate::session::program::save(ctx.session).to_text()
+                };
                 if let Some(parent) = std::path::Path::new(&path).parent() {
                     std::fs::create_dir_all(parent).map_err(|error| {
                         CommandError::Refused(format!(
@@ -458,7 +516,7 @@ pub(super) fn files(commands: &mut Vec<Command>) {
                         ))
                     })?;
                 }
-                std::fs::write(&path, document.to_text()).map_err(|error| {
+                std::fs::write(&path, contents).map_err(|error| {
                     CommandError::Refused(format!("cannot write {path}: {error}"))
                 })?;
                 ctx.session.mark_saved(path.clone());
