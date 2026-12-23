@@ -990,6 +990,33 @@ pub(in crate::shell_nsh) fn paint_leader(
         .fill()
 }
 
+/// True when either the joint gizmo or direct face/edge gizmo has an active 45° leader line.
+pub(in crate::shell_nsh) fn has_active_leader(wb: &Workbench) -> bool {
+    super::joint_gizmo::active_joint(wb).is_some() || active_target(wb).is_some()
+}
+
+/// Paint any active 45° technical leader lines for joint and direct face/edge gizmos.
+pub(in crate::shell_nsh) fn paint_all_leaders(
+    mut p: Painter,
+    wb: &Workbench,
+    vp: Viewport,
+    is_dark: bool,
+) -> Painter {
+    let t = crate::theme::tokens(is_dark);
+    let cam = wb.session().view().camera();
+    if let Some(joint) = super::joint_gizmo::active_joint(wb)
+        && let Some(leader) = super::joint_gizmo::leader_geometry(&joint, cam, vp, t.text_ui)
+    {
+        p = super::joint_gizmo::paint_leader(p, &leader, is_dark);
+    }
+    if let Some(target) = active_target(wb)
+        && let Some(leader) = leader_geometry(&target, cam, vp, t.text_ui, t.text_micro)
+    {
+        p = paint_leader(p, &leader, is_dark);
+    }
+    p
+}
+
 /// Render the `0px` sharp solid Signal Vermilion direct manipulation tag + adjacent provenance sub-tag.
 pub(in crate::shell_nsh) fn tag_overlay(
     state: Shared,

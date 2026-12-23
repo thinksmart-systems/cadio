@@ -1331,10 +1331,9 @@ pub(super) fn viewport(
         let tick = changed.get();
         let wb = marker_key_state.borrow();
         let has_patch = wb.review().pending.is_some();
-        let has_joint = joint_gizmo::active_joint(&wb).is_some();
-        let has_direct = direct_gizmo::active_target(&wb).is_some();
+        let has_leader = direct_gizmo::has_active_leader(&wb);
         (
-            (has_patch || has_joint || has_direct).then(|| (tick, camera_rev.get(), bounds.get())),
+            (has_patch || has_leader).then(|| (tick, camera_rev.get(), bounds.get())),
             marquee.get(),
             wb.dark,
         )
@@ -1369,27 +1368,7 @@ pub(super) fn viewport(
                 }
                 p = p.stroke().line_dash(&[]);
             }
-            if let Some(joint) = joint_gizmo::active_joint(&wb)
-                && let Some(leader) = joint_gizmo::leader_geometry(
-                    &joint,
-                    wb.session().view().camera(),
-                    vp,
-                    t.text_ui,
-                )
-            {
-                p = joint_gizmo::paint_leader(p, &leader, is_dark);
-            }
-            if let Some(target) = direct_gizmo::active_target(&wb)
-                && let Some(leader) = direct_gizmo::leader_geometry(
-                    &target,
-                    wb.session().view().camera(),
-                    vp,
-                    t.text_ui,
-                    t.text_micro,
-                )
-            {
-                p = direct_gizmo::paint_leader(p, &leader, is_dark);
-            }
+            p = direct_gizmo::paint_all_leaders(p, &wb, vp, is_dark);
         }
         if let Some(([x, y], [u, v])) = marquee_rect {
             let t = crate::theme::tokens(is_dark);
