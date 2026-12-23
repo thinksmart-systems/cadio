@@ -332,6 +332,7 @@ pub(super) fn history(w: Window) -> impl IntoElement {
         w.changed.get();
         w.read(|s| s.dark)
     });
+    let window_offset = signal(None::<usize>);
     dynamic(move || {
         let t = crate::theme::tokens(dark.get());
         let (at, total_raw, features) = state.get();
@@ -440,6 +441,7 @@ pub(super) fn history(w: Window) -> impl IntoElement {
             }
         }
         const MAX_VISIBLE_CHIPS: usize = 60;
+        let max_start = entries.len().saturating_sub(MAX_VISIBLE_CHIPS);
         let (window_start, window_end) = if entries.len() > MAX_VISIBLE_CHIPS {
             let focus = entries
                 .iter()
@@ -447,33 +449,31 @@ pub(super) fn history(w: Window) -> impl IntoElement {
                 .or_else(|| entries.iter().position(|e| e.ends_at_rollback))
                 .unwrap_or_else(|| entries.len().saturating_sub(1));
             let half = MAX_VISIBLE_CHIPS / 2;
-            let start = focus
-                .saturating_sub(half)
-                .min(entries.len() - MAX_VISIBLE_CHIPS);
+            let default_start = focus.saturating_sub(half).min(max_start);
+            let start = window_offset
+                .get()
+                .map(|s| s.min(max_start))
+                .unwrap_or(default_start);
             (start, start + MAX_VISIBLE_CHIPS)
         } else {
             (0, entries.len())
         };
-        let overflow_pill = |count: usize, title: &str| {
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .flex_shrink_0()
-                .h(px(t.history_chip_height))
-                .px(px(6.))
-                .rounded(px(t.radius_control))
-                .bg(crate::theme::nsh::muted)
-                .child(
-                    text(format!("+{count} {title}"))
-                        .tabular_nums()
-                        .text_size(px(t.text_micro))
-                        .text_color(crate::theme::nsh::muted_foreground),
-                )
+        let overflow_pill = |id: &str, count: usize, title: &str, target_start: usize| {
+            super::controls::local_button(
+                w,
+                &format!("history:window:{id}"),
+                &format!("+{count} {title}"),
+                move || {
+                    window_offset.set(Some(target_start));
+                },
+            )
+            .flex_shrink_0()
+            .h(px(t.history_chip_height))
         };
         if window_start > 0 {
             let omitted: usize = entries[..window_start].iter().map(|e| e.count).sum();
-            chips = chips.child(overflow_pill(omitted, "earlier"));
+            let prev_start = window_start.saturating_sub(MAX_VISIBLE_CHIPS / 2);
+            chips = chips.child(overflow_pill("earlier", omitted, "earlier", prev_start));
         }
         for entry in &entries[window_start..window_end] {
             let i = entry.raw_idx;
@@ -560,7 +560,8 @@ pub(super) fn history(w: Window) -> impl IntoElement {
         }
         if window_end < entries.len() {
             let omitted: usize = entries[window_end..].iter().map(|e| e.count).sum();
-            chips = chips.child(overflow_pill(omitted, "more"));
+            let next_start = (window_start + MAX_VISIBLE_CHIPS / 2).min(max_start);
+            chips = chips.child(overflow_pill("more", omitted, "more", next_start));
         }
         let transport = view()
             .flex()
