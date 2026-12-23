@@ -1,0 +1,661 @@
+//! Swiss / Orthographic Industrial Mid-Left `0px` Adaptive Context Rail (`Focus` mode)
+//! and Bottom-Center `0px` Live Measurement Strip built with `ely-nsh-base 0.3.4`.
+
+use cadio_viewer::PickKind;
+use nsh_core::{PointerEvents, prelude::*};
+use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
+use serde_json::{Value, json};
+
+use super::{
+    controls::{Window, named, pane},
+    state::Workbench,
+    viewport::direct_gizmo::{self, DirectKind},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell_nsh) enum SelectionKind {
+    Face,
+    Edge,
+    Body,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell_nsh) struct RailAction {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub shortcut: &'static str,
+    pub command: &'static str,
+    pub params: Value,
+    pub active: bool,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell_nsh) struct RailModel {
+    pub kind: SelectionKind,
+    pub actions: Vec<RailAction>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell_nsh) struct LiveMeasurement {
+    pub primary: String,
+    pub hint: Option<String>,
+}
+
+fn agent_shortcut() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘I"
+    } else {
+        "Ctrl+I"
+    }
+}
+
+/// Keys that can dispatch contextual Adaptive Context Rail actions in Focus mode.
+pub(in crate::shell_nsh) const RAIL_SHORTCUT_KEYS: &[&str] =
+    &["e", "o", "s", "m", "f", "c", "v", "g", "h", "mod+i"];
+
+/// Resolve a keyboard chord to the matching enabled Adaptive Context Rail action in Focus mode.
+pub(in crate::shell_nsh) fn rail_shortcut_action(
+    wb: &Workbench,
+    key: &str,
+) -> Option<(&'static str, Value)> {
+    let model = actions_for_selection(wb)?;
+    let normalized = key.trim().to_ascii_lowercase();
+    let action = model.actions.into_iter().find(|a| {
+        if !a.enabled {
+            return false;
+        }
+        if a.key == "ask_agent" {
+            normalized == "mod+i"
+        } else {
+            a.shortcut.eq_ignore_ascii_case(&normalized)
+        }
+    })?;
+    Some((action.command, action.params))
+}
+
+/// Filter strictly to valid actions for the active selection in Focus mode.
+pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<RailModel> {
+    if !wb.focus_mode()
+        || wb.sketch_open()
+        || wb.drawing().is_open()
+        || wb.previewed_task().is_some()
+        || wb.picker
+    {
+        return None;
+    }
+    let session = wb.session();
+    let picks = session.view().selection().picks();
+    if picks.is_empty() || session.pending().is_some() {
+        return None;
+    }
+    let ids = session.selected_feature_ids();
+    let [id] = ids.as_slice() else {
+        return None;
+    };
+    let feature = session.document_feature(id)?;
+    feature.body.as_ref()?;
+
+    let active_task_cmd = wb.task.as_ref().map(|t| t.command.as_str());
+    let active_typed_cmd = wb.typed.active().map(|(cmd, _)| cmd);
+    let measure_active = wb.panels().measure;
+    let agent_active = wb.agent_open;
+
+    let all_faces = picks.iter().all(|p| p.kind == PickKind::Face);
+    let all_edges = picks.iter().all(|p| p.kind == PickKind::Edge);
+    let all_bodies = picks.iter().all(|p| p.kind == PickKind::Entity);
+
+    let (kind, mut actions) = if all_faces {
+        let selected_faces = session.selected_body_faces(id);
+        if selected_faces.is_empty() {
+            return None;
+        }
+        let planar_single = picks.len() == 1
+            && session
+                .selected_planar_face_target()
+                .ok()
+                .flatten()
+                .is_some();
+        let push_params = json!({"id": id, "faces": selected_faces});
+        let push_active = active_typed_cmd == Some("ui.begin_push_pull")
+            || direct_gizmo::active_target(wb)
+                .is_some_and(|t| matches!(t.kind, DirectKind::FacePushPull { .. }));
+        (
+            SelectionKind::Face,
+            vec![
+                RailAction {
+                    key: "extrude",
+                    label: "Extrude",
+                    shortcut: "E",
+                    command: "ui.begin_push_pull",
+                    params: push_params.clone(),
+                    active: push_active,
+                    enabled: wb.control_available("ui.begin_push_pull", Some(&push_params)),
+                },
+                RailAction {
+                    key: "offset",
+                    label: "Offset",
+                    shortcut: "O",
+                    command: "ui.begin_push_pull",
+                    params: push_params.clone(),
+                    active: active_typed_cmd == Some("ui.begin_push_pull"),
+                    enabled: wb.control_available("ui.begin_push_pull", Some(&push_params)),
+                },
+                RailAction {
+                    key: "sketch",
+                    label: "Sketch",
+                    shortcut: "S",
+                    command: "sketch.begin",
+                    params: json!({"on_face": true}),
+                    active: wb.sketch_open(),
+                    enabled: planar_single
+                        && wb.control_available("sketch.begin", Some(&json!({"on_face": true}))),
+                },
+                RailAction {
+                    key: "measure",
+                    label: "Measure",
+                    shortcut: "M",
+                    command: "ui.toggle_measure",
+                    params: json!({}),
+                    active: measure_active,
+                    enabled: wb.control_available("ui.toggle_measure", None),
+                },
+                RailAction {
+                    key: "ask_agent",
+                    label: "Ask Agent",
+                    shortcut: agent_shortcut(),
+                    command: "ui.toggle_agent",
+                    params: json!({}),
+                    active: agent_active,
+                    enabled: wb.control_available("ui.toggle_agent", None),
+                },
+            ],
+        )
+    } else if all_edges {
+        let edges = session.selected_body_edges(id);
+        if edges.is_empty() {
+            return None;
+        }
+        let body = feature.body.as_ref()?;
+        let edge_ids: Vec<u64> = edges
+            .iter()
+            .filter_map(|&idx| body.edges.get(idx).map(|e| e.id.value()))
+            .collect();
+        let fillet_params = if let Some(v) = session
+            .selected_vertical_edges(id)
+            .filter(|v| v.len() == edges.len())
+        {
+            json!({"command": "doc.fillet", "params": {"id": id, "edges": v}})
+        } else {
+            json!({"command": "doc.fillet", "params": {"id": id, "edge_ids": edge_ids}})
+        };
+        let chamfer_params = json!({"id": id, "edges": edges});
+        let var_fillet_params =
+            json!({"command": "doc.fillet_variable", "params": {"id": id, "edges": edges}});
+        let edge_drag = direct_gizmo::active_target(wb)
+            .filter(|t| matches!(t.kind, DirectKind::EdgeBlend { .. }));
+        let fillet_active = active_task_cmd == Some("doc.fillet")
+            || edge_drag.as_ref().is_some_and(|t| t.delta >= 0.0);
+        let chamfer_active = active_typed_cmd == Some("ui.begin_chamfer")
+            || edge_drag.as_ref().is_some_and(|t| t.delta < 0.0);
+        (
+            SelectionKind::Edge,
+            vec![
+                RailAction {
+                    key: "fillet",
+                    label: "Fillet",
+                    shortcut: "F",
+                    command: "ui.task",
+                    params: fillet_params.clone(),
+                    active: fillet_active,
+                    enabled: wb.control_available("ui.task", Some(&fillet_params)),
+                },
+                RailAction {
+                    key: "chamfer",
+                    label: "Chamfer",
+                    shortcut: "C",
+                    command: "ui.begin_chamfer",
+                    params: chamfer_params.clone(),
+                    active: chamfer_active,
+                    enabled: wb.control_available("ui.begin_chamfer", Some(&chamfer_params)),
+                },
+                RailAction {
+                    key: "variable_fillet",
+                    label: "Var Fillet",
+                    shortcut: "V",
+                    command: "ui.task",
+                    params: var_fillet_params.clone(),
+                    active: active_task_cmd == Some("doc.fillet_variable"),
+                    enabled: edges.len() == 1
+                        && wb.control_available("ui.task", Some(&var_fillet_params)),
+                },
+                RailAction {
+                    key: "measure",
+                    label: "Measure",
+                    shortcut: "M",
+                    command: "ui.toggle_measure",
+                    params: json!({}),
+                    active: measure_active,
+                    enabled: wb.control_available("ui.toggle_measure", None),
+                },
+                RailAction {
+                    key: "ask_agent",
+                    label: "Ask Agent",
+                    shortcut: agent_shortcut(),
+                    command: "ui.toggle_agent",
+                    params: json!({}),
+                    active: agent_active,
+                    enabled: wb.control_available("ui.toggle_agent", None),
+                },
+            ],
+        )
+    } else if all_bodies {
+        let move_params = json!({"mode": "move"});
+        let fillet_params = json!({"command": "doc.fillet", "params": {"id": id}});
+        let shell_params = json!({"command": "doc.shell", "params": {"id": id}});
+        (
+            SelectionKind::Body,
+            vec![
+                RailAction {
+                    key: "move",
+                    label: "Move",
+                    shortcut: "G",
+                    command: "ui.gizmo_mode",
+                    params: move_params.clone(),
+                    active: wb.gizmo().mode == crate::manipulator::GizmoMode::Move,
+                    enabled: wb.control_available("ui.gizmo_mode", Some(&move_params)),
+                },
+                RailAction {
+                    key: "fillet",
+                    label: "Fillet",
+                    shortcut: "F",
+                    command: "ui.task",
+                    params: fillet_params.clone(),
+                    active: active_task_cmd == Some("doc.fillet"),
+                    enabled: wb.control_available("ui.task", Some(&fillet_params)),
+                },
+                RailAction {
+                    key: "shell",
+                    label: "Shell",
+                    shortcut: "H",
+                    command: "ui.task",
+                    params: shell_params.clone(),
+                    active: active_task_cmd == Some("doc.shell"),
+                    enabled: wb.control_available("ui.task", Some(&shell_params)),
+                },
+                RailAction {
+                    key: "measure",
+                    label: "Measure",
+                    shortcut: "M",
+                    command: "ui.toggle_measure",
+                    params: json!({}),
+                    active: measure_active,
+                    enabled: wb.control_available("ui.toggle_measure", None),
+                },
+                RailAction {
+                    key: "ask_agent",
+                    label: "Ask Agent",
+                    shortcut: agent_shortcut(),
+                    command: "ui.toggle_agent",
+                    params: json!({}),
+                    active: agent_active,
+                    enabled: wb.control_available("ui.toggle_agent", None),
+                },
+            ],
+        )
+    } else {
+        return None;
+    };
+
+    if actions.iter().all(|a| !a.enabled) {
+        return None;
+    }
+    actions.retain(|a| {
+        a.enabled
+            || matches!(
+                a.key,
+                "ask_agent" | "measure" | "offset" | "sketch" | "variable_fillet"
+            )
+    });
+    Some(RailModel { kind, actions })
+}
+
+fn format_axis_component(v: f64) -> String {
+    let clean = if v.abs() < 1e-3 { 0.0 } else { v };
+    if (clean - 1.0).abs() < 1e-3 {
+        "+1".to_owned()
+    } else if (clean + 1.0).abs() < 1e-3 {
+        "-1".to_owned()
+    } else if clean == 0.0 {
+        "0".to_owned()
+    } else {
+        format!("{clean:+.2}")
+    }
+}
+
+/// Compute the instant quantitative readout for the Bottom-Center `0px` Live Measurement Strip.
+pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<LiveMeasurement> {
+    if wb.sketch_open() || wb.drawing().is_open() || wb.previewed_task().is_some() {
+        return None;
+    }
+    let session = wb.session();
+    let picks = session.view().selection().picks();
+    if picks.is_empty() {
+        return None;
+    }
+    let unit = session.unit().as_str();
+
+    // Live drag readout takes precedence when actively dragging a direct gizmo.
+    if let Some(drag) = wb.gizmo().direct.drag.as_ref() {
+        let delta = drag.current_delta;
+        return match &drag.target.kind {
+            DirectKind::FacePushPull { face_ids, .. } => {
+                let count = face_ids.len();
+                let noun = if count == 1 { "face" } else { "faces" };
+                Some(LiveMeasurement {
+                    primary: format!("{count} {noun} · {delta:+.2} {unit}"),
+                    hint: Some("Push / Pull · Release to commit".to_owned()),
+                })
+            }
+            DirectKind::EdgeBlend {
+                edge_ids,
+                vertical_edges,
+                current_radius,
+                ..
+            } => {
+                let count = edge_ids.len();
+                let noun = if count == 1 { "edge" } else { "edges" };
+                let has_vertical = vertical_edges.as_ref().is_some_and(|v| !v.is_empty());
+                let op = if delta > 0.0 {
+                    let r = direct_gizmo::effective_edge_fillet_radius(
+                        *current_radius,
+                        has_vertical,
+                        delta,
+                    );
+                    format!("Fillet R {r:.2} {unit}")
+                } else if delta < 0.0 {
+                    format!("Chamfer {:.2} {unit}", delta.abs())
+                } else {
+                    "← Chamfer · Fillet →".to_owned()
+                };
+                Some(LiveMeasurement {
+                    primary: format!("{count} {noun} · {op}"),
+                    hint: Some("Release to commit".to_owned()),
+                })
+            }
+        };
+    }
+
+    let report = session.measure_selection();
+    let all_edges = picks.iter().all(|p| p.kind == PickKind::Edge);
+    let all_faces = picks.iter().all(|p| p.kind == PickKind::Face);
+    let all_bodies = picks.iter().all(|p| p.kind == PickKind::Entity);
+
+    if all_edges {
+        let count = picks.len();
+        let noun = if count == 1 { "edge" } else { "edges" };
+        let primary = if count == 1 && !report.formatted.is_empty() {
+            format!("1 edge · {}", report.formatted)
+        } else {
+            format!("{count} {noun}")
+        };
+        return Some(LiveMeasurement {
+            primary,
+            hint: Some("← Chamfer · Fillet →".to_owned()),
+        });
+    }
+
+    if all_faces {
+        let count = picks.len();
+        let noun = if count == 1 { "face" } else { "faces" };
+        let mut parts = vec![format!("{count} {noun}")];
+        if count == 1 && !report.formatted.is_empty() {
+            parts.push(report.formatted);
+        }
+        if count == 1 {
+            let id = picks[0].entity.to_string();
+            if let Some(frame) = session.selected_planar_face(Some((&id, picks[0].index))) {
+                parts.push(format!(
+                    "N({}, {}, {})",
+                    format_axis_component(frame.normal.x),
+                    format_axis_component(frame.normal.y),
+                    format_axis_component(frame.normal.z),
+                ));
+            }
+        }
+        return Some(LiveMeasurement {
+            primary: parts.join(" · "),
+            hint: Some("↕ Push / Pull".to_owned()),
+        });
+    }
+
+    if all_bodies {
+        let ids = session.selected_feature_ids();
+        if let [id] = ids.as_slice()
+            && let Some(feature) = session.document_feature(id)
+        {
+            let mut parts = vec![feature.name.clone()];
+            if let Some(vol) = feature.volume() {
+                parts.push(format!("{vol:.2} {unit}³"));
+            }
+            if let Some(area) = feature.area() {
+                parts.push(format!("{area:.2} {unit}²"));
+            }
+            if parts.len() > 1 {
+                return Some(LiveMeasurement {
+                    primary: parts.join(" · "),
+                    hint: None,
+                });
+            }
+        }
+        if !report.formatted.is_empty() {
+            return Some(LiveMeasurement {
+                primary: format!("{} · {}", report.primary_label, report.formatted),
+                hint: None,
+            });
+        }
+    }
+
+    if !report.formatted.is_empty() {
+        return Some(LiveMeasurement {
+            primary: format!("{} · {}", report.primary_label, report.formatted),
+            hint: None,
+        });
+    }
+    None
+}
+
+/// Render the Mid-Left `0px` Adaptive Context Rail (`Focus` mode).
+pub(super) fn rail(w: Window) -> View {
+    let model = computed(move || {
+        w.changed.get();
+        w.read(actions_for_selection)
+    });
+    let t = w.colors();
+    view()
+        .absolute()
+        .left(px(12.))
+        .top(px(0.))
+        .bottom(px(0.))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(dynamic(move || {
+            let Some(rail_model) = model.get() else {
+                return view().pointer_events(PointerEvents::None);
+            };
+            let header_label = match rail_model.kind {
+                SelectionKind::Face => "FACE",
+                SelectionKind::Edge => "EDGE",
+                SelectionKind::Body => "BODY",
+            };
+            let mut list = view()
+                .flex()
+                .flex_col()
+                .w(px(148.))
+                .rounded(ely_nsh_base::tokens::radius::NONE)
+                .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+                .border_color(crate::theme::nsh::border)
+                .bg(crate::theme::nsh::card)
+                .pointer_events(PointerEvents::Auto)
+                .child(
+                    view()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .border_b(ely_nsh_base::tokens::stroke::HAIRLINE)
+                        .border_color(crate::theme::nsh::border)
+                        .child(
+                            text(header_label)
+                                .font_family("monospace")
+                                .text_size(px(t.text_micro))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(crate::theme::nsh::dim),
+                        ),
+                );
+            for action in rail_model.actions {
+                list = list.child(rail_button(w, action));
+            }
+            pane(w, "focus:adaptive_rail", list)
+        }))
+}
+
+fn rail_button(w: Window, action: RailAction) -> View {
+    let t = w.colors();
+    let name = format!("focus:rail:{}", action.key);
+    let command = action.command;
+    let params = action.params.clone();
+    let enabled = action.enabled;
+    let active = action.active;
+    let parts = use_button_parts(
+        ButtonPartsConfig::new(format!("cadio.{name}"), action.label, {
+            let params = params.clone();
+            move || {
+                if !enabled {
+                    return Err("action unavailable".into());
+                }
+                w.run(command, params.clone())
+            }
+        })
+        .disabled_fn(move || !enabled),
+    );
+    let item = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .h(px(30.))
+        .pl(px(8.))
+        .pr(px(8.))
+        .rounded(ely_nsh_base::tokens::radius::NONE)
+        .border_l(px(2.))
+        .border_color(move || {
+            if active {
+                crate::theme::nsh::accent()
+            } else {
+                crate::theme::nsh::card()
+            }
+        })
+        .bg(move || {
+            if active {
+                crate::theme::nsh::secondary()
+            } else {
+                crate::theme::nsh::card()
+            }
+        })
+        .hover(move |v| v.bg(crate::theme::nsh::secondary))
+        .opacity(if enabled { 1.0_f32 } else { 0.45_f32 })
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .child(
+            text(action.label)
+                .text_size(px(t.text_caption))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(move || {
+                    if enabled {
+                        crate::theme::nsh::foreground()
+                    } else {
+                        crate::theme::nsh::muted_foreground()
+                    }
+                }),
+        )
+        .child(
+            view().pointer_events(PointerEvents::None).child(
+                ely_nsh_base::kbd()
+                    .keys(vec![SharedString::from(action.shortcut)])
+                    .size(ely_nsh_base::Size::Small),
+            ),
+        );
+    named(
+        w,
+        name,
+        Some(command.to_owned()),
+        Some(params),
+        parts.bind_trigger(item),
+    )
+}
+
+/// Render the Bottom-Center `0px` Live Measurement Strip stacked cleanly above the bottom nav/status bar.
+pub(super) fn measurement_strip(w: Window) -> View {
+    let summary = computed(move || {
+        w.changed.get();
+        w.read(live_measurement_summary)
+    });
+    let t = w.colors();
+    view()
+        .absolute()
+        .left(px(0.))
+        .right(px(0.))
+        .bottom(px(52.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(dynamic(move || {
+            let Some(m) = summary.get() else {
+                return view().pointer_events(PointerEvents::None);
+            };
+            let mut row = view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .h(px(26.))
+                .px(px(10.))
+                .rounded(ely_nsh_base::tokens::radius::NONE)
+                .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+                .border_color(crate::theme::nsh::border)
+                .bg(crate::theme::nsh::card)
+                .pointer_events(PointerEvents::None)
+                .child(
+                    text(m.primary)
+                        .font_family("monospace")
+                        .tabular_nums()
+                        .text_size(px(t.text_caption))
+                        .text_color(crate::theme::nsh::foreground),
+                );
+            if let Some(hint) = m.hint {
+                row = row
+                    .child(
+                        view()
+                            .w(ely_nsh_base::tokens::stroke::HAIRLINE)
+                            .h(px(12.))
+                            .bg(crate::theme::nsh::border),
+                    )
+                    .child(
+                        text(hint)
+                            .font_family("monospace")
+                            .text_size(px(t.text_micro))
+                            .text_color(crate::theme::nsh::dim),
+                    );
+            }
+            pane(w, "focus:measurement_strip", row)
+        }))
+}

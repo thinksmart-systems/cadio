@@ -19,6 +19,7 @@ macro_rules! color {
     }};
 }
 
+mod adaptive_rail;
 mod agent;
 pub use agent::request_agent_startup;
 pub mod agent_bar;

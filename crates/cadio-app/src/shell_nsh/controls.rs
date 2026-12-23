@@ -1265,6 +1265,8 @@ pub(super) fn workbench_with_camera(
                                 .child(sketch::overlay(w))
                                 .child(super::gizmo::overlay(w))
                                 .child(super::hud::compass(w))
+                                .child(super::adaptive_rail::rail(w))
+                                .child(super::adaptive_rail::measurement_strip(w))
                                 .child(super::motion_bar::overlay(w))
                                 .child(super::review::viewport_banner(
                                     w,

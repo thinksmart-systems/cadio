@@ -352,6 +352,19 @@ impl Session {
         map
     }
 
+    /// Resolve a standard plane word (`xy`/`xz`/`yz`) or active construction datum plane by ID/name.
+    ///
+    /// Returns `None` if an explicit plane name cannot be resolved (never silently falls back to XY).
+    pub(crate) fn resolve_plane_frame(&self, word: Option<&str>) -> Option<Plane> {
+        let Some(raw) = word.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Some(Plane::xy());
+        };
+        if let Ok(standard) = cadio_model::commands::plane(Some(raw)) {
+            return Some(standard);
+        }
+        self.datum_planes_map().get(raw).map(|(_, plane)| *plane)
+    }
+
     /// Collect active (computed, non-suppressed) construction datum axes keyed by ID and name.
     pub(super) fn datum_axes_map(&self) -> BTreeMap<String, ([f64; 3], [f64; 3])> {
         let mut map = BTreeMap::new();

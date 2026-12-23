@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod diagnostics;
+pub(in crate::shell_nsh) mod direct_gizmo;
 pub(in crate::shell_nsh) mod joint_gizmo;
 use diagnostics::{
     Diagnostics, FrameBudgetRecorder, MeshLodKey, geometry_caption, patch_tint, software_model,
@@ -225,6 +226,7 @@ impl Snapshot {
             Vec::new()
         };
         gizmos.extend(joint_gizmo::primitives(wb));
+        gizmos.extend(direct_gizmo::primitives(wb));
         let material_override = v.material_override().map(str::to_owned);
         let session_materials = session.entity_materials();
         let (entity_materials, materials_changed) = match old {
@@ -961,7 +963,8 @@ pub(super) fn viewport(
             surface.focus();
         }
         let vertex = press_state.borrow().sketch_vertex_at(point);
-        if !box_mode && vertex.is_none() && press_state.borrow_mut().begin_joint_drag_at(point) {
+        if !box_mode && vertex.is_none() && press_state.borrow_mut().begin_viewport_gizmo_at(point)
+        {
             down_drag.set(true);
             down_frame
                 .lock()
@@ -982,15 +985,15 @@ pub(super) fn viewport(
     });
     let gpu = gpu.on_mouse_move(move |e: &MouseEvent| {
         let p = [e.position.x.0, e.position.y.0];
-        if move_input.state.borrow().joint_drag_active() {
+        if move_input.state.borrow().viewport_gizmo_active() {
             if e.pressed_button.is_none() {
                 move_drag.set(false);
                 let was_interacting = {
                     let mut m = move_input.frame.lock().unwrap_or_else(|e| e.into_inner());
                     std::mem::replace(&mut m.interacting, false)
                 };
-                if let Err(err) = move_input.state.borrow_mut().end_joint_drag() {
-                    eprintln!("joint drag release: {err}");
+                if let Err(err) = move_input.state.borrow_mut().end_viewport_gizmo() {
+                    eprintln!("viewport gizmo release: {err}");
                 }
                 if was_interacting
                     && move_input.state.borrow().session().view().render_mode()
@@ -1001,9 +1004,9 @@ pub(super) fn viewport(
             } else if let Err(err) = move_input
                 .state
                 .borrow_mut()
-                .move_joint_drag(p, e.modifiers.shift)
+                .move_viewport_gizmo(p, e.modifiers.shift)
             {
-                eprintln!("joint drag: {err}");
+                eprintln!("viewport gizmo drag: {err}");
             }
             changed.update(|n| *n = n.wrapping_add(1));
             return;
@@ -1085,7 +1088,7 @@ pub(super) fn viewport(
                 marquee.set(Some((start, end)));
             }
             None if e.pressed_button.is_none() => {
-                if move_input.state.borrow_mut().update_joint_hover(p) {
+                if move_input.state.borrow_mut().update_viewport_gizmo_hover(p) {
                     changed.update(|n| *n = n.wrapping_add(1));
                 }
                 move_input.pick(p, false, e.modifiers.shift);
@@ -1105,14 +1108,9 @@ pub(super) fn viewport(
         leave_drag.set(false);
         let mut leave_wb = leave.state.borrow_mut();
         leave_wb.end_sketch_vertex_drag();
-        let joint_changed = leave_wb.clear_joint_hover() || leave_wb.joint_drag_active();
-        if leave_wb.joint_drag_active()
-            && let Err(err) = leave_wb.end_joint_drag()
-        {
-            eprintln!("joint drag leave: {err}");
-        }
+        let gizmo_changed = leave_wb.leave_viewport_gizmo();
         drop(leave_wb);
-        if joint_changed {
+        if gizmo_changed {
             changed.update(|n| *n = n.wrapping_add(1));
         }
         *pointer.borrow_mut() = Pointer::default();
@@ -1157,9 +1155,9 @@ pub(super) fn viewport(
         {
             input.wake.update(|n| *n = n.wrapping_add(1));
         }
-        if input.state.borrow().joint_drag_active() {
-            if let Err(e) = input.state.borrow_mut().end_joint_drag() {
-                eprintln!("joint drag release: {e}");
+        if input.state.borrow().viewport_gizmo_active() {
+            if let Err(e) = input.state.borrow_mut().end_viewport_gizmo() {
+                eprintln!("viewport gizmo release: {e}");
             }
             changed.update(|n| *n = n.wrapping_add(1));
             return;
@@ -1205,7 +1203,7 @@ pub(super) fn viewport(
         // Ignore `on_press_up` while a drag or gizmo interaction is active; `on_mouse_up`
         // handles the real button release.
         if drag_active.get()
-            || press_up_state.borrow().joint_drag_active()
+            || press_up_state.borrow().viewport_gizmo_active()
             || press_up_state.borrow().gizmo().drag.is_some()
         {
             return;
@@ -1311,6 +1309,7 @@ pub(super) fn viewport(
             paint = software_model(paint, &wb, vp, is_dark);
             paint = super::gizmo::paint(paint, &wb);
             paint = joint_gizmo::paint_software(paint, &wb);
+            paint = direct_gizmo::paint_software(paint, &wb);
             if size[0] > 0.
                 && size[1] > 0.
                 && !traced_software.replace(true)
@@ -1332,9 +1331,9 @@ pub(super) fn viewport(
         let tick = changed.get();
         let wb = marker_key_state.borrow();
         let has_patch = wb.review().pending.is_some();
-        let has_joint = joint_gizmo::active_joint(&wb).is_some();
+        let has_leader = direct_gizmo::has_active_leader(&wb);
         (
-            (has_patch || has_joint).then(|| (tick, camera_rev.get(), bounds.get())),
+            (has_patch || has_leader).then(|| (tick, camera_rev.get(), bounds.get())),
             marquee.get(),
             wb.dark,
         )
@@ -1369,16 +1368,7 @@ pub(super) fn viewport(
                 }
                 p = p.stroke().line_dash(&[]);
             }
-            if let Some(joint) = joint_gizmo::active_joint(&wb)
-                && let Some(leader) = joint_gizmo::leader_geometry(
-                    &joint,
-                    wb.session().view().camera(),
-                    vp,
-                    t.text_ui,
-                )
-            {
-                p = joint_gizmo::paint_leader(p, &leader, is_dark);
-            }
+            p = direct_gizmo::paint_all_leaders(p, &wb, vp, is_dark);
         }
         if let Some(([x, y], [u, v])) = marquee_rect {
             let t = crate::theme::tokens(is_dark);
@@ -1401,6 +1391,8 @@ pub(super) fn viewport(
     .bottom(px(0.))
     .pointer_events(PointerEvents::None);
     let joint_tag = joint_gizmo::tag_overlay(rt_caption_state.clone(), changed, camera_rev, bounds);
+    let direct_tag =
+        direct_gizmo::tag_overlay(rt_caption_state.clone(), changed, camera_rev, bounds);
     view()
         .flex_1()
         .relative()
@@ -1410,6 +1402,7 @@ pub(super) fn viewport(
         .child(gpu)
         .child(marker)
         .child(joint_tag)
+        .child(direct_tag)
         .child(
             view()
                 .absolute()

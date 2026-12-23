@@ -9,6 +9,7 @@ pub(in crate::shell_nsh) struct GizmoState {
     pub(in crate::shell_nsh) hover: Option<String>,
     pub(in crate::shell_nsh) drag: Option<GizmoDrag>,
     pub(in crate::shell_nsh) joint: crate::shell_nsh::viewport::joint_gizmo::JointGizmoState,
+    pub(in crate::shell_nsh) direct: crate::shell_nsh::viewport::direct_gizmo::DirectGizmoState,
     preview: Option<Vec<SceneEntity>>,
     generation: u64,
     revision: u64,
@@ -36,6 +37,11 @@ impl Workbench {
     }
     pub(in crate::shell_nsh) fn gizmo_generation(&self) -> u64 {
         self.gizmo().generation
+    }
+    pub(in crate::shell_nsh) fn set_direct_preview(&mut self, preview: Option<Vec<SceneEntity>>) {
+        let g = self.gizmo_mut();
+        g.preview = preview;
+        g.generation = g.generation.wrapping_add(1);
     }
     fn handles_for(&self, scene: &[SceneEntity]) -> Vec<GizmoHandle> {
         if self.sketch_open()
@@ -333,8 +339,11 @@ impl Workbench {
             tab.session.end_edit();
         }
         tab.gizmo.joint.hover = false;
+        let direct_drag = tab.gizmo.direct.drag.take();
+        tab.gizmo.direct.hover = false;
         let g = &mut tab.gizmo;
         let active = joint_drag.is_some()
+            | direct_drag.is_some()
             | g.drag.take().is_some()
             | g.inline.take().is_some()
             | g.preview.take().is_some();

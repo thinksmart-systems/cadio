@@ -371,3 +371,139 @@ pub fn rig() -> Assembly {
         "failed commit must restore pre-drag crank_deg=30.0, got {restored_val}"
     );
 }
+
+#[test]
+fn adaptive_context_rail_filters_by_selection_and_live_measurement_strip_updates() {
+    let mut a = Mounted::sized(Workbench::new(), 1440., 900.);
+    let id = a
+        .call(
+            "doc.create_body",
+            json!({"width": 40.0, "height": 30.0, "above": 5.0, "below": 1.0}),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Enter Focus mode with nothing selected: rail & measurement strip are absent.
+    a.click("workspace:focus");
+    assert!(a.state.borrow().focus_mode());
+    assert!(!a.has("focus:adaptive_rail"));
+    assert!(!a.has("focus:measurement_strip"));
+
+    // 1. Select Face: rail filters strictly to Face actions + live face measurement strip.
+    a.call("select.face", json!({"entity": id, "index": 0}))
+        .unwrap();
+    assert!(a.has("focus:adaptive_rail"));
+    assert!(a.has("focus:rail:extrude"));
+    assert!(a.has("focus:rail:offset"));
+    assert!(a.has("focus:rail:sketch"));
+    assert!(a.has("focus:rail:measure"));
+    assert!(a.has("focus:rail:ask_agent"));
+    assert!(!a.has("focus:rail:chamfer"));
+    assert!(!a.has("focus:rail:shell"));
+    assert!(a.has("focus:measurement_strip"));
+    assert!(a.text_count("1 face") > 0);
+    assert!(a.text_count("Push / Pull") > 0);
+
+    // 2. Select Edge: rail filters strictly to Edge actions + bidirectional hint in measurement strip.
+    {
+        let mut wb = a.state.borrow_mut();
+        let sel = wb.session_mut().view_mut().selection_mut();
+        sel.hover(Some(cadio_viewer::Pick {
+            entity: cadio_viewer::EntityId::new(&id),
+            kind: cadio_viewer::PickKind::Edge,
+            index: 0,
+            depth: 0.0,
+        }));
+        sel.click(false);
+    }
+    a.frame();
+    assert!(a.has("focus:adaptive_rail"));
+    assert!(a.has("focus:rail:fillet"));
+    assert!(a.has("focus:rail:chamfer"));
+    assert!(a.has("focus:rail:variable_fillet"));
+    assert!(a.has("focus:rail:measure"));
+    assert!(a.has("focus:rail:ask_agent"));
+    assert!(!a.has("focus:rail:extrude"));
+    assert!(!a.has("focus:rail:sketch"));
+    assert!(!a.has("focus:rail:shell"));
+    assert!(a.has("focus:measurement_strip"));
+    assert!(a.text_count("1 edge") > 0);
+    assert!(a.text_count("← Chamfer · Fillet →") > 0);
+
+    // 3. Select Body: rail filters strictly to Body actions + body volume/area readout.
+    a.call("select.entity", json!({"entity": id})).unwrap();
+    assert!(a.has("focus:adaptive_rail"));
+    assert!(a.has("focus:rail:move"));
+    assert!(a.has("focus:rail:fillet"));
+    assert!(a.has("focus:rail:shell"));
+    assert!(a.has("focus:rail:measure"));
+    assert!(a.has("focus:rail:ask_agent"));
+    assert!(!a.has("focus:rail:extrude"));
+    assert!(!a.has("focus:rail:chamfer"));
+    assert!(a.has("focus:measurement_strip"));
+    assert!(a.text_count("mm³") > 0);
+
+    // 4. Switching back to Pro hides the Focus Adaptive Context Rail while preserving selection.
+    a.click("workspace:pro");
+    assert!(!a.has("focus:adaptive_rail"));
+}
+
+#[test]
+fn focus_adaptive_rail_shortcuts_dispatch_contextual_actions() {
+    let mut a = Mounted::sized(Workbench::new(), 1440., 900.);
+    let id = a
+        .call(
+            "doc.create_body",
+            json!({"width": 40.0, "height": 30.0, "above": 5.0, "below": 1.0}),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.click("workspace:focus");
+
+    // Select Edge: pressing `c` must start Chamfer (NOT `doc.begin_cylinder`),
+    // and pressing `f` must open Fillet task (NOT `view.fit`).
+    {
+        let mut wb = a.state.borrow_mut();
+        let sel = wb.session_mut().view_mut().selection_mut();
+        sel.hover(Some(cadio_viewer::Pick {
+            entity: cadio_viewer::EntityId::new(&id),
+            kind: cadio_viewer::PickKind::Edge,
+            index: 0,
+            depth: 0.0,
+        }));
+        sel.click(false);
+    }
+    a.frame();
+
+    assert!(a.keyboard_chord("c"));
+    assert_eq!(
+        a.handle("context:action:apply").command.as_deref(),
+        Some("ui.begin_chamfer"),
+        "`c` with edge selected in Focus mode must start Chamfer, not cylinder"
+    );
+    assert!(a.state.borrow().session().pending().is_none());
+
+    // Escape chamfer, then press `f` -> Fillet task.
+    a.call("ui.escape", json!({})).unwrap();
+    assert!(a.keyboard_chord("f"));
+    assert_eq!(
+        a.handle("context:action:apply").command.as_deref(),
+        Some("ui.task_commit"),
+        "`f` with edge selected in Focus mode must start Fillet task, not view.fit"
+    );
+
+    // Cancel task, select Face, press `e` -> Push / Pull.
+    a.call("ui.task_cancel", json!({})).unwrap();
+    a.call("select.face", json!({"entity": id, "index": 0}))
+        .unwrap();
+    assert!(a.keyboard_chord("e"));
+    assert_eq!(
+        a.handle("context:action:apply").command.as_deref(),
+        Some("ui.begin_push_pull"),
+        "`e` with face selected in Focus mode must start Push/Pull"
+    );
+}
