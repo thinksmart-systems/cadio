@@ -25,6 +25,7 @@ mod alan_bar;
 mod controls;
 mod design;
 mod drawing;
+pub mod ely;
 mod gizmo;
 pub use controls::workbench;
 mod hud;
@@ -56,7 +57,7 @@ pub fn native_workbench(
     state: Rc<RefCell<state::Workbench>>,
     changed: Signal<u64>,
 ) -> impl IntoElement {
-    crate::theme::nsh::apply_default();
+    ely::install_cadio_ely_theme();
     let sdk_bridge = nsh_ui_sdk::use_live_agent_bridge().with_actor(cadio_agent_actor());
     let presence = nsh_ui_sdk::use_agent_presence();
     state.borrow_mut().attach_sdk_bridge(sdk_bridge.clone());

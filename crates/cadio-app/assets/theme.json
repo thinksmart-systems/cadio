@@ -35,7 +35,20 @@
       "cadio-accent-soft": "#ffe4d8",
       "cadio-accent-ink": "#a72e09",
       "cadio-warning": "#923700",
-      "cadio-ok": "#216750"
+      "cadio-ok": "#216750",
+      "chart-1": "#ff491c",
+      "chart-2": "#181917",
+      "chart-3": "#565852",
+      "chart-4": "#666861",
+      "chart-5": "#216750",
+      "ely-led-off": "#d7d6cf",
+      "ely-inverse": "#181917",
+      "ely-inverse-foreground": "#fcfbf7",
+      "ely-inverse-accent": "#ff491c",
+      "ely-inverse-line": "#393b37",
+      "ely-signal": "#216750",
+      "ely-disabled": "#666861",
+      "ely-hatch": "#666861"
     },
     "dark": {
       "background": "#181917",
@@ -69,7 +82,20 @@
       "cadio-accent-soft": "#572c1d",
       "cadio-accent-ink": "#ff9876",
       "cadio-warning": "#ffb677",
-      "cadio-ok": "#81c9ad"
+      "cadio-ok": "#81c9ad",
+      "chart-1": "#ff491c",
+      "chart-2": "#f5f4ed",
+      "chart-3": "#b0b2ad",
+      "chart-4": "#a4a69f",
+      "chart-5": "#81c9ad",
+      "ely-led-off": "#393b37",
+      "ely-inverse": "#181917",
+      "ely-inverse-foreground": "#f5f4ed",
+      "ely-inverse-accent": "#ff491c",
+      "ely-inverse-line": "#393b37",
+      "ely-signal": "#81c9ad",
+      "ely-disabled": "#a4a69f",
+      "ely-hatch": "#a4a69f"
     }
   }
 }
