@@ -563,7 +563,7 @@ impl Part {
                         self.refusal(
                             &feature.command,
                             feature,
-                            "a hollow sweep (`inner_radius`) requires a circular outer profile"
+                            "a hollow sweep (`inner_radius`) requires an origin-centered circular outer profile"
                                 .to_owned(),
                         )
                     })?;

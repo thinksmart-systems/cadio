@@ -297,8 +297,12 @@ pub fn sweep_hollow_tube(
     finish(body)
 }
 
-/// Return the radius if `profile` is a single closed circular loop (e.g. from `Profile::circle`
-/// or a 4-arc circular outline), otherwise `None`.
+/// Return the radius if `profile` is a single closed circular loop centred at the profile origin
+/// (e.g. from `Profile::circle` or an origin-centred 4-arc circular outline), otherwise `None`.
+///
+/// Non-origin-centred circular profiles return `None` because `sweep_hollow_tube` sweeps
+/// concentric circles centred on the spine curve; discarding a nonzero offset would silently shift
+/// the outer wall.
 pub fn circular_profile_radius(profile: &Profile) -> Option<f64> {
     if !profile.holes().is_empty() {
         return None;
@@ -331,7 +335,11 @@ pub fn circular_profile_radius(profile: &Profile) -> Option<f64> {
     if (total_sweep - TAU).abs() > 1e-5 {
         return None;
     }
-    found.map(|(_, r)| r)
+    let (centre, radius) = found?;
+    if centre.x.hypot(centre.y) > radius * 1e-6 {
+        return None;
+    }
+    Some(radius)
 }
 
 fn flip_sense(sense: Sense) -> Sense {

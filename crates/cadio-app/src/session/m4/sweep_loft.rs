@@ -359,7 +359,7 @@ fn execute_sweep(
         if let Some(inner_radius) = params.inner_radius {
             let outer_radius =
                 cadio_kernel::loft::circular_profile_radius(profile).ok_or_else(|| {
-                    "a hollow sweep (`inner_radius`) requires a circular outer profile".to_owned()
+                    "a hollow sweep (`inner_radius`) requires an origin-centered circular outer profile".to_owned()
                 })?;
             cadio_kernel::loft::sweep_hollow_tube(
                 outer_radius,

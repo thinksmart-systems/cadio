@@ -136,4 +136,41 @@ pub fn manifold() -> Part {
         (actual - expected_total).abs() / expected_total < 2e-2,
         "replayed hollow total volume {actual} vs {expected_total}"
     );
+
+    // Verify STEP export + reimport round-trip preserves the BREP_WITH_VOIDS hollow torus
+    // and hollow swept tube volumes.
+    let step = tmp.path("hollow.step");
+    let step_result = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":doc}},
+            {"id":"doc.export_step","params":{"path":step}},
+            {"id":"doc.new","params":{}},
+            {"id":"doc.import_assembly","params":{"path":step}},
+            {"id":"observe.report","params":{}}
+        ]),
+    );
+    let step_vol = step_result["steps"][4]["result"]["volume"]
+        .as_f64()
+        .expect("reimported STEP hollow total volume");
+    assert!(
+        (step_vol - expected_total).abs() / expected_total < 2e-2,
+        "STEP round-trip hollow total volume {step_vol} vs {expected_total}"
+    );
+}
+
+#[test]
+fn hollow_sweep_rejects_offset_circular_profile() {
+    let start = cadio_model::Point2::new(9.0, 0.0);
+    let offset_circle = cadio_model::Profile::from_segments(vec![cadio_model::Segment::Arc {
+        centre: cadio_model::Point2::new(5.0, 0.0),
+        radius: 4.0,
+        from: start,
+        to: start,
+        turn: cadio_model::Turn::Ccw,
+    }]);
+    assert!(
+        cadio_kernel::loft::circular_profile_radius(&offset_circle).is_none(),
+        "non-origin-centered circular profile must be rejected by circular_profile_radius"
+    );
 }

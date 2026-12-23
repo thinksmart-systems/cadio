@@ -9,7 +9,7 @@ use std::f64::consts::TAU;
 
 use cadio_model::{
     Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, Face, Loop, PCurve, Point2,
-    Point3, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
+    Point3, Sense, Shell, SolidBoundary, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
 };
 
 use crate::error::KernelError;
@@ -134,7 +134,8 @@ pub fn torus_tube(
     let mut vertices = Vec::with_capacity(2);
     let mut surfaces = Vec::with_capacity(2);
     let mut curves = Vec::with_capacity(4);
-    let outer_shell = build_torus_shell(
+    let owner = builder.id();
+    let mut outer_shell = build_torus_shell(
         &mut builder,
         origin,
         axis,
@@ -147,7 +148,8 @@ pub fn torus_tube(
         &mut surfaces,
         &mut curves,
     );
-    let inner_shell = build_torus_shell(
+    outer_shell.boundary = Some(SolidBoundary::Outer(owner));
+    let mut inner_shell = build_torus_shell(
         &mut builder,
         origin,
         axis,
@@ -160,6 +162,7 @@ pub fn torus_tube(
         &mut surfaces,
         &mut curves,
     );
+    inner_shell.boundary = Some(SolidBoundary::Void(owner));
     let body = Body {
         kind: BodyKind::Solid,
         id: builder.id(),
