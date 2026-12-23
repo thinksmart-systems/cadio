@@ -617,12 +617,24 @@ pub(in crate::shell_nsh) fn resolve_command(
                             });
                         }
                     } else if session.authored_rust_source().is_none() {
-                        return Ok(DirectCommandPlan {
+                        let row = crate::session::params::ParamRow {
                             command: "doc.set_params",
-                            params: json!({
-                                "id": feature_id,
-                                "params": { (owner.key): next_val },
-                            }),
+                            key: owner.key.to_owned(),
+                            label: owner.key.to_owned(),
+                            min: -500.0,
+                            max: 500.0,
+                            value: owner.base_value as f32,
+                            base: json!({ "id": feature_id }),
+                            value_key: owner.key.to_owned(),
+                            group: Some("params"),
+                            choices: None,
+                            word: None,
+                        };
+                        let (command, params) =
+                            crate::dimension_edit::resolve(session, &row, next_val as f32)?;
+                        return Ok(DirectCommandPlan {
+                            command,
+                            params,
                             status_note: None,
                         });
                     }

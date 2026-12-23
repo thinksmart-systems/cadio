@@ -680,3 +680,46 @@ pub fn shaft() -> Part {
     assert!(err.contains("Authored Rust source"));
     assert_eq!(wb.session().authored_rust_source(), Some(source));
 }
+
+#[test]
+fn bound_document_parameter_face_drag_updates_parameter_not_literal_override() {
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    wb.call("doc.set_parameter", json!({"name": "h", "expr": "5.0"}))
+        .expect("set parameter h");
+    let box_id = wb
+        .call(
+            "doc.create_body",
+            json!({"width": 30.0, "height": 20.0, "above": 5.0, "below": 1.0}),
+        )
+        .expect("create box")
+        .result["id"]
+        .as_str()
+        .expect("box id")
+        .to_owned();
+    let rec_id = wb
+        .session()
+        .program()
+        .last()
+        .expect("box record")
+        .id
+        .clone();
+    wb.call(
+        "doc.bind_parameter",
+        json!({"target": format!("{rec_id}.above"), "expr": "h"}),
+    )
+    .expect("bind above to h");
+
+    let top_idx = find_top_face_index(&wb, &box_id);
+    wb.call("select.face", json!({"entity": box_id, "index": top_idx}))
+        .expect("select top face");
+
+    let target = active_target(&wb).expect("active face target");
+    let plan = resolve_command(wb.session(), &target, 3.0).expect("resolve bound face drag");
+    assert_eq!(
+        plan.command, "doc.set_parameter",
+        "bound face drag must update driving parameter `h`, not overwrite with doc.set_params"
+    );
+    assert_eq!(plan.params["name"], "h");
+    assert_eq!(plan.params["expr"], "8");
+}
