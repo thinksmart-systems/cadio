@@ -11,7 +11,7 @@ use serde_json::json;
 use crate::agent::{Host, Request};
 use motion::{MotionCheckSpec, parse_motion_check_spec, run_motion_checks};
 
-mod gif;
+pub(crate) mod gif;
 mod motion;
 mod render;
 

@@ -1,7 +1,7 @@
 //! Animated GIF89a encoding for `cadio eval --animate-gif`.
 
 /// Decode a sequence of PNG frames and encode them as a looping GIF89a animation.
-pub(super) fn encode_png_frames_to_gif(
+pub(crate) fn encode_png_frames_to_gif(
     png_frames: &[Vec<u8>],
     fps: u16,
 ) -> Result<Vec<u8>, String> {

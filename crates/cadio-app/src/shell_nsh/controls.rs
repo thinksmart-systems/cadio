@@ -1386,6 +1386,7 @@ pub(super) fn workbench_with_camera(
         )
         .child(bindings)
         .child(ribbon::menu_overlay(w))
+        .child(super::share::popover_overlay(w))
 }
 
 mod documents;
