@@ -302,3 +302,42 @@ fn print_preview_refreshes_cache_highlights_and_section_plane_when_body_edited_w
         "section offset should have shifted from {offset_initial} to {offset_after}"
     );
 }
+
+#[test]
+fn print_preview_exits_cleanly_when_manual_view_section_is_invoked() {
+    let mut w = Workbench::new();
+    w.call(
+        "doc.create_body",
+        json!({ "width": 16.0, "height": 12.0, "above": 10.0, "below": 2.0 }),
+    )
+    .unwrap();
+
+    w.call(
+        "ui.print_preview",
+        json!({ "enabled": true, "playing": true, "build_axis": "z", "progress": 0.4 }),
+    )
+    .unwrap();
+    assert!(w.print_preview_info().enabled);
+    assert!(w.print_preview_info().playing);
+
+    // Invoking `view.section` manually while print preview is active exits print preview cleanly
+    // and keeps the user's manual section plane intact.
+    w.call(
+        "view.section",
+        json!({ "enabled": true, "axis": "y", "offset": 2.25, "flip": true }),
+    )
+    .unwrap();
+    let info = w.print_preview_info();
+    assert!(!info.enabled);
+    assert!(!info.playing);
+    assert!(w.print_preview_highlights().is_empty());
+    assert_eq!(
+        w.session().view().section(),
+        SectionPlane {
+            enabled: true,
+            axis: SectionAxis::Y,
+            offset: 2.25,
+            flip: true,
+        }
+    );
+}

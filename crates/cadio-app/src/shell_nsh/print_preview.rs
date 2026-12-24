@@ -168,6 +168,19 @@ impl PrintPreviewState {
         })
     }
 
+    /// Keep print preview coherent after a workbench command: manual `view.section` exits
+    /// print preview cleanly (preserving the user's manual section plane), while other edits
+    /// refresh cached overhangs and re-apply the sweep plane.
+    pub(super) fn on_command(&mut self, id: &str, ok: bool, session: &mut Session) {
+        if ok && id == "view.section" {
+            self.enabled = false;
+            self.playing = false;
+            self.saved_section = None;
+        } else {
+            self.sync(session);
+        }
+    }
+
     /// Refresh cached overhang evaluation and re-apply the live section plane when preview is
     /// enabled and the document or scene changed since the last evaluation.
     pub(super) fn sync(&mut self, session: &mut Session) {
