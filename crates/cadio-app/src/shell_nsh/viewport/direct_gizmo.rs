@@ -88,6 +88,7 @@ pub(in crate::shell_nsh) enum DirectKind {
     Callout {
         origin: Vec3,
         label: String,
+        normal: Option<Vec3>,
     },
 }
 
@@ -104,7 +105,7 @@ impl DirectKind {
         match self {
             Self::FacePushPull { normal, .. } => *normal,
             Self::EdgeBlend { axis, .. } => *axis,
-            Self::Callout { .. } => Vec3::new(0.0, 0.0, 1.0),
+            Self::Callout { normal, .. } => normal.unwrap_or(Vec3::new(0.0, 0.0, 1.0)),
         }
     }
 
@@ -847,7 +848,25 @@ pub(in crate::shell_nsh) fn primitives(wb: &Workbench) -> Vec<gpu::GizmoPrimitiv
                 });
             }
         }
-        DirectKind::Callout { .. } => return Vec::new(),
+        DirectKind::Callout {
+            normal: Some(_), ..
+        } => {
+            out.push(gpu::GizmoPrimitive {
+                kind: gpu::GizmoMeshKind::Arrow {
+                    origin: center,
+                    axis: dir,
+                    length: FACE_ARROW_PX * wpp,
+                    shaft_radius,
+                    head_length,
+                    head_radius,
+                    anchor_radius: 0.0,
+                },
+                colour,
+                active,
+                hovered,
+            });
+        }
+        DirectKind::Callout { normal: None, .. } => return Vec::new(),
     }
     out
 }

@@ -11,8 +11,8 @@ fn default_launch_opens_in_focus_mode_with_swiss_chrome_and_working_press_contra
         "viewport:nav must not mount under Agent Bar in Focus mode"
     );
     assert!(
-        !a.has("viewport:compass"),
-        "RGB compass cube must be hidden in Focus mode"
+        a.has("viewport:compass"),
+        "3D orientation compass must be visible in Focus mode"
     );
     assert!(
         !a.has("workspace:system"),
