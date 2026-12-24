@@ -410,28 +410,19 @@ fn check_assembly_print_clearance(
     tolerance: Tolerance,
     findings: &mut Vec<LintFinding>,
 ) {
-    let min_clearance = process.min_clearance_mm();
     for i in 0..placed_bodies.len() {
         for j in (i + 1)..placed_bodies.len() {
             let (id_a, body_a) = &placed_bodies[i];
             let (id_b, body_b) = &placed_bodies[j];
-            if let Ok(gap) =
-                cadio_kernel::gap::bodies_gap(body_a.as_ref(), body_b.as_ref(), tolerance)
-                && gap.distance + tolerance.linear() < min_clearance
-            {
-                findings.push(LintFinding {
-                    code: "print_clearance_violation".to_owned(),
-                    severity: "error".to_owned(),
-                    message: format!(
-                        "bodies `{id_a}` and `{id_b}` clearance {:.3} mm is below {} minimum {:.2} mm",
-                        gap.distance,
-                        process.as_str(),
-                        min_clearance
-                    ),
-                    bodies: vec![id_a.clone(), id_b.clone()],
-                    value: Some(gap.distance),
-                });
-            }
+            check_pair_print_clearance(
+                id_a,
+                body_a.as_ref(),
+                id_b,
+                body_b.as_ref(),
+                process,
+                tolerance,
+                findings,
+            );
         }
     }
 }
@@ -443,28 +434,60 @@ fn check_part_print_clearance(
     tolerance: Tolerance,
     findings: &mut Vec<LintFinding>,
 ) {
-    let min_clearance = process.min_clearance_mm();
     for (own_id, own_body) in targets {
         for (other_id, other_body) in all_bodies {
             if other_id == own_id {
                 continue;
             }
-            if let Ok(gap) = cadio_kernel::gap::bodies_gap(own_body, other_body.as_ref(), tolerance)
-                && gap.distance + tolerance.linear() < min_clearance
-            {
-                findings.push(LintFinding {
-                    code: "print_clearance_violation".to_owned(),
-                    severity: "error".to_owned(),
-                    message: format!(
-                        "bodies `{own_id}` and `{other_id}` clearance {:.3} mm is below {} minimum {:.2} mm",
-                        gap.distance,
-                        process.as_str(),
-                        min_clearance
-                    ),
-                    bodies: vec![own_id.clone(), other_id.clone()],
-                    value: Some(gap.distance),
-                });
-            }
+            check_pair_print_clearance(
+                own_id,
+                own_body,
+                other_id,
+                other_body.as_ref(),
+                process,
+                tolerance,
+                findings,
+            );
+        }
+    }
+}
+
+fn check_pair_print_clearance(
+    id_a: &str,
+    body_a: &Body,
+    id_b: &str,
+    body_b: &Body,
+    process: Process,
+    tolerance: Tolerance,
+    findings: &mut Vec<LintFinding>,
+) {
+    let min_clearance = process.min_clearance_mm();
+    match cadio_kernel::gap::bodies_gap(body_a, body_b, tolerance) {
+        Ok(gap) if gap.distance + tolerance.linear() < min_clearance => {
+            findings.push(LintFinding {
+                code: "print_clearance_violation".to_owned(),
+                severity: "error".to_owned(),
+                message: format!(
+                    "bodies `{id_a}` and `{id_b}` clearance {:.3} mm is below {} minimum {:.2} mm",
+                    gap.distance,
+                    process.as_str(),
+                    min_clearance
+                ),
+                bodies: vec![id_a.to_owned(), id_b.to_owned()],
+                value: Some(gap.distance),
+            });
+        }
+        Ok(_) => {}
+        Err(err) => {
+            findings.push(LintFinding {
+                code: "dfm_check_unsupported".to_owned(),
+                severity: "warning".to_owned(),
+                message: format!(
+                    "bodies `{id_a}` and `{id_b}` print clearance check refused: {err}"
+                ),
+                bodies: vec![id_a.to_owned(), id_b.to_owned()],
+                value: None,
+            });
         }
     }
 }
@@ -491,5 +514,51 @@ fn parse_process_str(raw: &str) -> Result<Process, CommandError> {
         _ => Err(CommandError::InvalidParams(format!(
             "`print_process` expects one of fdm, sla, sls; got `{raw}`"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadio_kernel::Limit;
+    use cadio_kernel::extrude::extrude;
+    use cadio_model::{BodyKind, Profile};
+
+    #[test]
+    fn refused_print_clearance_emits_dfm_check_unsupported_finding() {
+        let tol = Tolerance::default();
+        let solid = extrude(
+            &Profile::rectangle(10.0, 10.0),
+            Limit::offset(5.0),
+            Limit::offset(5.0),
+            tol,
+        )
+        .expect("solid box");
+        let mut empty = solid.clone();
+        empty.kind = BodyKind::Wire;
+        empty.shells.clear();
+
+        let placed = vec![
+            ("solid".to_owned(), Cow::Borrowed(&solid)),
+            ("wire".to_owned(), Cow::Borrowed(&empty)),
+        ];
+
+        let mut asm_findings = Vec::new();
+        check_assembly_print_clearance(&placed, Process::Fdm, tol, &mut asm_findings);
+        assert_eq!(asm_findings.len(), 1);
+        assert_eq!(asm_findings[0].code, "dfm_check_unsupported");
+        assert!(is_dfm_finding_code(&asm_findings[0].code));
+
+        let mut part_findings = Vec::new();
+        check_part_print_clearance(
+            &[("solid".to_owned(), &solid)],
+            &placed,
+            Process::Fdm,
+            tol,
+            &mut part_findings,
+        );
+        assert_eq!(part_findings.len(), 1);
+        assert_eq!(part_findings[0].code, "dfm_check_unsupported");
+        assert!(is_dfm_finding_code(&part_findings[0].code));
     }
 }
