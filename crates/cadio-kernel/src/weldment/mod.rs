@@ -11,8 +11,13 @@ mod shell_utils;
 mod trim;
 
 pub use cope::cope_member_to_body;
-pub use measure::measure_cut_member;
-pub use trim::{miter_bisecting_plane, trim_member_butt, trim_member_miter, trim_miter_pair};
+pub use measure::{canonicalize_cut_treatments, measure_cut_member, profile_preserves_transform};
+pub use trim::{
+    build_weld_member_body, gusset_plate_spec, infer_butt_plane, infer_cope_keep_anchor,
+    infer_member_keep_anchor, infer_miter_pair_anchors, infer_profile_spec, member_local_frame,
+    miter_bisecting_plane, rect_plate_spec, required_miter_stock_extensions, trim_member_butt,
+    trim_member_butt_to_body, trim_member_miter, trim_miter_pair, trim_miter_pair_from_members,
+};
 
 /// Canonical end-treatment classification for one end of a cut structural member.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,6 +42,15 @@ pub enum EndTreatment {
         intersection_angle_deg: f64,
         /// Canonical unit direction of the primary member's axis.
         axis: [f64; 3],
+        /// Reference origin on the mating primary axis/center (for lateral offset grouping).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_origin: Option<[f64; 3]>,
+        /// Major radius in millimetres when coping against a toroidal primary member.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_torus_major_radius_mm: Option<f64>,
+        /// Unit symmetry axis (bend normal) of the toroidal primary member, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_torus_normal: Option<[f64; 3]>,
     },
 }
 

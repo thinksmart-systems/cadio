@@ -229,6 +229,8 @@ impl Session {
             drawing_sheets: evaluated.drawing_sheets,
             custom_features: evaluated.custom_features,
             entity_materials: evaluated.entity_materials,
+            weld_callouts: evaluated.weld_callouts,
+            weld_butt_ends: evaluated.weld_butt_ends,
         };
         self.apply_document_state(document, evaluated.program, *evaluated.brep_scope);
     }

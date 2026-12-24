@@ -955,6 +955,7 @@ pub(super) fn replay_traced(
 ) -> Result<(Session, Vec<cadio_model::Record>), ProgramError> {
     validate(registry, document)?;
     let mut resolved = resolve_document(document)?;
+    super::weldment::precompute_miter_extensions(&mut resolved.document);
     let ui = UiSnapshot::default();
     let mut session = prepare_replay_session(&resolved.document);
     session.primitives = primitives;

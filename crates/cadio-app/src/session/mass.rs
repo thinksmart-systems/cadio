@@ -148,6 +148,11 @@ impl super::BomRow {
             source_configuration: link.and_then(|link| link.configuration),
             part_label: (!label.is_empty() && label.rsplit('/').next() != Some(part.id.as_str()))
                 .then(|| part.name.clone()),
+            profile: None,
+            cut_length_mm: None,
+            start_treatment: None,
+            end_treatment: None,
+            mass_g: None,
         }
     }
 }

@@ -53,6 +53,7 @@ pub mod program;
 pub(crate) mod projection;
 pub mod rebuild;
 pub mod sketch_constraints;
+pub mod weldment;
 
 pub use builtin::builtin;
 pub use command::{
@@ -612,6 +613,37 @@ impl Placement {
         }
         std::borrow::Cow::Owned(placed)
     }
+
+    /// Invert `apply_body`, transforming a world-frame `Body` back into this placement's local frame.
+    pub fn unapply_body<'a>(
+        &self,
+        body: &'a cadio_model::Body,
+    ) -> std::borrow::Cow<'a, cadio_model::Body> {
+        let occ = self.to_occurrence_placement();
+        if occ.x == 0.0
+            && occ.y == 0.0
+            && occ.z == 0.0
+            && occ.spin == 0.0
+            && occ.tilt == 0.0
+            && occ.roll == 0.0
+        {
+            return std::borrow::Cow::Borrowed(body);
+        }
+        let mut local = body.clone();
+        if occ.x != 0.0 || occ.y != 0.0 || occ.z != 0.0 {
+            local = local.translated([-occ.x, -occ.y, -occ.z]);
+        }
+        if occ.roll != 0.0 {
+            local = local.rotated_about(cadio_model::Axis::Y, -occ.roll);
+        }
+        if occ.tilt != 0.0 {
+            local = local.rotated_about(cadio_model::Axis::X, -occ.tilt);
+        }
+        if occ.spin != 0.0 {
+            local = local.rotated_about(cadio_model::Axis::Z, -occ.spin);
+        }
+        std::borrow::Cow::Owned(local)
+    }
 }
 
 /// A part seen in a position, as the model states it.
@@ -647,6 +679,21 @@ pub struct BomRow {
     /// The label the part carries where it is defined, when that is not its row name here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_label: Option<String>,
+    /// Structural profile designation for weldment cut-list rows (e.g. `"SHS 40x40x3"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Cut length in millimetres for weldment cut-list rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_length_mm: Option<f64>,
+    /// Canonical start end-treatment for weldment cut-list rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_treatment: Option<String>,
+    /// Canonical end end-treatment for weldment cut-list rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_treatment: Option<String>,
+    /// Computed mass in grams for weldment cut-list rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_g: Option<f64>,
 }
 
 /// The command and parameters a feature is rebuilt from.
@@ -816,6 +863,10 @@ struct Document {
     custom_features: Vec<cadio_model::CustomFeatureInstance>,
     /// Persisted per-entity material assignments (entity id -> preset or loaded pack name).
     entity_materials: std::collections::BTreeMap<String, String>,
+    /// Persisted semantic weld callouts (AWS A2.4 / ISO 2553).
+    weld_callouts: Vec<cadio_model::WeldCallout>,
+    /// Tracks which ends `(start_is_butt, end_is_butt)` of a structural member were butt-trimmed.
+    weld_butt_ends: std::collections::BTreeMap<String, (bool, bool)>,
 }
 
 impl Default for Document {
@@ -847,6 +898,8 @@ impl Default for Document {
             drawing_sheets: std::collections::BTreeMap::new(),
             custom_features: Vec::new(),
             entity_materials: std::collections::BTreeMap::new(),
+            weld_callouts: Vec::new(),
+            weld_butt_ends: std::collections::BTreeMap::new(),
         }
     }
 }

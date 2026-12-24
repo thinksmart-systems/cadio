@@ -96,6 +96,14 @@ pub const CONCATENATE_SURFACES: &str = "doc.concatenate_surfaces";
 pub const FILL_N_SIDED: &str = "doc.fill_n_sided";
 /// Decompose mixed bodies into disjoint cellular regions and selectively retain cells.
 pub const PARTITION: &str = "doc.partition";
+/// A straight structural weldment member extruded along a 3D centerline.
+pub const WELD_MEMBER: &str = "doc.weld_member";
+/// Planar miter or butt trim of a structural weldment member.
+pub const TRIM_MEMBER: &str = "doc.trim_member";
+/// Exact B-Rep saddle coping of a secondary structural member against a curved primary member.
+pub const COPE_MEMBER: &str = "doc.cope_member";
+/// Standards-based weld symbol callout (AWS A2.4 / ISO 2553) attached to weldment bodies.
+pub const WELD_CALLOUT: &str = "doc.weld_callout";
 
 /// A named production drawing sheet stated on the document.
 pub const CREATE_DRAWING_SHEET: &str = "doc.create_drawing_sheet";
@@ -118,6 +126,7 @@ mod direct;
 mod drawing;
 mod features;
 mod validation;
+mod weldment;
 
 pub use assembly::{
     DragDofParams, FitParams, ImportSubassemblyParams, LinkComponentParams, MateParams,
@@ -151,6 +160,9 @@ use validation::{
     validate_extrude_to_limit, validate_fill_n_sided, validate_fillet_tritangent,
     validate_fillet_variable, validate_heal, validate_loft, validate_move_faces,
     validate_offset_faces, validate_replace_face, validate_sweep,
+};
+pub use weldment::{
+    CopeMemberParams, TrimMemberKind, TrimMemberParams, WeldMemberParams, validate_weld_callout,
 };
 
 /// The names this vocabulary states, which the registry is checked against.

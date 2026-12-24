@@ -46,6 +46,7 @@ mod primitive_methods;
 mod selector_methods;
 mod sketch_methods;
 mod tracked;
+mod weldment_methods;
 use arguments::{
     TrackedSweepSpine, check_arity, clean_zero, expect_arc_target, expect_axis, expect_bool,
     expect_defeature_mode, expect_direction_ref, expect_f64_list, expect_f64_pair_list,
@@ -73,6 +74,7 @@ use tracked::{
     TrackedReplaceSurface, TrackedSketch, TrackedSweepCurve, TrackedSweepOptions, TrackedSweepPath,
     push_scalar_field, push_vec3_fields,
 };
+use weldment_methods::{ActiveWeldmentBuilder, TrackedWeldment};
 mod source_text;
 use source_text::{SourceIndex, fmt_rust_float};
 pub use source_text::{rewrite_ast_binding, rewrite_param_literal};
@@ -324,6 +326,7 @@ pub(crate) fn evaluate_source(
             if is_pub {
                 match classify_return_type(&item_fn.sig.output, &index)? {
                     FnReturnKind::Part => part_fns.push(item_fn),
+                    FnReturnKind::Weldment => part_fns.push(item_fn),
                     FnReturnKind::Assembly | FnReturnKind::ResultAssembly => {
                         assembly_fns.push(item_fn);
                     }
@@ -333,7 +336,7 @@ pub(crate) fn evaluate_source(
                 && let Ok(kind) = classify_return_type(&item_fn.sig.output, &index)
             {
                 match kind {
-                    FnReturnKind::Part => part_fns.push(item_fn),
+                    FnReturnKind::Part | FnReturnKind::Weldment => part_fns.push(item_fn),
                     FnReturnKind::Assembly | FnReturnKind::ResultAssembly => {
                         assembly_fns.push(item_fn);
                     }
@@ -716,6 +719,13 @@ enum Value {
     Process(Process),
     Part(TrackedPart),
     Assembly(TrackedAssembly),
+    Weldment(TrackedWeldment),
+    WeldmentBuilderRef(usize),
+    MemberRef(String),
+    JointKind(crate::weldment::JointKind),
+    WeldStandard(cadio_model::WeldStandard),
+    WeldKind(cadio_model::WeldKind),
+    WeldCallout(weldment_methods::TrackedWeldCallout),
     ConstraintBuilderRef,
     DefaultMarker,
 }
@@ -737,6 +747,7 @@ struct EvalCtx<'a> {
     active_constraints: Option<Vec<TrackedConstraint>>,
     active_part_builders: Vec<Option<TrackedPart>>,
     active_assembly_builders: Vec<ActiveAssemblyBuilder>,
+    active_weldment_builders: Vec<Option<ActiveWeldmentBuilder>>,
     part_fn_to_name: BTreeMap<String, String>,
     user_structs: BTreeMap<String, UserStructDef>,
     helper_fns: BTreeMap<String, syn::ItemFn>,
@@ -747,6 +758,7 @@ struct EvalCtx<'a> {
     current_fn: String,
     parts: Vec<TrackedPart>,
     assemblies: Vec<TrackedAssembly>,
+    weldments: Vec<TrackedWeldment>,
 }
 
 impl<'a> EvalCtx<'a> {
@@ -760,6 +772,7 @@ impl<'a> EvalCtx<'a> {
             active_constraints: None,
             active_part_builders: Vec::new(),
             active_assembly_builders: Vec::new(),
+            active_weldment_builders: Vec::new(),
             part_fn_to_name: BTreeMap::new(),
             user_structs: BTreeMap::new(),
             helper_fns: BTreeMap::new(),
@@ -770,6 +783,7 @@ impl<'a> EvalCtx<'a> {
             current_fn: String::new(),
             parts: Vec::new(),
             assemblies: Vec::new(),
+            weldments: Vec::new(),
         }
     }
 
@@ -1031,6 +1045,18 @@ impl<'a> EvalCtx<'a> {
             (FnReturnKind::Assembly | FnReturnKind::ResultAssembly, Value::Assembly(asm)) => {
                 self.assemblies.push(asm);
             }
+            (FnReturnKind::Weldment, Value::Weldment(weldment)) => {
+                self.weldments.push(weldment);
+            }
+            (FnReturnKind::Weldment, _) => {
+                return Err(self.source.err(
+                    func.block.span(),
+                    format!(
+                        "function `{}` must evaluate to a `Weldment`",
+                        func.sig.ident
+                    ),
+                ));
+            }
             (FnReturnKind::Part, _) => {
                 return Err(self.source.err(
                     func.block.span(),
@@ -1281,6 +1307,7 @@ enum FnReturnKind {
     Part,
     Assembly,
     ResultAssembly,
+    Weldment,
 }
 
 fn classify_return_type(
@@ -1301,6 +1328,7 @@ fn classify_return_type(
     };
     match last.ident.to_string().as_str() {
         "Part" => Ok(FnReturnKind::Part),
+        "Weldment" => Ok(FnReturnKind::Weldment),
         "Assembly" => Ok(FnReturnKind::Assembly),
         "Result" => {
             if let syn::PathArguments::AngleBracketed(args) = &last.arguments

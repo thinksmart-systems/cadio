@@ -503,9 +503,37 @@ impl Session {
     /// come in the order the definitions are first placed, which is a stable order.
     pub fn bom(&self) -> Vec<BomRow> {
         let mut rows: Vec<(&Feature, i64)> = Vec::new();
-        // An occurrence that another occurrence names as its definition is inside an assembly:
-        // its parts are counted through the parent, so counting it here too would count them
-        // twice.
+        let (counts, _) = self.leaf_occurrence_counts();
+        for feature in self.computed_features().iter().filter(|f| !f.suppressed) {
+            if let Some(&quantity) = counts.get(&feature.id) {
+                rows.push((feature, quantity));
+            }
+        }
+        let mut out: Vec<BomRow> = rows
+            .into_iter()
+            .filter(|(part, _)| {
+                !part
+                    .recipe
+                    .as_ref()
+                    .is_some_and(|r| r.command == cadio_model::commands::WELD_MEMBER)
+            })
+            .map(|(part, quantity)| BomRow::of(part, quantity, self.unit()))
+            .collect();
+        out.extend(self.weldment_bom_rows());
+        out
+    }
+
+    /// Return `(active_counts, referenced_definitions)` mapping each leaf definition `feature.id`
+    /// to its active placed occurrence multiplicity and the set of all leaf definitions referenced
+    /// by at least one occurrence (even when all its occurrences are suppressed).
+    pub(super) fn leaf_occurrence_counts(
+        &self,
+    ) -> (
+        std::collections::BTreeMap<String, i64>,
+        std::collections::BTreeSet<String>,
+    ) {
+        let mut counts = std::collections::BTreeMap::new();
+        let mut referenced = std::collections::BTreeSet::new();
         let contained: Vec<String> = self
             .document
             .features
@@ -513,25 +541,21 @@ impl Session {
             .filter_map(|feature| feature.occurrence())
             .map(|occurrence| occurrence.definition)
             .collect();
-        // A suppressed occurrence is not in the model, so it is not in the bill either.
         for feature in self
             .computed_features()
             .iter()
-            .filter(|feature| !feature.suppressed && !contained.contains(&feature.id))
+            .filter(|feature| !contained.contains(&feature.id))
         {
             let Some(occurrence) = feature.occurrence() else {
                 continue;
             };
-            // An occurrence may name an assembly, so the bill resolves the chain down to the
-            // parts that carry a body and multiplies the counts on the way: two sub-assemblies
-            // of three parts each are six parts, on one line.
+            let is_active = !feature.suppressed;
             let mut quantity = occurrence.count();
             let mut current = occurrence.definition.clone();
             let mut guard = 0;
             loop {
                 guard += 1;
                 if guard > 64 {
-                    // Cycles are refused where they are made; this is the belt to that brace.
                     break;
                 }
                 let Some(definition) = self
@@ -549,9 +573,9 @@ impl Session {
                     }
                     None => {
                         if !definition.suppressed {
-                            match rows.iter_mut().find(|(part, _)| part.id == definition.id) {
-                                Some((_, count)) => *count += quantity,
-                                None => rows.push((definition, quantity)),
+                            referenced.insert(definition.id.clone());
+                            if is_active {
+                                *counts.entry(definition.id.clone()).or_insert(0) += quantity;
                             }
                         }
                         break;
@@ -559,9 +583,7 @@ impl Session {
                 }
             }
         }
-        rows.into_iter()
-            .map(|(part, quantity)| BomRow::of(part, quantity, self.unit()))
-            .collect()
+        (counts, referenced)
     }
 
     /// The chain of definitions starting at `definition`, ending at the first part that has a

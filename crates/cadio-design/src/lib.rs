@@ -33,6 +33,7 @@ pub mod sketch;
 pub mod source;
 pub mod stdlib;
 pub mod unit;
+pub mod weldment;
 
 pub use anchor::{Anchor, Axis, IntoAxisDir, IntoModelAxis, IntoOriginMm};
 pub use assembly::{Assembly, BomRow, Fit, Mate, Occurrence};
@@ -48,7 +49,7 @@ pub use cadio_model::commands::{
 };
 pub use cadio_model::{
     AssemblyMate, EdgeSelector, FaceSelector, MateDofKind, MateError, MateKind, SolvedMateTree,
-    SurfaceKindFilter, TopologyAnchor,
+    SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,
 };
 pub use config::{
     Configuration, ConfigurationBomRow, ConfigurationError, ConfigurationExport,
@@ -97,6 +98,7 @@ pub use unit::{
     Angle, AngleExt, Centimetre, Inch, IntoDeg, Length, LengthExt, Metre, Millimetre, Unit,
     centimetres, deg, inches, metres, mm, rad,
 };
+pub use weldment::{JointKind, MemberRef, Weldment, WeldmentBuilder};
 
 /// Ergonomic imports for authoring `cadio-design` parts and assemblies.
 pub mod prelude {
@@ -116,9 +118,10 @@ pub mod prelude {
     pub use crate::unit::{
         Angle, AngleExt, IntoDeg, Length, LengthExt, centimetres, deg, inches, metres, mm, rad,
     };
+    pub use crate::weldment::{JointKind, MemberRef, Weldment, WeldmentBuilder};
     pub use cadio_exchange::ProfileImportReport;
     pub use cadio_model::commands::SweepCurve;
-    pub use cadio_model::{MateKind, TopologyAnchor};
+    pub use cadio_model::{MateKind, TopologyAnchor, WeldCallout, WeldKind, WeldStandard};
 }
 
 use cadio_model::{Document, DocumentId, Record};

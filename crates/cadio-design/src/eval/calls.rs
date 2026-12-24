@@ -19,6 +19,12 @@ impl EvalCtx<'_> {
         }
         if matches!(
             fn_name.as_str(),
+            "Weldment::build" | "cadio_design::Weldment::build"
+        ) {
+            return self.eval_weldment_build(c);
+        }
+        if matches!(
+            fn_name.as_str(),
             "Assembly::build"
                 | "cadio_design::Assembly::build"
                 | "Assembly::try_build"
@@ -1046,7 +1052,12 @@ impl EvalCtx<'_> {
         })))
     }
 
-    fn ts_mul_const(&self, a: &TrackedScalar, factor: f64, line: usize) -> TrackedScalar {
+    pub(super) fn ts_mul_const(
+        &self,
+        a: &TrackedScalar,
+        factor: f64,
+        line: usize,
+    ) -> TrackedScalar {
         let model_expr = a
             .model_expr
             .as_deref()
@@ -1059,7 +1070,7 @@ impl EvalCtx<'_> {
         }
     }
 
-    fn ts_neg(&self, a: &TrackedScalar, line: usize) -> TrackedScalar {
+    pub(super) fn ts_neg(&self, a: &TrackedScalar, line: usize) -> TrackedScalar {
         let model_expr = a.model_expr.as_deref().map(|e| format!("-({e})"));
         TrackedScalar {
             value: clean_zero(-a.value),
@@ -1069,7 +1080,12 @@ impl EvalCtx<'_> {
         }
     }
 
-    fn ts_add(&self, a: &TrackedScalar, b: &TrackedScalar, line: usize) -> TrackedScalar {
+    pub(super) fn ts_add(
+        &self,
+        a: &TrackedScalar,
+        b: &TrackedScalar,
+        line: usize,
+    ) -> TrackedScalar {
         let model_expr = match (a.model_expr.as_deref(), b.model_expr.as_deref()) {
             (Some(la), Some(rb)) => Some(format!("(({la}) + ({rb}))")),
             _ => None,
@@ -1082,7 +1098,12 @@ impl EvalCtx<'_> {
         }
     }
 
-    fn ts_sub(&self, a: &TrackedScalar, b: &TrackedScalar, line: usize) -> TrackedScalar {
+    pub(super) fn ts_sub(
+        &self,
+        a: &TrackedScalar,
+        b: &TrackedScalar,
+        line: usize,
+    ) -> TrackedScalar {
         let model_expr = match (a.model_expr.as_deref(), b.model_expr.as_deref()) {
             (Some(la), Some(rb)) => Some(format!("(({la}) - ({rb}))")),
             _ => None,

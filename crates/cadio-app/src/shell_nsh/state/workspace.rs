@@ -1,6 +1,22 @@
 use super::*;
 use crate::workspace::{Mode, Sheet};
 
+#[derive(Default)]
+pub(in crate::shell_nsh) struct Panels {
+    pub source: bool,
+    pub source_draft: Option<String>,
+    pub bom: bool,
+    pub measure: bool,
+    pub details: bool,
+    pub navigation: bool,
+    pub fit_collapsed: bool,
+    pub blank_collapsed: bool,
+    pub dimension_focus: (u64, String),
+    pub marquee: bool,
+    pub explode: bool,
+    pub motor: bool,
+}
+
 impl Workbench {
     pub(in crate::shell_nsh) fn close_focus_popovers(&mut self) {
         self.ribbon_menu = None;

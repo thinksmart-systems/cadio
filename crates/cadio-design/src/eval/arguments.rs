@@ -271,7 +271,7 @@ pub(super) fn expect_str(
     source: &SourceIndex<'_>,
 ) -> Result<String, DslEvalError> {
     match val {
-        Value::Str(s) | Value::BodyRef(s) => Ok(s.clone()),
+        Value::Str(s) | Value::BodyRef(s) | Value::MemberRef(s) => Ok(s.clone()),
         Value::InstanceRef(inst) => Ok(inst.entity_id.clone()),
         other => Err(source.err(
             span,
@@ -980,6 +980,13 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::Part(_) => "Part",
         Value::Assembly(_) => "Assembly",
         Value::AssemblyBuilderRef(_) => "AssemblyBuilder",
+        Value::Weldment(_) => "Weldment",
+        Value::WeldmentBuilderRef(_) => "WeldmentBuilder",
+        Value::MemberRef(_) => "MemberRef",
+        Value::JointKind(_) => "JointKind",
+        Value::WeldStandard(_) => "WeldStandard",
+        Value::WeldKind(_) => "WeldKind",
+        Value::WeldCallout(_) => "WeldCallout",
         Value::InstanceRef(_) => "InstanceRef",
         Value::SubAssemblyRef(_) => "SubAssemblyRef",
         Value::PendingJoint(_) => "JointBuilder",

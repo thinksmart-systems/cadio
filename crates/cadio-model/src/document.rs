@@ -199,6 +199,9 @@ impl Record {
                     | commands::REMOVE_MATE
                     | commands::SET_MATE_VALUE
                     | commands::DRAG_DOF
+                    | commands::TRIM_MEMBER
+                    | commands::COPE_MEMBER
+                    | commands::WELD_CALLOUT
             )
     }
 

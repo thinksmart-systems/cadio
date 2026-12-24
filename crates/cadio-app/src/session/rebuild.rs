@@ -94,6 +94,8 @@ pub struct EvaluatedDocument {
     pub drawing_sheets: std::collections::BTreeMap<String, cadio_model::drawing::DrawingSheet>,
     pub custom_features: Vec<cadio_model::CustomFeatureInstance>,
     pub entity_materials: std::collections::BTreeMap<String, String>,
+    pub weld_callouts: Vec<cadio_model::WeldCallout>,
+    pub weld_butt_ends: std::collections::BTreeMap<String, (bool, bool)>,
 }
 
 impl EvaluatedDocument {
@@ -113,6 +115,8 @@ impl EvaluatedDocument {
             && self.drawing_sheets == live.drawing_sheets
             && self.custom_features == live.custom_features
             && self.entity_materials == live.entity_materials
+            && self.weld_callouts == live.weld_callouts
+            && self.weld_butt_ends == live.weld_butt_ends
             && self.feature_aliases == live.feature_aliases
             && self.features == live.features
     }
@@ -144,6 +148,8 @@ impl EvaluatedDocument {
             drawing_sheets: session.document.drawing_sheets,
             custom_features: session.document.custom_features,
             entity_materials: session.document.entity_materials,
+            weld_callouts: session.document.weld_callouts,
+            weld_butt_ends: session.document.weld_butt_ends,
         }
     }
 }

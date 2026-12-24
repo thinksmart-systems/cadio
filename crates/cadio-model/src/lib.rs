@@ -27,6 +27,7 @@ pub mod surface;
 pub mod tolerance;
 pub mod topology;
 pub mod transform;
+pub mod weldment;
 
 pub mod index;
 
@@ -75,3 +76,4 @@ pub use topology::{
     FaceId, Loop, Sense, Shell, SolidBoundary, SurfaceRef, Sweep, TopologyChange, TopologyJournal,
     Vertex, VertexId,
 };
+pub use weldment::{WeldCallout, WeldKind, WeldStandard};
