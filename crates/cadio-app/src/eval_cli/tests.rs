@@ -174,3 +174,74 @@ fn parse_strict_connectivity_flag() {
     assert!(strict.strict_interference);
     assert!(strict.strict_connectivity);
 }
+
+#[test]
+fn parse_and_execute_export_3mf_preserves_materials_and_volume() {
+    let parsed = parse_args(&s(&["model.rs", "--export-3mf", "out/part.3mf"]))
+        .expect("valid --export-3mf flag");
+    assert_eq!(parsed.export_3mf, Some(PathBuf::from("out/part.3mf")));
+
+    let dir = std::env::temp_dir().join(format!("cadio-eval-3mf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src_path = dir.join("two_parts.rs");
+    let out_3mf = dir.join("two_parts.3mf");
+
+    let dsl = r#"
+use cadio_design::prelude::*;
+
+pub fn red_block() -> Part {
+    Part::new("red_block")
+        .box_("body", 20.0, 10.0, 2.5, 2.5)
+        .material(Material::AnodizedRed)
+}
+
+pub fn brass_pin() -> Part {
+    Part::new("brass_pin")
+        .cylinder("body", 4.0, 10.0)
+        .material(Material::PolishedBrass)
+        .placed(Placement::at(30.0, 0.0, 0.0))
+}
+"#;
+    std::fs::write(&src_path, dsl).expect("write dsl");
+
+    let args = parse_args(&[
+        src_path.display().to_string(),
+        "--export-3mf".to_owned(),
+        out_3mf.display().to_string(),
+    ])
+    .expect("parse eval args");
+    let _report = execute(&args).expect("execute eval --export-3mf");
+
+    let model = cadio_exchange::read_3mf(&out_3mf).expect("read exported 3mf");
+    assert_eq!(model.objects.len(), 2);
+    assert_eq!(model.items.len(), 2);
+
+    let colors: Vec<[u8; 3]> = model
+        .objects
+        .iter()
+        .map(|obj| {
+            obj.color_srgb
+                .expect("material color preserved in <basematerials>")
+        })
+        .collect();
+    assert_ne!(
+        colors[0], colors[1],
+        "AnodizedRed and PolishedBrass must preserve distinct sRGB base colors"
+    );
+
+    let total_vol: f64 = model
+        .objects
+        .iter()
+        .map(|obj| {
+            assert!(cadio_kernel::is_closed(&obj.triangles));
+            cadio_kernel::mesh_volume(&obj.triangles)
+        })
+        .sum();
+    let expected_vol = 20.0 * 10.0 * 5.0 + std::f64::consts::PI * 16.0 * 10.0;
+    assert!(
+        (total_vol - expected_vol).abs() / expected_vol < 1e-2,
+        "3MF total volume {total_vol} vs expected {expected_vol}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

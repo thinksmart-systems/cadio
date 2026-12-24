@@ -389,6 +389,34 @@ impl EvalCtx<'_> {
                 let inner = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
                 Ok(Value::AnnulusProfile { outer, inner })
             }
+            "Profile::from_svg" | "cadio_design::Profile::from_svg" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let path = expect_str(&args[0], c.args[0].span(), self.source)?;
+                let profile = crate::outline::Profile::from_svg(&path)
+                    .map_err(|err| self.source.err(span, err.to_string()))?;
+                Ok(Value::ImportedProfile(Box::new(profile)))
+            }
+            "Profile::from_svg_str" | "cadio_design::Profile::from_svg_str" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let svg = expect_str(&args[0], c.args[0].span(), self.source)?;
+                let profile = crate::outline::Profile::from_svg_str(&svg)
+                    .map_err(|err| self.source.err(span, err.to_string()))?;
+                Ok(Value::ImportedProfile(Box::new(profile)))
+            }
+            "Profile::from_dxf" | "cadio_design::Profile::from_dxf" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let path = expect_str(&args[0], c.args[0].span(), self.source)?;
+                let profile = crate::outline::Profile::from_dxf(&path)
+                    .map_err(|err| self.source.err(span, err.to_string()))?;
+                Ok(Value::ImportedProfile(Box::new(profile)))
+            }
+            "Profile::from_dxf_str" | "cadio_design::Profile::from_dxf_str" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let dxf = expect_str(&args[0], c.args[0].span(), self.source)?;
+                let profile = crate::outline::Profile::from_dxf_str(&dxf)
+                    .map_err(|err| self.source.err(span, err.to_string()))?;
+                Ok(Value::ImportedProfile(Box::new(profile)))
+            }
             "body_command" | "cadio_design::body_command" => {
                 check_arity(&fn_name, &args, 4, span, self.source)?;
                 let w = expect_scalar(&args[0], c.args[0].span(), self.source)?;

@@ -662,6 +662,7 @@ enum Value {
         outer: TrackedScalar,
         inner: TrackedScalar,
     },
+    ImportedProfile(Box<crate::outline::Profile<crate::outline::Closed>>),
     BodyRef(String),
     PartBuilderRef(usize),
     AssemblyBuilderRef(usize),

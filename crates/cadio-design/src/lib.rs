@@ -42,6 +42,7 @@ pub use assembly_build::{
 };
 pub use body::{Circle, Cylinder, Plate};
 pub use cache::{Build, Cache};
+pub use cadio_exchange::ProfileImportReport;
 pub use cadio_model::commands::{
     DefeatureMode, DirectionRef, ExplicitPlane, PlaneRef, ReplaceSurface, SweepCurve,
 };
@@ -68,7 +69,7 @@ pub use manifest::{
     manifest_template, rename_entry,
 };
 pub use material::Material;
-pub use outline::{Closed, Open, OpenProfile, Profile};
+pub use outline::{Closed, Open, OpenProfile, Profile, ProfileImportError};
 pub use part::{
     BodyRef, CREATE_CYLINDER, CREATE_SLOT, CUT_HOLE, Confirmation, Feature, IntoDefeatureMode,
     IntoDirectionRef, IntoPlaneRef, IntoSweepPath, IntoSweepProfile, LoftSection, PLACE, Part,
@@ -106,7 +107,7 @@ pub mod prelude {
         SliderJointBuilder, SubAssemblyRef,
     };
     pub use crate::material::Material;
-    pub use crate::outline::Profile;
+    pub use crate::outline::{Profile, ProfileImportError};
     pub use crate::part::{BodyRef, Part, PartBuilder, SweepCurveExt};
     pub use crate::placement::Placement;
     pub use crate::rules::Rule;
@@ -115,6 +116,7 @@ pub mod prelude {
     pub use crate::unit::{
         Angle, AngleExt, IntoDeg, Length, LengthExt, centimetres, deg, inches, metres, mm, rad,
     };
+    pub use cadio_exchange::ProfileImportReport;
     pub use cadio_model::commands::SweepCurve;
     pub use cadio_model::{MateKind, TopologyAnchor};
 }

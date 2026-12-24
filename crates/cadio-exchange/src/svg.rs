@@ -20,13 +20,17 @@ use std::path::Path;
 use cadio_kernel::hlr::{DrawingProjection, EngineeringDrawing, OrthographicSheet};
 use cadio_model::{Profile, Unit};
 
+pub use crate::contour2d::{DEFAULT_PROFILE_CHORD_TOLERANCE_MM, ProfileImportReport};
 use crate::dxf::mm_per;
 pub use crate::dxf::{
     DatumSymbol, DimensionalTolerance, DrawingGdtOverlay, FeatureControlFrame, GdtCharacteristic,
     TolerancedDimension, ViewGdtAnnotations,
 };
 use crate::threemf::escape_xml;
-pub use reader::{read_svg, read_svg_profiles, read_svg_str, svg_to_profiles};
+pub use reader::{
+    read_svg, read_svg_profiles, read_svg_profiles_with_report, read_svg_str, svg_to_profiles,
+    svg_to_profiles_with_report,
+};
 pub use resolved_sheet::{SvgSheetError, svg_resolved_sheet, write_svg_resolved_sheet};
 
 use render::{

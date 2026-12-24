@@ -4,7 +4,7 @@ use std::path::Path;
 
 use cadio_model::{Point2, Profile, Segment, Turn, Unit};
 
-use crate::contour2d::{ContourCollector, segments_from_bulge};
+use crate::contour2d::{ContourCollector, ProfileImportReport, segments_from_bulge};
 
 use super::{DxfDrawing, DxfEntity, DxfError, DxfLayer, DxfPolylineVertex, mm_per};
 
@@ -17,8 +17,17 @@ pub fn read_dxf(path: &Path) -> Result<DxfDrawing, DxfError> {
 
 /// Read a DXF file from `path` and extract validated closed 2D `Profile`s in `target_unit`.
 pub fn read_dxf_profiles(path: &Path, target_unit: Unit) -> Result<Vec<Profile>, DxfError> {
+    read_dxf_profiles_with_report(path, target_unit).map(|(profiles, _)| profiles)
+}
+
+/// Read a DXF file from `path` and extract validated closed 2D `Profile`s in `target_unit`,
+/// returning an explicit [`ProfileImportReport`] describing exact vs skipped entities.
+pub fn read_dxf_profiles_with_report(
+    path: &Path,
+    target_unit: Unit,
+) -> Result<(Vec<Profile>, ProfileImportReport), DxfError> {
     let drawing = read_dxf(path)?;
-    dxf_to_profiles(&drawing, target_unit)
+    dxf_to_profiles_with_report(&drawing, target_unit)
 }
 
 /// Read a DXF file from `path`, returning validated `Profile`s in `target_unit` alongside
@@ -40,9 +49,19 @@ pub fn read_dxf_profiles_with_unit(
 /// bulges into circular arcs, orients outer contours CCW and nested holes CW, and refuses
 /// open, degenerate, or self-crossing geometry explicitly.
 pub fn dxf_to_profiles(drawing: &DxfDrawing, target_unit: Unit) -> Result<Vec<Profile>, DxfError> {
+    dxf_to_profiles_with_report(drawing, target_unit).map(|(profiles, _)| profiles)
+}
+
+/// Convert a parsed `DxfDrawing` into validated closed 2D `Profile`s scaled into `target_unit`,
+/// returning an explicit [`ProfileImportReport`] recording exact vs skipped entities.
+pub fn dxf_to_profiles_with_report(
+    drawing: &DxfDrawing,
+    target_unit: Unit,
+) -> Result<(Vec<Profile>, ProfileImportReport), DxfError> {
     let source_unit = drawing.unit.unwrap_or(target_unit);
     let scale = mm_per(source_unit) / mm_per(target_unit);
     let mut collector = ContourCollector::default();
+    let mut report = ProfileImportReport::default();
 
     for entity in &drawing.entities {
         match entity {
@@ -54,6 +73,7 @@ pub fn dxf_to_profiles(drawing: &DxfDrawing, target_unit: Unit) -> Result<Vec<Pr
                 collector
                     .push_open_segment(seg)
                     .map_err(DxfError::InvalidProfile)?;
+                report.exact_entities += 1;
             }
             DxfEntity::Circle { center, radius, .. } => {
                 collector
@@ -62,6 +82,7 @@ pub fn dxf_to_profiles(drawing: &DxfDrawing, target_unit: Unit) -> Result<Vec<Pr
                         *radius * scale,
                     )
                     .map_err(DxfError::InvalidProfile)?;
+                report.exact_entities += 1;
             }
             DxfEntity::Arc {
                 center,
@@ -97,6 +118,7 @@ pub fn dxf_to_profiles(drawing: &DxfDrawing, target_unit: Unit) -> Result<Vec<Pr
                         })
                         .map_err(DxfError::InvalidProfile)?;
                 }
+                report.exact_entities += 1;
             }
             DxfEntity::LwPolyline {
                 closed, vertices, ..
@@ -105,12 +127,18 @@ pub fn dxf_to_profiles(drawing: &DxfDrawing, target_unit: Unit) -> Result<Vec<Pr
                 closed, vertices, ..
             } => {
                 push_dxf_polyline(&mut collector, *closed, vertices, scale)?;
+                report.exact_entities += 1;
             }
-            DxfEntity::Text { .. } => {}
+            DxfEntity::Text { .. } => {
+                report.skipped_entities += 1;
+            }
         }
     }
 
-    collector.build_profiles().map_err(DxfError::InvalidProfile)
+    let profiles = collector
+        .build_profiles()
+        .map_err(DxfError::InvalidProfile)?;
+    Ok((profiles, report))
 }
 
 fn push_dxf_polyline(

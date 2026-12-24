@@ -3,9 +3,10 @@ use std::f64::consts::PI;
 use std::path::PathBuf;
 
 use cadio_exchange::{
-    DxfError, SvgError, dxf_profile_text, dxf_to_profiles, read_dxf_profiles,
-    read_dxf_profiles_with_unit, read_dxf_str, read_svg_profiles, read_svg_str, svg_profile,
-    svg_to_profiles,
+    DEFAULT_PROFILE_CHORD_TOLERANCE_MM, DxfError, SvgError, dxf_profile_text, dxf_to_profiles,
+    dxf_to_profiles_with_report, read_dxf_profiles, read_dxf_profiles_with_report,
+    read_dxf_profiles_with_unit, read_dxf_str, read_svg_profiles, read_svg_profiles_with_report,
+    read_svg_str, svg_profile, svg_to_profiles, svg_to_profiles_with_report,
 };
 use cadio_kernel::{Limit, extrude, mass};
 use cadio_model::{Point2, Profile, Segment, Tolerance, Turn, Unit};
@@ -396,11 +397,164 @@ fn svg_96dpi_px_and_explicit_refusals() {
         Err(SvgError::InvalidProfile(_))
     ));
 
-    // Unsupported cubic Bezier command
-    let bezier_svg =
-        r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M 0 0 C 1 2 3 4 5 0 Z"/></svg>"#;
+    // Self-crossing bowtie SVG path is refused by name.
+    let bowtie_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path d="M 0 0 L 10 10 L 10 0 L 0 10 Z"/></svg>"#;
     assert!(matches!(
-        svg_to_profiles(&read_svg_str(bezier_svg).unwrap(), Unit::Millimetre),
+        svg_to_profiles(&read_svg_str(bowtie_svg).unwrap(), Unit::Millimetre),
+        Err(SvgError::InvalidProfile(_))
+    ));
+
+    // Elliptical arc (rx != ry) is explicitly refused as unsupported.
+    let elliptical_svg =
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M 0 0 A 10 5 0 0 1 20 0 Z"/></svg>"#;
+    assert!(matches!(
+        svg_to_profiles(&read_svg_str(elliptical_svg).unwrap(), Unit::Millimetre),
         Err(SvgError::Unsupported(_))
+    ));
+
+    // Unknown path command is explicitly refused as unsupported.
+    let unknown_cmd_svg =
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M 0 0 B 10 10 Z"/></svg>"#;
+    assert!(matches!(
+        svg_to_profiles(&read_svg_str(unknown_cmd_svg).unwrap(), Unit::Millimetre),
+        Err(SvgError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn svg_exact_vs_bezier_import_reports_and_extrusion() {
+    // Exact lines + arcs report approximated == false, chord_tolerance == None.
+    let exact_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20">
+  <path d="M 5 0 H 35 A 10 10 0 0 1 35 20 H 5 A 10 10 0 0 1 5 0 Z"/>
+</svg>"#;
+    let path_exact = scratch("exact_report.svg");
+    std::fs::write(&path_exact, exact_svg).expect("write exact svg");
+    let (exact_profiles, exact_report) =
+        read_svg_profiles_with_report(&path_exact, Unit::Millimetre).expect("exact report");
+    assert_eq!(exact_profiles.len(), 1);
+    assert!(!exact_report.approximated);
+    assert_eq!(exact_report.chord_tolerance, None);
+    assert_eq!(exact_report.exact_entities, 4);
+    assert_eq!(exact_report.approximated_entities, 0);
+    let _ = std::fs::remove_file(&path_exact);
+
+    // Cubic (C, s) and quadratic (Q, t) Beziers flatten deterministically with approximated == true.
+    // Build a symmetric rounded dome: flat base y=20 from x=0..20, cubic dome up to y=0 and back.
+    let bezier_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20">
+  <path d="M 0 20 C 0 5 10 0 20 0 S 40 5 40 20 Q 30 16 20 20 T 0 20 Z"/>
+</svg>"#;
+    let drawing = read_svg_str(bezier_svg).expect("parse bezier svg");
+    let (profiles_a, report_a) =
+        svg_to_profiles_with_report(&drawing, Unit::Millimetre).expect("flatten bezier");
+    let (profiles_b, report_b) =
+        svg_to_profiles_with_report(&drawing, Unit::Millimetre).expect("deterministic");
+    assert_eq!(
+        profiles_a, profiles_b,
+        "Bezier flattening must be deterministic"
+    );
+    assert_eq!(report_a, report_b);
+    assert!(report_a.approximated);
+    assert_eq!(
+        report_a.chord_tolerance,
+        Some(DEFAULT_PROFILE_CHORD_TOLERANCE_MM)
+    );
+    assert_eq!(report_a.approximated_entities, 4);
+    assert_eq!(report_a.exact_entities, 0);
+    assert_eq!(profiles_a.len(), 1);
+    assert!(profiles_a[0].is_valid());
+    assert!(profiles_a[0].area() > 400.0);
+
+    let body = extrude(
+        &profiles_a[0],
+        Limit::offset(2.0),
+        Limit::offset(2.0),
+        Tolerance::default(),
+    )
+    .expect("extrude flattened Bezier SVG profile");
+    assert!((mass::volume(&body) - profiles_a[0].area() * 4.0).abs() < 1e-3);
+}
+
+#[test]
+fn dxf_import_report_counts_exact_and_skipped_entities() {
+    let dxf = "\
+0
+SECTION
+2
+ENTITIES
+0
+LWPOLYLINE
+8
+PROFILE
+70
+1
+10
+0.0
+20
+0.0
+10
+20.0
+20
+0.0
+10
+20.0
+20
+10.0
+10
+0.0
+20
+10.0
+0
+TEXT
+8
+DIMENSIONS
+10
+2.0
+20
+2.0
+40
+2.5
+1
+NOTE
+0
+ENDSEC
+0
+EOF
+";
+    let path = scratch("report_rect.dxf");
+    std::fs::write(&path, dxf).expect("write dxf");
+    let (profiles, report) =
+        read_dxf_profiles_with_report(&path, Unit::Millimetre).expect("dxf report");
+    assert_eq!(profiles.len(), 1);
+    assert!((profiles[0].area() - 200.0).abs() < 1e-9);
+    assert!(!report.approximated);
+    assert_eq!(report.chord_tolerance, None);
+    assert_eq!(report.exact_entities, 1);
+    assert_eq!(report.approximated_entities, 0);
+    assert_eq!(report.skipped_entities, 1);
+
+    let (profiles2, report2) =
+        dxf_to_profiles_with_report(&read_dxf_str(dxf).unwrap(), Unit::Millimetre).unwrap();
+    assert_eq!(profiles, profiles2);
+    assert_eq!(report, report2);
+    let _ = std::fs::remove_file(&path);
+
+    // Unsupported DXF entity (SPLINE) is refused by name.
+    let spline_dxf = "\
+0
+SECTION
+2
+ENTITIES
+0
+SPLINE
+8
+0
+0
+ENDSEC
+0
+EOF
+";
+    assert!(matches!(
+        read_dxf_str(spline_dxf),
+        Err(DxfError::UnsupportedEntity { ref entity, .. }) if entity == "SPLINE"
     ));
 }

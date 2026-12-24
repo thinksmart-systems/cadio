@@ -1,9 +1,19 @@
 //! An outline is open until it closes, and only a closed one is a profile.
 
+use std::fmt;
 use std::marker::PhantomData;
+use std::path::Path;
+
+use cadio_exchange::{
+    DEFAULT_PROFILE_CHORD_TOLERANCE_MM, ProfileImportReport, dxf_to_profiles_with_report,
+    read_dxf_profiles_with_report, read_dxf_str, read_svg_profiles_with_report, read_svg_str,
+    svg_to_profiles_with_report,
+};
+use cadio_model::commands::ProfileArc;
+use cadio_model::{Segment, Unit as ModelUnit};
 
 use crate::body::Plate;
-use crate::sketch::IntoMm;
+use crate::sketch::{ExtrudedSketch, IntoMm, Plane, Sketch};
 use crate::unit::{Length, Millimetre};
 
 /// The state of an outline being drawn.
@@ -17,12 +27,28 @@ pub struct Closed;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OpenProfile;
 
+/// Why an SVG or DXF 2D profile could not be imported into a closed [`Profile`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileImportError(pub String);
+
+impl fmt::Display for ProfileImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProfileImportError {}
+
 /// Points in a plane, in the document's unit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile<S = Closed> {
     points: Vec<[f64; 2]>,
+    arcs: Vec<ProfileArc>,
+    holes: Vec<Vec<[f64; 2]>>,
     circle_radius: Option<f64>,
     inner_radius: Option<f64>,
+    model_profile: Option<cadio_model::Profile>,
+    import_report: Option<ProfileImportReport>,
     state: PhantomData<S>,
 }
 
@@ -31,8 +57,12 @@ impl Profile<Open> {
     pub fn from_points(points: impl IntoIterator<Item = [f64; 2]>) -> Self {
         Self {
             points: points.into_iter().collect(),
+            arcs: Vec::new(),
+            holes: Vec::new(),
             circle_radius: None,
             inner_radius: None,
+            model_profile: None,
+            import_report: None,
             state: PhantomData,
         }
     }
@@ -61,8 +91,12 @@ impl Profile<Open> {
         }
         Ok(Profile {
             points: self.points,
+            arcs: Vec::new(),
+            holes: Vec::new(),
             circle_radius: None,
             inner_radius: None,
+            model_profile: None,
+            import_report: None,
             state: PhantomData,
         })
     }
@@ -75,8 +109,12 @@ impl Profile<Closed> {
     pub fn circle(radius: impl IntoMm) -> Self {
         Self {
             points: Vec::new(),
+            arcs: Vec::new(),
+            holes: Vec::new(),
             circle_radius: Some(radius.into_mm()),
             inner_radius: None,
+            model_profile: None,
+            import_report: None,
             state: PhantomData,
         }
     }
@@ -88,10 +126,136 @@ impl Profile<Closed> {
     pub fn annulus(outer_radius: impl IntoMm, inner_radius: impl IntoMm) -> Self {
         Self {
             points: Vec::new(),
+            arcs: Vec::new(),
+            holes: Vec::new(),
             circle_radius: Some(outer_radius.into_mm()),
             inner_radius: Some(inner_radius.into_mm()),
+            model_profile: None,
+            import_report: None,
             state: PhantomData,
         }
+    }
+
+    /// Import a closed 2D profile from an SVG 1.1 file (scaled into millimetres).
+    pub fn from_svg(path: impl AsRef<Path>) -> Result<Self, ProfileImportError> {
+        let (profiles, report) =
+            read_svg_profiles_with_report(path.as_ref(), ModelUnit::Millimetre)
+                .map_err(|err| ProfileImportError(err.to_string()))?;
+        let single = take_single_profile(profiles, "SVG")?;
+        Ok(Self::from_model_profile(single, report))
+    }
+
+    /// Import a closed 2D profile from an SVG 1.1 XML string (scaled into millimetres).
+    pub fn from_svg_str(svg: &str) -> Result<Self, ProfileImportError> {
+        let drawing = read_svg_str(svg).map_err(|err| ProfileImportError(err.to_string()))?;
+        let (profiles, report) = svg_to_profiles_with_report(&drawing, ModelUnit::Millimetre)
+            .map_err(|err| ProfileImportError(err.to_string()))?;
+        let single = take_single_profile(profiles, "SVG")?;
+        Ok(Self::from_model_profile(single, report))
+    }
+
+    /// Import a closed 2D profile from an ASCII DXF file (scaled into millimetres).
+    pub fn from_dxf(path: impl AsRef<Path>) -> Result<Self, ProfileImportError> {
+        let (profiles, report) =
+            read_dxf_profiles_with_report(path.as_ref(), ModelUnit::Millimetre)
+                .map_err(|err| ProfileImportError(err.to_string()))?;
+        let single = take_single_profile(profiles, "DXF")?;
+        Ok(Self::from_model_profile(single, report))
+    }
+
+    /// Import a closed 2D profile from an ASCII DXF string (scaled into millimetres).
+    pub fn from_dxf_str(dxf: &str) -> Result<Self, ProfileImportError> {
+        let drawing = read_dxf_str(dxf).map_err(|err| ProfileImportError(err.to_string()))?;
+        let (profiles, report) = dxf_to_profiles_with_report(&drawing, ModelUnit::Millimetre)
+            .map_err(|err| ProfileImportError(err.to_string()))?;
+        let single = take_single_profile(profiles, "DXF")?;
+        Ok(Self::from_model_profile(single, report))
+    }
+
+    fn from_model_profile(profile: cadio_model::Profile, mut report: ProfileImportReport) -> Self {
+        let mut normalized_outer = Vec::new();
+        for &seg in profile.segments() {
+            split_semicircle_for_arc_through(seg, &mut normalized_outer);
+        }
+
+        let mut points = Vec::with_capacity(normalized_outer.len());
+        let mut arcs = Vec::new();
+        for (idx, &seg) in normalized_outer.iter().enumerate() {
+            let start = seg.start();
+            points.push([start.x, start.y]);
+            if let Segment::Arc {
+                centre,
+                radius,
+                from,
+                ..
+            } = seg
+            {
+                let a0 = (from.y - centre.y).atan2(from.x - centre.x);
+                let a_mid = a0 + 0.5 * seg.sweep();
+                arcs.push(ProfileArc {
+                    after: idx,
+                    through: [
+                        centre.x + radius * a_mid.cos(),
+                        centre.y + radius * a_mid.sin(),
+                    ],
+                });
+            }
+        }
+
+        let chord_tol = DEFAULT_PROFILE_CHORD_TOLERANCE_MM;
+        let mut approximated_hole_arcs = 0usize;
+        let mut max_achieved_tol = 0.0f64;
+        let holes = profile
+            .holes()
+            .iter()
+            .map(|hole_loop| {
+                let sampled = cadio_kernel::sample_loop_to_polygon_2d(hole_loop, chord_tol);
+                approximated_hole_arcs += sampled.curved_arcs;
+                max_achieved_tol = max_achieved_tol.max(sampled.achieved_chord_tolerance);
+                sampled.points
+            })
+            .collect();
+        if approximated_hole_arcs > 0 {
+            let effective_tol = max_achieved_tol.max(chord_tol);
+            report.approximated = true;
+            report.chord_tolerance = Some(
+                report
+                    .chord_tolerance
+                    .map_or(effective_tol, |prev| prev.max(effective_tol)),
+            );
+            report.approximated_entities += approximated_hole_arcs;
+        }
+
+        Self {
+            points,
+            arcs,
+            holes,
+            circle_radius: None,
+            inner_radius: None,
+            model_profile: Some(profile),
+            import_report: Some(report),
+            state: PhantomData,
+        }
+    }
+
+    /// Provenance and approximation report when this profile was imported from SVG or DXF.
+    pub fn import_report(&self) -> Option<&ProfileImportReport> {
+        self.import_report.as_ref()
+    }
+
+    /// Exact `cadio_model::Profile` when this profile was imported from SVG or DXF.
+    pub fn model_profile(&self) -> Option<&cadio_model::Profile> {
+        self.model_profile.as_ref()
+    }
+
+    /// Circular arcs on the outer loop, if any.
+    pub fn arcs(&self) -> &[ProfileArc] {
+        &self.arcs
+    }
+
+    /// Nested hole loops, if any.
+    pub fn holes(&self) -> &[Vec<[f64; 2]>] {
+        &self.holes
     }
 
     /// Radius when this profile was created with [`Profile::circle`].
@@ -113,11 +277,109 @@ impl Profile<Closed> {
         &self.points
     }
 
+    /// Convert this closed profile into a [`Sketch`] on `plane` ready for extrusion.
+    pub fn to_sketch(&self, plane: Plane) -> Sketch {
+        if let Some(r) = self.circle_radius {
+            let d = r * std::f64::consts::FRAC_1_SQRT_2;
+            let mut sk = Sketch::on(plane)
+                .closed_loop([[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]])
+                .arc(0, [d, d])
+                .arc(1, [-d, d])
+                .arc(2, [-d, -d])
+                .arc(3, [d, -d]);
+            if let Some(inner) = self.inner_radius {
+                let hole_pts =
+                    cadio_kernel::sample_cw_circle_2d(inner, DEFAULT_PROFILE_CHORD_TOLERANCE_MM);
+                sk = sk.hole(hole_pts);
+            }
+            return sk;
+        }
+        let mut sk = Sketch::on(plane).points(self.points.clone());
+        for arc in &self.arcs {
+            sk = sk.arc(arc.after, arc.through);
+        }
+        for hole in &self.holes {
+            sk = sk.hole(hole.clone());
+        }
+        sk
+    }
+
+    /// Extrude this closed profile on `plane` by `below` against the normal and `above` along it.
+    pub fn extrude_on(
+        self,
+        plane: Plane,
+        below: impl IntoMm,
+        above: impl IntoMm,
+    ) -> ExtrudedSketch {
+        self.to_sketch(plane).extrude(below, above)
+    }
+
+    /// Extrude this closed profile symmetrically on `Plane::XY`.
+    pub fn extrude_symmetric(self, thickness: impl IntoMm) -> ExtrudedSketch {
+        self.to_sketch(Plane::XY).extrude_symmetric(thickness)
+    }
+
     /// Sweep the closed loop into a plate.
     ///
     /// `extrude` lives on the closed state alone, so an outline that does not close has no
     /// extrusion to call: the refusal is a missing method rather than a runtime message.
     pub fn extrude(self, thickness: Length<Millimetre>) -> Plate {
         Plate::new(self.points, thickness.value())
+    }
+}
+
+fn split_semicircle_for_arc_through(seg: Segment, out: &mut Vec<Segment>) {
+    match seg {
+        Segment::Line { .. } => out.push(seg),
+        Segment::Arc {
+            centre,
+            radius,
+            from,
+            to,
+            turn,
+        } => {
+            let sweep = seg.sweep();
+            if sweep.abs() >= std::f64::consts::PI - 1e-6 {
+                let a0 = (from.y - centre.y).atan2(from.x - centre.x);
+                let a_mid = a0 + 0.5 * sweep;
+                let mid = cadio_model::Point2::new(
+                    centre.x + radius * a_mid.cos(),
+                    centre.y + radius * a_mid.sin(),
+                );
+                out.push(Segment::Arc {
+                    centre,
+                    radius,
+                    from,
+                    to: mid,
+                    turn,
+                });
+                out.push(Segment::Arc {
+                    centre,
+                    radius,
+                    from: mid,
+                    to,
+                    turn,
+                });
+            } else {
+                out.push(seg);
+            }
+        }
+    }
+}
+
+fn take_single_profile(
+    profiles: Vec<cadio_model::Profile>,
+    format: &str,
+) -> Result<cadio_model::Profile, ProfileImportError> {
+    let count = profiles.len();
+    let mut iter = profiles.into_iter();
+    match (iter.next(), iter.next()) {
+        (None, _) => Err(ProfileImportError(format!(
+            "{format} contains no closed 2D profile"
+        ))),
+        (Some(single), None) => Ok(single),
+        (Some(_), Some(_)) => Err(ProfileImportError(format!(
+            "{format} contains {count} disjoint outer profiles; expected exactly 1"
+        ))),
     }
 }

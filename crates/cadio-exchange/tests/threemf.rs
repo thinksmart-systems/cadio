@@ -240,3 +240,87 @@ fn out_of_range_build_item_is_refused() {
         write_3mf_bytes(&objects, &items, Unit::Metre, tol).expect_err("out of range object_index");
     assert!(matches!(err, ThreeMfError::InvalidInput(_)));
 }
+
+#[test]
+fn open_empty_and_inverted_meshes_are_explicitly_refused() {
+    let tol = Tolerance::default();
+    let body = extrude(
+        &Profile::rectangle(10.0, 10.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        tol,
+    )
+    .expect("box");
+    let closed_tris = tessellate(&body, tol).expect("box tris");
+    let items = [ThreeMfItem {
+        object_index: 0,
+        placement: OccurrencePlacement::at_origin(),
+    }];
+
+    // 1. Empty mesh is refused.
+    let empty_obj = [ThreeMfObject {
+        id: "empty_shell".to_owned(),
+        body: &body,
+        color_srgb: None,
+        mesh: Some(Vec::new()),
+    }];
+    let err = write_3mf_bytes(&empty_obj, &items, Unit::Millimetre, tol)
+        .expect_err("empty mesh must be refused");
+    match err {
+        ThreeMfError::InvalidMesh { id, reason } => {
+            assert_eq!(id, "empty_shell");
+            assert!(reason.contains("no triangles"), "unexpected: {reason}");
+        }
+        other => panic!("expected InvalidMesh, got {other:?}"),
+    }
+
+    // 2. Open / non-manifold mesh (one triangle removed) is refused.
+    let mut open_tris = closed_tris.clone();
+    open_tris.pop();
+    let open_obj = [ThreeMfObject {
+        id: "open_shell".to_owned(),
+        body: &body,
+        color_srgb: None,
+        mesh: Some(open_tris),
+    }];
+    let err = write_3mf_bytes(&open_obj, &items, Unit::Millimetre, tol)
+        .expect_err("open mesh must be refused");
+    match err {
+        ThreeMfError::InvalidMesh { id, reason } => {
+            assert_eq!(id, "open_shell");
+            assert!(
+                reason.contains("open") || reason.contains("non-manifold"),
+                "unexpected: {reason}"
+            );
+        }
+        other => panic!("expected InvalidMesh, got {other:?}"),
+    }
+
+    // 3. Inverted winding (negative enclosed volume) is refused.
+    let inverted_tris: Vec<_> = closed_tris
+        .iter()
+        .map(|t| cadio_kernel::Triangle {
+            a: t.a,
+            b: t.c,
+            c: t.b,
+        })
+        .collect();
+    let inverted_obj = [ThreeMfObject {
+        id: "inverted_shell".to_owned(),
+        body: &body,
+        color_srgb: None,
+        mesh: Some(inverted_tris),
+    }];
+    let err = write_3mf_bytes(&inverted_obj, &items, Unit::Millimetre, tol)
+        .expect_err("negative-volume mesh must be refused");
+    match err {
+        ThreeMfError::InvalidMesh { id, reason } => {
+            assert_eq!(id, "inverted_shell");
+            assert!(
+                reason.contains("non-positive volume"),
+                "unexpected: {reason}"
+            );
+        }
+        other => panic!("expected InvalidMesh, got {other:?}"),
+    }
+}
