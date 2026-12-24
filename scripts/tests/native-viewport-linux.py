@@ -234,13 +234,22 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
             assert ui["viewport"][1] == 37, ui["viewport"]
             pro_h, pro_frame = click_handle("workspace:pro")
             try:
-                wait(lambda: call("observe.ui")["viewport"][1] == 72)
+                wait(lambda: call("observe.ui")["viewport"][1] == 72, timeout=10)
             except RuntimeError as err:
+                # Diagnostic probe on timeout: check whether a retry or another top-bar click lands.
+                pro_h2, _ = click_handle("workspace:pro")
+                time.sleep(0.5)
+                ui_after_retry = call("observe.ui")
+                sw_h, _ = click_handle("appbar:switcher")
+                time.sleep(0.5)
+                has_switcher = handle("switcher:new_tab") is not None
                 raise AssertionError({
                     "pro_before": pro_h,
-                    "pro_after": handle("workspace:pro"),
+                    "pro_after": pro_h2,
                     "frame": pro_frame,
-                    "ui": call("observe.ui"),
+                    "ui_after_retry": ui_after_retry["viewport"],
+                    "switcher_handle": sw_h,
+                    "switcher_opened_by_click": has_switcher,
                 }) from err
             ui = call("observe.ui")
             assert ui["viewport"][1] == 72, ui["viewport"]
