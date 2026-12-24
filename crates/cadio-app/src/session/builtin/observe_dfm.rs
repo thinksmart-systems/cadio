@@ -136,8 +136,9 @@ pub(crate) fn lint_session_dfm(
     tolerance: Tolerance,
     findings: &mut Vec<LintFinding>,
 ) {
+    let mm_scale = session.unit().millimetres_per_unit();
     if let Some(process) = dfm.print_process {
-        check_assembly_print_clearance(placed_bodies, process, tolerance, findings);
+        check_assembly_print_clearance(placed_bodies, process, mm_scale, tolerance, findings);
     }
 
     if params.check_declared_dfm == Some(false) {
@@ -194,6 +195,7 @@ pub(crate) fn lint_session_dfm(
                         targets,
                         placed_bodies,
                         *process,
+                        mm_scale,
                         tolerance,
                         findings,
                     );
@@ -407,6 +409,7 @@ fn check_pocket_aspect_finding(
 fn check_assembly_print_clearance(
     placed_bodies: &[(String, Cow<'_, Body>)],
     process: Process,
+    mm_scale: f64,
     tolerance: Tolerance,
     findings: &mut Vec<LintFinding>,
 ) {
@@ -420,6 +423,7 @@ fn check_assembly_print_clearance(
                 id_b,
                 body_b.as_ref(),
                 process,
+                mm_scale,
                 tolerance,
                 findings,
             );
@@ -431,6 +435,7 @@ fn check_part_print_clearance(
     targets: &[(String, &Body)],
     all_bodies: &[(String, Cow<'_, Body>)],
     process: Process,
+    mm_scale: f64,
     tolerance: Tolerance,
     findings: &mut Vec<LintFinding>,
 ) {
@@ -445,6 +450,7 @@ fn check_part_print_clearance(
                 other_id,
                 other_body.as_ref(),
                 process,
+                mm_scale,
                 tolerance,
                 findings,
             );
@@ -452,32 +458,35 @@ fn check_part_print_clearance(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_pair_print_clearance(
     id_a: &str,
     body_a: &Body,
     id_b: &str,
     body_b: &Body,
     process: Process,
+    mm_scale: f64,
     tolerance: Tolerance,
     findings: &mut Vec<LintFinding>,
 ) {
     let min_clearance = process.min_clearance_mm();
     match cadio_kernel::gap::bodies_gap(body_a, body_b, tolerance) {
-        Ok(gap) if gap.distance + tolerance.linear() < min_clearance => {
-            findings.push(LintFinding {
-                code: "print_clearance_violation".to_owned(),
-                severity: "error".to_owned(),
-                message: format!(
-                    "bodies `{id_a}` and `{id_b}` clearance {:.3} mm is below {} minimum {:.2} mm",
-                    gap.distance,
-                    process.as_str(),
-                    min_clearance
-                ),
-                bodies: vec![id_a.to_owned(), id_b.to_owned()],
-                value: Some(gap.distance),
-            });
+        Ok(gap) => {
+            let gap_mm = gap.distance * mm_scale;
+            let tol_mm = tolerance.linear() * mm_scale;
+            if gap_mm + tol_mm < min_clearance {
+                findings.push(LintFinding {
+                    code: "print_clearance_violation".to_owned(),
+                    severity: "error".to_owned(),
+                    message: format!(
+                        "bodies `{id_a}` and `{id_b}` clearance {gap_mm:.3} mm is below {} minimum {min_clearance:.2} mm",
+                        process.as_str(),
+                    ),
+                    bodies: vec![id_a.to_owned(), id_b.to_owned()],
+                    value: Some(gap_mm),
+                });
+            }
         }
-        Ok(_) => {}
         Err(err) => {
             findings.push(LintFinding {
                 code: "dfm_check_unsupported".to_owned(),
@@ -522,7 +531,7 @@ mod tests {
     use super::*;
     use cadio_kernel::Limit;
     use cadio_kernel::extrude::extrude;
-    use cadio_model::{BodyKind, Profile};
+    use cadio_model::{BodyKind, Point2, Profile, Unit};
 
     #[test]
     fn refused_print_clearance_emits_dfm_check_unsupported_finding() {
@@ -544,7 +553,7 @@ mod tests {
         ];
 
         let mut asm_findings = Vec::new();
-        check_assembly_print_clearance(&placed, Process::Fdm, tol, &mut asm_findings);
+        check_assembly_print_clearance(&placed, Process::Fdm, 1.0, tol, &mut asm_findings);
         assert_eq!(asm_findings.len(), 1);
         assert_eq!(asm_findings[0].code, "dfm_check_unsupported");
         assert!(is_dfm_finding_code(&asm_findings[0].code));
@@ -554,11 +563,79 @@ mod tests {
             &[("solid".to_owned(), &solid)],
             &placed,
             Process::Fdm,
+            1.0,
             tol,
             &mut part_findings,
         );
         assert_eq!(part_findings.len(), 1);
         assert_eq!(part_findings[0].code, "dfm_check_unsupported");
         assert!(is_dfm_finding_code(&part_findings[0].code));
+    }
+
+    #[test]
+    fn print_clearance_converts_inch_document_coordinates_to_millimetres() {
+        let tol = Tolerance::default();
+        let rect = |x0: f64, x1: f64| {
+            Profile::polyline(&[
+                Point2::new(x0, 0.0),
+                Point2::new(x1, 0.0),
+                Point2::new(x1, 1.0),
+                Point2::new(x0, 1.0),
+            ])
+            .expect("rect")
+        };
+        let a =
+            extrude(&rect(0.0, 1.0), Limit::offset(0.5), Limit::offset(0.5), tol).expect("cube a");
+        // 0.02 in = 0.508 mm > 0.30 mm FDM clearance -> must pass.
+        let b_ok = extrude(
+            &rect(1.02, 2.02),
+            Limit::offset(0.5),
+            Limit::offset(0.5),
+            tol,
+        )
+        .expect("cube b_ok");
+        let mm_scale = Unit::Inch.millimetres_per_unit();
+        let mut pass_findings = Vec::new();
+        check_assembly_print_clearance(
+            &[
+                ("a".to_owned(), Cow::Borrowed(&a)),
+                ("b".to_owned(), Cow::Borrowed(&b_ok)),
+            ],
+            Process::Fdm,
+            mm_scale,
+            tol,
+            &mut pass_findings,
+        );
+        assert!(
+            pass_findings.is_empty(),
+            "0.02 in (0.508 mm) gap must pass FDM 0.30 mm clearance, got {pass_findings:?}"
+        );
+
+        // 0.005 in = 0.127 mm < 0.30 mm FDM clearance -> must fail and report mm value.
+        let b_tight = extrude(
+            &rect(1.005, 2.005),
+            Limit::offset(0.5),
+            Limit::offset(0.5),
+            tol,
+        )
+        .expect("cube b_tight");
+        let mut fail_findings = Vec::new();
+        check_assembly_print_clearance(
+            &[
+                ("a".to_owned(), Cow::Borrowed(&a)),
+                ("b".to_owned(), Cow::Borrowed(&b_tight)),
+            ],
+            Process::Fdm,
+            mm_scale,
+            tol,
+            &mut fail_findings,
+        );
+        assert_eq!(fail_findings.len(), 1);
+        assert_eq!(fail_findings[0].code, "print_clearance_violation");
+        let reported_mm = fail_findings[0].value.expect("reported mm value");
+        assert!(
+            (reported_mm - 0.127).abs() < 1e-3,
+            "expected ~0.127 mm, got {reported_mm}"
+        );
     }
 }
