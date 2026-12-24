@@ -609,8 +609,10 @@ fn check_open_slots(
             continue;
         }
 
-        // Gather adjacent vertical planar walls meeting this floor along concave edges.
+        // Gather adjacent vertical planar walls and concave cylindrical corner walls meeting this
+        // floor face.
         let mut wall_indices: BTreeSet<usize> = BTreeSet::new();
+        let mut concave_cyls: BTreeSet<usize> = BTreeSet::new();
         for loop_ in &floor_face.loops {
             for coedge in &loop_.coedges {
                 let Some(entries) = users.get(&coedge.edge) else {
@@ -620,21 +622,28 @@ fn check_open_slots(
                     if other_idx == floor_idx {
                         continue;
                     }
-                    let Some(SurfaceDef::Plane { normal: wn, .. }) =
-                        body.surface(faces[other_idx].surface)
-                    else {
-                        continue;
-                    };
-                    if wn
-                        .normalized()
-                        .is_some_and(|w| w.dot(tool_axis).abs() <= ang_tol.sin())
-                    {
-                        wall_indices.insert(other_idx);
+                    match body.surface(faces[other_idx].surface) {
+                        Some(SurfaceDef::Plane { normal: wn, .. })
+                            if wn
+                                .normalized()
+                                .is_some_and(|w| w.dot(tool_axis).abs() <= ang_tol.sin()) =>
+                        {
+                            wall_indices.insert(other_idx);
+                        }
+                        Some(SurfaceDef::Cylinder { axis, .. })
+                            if faces[other_idx].sense == Sense::Reversed
+                                && axis
+                                    .normalized()
+                                    .is_some_and(|a| a.dot(tool_axis).abs() >= cos_parallel) =>
+                        {
+                            concave_cyls.insert(other_idx);
+                        }
+                        _ => {}
                     }
                 }
             }
         }
-        if wall_indices.len() < 2 {
+        if wall_indices.len() < 2 && concave_cyls.is_empty() {
             continue;
         }
 
@@ -680,11 +689,37 @@ fn check_open_slots(
                 let depth = pair_top - floor_z;
                 if depth > linear_tol && gap < min_width {
                     min_width = gap;
-                    max_depth = depth;
+                    max_depth = max_depth.max(depth);
                     slot_faces.insert(floor_face.id);
                     slot_faces.insert(faces[idx_a].id);
                     slot_faces.insert(faces[idx_b].id);
                 }
+            }
+        }
+
+        // Also account for concave cylindrical corner diameters (2 * R) sharing an edge with this
+        // floor face so filleted pockets evaluate depth against their minimum tool diameter.
+        for &cidx in &concave_cyls {
+            let Some(SurfaceDef::Cylinder { radius, .. }) = body.surface(faces[cidx].surface)
+            else {
+                continue;
+            };
+            let diameter = 2.0 * *radius;
+            if diameter <= linear_tol {
+                continue;
+            }
+            let mut cyl_top = floor_z;
+            for pt in rim_points(body, faces[cidx], 8) {
+                cyl_top = cyl_top.max(Vector3::from(pt).dot(tool_axis));
+            }
+            let depth = cyl_top - floor_z;
+            if depth > linear_tol {
+                max_depth = max_depth.max(depth);
+                if diameter < min_width {
+                    min_width = diameter;
+                }
+                slot_faces.insert(floor_face.id);
+                slot_faces.insert(faces[cidx].id);
             }
         }
 

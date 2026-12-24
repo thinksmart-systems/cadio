@@ -418,3 +418,41 @@ fn cnc_max_pocket_aspect_ratio_refuses_sheet_body() {
         "expected refusal error for sheet body, got {err:?}"
     );
 }
+
+#[test]
+fn cnc_max_pocket_aspect_ratio_uses_filleted_corner_diameter() {
+    // 20 mm x 20 mm pocket, 10 mm deep, with R=3.0 mm internal corner fillets (diameter = 6.0 mm):
+    // effective aspect ratio is 10 / 6 ≈ 1.67:1 (not 10 / 20 = 0.5:1).
+    let stock = extrude_z(&rect_profile(0.0, 0.0, 40.0, 40.0), 20.0);
+    let rounded_tool = extrude_plane(
+        &rounded_rect_profile(10.0, 10.0, 30.0, 30.0, 3.0),
+        xy_plane_at(10.0),
+        15.0,
+    );
+    let filleted_pocket = cut_body(&stock, &rounded_tool);
+
+    let fail = max_pocket_aspect_ratio(&filleted_pocket, 1.0, Vector3::new(0.0, 0.0, 1.0), tol())
+        .expect("max_pocket_aspect_ratio on R3 filleted pocket");
+    assert!(
+        !fail.is_empty(),
+        "10mm-deep R3 filleted pocket (10/6 ≈ 1.67:1) must fail max_ratio=1.0"
+    );
+    assert!(
+        (fail[0].min_width_or_diameter - 6.0).abs() < 1e-2,
+        "expected corner diameter 6.0, got {}",
+        fail[0].min_width_or_diameter
+    );
+    assert!(
+        (fail[0].aspect_ratio - (10.0 / 6.0)).abs() < 0.05,
+        "expected aspect ratio ~1.67, got {}",
+        fail[0].aspect_ratio
+    );
+
+    let pass = max_pocket_aspect_ratio(&filleted_pocket, 2.0, Vector3::new(0.0, 0.0, 1.0), tol())
+        .expect("max_pocket_aspect_ratio pass at 2.0");
+    assert!(
+        pass.is_empty(),
+        "1.67:1 filleted pocket must pass max_ratio=2.0, got {:?}",
+        pass
+    );
+}
