@@ -449,18 +449,27 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
         }
         stack
     };
-    let compass_right = computed(move || {
-        w.changed.get();
-        w.read(|s| {
-            if s.share_open {
-                12. + 268. + 10.
-            } else if s.focus_mode() && s.focus_parameters_open() {
-                12. + super::focus::DRAWER_WIDTH + 10.
-            } else {
-                12.
-            }
-        })
-    });
+    let compass_pane = if focus_mode {
+        view()
+            .absolute()
+            .left(px(12.))
+            .top(px(12.))
+            .w(px(88.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(cube)
+    } else {
+        view()
+            .absolute()
+            .right(px(12.))
+            .top(px(t.gap))
+            .w(px(88.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(cube)
+    };
     let overlay = view()
         .absolute()
         .left(px(0.))
@@ -468,19 +477,7 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
         .right(px(0.))
         .bottom(px(0.))
         .pointer_events(nsh_core::PointerEvents::BoxNone)
-        .child(pane(
-            w,
-            "viewport:compass",
-            view()
-                .absolute()
-                .right(move || px(compass_right.get()))
-                .top(px(if focus_mode { 10. } else { t.gap }))
-                .w(px(88.))
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(cube),
-        ));
+        .child(pane(w, "viewport:compass", compass_pane));
     overlay
         .child(
             view()
