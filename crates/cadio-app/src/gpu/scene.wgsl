@@ -749,7 +749,7 @@ fn vs_shadow(in: In) -> ShadowOut {
     return out;
 }
 
-// Wide 5x5 Gaussian-weighted PCF kernel tuned for silky studio penumbras on the ground catcher.
+// Fast 3x3 Gaussian-weighted PCF kernel tuned for silky studio penumbras on the ground catcher.
 fn ground_shadow_pcf(world_pos: vec3<f32>, ground_n: vec3<f32>) -> f32 {
     if (uniforms.shadow_enabled == 0u) {
         return 1.0;
@@ -770,18 +770,15 @@ fn ground_shadow_pcf(world_pos: vec3<f32>, ground_n: vec3<f32>) -> f32 {
     let bias = max(0.0022 * (1.0 - nl), 0.0008);
     let cmp_z = clamp(ndc.z - bias, 0.0, 1.0);
     var vis = 0.0;
-    var weight_sum = 0.0;
-    for (var dy: i32 = -2; dy <= 2; dy = dy + 1) {
-        for (var dx: i32 = -2; dx <= 2; dx = dx + 1) {
-            let fdx = f32(dx);
-            let fdy = f32(dy);
-            let w = exp(-(fdx * fdx + fdy * fdy) * 0.28);
-            let off = vec2<f32>(fdx, fdy) * texel * 3.4;
-            vis += w * textureSampleCompare(shadow_map, shadow_sampler, uv + off, cmp_z);
-            weight_sum += w;
+    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+        let wy = select(1.0, 2.0, dy == 0);
+        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+            let wx = select(1.0, 2.0, dx == 0);
+            let off = vec2<f32>(f32(dx), f32(dy)) * texel * 3.0;
+            vis += (wx * wy) * textureSampleCompare(shadow_map, shadow_sampler, uv + off, cmp_z);
         }
     }
-    return vis / max(weight_sum, 1e-4);
+    return vis / 16.0;
 }
 
 @fragment
