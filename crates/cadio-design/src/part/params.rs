@@ -862,6 +862,10 @@ pub(crate) fn clamped_uniform_knots(degree: usize, control_count: usize) -> Vec<
 pub trait SweepCurveExt {
     /// Construct a clamped uniform B-spline (`weights = 1.0`) from `degree` and `control` points.
     fn nurbs(degree: usize, control: impl Into<Vec<[f64; 3]>>) -> SweepCurve;
+
+    /// Construct a circular arc in the XY plane (`normal = [0, 0, 1]`, `x_axis = [1, 0, 0]`)
+    /// with `start` and `span` in radians measured CCW from `+X`, matching `Placement::polar`.
+    fn arc_xy(centre: [f64; 3], radius: f64, start: f64, span: f64) -> SweepCurve;
 }
 
 impl SweepCurveExt for SweepCurve {
@@ -873,6 +877,17 @@ impl SweepCurveExt for SweepCurve {
             control,
             weights: vec![1.0; n],
             knots: clamped_uniform_knots(degree, n),
+        }
+    }
+
+    fn arc_xy(centre: [f64; 3], radius: f64, start: f64, span: f64) -> SweepCurve {
+        SweepCurve::Circle {
+            centre,
+            normal: [0.0, 0.0, 1.0],
+            x_axis: Some([1.0, 0.0, 0.0]),
+            radius,
+            start,
+            span,
         }
     }
 }

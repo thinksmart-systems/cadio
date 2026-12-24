@@ -38,26 +38,34 @@ fn box_part(name: &str, w: f64, d: f64, half_h: f64, mat: Material) -> Part {
 }
 
 fn valve_lift(phase_deg: f64) -> f64 {
-    let s = 0.5 + 0.5 * (0.5 * crank_deg - phase_deg).to_radians().sin();
-    VALVE_MAX_LIFT * s * s
+    // Realistic 4-stroke cam lobe (~240° crank / 120° cam window), strictly closed (0.0)
+    // throughout the compression and power strokes.
+    let c = (0.5 * crank_deg - phase_deg).to_radians().cos();
+    let w = ((c - 0.5) / 0.5).max(0.0);
+    VALVE_MAX_LIFT * w * w
 }
 
 // --- Crankcase, Bearing Bulkheads, Nose, Rear Diffuser & Carburetor ---
 
 pub fn crankcase_half() -> Part {
     Part::build("crankcase_half", |p| {
-        p.tube("case_body", 38.6.mm(), 31.2.mm(), 15.0.mm());
+        p.tube("case_body", 38.6.mm(), 31.2.mm(), 14.0.mm());
         p.material(Material::BrushedAluminum);
-        p.anchor("main_axis", [0.0.mm(), 0.0.mm(), -10.5.mm()], Axis::Z);
+        p.anchor("main_axis", [0.0.mm(), 0.0.mm(), -11.0.mm()], Axis::Z);
     })
+}
+
+pub fn crankcase_skirt() -> Part {
+    // 24° cylindrical crankcase wall segment closing the z ∈ [-4.0, +4.0] circumferential band
+    // between adjacent cylinder barrels (id = 36.2 clears the 35.8 mm link-rod big-end sweep,
+    // and ±24° cylinder port windows clear the articulated link-rod swing across all 360°).
+    Part::new("crankcase_skirt")
+        .revolve_about("body", "z", 24.0.deg(), 36.2.mm(), 38.6.mm(), 38.6.mm(), 8.0.mm(), None)
+        .material(Material::BrushedAluminum)
 }
 
 pub fn bearing_bulkhead() -> Part {
     tube_part("bearing_bulkhead", 31.2, 19.5, 5.0, Material::BrushedAluminum)
-}
-
-pub fn case_web_pillar() -> Part {
-    box_part("case_web_pillar", 3.2, 11.0, 3.0, Material::BrushedAluminum)
 }
 
 pub fn case_flange() -> Part {
@@ -179,7 +187,11 @@ pub fn crankpin() -> Part {
 }
 
 pub fn master_rod_hub() -> Part {
-    tube_part("master_rod_hub", 14.6, 8.4, 7.6, Material::KnurledSteel)
+    tube_part("master_rod_hub", 12.6, 8.4, 7.6, Material::KnurledSteel)
+}
+
+pub fn master_rod_flange() -> Part {
+    tube_part("master_rod_flange", 20.6, 12.6, 1.1, Material::KnurledSteel)
 }
 
 pub fn master_rod_bushing() -> Part {
@@ -187,19 +199,23 @@ pub fn master_rod_bushing() -> Part {
 }
 
 pub fn master_rod_shank() -> Part {
-    box_part("master_rod_shank", 6.2, 43.6, 2.4, Material::KnurledSteel)
+    box_part("master_rod_shank", 6.2, 45.6, 2.4, Material::KnurledSteel)
 }
 
 pub fn knuckle_pin() -> Part {
-    cyl_part("knuckle_pin", 2.3, 5.6, Material::ChromeSteel)
+    cyl_part("knuckle_pin", 2.3, 5.4, Material::ChromeSteel)
 }
 
 pub fn knuckle_bushing() -> Part {
     tube_part("knuckle_bushing", 3.4, 2.3, 5.2, Material::PolishedBrass)
 }
 
+pub fn link_rod_big_end() -> Part {
+    tube_part("link_rod_big_end", 4.8, 3.45, 4.8, Material::KnurledSteel)
+}
+
 pub fn link_rod_shank() -> Part {
-    box_part("link_rod_shank", 4.4, 36.4, 2.0, Material::KnurledSteel)
+    box_part("link_rod_shank", 4.4, 35.4, 2.0, Material::KnurledSteel)
 }
 
 pub fn rod_small_end() -> Part {
@@ -315,7 +331,14 @@ pub fn cyl_head_dome() -> Part {
             Placement::at(-10.5.mm(), 18.0.mm(), 7.0.mm()).tilted(90.0.deg()),
         );
         let h2 = p.subtract("h2", h1, in_bore);
-        let hd = p.subtract("hd", h2, ex_bore);
+        let h3 = p.subtract("h3", h2, ex_bore);
+        // Drill intake (+X) and exhaust (-X) valve guide bores through the head roof into the chamber.
+        let in_vg_raw = p.cylinder("in_vg_raw", 1.4.mm(), 6.0.mm());
+        let in_vg = p.place_feature("in_vg", in_vg_raw, Placement::at(10.5.mm(), 1.5.mm(), 12.5.mm()));
+        let ex_vg_raw = p.cylinder("ex_vg_raw", 1.4.mm(), 6.0.mm());
+        let ex_vg = p.place_feature("ex_vg", ex_vg_raw, Placement::at(-10.5.mm(), 1.5.mm(), 12.5.mm()));
+        let h4 = p.subtract("h4", h3, in_vg);
+        let hd = p.subtract("hd", h4, ex_vg);
         p.material(hd, Material::BrushedAluminum);
     })
 }
@@ -332,7 +355,10 @@ pub fn rocker_box() -> Part {
     Part::build("rocker_box", |p| {
         let od = p.box_("od", 18.0.mm(), 11.2.mm(), 5.4.mm(), 5.4.mm());
         let id = p.box_("id", 14.4.mm(), 7.6.mm(), 7.0.mm(), 7.0.mm());
-        let rb = p.subtract("rb", od, id);
+        let shell = p.subtract("shell", od, id);
+        let slot_raw = p.box_("slot_raw", 3.0.mm(), 3.6.mm(), 2.0.mm(), 2.0.mm());
+        let slot = p.place_feature("slot", slot_raw, Placement::at(-8.1.mm(), 0.0.mm(), 4.2.mm()));
+        let rb = p.subtract("rb", shell, slot);
         p.material(rb, Material::BrushedAluminum);
     })
 }
@@ -346,11 +372,15 @@ pub fn rocker_bolt() -> Part {
 }
 
 pub fn rocker_arm() -> Part {
-    box_part("rocker_arm", 10.6, 2.8, 1.1, Material::PolishedBrass)
+    box_part("rocker_arm", 2.6, 1.7, 15.8, Material::PolishedBrass)
 }
 
 pub fn valve_stem() -> Part {
-    cyl_part("valve_stem", 1.2, 5.6, Material::ChromeSteel)
+    cyl_part("valve_stem", 1.2, 10.2, Material::ChromeSteel)
+}
+
+pub fn valve_head() -> Part {
+    cyl_part("valve_head", 2.7, 1.2, Material::ChromeSteel)
 }
 
 pub fn valve_retainer() -> Part {
@@ -370,7 +400,7 @@ pub fn pushrod_head_socket() -> Part {
 }
 
 pub fn rocker_pushrod_bridge() -> Part {
-    box_part("rocker_pushrod_bridge", 14.1, 6.2, 3.0, Material::BrushedAluminum)
+    box_part("rocker_pushrod_bridge", 14.0, 6.2, 3.0, Material::BrushedAluminum)
 }
 
 pub fn pushrod_tube() -> Part {
@@ -443,13 +473,12 @@ fn collector_arc_part(name: &str, start_deg: f64, span_deg: f64) -> Part {
         .sweep(
             "tube",
             Profile::annulus(5.6.mm(), 4.2.mm()),
-            SweepCurve::Circle {
-                centre: [0.0, 0.0, 0.0],
-                normal: [0.0, 0.0, 1.0],
-                radius: 78.0,
-                start: start_deg.to_radians(),
-                span: span_deg.to_radians(),
-            },
+            SweepCurve::arc_xy(
+                [0.0, 0.0, 0.0],
+                78.0,
+                start_deg.to_radians(),
+                span_deg.to_radians(),
+            ),
         )
         .material(Material::Copper)
 }
@@ -566,8 +595,10 @@ fn crankshaft_unit() -> Assembly {
 fn master_rod_unit() -> Assembly {
     Assembly::build("master_rod_unit", |u| {
         u.add(master_rod_hub);
+        u.place(master_rod_flange, Placement::at_z(3.25.mm()));
+        u.place(master_rod_flange, Placement::at_z(-3.25.mm()));
         u.add(master_rod_bushing);
-        u.place(master_rod_shank, Placement::at_y(36.4.mm()));
+        u.place(master_rod_shank, Placement::at_y(35.4.mm()));
         u.place(rod_small_end, Placement::at_y(MASTER_ROD_LEN.mm()));
         for i in 1..5 {
             let ka = (90.0 - 72.0 * (i as f64)).deg();
@@ -586,7 +617,8 @@ fn master_rod_unit() -> Assembly {
 
 fn link_rod_unit() -> Assembly {
     Assembly::build("link_rod_unit", |u| {
-        u.place(link_rod_shank, Placement::at_y(22.0.mm()));
+        u.add(link_rod_big_end);
+        u.place(link_rod_shank, Placement::at_y(22.5.mm()));
         u.place(rod_small_end, Placement::at_y(LINK_ROD_LEN.mm()));
         u.anchor("big_end", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z);
         u.anchor("small_end", [0.0.mm(), LINK_ROD_LEN.mm(), 0.0.mm()], Axis::Z);
@@ -610,7 +642,8 @@ fn piston_unit() -> Assembly {
 
 fn valve_unit() -> Assembly {
     Assembly::build("valve_unit", |u| {
-        u.add(valve_stem);
+        u.place(valve_stem, Placement::at_z(-2.3.mm()));
+        u.place(valve_head, Placement::at_z(-8.0.mm()));
         u.place(valve_retainer, Placement::at_z(3.3.mm()));
         u.anchor("guide", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::NegZ);
     })
@@ -660,10 +693,10 @@ fn cylinder_unit() -> Assembly {
         // Dual overhead rocker boxes, valve springs & pushrod tubes (intake +X, exhaust -X)
         for side in [1.0, -1.0] {
             let x = 10.5 * side;
-            u.place(rocker_box, Placement::at(x.mm(), 110.6.mm(), 2.0.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
-            u.place(rocker_cover, Placement::at(x.mm(), 117.2.mm(), 2.0.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
+            u.place(rocker_box, Placement::at(x.mm(), 110.65.mm(), 2.0.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
+            u.place(rocker_cover, Placement::at(x.mm(), 117.3.mm(), 2.0.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
             for bz in [-4.8, 8.8] {
-                u.place(rocker_bolt, Placement::at(x.mm(), 119.1.mm(), bz.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
+                u.place(rocker_bolt, Placement::at(x.mm(), 119.2.mm(), bz.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
             }
             for k in 0..3 {
                 u.place(
@@ -673,7 +706,6 @@ fn cylinder_unit() -> Assembly {
                         .rolled(90.0.deg()),
                 );
             }
-            u.place(rocker_arm, Placement::at(x.mm(), 114.9.mm(), 2.0.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
             u.place(tappet_boss, Placement::at(x.mm(), 34.768929.mm(), 28.5.mm()).tilted(-90.0.deg()));
             u.place(pushrod_tube, Placement::at(x.mm(), 72.6844645.mm(), 28.5.mm()).tilted(-90.0.deg()));
             u.place(pushrod_head_socket, Placement::at(x.mm(), 110.6.mm(), 28.5.mm()).tilted(-90.0.deg()));
@@ -690,10 +722,12 @@ fn cylinder_unit() -> Assembly {
         u.add(exhaust_header_swept);
         u.place(exhaust_port_flange, Placement::at(-10.5.mm(), 98.2.mm(), -27.2.mm()));
 
-        // Mechanical anchors for piston bore sliding and intake/exhaust valve & pushrod guides
+        // Mechanical anchors for piston bore sliding and intake/exhaust valve, rocker & pushrod guides
         u.anchor("bore_axis", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Y);
         u.anchor("in_valve", [10.5.mm(), 109.6.mm(), -1.5.mm()], Axis::NegY);
         u.anchor("ex_valve", [-10.5.mm(), 109.6.mm(), -1.5.mm()], Axis::NegY);
+        u.anchor("in_rocker", [10.5.mm(), 114.9.mm(), 13.5.mm()], Axis::X);
+        u.anchor("ex_rocker", [-10.5.mm(), 114.9.mm(), 13.5.mm()], Axis::X);
         u.anchor("in_pushrod", [10.5.mm(), 72.684465.mm(), 28.5.mm()], Axis::Y);
         u.anchor("ex_pushrod", [-10.5.mm(), 72.684465.mm(), 28.5.mm()], Axis::Y);
     })
@@ -709,19 +743,19 @@ pub fn assembly() -> Assembly {
 
     Assembly::build("radial5", |asm| {
         // 1. Grounded crankcase, bearing bulkheads, flange, roller bearings, nose & rear diffuser
-        let case = asm.place(crankcase_half, Placement::at_z(10.5.mm())).grounded();
-        asm.place(crankcase_half, Placement::at_z(-10.5.mm()));
+        let case = asm.place(crankcase_half, Placement::at_z(11.0.mm())).grounded();
+        asm.place(crankcase_half, Placement::at_z(-11.0.mm()));
         asm.pattern_circular(
-            case_web_pillar,
-            Placement::polar(36.8.mm(), 54.0.deg(), 0.0.mm()).turned(54.0.deg()),
+            crankcase_skirt,
+            Placement::at_z(-4.0.mm()).turned(42.0.deg()),
             Axis::Z,
             5,
         );
-        asm.place(case_flange, Placement::at_z(4.3.mm()));
-        asm.place(case_flange, Placement::at_z(-4.3.mm()));
-        asm.pattern_circular(flange_washer, Placement::polar(41.8.mm(), 18.0.deg(), 5.65.mm()), Axis::Z, 10);
-        asm.pattern_circular(flange_bolt, Placement::polar(41.8.mm(), 18.0.deg(), 6.8.mm()), Axis::Z, 10);
-        asm.pattern_circular(flange_nut, Placement::polar(41.8.mm(), 18.0.deg(), -6.3.mm()), Axis::Z, 10);
+        asm.place(case_flange, Placement::at_z(5.1.mm()));
+        asm.place(case_flange, Placement::at_z(-5.1.mm()));
+        asm.pattern_circular(flange_washer, Placement::polar(41.8.mm(), 18.0.deg(), 6.45.mm()), Axis::Z, 10);
+        asm.pattern_circular(flange_bolt, Placement::polar(41.8.mm(), 18.0.deg(), 7.6.mm()), Axis::Z, 10);
+        asm.pattern_circular(flange_nut, Placement::polar(41.8.mm(), 18.0.deg(), -7.1.mm()), Axis::Z, 10);
 
         for bz in [14.2, -14.2] {
             asm.place(bearing_bulkhead, Placement::at_z(bz.mm()));
@@ -813,20 +847,26 @@ pub fn assembly() -> Assembly {
                 asm.revolute(format!("link_{i}_small"), link.anchor("small_end"), piston.anchor("wrist_pin")).free();
             }
 
-            // 4-stroke firing order 1-3-5-2-4 intake & exhaust valves + pushrods
-            let in_phase = 270.0 + (((i * 3) % 5) as f64) * 72.0;
-            let ex_phase = in_phase - 180.0;
+            // 4-stroke firing order 1-3-5-2-4 intake & exhaust valves, pivoting rockers & pushrods
+            let in_phase = 225.0 + (((i * 3) % 5) as f64) * 72.0;
+            let ex_phase = in_phase - 90.0;
             let in_lift = valve_lift(in_phase);
             let ex_lift = valve_lift(ex_phase);
 
             let v_in = asm.place_assembly(format!("valve_in_{i}"), &valve_template, Placement::origin());
+            let r_in = asm.add(rocker_arm);
             let pr_in = asm.add(pushrod_inner);
             asm.slider(format!("cyl_{i}_in_valve"), cyl.anchor("in_valve"), v_in.anchor("guide")).driven(in_lift);
+            asm.revolute(format!("cyl_{i}_in_rocker"), cyl.anchor("in_rocker"), r_in.origin_axis(Axis::X))
+                .driven((-(in_lift * 3.82)).deg());
             asm.slider(format!("cyl_{i}_in_pushrod"), cyl.anchor("in_pushrod"), pr_in.origin()).driven(in_lift);
 
             let v_ex = asm.place_assembly(format!("valve_ex_{i}"), &valve_template, Placement::origin());
+            let r_ex = asm.add(rocker_arm);
             let pr_ex = asm.add(pushrod_inner);
             asm.slider(format!("cyl_{i}_ex_valve"), cyl.anchor("ex_valve"), v_ex.anchor("guide")).driven(ex_lift);
+            asm.revolute(format!("cyl_{i}_ex_rocker"), cyl.anchor("ex_rocker"), r_ex.origin_axis(Axis::X))
+                .driven((-(ex_lift * 3.82)).deg());
             asm.slider(format!("cyl_{i}_ex_pushrod"), cyl.anchor("ex_pushrod"), pr_ex.origin()).driven(ex_lift);
         }
     })
