@@ -588,11 +588,18 @@ impl Session {
                 } else {
                     None
                 };
-                BomRow {
-                    definition: format!(
+                let definition = match item.material.as_deref() {
+                    Some(mat) => format!(
+                        "{} L={:.1}mm ({} / {}) [{mat}]",
+                        item.profile, item.length_mm, item.start_treatment, item.end_treatment
+                    ),
+                    None => format!(
                         "{} L={:.1}mm ({} / {})",
                         item.profile, item.length_mm, item.start_treatment, item.end_treatment
                     ),
+                };
+                BomRow {
+                    definition,
                     name: item.profile.clone(),
                     quantity: item.quantity as i64,
                     unit: unit.clone(),
@@ -654,9 +661,13 @@ impl Session {
                 .or_insert((mult, vol, mass_g));
         }
 
-        for ((spec, _shape_sig, _material), (qty, total_vol, total_mass)) in plate_groups {
+        for ((spec, shape_sig, material), (qty, total_vol, total_mass)) in plate_groups {
+            let mut definition = format!("{spec} [{shape_sig}]");
+            if let Some(mat) = material.as_deref() {
+                definition.push_str(&format!(" [{mat}]"));
+            }
             rows.push(BomRow {
-                definition: spec.clone(),
+                definition,
                 name: spec.clone(),
                 quantity: qty as i64,
                 unit: unit.clone(),

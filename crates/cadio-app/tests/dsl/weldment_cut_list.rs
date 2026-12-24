@@ -1122,3 +1122,63 @@ fn placed_primary_tube_is_respected_by_cope_and_trim() {
         "branch must have cope(R20.0mm) treatment at placed post: {br:?}"
     );
 }
+
+#[test]
+fn weldment_bom_rows_preserve_material_and_gusset_shape_in_definition() {
+    let w = Weldment::build("bom_definition_keys", |w| {
+        let sq = Profile::square_tube(40.0.mm(), 3.0.mm(), 0.0.mm());
+        w.material(Material::BrushedAluminum);
+        w.member("alu_bar", &sq, [0.0, 100.0, 0.0], [200.0, 100.0, 0.0]);
+        let steel_bar = w.member("steel_bar", &sq, [0.0, 0.0, 0.0], [200.0, 0.0, 0.0]);
+        w.set_material(&steel_bar, Material::KnurledSteel);
+        w.gusset(
+            "g90",
+            [0.0, 200.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            50.0.mm(),
+            50.0.mm(),
+            6.0.mm(),
+        );
+        let a60 = 60.0_f64.to_radians();
+        w.gusset(
+            "g60",
+            [100.0, 200.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [a60.cos(), a60.sin(), 0.0],
+            50.0.mm(),
+            50.0.mm(),
+            6.0.mm(),
+        );
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+
+    let bom: Vec<BomRow> = serde_json::from_value(
+        registry
+            .call("observe.bom", json!({}), &mut session, &ui)
+            .expect("observe.bom")
+            .result,
+    )
+    .expect("decode BomRow list");
+
+    let members: Vec<_> = bom
+        .iter()
+        .filter(|r| r.profile.as_deref() == Some("SHS 40x40x3"))
+        .collect();
+    assert_eq!(members.len(), 2, "expected 2 member BOM rows: {bom:?}");
+    assert_ne!(
+        members[0].definition, members[1].definition,
+        "equal-length members with different materials must have distinct BomRow::definition keys: {members:?}"
+    );
+
+    let gussets: Vec<_> = bom
+        .iter()
+        .filter(|r| r.profile.as_deref() == Some("GUSSET 50x50x6"))
+        .collect();
+    assert_eq!(gussets.len(), 2, "expected 2 gusset BOM rows: {bom:?}");
+    assert_ne!(
+        gussets[0].definition, gussets[1].definition,
+        "gussets with different angles must have distinct BomRow::definition keys: {gussets:?}"
+    );
+}
