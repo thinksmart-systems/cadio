@@ -82,8 +82,18 @@ fn arc_chord_steps(radius: f64, abs_sweep: f64, chord_tol: f64) -> (usize, f64) 
     (steps, achieved_sagitta)
 }
 
+/// Result of adaptively flattening a 2D Bézier curve into a polyline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlattenedCurve2d {
+    /// Sampled polyline vertices in order (always starts at `p0` and ends at the curve endpoint).
+    pub points: Vec<Point2>,
+    /// Upper bound on the worst-case chord deviation actually achieved across all emitted chords.
+    pub max_achieved_error: f64,
+}
+
 /// Adaptively flatten a 2D quadratic Bézier curve `(p0, q1, p2)` into a polyline
-/// whose vertices stay within `chord_tol` of the exact curve.
+/// whose vertices stay within `chord_tol` of the exact curve (up to `MAX_BEZIER_DEPTH`),
+/// returning both the sampled vertices and the worst-case achieved deviation bound.
 ///
 /// Always starts with `p0` and ends with `p2`.
 pub fn flatten_quadratic_bezier_2d(
@@ -91,7 +101,7 @@ pub fn flatten_quadratic_bezier_2d(
     q1: Point2,
     p2: Point2,
     chord_tol: f64,
-) -> Vec<Point2> {
+) -> FlattenedCurve2d {
     // Exact degree elevation of quadratic Bézier (p0, q1, p2) to cubic (p0, c1, c2, p2).
     let c1 = Point2::new(
         p0.x + (2.0 / 3.0) * (q1.x - p0.x),
@@ -108,24 +118,30 @@ pub fn flatten_quadratic_bezier_2d(
 /// using deterministic de Casteljau subdivision until both interior control points
 /// lie within `chord_tol` of the chord `p0..p3` (or `MAX_BEZIER_DEPTH` is reached).
 ///
-/// Always starts with `p0` and ends with `p3`.
+/// Always starts with `p0` and ends with `p3`, and reports the worst-case achieved
+/// deviation bound across all leaf segments.
 pub fn flatten_cubic_bezier_2d(
     p0: Point2,
     p1: Point2,
     p2: Point2,
     p3: Point2,
     chord_tol: f64,
-) -> Vec<Point2> {
+) -> FlattenedCurve2d {
     let tol = if chord_tol.is_finite() && chord_tol > 0.0 {
         chord_tol
     } else {
         1e-3
     };
-    let mut pts = vec![p0];
-    subdivide_cubic(p0, p1, p2, p3, tol, 0, &mut pts);
-    pts
+    let mut points = vec![p0];
+    let mut max_achieved_error = 0.0f64;
+    subdivide_cubic(p0, p1, p2, p3, tol, 0, &mut points, &mut max_achieved_error);
+    FlattenedCurve2d {
+        points,
+        max_achieved_error,
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn subdivide_cubic(
     p0: Point2,
     p1: Point2,
@@ -134,10 +150,13 @@ fn subdivide_cubic(
     chord_tol: f64,
     depth: usize,
     pts: &mut Vec<Point2>,
+    max_achieved_error: &mut f64,
 ) {
     let d1 = point_to_segment_distance(p1, p0, p3);
     let d2 = point_to_segment_distance(p2, p0, p3);
-    if d1.max(d2) <= chord_tol || depth >= MAX_BEZIER_DEPTH {
+    let leaf_err = d1.max(d2);
+    if leaf_err <= chord_tol || depth >= MAX_BEZIER_DEPTH {
+        *max_achieved_error = max_achieved_error.max(leaf_err);
         pts.push(p3);
         return;
     }
@@ -147,8 +166,26 @@ fn subdivide_cubic(
     let m012 = midpoint(m01, m12);
     let m123 = midpoint(m12, m23);
     let mid = midpoint(m012, m123);
-    subdivide_cubic(p0, m01, m012, mid, chord_tol, depth + 1, pts);
-    subdivide_cubic(mid, m123, m23, p3, chord_tol, depth + 1, pts);
+    subdivide_cubic(
+        p0,
+        m01,
+        m012,
+        mid,
+        chord_tol,
+        depth + 1,
+        pts,
+        max_achieved_error,
+    );
+    subdivide_cubic(
+        mid,
+        m123,
+        m23,
+        p3,
+        chord_tol,
+        depth + 1,
+        pts,
+        max_achieved_error,
+    );
 }
 
 fn midpoint(a: Point2, b: Point2) -> Point2 {
@@ -181,14 +218,30 @@ mod tests {
         let a = flatten_cubic_bezier_2d(p0, p1, p2, p3, 0.05);
         let b = flatten_cubic_bezier_2d(p0, p1, p2, p3, 0.05);
         assert_eq!(a, b);
-        assert!(a.len() > 4);
-        assert_eq!(a.first().copied(), Some(p0));
-        assert_eq!(a.last().copied(), Some(p3));
+        assert!(a.points.len() > 4);
+        assert_eq!(a.points.first().copied(), Some(p0));
+        assert_eq!(a.points.last().copied(), Some(p3));
+        assert!(a.max_achieved_error <= 0.05);
 
         let q = flatten_quadratic_bezier_2d(p0, Point2::new(10.0, 12.0), p3, 0.05);
-        assert!(q.len() > 4);
-        assert_eq!(q.first().copied(), Some(p0));
-        assert_eq!(q.last().copied(), Some(p3));
+        assert!(q.points.len() > 4);
+        assert_eq!(q.points.first().copied(), Some(p0));
+        assert_eq!(q.points.last().copied(), Some(p3));
+        assert!(q.max_achieved_error <= 0.05);
+
+        // Huge curve that saturates MAX_BEZIER_DEPTH reports actual achieved error > chord_tol.
+        let huge = flatten_cubic_bezier_2d(
+            Point2::new(0.0, 0.0),
+            Point2::new(0.0, 1.0e8),
+            Point2::new(1.0e8, 1.0e8),
+            Point2::new(1.0e8, 0.0),
+            0.05,
+        );
+        assert!(
+            huge.max_achieved_error > 0.05,
+            "depth-capped curve must report achieved error > 0.05, got {}",
+            huge.max_achieved_error
+        );
     }
 
     #[test]

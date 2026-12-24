@@ -633,7 +633,7 @@ fn push_svg_path(
                 } else {
                     ([x1, y1], [x2, y2], [x, y])
                 };
-                push_flattened_cubic(
+                let achieved = push_flattened_cubic(
                     &mut sub_segs,
                     map_pt(cur[0], cur[1]),
                     map_pt(c1[0], c1[1]),
@@ -642,8 +642,13 @@ fn push_svg_path(
                     chord_tol,
                     scale,
                 );
+                let effective_tol = achieved.max(chord_tol);
                 report.approximated = true;
-                report.chord_tolerance = Some(chord_tol);
+                report.chord_tolerance = Some(
+                    report
+                        .chord_tolerance
+                        .map_or(effective_tol, |prev| prev.max(effective_tol)),
+                );
                 report.approximated_entities += 1;
                 last_cubic_ctrl = Some(c2);
                 last_quad_ctrl = None;
@@ -663,7 +668,7 @@ fn push_svg_path(
                 } else {
                     ([x2, y2], [x, y])
                 };
-                push_flattened_cubic(
+                let achieved = push_flattened_cubic(
                     &mut sub_segs,
                     map_pt(cur[0], cur[1]),
                     map_pt(c1[0], c1[1]),
@@ -672,8 +677,13 @@ fn push_svg_path(
                     chord_tol,
                     scale,
                 );
+                let effective_tol = achieved.max(chord_tol);
                 report.approximated = true;
-                report.chord_tolerance = Some(chord_tol);
+                report.chord_tolerance = Some(
+                    report
+                        .chord_tolerance
+                        .map_or(effective_tol, |prev| prev.max(effective_tol)),
+                );
                 report.approximated_entities += 1;
                 last_cubic_ctrl = Some(c2);
                 last_quad_ctrl = None;
@@ -689,7 +699,7 @@ fn push_svg_path(
                 } else {
                     ([x1, y1], [x, y])
                 };
-                push_flattened_quadratic(
+                let achieved = push_flattened_quadratic(
                     &mut sub_segs,
                     map_pt(cur[0], cur[1]),
                     map_pt(q1[0], q1[1]),
@@ -697,8 +707,13 @@ fn push_svg_path(
                     chord_tol,
                     scale,
                 );
+                let effective_tol = achieved.max(chord_tol);
                 report.approximated = true;
-                report.chord_tolerance = Some(chord_tol);
+                report.chord_tolerance = Some(
+                    report
+                        .chord_tolerance
+                        .map_or(effective_tol, |prev| prev.max(effective_tol)),
+                );
                 report.approximated_entities += 1;
                 last_quad_ctrl = Some(q1);
                 last_cubic_ctrl = None;
@@ -716,7 +731,7 @@ fn push_svg_path(
                 } else {
                     [x, y]
                 };
-                push_flattened_quadratic(
+                let achieved = push_flattened_quadratic(
                     &mut sub_segs,
                     map_pt(cur[0], cur[1]),
                     map_pt(q1[0], q1[1]),
@@ -724,8 +739,13 @@ fn push_svg_path(
                     chord_tol,
                     scale,
                 );
+                let effective_tol = achieved.max(chord_tol);
                 report.approximated = true;
-                report.chord_tolerance = Some(chord_tol);
+                report.chord_tolerance = Some(
+                    report
+                        .chord_tolerance
+                        .map_or(effective_tol, |prev| prev.max(effective_tol)),
+                );
                 report.approximated_entities += 1;
                 last_quad_ctrl = Some(q1);
                 last_cubic_ctrl = None;
@@ -752,9 +772,10 @@ fn push_flattened_quadratic(
     p2: Point2,
     chord_tol: f64,
     scale: f64,
-) {
-    let pts = flatten_quadratic_bezier_2d(p0, q1, p2, chord_tol);
-    push_polyline_segments(out, &pts, p2, scale);
+) -> f64 {
+    let flattened = flatten_quadratic_bezier_2d(p0, q1, p2, chord_tol);
+    push_polyline_segments(out, &flattened.points, p2, scale);
+    flattened.max_achieved_error
 }
 
 fn push_flattened_cubic(
@@ -765,9 +786,10 @@ fn push_flattened_cubic(
     p3: Point2,
     chord_tol: f64,
     scale: f64,
-) {
-    let pts = flatten_cubic_bezier_2d(p0, p1, p2, p3, chord_tol);
-    push_polyline_segments(out, &pts, p3, scale);
+) -> f64 {
+    let flattened = flatten_cubic_bezier_2d(p0, p1, p2, p3, chord_tol);
+    push_polyline_segments(out, &flattened.points, p3, scale);
+    flattened.max_achieved_error
 }
 
 fn push_polyline_segments(out: &mut Vec<Segment>, pts: &[Point2], end: Point2, scale: f64) {
