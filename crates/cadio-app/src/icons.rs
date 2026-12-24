@@ -1213,6 +1213,10 @@ pub(crate) enum FocusIcon {
     ViewFit,
     ZoomPlus,
     ZoomMinus,
+    Explode,
+    Eye,
+    EyeOff,
+    Isolate,
 }
 
 impl FocusIcon {
@@ -1274,6 +1278,18 @@ impl FocusIcon {
             }
             Self::ZoomMinus => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><line x1="3.5" y1="8" x2="12.5" y2="8"/></g></svg>"#
+            }
+            Self::Explode => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><rect x="6.25" y="6.25" width="3.5" height="3.5" rx="0"/><line x1="8" y1="4.75" x2="8" y2="2"/><path d="M6.25 3.75 L8 2 L9.75 3.75"/><line x1="8" y1="11.25" x2="8" y2="14"/><path d="M6.25 12.25 L8 14 L9.75 12.25"/><line x1="4.75" y1="8" x2="2" y2="8"/><path d="M3.75 6.25 L2 8 L3.75 9.75"/><line x1="11.25" y1="8" x2="14" y2="8"/><path d="M12.25 6.25 L14 8 L12.25 9.75"/></g></svg>"#
+            }
+            Self::Eye => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2 8 C3.5 5.25 5.6 3.75 8 3.75 C10.4 3.75 12.5 5.25 14 8 C12.5 10.75 10.4 12.25 8 12.25 C5.6 12.25 3.5 10.75 2 8 Z"/><circle cx="8" cy="8" r="2"/></g></svg>"#
+            }
+            Self::EyeOff => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M6.75 3.9 C7.15 3.8 7.57 3.75 8 3.75 C10.4 3.75 12.5 5.25 14 8 C13.55 8.82 13.02 9.54 12.42 10.14 M9.25 12.1 C8.85 12.2 8.43 12.25 8 12.25 C5.6 12.25 3.5 10.75 2 8 C2.45 7.18 2.98 6.46 3.58 5.86"/><line x1="2.5" y1="2.5" x2="13.5" y2="13.5"/></g></svg>"#
+            }
+            Self::Isolate => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.25 5.25 L2.25 2.25 L5.25 2.25"/><path d="M10.75 2.25 L13.75 2.25 L13.75 5.25"/><path d="M2.25 10.75 L2.25 13.75 L5.25 13.75"/><path d="M10.75 13.75 L13.75 13.75 L13.75 10.75"/><rect x="6" y="6" width="4" height="4" rx="0"/></g></svg>"#
             }
         }
     }

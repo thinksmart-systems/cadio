@@ -420,6 +420,114 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
             );
             bar = bar.child(btn);
         }
+        // Compact 4-icon Viewport Inspection Micro-Bar separated by a 1px hairline.
+        let inspect = computed(move || {
+            w.changed.get();
+            w.read(|s| {
+                let v = s.session().view();
+                (
+                    v.render_mode() == cadio_viewer::RenderMode::StudioRt,
+                    v.section().enabled && !s.print_preview().enabled(),
+                    s.panels().explode || v.explode() > 0.,
+                    s.panels().measure,
+                )
+            })
+        });
+        bar = bar.child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
+        let micro_items: [(&str, &str, crate::icons::FocusIcon, &str, usize); 4] = [
+            (
+                "focus:view:rt",
+                "Studio RT",
+                crate::icons::FocusIcon::Aperture,
+                "view.render_mode",
+                0,
+            ),
+            (
+                "focus:view:section",
+                "Section",
+                crate::icons::FocusIcon::SectionCutaway,
+                "view.section",
+                1,
+            ),
+            (
+                "focus:view:explode",
+                "Explode",
+                crate::icons::FocusIcon::Explode,
+                "view.explode",
+                2,
+            ),
+            (
+                "focus:view:measure",
+                "Measure",
+                crate::icons::FocusIcon::Ruler,
+                "ui.toggle_measure",
+                3,
+            ),
+        ];
+        for (idx, (btn_name, label, icon, cmd, slot)) in micro_items.into_iter().enumerate() {
+            if idx > 0 {
+                bar = bar.child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
+            }
+            let parts = use_button_parts(ButtonPartsConfig::new(
+                format!("cadio.{btn_name}"),
+                label,
+                move || {
+                    if cmd == "view.section" {
+                        w.workbench_event(|s| {
+                            s.close_explode_popover();
+                            Ok(())
+                        });
+                    }
+                    w.run(cmd, json!({}))
+                },
+            ));
+            let active = move || {
+                let (rt, sec, exp, meas) = inspect.get();
+                match slot {
+                    0 => rt,
+                    1 => sec,
+                    2 => exp,
+                    _ => meas,
+                }
+            };
+            let btn = named(
+                w,
+                btn_name.to_owned(),
+                Some(cmd.into()),
+                Some(json!({})),
+                parts.bind_trigger(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .w(px(26.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .cursor(Cursor::Pointer)
+                        .tooltip(super::controls::tooltip_text(t, label.to_owned()))
+                        .bg(move || {
+                            if active() {
+                                crate::theme::nsh::accent_soft()
+                            } else {
+                                AdaptiveColor::TRANSPARENT
+                            }
+                        })
+                        .hover(move |v| {
+                            if active() {
+                                v.bg(crate::theme::nsh::accent_soft)
+                            } else {
+                                v.bg(crate::theme::nsh::secondary)
+                            }
+                        })
+                        .child(dynamic(move || {
+                            let ink = if active() { t.accent_ink } else { t.dim };
+                            super::focus::focus_icon(icon, ink, 13.)
+                        })),
+                ),
+            );
+            bar = bar.child(btn);
+        }
         bar
     } else {
         let mut bar = view()
@@ -606,7 +714,8 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
                 .flex_col()
                 .items_center()
                 .pointer_events(nsh_core::PointerEvents::BoxNone)
-                .child(pane(w, "viewport:views", strip)),
+                .child(pane(w, "viewport:views", strip))
+                .child(super::focus_panels::hud_inspection_popover(w)),
         )
         .child(zoom.bottom(move || px(if compact.get() { 62. } else { 14. })))
         .child(nav(w))

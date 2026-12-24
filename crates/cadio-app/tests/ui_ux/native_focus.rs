@@ -459,10 +459,15 @@ fn adaptive_context_rail_filters_by_selection_and_live_measurement_strip_updates
         .unwrap()
         .to_owned();
 
-    // Enter Focus mode with nothing selected: rail & measurement strip are absent.
+    // Enter Focus mode with nothing selected: starter rail is present, measurement strip is absent.
     a.click("workspace:focus");
     assert!(a.state.borrow().focus_mode());
-    assert!(!a.has("focus:adaptive_rail"));
+    assert!(a.has("focus:adaptive_rail"));
+    assert!(a.has("focus:rail:sketch"));
+    assert!(a.has("focus:rail:box"));
+    assert!(a.has("focus:rail:cylinder"));
+    assert!(a.has("focus:rail:import_step"));
+    assert!(!a.has("focus:rail:extrude"));
     assert!(!a.has("focus:measurement_strip"));
 
     // 1. Select Face: rail filters strictly to Face actions + live face measurement strip.
@@ -627,4 +632,152 @@ fn focus_measure_task_card_close_and_dirty_switcher_close_behave_cleanly() {
         "switcher must dismiss when close confirmation opens"
     );
     assert!(a.handle("confirm:close").width > 0.0);
+}
+
+#[test]
+fn focus_progressive_full_feature_micro_bar_parts_history_and_starter_rail() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    assert!(a.state.borrow().focus_mode());
+
+    // 1. Blank-document Starter Rail is visible in Focus mode and can start a Box task in 1 click.
+    assert!(a.has("focus:adaptive_rail"));
+    assert!(a.has("focus:rail:sketch"));
+    assert!(a.has("focus:rail:box"));
+    assert!(a.has("focus:rail:cylinder"));
+    assert!(a.has("focus:rail:import_step"));
+    a.click("focus:rail:box");
+    assert!(
+        a.has("focus:task_card"),
+        "clicking Box in Starter Rail must open the Focus Task Card without switching to Pro"
+    );
+    assert!(a.state.borrow().focus_mode());
+    a.call("ui.task_commit", json!({})).unwrap();
+    a.frame();
+    let second = a
+        .call(
+            "doc.create_cylinder",
+            json!({"radius": 8.0, "height": 14.0}),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.frame();
+
+    // 2. Compact 4-icon Viewport Inspection Micro-Bar sits inline next to Iso|Top|Front|Fit.
+    let fit = a.handle("compass:fit");
+    let rt = a.handle("focus:view:rt");
+    let sec = a.handle("focus:view:section");
+    let exp = a.handle("focus:view:explode");
+    let meas = a.handle("focus:view:measure");
+    assert!(fit.x < rt.x && rt.x < sec.x && sec.x < exp.x && exp.x < meas.x);
+    let views_before = a.handle("viewport:views");
+
+    // Studio RT toggle
+    a.click("focus:view:rt");
+    assert_eq!(
+        a.state.borrow().session().view().render_mode(),
+        cadio_viewer::RenderMode::StudioRt
+    );
+    a.click("focus:view:rt");
+    assert_eq!(
+        a.state.borrow().session().view().render_mode(),
+        cadio_viewer::RenderMode::Interactive
+    );
+
+    // Section popover opens directly below without shifting viewport:views layout.
+    a.click("focus:view:section");
+    assert!(a.has("focus:section_popover"));
+    assert!(a.has("focus:section:slider"));
+    let views_during_sec = a.handle("viewport:views");
+    assert!((views_during_sec.y - views_before.y).abs() < 0.5);
+    assert!(a.handle("focus:section_popover").y >= views_before.y + views_before.height);
+
+    // Explode popover opens directly below without shifting layout and supersedes Section popover.
+    a.click("focus:view:explode");
+    assert!(a.has("focus:explode_popover"));
+    assert!(a.has("focus:explode:slider"));
+    assert!(!a.has("focus:section_popover"));
+    let views_during_exp = a.handle("viewport:views");
+    assert!((views_during_exp.y - views_before.y).abs() < 0.5);
+    a.click("focus:explode:close");
+    assert!(!a.has("focus:explode_popover"));
+    a.click("focus:section:close");
+    assert!(!a.has("focus:section_popover"));
+
+    // 3. Collapsed-by-default floating Parts & History cards + strict mutual exclusion.
+    assert!(!a.has("focus:parts_card"));
+    assert!(!a.has("focus:history_card"));
+    let parts_btn = a.handle("workspace:parts");
+    let hist_btn = a.handle("workspace:history_panel");
+    let params_btn = a.handle("workspace:parameters");
+    assert!(parts_btn.x < hist_btn.x && hist_btn.x < params_btn.x);
+
+    // Open Parts card: verify visibility eye toggle & isolate toggle.
+    a.click("workspace:parts");
+    assert!(a.has("focus:parts_card"));
+    assert!(a.has("focus:parts:filter"));
+    let vis_handle = format!("focus:parts:vis:{second}");
+    let iso_handle = format!("focus:parts:iso:{second}");
+    assert!(a.has(&vis_handle));
+    assert!(a.has(&iso_handle));
+    a.click(&vis_handle);
+    assert!(
+        a.state
+            .borrow()
+            .session()
+            .document_feature(&second)
+            .unwrap()
+            .hidden
+    );
+    a.click(&vis_handle);
+    assert!(
+        !a.state
+            .borrow()
+            .session()
+            .document_feature(&second)
+            .unwrap()
+            .hidden
+    );
+    a.click(&iso_handle);
+    assert_eq!(
+        a.state.borrow().session().view().isolated(),
+        Some(second.as_str())
+    );
+    assert!(a.has("focus:parts:unisolate"));
+    a.click("focus:parts:unisolate");
+    assert_eq!(a.state.borrow().session().view().isolated(), None);
+
+    // Opening History closes Parts (mutual exclusion) and supports click-to-rollback.
+    a.click("workspace:history_panel");
+    assert!(a.has("focus:history_card"));
+    assert!(!a.has("focus:parts_card"));
+    assert_eq!(a.state.borrow().session().rollback(), 2);
+    a.click("focus:history:step:0");
+    assert_eq!(a.state.borrow().session().rollback(), 1);
+    assert!(a.text_count("Rolled back") > 0);
+    a.click("focus:history:latest");
+    assert_eq!(a.state.borrow().session().rollback(), 2);
+
+    // Mutual exclusion across Parameters, Share, Palette, Switcher, and Measure Task Card.
+    a.click("workspace:parameters");
+    assert!(a.has("focus:parameters_drawer"));
+    assert!(!a.has("focus:history_card"));
+
+    a.press("appbar:share").unwrap();
+    assert!(!a.has("focus:parameters_drawer"));
+
+    a.click("workspace:parts");
+    assert!(a.has("focus:parts_card"));
+    a.click("focus:view:measure");
+    assert!(a.has("focus:task_card"));
+    assert!(!a.has("focus:parts_card"));
+
+    // Clicking History while Measure Task Card is open dismisses Task Card and opens History.
+    a.click("workspace:history_panel");
+    assert!(a.has("focus:history_card"));
+    assert!(!a.has("focus:task_card"));
+
+    a.call("ui.escape", json!({})).unwrap();
+    assert!(!a.has("focus:history_card"));
 }

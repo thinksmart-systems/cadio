@@ -938,59 +938,7 @@ impl Workbench {
             }
             "ui.escape" => {
                 let _: builtin::NoParams = parsed(params.clone())?;
-                let escaped = if self.share_open {
-                    self.share_open = false;
-                    Some("share")
-                } else if self.ribbon_menu.take().is_some() {
-                    Some("ribbon_menu")
-                } else if self.menu.take().is_some() {
-                    Some("menu")
-                } else if self.pending_close.take().is_some() {
-                    Some("confirm")
-                } else if self.switcher {
-                    self.switcher = false;
-                    Some("switcher")
-                } else if self.picker {
-                    self.picker = false;
-                    Some("picker")
-                } else if self.palette {
-                    self.palette = false;
-                    self.query.clear();
-                    Some("palette")
-                } else if self.cancel_gizmo() {
-                    Some("gizmo")
-                } else if let Some(source) = self.escape_source() {
-                    Some(source)
-                } else if self.clear_sweep() {
-                    Some("kinematic_sweep")
-                } else if self.mate_preview.take().is_some() {
-                    self.clear_task_scene();
-                    Some("mate_preview")
-                } else if let Some(typed) = self.clear_typed() {
-                    Some(typed)
-                } else if self.task.is_some() {
-                    self.dismiss();
-                    Some("task")
-                } else if self.dismiss_review() {
-                    self.workspace.agent_bar_refine = false;
-                    Some("patch")
-                } else if self.workspace.agent_bar_expanded {
-                    self.workspace.agent_bar_expanded = false;
-                    self.workspace.agent_bar_refine = false;
-                    Some("agent_bar")
-                } else if std::mem::take(&mut self.tabs[self.active].panels.marquee) {
-                    Some("box_select")
-                } else if self.dismiss_dimension() {
-                    Some("sketch_input")
-                } else if self.clear_sketch_selection() {
-                    Some("sketch_selection")
-                } else if self.sketch_open() {
-                    self.cancel_sketch();
-                    Some("sketch")
-                } else {
-                    None
-                };
-                if let Some(escaped) = escaped {
+                if let Some(escaped) = self.escape_overlay() {
                     return Ok(done(json!({"escaped":escaped})));
                 }
                 let ui = self.command_snapshot();
@@ -1341,7 +1289,12 @@ impl Workbench {
                 match id {
                     "ui.toggle_text" => tab.panels.source = open,
                     "ui.toggle_bom" => tab.panels.bom = open,
-                    _ => tab.panels.measure = open,
+                    _ => {
+                        tab.panels.measure = open;
+                        if open && self.workspace.focus {
+                            self.close_focus_popovers();
+                        }
+                    }
                 }
                 Ok(out)
             }

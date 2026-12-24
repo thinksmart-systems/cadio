@@ -9,6 +9,89 @@ impl Workbench {
         if self.workspace.focus {
             self.switcher = false;
             self.workspace.focus_parameters = false;
+            self.workspace.focus_parts = false;
+            self.workspace.focus_history = false;
+        }
+    }
+
+    pub(in crate::shell_nsh) fn close_explode_popover(&mut self) {
+        self.tabs[self.active].panels.explode = false;
+    }
+
+    pub(in crate::shell_nsh) fn dismiss_focus_task_card(&mut self) {
+        if self.tabs[self.active].panels.measure {
+            self.tabs[self.active].panels.measure = false;
+        }
+        if self.task.is_some()
+            || self.typed.active().is_some()
+            || self.mate_preview.is_some()
+            || self.session().pending().is_some()
+        {
+            self.dismiss_for_task();
+        }
+    }
+
+    pub(super) fn escape_overlay(&mut self) -> Option<&'static str> {
+        if self.share_open {
+            self.share_open = false;
+            Some("share")
+        } else if self.ribbon_menu.take().is_some() {
+            Some("ribbon_menu")
+        } else if self.menu.take().is_some() {
+            Some("menu")
+        } else if self.pending_close.take().is_some() {
+            Some("confirm")
+        } else if self.switcher {
+            self.switcher = false;
+            Some("switcher")
+        } else if self.picker {
+            self.picker = false;
+            Some("picker")
+        } else if self.palette {
+            self.palette = false;
+            self.query.clear();
+            Some("palette")
+        } else if self.workspace.focus && self.workspace.focus_parts {
+            self.workspace.focus_parts = false;
+            Some("focus_parts")
+        } else if self.workspace.focus && self.workspace.focus_history {
+            self.workspace.focus_history = false;
+            Some("focus_history")
+        } else if self.workspace.focus && self.workspace.focus_parameters {
+            self.workspace.focus_parameters = false;
+            Some("focus_parameters")
+        } else if self.cancel_gizmo() {
+            Some("gizmo")
+        } else if let Some(source) = self.escape_source() {
+            Some(source)
+        } else if self.clear_sweep() {
+            Some("kinematic_sweep")
+        } else if self.mate_preview.take().is_some() {
+            self.clear_task_scene();
+            Some("mate_preview")
+        } else if let Some(typed) = self.clear_typed() {
+            Some(typed)
+        } else if self.task.is_some() {
+            self.dismiss();
+            Some("task")
+        } else if self.dismiss_review() {
+            self.workspace.agent_bar_refine = false;
+            Some("patch")
+        } else if self.workspace.agent_bar_expanded {
+            self.workspace.agent_bar_expanded = false;
+            self.workspace.agent_bar_refine = false;
+            Some("agent_bar")
+        } else if std::mem::take(&mut self.tabs[self.active].panels.marquee) {
+            Some("box_select")
+        } else if self.dismiss_dimension() {
+            Some("sketch_input")
+        } else if self.clear_sketch_selection() {
+            Some("sketch_selection")
+        } else if self.sketch_open() {
+            self.cancel_sketch();
+            Some("sketch")
+        } else {
+            None
         }
     }
 
@@ -82,6 +165,16 @@ impl Workbench {
     /// Whether the Focus-mode `PARAMETERS` drawer is currently expanded.
     pub fn focus_parameters_open(&self) -> bool {
         self.workspace.focus && self.workspace.focus_parameters
+    }
+
+    /// Whether the Focus-mode `Parts` floating card is currently expanded.
+    pub fn focus_parts_open(&self) -> bool {
+        self.workspace.focus && self.workspace.focus_parts
+    }
+
+    /// Whether the Focus-mode `History` floating card is currently expanded.
+    pub fn focus_history_open(&self) -> bool {
+        self.workspace.focus && self.workspace.focus_history
     }
 
     /// Whether the Swiss Canvas-Native Agent Bar is explicitly expanded (`⌘I` / click).
@@ -238,9 +331,38 @@ impl Workbench {
                 };
                 if will_open {
                     self.close_focus_popovers();
+                    self.dismiss_focus_task_card();
                 }
                 self.workspace.focus = true;
                 self.workspace.focus_parameters = will_open;
+            }
+            "workspace:parts" | "focus:parts:close" => {
+                self.start = false;
+                let will_open = if self.workspace.focus {
+                    !self.workspace.focus_parts
+                } else {
+                    true
+                };
+                if will_open {
+                    self.close_focus_popovers();
+                    self.dismiss_focus_task_card();
+                }
+                self.workspace.focus = true;
+                self.workspace.focus_parts = will_open;
+            }
+            "workspace:history_panel" | "focus:history:close" => {
+                self.start = false;
+                let will_open = if self.workspace.focus {
+                    !self.workspace.focus_history
+                } else {
+                    true
+                };
+                if will_open {
+                    self.close_focus_popovers();
+                    self.dismiss_focus_task_card();
+                }
+                self.workspace.focus = true;
+                self.workspace.focus_history = will_open;
             }
             "workspace:agent_bar_toggle" => {
                 self.start = false;
