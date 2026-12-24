@@ -822,7 +822,7 @@ pub(super) fn menu_overlay(w: Window) -> impl IntoElement {
             .left(px(0.))
             .w_full()
             .h_full()
-            .z_index(30)
+            .z_index(35)
             .child(popover.bind_backdrop(view().absolute().w_full().h_full()))
             .child(pane(w, format!("ribbon:menu:{}", menu.as_str()), card))
     })
