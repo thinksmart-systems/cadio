@@ -198,27 +198,70 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
         );
     }
     let strip = if focus_mode {
-        view().child(
-            ely_nsh_base::button_group()
-                .label("Viewport views")
-                .items(vec![
-                    SharedString::from("Iso"),
-                    SharedString::from("Top"),
-                    SharedString::from("Front"),
-                    SharedString::from("Fit"),
-                ])
-                .variant(ely_nsh_base::ButtonGroupVariant::Outline)
-                .size(ely_nsh_base::Size::Small)
-                .on_press(move |index: &u32| {
-                    let _ = match *index {
-                        0 => w.run("view.named", json!({"name": "iso"})),
-                        1 => w.run("view.named", json!({"name": "top"})),
-                        2 => w.run("view.named", json!({"name": "front"})),
-                        3 => w.run("view.fit", json!({})),
-                        _ => Ok(()),
-                    };
-                }),
-        )
+        let mut bar = view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .rounded(ely_nsh_base::tokens::radius::MICRO)
+            .border(ely_nsh_base::tokens::stroke::BORDER)
+            .border_color(crate::theme::nsh::border)
+            .bg(crate::theme::nsh::card)
+            .overflow_hidden();
+        let views: [(&str, &str, Option<NamedView>); 4] = [
+            ("Iso", "iso", Some(NamedView::Iso)),
+            ("Top", "top", Some(NamedView::Top)),
+            ("Front", "front", Some(NamedView::Front)),
+            ("Fit", "fit", None),
+        ];
+        for (idx, (label, name, named_view)) in views.into_iter().enumerate() {
+            if idx > 0 {
+                bar = bar.child(view().h(px(24.)).child(
+                    ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical),
+                ));
+            }
+            let (cmd, params, btn_name) = match named_view {
+                Some(_) => (
+                    "view.named",
+                    json!({"name": name}),
+                    format!("compass:{name}"),
+                ),
+                None => ("view.fit", json!({}), "compass:fit".to_owned()),
+            };
+            let run_params = params.clone();
+            let parts = use_button_parts(ButtonPartsConfig::new(
+                format!("cadio.{btn_name}"),
+                label,
+                move || w.run(cmd, run_params.clone()),
+            ));
+            let active = move || {
+                named_view.is_some_and(|v| {
+                    let c = camera.get();
+                    let mut target = c;
+                    target.set_named_view(v);
+                    (target.yaw() - c.yaw()).cos() > 0.9999
+                        && (target.pitch() - c.pitch()).abs() < 0.01
+                })
+            };
+            let btn = named(
+                w,
+                btn_name,
+                Some(cmd.into()),
+                Some(params),
+                parts.bind_trigger(
+                    view().flex_shrink_0().cursor(Cursor::Pointer).child(
+                        view().pointer_events(nsh_core::PointerEvents::None).child(
+                            ely_nsh_base::tab()
+                                .label(label)
+                                .selected(active)
+                                .variant(ely_nsh_base::TabVariant::Underline)
+                                .size(ely_nsh_base::Size::Small),
+                        ),
+                    ),
+                ),
+            );
+            bar = bar.child(btn);
+        }
+        bar
     } else {
         let mut bar = view()
             .flex()
