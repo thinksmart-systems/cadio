@@ -5,7 +5,7 @@
 //! and Signal Vermilion `accent` primary actions.
 //!
 //! - **Resting state** (Focus mode default): always-visible `32px`-tall single-line bar anchored
-//!   bottom-center (`✳ Ask Agent about <doc>…    ⌘I`).
+//!   bottom-center (`[ ⌖ CMD ] │ Command <doc>… │ ⌘I`).
 //! - **Expanded state** (click / `⌘I` / active proposed `Patch` / patch refusal): attaches the
 //!   active `@entity / @face / @edge · file.rs:line` selection context, hosts the prompt composer,
 //!   and surfaces the 3D Ghost Preview action strip (`+added`, `-removed`, `clashes · 1 undo`,
@@ -108,17 +108,17 @@ fn resting_cue(session: &crate::session::Session, ctx: Option<&AgentSelectionCon
             .filter(|s| !s.is_empty())
             .unwrap_or(&ctx.entity_id);
         return match ctx.pick_kind {
-            PickKind::Entity => format!("Ask Agent about @{short_entity}…"),
-            PickKind::Face => format!("Ask Agent about @{short_entity} · face#{}…", ctx.pick_index),
-            PickKind::Edge => format!("Ask Agent about @{short_entity} · edge#{}…", ctx.pick_index),
+            PickKind::Entity => format!("Command @{short_entity}…"),
+            PickKind::Face => format!("Command @{short_entity} · face#{}…", ctx.pick_index),
+            PickKind::Edge => format!("Command @{short_entity} · edge#{}…", ctx.pick_index),
         };
     }
     let display = super::controls::display_document_name(session);
     let name = display.trim();
     if name.is_empty() {
-        "Ask Agent about design…".to_owned()
+        "Command design…".to_owned()
     } else {
-        format!("Ask Agent about {name}…")
+        format!("Command {name}…")
     }
 }
 
@@ -258,11 +258,45 @@ pub(super) fn overlay(w: Window) -> View {
         }))
 }
 
+fn cmd_prefix_cell(t: crate::theme::Tokens, busy: bool) -> View {
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.))
+        .h_full()
+        .px(px(9.))
+        .flex_shrink_0()
+        .bg(crate::theme::nsh::secondary)
+        .border_r(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .border_color(crate::theme::nsh::border)
+        .child(
+            text("⌖")
+                .flex_shrink_0()
+                .text_size(px(crate::theme::type_scale::PANEL_TITLE))
+                .text_color(move || {
+                    if busy {
+                        crate::theme::nsh::accent()
+                    } else {
+                        crate::theme::nsh::foreground()
+                    }
+                })
+                .font_weight(FontWeight::BOLD),
+        )
+        .child(
+            text("CMD")
+                .font_family("monospace")
+                .text_size(px(t.text_micro))
+                .font_weight(FontWeight::BOLD)
+                .text_color(crate::theme::nsh::foreground),
+        )
+}
+
 fn resting_bar(w: Window, state: &BarSnapshot) -> View {
     let t = w.colors();
     let parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.agent_bar:resting",
-        "Ask Agent",
+        "Agent Command Bar",
         move || {
             w.workbench_event(|s| {
                 s.workspace_action("workspace:agent_bar_open");
@@ -281,33 +315,26 @@ fn resting_bar(w: Window, state: &BarSnapshot) -> View {
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(10.))
         .h(px(RESTING_HEIGHT))
-        .w(px(440.))
-        .max_w(px(460.))
-        .px(px(10.))
+        .w(px(460.))
+        .max_w(px(480.))
+        .pr(px(8.))
         .rounded(ely_nsh_base::tokens::radius::NONE)
         .bg(crate::theme::nsh::card)
         .border(ely_nsh_base::tokens::stroke::HAIRLINE)
         .border_color(crate::theme::nsh::border)
         .hover(|v| v.bg(crate::theme::nsh::secondary))
         .cursor(Cursor::Pointer)
+        .child(cmd_prefix_cell(t, state.alan_busy))
         .child(
             view()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.))
+                .px(px(10.))
                 .min_w(px(0.))
                 .flex_1()
                 .overflow_hidden()
-                .child(
-                    text("✳")
-                        .flex_shrink_0()
-                        .text_size(px(crate::theme::type_scale::PANEL_TITLE))
-                        .text_color(crate::theme::nsh::accent)
-                        .font_weight(FontWeight::BOLD),
-                )
                 .child(
                     text(state.cue.clone())
                         .truncate()
@@ -390,28 +417,28 @@ fn ghost_preview_strip(w: Window, patch: &PatchBarSnapshot) -> View {
         .flex_wrap();
 
     if patch.added > 0 {
-        badges = badges.child(delta_pill(
-            t,
+        badges = badges.child(delta_badge(
             format!("+{} added", patch.added),
-            crate::theme::nsh::ok,
+            ely_nsh_base::BadgeVariant::Ink,
         ));
     }
     if patch.removed > 0 {
-        badges = badges.child(delta_pill(
-            t,
+        badges = badges.child(delta_badge(
             format!("-{} removed", patch.removed),
-            crate::theme::nsh::destructive,
+            ely_nsh_base::BadgeVariant::Accent,
         ));
     }
     if patch.modified > 0 {
-        badges = badges.child(delta_pill(
-            t,
+        badges = badges.child(delta_badge(
             format!("~{} modified", patch.modified),
-            crate::theme::nsh::ok,
+            ely_nsh_base::BadgeVariant::Outline,
         ));
     }
     if patch.added == 0 && patch.removed == 0 && patch.modified == 0 {
-        badges = badges.child(delta_pill(t, "0 delta".to_owned(), crate::theme::nsh::dim));
+        badges = badges.child(delta_badge(
+            "0 delta".to_owned(),
+            ely_nsh_base::BadgeVariant::Outline,
+        ));
     }
 
     let safety_label = if patch.drifted {
@@ -419,22 +446,14 @@ fn ghost_preview_strip(w: Window, patch: &PatchBarSnapshot) -> View {
     } else {
         "0 clashes · 1 undo".to_owned()
     };
-    badges =
-        badges.child(
-            view()
-                .px(px(6.))
-                .py(px(2.))
-                .rounded(ely_nsh_base::tokens::radius::NONE)
-                .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-                .border_color(crate::theme::nsh::border)
-                .child(text(safety_label).text_size(px(t.text_caption)).text_color(
-                    if patch.drifted {
-                        crate::theme::nsh::destructive
-                    } else {
-                        crate::theme::nsh::muted_foreground
-                    },
-                )),
-        );
+    badges = badges.child(delta_badge(
+        safety_label,
+        if patch.drifted {
+            ely_nsh_base::BadgeVariant::Accent
+        } else {
+            ely_nsh_base::BadgeVariant::Outline
+        },
+    ));
 
     let reject_btn = swiss_action_button(
         w,
@@ -511,19 +530,13 @@ fn ghost_preview_strip(w: Window, patch: &PatchBarSnapshot) -> View {
     pane(w, "agent_bar:ghost_strip", strip)
 }
 
-fn delta_pill(t: crate::theme::Tokens, label: String, color: fn() -> AdaptiveColor) -> View {
-    view()
-        .px(px(6.))
-        .py(px(2.))
-        .rounded(ely_nsh_base::tokens::radius::NONE)
-        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-        .border_color(color)
-        .child(
-            text(label)
-                .text_size(px(t.text_caption))
-                .text_color(color)
-                .font_weight(FontWeight::SEMIBOLD),
-        )
+fn delta_badge(label: String, variant: ely_nsh_base::BadgeVariant) -> View {
+    view().flex_shrink_0().child(
+        ely_nsh_base::badge()
+            .label(label)
+            .variant(variant)
+            .size(ely_nsh_base::Size::Default),
+    )
 }
 
 fn swiss_action_button(
@@ -575,76 +588,18 @@ fn swiss_action_button(
     )
 }
 
-/// Solid Signal Vermilion (`theme::nsh::accent`) Accept button with dark ink
-/// (`theme::nsh::accent_foreground`) and `0px` sharp corners.
+/// Solid Signal Vermilion (`ButtonVariant::Accent`) Accept button built on `ely_nsh_base::button`.
 fn swiss_accept_button(w: Window, disabled: bool, shortcut: &'static str) -> View {
-    let t = w.colors();
-    let parts = use_button_parts(
-        ButtonPartsConfig::new("cadio.agent_bar:patch_accept", "Accept", move || {
-            if !disabled {
-                let _ = w.run("ui.patch_accept", json!({}));
-            }
-            Ok(())
-        })
-        .disabled_fn(move || disabled),
-    );
-    let body = view()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(5.))
-        .h(px(26.))
-        .px(px(10.))
-        .rounded(ely_nsh_base::tokens::radius::NONE)
-        .bg(move || {
-            if disabled {
-                crate::theme::nsh::muted()
-            } else {
-                crate::theme::nsh::accent()
-            }
-        })
-        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-        .border_color(move || {
-            if disabled {
-                crate::theme::nsh::border()
-            } else {
-                crate::theme::nsh::accent()
-            }
-        })
-        .cursor(if disabled {
-            Cursor::Default
-        } else {
-            Cursor::Pointer
-        })
-        .child(
-            text("ACCEPT")
-                .text_size(px(t.text_caption))
-                .text_color(move || {
-                    if disabled {
-                        crate::theme::nsh::dim()
-                    } else {
-                        crate::theme::nsh::accent_foreground()
-                    }
-                })
-                .font_weight(FontWeight::BOLD),
-        )
-        .child(
-            text(shortcut)
-                .text_size(px(t.text_micro))
-                .text_color(move || {
-                    if disabled {
-                        crate::theme::nsh::dim()
-                    } else {
-                        crate::theme::nsh::accent_foreground()
-                    }
-                }),
-        );
-    named(
+    swiss_action_button(
         w,
-        "agent_bar:patch_accept".into(),
-        Some("system.press".into()),
-        Some(json!({"name": "agent_bar:patch_accept"})),
-        parts.bind_trigger(body),
+        "agent_bar:patch_accept",
+        "Accept",
+        Some(shortcut),
+        ely_nsh_base::ButtonVariant::Accent,
+        disabled,
+        move || {
+            let _ = w.run("ui.patch_accept", json!({}));
+        },
     )
 }
 
@@ -720,7 +675,7 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
     let draft = signal(initial_draft);
     let input_parts = use_input_parts(InputPartsConfig::new(
         "cadio.agent_bar:input",
-        "Ask Agent",
+        "Agent Command Bar",
         move || draft.get(),
         move |next| {
             let owned = next.to_owned();
@@ -736,7 +691,7 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
     let placeholder_text = if state.refine_mode {
         "Refine proposed patch…"
     } else {
-        "Describe a change for Agent…"
+        "Enter geometry edit or parameter change…"
     };
 
     let t = w.colors();
@@ -784,15 +739,9 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
         .flex_row()
         .items_center()
         .gap(px(8.))
-        .px(px(10.))
-        .py(px(7.))
-        .child(
-            text("✳")
-                .flex_shrink_0()
-                .text_size(px(crate::theme::type_scale::PANEL_TITLE))
-                .text_color(crate::theme::nsh::accent)
-                .font_weight(FontWeight::BOLD),
-        );
+        .h(px(44.))
+        .pr(px(8.))
+        .child(cmd_prefix_cell(t, state.alan_busy));
 
     if state.selection.is_some() {
         row_view = row_view.child(pane(w, "agent_bar:context_badge", chip_view));
@@ -824,9 +773,9 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
             },
         ));
     } else {
-        let ask_parts = use_button_parts(ButtonPartsConfig::new(
+        let run_parts = use_button_parts(ButtonPartsConfig::new(
             "cadio.agent_bar:submit",
-            "Ask",
+            "Run",
             move || {
                 let text_val = draft.get_untracked();
                 w.workbench_event(|s| {
@@ -838,31 +787,21 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
                 Ok(())
             },
         ));
-        let ask_body = view()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .h(px(26.))
-            .px(px(12.))
-            .rounded(ely_nsh_base::tokens::radius::NONE)
-            .bg(crate::theme::nsh::accent)
-            .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-            .border_color(crate::theme::nsh::accent)
-            .cursor(Cursor::Pointer)
-            .child(
-                text("Ask")
-                    .text_size(px(t.text_caption))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(crate::theme::nsh::accent_foreground),
-            );
         row_view = row_view.child(named(
             w,
             "agent_bar:submit".into(),
             Some("system.press".into()),
             Some(json!({"name": "agent_bar:submit"})),
-            ask_parts.bind_trigger(ask_body),
+            run_parts.bind_trigger(
+                view().flex_shrink_0().cursor(Cursor::Pointer).child(
+                    view().pointer_events(nsh_core::PointerEvents::None).child(
+                        ely_nsh_base::button()
+                            .label("RUN")
+                            .variant(ely_nsh_base::ButtonVariant::Accent)
+                            .size(ely_nsh_base::Size::Small),
+                    ),
+                ),
+            ),
         ));
     }
 
@@ -907,21 +846,14 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
         Some("system.press".into()),
         Some(json!({"name": "agent_bar:close"})),
         close_parts.bind_trigger(
-            view()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .w(px(24.))
-                .h(px(24.))
-                .rounded(ely_nsh_base::tokens::radius::NONE)
-                .hover(|v| v.bg(crate::theme::nsh::secondary))
-                .cursor(Cursor::Pointer)
-                .child(
-                    text("×")
-                        .text_size(px(t.text_lead))
-                        .text_color(crate::theme::nsh::dim),
+            view().flex_shrink_0().cursor(Cursor::Pointer).child(
+                view().pointer_events(nsh_core::PointerEvents::None).child(
+                    ely_nsh_base::icon_button()
+                        .variant(ely_nsh_base::IconButtonVariant::Close)
+                        .label("Collapse Agent Bar")
+                        .size(ely_nsh_base::Size::Small),
                 ),
+            ),
         ),
     ));
 

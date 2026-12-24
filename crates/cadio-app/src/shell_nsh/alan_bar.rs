@@ -169,7 +169,7 @@ impl AlanBarState {
             AlanBarUpdate::Connected => {
                 if self.phase == AlanBarPhase::Connecting {
                     self.phase = AlanBarPhase::Running;
-                    self.status_line = "Alan: thinking…".to_owned();
+                    self.status_line = "Agent: planning patch…".to_owned();
                 }
             }
             AlanBarUpdate::TextDelta(chunk) => {

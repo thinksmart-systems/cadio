@@ -1,7 +1,8 @@
 //! The orientation cube uses the viewport camera basis and the same named-view commands as the ribbon.
-use super::controls::{Window, button, context as actions, metrics, pane, sketch};
+use super::controls::{Window, button, context as actions, metrics, named, pane, sketch};
 use cadio_viewer::{NamedView, Vec3};
 use nsh_core::prelude::*;
+use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use serde_json::json;
 
 const AXES: [Vec3; 3] = [
@@ -197,60 +198,27 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
         );
     }
     let strip = if focus_mode {
-        let mut bar = view()
-            .flex()
-            .flex_row()
-            .items_center()
-            .h(px(26.))
-            .rounded(ely_nsh_base::tokens::radius::NONE)
-            .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-            .border_color(crate::theme::nsh::border)
-            .bg(crate::theme::nsh::card);
-        let views: [(&str, &str, Option<NamedView>); 4] = [
-            ("Iso", "iso", Some(NamedView::Iso)),
-            ("Top", "top", Some(NamedView::Top)),
-            ("Front", "front", Some(NamedView::Front)),
-            ("Fit", "fit", None),
-        ];
-        for (idx, (label, name, named_view)) in views.into_iter().enumerate() {
-            if idx > 0 {
-                bar = bar.child(
-                    view()
-                        .w(ely_nsh_base::tokens::stroke::HAIRLINE)
-                        .h_full()
-                        .bg(crate::theme::nsh::border),
-                );
-            }
-            let (cmd, params, btn_name) = match named_view {
-                Some(_) => (
-                    "view.named",
-                    json!({"name": name}),
-                    format!("compass:{name}"),
-                ),
-                None => ("view.fit", json!({}), "compass:fit".to_owned()),
-            };
-            let btn = button(w, btn_name, label, cmd, params)
-                .w(px(50.))
-                .h_full()
-                .px(px(0.))
-                .rounded(ely_nsh_base::tokens::radius::NONE)
-                .justify_center()
-                .bg(move || {
-                    if let Some(v) = named_view {
-                        let c = camera.get();
-                        let mut target = c;
-                        target.set_named_view(v);
-                        if (target.yaw() - c.yaw()).cos() > 0.9999
-                            && (target.pitch() - c.pitch()).abs() < 0.01
-                        {
-                            return crate::theme::nsh::accent_soft();
-                        }
-                    }
-                    AdaptiveColor::TRANSPARENT
-                });
-            bar = bar.child(btn);
-        }
-        bar
+        view().child(
+            ely_nsh_base::button_group()
+                .label("Viewport views")
+                .items(vec![
+                    SharedString::from("Iso"),
+                    SharedString::from("Top"),
+                    SharedString::from("Front"),
+                    SharedString::from("Fit"),
+                ])
+                .variant(ely_nsh_base::ButtonGroupVariant::Outline)
+                .size(ely_nsh_base::Size::Small)
+                .on_press(move |index: &u32| {
+                    let _ = match *index {
+                        0 => w.run("view.named", json!({"name": "iso"})),
+                        1 => w.run("view.named", json!({"name": "top"})),
+                        2 => w.run("view.named", json!({"name": "front"})),
+                        3 => w.run("view.fit", json!({})),
+                        _ => Ok(()),
+                    };
+                }),
+        )
     } else {
         let mut bar = view()
             .flex()
@@ -308,33 +276,55 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
             .bottom(px(14.))
             .flex()
             .flex_col()
-            .rounded(ely_nsh_base::tokens::radius::NONE)
-            .bg(crate::theme::nsh::card)
-            .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-            .border_color(crate::theme::nsh::border);
+            .gap(px(4.));
         let items = [
-            ("nav:zoom_in", "+", "view.zoom", json!({"factor":0.8})),
-            ("nav:zoom_out", "−", "view.zoom", json!({"factor":1.25})),
-            ("nav:fit", "Fit", "view.fit", json!({})),
+            (
+                "nav:zoom_in",
+                "Zoom in",
+                ely_nsh_base::IconGlyph::Plus,
+                "view.zoom",
+                json!({"factor": 0.8}),
+            ),
+            (
+                "nav:zoom_out",
+                "Zoom out",
+                ely_nsh_base::IconGlyph::Minus,
+                "view.zoom",
+                json!({"factor": 1.25}),
+            ),
+            (
+                "nav:fit",
+                "Zoom fit",
+                ely_nsh_base::IconGlyph::Expand,
+                "view.fit",
+                json!({}),
+            ),
         ];
-        for (idx, (name, label, id, params)) in items.into_iter().enumerate() {
-            if idx > 0 {
-                stack = stack.child(
-                    view()
-                        .w_full()
-                        .h(ely_nsh_base::tokens::stroke::HAIRLINE)
-                        .bg(crate::theme::nsh::border),
-                );
-            }
-            stack = stack.child(
-                button(w, name, label, id, params)
-                    .w(px(28.))
-                    .h(px(26.))
-                    .px(px(0.))
-                    .rounded(ely_nsh_base::tokens::radius::NONE)
-                    .justify_center()
-                    .bg(AdaptiveColor::TRANSPARENT),
+        for (name, label, glyph, id, params) in items {
+            let run_params = params.clone();
+            let parts = use_button_parts(ButtonPartsConfig::new(
+                format!("cadio.{name}"),
+                label,
+                move || w.run(id, run_params.clone()),
+            ));
+            let btn = named(
+                w,
+                name.into(),
+                Some(id.into()),
+                Some(params),
+                parts.bind_trigger(
+                    view().flex_shrink_0().cursor(Cursor::Pointer).child(
+                        view().pointer_events(nsh_core::PointerEvents::None).child(
+                            ely_nsh_base::icon_button()
+                                .glyph(glyph)
+                                .label(label)
+                                .variant(ely_nsh_base::IconButtonVariant::Outline)
+                                .size(ely_nsh_base::Size::Small),
+                        ),
+                    ),
+                ),
             );
+            stack = stack.child(btn);
         }
         stack
     } else {

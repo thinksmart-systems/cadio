@@ -145,19 +145,28 @@ pub(super) fn strip(
                 };
                 let field = || row().h(px(18.)).px(px(4.)).gap(px(4.));
                 if focus_mode {
+                    let vdiv = || {
+                        view().h(px(12.)).child(
+                            ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical),
+                        )
+                    };
                     return row()
                         .gap(px(t.gap))
                         .flex_1()
                         .min_w_0()
                         .child(
                             field().child(
-                                text("Focus")
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(crate::theme::nsh::foreground)
-                                    .text_size(px(t.text_caption)),
+                                ely_nsh_base::status_dot()
+                                    .label("Focus")
+                                    .variant(if listening {
+                                        ely_nsh_base::StatusDotVariant::Online
+                                    } else {
+                                        ely_nsh_base::StatusDotVariant::Idle
+                                    })
+                                    .size(ely_nsh_base::Size::Small),
                             ),
                         )
-                        .child(separated())
+                        .child(vdiv())
                         .child(
                             field().min_w_0().overflow_hidden().child(
                                 text(focus_summary)
@@ -178,7 +187,9 @@ pub(super) fn strip(
                                 }))
                                 .style_when(move || narrow, |v| v.hidden()),
                         )
+                        .child(vdiv().style_when(move || narrow, |v| v.hidden()))
                         .child(pane(w, "status:unit", field().child(label(unit.into()))))
+                        .child(vdiv())
                         .child(pane(
                             w,
                             "status:revision",
