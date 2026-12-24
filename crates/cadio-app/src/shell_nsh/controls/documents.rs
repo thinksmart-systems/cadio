@@ -244,13 +244,20 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
             }
         }
 
+        let recent_h = if paths.is_empty() {
+            0.0
+        } else {
+            38.0 + paths.len() as f32 * 26.0
+        };
+        let card_h = (30.0 + tabs.len() as f32 * 26.0 + 38.0 + 5.0 * 28.0 + recent_h + 16.0)
+            .clamp(180.0, 380.0);
         let card = popover.bind_content(
             col()
                 .absolute()
                 .left(px(x))
                 .top(px(y))
                 .w(px(popover_w))
-                .max_h(px(380.))
+                .h(px(card_h))
                 .bg(crate::theme::nsh::card)
                 .border(px(1.))
                 .border_color(crate::theme::nsh::border)

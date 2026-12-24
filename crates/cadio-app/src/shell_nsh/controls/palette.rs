@@ -162,7 +162,7 @@ pub(super) fn render(w: Window) -> View {
     });
     let card = col()
         .w(px(520.))
-        .max_h(px(360.))
+        .h(px(360.))
         .bg(crate::theme::nsh::card)
         .border(px(1.))
         .border_color(crate::theme::nsh::border)
@@ -214,7 +214,7 @@ pub(super) fn render(w: Window) -> View {
         .flex()
         .flex_col()
         .items_center()
-        .pt(px(56.))
+        .pt(px(80.))
         .child(
             view()
                 .absolute()

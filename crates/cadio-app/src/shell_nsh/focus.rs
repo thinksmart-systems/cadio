@@ -517,9 +517,9 @@ pub(super) fn parameters_drawer(w: Window) -> View {
 /// (`Extrude`, `Offset`, `Fillet`, `Chamfer`, `Shell`, `Measure`, etc.).
 pub(super) fn task_card(w: Window) -> View {
     let t = w.colors();
-    let max_h = computed(move || {
+    let card_h = computed(move || {
         w.changed.get();
-        w.read(|s| (s.session().view().viewport().height * 0.65).clamp(240.0, 560.0))
+        w.read(|s| (s.session().view().viewport().height * 0.56).clamp(280.0, 460.0))
     });
     let close_parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.focus:task_card:close",
@@ -578,7 +578,7 @@ pub(super) fn task_card(w: Window) -> View {
         .right(px(12.))
         .top(px(10.))
         .w(px(264.))
-        .max_h(move || px(max_h.get()))
+        .h(move || px(card_h.get()))
         .pointer_events(nsh_core::PointerEvents::Auto)
         .child(pane(
             w,
@@ -587,6 +587,7 @@ pub(super) fn task_card(w: Window) -> View {
                 .flex()
                 .flex_col()
                 .w_full()
+                .h_full()
                 .bg(crate::theme::nsh::card)
                 .border(px(1.))
                 .border_color(crate::theme::nsh::border)
@@ -610,10 +611,10 @@ pub(super) fn task_card(w: Window) -> View {
                         .child(close_btn),
                 )
                 .child(
-                    scroll()
-                        .max_h(move || px((max_h.get() - 40.0).max(160.0)))
-                        .min_h(px(0.))
-                        .child(super::controls::properties(w).w_full()),
+                    super::controls::properties(w)
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(0.)),
                 ),
         ))
 }

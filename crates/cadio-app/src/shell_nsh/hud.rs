@@ -720,7 +720,7 @@ fn nav(w: Window) -> View {
             if focus_task_active && let Some(model) = suggestions.get() {
                 let (_, width) = context.get();
                 return view()
-                    .pb(px(40.))
+                    .pb(px(66.))
                     .pointer_events(nsh_core::PointerEvents::BoxNone)
                     .child(actions::bar(w, model, width));
             }

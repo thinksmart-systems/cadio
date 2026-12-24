@@ -552,7 +552,10 @@ pub(super) fn properties(w: Window) -> View {
         .overflow_hidden()
         .p(px(t.card_padding))
         .bg(crate::theme::nsh::card)
-        .child(
+        .child(dynamic(move || {
+            if w.read(Workbench::focus_mode) {
+                return view();
+            }
             row()
                 .gap(px(3.))
                 .mx(px(-t.card_padding))
@@ -611,8 +614,8 @@ pub(super) fn properties(w: Window) -> View {
                                     .text_color(crate::theme::nsh::dim),
                             ),
                     )
-                })),
-        )
+                }))
+        }))
         .child(body.child(dynamic(move || {
             let compact = focus.get() && !details.get();
             let mut panel = col()
