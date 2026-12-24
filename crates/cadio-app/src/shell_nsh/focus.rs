@@ -233,7 +233,7 @@ pub(super) fn mode_switch(w: Window, compact: bool) -> View {
                 .flex()
                 .flex_row()
                 .items_center()
-                .h(px(24.))
+                .h(px(26.))
                 .p(px(2.))
                 .bg(crate::theme::nsh::muted)
                 .border(px(1.))
@@ -279,14 +279,14 @@ fn mode_tab(
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .h_full()
+        .h(px(20.))
         .min_w(px(width))
         .px(px(9.))
         .window_drag(false)
         .cursor(Cursor::Pointer)
         .bg(move || {
             if !selected {
-                AdaptiveColor::TRANSPARENT
+                crate::theme::nsh::muted()
             } else if dark {
                 crate::theme::nsh::secondary()
             } else {
@@ -297,7 +297,7 @@ fn mode_tab(
             if selected {
                 v
             } else {
-                v.text_color(crate::theme::nsh::foreground)
+                v.bg(crate::theme::nsh::secondary)
             }
         })
         .child(
