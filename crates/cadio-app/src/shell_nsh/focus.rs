@@ -572,7 +572,19 @@ pub(super) fn task_card(w: Window) -> View {
     let close_parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.focus:task_card:close",
         "Close tool card",
-        move || w.run("ui.escape", json!({})),
+        move || {
+            let measure_only = w.read(|s| {
+                s.task.is_none()
+                    && s.typed.active().is_none()
+                    && s.session().pending().is_none()
+                    && s.panels().measure
+            });
+            if measure_only {
+                w.run("ui.toggle_measure", json!({}))
+            } else {
+                w.run("ui.escape", json!({}))
+            }
+        },
     ));
     let close_btn = named(
         w,

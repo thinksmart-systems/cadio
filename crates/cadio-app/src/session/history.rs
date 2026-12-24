@@ -26,15 +26,56 @@ impl Session {
     }
 
     /// Mark a lightweight motion-playback edit without cloning an undo snapshot.
-    /// Preserves `authored_rust_source`, `ast_bindings`, and `declared_params` so
-    /// direct joint drags keep Focus `Parameters` and `.rs` bindings intact.
+    /// Clears `authored_rust_source` by default so callers that cannot rewrite `.rs` source
+    /// never save a stale source buffer; parameter-backed motion edits resync it explicitly.
     pub(super) fn mark_motion_edited(&mut self) {
         self.redo.clear();
+        self.document.authored_rust_source = None;
+        self.document.ast_bindings = None;
+        self.document.declared_params.clear();
         if self.editing {
             self.edit_dirty = true;
         } else {
             self.dirty = true;
             self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Capture the active Rust DSL metadata before a fast-path parameter motion update.
+    pub(super) fn snapshot_rust_dsl_state(
+        &self,
+    ) -> Option<(
+        String,
+        Option<cadio_design::AstBindingMap>,
+        Vec<cadio_design::DeclaredParam>,
+    )> {
+        self.document.authored_rust_source.clone().map(|src| {
+            (
+                src,
+                self.document.ast_bindings.clone(),
+                self.document.declared_params.clone(),
+            )
+        })
+    }
+
+    /// Rewrite and restore `.rs` metadata after a parameter-backed motion fast-path update.
+    /// Leaves `authored_rust_source` cleared if the parameter literal cannot be rewritten.
+    pub(super) fn resync_motion_param_source(
+        &mut self,
+        name: &str,
+        value: f64,
+        saved: Option<(
+            String,
+            Option<cadio_design::AstBindingMap>,
+            Vec<cadio_design::DeclaredParam>,
+        )>,
+    ) {
+        if let Some((src, bindings, declared)) = saved
+            && let Ok(rewritten) = cadio_design::rewrite_param_literal(&src, name, value)
+        {
+            self.document.authored_rust_source = Some(rewritten);
+            self.document.ast_bindings = bindings;
+            self.document.declared_params = declared;
         }
     }
 

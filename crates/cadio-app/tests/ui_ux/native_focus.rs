@@ -579,3 +579,52 @@ fn focus_adaptive_rail_shortcuts_dispatch_contextual_actions() {
         "`e` with face selected in Focus mode must open Push/Pull in Focus Task Card"
     );
 }
+
+#[test]
+fn focus_measure_task_card_close_and_dirty_switcher_close_behave_cleanly() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    let id = a
+        .call(
+            "doc.create_body",
+            json!({"width": 30.0, "height": 20.0, "above": 5.0, "below": 1.0}),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.call("select.face", json!({"entity": id, "index": 0}))
+        .unwrap();
+
+    // Open Measure-only Focus Task Card and close it via its close button:
+    // measure must turn off while preserving the active selection.
+    a.call("ui.toggle_measure", json!({})).unwrap();
+    a.frame();
+    assert!(a.handle("focus:task_card:close").width > 0.0);
+    a.click("focus:task_card:close");
+    assert!(
+        !a.has("focus:task_card"),
+        "closing a measure-only task card must dismiss the card"
+    );
+    assert!(
+        !a.state
+            .borrow()
+            .session()
+            .view()
+            .selection()
+            .picks()
+            .is_empty(),
+        "closing a measure-only task card must preserve selection"
+    );
+
+    // Open switcher on a dirty document and request close: switcher must dismiss so
+    // the close confirmation buttons are unobstructed.
+    a.call("ui.switcher", json!({})).unwrap();
+    a.frame();
+    assert!(a.has("appbar:tab:close:0"));
+    a.click("appbar:tab:close:0");
+    assert!(
+        !a.has("switcher:new_tab"),
+        "switcher must dismiss when close confirmation opens"
+    );
+    assert!(a.handle("confirm:close").width > 0.0);
+}
