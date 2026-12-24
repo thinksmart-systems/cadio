@@ -246,6 +246,8 @@ pub(super) fn app_bar(w: Window) -> View {
         let mut cluster = row().gap(px(4.)).flex_shrink_0().window_drag(false);
         if w.read(|s| s.window_width >= 760.) {
             cluster = cluster
+                .child(super::super::focus_panels::parts_toggle(w))
+                .child(super::super::focus_panels::history_toggle(w))
                 .child(super::super::focus::parameters_toggle(w))
                 .child(export_btn)
                 .child(super::super::share::trigger(w))
@@ -254,6 +256,8 @@ pub(super) fn app_bar(w: Window) -> View {
                 .child(theme_btn);
         } else {
             cluster = cluster
+                .child(super::super::focus_panels::parts_toggle(w))
+                .child(super::super::focus_panels::history_toggle(w))
                 .child(super::super::focus::parameters_toggle(w))
                 .child(commands_btn)
                 .child(theme_btn);

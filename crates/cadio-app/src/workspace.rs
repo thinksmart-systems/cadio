@@ -49,6 +49,10 @@ pub(crate) struct Workspace {
     pub focus: bool,
     /// Right-hand `PARAMETERS` drawer in Focus mode (collapsed by default).
     pub focus_parameters: bool,
+    /// Right-hand `Parts` floating card in Focus mode (collapsed by default).
+    pub focus_parts: bool,
+    /// Right-hand `History` floating card in Focus mode (collapsed by default).
+    pub focus_history: bool,
     /// Bottom-center Swiss Canvas-Native Agent Bar expanded state (`⌘I` / click).
     pub agent_bar_expanded: bool,
     /// Whether the Canvas-Native Agent Bar is refining a proposed patch.
@@ -64,6 +68,8 @@ impl Default for Workspace {
             review: false,
             focus: true,
             focus_parameters: false,
+            focus_parts: false,
+            focus_history: false,
             agent_bar_expanded: false,
             agent_bar_refine: false,
         }

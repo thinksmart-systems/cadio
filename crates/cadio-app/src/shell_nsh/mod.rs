@@ -29,6 +29,7 @@ mod design;
 mod drawing;
 pub mod ely;
 mod focus;
+mod focus_panels;
 mod focus_sketch;
 mod gizmo;
 pub use controls::workbench;
@@ -99,8 +100,8 @@ pub fn native_workbench(
     let presence_right = computed(move || {
         changed.get();
         let wb = presence_state.borrow();
-        if wb.focus_parameters_open() {
-            focus::DRAWER_WIDTH + 24.
+        if wb.focus_parameters_open() || wb.focus_parts_open() || wb.focus_history_open() {
+            focus_panels::PANEL_WIDTH + 24.
         } else {
             0.
         }

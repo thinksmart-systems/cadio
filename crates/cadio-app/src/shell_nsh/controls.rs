@@ -1045,6 +1045,8 @@ pub(super) fn workbench_with_camera(
     let right_width = computed(move || dock.get().right_width);
     let focus_mode = watch(Workbench::focus_mode);
     let focus_parameters_open = watch(Workbench::focus_parameters_open);
+    let focus_parts_open = watch(Workbench::focus_parts_open);
+    let focus_history_open = watch(Workbench::focus_history_open);
     let browser_open = computed(move || !focus_mode.get() && dock.get().browser);
     let side_open = computed(move || !focus_mode.get() && dock.get().side);
     let history_open = computed(move || !focus_mode.get() && dock.get().history);
@@ -1331,6 +1333,10 @@ pub(super) fn workbench_with_camera(
                             dark.get();
                             if focus_task_open.get() {
                                 super::focus::task_card(w)
+                            } else if focus_parts_open.get() {
+                                super::focus_panels::parts_card(w)
+                            } else if focus_history_open.get() {
+                                super::focus_panels::history_card(w)
                             } else if focus_parameters_open.get() {
                                 super::focus::parameters_drawer(w)
                             } else {

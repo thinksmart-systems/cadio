@@ -129,6 +129,9 @@ impl Workbench {
             if params["cancel"] == true || params["commit"] == true {
                 pending.inputs.clear();
             } else {
+                if pending.active().is_some() && self.workspace.focus {
+                    self.close_focus_popovers();
+                }
                 pending.inputs.retain(|key, _| {
                     // Subentity indices belong to a body. Keep independent
                     // dimensions, including any unfinished numeric input.

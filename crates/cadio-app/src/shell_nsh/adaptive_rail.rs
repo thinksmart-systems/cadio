@@ -14,6 +14,7 @@ use super::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::shell_nsh) enum SelectionKind {
+    Create,
     Face,
     Edge,
     Body,
@@ -124,9 +125,56 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
         return None;
     }
     let session = wb.session();
-    let picks = session.view().selection().picks();
-    if picks.is_empty() || session.pending().is_some() {
+    if session.pending().is_some() {
         return None;
+    }
+    let active_task_cmd = wb.task.as_ref().map(|t| t.command.as_str());
+    let picks = session.view().selection().picks();
+    if picks.is_empty() {
+        let box_params = json!({"command": "doc.create_body"});
+        let cyl_params = json!({"command": "doc.create_cylinder"});
+        let step_params = json!({"command": "doc.import_step"});
+        return Some(RailModel {
+            kind: SelectionKind::Create,
+            actions: vec![
+                RailAction {
+                    key: "sketch",
+                    label: "Sketch",
+                    shortcut: "S",
+                    command: "sketch.begin",
+                    params: json!({}),
+                    active: wb.sketch_open(),
+                    enabled: wb.control_available("sketch.begin", Some(&json!({}))),
+                },
+                RailAction {
+                    key: "box",
+                    label: "Box",
+                    shortcut: "",
+                    command: "ui.task",
+                    params: box_params.clone(),
+                    active: active_task_cmd == Some("doc.create_body"),
+                    enabled: wb.control_available("ui.task", Some(&box_params)),
+                },
+                RailAction {
+                    key: "cylinder",
+                    label: "Cylinder",
+                    shortcut: "",
+                    command: "ui.task",
+                    params: cyl_params.clone(),
+                    active: active_task_cmd == Some("doc.create_cylinder"),
+                    enabled: wb.control_available("ui.task", Some(&cyl_params)),
+                },
+                RailAction {
+                    key: "import_step",
+                    label: "Import STEP",
+                    shortcut: "",
+                    command: "ui.task",
+                    params: step_params.clone(),
+                    active: active_task_cmd == Some("doc.import_step"),
+                    enabled: wb.control_available("ui.task", Some(&step_params)),
+                },
+            ],
+        });
     }
     let ids = session.selected_feature_ids();
     let [id] = ids.as_slice() else {
@@ -135,7 +183,6 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
     let feature = session.document_feature(id)?;
     feature.body.as_ref()?;
 
-    let active_task_cmd = wb.task.as_ref().map(|t| t.command.as_str());
     let active_typed_cmd = wb.typed.active().map(|(cmd, _)| cmd);
     let measure_active = wb.panels().measure;
     let agent_active = wb.agent_bar_expanded();
@@ -577,6 +624,7 @@ pub(super) fn rail(w: Window) -> View {
                 return view().pointer_events(PointerEvents::None);
             };
             let header_label = match rail_model.kind {
+                SelectionKind::Create => "Create",
                 SelectionKind::Face => "Face",
                 SelectionKind::Edge => "Edge",
                 SelectionKind::Body => "Body",
