@@ -32,10 +32,10 @@ fn a_repeated_last_point_is_refused() {
 
 #[test]
 fn profile_from_svg_and_dxf_extrude_end_to_end_and_report_provenance() {
-    // 1. Exact SVG slot with hole -> approximated == false, extrudes cleanly.
+    // 1. Exact SVG slot with polygonal hole -> approximated == false, extrudes cleanly.
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20">
   <path d="M 5 0 H 35 A 10 10 0 0 1 35 20 H 5 A 10 10 0 0 1 5 0 Z"/>
-  <circle cx="20" cy="10" r="3"/>
+  <rect x="17" y="7" width="6" height="6"/>
 </svg>"#;
     let svg_path = scratch("bracket.svg");
     std::fs::write(&svg_path, svg).expect("write svg");
@@ -48,9 +48,9 @@ fn profile_from_svg_and_dxf_extrude_end_to_end_and_report_provenance() {
     let svg_part = Part::new("svg_bracket")
         .sketch("body", svg_profile.to_sketch(Plane::XY).extrude(0.05, 9.95));
     let svg_body = svg_part.body().expect("build svg part");
-    let expected_svg_area = 30.0 * 20.0 + PI * 100.0 - PI * 9.0;
+    let expected_svg_area = 30.0 * 20.0 + PI * 100.0 - 36.0;
     assert!(
-        (mass::volume(&svg_body) - expected_svg_area * 10.0).abs() < 5.0,
+        (mass::volume(&svg_body) - expected_svg_area * 10.0).abs() < 1e-2,
         "svg volume {} vs {}",
         mass::volume(&svg_body),
         expected_svg_area * 10.0
@@ -179,4 +179,108 @@ EOF
 
     let _ = std::fs::remove_file(&svg_path);
     let _ = std::fs::remove_file(&dxf_path);
+}
+
+#[test]
+fn curved_hole_reports_chord_tolerance_approximation_and_preserves_volume() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20">
+  <rect x="0" y="0" width="40" height="20"/>
+  <circle cx="20" cy="10" r="4"/>
+</svg>"#;
+    let profile = Profile::from_svg_str(svg).expect("import svg with circular hole");
+    let report = profile.import_report().expect("import report");
+    assert!(
+        report.approximated,
+        "polygonized circular hole must report approximated == true"
+    );
+    assert_eq!(
+        report.chord_tolerance,
+        Some(cadio_exchange::DEFAULT_PROFILE_CHORD_TOLERANCE_MM)
+    );
+    assert!(report.approximated_entities >= 2);
+
+    let body = Part::new("plate_with_circle_hole")
+        .sketch("body", profile.extrude_symmetric(10.0))
+        .body()
+        .expect("build extruded plate with circular hole");
+    let expected_vol = (40.0 * 20.0 - PI * 16.0) * 10.0;
+    assert!(
+        (mass::volume(&body) - expected_vol).abs() / expected_vol < 5e-3,
+        "volume {} vs expected {expected_vol}",
+        mass::volume(&body)
+    );
+}
+
+#[test]
+fn multiple_disjoint_outer_profiles_are_explicitly_refused() {
+    let multi_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="20mm" viewBox="0 0 60 20">
+  <rect x="0" y="0" width="10" height="10"/>
+  <rect x="30" y="0" width="10" height="10"/>
+</svg>"#;
+    let svg_err = Profile::from_svg_str(multi_svg).expect_err("2 disjoint SVG rects must fail");
+    assert!(
+        svg_err.to_string().contains("2 disjoint outer profiles"),
+        "unexpected error: {svg_err}"
+    );
+
+    let multi_dxf = "\
+0
+SECTION
+2
+ENTITIES
+0
+CIRCLE
+8
+0
+10
+0.0
+20
+0.0
+40
+5.0
+0
+CIRCLE
+8
+0
+10
+30.0
+20
+0.0
+40
+5.0
+0
+ENDSEC
+0
+EOF
+";
+    let dxf_err = Profile::from_dxf_str(multi_dxf).expect_err("2 disjoint DXF circles must fail");
+    assert!(
+        dxf_err.to_string().contains("2 disjoint outer profiles"),
+        "unexpected error: {dxf_err}"
+    );
+}
+
+#[test]
+fn circle_and_annulus_profiles_convert_via_to_sketch_and_extrude() {
+    let cyl = Part::new("p")
+        .sketch("s", Profile::circle(5.0).extrude_symmetric(2.0))
+        .body()
+        .expect("Profile::circle extrudes into valid cylinder");
+    let expected_cyl = PI * 25.0 * 2.0;
+    assert!(
+        (mass::volume(&cyl) - expected_cyl).abs() / expected_cyl < 1e-4,
+        "cyl volume {} vs {expected_cyl}",
+        mass::volume(&cyl)
+    );
+
+    let tube = Part::new("t")
+        .sketch("s", Profile::annulus(6.0, 3.0).extrude_symmetric(4.0))
+        .body()
+        .expect("Profile::annulus extrudes into valid hollow cylinder");
+    let expected_tube = PI * (36.0 - 9.0) * 4.0;
+    assert!(
+        (mass::volume(&tube) - expected_tube).abs() / expected_tube < 1e-2,
+        "tube volume {} vs {expected_tube}",
+        mass::volume(&tube)
+    );
 }

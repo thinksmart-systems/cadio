@@ -5,8 +5,9 @@ use std::marker::PhantomData;
 use std::path::Path;
 
 use cadio_exchange::{
-    ProfileImportReport, dxf_to_profiles_with_report, read_dxf_profiles_with_report, read_dxf_str,
-    read_svg_profiles_with_report, read_svg_str, svg_to_profiles_with_report,
+    DEFAULT_PROFILE_CHORD_TOLERANCE_MM, ProfileImportReport, dxf_to_profiles_with_report,
+    read_dxf_profiles_with_report, read_dxf_str, read_svg_profiles_with_report, read_svg_str,
+    svg_to_profiles_with_report,
 };
 use cadio_model::commands::ProfileArc;
 use cadio_model::{Segment, Unit as ModelUnit};
@@ -140,11 +141,8 @@ impl Profile<Closed> {
         let (profiles, report) =
             read_svg_profiles_with_report(path.as_ref(), ModelUnit::Millimetre)
                 .map_err(|err| ProfileImportError(err.to_string()))?;
-        let first = profiles
-            .into_iter()
-            .next()
-            .ok_or_else(|| ProfileImportError("SVG contains no closed 2D profile".to_owned()))?;
-        Ok(Self::from_model_profile(first, report))
+        let single = take_single_profile(profiles, "SVG")?;
+        Ok(Self::from_model_profile(single, report))
     }
 
     /// Import a closed 2D profile from an SVG 1.1 XML string (scaled into millimetres).
@@ -152,11 +150,8 @@ impl Profile<Closed> {
         let drawing = read_svg_str(svg).map_err(|err| ProfileImportError(err.to_string()))?;
         let (profiles, report) = svg_to_profiles_with_report(&drawing, ModelUnit::Millimetre)
             .map_err(|err| ProfileImportError(err.to_string()))?;
-        let first = profiles
-            .into_iter()
-            .next()
-            .ok_or_else(|| ProfileImportError("SVG contains no closed 2D profile".to_owned()))?;
-        Ok(Self::from_model_profile(first, report))
+        let single = take_single_profile(profiles, "SVG")?;
+        Ok(Self::from_model_profile(single, report))
     }
 
     /// Import a closed 2D profile from an ASCII DXF file (scaled into millimetres).
@@ -164,11 +159,8 @@ impl Profile<Closed> {
         let (profiles, report) =
             read_dxf_profiles_with_report(path.as_ref(), ModelUnit::Millimetre)
                 .map_err(|err| ProfileImportError(err.to_string()))?;
-        let first = profiles
-            .into_iter()
-            .next()
-            .ok_or_else(|| ProfileImportError("DXF contains no closed 2D profile".to_owned()))?;
-        Ok(Self::from_model_profile(first, report))
+        let single = take_single_profile(profiles, "DXF")?;
+        Ok(Self::from_model_profile(single, report))
     }
 
     /// Import a closed 2D profile from an ASCII DXF string (scaled into millimetres).
@@ -176,14 +168,11 @@ impl Profile<Closed> {
         let drawing = read_dxf_str(dxf).map_err(|err| ProfileImportError(err.to_string()))?;
         let (profiles, report) = dxf_to_profiles_with_report(&drawing, ModelUnit::Millimetre)
             .map_err(|err| ProfileImportError(err.to_string()))?;
-        let first = profiles
-            .into_iter()
-            .next()
-            .ok_or_else(|| ProfileImportError("DXF contains no closed 2D profile".to_owned()))?;
-        Ok(Self::from_model_profile(first, report))
+        let single = take_single_profile(profiles, "DXF")?;
+        Ok(Self::from_model_profile(single, report))
     }
 
-    fn from_model_profile(profile: cadio_model::Profile, report: ProfileImportReport) -> Self {
+    fn from_model_profile(profile: cadio_model::Profile, mut report: ProfileImportReport) -> Self {
         let mut normalized_outer = Vec::new();
         for &seg in profile.segments() {
             split_semicircle_for_arc_through(seg, &mut normalized_outer);
@@ -213,11 +202,26 @@ impl Profile<Closed> {
             }
         }
 
+        let chord_tol = DEFAULT_PROFILE_CHORD_TOLERANCE_MM;
+        let mut approximated_hole_arcs = 0usize;
         let holes = profile
             .holes()
             .iter()
-            .map(|hole_loop| sample_loop_to_polygon(hole_loop))
+            .map(|hole_loop| {
+                let (pts, curved_arcs) = sample_loop_to_polygon(hole_loop, chord_tol);
+                approximated_hole_arcs += curved_arcs;
+                pts
+            })
             .collect();
+        if approximated_hole_arcs > 0 {
+            report.approximated = true;
+            report.chord_tolerance = Some(
+                report
+                    .chord_tolerance
+                    .map_or(chord_tol, |prev| prev.min(chord_tol)),
+            );
+            report.approximated_entities += approximated_hole_arcs;
+        }
 
         Self {
             points,
@@ -272,6 +276,20 @@ impl Profile<Closed> {
 
     /// Convert this closed profile into a [`Sketch`] on `plane` ready for extrusion.
     pub fn to_sketch(&self, plane: Plane) -> Sketch {
+        if let Some(r) = self.circle_radius {
+            let d = r * std::f64::consts::FRAC_1_SQRT_2;
+            let mut sk = Sketch::on(plane)
+                .closed_loop([[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]])
+                .arc(0, [d, d])
+                .arc(1, [-d, d])
+                .arc(2, [-d, -d])
+                .arc(3, [d, -d]);
+            if let Some(inner) = self.inner_radius {
+                let hole_pts = sample_cw_circle_polygon(inner, DEFAULT_PROFILE_CHORD_TOLERANCE_MM);
+                sk = sk.hole(hole_pts);
+            }
+            return sk;
+        }
         let mut sk = Sketch::on(plane).points(self.points.clone());
         for arc in &self.arcs {
             sk = sk.arc(arc.after, arc.through);
@@ -345,8 +363,48 @@ fn split_semicircle_for_arc_through(seg: Segment, out: &mut Vec<Segment>) {
     }
 }
 
-fn sample_loop_to_polygon(loop_: &[Segment]) -> Vec<[f64; 2]> {
+fn take_single_profile(
+    profiles: Vec<cadio_model::Profile>,
+    format: &str,
+) -> Result<cadio_model::Profile, ProfileImportError> {
+    let count = profiles.len();
+    let mut iter = profiles.into_iter();
+    match (iter.next(), iter.next()) {
+        (None, _) => Err(ProfileImportError(format!(
+            "{format} contains no closed 2D profile"
+        ))),
+        (Some(single), None) => Ok(single),
+        (Some(_), Some(_)) => Err(ProfileImportError(format!(
+            "{format} contains {count} disjoint outer profiles; expected exactly 1"
+        ))),
+    }
+}
+
+fn arc_chord_steps(radius: f64, abs_sweep: f64, chord_tol: f64) -> usize {
+    if !radius.is_finite() || radius <= 0.0 || !chord_tol.is_finite() || chord_tol <= 0.0 {
+        return 4;
+    }
+    let ratio = (chord_tol / radius).min(1.0);
+    let max_angle = 2.0 * (1.0 - ratio).clamp(-1.0, 1.0).acos();
+    if max_angle <= 1e-9 {
+        return 64;
+    }
+    ((abs_sweep / max_angle).ceil() as usize).clamp(4, 256)
+}
+
+fn sample_cw_circle_polygon(radius: f64, chord_tol: f64) -> Vec<[f64; 2]> {
+    let steps = arc_chord_steps(radius, std::f64::consts::TAU, chord_tol).max(16);
+    (0..steps)
+        .map(|i| {
+            let a = -std::f64::consts::TAU * ((i as f64 + 0.5) / steps as f64);
+            [radius * a.cos(), radius * a.sin()]
+        })
+        .collect()
+}
+
+fn sample_loop_to_polygon(loop_: &[Segment], chord_tol: f64) -> (Vec<[f64; 2]>, usize) {
     let mut pts = Vec::new();
+    let mut curved_arcs = 0usize;
     for &seg in loop_ {
         match seg {
             Segment::Line { from, .. } => pts.push([from.x, from.y]),
@@ -356,9 +414,10 @@ fn sample_loop_to_polygon(loop_: &[Segment]) -> Vec<[f64; 2]> {
                 from,
                 ..
             } => {
+                curved_arcs += 1;
                 let sweep = seg.sweep();
                 let a0 = (from.y - centre.y).atan2(from.x - centre.x);
-                let steps = ((sweep.abs() / (std::f64::consts::PI / 16.0)).ceil() as usize).max(4);
+                let steps = arc_chord_steps(radius, sweep.abs(), chord_tol);
                 for i in 0..steps {
                     let a = a0 + sweep * (i as f64 / steps as f64);
                     pts.push([centre.x + radius * a.cos(), centre.y + radius * a.sin()]);
@@ -366,5 +425,5 @@ fn sample_loop_to_polygon(loop_: &[Segment]) -> Vec<[f64; 2]> {
             }
         }
     }
-    pts
+    (pts, curved_arcs)
 }
