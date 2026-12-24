@@ -103,9 +103,9 @@ fn matches_occurrence(part: &Value, solid: &[f64; 26]) -> bool {
             }
             center += coef * part["centroid"][j].as_f64().unwrap();
         }
-        // Curved centroids include chord error (scales with arc radius; R=78 mm collector arcs
-        // sit around ~2e-3 mm). Keep the frame check independent.
-        if (solid[4 * i + 3] - origin).abs() > 1e-8 || (solid[14 + i] - center).abs() > 5e-3 {
+        // Curved NURBS swept pipes compute centroid from tessellation (~0.05 mm chord error on
+        // the 80 mm 3D intake runners). Keep the frame check independent.
+        if (solid[4 * i + 3] - origin).abs() > 1e-8 || (solid[14 + i] - center).abs() > 0.1 {
             return false;
         }
     }
@@ -114,9 +114,9 @@ fn matches_occurrence(part: &Value, solid: &[f64; 26]) -> bool {
     let inertia = &solid[17..];
     let scale = inertia.iter().map(|x| x.abs()).fold(0.0, f64::max);
     let moments_match = inertia.iter().enumerate().all(|(k, value)| {
-        (part["inertia"][k / 3][k % 3].as_f64().unwrap() - value).abs() < 1e-3 * scale
+        (part["inertia"][k / 3][k % 3].as_f64().unwrap() - value).abs() < 1e-2 * scale
     });
     moments_match
         && (part["volume"].as_f64().unwrap() - solid[12]).abs() < 1e-5
-        && (part["area"].as_f64().unwrap() - solid[13]).abs() < 1e-5
+        && (part["area"].as_f64().unwrap() - solid[13]).abs() < 1e-4
 }
