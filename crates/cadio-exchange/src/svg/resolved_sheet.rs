@@ -7,6 +7,7 @@ use cadio_kernel::hlr::{ResolvedAnnotation, ResolvedSheet};
 use cadio_model::drawing::{AnnotationGeometry, DrawingError, LinetypeSemantic};
 
 use crate::threemf::escape_xml;
+use crate::weld_symbol::{PlacedWeldSymbol, render_weld_symbol_svg};
 
 use super::render::{
     fmt_num, push_layer, render_curve_svg, render_diameter_dim_svg, render_linear_dim_svg,
@@ -38,7 +39,16 @@ impl From<DrawingError> for SvgSheetError {
 
 /// Write a resolved drawing sheet as SVG 1.1 in exact physical millimetres to `path`.
 pub fn write_svg_resolved_sheet(sheet: &ResolvedSheet, path: &Path) -> Result<(), SvgSheetError> {
-    let text = svg_resolved_sheet(sheet)?;
+    write_svg_resolved_sheet_with_welds(sheet, &[], path)
+}
+
+/// Write a resolved drawing sheet with placed weld symbols as SVG 1.1 to `path`.
+pub fn write_svg_resolved_sheet_with_welds(
+    sheet: &ResolvedSheet,
+    weld_symbols: &[PlacedWeldSymbol],
+    path: &Path,
+) -> Result<(), SvgSheetError> {
+    let text = svg_resolved_sheet_with_welds(sheet, weld_symbols)?;
     std::fs::write(path, text)
         .map_err(|error| SvgSheetError::Io(format!("{}: {error}", path.display())))
 }
@@ -49,6 +59,17 @@ pub fn write_svg_resolved_sheet(sheet: &ResolvedSheet, path: &Path) -> Result<()
 /// from a callout without guessing from the stroke. Sheet coordinates are Y-up; SVG is Y-down,
 /// so every point is flipped once, at placement.
 pub fn svg_resolved_sheet(sheet: &ResolvedSheet) -> Result<String, SvgSheetError> {
+    svg_resolved_sheet_with_welds(sheet, &[])
+}
+
+/// Render a resolved drawing sheet with placed AWS A2.4 / ISO 2553 weld symbols to SVG 1.1.
+pub fn svg_resolved_sheet_with_welds(
+    sheet: &ResolvedSheet,
+    weld_symbols: &[PlacedWeldSymbol],
+) -> Result<String, SvgSheetError> {
+    for ws in weld_symbols {
+        ws.validate().map_err(SvgSheetError::Invalid)?;
+    }
     if !sheet.size_mm.iter().all(|v| v.is_finite() && *v > 0.0) {
         return Err(SvgSheetError::Invalid(
             "resolved sheet size must be finite and positive".to_owned(),
@@ -165,6 +186,22 @@ pub fn svg_resolved_sheet(sheet: &ResolvedSheet) -> Result<String, SvgSheetError
     );
     push_layer(&mut out, "dimensions", None, "#1E3A8A", "0.22", &dimensions);
     push_layer(&mut out, "gdt", None, "#1E3A8A", "0.24", &gdt);
+    if !weld_symbols.is_empty() {
+        let mut weld_elems = Vec::new();
+        for ws in weld_symbols {
+            let anchor = flip(ws.anchor);
+            let ref_origin = flip(ws.ref_origin);
+            render_weld_symbol_svg(ws, anchor, ref_origin, scale, &mut weld_elems);
+        }
+        push_layer(
+            &mut out,
+            "weld-symbols",
+            None,
+            "#0F172A",
+            "0.24",
+            &weld_elems,
+        );
+    }
     render_resolved_title_block_svg(&mut out, sheet, &flip, text_h, width_mm, height_mm);
     out.push_str("</svg>\n");
     Ok(out)

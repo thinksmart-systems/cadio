@@ -17,6 +17,7 @@ pub mod step;
 pub mod stl;
 pub mod svg;
 pub mod threemf;
+pub mod weld_symbol;
 
 pub use contour2d::{DEFAULT_PROFILE_CHORD_TOLERANCE_MM, ProfileImportReport};
 pub use dxf::{
@@ -33,8 +34,10 @@ pub use gltf::{
     read_glb_summary_bytes, write_glb, write_glb_bytes, write_gltf, write_gltf_json,
 };
 pub use pdf::{
-    PdfError, PdfSheetError, pdf_drawing_bytes, pdf_resolved_sheet_bytes, pdf_sheet_bytes,
-    write_pdf_drawing, write_pdf_resolved_sheet,
+    PdfError, PdfSheetError, pdf_drawing_annotated_bytes, pdf_drawing_bytes,
+    pdf_resolved_sheet_bytes, pdf_resolved_sheet_bytes_with_welds, pdf_sheet_bytes,
+    write_pdf_drawing, write_pdf_drawing_annotated, write_pdf_resolved_sheet,
+    write_pdf_resolved_sheet_with_welds,
 };
 pub use step::{
     Assembly, Instance, StepError, StepExportAssembly, StepImportReport, StepPartSpec,
@@ -45,13 +48,17 @@ pub use step::{
 pub use stl::{StlError, read_ascii, read_binary, write_ascii, write_binary, write_triangles};
 pub use svg::{
     SvgDrawing, SvgEntity, SvgError, SvgSheetError, read_svg, read_svg_profiles,
-    read_svg_profiles_with_report, read_svg_str, svg_engineering_drawing, svg_profile,
-    svg_projection, svg_resolved_sheet, svg_sheet, svg_to_profiles, svg_to_profiles_with_report,
-    write_svg_engineering_drawing, write_svg_profile, write_svg_projection,
-    write_svg_resolved_sheet, write_svg_sheet,
+    read_svg_profiles_with_report, read_svg_str, svg_engineering_drawing,
+    svg_engineering_drawing_annotated, svg_profile, svg_projection, svg_projection_with_welds,
+    svg_resolved_sheet, svg_resolved_sheet_with_welds, svg_sheet, svg_sheet_with_welds,
+    svg_to_profiles, svg_to_profiles_with_report, write_svg_engineering_drawing,
+    write_svg_engineering_drawing_annotated, write_svg_profile, write_svg_projection,
+    write_svg_projection_with_welds, write_svg_resolved_sheet, write_svg_resolved_sheet_with_welds,
+    write_svg_sheet, write_svg_sheet_with_welds,
 };
 pub use threemf::{
     ThreeMfBuildItem, ThreeMfError, ThreeMfItem, ThreeMfMeshObject, ThreeMfModel, ThreeMfObject,
     ThreeMfUnit, ieee_crc32, placement_to_transform, read_3mf, read_3mf_bytes,
     transform_to_placement, write_3mf, write_3mf_bytes,
 };
+pub use weld_symbol::{PlacedWeldSymbol, emit_weld_symbol_pdf, render_weld_symbol_svg};

@@ -648,6 +648,14 @@ fn project_scene_internal(
     }
 }
 
+/// Project a 3D world point `[x, y, z]` into the 2D `(u, v)` plane of `view` using the
+/// exact HLR camera basis.
+pub fn project_point_to_view(point: [f64; 3], view: ProjectionView) -> [f64; 2] {
+    let basis = CameraBasis::from_view(view);
+    let p = Vector3::new(point[0], point[1], point[2]);
+    [p.dot(basis.right), p.dot(basis.up)]
+}
+
 #[derive(Clone, Copy, Debug)]
 struct CameraBasis {
     right: Vector3,

@@ -8,6 +8,7 @@ use cadio_model::drawing::{AnnotationGeometry, DrawingError, LinetypeSemantic};
 
 use super::render::{emit_curve_pdf, emit_diameter_dim_pdf, emit_linear_dim_pdf};
 use super::{PT_PER_MM, assemble_pdf_14, encode_pdf_winansi, fmt_pt};
+use crate::weld_symbol::{PlacedWeldSymbol, emit_weld_symbol_pdf};
 
 /// Why a resolved sheet could not be written as vector PDF.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,12 +35,21 @@ impl From<DrawingError> for PdfSheetError {
 
 /// Write a resolved drawing sheet as a vector `%PDF-1.4` document to `path`.
 pub fn write_pdf_resolved_sheet(sheet: &ResolvedSheet, path: &Path) -> Result<(), PdfSheetError> {
+    write_pdf_resolved_sheet_with_welds(sheet, &[], path)
+}
+
+/// Write a resolved drawing sheet with placed weld symbols as a vector `%PDF-1.4` document to `path`.
+pub fn write_pdf_resolved_sheet_with_welds(
+    sheet: &ResolvedSheet,
+    weld_symbols: &[PlacedWeldSymbol],
+    path: &Path,
+) -> Result<(), PdfSheetError> {
     if path.as_os_str().is_empty() {
         return Err(PdfSheetError::Invalid(
             "PDF output path cannot be empty".to_owned(),
         ));
     }
-    let bytes = pdf_resolved_sheet_bytes(sheet)?;
+    let bytes = pdf_resolved_sheet_bytes_with_welds(sheet, weld_symbols)?;
     std::fs::write(path, bytes)
         .map_err(|error| PdfSheetError::Io(format!("{}: {error}", path.display())))
 }
@@ -49,6 +59,17 @@ pub fn write_pdf_resolved_sheet(sheet: &ResolvedSheet, path: &Path) -> Result<()
 /// The page is exactly the sheet's trim size, so the content stream is the sheet in
 /// millimetres converted once to PostScript points: a dimension drawn at 20 mm prints at 20 mm.
 pub fn pdf_resolved_sheet_bytes(sheet: &ResolvedSheet) -> Result<Vec<u8>, PdfSheetError> {
+    pdf_resolved_sheet_bytes_with_welds(sheet, &[])
+}
+
+/// Render a resolved drawing sheet with placed AWS A2.4 / ISO 2553 weld symbols as `%PDF-1.4` bytes.
+pub fn pdf_resolved_sheet_bytes_with_welds(
+    sheet: &ResolvedSheet,
+    weld_symbols: &[PlacedWeldSymbol],
+) -> Result<Vec<u8>, PdfSheetError> {
+    for ws in weld_symbols {
+        ws.validate().map_err(PdfSheetError::Invalid)?;
+    }
     if !sheet.size_mm.iter().all(|v| v.is_finite() && *v > 0.0) {
         return Err(PdfSheetError::Invalid(
             "resolved sheet size must be finite and positive".to_owned(),
@@ -124,6 +145,12 @@ pub fn pdf_resolved_sheet_bytes(sheet: &ResolvedSheet) -> Result<Vec<u8>, PdfShe
         for annotation in &view.annotations {
             emit_pdf_resolved_annotation(annotation, text_h, scale, &mut ops);
         }
+    }
+
+    for ws in weld_symbols {
+        let anchor = map(ws.anchor);
+        let ref_origin = map(ws.ref_origin);
+        emit_weld_symbol_pdf(&mut ops.dimensions, ws, anchor, ref_origin, scale);
     }
 
     let mut out = String::with_capacity(4096);

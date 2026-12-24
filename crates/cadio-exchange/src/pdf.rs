@@ -24,8 +24,12 @@ pub use crate::dxf::{
     DatumSymbol, DimensionalTolerance, DrawingGdtOverlay, FeatureControlFrame, GdtCharacteristic,
     TolerancedDimension, ViewGdtAnnotations,
 };
-pub use resolved_sheet::{PdfSheetError, pdf_resolved_sheet_bytes, write_pdf_resolved_sheet};
+pub use resolved_sheet::{
+    PdfSheetError, pdf_resolved_sheet_bytes, pdf_resolved_sheet_bytes_with_welds,
+    write_pdf_resolved_sheet, write_pdf_resolved_sheet_with_welds,
+};
 
+use crate::weld_symbol::weld_symbol_bounds;
 use render::{linear_dim_points, render_content_stream};
 
 pub(super) const PT_PER_MM: f64 = 72.0 / 25.4;
@@ -318,6 +322,11 @@ fn measure_view(
             datum.tag_pos[1] * unit_to_pt + 10.0,
         );
     }
+    for ws in &gdt_ref.weld_symbols {
+        let (lo, hi) = weld_symbol_bounds(ws, unit_to_pt, PT_PER_MM);
+        include(lo[0], lo[1]);
+        include(hi[0], hi[1]);
+    }
 
     ViewExtent {
         min_x: min_x - 8.0,
@@ -408,7 +417,7 @@ pub(super) fn assemble_pdf_14(page_w: f64, page_h: f64, stream_bytes: &[u8]) -> 
 ///
 /// Escapes `(`, `)`, `\`, and maps Unicode `Ø` (`U+00D8`) to octal `\330` so strict PDF readers
 /// decode `Ø` cleanly without non-ASCII stream bytes.
-pub(super) fn encode_pdf_winansi(text: &str) -> String {
+pub(crate) fn encode_pdf_winansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -454,7 +463,7 @@ pub(super) fn encode_pdf_winansi(text: &str) -> String {
     out
 }
 
-pub(super) fn fmt_pt(v: f64) -> String {
+pub(crate) fn fmt_pt(v: f64) -> String {
     let clean = if v.abs() < 1e-9 { 0.0 } else { v };
     let s = format!("{clean:.3}");
     let trimmed = s.trim_end_matches('0').trim_end_matches('.');
@@ -546,6 +555,9 @@ fn validate_drawing(
         }
         for datum in &view_gdt.datums {
             datum.validate().map_err(PdfError::InvalidInput)?;
+        }
+        for ws in &view_gdt.weld_symbols {
+            ws.validate().map_err(PdfError::InvalidInput)?;
         }
     }
     Ok(())

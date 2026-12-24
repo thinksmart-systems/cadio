@@ -242,6 +242,8 @@ pub struct ViewGdtAnnotations {
     pub feature_control_frames: Vec<FeatureControlFrame>,
     /// Datum feature tags (`[A]`, `[B]`) on this view.
     pub datums: Vec<DatumSymbol>,
+    /// Standards-based AWS A2.4 / ISO 2553 weld callout symbols on this view.
+    pub weld_symbols: Vec<crate::weld_symbol::PlacedWeldSymbol>,
 }
 
 impl ViewGdtAnnotations {
@@ -270,12 +272,13 @@ impl ViewGdtAnnotations {
         out
     }
 
-    /// True when no tolerance overrides, GD&T frames, or datums are attached.
+    /// True when no tolerance overrides, GD&T frames, datums, or weld symbols are attached.
     pub fn is_empty(&self) -> bool {
         self.toleranced_dimensions.is_empty()
             && self.dimension_tolerances.is_empty()
             && self.feature_control_frames.is_empty()
             && self.datums.is_empty()
+            && self.weld_symbols.is_empty()
     }
 }
 

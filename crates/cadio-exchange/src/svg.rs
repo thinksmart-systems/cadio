@@ -31,11 +31,16 @@ pub use reader::{
     read_svg, read_svg_profiles, read_svg_profiles_with_report, read_svg_str, svg_to_profiles,
     svg_to_profiles_with_report,
 };
-pub use resolved_sheet::{SvgSheetError, svg_resolved_sheet, write_svg_resolved_sheet};
+pub use resolved_sheet::{
+    SvgSheetError, svg_resolved_sheet, svg_resolved_sheet_with_welds, write_svg_resolved_sheet,
+    write_svg_resolved_sheet_with_welds,
+};
 
+use crate::weld_symbol::{PlacedWeldSymbol, render_weld_symbol_svg, weld_symbol_bounds};
+pub(crate) use render::fmt_num;
 use render::{
-    SvgLayerBuckets, fmt_num, place_svg_view, push_layer, render_curve_svg,
-    render_profile_segment_svg, render_svg_title_block, svg_header, view_content_bounds_mm,
+    SvgLayerBuckets, place_svg_view, push_layer, render_curve_svg, render_profile_segment_svg,
+    render_svg_title_block, svg_header, view_content_bounds_mm,
 };
 
 pub(super) const MM_PER_INCH: f64 = 25.4;
@@ -113,22 +118,49 @@ pub fn write_svg_projection(
     unit: Unit,
     path: &Path,
 ) -> Result<(), SvgError> {
-    let text = svg_projection(proj, unit);
+    write_svg_projection_with_welds(proj, &[], unit, path)
+}
+
+/// Write a `DrawingProjection` with placed weld symbols as SVG 1.1 to `path`.
+pub fn write_svg_projection_with_welds(
+    proj: &DrawingProjection,
+    weld_symbols: &[PlacedWeldSymbol],
+    unit: Unit,
+    path: &Path,
+) -> Result<(), SvgError> {
+    let text = svg_projection_with_welds(proj, weld_symbols, unit);
     std::fs::write(path, text).map_err(|error| SvgError::Io(format!("{}: {error}", path.display())))
 }
 
 /// Render a `DrawingProjection` to an SVG 1.1 string with exact physical mm `viewBox`.
 pub fn svg_projection(proj: &DrawingProjection, unit: Unit) -> String {
+    svg_projection_with_welds(proj, &[], unit)
+}
+
+/// Render a `DrawingProjection` with placed AWS A2.4 / ISO 2553 weld symbols to an SVG 1.1 string.
+pub fn svg_projection_with_welds(
+    proj: &DrawingProjection,
+    weld_symbols: &[PlacedWeldSymbol],
+    unit: Unit,
+) -> String {
     let scale = mm_per(unit);
-    let size = proj.bounds_size();
-    let w_mm = (size[0] * scale).max(1.0);
-    let h_mm = (size[1] * scale).max(1.0);
+    let mut min_x = proj.bounds_min[0] * scale;
+    let mut max_x = proj.bounds_max[0] * scale;
+    let mut min_y = proj.bounds_min[1] * scale;
+    let mut max_y = proj.bounds_max[1] * scale;
+    for ws in weld_symbols {
+        let (lo, hi) = weld_symbol_bounds(ws, scale, 1.0);
+        min_x = min_x.min(lo[0]);
+        max_x = max_x.max(hi[0]);
+        min_y = min_y.min(lo[1]);
+        max_y = max_y.max(hi[1]);
+    }
+    let w_mm = (max_x - min_x).max(1.0);
+    let h_mm = (max_y - min_y).max(1.0);
     let pad = (w_mm.max(h_mm) * 0.1).max(5.0);
     let canvas_w = w_mm + 2.0 * pad;
     let canvas_h = h_mm + 2.0 * pad;
 
-    let min_x = proj.bounds_min[0] * scale;
-    let max_y = proj.bounds_max[1] * scale;
     let map_pt =
         |x_u: f64, y_u: f64| -> [f64; 2] { [pad + x_u * scale - min_x, pad + max_y - y_u * scale] };
 
@@ -138,8 +170,25 @@ pub fn svg_projection(proj: &DrawingProjection, unit: Unit) -> String {
         buckets.push_kind(seg.kind, elem);
     }
 
+    let mut weld_elems = Vec::new();
+    for ws in weld_symbols {
+        let anchor = map_pt(ws.anchor[0], ws.anchor[1]);
+        let ref_origin = map_pt(ws.ref_origin[0], ws.ref_origin[1]);
+        render_weld_symbol_svg(ws, anchor, ref_origin, 1.0, &mut weld_elems);
+    }
+
     let mut out = svg_header(canvas_w, canvas_h);
     buckets.write_layers(&mut out);
+    if !weld_elems.is_empty() {
+        push_layer(
+            &mut out,
+            "weld-symbols",
+            None,
+            "#0F172A",
+            "0.24",
+            &weld_elems,
+        );
+    }
     out.push_str("</svg>\n");
     out
 }
@@ -185,18 +234,55 @@ pub fn write_svg_sheet(
     unit: Unit,
     path: &Path,
 ) -> Result<(), SvgError> {
-    let text = svg_sheet(sheet, title, unit);
+    write_svg_sheet_with_welds(sheet, title, &[], unit, path)
+}
+
+/// Write a 4-view third-angle `OrthographicSheet` with placed weld symbols (attached to the
+/// `FRONT` view) and a title block to `path`.
+pub fn write_svg_sheet_with_welds(
+    sheet: &OrthographicSheet,
+    title: &str,
+    front_weld_symbols: &[PlacedWeldSymbol],
+    unit: Unit,
+    path: &Path,
+) -> Result<(), SvgError> {
+    let text = svg_sheet_with_welds(sheet, title, front_weld_symbols, unit);
     std::fs::write(path, text).map_err(|error| SvgError::Io(format!("{}: {error}", path.display())))
 }
 
 /// Render a 4-view third-angle `OrthographicSheet` (`Top` top-left, `Front` bottom-left,
 /// `Right` bottom-right, `Iso` top-right) plus a structured title block in physical mm.
 pub fn svg_sheet(sheet: &OrthographicSheet, title: &str, unit: Unit) -> String {
+    svg_sheet_with_welds(sheet, title, &[], unit)
+}
+
+/// Render a 4-view third-angle `OrthographicSheet` with placed AWS A2.4 / ISO 2553 weld symbols
+/// on the `FRONT` view plus a structured title block in physical mm.
+pub fn svg_sheet_with_welds(
+    sheet: &OrthographicSheet,
+    title: &str,
+    front_weld_symbols: &[PlacedWeldSymbol],
+    unit: Unit,
+) -> String {
     let scale = mm_per(unit);
-    let left_w = (sheet.front.bounds_size()[0].max(sheet.top.bounds_size()[0]) * scale).max(20.0);
+    let mut front_min_x = sheet.front.bounds_min[0] * scale;
+    let mut front_max_x = sheet.front.bounds_max[0] * scale;
+    let mut front_min_y = sheet.front.bounds_min[1] * scale;
+    let mut front_max_y = sheet.front.bounds_max[1] * scale;
+    for ws in front_weld_symbols {
+        let (lo, hi) = weld_symbol_bounds(ws, scale, 1.0);
+        front_min_x = front_min_x.min(lo[0]);
+        front_max_x = front_max_x.max(hi[0]);
+        front_min_y = front_min_y.min(lo[1]);
+        front_max_y = front_max_y.max(hi[1]);
+    }
+    let front_w = (front_max_x - front_min_x).max(0.0);
+    let front_h = (front_max_y - front_min_y).max(0.0);
+
+    let left_w = front_w.max(sheet.top.bounds_size()[0] * scale).max(20.0);
     let right_w = (sheet.right.bounds_size()[0].max(sheet.iso.bounds_size()[0]) * scale).max(20.0);
     let top_h = (sheet.top.bounds_size()[1].max(sheet.iso.bounds_size()[1]) * scale).max(20.0);
-    let bot_h = (sheet.front.bounds_size()[1].max(sheet.right.bounds_size()[1]) * scale).max(20.0);
+    let bot_h = front_h.max(sheet.right.bounds_size()[1] * scale).max(20.0);
 
     let max_dim = left_w.max(right_w).max(top_h).max(bot_h);
     let margin = (max_dim * 0.15).max(12.0);
@@ -233,14 +319,31 @@ pub fn svg_sheet(sheet: &OrthographicSheet, title: &str, unit: Unit) -> String {
     ];
 
     let mut view_labels = Vec::new();
+    let mut weld_elems = Vec::new();
     for (label, proj, cx, cy, cw, ch) in views {
-        let size_mm = [proj.bounds_size()[0] * scale, proj.bounds_size()[1] * scale];
-        let ox = cx + (cw - size_mm[0]) * 0.5 - proj.bounds_min[0] * scale;
-        let oy = cy + (ch - size_mm[1]) * 0.5 + proj.bounds_max[1] * scale;
+        let (view_w, view_h, view_min_x, view_max_y) = if label == "FRONT" {
+            (front_w, front_h, front_min_x, front_max_y)
+        } else {
+            (
+                proj.bounds_size()[0] * scale,
+                proj.bounds_size()[1] * scale,
+                proj.bounds_min[0] * scale,
+                proj.bounds_max[1] * scale,
+            )
+        };
+        let ox = cx + (cw - view_w) * 0.5 - view_min_x;
+        let oy = cy + (ch - view_h) * 0.5 + view_max_y;
         let map_pt = |x_u: f64, y_u: f64| -> [f64; 2] { [ox + x_u * scale, oy - y_u * scale] };
         for seg in &proj.segments {
             let elem = render_curve_svg(seg.curve, scale, &map_pt);
             buckets.push_kind(seg.kind, elem);
+        }
+        if label == "FRONT" {
+            for ws in front_weld_symbols {
+                let anchor = map_pt(ws.anchor[0], ws.anchor[1]);
+                let ref_origin = map_pt(ws.ref_origin[0], ws.ref_origin[1]);
+                render_weld_symbol_svg(ws, anchor, ref_origin, 1.0, &mut weld_elems);
+            }
         }
         view_labels.push(format!(
             "    <text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"3.5\" fill=\"#444444\">{label}</text>",
@@ -258,6 +361,16 @@ pub fn svg_sheet(sheet: &OrthographicSheet, title: &str, unit: Unit) -> String {
     ));
 
     buckets.write_layers(&mut out);
+    if !weld_elems.is_empty() {
+        push_layer(
+            &mut out,
+            "weld-symbols",
+            None,
+            "#0F172A",
+            "0.24",
+            &weld_elems,
+        );
+    }
 
     // Title block and view labels
     let tb_w = (sheet_w * 0.48).max(110.0).min(sheet_w - 8.0);
@@ -388,6 +501,7 @@ pub fn svg_engineering_drawing_annotated(
     let mut buckets = SvgLayerBuckets::default();
     let mut dim_elems = Vec::new();
     let mut gdt_elems = Vec::new();
+    let mut weld_elems = Vec::new();
     let mut view_labels = Vec::new();
 
     let (sheet_w, sheet_h, tb_x, tb_y, tb_w) =
@@ -472,6 +586,7 @@ pub fn svg_engineering_drawing_annotated(
                     &mut buckets,
                     &mut dim_elems,
                     &mut gdt_elems,
+                    &mut weld_elems,
                     &mut view_labels,
                 );
             }
@@ -547,6 +662,7 @@ pub fn svg_engineering_drawing_annotated(
                     &mut buckets,
                     &mut dim_elems,
                     &mut gdt_elems,
+                    &mut weld_elems,
                     &mut view_labels,
                 );
             }
@@ -584,6 +700,17 @@ pub fn svg_engineering_drawing_annotated(
             out.push('\n');
         }
         out.push_str("  </g>\n");
+    }
+
+    if !weld_elems.is_empty() {
+        push_layer(
+            &mut out,
+            "weld-symbols",
+            None,
+            "#0F172A",
+            "0.24",
+            &weld_elems,
+        );
     }
 
     render_svg_title_block(

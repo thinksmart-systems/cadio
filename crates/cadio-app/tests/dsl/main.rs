@@ -17,6 +17,7 @@ mod rust_dsl_workbench;
 mod semantic_selectors;
 mod wave16_rust_dsl_live;
 mod wave19_rust_dsl_editor;
+mod weld_drawing_symbols;
 mod weldment_cut_list;
 
 #[path = "../support/native.rs"]
