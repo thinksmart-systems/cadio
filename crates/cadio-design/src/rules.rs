@@ -5,17 +5,52 @@
 
 use std::collections::BTreeMap;
 
+use cadio_kernel::dfm::{
+    evaluate_overhang, max_pocket_aspect_ratio, min_internal_fillet, no_undercuts,
+};
 use cadio_kernel::mass::volume;
 use cadio_kernel::wall::min_wall;
-use cadio_model::{Body, SourceLocation, Tolerance};
+use cadio_model::{Body, SourceLocation, Tolerance, Vector3};
 
+use crate::anchor::Axis;
 use crate::design::{Finding, Outcome};
 use crate::manifest::FailOn;
 use crate::part::Part;
-use crate::unit::{Length, Millimetre};
+use crate::unit::{IntoDeg, Length, Millimetre};
+
+/// Additive manufacturing process preset for DFM print-clearance checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Process {
+    /// Fused Deposition Modeling (minimum clearance 0.30 mm).
+    Fdm,
+    /// Stereolithography (minimum clearance 0.15 mm).
+    Sla,
+    /// Selective Laser Sintering (minimum clearance 0.25 mm).
+    Sls,
+}
+
+impl Process {
+    /// Recommended minimum assembly clearance in millimetres for moving or mating printed parts.
+    pub const fn min_clearance_mm(self) -> f64 {
+        match self {
+            Process::Fdm => 0.30,
+            Process::Sla => 0.15,
+            Process::Sls => 0.25,
+        }
+    }
+
+    /// Lowercase canonical label for reports and diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Process::Fdm => "fdm",
+            Process::Sla => "sla",
+            Process::Sls => "sls",
+        }
+    }
+}
 
 /// What a design requires.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Rule {
     /// No material thinner than this.
     MinWall(Length<Millimetre>),
@@ -51,6 +86,19 @@ pub enum Rule {
         with: &'static str,
         least: Length<Millimetre>,
     },
+    /// Maximum overhang angle from vertical relative to `build_axis` (in degrees, 0..=90).
+    MaxOverhang { limit_deg: f64, build_axis: Axis },
+    /// Minimum assembly clearance required for a 3D-printing process preset.
+    PrintClearance { process: Process },
+    /// Minimum internal vertical corner radius parallel to `tool_axis` for CNC milling.
+    MinInternalFillet {
+        min_radius: Length<Millimetre>,
+        tool_axis: Axis,
+    },
+    /// No back-facing or occluded undercut faces relative to `tool_axes`.
+    NoUndercuts { tool_axes: Vec<Axis> },
+    /// Maximum pocket, hole, or slot depth-to-width/diameter ratio along `tool_axis`.
+    MaxPocketAspectRatio { max_ratio: f64, tool_axis: Axis },
 }
 
 impl Rule {
@@ -65,6 +113,42 @@ impl Rule {
     /// A body that must fit inside a box, in x, y and z.
     pub fn envelope(x: Length<Millimetre>, y: Length<Millimetre>, z: Length<Millimetre>) -> Rule {
         Rule::Envelope { within: [x, y, z] }
+    }
+
+    /// Maximum 3D-printing overhang angle from vertical relative to `build_axis`.
+    pub fn max_overhang(limit: impl IntoDeg, build_axis: Axis) -> Rule {
+        Rule::MaxOverhang {
+            limit_deg: limit.into_deg(),
+            build_axis,
+        }
+    }
+
+    /// Minimum 3D-printing clearance preset across mating bodies in the design/assembly.
+    pub fn print_clearance(process: Process) -> Rule {
+        Rule::PrintClearance { process }
+    }
+
+    /// Minimum internal vertical corner radius parallel to `tool_axis` for CNC milling.
+    pub fn min_internal_fillet(min_radius: Length<Millimetre>, tool_axis: Axis) -> Rule {
+        Rule::MinInternalFillet {
+            min_radius,
+            tool_axis,
+        }
+    }
+
+    /// Require every non-datum face to be accessible without undercuts from `tool_axes`.
+    pub fn no_undercuts(tool_axes: impl IntoIterator<Item = Axis>) -> Rule {
+        Rule::NoUndercuts {
+            tool_axes: tool_axes.into_iter().collect(),
+        }
+    }
+
+    /// Maximum pocket/hole/slot depth-to-width/diameter aspect ratio along `tool_axis`.
+    pub fn max_pocket_aspect_ratio(max_ratio: f64, tool_axis: Axis) -> Rule {
+        Rule::MaxPocketAspectRatio {
+            max_ratio,
+            tool_axis,
+        }
     }
 }
 
@@ -398,21 +482,8 @@ fn findings(
             }
         }
     }
-    // Each part answers the rules it declares, against the body it builds.
-    for part in parts {
-        for rule in part.rules() {
-            findings.push(answer(part, bodies, refusals, *rule, context));
-        }
-    }
-
-    // Any two parts must keep their own space. The check is pairwise, so a hit names the pair
-    // and a run with no hit says how many pairs were measured rather than saying nothing.
-    // Each body is tessellated once for the whole pass: a check of forty parts measures 780
-    // pairs, and tessellating both bodies per pair would make the mesh the cost rather than the
-    // measurement.
-    // What the pass measures: the parts where they sit. An assembly states its instances, so a
-    // pair is measured between instances; a project with no assembly measures its parts where
-    // their own placement says.
+    // Build placed members before rule evaluation so assembly-aware rules (such as
+    // `Rule::PrintClearance`) measure bodies at their placed poses.
     let mut members = Vec::new();
     let mut pairs = 0usize;
     let mut hits = 0usize;
@@ -440,6 +511,13 @@ fn findings(
     } else {
         for (id, definition, placement) in instances {
             include(id, definition, Some(*placement));
+        }
+    }
+
+    // Each part answers the rules it declares, against the body it builds.
+    for part in parts {
+        for rule in part.rules() {
+            findings.push(answer(part, bodies, &members, refusals, rule, context));
         }
     }
 
@@ -516,14 +594,16 @@ fn sort_findings(report: &mut Report) {
 fn answer(
     part: &Part,
     bodies: &BTreeMap<String, Body>,
+    members: &[(String, Body)],
     refusals: &[Refusal],
-    rule: Rule,
+    rule: &Rule,
     context: &Context,
 ) -> Finding {
     let entity = part.name().to_owned();
     let body = bodies.get(part.name());
     match rule {
         Rule::MinWall(least) => {
+            let least = *least;
             let subject = format!("min_wall({})", least.value());
             match body {
                 Some(body) => match min_wall(body, context.tolerance) {
@@ -747,7 +827,7 @@ fn answer(
             match (body, density) {
                 (Some(body), Some(density)) => {
                     let grams = volume(body) * density;
-                    let outcome = if grams <= max_grams {
+                    let outcome = if grams <= *max_grams {
                         Outcome::Ok
                     } else {
                         Outcome::Failed
@@ -762,6 +842,314 @@ fn answer(
                     Outcome::Refused,
                 ),
                 (None, _) => Finding::new(
+                    "rule",
+                    subject,
+                    entity,
+                    no_body(part, refusals),
+                    Outcome::Refused,
+                ),
+            }
+        }
+        Rule::MaxOverhang {
+            limit_deg,
+            build_axis,
+        } => {
+            let subject = format!("max_overhang({limit_deg:.1}°)");
+            match body {
+                Some(body) => {
+                    let [bx, by, bz] = build_axis.unit_vector();
+                    let dir = Vector3::new(bx, by, bz);
+                    match evaluate_overhang(body, dir, *limit_deg, context.tolerance) {
+                        Ok(report) => {
+                            if report.offending_faces.is_empty() {
+                                Finding::new(
+                                    "rule",
+                                    subject,
+                                    entity,
+                                    format!(
+                                        "worst {:.1}° <= {:.1}°",
+                                        report.worst_overhang_deg, limit_deg
+                                    ),
+                                    Outcome::Ok,
+                                )
+                            } else {
+                                let ids: Vec<String> = report
+                                    .offending_faces
+                                    .iter()
+                                    .map(|id| id.value().to_string())
+                                    .collect();
+                                Finding::new(
+                                    "rule",
+                                    subject,
+                                    entity,
+                                    format!(
+                                        "worst {:.1}° > {:.1}° on faces [{}]",
+                                        report.worst_overhang_deg,
+                                        limit_deg,
+                                        ids.join(", ")
+                                    ),
+                                    Outcome::Failed,
+                                )
+                            }
+                        }
+                        Err(error) => Finding::new(
+                            "rule",
+                            subject,
+                            entity,
+                            error.to_string(),
+                            Outcome::Refused,
+                        ),
+                    }
+                }
+                None => Finding::new(
+                    "rule",
+                    subject,
+                    entity,
+                    no_body(part, refusals),
+                    Outcome::Refused,
+                ),
+            }
+        }
+        Rule::PrintClearance { process } => {
+            let least = process.min_clearance_mm();
+            let subject = format!("print_clearance({}, >={least:.2})", process.as_str());
+            let own_members: Vec<&(String, Body)> = members
+                .iter()
+                .filter(|(id, _)| {
+                    id == part.name()
+                        || id.ends_with(&format!("/{}", part.name()))
+                        || id.starts_with(&format!("{}/", part.name()))
+                })
+                .collect();
+            let other_members: Vec<&(String, Body)> = members
+                .iter()
+                .filter(|(id, _)| !own_members.iter().any(|(own_id, _)| own_id == id))
+                .collect();
+            if own_members.is_empty() {
+                return Finding::new(
+                    "rule",
+                    subject,
+                    entity,
+                    no_body(part, refusals),
+                    Outcome::Refused,
+                );
+            }
+            if other_members.is_empty() {
+                return Finding::new(
+                    "rule",
+                    subject,
+                    entity,
+                    "single part; no mating clearance pairs".to_owned(),
+                    Outcome::Ok,
+                );
+            }
+            let mut worst: Option<(f64, String, [cadio_model::EntityId; 2])> = None;
+            for (own_id, own_body) in &own_members {
+                for (other_id, other_body) in &other_members {
+                    match cadio_kernel::gap::bodies_gap(own_body, other_body, context.tolerance) {
+                        Ok(gap) => {
+                            if worst
+                                .as_ref()
+                                .is_none_or(|(best_d, _, _)| gap.distance < *best_d)
+                            {
+                                worst = Some((
+                                    gap.distance,
+                                    format!("{own_id} ↔ {other_id}"),
+                                    gap.between,
+                                ));
+                            }
+                        }
+                        Err(error) => {
+                            return Finding::new(
+                                "rule",
+                                subject,
+                                entity,
+                                error.to_string(),
+                                Outcome::Refused,
+                            );
+                        }
+                    }
+                }
+            }
+            match worst {
+                Some((dist, pair, between)) => {
+                    let outcome = if dist + context.tolerance.linear() >= least {
+                        Outcome::Ok
+                    } else {
+                        Outcome::Failed
+                    };
+                    Finding::new(
+                        "rule",
+                        subject,
+                        entity,
+                        format!(
+                            "{dist:.2} mm ({pair}, faces {}/{})",
+                            between[0].value(),
+                            between[1].value()
+                        ),
+                        outcome,
+                    )
+                }
+                None => Finding::new(
+                    "rule",
+                    subject,
+                    entity,
+                    "no clearance pairs measured".to_owned(),
+                    Outcome::Ok,
+                ),
+            }
+        }
+        Rule::MinInternalFillet {
+            min_radius,
+            tool_axis,
+        } => {
+            let min_r = min_radius.value();
+            let subject = format!("min_internal_fillet(>={min_r:.2})");
+            match body {
+                Some(body) => {
+                    let [ax, ay, az] = tool_axis.unit_vector();
+                    let axis = Vector3::new(ax, ay, az);
+                    match min_internal_fillet(body, min_r, axis, context.tolerance) {
+                        Ok(violations) if violations.is_empty() => Finding::new(
+                            "rule",
+                            subject,
+                            entity,
+                            format!("all internal corners >= {min_r:.2} mm"),
+                            Outcome::Ok,
+                        ),
+                        Ok(violations) => {
+                            let sharp = violations.iter().filter(|v| v.edge.is_some()).count();
+                            let small = violations.iter().filter(|v| v.face.is_some()).count();
+                            let worst_r = violations
+                                .iter()
+                                .map(|v| v.measured_radius)
+                                .fold(f64::INFINITY, f64::min);
+                            Finding::new(
+                                "rule",
+                                subject,
+                                entity,
+                                format!(
+                                    "{} violation(s) ({sharp} sharp edge(s), {small} small fillet(s), min R={worst_r:.2} mm < {min_r:.2} mm)",
+                                    violations.len()
+                                ),
+                                Outcome::Failed,
+                            )
+                        }
+                        Err(error) => Finding::new(
+                            "rule",
+                            subject,
+                            entity,
+                            error.to_string(),
+                            Outcome::Refused,
+                        ),
+                    }
+                }
+                None => Finding::new(
+                    "rule",
+                    subject,
+                    entity,
+                    no_body(part, refusals),
+                    Outcome::Refused,
+                ),
+            }
+        }
+        Rule::NoUndercuts { tool_axes } => {
+            let subject = format!("no_undercuts({} axis)", tool_axes.len());
+            match body {
+                Some(body) => {
+                    let axes: Vec<Vector3> = tool_axes
+                        .iter()
+                        .map(|a| {
+                            let [x, y, z] = a.unit_vector();
+                            Vector3::new(x, y, z)
+                        })
+                        .collect();
+                    match no_undercuts(body, &axes, context.tolerance) {
+                        Ok(violations) if violations.is_empty() => Finding::new(
+                            "rule",
+                            subject,
+                            entity,
+                            "all non-datum faces accessible".to_owned(),
+                            Outcome::Ok,
+                        ),
+                        Ok(violations) => {
+                            let ids: Vec<String> = violations
+                                .iter()
+                                .map(|v| v.face.value().to_string())
+                                .collect();
+                            Finding::new(
+                                "rule",
+                                subject,
+                                entity,
+                                format!(
+                                    "{} undercut face(s): [{}]",
+                                    violations.len(),
+                                    ids.join(", ")
+                                ),
+                                Outcome::Failed,
+                            )
+                        }
+                        Err(error) => Finding::new(
+                            "rule",
+                            subject,
+                            entity,
+                            error.to_string(),
+                            Outcome::Refused,
+                        ),
+                    }
+                }
+                None => Finding::new(
+                    "rule",
+                    subject,
+                    entity,
+                    no_body(part, refusals),
+                    Outcome::Refused,
+                ),
+            }
+        }
+        Rule::MaxPocketAspectRatio {
+            max_ratio,
+            tool_axis,
+        } => {
+            let subject = format!("max_pocket_aspect_ratio(<={max_ratio:.2})");
+            match body {
+                Some(body) => {
+                    let [ax, ay, az] = tool_axis.unit_vector();
+                    let axis = Vector3::new(ax, ay, az);
+                    match max_pocket_aspect_ratio(body, *max_ratio, axis, context.tolerance) {
+                        Ok(violations) if violations.is_empty() => Finding::new(
+                            "rule",
+                            subject,
+                            entity,
+                            format!("all pockets/slots <= {max_ratio:.2}:1"),
+                            Outcome::Ok,
+                        ),
+                        Ok(violations) => {
+                            let worst = violations
+                                .iter()
+                                .map(|v| v.aspect_ratio)
+                                .fold(0.0_f64, f64::max);
+                            Finding::new(
+                                "rule",
+                                subject,
+                                entity,
+                                format!(
+                                    "{} violation(s), worst ratio {worst:.2}:1 > {max_ratio:.2}:1",
+                                    violations.len()
+                                ),
+                                Outcome::Failed,
+                            )
+                        }
+                        Err(error) => Finding::new(
+                            "rule",
+                            subject,
+                            entity,
+                            error.to_string(),
+                            Outcome::Refused,
+                        ),
+                    }
+                }
+                None => Finding::new(
                     "rule",
                     subject,
                     entity,
@@ -883,5 +1271,20 @@ macro_rules! rule {
             declared: $crate::unit::mm($declared),
             tolerance: $crate::unit::mm($tolerance),
         }
+    };
+    (max_overhang($limit:expr, $build_axis:expr $(,)?)) => {
+        $crate::rules::Rule::max_overhang($limit, $build_axis)
+    };
+    (print_clearance($process:expr $(,)?)) => {
+        $crate::rules::Rule::print_clearance($process)
+    };
+    (min_internal_fillet($min_radius:expr, $tool_axis:expr $(,)?)) => {
+        $crate::rules::Rule::min_internal_fillet($crate::unit::mm($min_radius), $tool_axis)
+    };
+    (no_undercuts($tool_axes:expr $(,)?)) => {
+        $crate::rules::Rule::no_undercuts($tool_axes)
+    };
+    (max_pocket_aspect_ratio($max_ratio:expr, $tool_axis:expr $(,)?)) => {
+        $crate::rules::Rule::max_pocket_aspect_ratio($max_ratio, $tool_axis)
     };
 }

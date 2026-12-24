@@ -27,7 +27,7 @@ use crate::assembly::Assembly;
 use crate::design::FeatureId;
 use crate::part::{LoftSection, Part, SweepOptions};
 use crate::placement::Placement;
-use crate::rules::Rule;
+use crate::rules::{Process, Rule};
 use crate::selector::{EdgeQuery, FaceQuery, edges, faces};
 use crate::sketch::{ArcTarget, ConstraintBuilder, ExtrudedSketch, Plane, Sketch};
 use crate::unit::mm;
@@ -706,6 +706,7 @@ enum Value {
     ExtrudedSketch(TrackedExtrudedSketch),
     Command(TrackedCommand),
     Rule(Rule),
+    Process(Process),
     Part(TrackedPart),
     Assembly(TrackedAssembly),
     ConstraintBuilderRef,

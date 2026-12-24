@@ -65,6 +65,8 @@ OPTIONS:
                                    (including any --check-motion phase clash)
   --strict-connectivity            Fail with non-zero exit if a multi-body assembly has
                                    disconnected components or floating bodies
+  --strict-dfm                     Fail with non-zero exit if any 3D-printing or CNC DFM
+                                   rule violation is detected
   --report-json <path>             Write B-Rep JSON report to file instead of stdout
   -h, --help                       Show this help message";
 
@@ -134,6 +136,7 @@ struct EvalArgs {
     height: u32,
     strict_interference: bool,
     strict_connectivity: bool,
+    strict_dfm: bool,
     report_json: Option<PathBuf>,
 }
 
@@ -259,6 +262,34 @@ pub fn run(args: Vec<String>) -> ExitCode {
                     return ExitCode::from(1);
                 }
             }
+            if parsed.strict_dfm {
+                let dfm_violation_count = report
+                    .get("dfm_violation_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if dfm_violation_count > 0 {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "error: --strict-dfm failed: {dfm_violation_count} DFM violation(s) detected"
+                    );
+                    if let Some(dfm_findings) =
+                        report.get("dfm_findings").and_then(|v| v.as_array())
+                    {
+                        for finding in dfm_findings.iter().take(20) {
+                            let code = finding
+                                .get("code")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("dfm");
+                            let msg = finding
+                                .get("message")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let _ = writeln!(std::io::stderr(), "  - [{code}] {msg}");
+                        }
+                    }
+                    return ExitCode::from(1);
+                }
+            }
             ExitCode::SUCCESS
         }
         Err(err) => {
@@ -291,6 +322,7 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
     let mut height: u32 = 800;
     let mut strict_interference = false;
     let mut strict_connectivity = false;
+    let mut strict_dfm = false;
     let mut report_json = None;
 
     let mut i = 0;
@@ -415,6 +447,9 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
             "--strict-connectivity" => {
                 strict_connectivity = true;
             }
+            "--strict-dfm" => {
+                strict_dfm = true;
+            }
             "--report-json" => {
                 report_json = Some(PathBuf::from(next_val(&mut i, "--report-json")?));
             }
@@ -459,6 +494,7 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
         height,
         strict_interference,
         strict_connectivity,
+        strict_dfm,
         report_json,
     })
 }
@@ -1026,6 +1062,37 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         (None, None)
     };
 
+    let (dfm_findings, dfm_ms) = if args.strict_dfm {
+        let dfm_start = Instant::now();
+        progress(&format!("checking DFM rules ({body_count} bodies) ..."));
+        let lint = call_host(
+            &mut host,
+            "observe.lint",
+            json!({ "check_declared_dfm": true }),
+            vec![],
+        )?;
+        let findings: Vec<serde_json::Value> = lint
+            .get("findings")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|f| {
+                f.get("code")
+                    .and_then(|c| c.as_str())
+                    .is_some_and(crate::session::builtin::observe_dfm::is_dfm_finding_code)
+            })
+            .cloned()
+            .collect();
+        let ms = dfm_start.elapsed().as_millis();
+        progress(&format!(
+            "DFM check done in {ms}ms ({} violation(s))",
+            findings.len()
+        ));
+        (Some(findings), Some(ms))
+    } else {
+        (None, None)
+    };
+
     let rt_backend = (args.render_mode == "rt" && needs_render).then(|| {
         crate::gpu::pathtrace::last_rt_backend_name().unwrap_or_else(crate::gpu::rt_backend_name)
     });
@@ -1063,6 +1130,10 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
             obj.insert("floating_bodies".to_owned(), json!(conn.floating_bodies));
             obj.insert("components".to_owned(), json!(conn.components));
         }
+        if let Some(dfm) = dfm_findings {
+            obj.insert("dfm_violation_count".to_owned(), json!(dfm.len()));
+            obj.insert("dfm_findings".to_owned(), serde_json::Value::Array(dfm));
+        }
         let mut timings = json!({
             "load": load_ms,
             "interference": clash_ms,
@@ -1071,6 +1142,9 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         });
         if let (Some(ms), Some(map)) = (connectivity_ms, timings.as_object_mut()) {
             map.insert("connectivity".to_owned(), json!(ms));
+        }
+        if let (Some(ms), Some(map)) = (dfm_ms, timings.as_object_mut()) {
+            map.insert("dfm".to_owned(), json!(ms));
         }
         obj.insert("timings_ms".to_owned(), timings);
         if let Some(backend) = rt_backend {

@@ -24,6 +24,7 @@ pub mod conformance;
 pub mod constraint;
 pub mod contact;
 pub mod csg;
+pub mod dfm;
 pub mod direct;
 pub mod draft;
 pub mod error;

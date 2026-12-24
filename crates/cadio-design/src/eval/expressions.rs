@@ -672,6 +672,15 @@ impl EvalCtx<'_> {
             "Axis::NegZ" | "cadio_design::Axis::NegZ" => {
                 return Ok(Value::Axis(crate::anchor::Axis::NegZ));
             }
+            "Process::Fdm" | "cadio_design::Process::Fdm" => {
+                return Ok(Value::Process(Process::Fdm));
+            }
+            "Process::Sla" | "cadio_design::Process::Sla" => {
+                return Ok(Value::Process(Process::Sla));
+            }
+            "Process::Sls" | "cadio_design::Process::Sls" => {
+                return Ok(Value::Process(Process::Sls));
+            }
             "SurfaceKindFilter::Plane"
             | "cadio_model::SurfaceKindFilter::Plane"
             | "cadio_design::SurfaceKindFilter::Plane" => {

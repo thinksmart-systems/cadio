@@ -328,6 +328,44 @@ impl EvalCtx<'_> {
                     mm(z.value),
                 )))
             }
+            "Rule::max_overhang" | "cadio_design::Rule::max_overhang" => {
+                check_arity(&fn_name, &args, 2, span, self.source)?;
+                let limit_deg = expect_into_deg(&args[0], c.args[0].span(), self.source)?;
+                let build_axis =
+                    arguments::expect_signed_axis(&args[1], c.args[1].span(), self.source)?;
+                Ok(Value::Rule(Rule::max_overhang(limit_deg.value, build_axis)))
+            }
+            "Rule::print_clearance" | "cadio_design::Rule::print_clearance" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let process = arguments::expect_process(&args[0], c.args[0].span(), self.source)?;
+                Ok(Value::Rule(Rule::print_clearance(process)))
+            }
+            "Rule::min_internal_fillet" | "cadio_design::Rule::min_internal_fillet" => {
+                check_arity(&fn_name, &args, 2, span, self.source)?;
+                let min_radius = expect_mm_length(&args[0], c.args[0].span(), self.source)?;
+                let tool_axis =
+                    arguments::expect_signed_axis(&args[1], c.args[1].span(), self.source)?;
+                Ok(Value::Rule(Rule::min_internal_fillet(
+                    mm(min_radius.value),
+                    tool_axis,
+                )))
+            }
+            "Rule::no_undercuts" | "cadio_design::Rule::no_undercuts" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let tool_axes =
+                    arguments::expect_signed_axes(&args[0], c.args[0].span(), self.source)?;
+                Ok(Value::Rule(Rule::no_undercuts(tool_axes)))
+            }
+            "Rule::max_pocket_aspect_ratio" | "cadio_design::Rule::max_pocket_aspect_ratio" => {
+                check_arity(&fn_name, &args, 2, span, self.source)?;
+                let max_ratio = expect_scalar(&args[0], c.args[0].span(), self.source)?;
+                let tool_axis =
+                    arguments::expect_signed_axis(&args[1], c.args[1].span(), self.source)?;
+                Ok(Value::Rule(Rule::max_pocket_aspect_ratio(
+                    max_ratio.value,
+                    tool_axis,
+                )))
+            }
             "mm" | "cadio_design::mm" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
                 let s = expect_scalar(&args[0], c.args[0].span(), self.source)?;

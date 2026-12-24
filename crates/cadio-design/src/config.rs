@@ -506,9 +506,9 @@ fn attach_rules(parts: &[Part], extra_rules: &[Rule]) -> Vec<Part> {
         .iter()
         .map(|part| {
             let mut next = part.clone();
-            for &rule in extra_rules {
-                if !next.rules().contains(&rule) {
-                    next = next.rule(rule);
+            for rule in extra_rules {
+                if !next.rules().contains(rule) {
+                    next = next.rule(rule.clone());
                 }
             }
             next

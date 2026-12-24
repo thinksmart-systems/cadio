@@ -7,7 +7,7 @@
 //! determinant in exact expansion arithmetic, so a value that is not zero is never reported as
 //! zero and a sign is never reported backwards.
 
-use cadio_model::{Point2, Point3};
+use cadio_model::{Point2, Point3, Vector3};
 
 /// An axis-aligned box in three dimensions, closed on every face.
 ///
@@ -95,6 +95,37 @@ impl Aabb3 {
             && point.y <= self.max.y
             && self.min.z <= point.z
             && point.z <= self.max.z
+    }
+
+    /// Whether a ray `origin + t * direction` intersects this box for any `t` in `[0.0, max_t]`.
+    pub fn intersects_ray(&self, origin: Point3, direction: Vector3, max_t: f64) -> bool {
+        let mut t_min = 0.0_f64;
+        let mut t_max = max_t;
+        let slabs = [
+            (origin.x, direction.x, self.min.x, self.max.x),
+            (origin.y, direction.y, self.min.y, self.max.y),
+            (origin.z, direction.z, self.min.z, self.max.z),
+        ];
+        for (o, d, lo, hi) in slabs {
+            if d.abs() <= 1e-15 {
+                if o < lo || o > hi {
+                    return false;
+                }
+            } else {
+                let inv = 1.0 / d;
+                let mut t0 = (lo - o) * inv;
+                let mut t1 = (hi - o) * inv;
+                if t0 > t1 {
+                    std::mem::swap(&mut t0, &mut t1);
+                }
+                t_min = t_min.max(t0);
+                t_max = t_max.min(t1);
+                if t_max < t_min {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// The axis with the longest side: `0` for x, `1` for y, `2` for z, with x breaking a tie
@@ -232,6 +263,39 @@ impl Bvh {
                 NodeKind::Leaf { start, end } => {
                     for (index, bounds) in &self.items[start..end] {
                         if bounds.intersects(&query) {
+                            found.push(*index);
+                        }
+                    }
+                }
+                NodeKind::Branch { left, right } => {
+                    stack.push(left);
+                    stack.push(right);
+                }
+            }
+        }
+        found.sort_unstable();
+        found
+    }
+
+    /// The indices of every item whose box intersects the ray `origin + t * direction`
+    /// for `0 <= t <= max_t`, returned in ascending order.
+    pub fn query_ray(&self, origin: Point3, direction: Vector3, max_t: f64) -> Vec<usize> {
+        let mut found = Vec::new();
+        if self.nodes.is_empty() || !max_t.is_finite() && max_t != f64::INFINITY || max_t < 0.0 {
+            return found;
+        }
+        let mut stack = vec![0];
+        while let Some(node) = stack.pop() {
+            if !self.nodes[node]
+                .bounds
+                .intersects_ray(origin, direction, max_t)
+            {
+                continue;
+            }
+            match self.nodes[node].kind {
+                NodeKind::Leaf { start, end } => {
+                    for (index, bounds) in &self.items[start..end] {
+                        if bounds.intersects_ray(origin, direction, max_t) {
                             found.push(*index);
                         }
                     }

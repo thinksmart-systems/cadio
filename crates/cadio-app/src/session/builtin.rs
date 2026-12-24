@@ -10,6 +10,7 @@ mod drawing;
 mod exchange;
 mod modeling;
 mod observe;
+pub(crate) mod observe_dfm;
 mod parameters;
 mod patch;
 mod primitives;
