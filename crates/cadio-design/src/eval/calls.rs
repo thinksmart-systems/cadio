@@ -19,6 +19,12 @@ impl EvalCtx<'_> {
         }
         if matches!(
             fn_name.as_str(),
+            "Weldment::build" | "cadio_design::Weldment::build"
+        ) {
+            return self.eval_weldment_build(c);
+        }
+        if matches!(
+            fn_name.as_str(),
             "Assembly::build"
                 | "cadio_design::Assembly::build"
                 | "Assembly::try_build"

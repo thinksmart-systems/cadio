@@ -747,6 +747,44 @@ impl EvalCtx<'_> {
             "MateKind::FreeSlider" => {
                 return Ok(Value::MateKind(TrackedMateKind::FreeSlider));
             }
+            "JointKind::Miter" | "cadio_design::JointKind::Miter" => {
+                return Ok(Value::JointKind(crate::weldment::JointKind::Miter));
+            }
+            "JointKind::Butt" | "cadio_design::JointKind::Butt" => {
+                return Ok(Value::JointKind(crate::weldment::JointKind::Butt));
+            }
+            "JointKind::Cope" | "cadio_design::JointKind::Cope" => {
+                return Ok(Value::JointKind(crate::weldment::JointKind::Cope));
+            }
+            "WeldStandard::AwsA24"
+            | "cadio_design::WeldStandard::AwsA24"
+            | "cadio_model::WeldStandard::AwsA24" => {
+                return Ok(Value::WeldStandard(cadio_model::WeldStandard::AwsA24));
+            }
+            "WeldStandard::Iso2553"
+            | "cadio_design::WeldStandard::Iso2553"
+            | "cadio_model::WeldStandard::Iso2553" => {
+                return Ok(Value::WeldStandard(cadio_model::WeldStandard::Iso2553));
+            }
+            "WeldKind::Fillet"
+            | "cadio_design::WeldKind::Fillet"
+            | "cadio_model::WeldKind::Fillet" => {
+                return Ok(Value::WeldKind(cadio_model::WeldKind::Fillet));
+            }
+            "WeldKind::Groove"
+            | "cadio_design::WeldKind::Groove"
+            | "cadio_model::WeldKind::Groove" => {
+                return Ok(Value::WeldKind(cadio_model::WeldKind::Groove));
+            }
+            "WeldKind::Butt" | "cadio_design::WeldKind::Butt" | "cadio_model::WeldKind::Butt" => {
+                return Ok(Value::WeldKind(cadio_model::WeldKind::Butt));
+            }
+            "WeldKind::Plug" | "cadio_design::WeldKind::Plug" | "cadio_model::WeldKind::Plug" => {
+                return Ok(Value::WeldKind(cadio_model::WeldKind::Plug));
+            }
+            "WeldKind::Seam" | "cadio_design::WeldKind::Seam" | "cadio_model::WeldKind::Seam" => {
+                return Ok(Value::WeldKind(cadio_model::WeldKind::Seam));
+            }
             _ => {}
         }
         if let Some(ident) = p.path.get_ident() {

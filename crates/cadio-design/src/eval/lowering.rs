@@ -107,6 +107,7 @@ pub(super) fn build_evaluated_design(
             .parts
             .first()
             .map(|p| p.part.name().to_owned())
+            .or_else(|| ctx.weldments.first().map(|w| w.name().to_owned()))
             .or_else(|| ctx.assemblies.first().map(|a| a.assembly.name().to_owned()))
             .unwrap_or_else(|| "design".to_owned());
         let doc_id = DocumentId::new(&doc_name)
@@ -153,6 +154,17 @@ pub(super) fn build_evaluated_design(
                         .or_insert_with(|| expr.clone());
                 }
             }
+        }
+    }
+
+    for weldment in &ctx.weldments {
+        for (entity, material) in weldment.entity_materials() {
+            document
+                .entity_materials
+                .insert(entity.clone(), material.clone());
+        }
+        for record in weldment.lower() {
+            document.push(record);
         }
     }
 

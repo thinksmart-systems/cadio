@@ -661,6 +661,9 @@ pub struct BodyFactsInfo {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct FactsResult {
     pub bodies: Vec<BodyFactsInfo>,
+    /// Semantic weld symbol callouts (AWS A2.4 / ISO 2553) attached to the document.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weld_callouts: Vec<cadio_model::WeldCallout>,
 }
 
 /// Parameters for `observe.lint`.
@@ -835,7 +838,10 @@ fn compile_session_facts(session: &Session, id: Option<&str>) -> Result<FactsRes
         });
     }
 
-    Ok(FactsResult { bodies })
+    Ok(FactsResult {
+        bodies,
+        weld_callouts: session.weld_callouts().to_vec(),
+    })
 }
 
 fn lint_body_checks(

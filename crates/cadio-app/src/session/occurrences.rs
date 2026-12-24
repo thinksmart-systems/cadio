@@ -559,9 +559,12 @@ impl Session {
                 }
             }
         }
-        rows.into_iter()
+        let mut out: Vec<BomRow> = rows
+            .into_iter()
             .map(|(part, quantity)| BomRow::of(part, quantity, self.unit()))
-            .collect()
+            .collect();
+        out.extend(self.weldment_bom_rows());
+        out
     }
 
     /// The chain of definitions starting at `definition`, ending at the first part that has a

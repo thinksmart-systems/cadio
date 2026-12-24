@@ -23,6 +23,7 @@ mod step_export;
 mod tools;
 mod topology;
 mod view;
+mod weldment;
 mod workbench;
 
 pub use agent::*;
@@ -41,6 +42,7 @@ pub use sketch::*;
 pub use source::*;
 pub use tools::*;
 pub use view::*;
+pub use weldment::*;
 pub use workbench::*;
 
 use super::mass::VolumeTotal;
@@ -157,6 +159,7 @@ pub fn builtin() -> Vec<Command> {
     assembly::mates(&mut commands);
     modeling::operations(&mut commands);
     custom_features::custom_features(&mut commands);
+    weldment::commands(&mut commands);
     document::history(&mut commands);
     commands
 }

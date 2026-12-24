@@ -1467,6 +1467,12 @@ impl EvalCtx<'_> {
                         angles: Box::new(angles),
                     }))
                 }
+                "WeldCallout"
+                | "cadio_model::WeldCallout"
+                | "cadio_design::WeldCallout"
+                | "cadio_model::weldment::WeldCallout" => {
+                    self.eval_weld_callout_struct(field_vals, span)
+                }
                 _ => {
                     if let Some(val) = self.eval_user_struct_literal(&name, field_vals, span)? {
                         Ok(val)

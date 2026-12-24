@@ -77,15 +77,18 @@ impl EvalCtx<'_> {
             Value::Scalar(s) => self.eval_scalar_method(s, &method, &args, &m.args, m.span(), span),
             Value::LengthMm(s) => self.eval_length_method(s, &method, &args, m, span),
             Value::AngleDeg(s) => self.eval_angle_method(s, &method, &args, m.span(), span),
-            Value::BodyRef(s) => match method.as_str() {
+            Value::BodyRef(s) | Value::MemberRef(s) => match method.as_str() {
                 "id" | "as_str" | "to_owned" | "to_string" | "into" => {
                     check_arity(&method, &args, 0, span, self.source)?;
                     Ok(Value::Str(s))
                 }
                 _ => Err(self
                     .source
-                    .err(span, format!("unsupported method `.{method}` on `BodyRef`"))),
+                    .err(span, format!("unsupported method `.{method}` on handle"))),
             },
+            Value::WeldmentBuilderRef(idx) => {
+                self.eval_weldment_builder_method(idx, &method, &args, &m.args, line, span)
+            }
             Value::PartBuilderRef(idx) => {
                 self.eval_part_builder_method(idx, &method, &args, &m.args, line, span)
             }

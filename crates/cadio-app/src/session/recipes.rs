@@ -219,6 +219,12 @@ impl Session {
         match recipe.command.as_str() {
             // A sweep carries its outline's recipe, so it rebuilds with no session and no id to
             // resolve: the record names the command and the parameters that made the outline.
+            cadio_model::commands::WELD_MEMBER => {
+                let params: cadio_model::commands::WeldMemberParams =
+                    serde_json::from_value(recipe.params.clone())
+                        .map_err(|error| error.to_string())?;
+                return super::weldment::build_weld_member_body(&params);
+            }
             cadio_model::commands::SWEEP => {
                 let params: cadio_model::commands::SweepParams =
                     serde_json::from_value(recipe.params.clone())

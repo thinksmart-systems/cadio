@@ -50,6 +50,7 @@ pub struct Profile<S = Closed> {
     inner_radius: Option<f64>,
     model_profile: Option<cadio_model::Profile>,
     import_report: Option<ProfileImportReport>,
+    spec: Option<String>,
     state: PhantomData<S>,
 }
 
@@ -64,6 +65,7 @@ impl Profile<Open> {
             inner_radius: None,
             model_profile: None,
             import_report: None,
+            spec: None,
             state: PhantomData,
         }
     }
@@ -98,6 +100,7 @@ impl Profile<Open> {
             inner_radius: None,
             model_profile: None,
             import_report: None,
+            spec: None,
             state: PhantomData,
         })
     }
@@ -108,14 +111,16 @@ impl Profile<Closed> {
     ///
     /// Can be passed directly to [`crate::Part::sweep`] without creating a helper sketch.
     pub fn circle(radius: impl IntoMm) -> Self {
+        let r = radius.into_mm();
         Self {
             points: Vec::new(),
             arcs: Vec::new(),
             holes: Vec::new(),
-            circle_radius: Some(radius.into_mm()),
+            circle_radius: Some(r),
             inner_radius: None,
             model_profile: None,
             import_report: None,
+            spec: Some(format!("BAR D{}", fmt_profile_dim(2.0 * r))),
             state: PhantomData,
         }
     }
@@ -125,14 +130,21 @@ impl Profile<Closed> {
     /// Can be passed directly to [`crate::Part::sweep`] or [`crate::Part::sweep_with`] to build
     /// a watertight hollow curved pipe without creating a helper sketch.
     pub fn annulus(outer_radius: impl IntoMm, inner_radius: impl IntoMm) -> Self {
+        let ro = outer_radius.into_mm();
+        let ri = inner_radius.into_mm();
         Self {
             points: Vec::new(),
             arcs: Vec::new(),
             holes: Vec::new(),
-            circle_radius: Some(outer_radius.into_mm()),
-            inner_radius: Some(inner_radius.into_mm()),
+            circle_radius: Some(ro),
+            inner_radius: Some(ri),
             model_profile: None,
             import_report: None,
+            spec: Some(format!(
+                "CHS {}x{}",
+                fmt_profile_dim(2.0 * ro),
+                fmt_profile_dim(ro - ri)
+            )),
             state: PhantomData,
         }
     }
@@ -235,6 +247,7 @@ impl Profile<Closed> {
             inner_radius: None,
             model_profile: Some(profile),
             import_report: Some(report),
+            spec: None,
             state: PhantomData,
         }
     }
@@ -261,7 +274,26 @@ impl Profile<Closed> {
     /// defined by outer width `size`, wall thickness `wall`, and outer `corner_radius` (`0.0` for sharp corners).
     pub fn square_tube(size: impl IntoMm, wall: impl IntoMm, corner_radius: impl IntoMm) -> Self {
         let s = size.into_mm();
-        Self::rect_tube(s, s, wall, corner_radius)
+        let t = wall.into_mm();
+        let r = corner_radius.into_mm();
+        let mut prof = Self::rect_tube(s, s, t, r);
+        prof.spec = Some(if r > 1e-9 {
+            format!(
+                "SHS {}x{}x{} R{}",
+                fmt_profile_dim(s),
+                fmt_profile_dim(s),
+                fmt_profile_dim(t),
+                fmt_profile_dim(r)
+            )
+        } else {
+            format!(
+                "SHS {}x{}x{}",
+                fmt_profile_dim(s),
+                fmt_profile_dim(s),
+                fmt_profile_dim(t)
+            )
+        });
+        prof
     }
 
     /// Standard structural hollow rectangular tube (RHS) centered at the origin,
@@ -304,6 +336,22 @@ impl Profile<Closed> {
             inner_radius: None,
             model_profile: None,
             import_report: None,
+            spec: Some(if r_o > 1e-9 {
+                format!(
+                    "RHS {}x{}x{} R{}",
+                    fmt_profile_dim(w),
+                    fmt_profile_dim(h),
+                    fmt_profile_dim(t),
+                    fmt_profile_dim(r_o)
+                )
+            } else {
+                format!(
+                    "RHS {}x{}x{}",
+                    fmt_profile_dim(w),
+                    fmt_profile_dim(h),
+                    fmt_profile_dim(t)
+                )
+            }),
             state: PhantomData,
         }
     }
@@ -351,6 +399,12 @@ impl Profile<Closed> {
             inner_radius: None,
             model_profile: None,
             import_report: None,
+            spec: Some(format!(
+                "L {}x{}x{}",
+                fmt_profile_dim(a),
+                fmt_profile_dim(b),
+                fmt_profile_dim(t)
+            )),
             state: PhantomData,
         }
     }
@@ -400,6 +454,13 @@ impl Profile<Closed> {
             inner_radius: None,
             model_profile: None,
             import_report: None,
+            spec: Some(format!(
+                "C {}x{}x{}x{}",
+                fmt_profile_dim(h),
+                fmt_profile_dim(w),
+                fmt_profile_dim(tw),
+                fmt_profile_dim(tf)
+            )),
             state: PhantomData,
         }
     }
@@ -455,8 +516,40 @@ impl Profile<Closed> {
             inner_radius: None,
             model_profile: None,
             import_report: None,
+            spec: Some(format!(
+                "I {}x{}x{}x{}",
+                fmt_profile_dim(h),
+                fmt_profile_dim(w),
+                fmt_profile_dim(tw),
+                fmt_profile_dim(tf)
+            )),
             state: PhantomData,
         }
+    }
+
+    /// Attach or override the canonical structural profile specification string (e.g. `"SHS 40x40x3"`).
+    pub fn with_spec(mut self, spec: impl Into<String>) -> Self {
+        self.spec = Some(spec.into());
+        self
+    }
+
+    /// Canonical structural profile specification string for cut lists.
+    pub fn profile_spec(&self) -> String {
+        if let Some(spec) = &self.spec {
+            return spec.clone();
+        }
+        "CUSTOM".to_owned()
+    }
+
+    /// Maximum radial distance from the profile origin `(0, 0)` to any outer point/circle.
+    pub fn bounding_radius(&self) -> f64 {
+        if let Some(ro) = self.circle_radius {
+            return ro;
+        }
+        self.points
+            .iter()
+            .map(|p| (p[0] * p[0] + p[1] * p[1]).sqrt())
+            .fold(0.0_f64, f64::max)
     }
 
     /// Radius when this profile was created with [`Profile::circle`].
@@ -751,4 +844,14 @@ fn circular_segment_signed_area(p0: [f64; 2], pm: [f64; 2], p1: [f64; 2]) -> f64
         ccw_1 - 2.0 * PI
     };
     0.5 * r * r * (sweep - sweep.sin())
+}
+
+fn fmt_profile_dim(v: f64) -> String {
+    let rounded = (v * 100.0).round() / 100.0;
+    if (rounded - rounded.round()).abs() < 1e-9 {
+        format!("{}", rounded.round() as i64)
+    } else {
+        let s = format!("{rounded:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
 }

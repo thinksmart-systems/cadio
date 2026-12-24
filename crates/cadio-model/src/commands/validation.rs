@@ -198,6 +198,26 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
         | LINK_COMPONENT | RELOAD_LINKS => {
             return validate_assembly(name, params);
         }
+        WELD_MEMBER => {
+            let member: WeldMemberParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return member.validate();
+        }
+        TRIM_MEMBER => {
+            let trim: TrimMemberParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return trim.validate();
+        }
+        COPE_MEMBER => {
+            let cope: CopeMemberParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return cope.validate();
+        }
+        WELD_CALLOUT => {
+            let callout: crate::WeldCallout =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return validate_weld_callout(&callout);
+        }
         SHELL => {
             let shell: ShellParams =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
