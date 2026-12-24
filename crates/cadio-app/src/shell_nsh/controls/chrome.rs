@@ -223,13 +223,20 @@ pub(super) fn app_bar(w: Window) -> View {
                 view()
                     .absolute()
                     .top(px(0.))
+                    .left(px(0.))
+                    .right(px(0.))
                     .h(px(t.app_bar_height))
-                    .left(move || px(w.read(|s| s.window_width) * 0.5 - 52.0))
                     .z_index(2)
                     .flex()
                     .flex_row()
                     .items_center()
-                    .child(focus_switch),
+                    .justify_center()
+                    .pointer_events(nsh_core::PointerEvents::BoxNone)
+                    .child(
+                        focus_switch
+                            .pointer_events(nsh_core::PointerEvents::Auto)
+                            .window_drag(false),
+                    ),
             );
         } else {
             bar = bar.child(focus_switch);
