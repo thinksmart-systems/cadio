@@ -230,27 +230,17 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
                 frame = display.dims(wid)
                 display.click(float(frame["X"])+h["x"]+h["width"]/2,
                               float(frame["Y"])+h["y"]+h["height"]/2)
-                return h, frame
             assert ui["viewport"][1] == 37, ui["viewport"]
-            pro_h, pro_frame = click_handle("workspace:pro")
+            # On Xvfb without a window manager, the first synthetic X11 click after
+            # initial GTK map can be consumed by surface activation; wait briefly and
+            # retry once if the window did not yet transition to Pro mode.
+            time.sleep(0.25)
+            click_handle("workspace:pro")
             try:
-                wait(lambda: call("observe.ui")["viewport"][1] == 72, timeout=10)
-            except RuntimeError as err:
-                # Diagnostic probe on timeout: check whether a retry or another top-bar click lands.
-                pro_h2, _ = click_handle("workspace:pro")
-                time.sleep(0.5)
-                ui_after_retry = call("observe.ui")
-                sw_h, _ = click_handle("appbar:switcher")
-                time.sleep(0.5)
-                has_switcher = handle("switcher:new_tab") is not None
-                raise AssertionError({
-                    "pro_before": pro_h,
-                    "pro_after": pro_h2,
-                    "frame": pro_frame,
-                    "ui_after_retry": ui_after_retry["viewport"],
-                    "switcher_handle": sw_h,
-                    "switcher_opened_by_click": has_switcher,
-                }) from err
+                wait(lambda: call("observe.ui")["viewport"][1] == 72, timeout=3)
+            except RuntimeError:
+                click_handle("workspace:pro")
+                wait(lambda: call("observe.ui")["viewport"][1] == 72)
             ui = call("observe.ui")
             assert ui["viewport"][1] == 72, ui["viewport"]
             assert abs(float(display.dims(wid)["HEIGHT"])-sum(ui["viewport"][1::2])-59)<1, ui["viewport"]
