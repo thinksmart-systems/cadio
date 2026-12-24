@@ -120,7 +120,9 @@ pub(super) fn precompute_miter_extensions(document: &mut Document) {
                 changed = true;
             }
         }
-        if let Some(pb) = members.get_mut(&idx_b) {
+        if trim.trim_both.unwrap_or(true)
+            && let Some(pb) = members.get_mut(&idx_b)
+        {
             if b_s && pad_b > pb.extend_start_mm + 1e-6 {
                 pb.extend_start_mm = pad_b;
                 changed = true;

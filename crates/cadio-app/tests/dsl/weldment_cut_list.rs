@@ -937,3 +937,71 @@ fn inch_document_converts_cut_list_length_to_mm_and_mass_to_grams() {
         cut.items[0].mass_g
     );
 }
+
+#[test]
+fn one_sided_miter_with_trim_both_false_preserves_target_length_on_replay() {
+    let mut doc = cadio_model::Document::new(
+        cadio_model::DocumentId::new("one_sided_miter").expect("valid doc id"),
+        "one_sided_miter".to_owned(),
+        cadio_model::Unit::Millimetre,
+    );
+    doc.push(
+        cadio_model::Record::new(
+            "one_sided_miter/a",
+            cadio_model::commands::WELD_MEMBER,
+            json!({
+                "profile_spec": "SHS 40x40x3",
+                "start": [0.0, 0.0, 0.0],
+                "end": [300.0, 0.0, 0.0],
+                "points": [[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]],
+                "holes": [[[-17.0, -17.0], [-17.0, 17.0], [17.0, 17.0], [17.0, -17.0]]],
+                "name": "a"
+            }),
+        )
+        .at(cadio_model::SourceLocation::new("test.rs", 1)),
+    );
+    doc.push(
+        cadio_model::Record::new(
+            "one_sided_miter/b",
+            cadio_model::commands::WELD_MEMBER,
+            json!({
+                "profile_spec": "SHS 40x40x3",
+                "start": [0.0, 0.0, 0.0],
+                "end": [0.0, 300.0, 0.0],
+                "points": [[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]],
+                "holes": [[[-17.0, -17.0], [-17.0, 17.0], [17.0, 17.0], [17.0, -17.0]]],
+                "name": "b"
+            }),
+        )
+        .at(cadio_model::SourceLocation::new("test.rs", 2)),
+    );
+    doc.push(cadio_model::Record::new(
+        "one_sided_miter/trim#0",
+        cadio_model::commands::TRIM_MEMBER,
+        json!({
+            "member": "one_sided_miter/a",
+            "target": "one_sided_miter/b",
+            "kind": "miter",
+            "trim_both": false
+        }),
+    ));
+
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let session = program::replay(&registry, &doc).expect("replay one_sided_miter");
+    let cut = session.cut_list();
+    assert_eq!(
+        cut.items.len(),
+        2,
+        "one-sided miter must leave untouched target b at 300mm square: {cut:?}"
+    );
+    let untouched = cut
+        .items
+        .iter()
+        .find(|i| i.start_treatment == "square" && i.end_treatment == "square")
+        .expect("untouched target b");
+    assert!(
+        (untouched.length_mm - 300.0).abs() < 0.2,
+        "untouched target b must stay 300.0mm, got {}",
+        untouched.length_mm
+    );
+}
