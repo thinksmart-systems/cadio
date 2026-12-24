@@ -608,6 +608,9 @@ impl Workbench {
             let _ = self.end_joint_drag();
         }
         let result = self.dispatch(id, params.clone(), policy);
+        let active = self.active;
+        let tab = &mut self.tabs[active];
+        tab.print_preview.sync(&mut tab.session);
         if result.is_ok()
             && matches!(
                 id,

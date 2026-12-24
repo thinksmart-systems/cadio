@@ -220,3 +220,85 @@ fn print_preview_toolbar_mounts_in_viewport_and_replaces_generic_section_bar() {
     assert!(!app.has("viewport:print_preview"));
     assert!(!app.state.borrow().session().view().section().enabled);
 }
+
+#[test]
+fn print_preview_refreshes_cache_highlights_and_section_plane_when_body_edited_while_paused() {
+    let mut w = Workbench::new();
+    w.call(
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 6.0, "below": 2.0 }),
+    )
+    .unwrap();
+
+    // Enable print preview paused at progress = 0.5 on the initial plain box (height 8 mm).
+    let initial = w
+        .call(
+            "ui.print_preview",
+            json!({ "enabled": true, "playing": false, "build_axis": "z", "progress": 0.5, "limit_deg": 45.0 }),
+        )
+        .unwrap()
+        .result;
+    assert_eq!(initial["offending_faces"], 0);
+    assert!(w.print_preview_highlights().is_empty());
+    let evals_initial = w.print_preview_eval_count();
+    let offset_initial = w.session().view().section().offset;
+
+    // While print preview remains enabled and paused, add and rotate a taller 60-deg cantilever
+    // body (Z height 0..22), changing both overhangs and scene Z bounds without scrubbing.
+    let dz = 10.0 / 3.0_f64.sqrt();
+    let cant_id = w
+        .call(
+            "doc.create_profile",
+            json!({
+                "points": [
+                    [0.0, 0.0],
+                    [10.0, 0.0],
+                    [10.0, 10.0],
+                    [20.0, 10.0 + dz],
+                    [20.0, 22.0],
+                    [0.0, 22.0]
+                ],
+                "above": 15.0,
+                "below": 1.0
+            }),
+        )
+        .unwrap()
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.call("doc.place", json!({ "id": cant_id, "tilt": 90.0 }))
+        .unwrap();
+
+    // Without any follow-up `ui.print_preview` call, highlights, telemetry, and section offset
+    // must already reflect the edited scene.
+    assert!(
+        w.print_preview_eval_count() > evals_initial,
+        "cache must refresh automatically when document edits occur while paused"
+    );
+    let refreshed = w.print_preview_info();
+    assert!(
+        refreshed.offending_faces > 0,
+        "toolbar/telemetry must report new overhangs immediately, got {refreshed:?}"
+    );
+    assert!(
+        (refreshed.worst_overhang_deg - 60.0).abs() < 0.5,
+        "expected ~60 deg overhang after placing cantilever, got {}",
+        refreshed.worst_overhang_deg
+    );
+    assert_eq!(
+        w.print_preview_highlights().len(),
+        refreshed.offending_faces,
+        "viewport highlights must immediately show the new offending faces"
+    );
+    let expected_offset = refreshed.min_proj + 0.5 * (refreshed.max_proj - refreshed.min_proj);
+    let offset_after = w.session().view().section().offset;
+    assert!(
+        (f64::from(offset_after) - expected_offset).abs() < 1e-3,
+        "section plane offset must update to new midpoint {expected_offset}, got {offset_after}"
+    );
+    assert!(
+        (offset_after - offset_initial).abs() > 1.0,
+        "section offset should have shifted from {offset_initial} to {offset_after}"
+    );
+}

@@ -168,6 +168,29 @@ impl PrintPreviewState {
         })
     }
 
+    /// Refresh cached overhang evaluation and re-apply the live section plane when preview is
+    /// enabled and the document or scene changed since the last evaluation.
+    pub(super) fn sync(&mut self, session: &mut Session) {
+        if !self.enabled {
+            return;
+        }
+        let key = self.cache_key(session);
+        if self.cache.as_ref().is_some_and(|c| c.key == key) {
+            return;
+        }
+        let (min_proj, max_proj) = {
+            let cache = self.ensure_cache(session);
+            (cache.min_proj, cache.max_proj)
+        };
+        let offset = sweep_offset(min_proj, max_proj, self.progress);
+        session.view_mut().set_section(SectionPlane {
+            enabled: true,
+            axis: self.build_axis,
+            offset: offset as f32,
+            flip: false,
+        });
+    }
+
     /// Snapshot current print preview telemetry without mutating document state.
     pub(super) fn info(&self, session: &Session) -> PrintPreviewInfo {
         let (min_proj, max_proj, worst_overhang_deg, offending_faces, offending_entities) =
@@ -288,6 +311,11 @@ impl Workbench {
     /// Number of times `evaluate_overhang` has run for the active tab's print preview cache.
     pub fn print_preview_eval_count(&self) -> u64 {
         self.print_preview().eval_count()
+    }
+
+    /// Snapshot current print preview telemetry for the active tab.
+    pub fn print_preview_info(&self) -> PrintPreviewInfo {
+        self.print_preview().info(self.session())
     }
 
     /// Face highlights currently emitted by the active tab's print preview overhang overlay.
