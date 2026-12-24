@@ -19,6 +19,10 @@ pub(super) fn compass(w: Window) -> View {
         w.changed.get();
         w.read(|s| s.session().view().camera().z_up())
     });
+    let focus_mode = computed(move || {
+        w.changed.get();
+        w.read(super::state::Workbench::focus_mode)
+    });
     view()
         .absolute()
         .left(px(0.))
@@ -29,7 +33,7 @@ pub(super) fn compass(w: Window) -> View {
         .child(dynamic(move || {
             dark.get();
             z_up.get();
-            compass_body(w)
+            compass_body(w, focus_mode.get())
         }))
 }
 
@@ -47,7 +51,7 @@ fn hud_border(t: crate::theme::Tokens) -> crate::theme::Rgba {
     }
 }
 
-fn compass_body(w: Window) -> View {
+fn compass_body(w: Window, focus_mode: bool) -> View {
     let camera = computed(move || {
         w.changed.get();
         w.camera_rev.get();
@@ -192,88 +196,186 @@ fn compass_body(w: Window) -> View {
             }),
         );
     }
-    let mut strip = view()
-        .flex()
-        .flex_row()
-        .w(px(204.))
-        .p(px(3.))
-        .gap(px(2.))
-        .rounded(px(HUD_RADIUS))
-        .border(px(1.))
-        .border_color(hud_border(t))
-        .bg(hud_surface(t));
-    for (label, name, v) in [
-        ("Iso", "iso", NamedView::Iso),
-        ("Top", "top", NamedView::Top),
-        ("Front", "front", NamedView::Front),
-        ("Right", "right", NamedView::Right),
-    ] {
-        strip = strip.child(
-            button(
-                w,
-                format!("compass:{name}"),
-                label,
-                "view.named",
-                json!({"name":name}),
-            )
-            .flex_1()
-            .px(px(0.))
-            .h(px(25.))
-            .rounded(px(HUD_ITEM_RADIUS))
-            .justify_center()
-            .bg(move || {
-                let c = camera.get();
-                let mut target = c;
-                target.set_named_view(v);
-                if (target.yaw() - c.yaw()).cos() > 0.9999
-                    && (target.pitch() - c.pitch()).abs() < 0.01
-                {
-                    crate::theme::nsh::accent_soft()
-                } else {
+    let strip = if focus_mode {
+        let mut bar = view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(26.))
+            .rounded(ely_nsh_base::tokens::radius::NONE)
+            .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+            .border_color(crate::theme::nsh::border)
+            .bg(crate::theme::nsh::card);
+        let views: [(&str, &str, Option<NamedView>); 4] = [
+            ("Iso", "iso", Some(NamedView::Iso)),
+            ("Top", "top", Some(NamedView::Top)),
+            ("Front", "front", Some(NamedView::Front)),
+            ("Fit", "fit", None),
+        ];
+        for (idx, (label, name, named_view)) in views.into_iter().enumerate() {
+            if idx > 0 {
+                bar = bar.child(
+                    view()
+                        .w(ely_nsh_base::tokens::stroke::HAIRLINE)
+                        .h_full()
+                        .bg(crate::theme::nsh::border),
+                );
+            }
+            let (cmd, params, btn_name) = match named_view {
+                Some(_) => (
+                    "view.named",
+                    json!({"name": name}),
+                    format!("compass:{name}"),
+                ),
+                None => ("view.fit", json!({}), "compass:fit".to_owned()),
+            };
+            let btn = button(w, btn_name, label, cmd, params)
+                .w(px(50.))
+                .h_full()
+                .px(px(0.))
+                .rounded(ely_nsh_base::tokens::radius::NONE)
+                .justify_center()
+                .bg(move || {
+                    if let Some(v) = named_view {
+                        let c = camera.get();
+                        let mut target = c;
+                        target.set_named_view(v);
+                        if (target.yaw() - c.yaw()).cos() > 0.9999
+                            && (target.pitch() - c.pitch()).abs() < 0.01
+                        {
+                            return crate::theme::nsh::accent_soft();
+                        }
+                    }
                     AdaptiveColor::TRANSPARENT
-                }
-            }),
-        );
-    }
+                });
+            bar = bar.child(btn);
+        }
+        bar
+    } else {
+        let mut bar = view()
+            .flex()
+            .flex_row()
+            .w(px(204.))
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(px(HUD_RADIUS))
+            .border(px(1.))
+            .border_color(hud_border(t))
+            .bg(hud_surface(t));
+        for (label, name, v) in [
+            ("Iso", "iso", NamedView::Iso),
+            ("Top", "top", NamedView::Top),
+            ("Front", "front", NamedView::Front),
+            ("Right", "right", NamedView::Right),
+        ] {
+            bar = bar.child(
+                button(
+                    w,
+                    format!("compass:{name}"),
+                    label,
+                    "view.named",
+                    json!({"name":name}),
+                )
+                .flex_1()
+                .px(px(0.))
+                .h(px(25.))
+                .rounded(px(HUD_ITEM_RADIUS))
+                .justify_center()
+                .bg(move || {
+                    let c = camera.get();
+                    let mut target = c;
+                    target.set_named_view(v);
+                    if (target.yaw() - c.yaw()).cos() > 0.9999
+                        && (target.pitch() - c.pitch()).abs() < 0.01
+                    {
+                        crate::theme::nsh::accent_soft()
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                }),
+            );
+        }
+        bar
+    };
     let compact = computed(move || {
         w.changed.get();
         w.read(|s| (1.0..430.).contains(&s.session().view().viewport().width))
     });
-    let mut zoom = view()
-        .absolute()
-        .right(px(10.))
-        .bottom(px(14.))
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .p(px(3.))
-        .rounded(px(HUD_RADIUS))
-        .bg(hud_surface(t))
-        .border(px(1.))
-        .border_color(hud_border(t));
-    for (name, label, id, params) in [
-        ("nav:zoom_in", "+", "view.zoom", json!({"factor":0.8})),
-        ("nav:zoom_out", "−", "view.zoom", json!({"factor":1.25})),
-        ("nav:fit", "Fit", "view.fit", json!({})),
-    ] {
-        zoom = zoom.child(
-            button(w, name, label, id, params)
-                .w(px(29.))
-                .h(px(25.))
-                .px(px(0.))
-                .rounded(px(HUD_ITEM_RADIUS))
-                .justify_center()
-                .bg(AdaptiveColor::TRANSPARENT),
-        );
-    }
-    view()
+    let zoom = if focus_mode {
+        let mut stack = view()
+            .absolute()
+            .right(px(12.))
+            .bottom(px(14.))
+            .flex()
+            .flex_col()
+            .rounded(ely_nsh_base::tokens::radius::NONE)
+            .bg(crate::theme::nsh::card)
+            .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+            .border_color(crate::theme::nsh::border);
+        let items = [
+            ("nav:zoom_in", "+", "view.zoom", json!({"factor":0.8})),
+            ("nav:zoom_out", "−", "view.zoom", json!({"factor":1.25})),
+            ("nav:fit", "Fit", "view.fit", json!({})),
+        ];
+        for (idx, (name, label, id, params)) in items.into_iter().enumerate() {
+            if idx > 0 {
+                stack = stack.child(
+                    view()
+                        .w_full()
+                        .h(ely_nsh_base::tokens::stroke::HAIRLINE)
+                        .bg(crate::theme::nsh::border),
+                );
+            }
+            stack = stack.child(
+                button(w, name, label, id, params)
+                    .w(px(28.))
+                    .h(px(26.))
+                    .px(px(0.))
+                    .rounded(ely_nsh_base::tokens::radius::NONE)
+                    .justify_center()
+                    .bg(AdaptiveColor::TRANSPARENT),
+            );
+        }
+        stack
+    } else {
+        let mut stack = view()
+            .absolute()
+            .right(px(10.))
+            .bottom(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(px(HUD_RADIUS))
+            .bg(hud_surface(t))
+            .border(px(1.))
+            .border_color(hud_border(t));
+        for (name, label, id, params) in [
+            ("nav:zoom_in", "+", "view.zoom", json!({"factor":0.8})),
+            ("nav:zoom_out", "−", "view.zoom", json!({"factor":1.25})),
+            ("nav:fit", "Fit", "view.fit", json!({})),
+        ] {
+            stack = stack.child(
+                button(w, name, label, id, params)
+                    .w(px(29.))
+                    .h(px(25.))
+                    .px(px(0.))
+                    .rounded(px(HUD_ITEM_RADIUS))
+                    .justify_center()
+                    .bg(AdaptiveColor::TRANSPARENT),
+            );
+        }
+        stack
+    };
+    let mut overlay = view()
         .absolute()
         .left(px(0.))
         .top(px(0.))
         .right(px(0.))
         .bottom(px(0.))
-        .pointer_events(nsh_core::PointerEvents::BoxNone)
-        .child(pane(
+        .pointer_events(nsh_core::PointerEvents::BoxNone);
+    if !focus_mode {
+        overlay = overlay.child(pane(
             w,
             "viewport:compass",
             view()
@@ -285,7 +387,9 @@ fn compass_body(w: Window) -> View {
                 .flex_col()
                 .gap(px(4.))
                 .child(cube),
-        ))
+        ));
+    }
+    overlay
         .child(
             view()
                 .absolute()
@@ -363,6 +467,10 @@ fn nav(w: Window) -> View {
                 s.panels().explode,
                 v.explode(),
                 s.previewed_task(),
+                (
+                    s.focus_mode(),
+                    s.task.is_some() || s.typed.active().is_some(),
+                ),
                 s.mode() == crate::workspace::Mode::Model
                     && s.task.is_none()
                     && s.typed.active().is_none()
@@ -393,6 +501,7 @@ fn nav(w: Window) -> View {
             explode,
             factor,
             preview,
+            (focus_mode, focus_task_active),
             bore,
         ) = states.get();
         if preview.is_some() {
@@ -432,6 +541,16 @@ fn nav(w: Window) -> View {
                         .bg(crate::theme::nsh::card)
                         .child(back),
                 ));
+        }
+        if focus_mode {
+            if focus_task_active && let Some(model) = suggestions.get() {
+                let (_, width) = context.get();
+                return view()
+                    .pb(px(40.))
+                    .pointer_events(nsh_core::PointerEvents::BoxNone)
+                    .child(actions::bar(w, model, width));
+            }
+            return view().pointer_events(nsh_core::PointerEvents::None);
         }
         let ortho = projection == cadio_viewer::Projection::Orthographic;
         let rt_on = render_mode == cadio_viewer::RenderMode::StudioRt;

@@ -70,6 +70,7 @@ fn the_mounted_drawing_toolbar_exports_the_document_sheet_and_returns_to_model()
             Some(cadio_app::theme::nsh::default_tokens()),
             move || {
                 let mut state = Workbench::new();
+                state.set_focus_mode(false);
                 state.call("doc.create_body", json!({})).unwrap();
                 state
                     .call(

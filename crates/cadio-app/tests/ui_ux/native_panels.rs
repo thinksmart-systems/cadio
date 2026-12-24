@@ -392,6 +392,7 @@ fn inspector_edits_the_feature_and_history_returns_to_its_tip() {
     let (mut h, state) =
         AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
             let mut w = Workbench::new();
+            w.set_focus_mode(false);
             w.call(
                 "doc.create_body",
                 json!({"width":6.0,"height":4.0,"above":1.0,"below":1.0}),

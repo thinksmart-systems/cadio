@@ -62,7 +62,7 @@ impl Default for Workspace {
             sheet: Sheet::Auto,
             expanded: false,
             review: false,
-            focus: false,
+            focus: true,
             focus_parameters: false,
             agent_bar_expanded: false,
             agent_bar_refine: false,

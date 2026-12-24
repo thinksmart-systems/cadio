@@ -13,6 +13,7 @@ fn mount_workbench(
 ) -> (AgentCoreHarness, Rc<RefCell<Workbench>>) {
     AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), move || {
         let mut wb = Workbench::new();
+        wb.set_focus_mode(false);
         setup(&mut wb);
         let state = Rc::new(RefCell::new(wb));
         (

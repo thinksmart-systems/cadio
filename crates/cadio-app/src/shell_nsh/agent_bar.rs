@@ -60,8 +60,9 @@ pub fn collect_selection_context(
 fn resolve_source_location(session: &crate::session::Session, entity_id: &str) -> Option<String> {
     session.authored_rust_source()?;
     let stem = {
-        let raw = session.name().trim();
-        let name = if raw.is_empty() { "design" } else { raw };
+        let raw = super::controls::display_document_name(session);
+        let name = raw.trim();
+        let name = if name.is_empty() { "design" } else { name };
         if name.ends_with(".rs") {
             name.to_owned()
         } else {
@@ -100,13 +101,54 @@ fn ownership_line(ownership: &cadio_design::AstOwnership) -> usize {
 /// Format the document label shown in the resting single-line prompt cue.
 fn resting_cue(session: &crate::session::Session, ctx: Option<&AgentSelectionContext>) -> String {
     if let Some(ctx) = ctx {
-        return format!("Ask Agent about {}…", ctx.display_badge);
+        let short_entity = ctx
+            .entity_id
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&ctx.entity_id);
+        return match ctx.pick_kind {
+            PickKind::Entity => format!("Ask Agent about @{short_entity}…"),
+            PickKind::Face => format!("Ask Agent about @{short_entity} · face#{}…", ctx.pick_index),
+            PickKind::Edge => format!("Ask Agent about @{short_entity} · edge#{}…", ctx.pick_index),
+        };
     }
-    let name = session.name().trim();
+    let display = super::controls::display_document_name(session);
+    let name = display.trim();
     if name.is_empty() {
         "Ask Agent about design…".to_owned()
     } else {
         format!("Ask Agent about {name}…")
+    }
+}
+
+fn short_context_chip(
+    session: &crate::session::Session,
+    ctx: Option<&AgentSelectionContext>,
+) -> String {
+    if let Some(ctx) = ctx {
+        let short_entity = ctx
+            .entity_id
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&ctx.entity_id);
+        let target = match ctx.pick_kind {
+            PickKind::Entity => format!("@{short_entity}"),
+            PickKind::Face => format!("@{short_entity} · face#{}", ctx.pick_index),
+            PickKind::Edge => format!("@{short_entity} · edge#{}", ctx.pick_index),
+        };
+        return match &ctx.source_location {
+            Some(loc) => format!("{target} · {loc}"),
+            None => target,
+        };
+    }
+    let display = super::controls::display_document_name(session);
+    let name = display.trim();
+    if name.is_empty() {
+        "@design".to_owned()
+    } else {
+        format!("@{name}")
     }
 }
 
@@ -132,6 +174,7 @@ struct BarSnapshot {
     expanded: bool,
     refine_mode: bool,
     cue: String,
+    context_chip: String,
     selection: Option<AgentSelectionContext>,
     patch: Option<PatchBarSnapshot>,
     refusal: Option<RefusalBarSnapshot>,
@@ -173,6 +216,7 @@ fn snapshot_bar(s: &Workbench) -> BarSnapshot {
         expanded,
         refine_mode: s.workspace.agent_bar_refine,
         cue: resting_cue(session, selection.as_ref()),
+        context_chip: short_context_chip(session, selection.as_ref()),
         selection,
         patch,
         refusal,
@@ -237,9 +281,9 @@ fn resting_bar(w: Window, state: &BarSnapshot) -> View {
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(px(10.))
         .h(px(RESTING_HEIGHT))
-        .min_w(px(320.))
+        .w(px(440.))
         .max_w(px(460.))
         .px(px(10.))
         .rounded(ely_nsh_base::tokens::radius::NONE)
@@ -256,14 +300,18 @@ fn resting_bar(w: Window, state: &BarSnapshot) -> View {
                 .gap(px(8.))
                 .min_w(px(0.))
                 .flex_1()
+                .overflow_hidden()
                 .child(
                     text("✳")
+                        .flex_shrink_0()
                         .text_size(px(crate::theme::type_scale::PANEL_TITLE))
                         .text_color(crate::theme::nsh::accent)
                         .font_weight(FontWeight::BOLD),
                 )
                 .child(
                     text(state.cue.clone())
+                        .truncate()
+                        .min_w_0()
                         .text_size(px(t.text_ui))
                         .text_color(crate::theme::nsh::muted_foreground),
                 ),
@@ -274,7 +322,7 @@ fn resting_bar(w: Window, state: &BarSnapshot) -> View {
                 .pointer_events(nsh_core::PointerEvents::None)
                 .child(
                     ely_nsh_base::kbd()
-                        .keys(vec![mod_key, "I".into()])
+                        .keys(vec![SharedString::from(format!("{mod_key}I"))])
                         .variant(ely_nsh_base::KbdVariant::Outline)
                         .size(ely_nsh_base::Size::Small),
                 ),
@@ -284,7 +332,7 @@ fn resting_bar(w: Window, state: &BarSnapshot) -> View {
         w,
         "agent_bar:resting".into(),
         Some("system.press".into()),
-        Some(json!({"name": "workspace:agent_bar_open"})),
+        Some(json!({"name": "agent_bar:resting"})),
         parts.bind_trigger(body),
     )
 }
@@ -691,6 +739,7 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
         "Describe a change for Agent…"
     };
 
+    let t = w.colors();
     let field = input_parts
         .bind_input(
             input()
@@ -701,40 +750,54 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
                 .rounded(ely_nsh_base::tokens::radius::NONE)
                 .value(move || draft.get())
                 .placeholder(placeholder_text)
-                .bg(crate::theme::nsh::input)
-                .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-                .border_color(crate::theme::nsh::border)
+                .bg(crate::theme::nsh::card)
                 .text_color(crate::theme::nsh::foreground),
         )
         .on_change(move |val: &str| {
             let _ = change_parts.set_value(val);
         });
 
+    let chip_view = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .max_w(px(210.))
+        .h(px(22.))
+        .px(px(6.))
+        .overflow_hidden()
+        .rounded(ely_nsh_base::tokens::radius::NONE)
+        .bg(crate::theme::nsh::secondary)
+        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .border_color(crate::theme::nsh::border)
+        .child(
+            text(state.context_chip.clone())
+                .truncate()
+                .min_w_0()
+                .font_family("monospace")
+                .text_size(px(t.text_micro))
+                .text_color(crate::theme::nsh::secondary_foreground),
+        );
+
     let mut row_view = view()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.))
+        .gap(px(8.))
         .px(px(10.))
         .py(px(7.))
         .child(
             text("✳")
+                .flex_shrink_0()
                 .text_size(px(crate::theme::type_scale::PANEL_TITLE))
                 .text_color(crate::theme::nsh::accent)
                 .font_weight(FontWeight::BOLD),
         );
 
-    if let Some(ctx) = &state.selection {
-        row_view = row_view.child(pane(
-            w,
-            "agent_bar:context_badge",
-            view().flex_shrink_0().child(
-                ely_nsh_base::badge()
-                    .label(ctx.display_badge.clone())
-                    .variant(ely_nsh_base::BadgeVariant::Outline)
-                    .size(ely_nsh_base::Size::Small),
-            ),
-        ));
+    if state.selection.is_some() {
+        row_view = row_view.child(pane(w, "agent_bar:context_badge", chip_view));
+    } else {
+        row_view = row_view.child(chip_view);
     }
 
     row_view = row_view.child(named(
@@ -761,13 +824,9 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
             },
         ));
     } else {
-        row_view = row_view.child(swiss_action_button(
-            w,
-            "agent_bar:submit",
+        let ask_parts = use_button_parts(ButtonPartsConfig::new(
+            "cadio.agent_bar:submit",
             "Ask",
-            None,
-            ely_nsh_base::ButtonVariant::Accent,
-            false,
             move || {
                 let text_val = draft.get_untracked();
                 w.workbench_event(|s| {
@@ -776,7 +835,34 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
                     }
                     Ok(())
                 });
+                Ok(())
             },
+        ));
+        let ask_body = view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .h(px(26.))
+            .px(px(12.))
+            .rounded(ely_nsh_base::tokens::radius::NONE)
+            .bg(crate::theme::nsh::accent)
+            .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+            .border_color(crate::theme::nsh::accent)
+            .cursor(Cursor::Pointer)
+            .child(
+                text("Ask")
+                    .text_size(px(t.text_caption))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(crate::theme::nsh::accent_foreground),
+            );
+        row_view = row_view.child(named(
+            w,
+            "agent_bar:submit".into(),
+            Some("system.press".into()),
+            Some(json!({"name": "agent_bar:submit"})),
+            ask_parts.bind_trigger(ask_body),
         ));
     }
 
@@ -819,16 +905,23 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
         w,
         "agent_bar:close".into(),
         Some("system.press".into()),
-        Some(json!({"name": "workspace:agent_bar_close"})),
+        Some(json!({"name": "agent_bar:close"})),
         close_parts.bind_trigger(
-            view().flex_shrink_0().cursor(Cursor::Pointer).child(
-                view().pointer_events(nsh_core::PointerEvents::None).child(
-                    ely_nsh_base::button()
-                        .label("×")
-                        .variant(ely_nsh_base::ButtonVariant::Quiet)
-                        .size(ely_nsh_base::Size::Small),
+            view()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .w(px(24.))
+                .h(px(24.))
+                .rounded(ely_nsh_base::tokens::radius::NONE)
+                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                .cursor(Cursor::Pointer)
+                .child(
+                    text("×")
+                        .text_size(px(t.text_lead))
+                        .text_color(crate::theme::nsh::dim),
                 ),
-            ),
         ),
     ));
 

@@ -384,7 +384,13 @@ pub(super) fn overlay(w: Window) -> View {
 
     let targets = computed(move || {
         w.changed.get();
-        w.read(|wb| collect_targets(wb.session()))
+        w.read(|wb| {
+            if wb.focus_mode() {
+                Vec::new()
+            } else {
+                collect_targets(wb.session())
+            }
+        })
     });
 
     view()

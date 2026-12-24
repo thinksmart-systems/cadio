@@ -628,7 +628,9 @@ fn sdk_actions_keep_independent_layouts_and_expose_advanced_tools() {
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let (mut harness, state) =
         AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
-            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
+            let mut wb = Workbench::new();
+            wb.set_focus_mode(false);
+            let state = std::rc::Rc::new(std::cell::RefCell::new(wb));
             (
                 cadio_app::shell_nsh::workbench(state.clone(), signal(0), view()),
                 state,
@@ -1194,6 +1196,7 @@ fn sdk_activates_only_the_current_sketch_suggestions_and_undo_restores_them() {
     let (mut harness, state) =
         AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
             let mut w = Workbench::new();
+            w.set_focus_mode(false);
             w.call("sketch.begin", json!({"tool":"center_rect"}))
                 .unwrap();
             for v in ["0,0", "32x20"] {
@@ -1340,6 +1343,7 @@ fn adaptive_sdk_can_preview_a_face_and_cannot_reuse_a_stale_suggestion() {
     let (mut sdk, state) =
         AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
             let mut w = Workbench::new();
+            w.set_focus_mode(false);
             w.call("doc.create_body", json!({})).unwrap();
             w.call("select.face", json!({"entity":"f1","index":2}))
                 .unwrap();

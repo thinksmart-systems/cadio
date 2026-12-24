@@ -85,12 +85,18 @@ pub(in crate::shell_nsh) enum DirectKind {
         existing_fillet_edges: Option<Vec<usize>>,
         unit_label: &'static str,
     },
+    Callout {
+        origin: Vec3,
+        label: String,
+    },
 }
 
 impl DirectKind {
     pub(in crate::shell_nsh) fn origin(&self) -> Vec3 {
         match self {
-            Self::FacePushPull { origin, .. } | Self::EdgeBlend { origin, .. } => *origin,
+            Self::FacePushPull { origin, .. }
+            | Self::EdgeBlend { origin, .. }
+            | Self::Callout { origin, .. } => *origin,
         }
     }
 
@@ -98,6 +104,7 @@ impl DirectKind {
         match self {
             Self::FacePushPull { normal, .. } => *normal,
             Self::EdgeBlend { axis, .. } => *axis,
+            Self::Callout { .. } => Vec3::new(0.0, 0.0, 1.0),
         }
     }
 
@@ -168,9 +175,10 @@ fn clean_zero_f64(v: f64) -> f64 {
     if v.abs() < 1e-4 { 0.0 } else { v }
 }
 
-fn source_file_name(session: &Session) -> String {
-    let raw = session.name().trim();
-    let stem = if raw.is_empty() { "design" } else { raw };
+pub(super) fn source_file_name(session: &Session) -> String {
+    let raw = super::super::controls::display_document_name(session);
+    let stem = raw.trim();
+    let stem = if stem.is_empty() { "design" } else { stem };
     if stem.ends_with(".rs") {
         stem.to_owned()
     } else {
@@ -320,7 +328,7 @@ fn resolve_face_param_owner(
     )
 }
 
-fn entity_bounds(entity: &SceneEntity) -> Option<(Vec3, Vec3)> {
+pub(super) fn entity_bounds(entity: &SceneEntity) -> Option<(Vec3, Vec3)> {
     let mut min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
     let mut max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     let mut any = false;
@@ -349,7 +357,7 @@ fn entity_bounds(entity: &SceneEntity) -> Option<(Vec3, Vec3)> {
     any.then_some((min, max))
 }
 
-fn edge_anchor_and_axis(entity: &SceneEntity, edge_index: usize) -> (Vec3, Vec3) {
+pub(super) fn edge_anchor_and_axis(entity: &SceneEntity, edge_index: usize) -> (Vec3, Vec3) {
     let (min, max) =
         entity_bounds(entity).unwrap_or((Vec3::new(-5.0, -5.0, -5.0), Vec3::new(5.0, 5.0, 5.0)));
     let center = Vec3::new(
@@ -434,6 +442,7 @@ pub(in crate::shell_nsh) fn tag_label(target: &ActiveDirectTarget) -> String {
                 "← Chamfer | Fillet →".to_owned()
             }
         }
+        DirectKind::Callout { label, .. } => label.clone(),
     }
 }
 
@@ -471,7 +480,10 @@ pub(in crate::shell_nsh) fn active_target(wb: &Workbench) -> Option<ActiveDirect
     };
     let feature = session.document_feature(id)?;
     if feature.occurrence().is_some() {
-        return None;
+        return wb
+            .focus_mode()
+            .then(|| super::direct_callout::callout_target(session, feature, picks))
+            .flatten();
     }
     let body = feature.body.as_ref()?;
     let unit_label = session.unit().as_str();
@@ -536,7 +548,12 @@ pub(in crate::shell_nsh) fn active_target(wb: &Workbench) -> Option<ActiveDirect
     if picks.iter().all(|p| p.kind == PickKind::Face) {
         let selected_faces = session.selected_body_faces(&feature.id);
         let first = *selected_faces.first()?;
-        let frame = session.selected_planar_face(Some((&feature.id, first)))?;
+        let Some(frame) = session.selected_planar_face(Some((&feature.id, first))) else {
+            return wb
+                .focus_mode()
+                .then(|| super::direct_callout::callout_target(session, feature, picks))
+                .flatten();
+        };
         let all_faces: Vec<&cadio_model::Face> = body
             .shells
             .iter()
@@ -757,6 +774,7 @@ pub(in crate::shell_nsh) fn resolve_command(
                 })
             }
         }
+        DirectKind::Callout { .. } => Err("Callout tag is read-only".into()),
     }
 }
 
@@ -829,6 +847,7 @@ pub(in crate::shell_nsh) fn primitives(wb: &Workbench) -> Vec<gpu::GizmoPrimitiv
                 });
             }
         }
+        DirectKind::Callout { .. } => return Vec::new(),
     }
     out
 }
@@ -857,6 +876,7 @@ pub(in crate::shell_nsh) fn paint_software(mut p: Painter, wb: &Workbench) -> Pa
             let len = EDGE_ARROW_PX * wpp;
             (origin - axis * len, origin + axis * len)
         }
+        DirectKind::Callout { .. } => return p,
     };
     if let (Some(a), Some(b)) = (cam.project(a_world, vp), cam.project(b_world, vp)) {
         p = p
@@ -1124,6 +1144,9 @@ enum HitRegion {
 
 fn hit_region(wb: &Workbench, screen: Point2) -> Option<HitRegion> {
     let target = active_target(wb)?;
+    if matches!(target.kind, DirectKind::Callout { .. }) {
+        return None;
+    }
     let view = wb.session().view();
     let cam = view.camera();
     let vp = view.viewport();
@@ -1142,6 +1165,7 @@ fn hit_region(wb: &Workbench, screen: Point2) -> Option<HitRegion> {
             let len = EDGE_ARROW_PX * wpp;
             (origin - axis * len, origin + axis * len)
         }
+        DirectKind::Callout { .. } => return None,
     };
     let p0 = cam.project(a_world, vp)?.screen;
     let p1 = cam.project(b_world, vp)?.screen;
@@ -1205,6 +1229,7 @@ pub(in crate::shell_nsh) fn project_drag_delta(
     let clamped = match &drag.target.kind {
         DirectKind::FacePushPull { .. } => snapped.clamp(-500.0, 500.0),
         DirectKind::EdgeBlend { .. } => snapped.clamp(-MAX_BLEND_DIM, MAX_BLEND_DIM),
+        DirectKind::Callout { .. } => return None,
     };
     Some(clean_zero_f64(clamped))
 }

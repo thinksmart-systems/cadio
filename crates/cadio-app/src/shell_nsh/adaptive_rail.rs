@@ -99,7 +99,7 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
     let active_task_cmd = wb.task.as_ref().map(|t| t.command.as_str());
     let active_typed_cmd = wb.typed.active().map(|(cmd, _)| cmd);
     let measure_active = wb.panels().measure;
-    let agent_active = wb.agent_open;
+    let agent_active = wb.agent_bar_expanded();
 
     let all_faces = picks.iter().all(|p| p.kind == PickKind::Face);
     let all_edges = picks.iter().all(|p| p.kind == PickKind::Edge);
@@ -317,6 +317,13 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
                 "ask_agent" | "measure" | "offset" | "sketch" | "variable_fillet"
             )
     });
+    if !actions.iter().any(|a| a.active)
+        && let Some(primary) = actions
+            .iter_mut()
+            .find(|a| a.enabled && !matches!(a.key, "ask_agent" | "measure"))
+    {
+        primary.active = true;
+    }
     Some(RailModel { kind, actions })
 }
 
@@ -331,6 +338,40 @@ fn format_axis_component(v: f64) -> String {
     } else {
         format!("{clean:+.2}")
     }
+}
+
+pub(in crate::shell_nsh) fn format_two_decimals(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = input[i..].chars().next().unwrap_or('\0');
+        if ch.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'.' {
+                let frac_start = i + 1;
+                let mut j = frac_start;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j - frac_start >= 3
+                    && let Ok(val) = input[start..j].parse::<f64>()
+                {
+                    out.push_str(&format!("{val:.2}"));
+                    i = j;
+                    continue;
+                }
+            }
+            out.push_str(&input[start..i]);
+        } else {
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 /// Compute the instant quantitative readout for the Bottom-Center `0px` Live Measurement Strip.
@@ -383,6 +424,7 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
                     hint: Some("Release to commit".to_owned()),
                 })
             }
+            DirectKind::Callout { .. } => None,
         };
     }
 
@@ -395,7 +437,7 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
         let count = picks.len();
         let noun = if count == 1 { "edge" } else { "edges" };
         let primary = if count == 1 && !report.formatted.is_empty() {
-            format!("1 edge · {}", report.formatted)
+            format!("1 edge · {}", format_two_decimals(&report.formatted))
         } else {
             format!("{count} {noun}")
         };
@@ -410,7 +452,7 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
         let noun = if count == 1 { "face" } else { "faces" };
         let mut parts = vec![format!("{count} {noun}")];
         if count == 1 && !report.formatted.is_empty() {
-            parts.push(report.formatted);
+            parts.push(format_two_decimals(&report.formatted));
         }
         if count == 1 {
             let id = picks[0].entity.to_string();
@@ -564,7 +606,7 @@ fn rail_button(w: Window, action: RailAction) -> View {
             }
         })
         .hover(move |v| v.bg(crate::theme::nsh::secondary))
-        .opacity(if enabled { 1.0_f32 } else { 0.45_f32 })
+        .opacity(if enabled { 1.0_f32 } else { 0.65_f32 })
         .cursor(if enabled {
             Cursor::Pointer
         } else {
@@ -582,7 +624,7 @@ fn rail_button(w: Window, action: RailAction) -> View {
                     if enabled {
                         crate::theme::nsh::foreground()
                     } else {
-                        crate::theme::nsh::muted_foreground()
+                        crate::theme::nsh::dim()
                     }
                 }),
         )
@@ -613,7 +655,7 @@ pub(super) fn measurement_strip(w: Window) -> View {
         .absolute()
         .left(px(0.))
         .right(px(0.))
-        .bottom(px(52.))
+        .bottom(px(50.))
         .flex()
         .flex_col()
         .items_center()
@@ -626,7 +668,10 @@ pub(super) fn measurement_strip(w: Window) -> View {
                 .flex()
                 .flex_row()
                 .items_center()
+                .justify_between()
                 .gap(px(8.))
+                .w(px(440.))
+                .max_w(px(460.))
                 .h(px(26.))
                 .px(px(10.))
                 .rounded(ely_nsh_base::tokens::radius::NONE)
@@ -636,25 +681,34 @@ pub(super) fn measurement_strip(w: Window) -> View {
                 .pointer_events(PointerEvents::None)
                 .child(
                     text(m.primary)
+                        .truncate()
+                        .min_w_0()
                         .font_family("monospace")
                         .tabular_nums()
                         .text_size(px(t.text_caption))
                         .text_color(crate::theme::nsh::foreground),
                 );
             if let Some(hint) = m.hint {
-                row = row
-                    .child(
-                        view()
-                            .w(ely_nsh_base::tokens::stroke::HAIRLINE)
-                            .h(px(12.))
-                            .bg(crate::theme::nsh::border),
-                    )
-                    .child(
-                        text(hint)
-                            .font_family("monospace")
-                            .text_size(px(t.text_micro))
-                            .text_color(crate::theme::nsh::dim),
-                    );
+                row = row.child(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .flex_shrink_0()
+                        .child(
+                            view()
+                                .w(ely_nsh_base::tokens::stroke::HAIRLINE)
+                                .h(px(12.))
+                                .bg(crate::theme::nsh::border),
+                        )
+                        .child(
+                            text(hint)
+                                .font_family("monospace")
+                                .text_size(px(t.text_micro))
+                                .text_color(crate::theme::nsh::dim),
+                        ),
+                );
             }
             pane(w, "focus:measurement_strip", row)
         }))

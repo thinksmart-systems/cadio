@@ -17,7 +17,7 @@ const JOINT_RING_RADIUS_PX: f32 = 62.0;
 const JOINT_ARROW_PX: f32 = 58.0;
 const JOINT_HUB_PX: f32 = 4.5;
 const JOINT_HIT_PX: f32 = 12.0;
-const LEADER_DIAG_PX: f32 = 36.0;
+const LEADER_DIAG_PX: f32 = 74.0;
 const LEADER_SHOULDER_PX: f32 = 14.0;
 const TAG_PAD_X_PX: f32 = 7.0;
 const TAG_HEIGHT_PX: f32 = 22.0;
@@ -231,6 +231,23 @@ pub(in crate::shell_nsh) fn active_joint(wb: &Workbench) -> Option<ActiveJoint> 
 
     let selected = session.selected_feature_ids();
     if selected.is_empty() {
+        if !wb.focus_mode() {
+            return None;
+        }
+        // In Focus mode with no selection, surface the primary parameter-driven joint
+        // (e.g. `crank_deg` on an engine assembly) with its 45° Swiss engineering callout.
+        for info in &solved.mates {
+            if let Some(joint) = from_solved_mate(session, info)
+                && matches!(joint.target, JointDriveTarget::Parameter { .. })
+            {
+                return Some(joint);
+            }
+        }
+        for info in &solved.mates {
+            if let Some(joint) = from_solved_mate(session, info) {
+                return Some(joint);
+            }
+        }
         return None;
     }
     // Prefer a driven joint whose child occurrence is selected, then fall back to parent.

@@ -106,6 +106,7 @@ fn the_mounted_review_panel_accepts_one_change_and_returns_to_saved_comparison()
             Some(cadio_app::theme::nsh::default_tokens()),
             move || {
                 let mut b = Workbench::new();
+                b.set_focus_mode(false);
                 let delta = b.call("doc.compare", json!({"path":file})).unwrap().result;
                 assert_eq!(delta["removed"].as_array().unwrap().len(), 1);
                 assert!(delta["added"].as_array().unwrap().is_empty());
