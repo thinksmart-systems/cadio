@@ -68,6 +68,52 @@ pub(super) fn panels(w: Window) -> View {
     }))
 }
 
+fn switcher_action_row(
+    w: Window,
+    name: impl Into<String>,
+    label: impl Into<String>,
+    command: &'static str,
+    params: Value,
+) -> View {
+    let name = name.into();
+    let label = label.into();
+    let t = w.colors();
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        format!("cadio.{name}"),
+        label.clone(),
+        {
+            let params = params.clone();
+            move || w.run(command, params.clone())
+        },
+    ));
+    let body = row()
+        .w_full()
+        .h(px(26.))
+        .px(px(8.))
+        .items_center()
+        .justify_start()
+        .overflow_hidden()
+        .cursor(Cursor::Pointer)
+        .bg(AdaptiveColor::TRANSPARENT)
+        .hover(move |v| v.bg(crate::theme::nsh::secondary))
+        .active(move |v| v.bg(crate::theme::nsh::pressed))
+        .child(
+            text(label)
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(t.text_body))
+                .text_color(crate::theme::nsh::foreground),
+        );
+    named(
+        w,
+        name,
+        Some(command.into()),
+        Some(params),
+        parts.bind_trigger(body),
+    )
+}
+
 /// Anchored floating `280px` Swiss document/project dropdown popover beneath `appbar:switcher`.
 pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
     let choosing = computed(move || {
@@ -90,6 +136,8 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
             return view().hidden();
         }
         let t = w.colors();
+        let focus_mode = w.read(Workbench::focus_mode);
+        let active_display_name = w.read(|s| chrome::display_document_name(s.session()));
         let popover_w = 280.0_f32;
         let (x, y) = w.read(|s| {
             s.handles
@@ -116,10 +164,15 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
         let mut rows = col().w_full().pb(px(6.));
         rows = rows.child(section_label("Open documents"));
         for tab in &tabs {
-            let label = format!("{}{}", tab.title, if tab.dirty { " •" } else { "" });
+            let base = if tab.active {
+                active_display_name.as_str()
+            } else {
+                tab.title.as_str()
+            };
+            let label = format!("{base}{}", if tab.dirty { " •" } else { "" });
             let idx = tab.index;
             let active = tab.active;
-            let switch_btn = button(
+            let switch_btn = switcher_action_row(
                 w,
                 format!("switcher:tab:{idx}"),
                 label,
@@ -128,8 +181,6 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
             )
             .flex_1()
             .min_w_0()
-            .overflow_hidden()
-            .h(px(26.))
             .bg(move || {
                 if active {
                     crate::theme::nsh::accent_soft()
@@ -154,10 +205,58 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
                     .w_full()
                     .px(px(6.))
                     .gap(px(4.))
+                    .items_center()
                     .child(switch_btn)
                     .child(close_btn),
             );
         }
+
+        let mut actions = col()
+            .px(px(6.))
+            .gap(px(2.))
+            .child(switcher_action_row(
+                w,
+                "switcher:new_tab",
+                "New document",
+                "ui.new_tab",
+                json!({}),
+            ))
+            .child(switcher_action_row(
+                w,
+                "appbar:open",
+                "Open…",
+                "ui.picker",
+                json!({}),
+            ))
+            .child(switcher_action_row(
+                w,
+                "appbar:save",
+                "Save",
+                "doc.save",
+                json!({}),
+            ));
+        if focus_mode {
+            actions = actions.child(switcher_action_row(
+                w,
+                "switcher:import_step",
+                "Import STEP…",
+                "ui.task",
+                json!({"command": "doc.import_step"}),
+            ));
+        } else {
+            actions = actions.child(
+                ribbon::menu_button(
+                    w,
+                    crate::ribbon::RibbonMenu::Export,
+                    "appbar:export",
+                    "Export…",
+                )
+                .w_full()
+                .h(px(26.))
+                .bg(AdaptiveColor::TRANSPARENT),
+            );
+        }
+        actions = actions.child(super::super::design::open(w));
 
         rows = rows
             .child(
@@ -168,47 +267,7 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
                     .bg(crate::theme::nsh::border),
             )
             .child(section_label("Actions"))
-            .child(
-                col()
-                    .px(px(6.))
-                    .gap(px(2.))
-                    .child(
-                        button(
-                            w,
-                            "switcher:new_tab",
-                            "New document",
-                            "ui.new_tab",
-                            json!({}),
-                        )
-                        .w_full()
-                        .h(px(26.))
-                        .bg(AdaptiveColor::TRANSPARENT),
-                    )
-                    .child(
-                        button(w, "appbar:open", "Open file…", "ui.picker", json!({}))
-                            .w_full()
-                            .h(px(26.))
-                            .bg(AdaptiveColor::TRANSPARENT),
-                    )
-                    .child(
-                        button(w, "appbar:save", "Save", "doc.save", json!({}))
-                            .w_full()
-                            .h(px(26.))
-                            .bg(AdaptiveColor::TRANSPARENT),
-                    )
-                    .child(
-                        ribbon::menu_button(
-                            w,
-                            crate::ribbon::RibbonMenu::Export,
-                            "appbar:export",
-                            "Export…",
-                        )
-                        .w_full()
-                        .h(px(26.))
-                        .bg(AdaptiveColor::TRANSPARENT),
-                    )
-                    .child(super::super::design::open(w)),
-            );
+            .child(actions);
 
         let paths: Vec<String> = crate::session::program::recent_paths()
             .into_iter()
@@ -226,21 +285,13 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
                 )
                 .child(section_label("Recently opened"));
             for (i, path) in paths.iter().enumerate() {
-                rows = rows.child(
-                    view().px(px(6.)).child(
-                        button(
-                            w,
-                            format!("switcher:recent:{i}"),
-                            short_recent_label(path),
-                            "ui.open_tab",
-                            json!({"path": path}),
-                        )
-                        .w_full()
-                        .h(px(26.))
-                        .overflow_hidden()
-                        .bg(AdaptiveColor::TRANSPARENT),
-                    ),
-                );
+                rows = rows.child(view().px(px(6.)).child(switcher_action_row(
+                    w,
+                    format!("switcher:recent:{i}"),
+                    short_recent_label(path),
+                    "ui.open_tab",
+                    json!({"path": path}),
+                )));
             }
         }
 

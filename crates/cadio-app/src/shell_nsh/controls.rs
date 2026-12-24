@@ -617,30 +617,37 @@ pub(super) fn properties(w: Window) -> View {
                 }))
         }))
         .child(body.child(dynamic(move || {
+            let in_focus = w.read(Workbench::focus_mode);
+            let focus_task_only =
+                in_focus && (task.get().is_some() || w.read(|s| s.typed.active().is_some()));
             let compact = focus.get() && !details.get();
             let mut panel = col()
                 .px(px(t.card_padding))
-                .pt(px(if compact { 4. } else { 0. }))
+                .pt(px(if compact || focus_task_only { 4. } else { 0. }))
                 .gap(px(if compact { 1. } else { 4. }))
-                .child(sketch::inspection(w))
-                .child(custom_features::inspector_panel(w))
-                .child(materials::inspector_panel(w))
-                .child(inspection::panel(w))
-                .child(dynamic(move || {
-                    let value = report.get();
-                    if compact || value.is_empty() {
-                        view()
-                    } else {
-                        view().px(px(5.)).py(px(6.)).child(
-                            text(value)
-                                .text_color(crate::theme::nsh::dim)
-                                .text_size(px(t.text_caption)),
-                        )
-                    }
-                }))
-                .child(pending::panel(w))
-                .child(typed::panel(w))
-                .child(catalog::panel(w, "inspector"));
+                .child(sketch::inspection(w));
+            if !focus_task_only {
+                panel = panel
+                    .child(custom_features::inspector_panel(w))
+                    .child(materials::inspector_panel(w))
+                    .child(inspection::panel(w))
+                    .child(dynamic(move || {
+                        let value = report.get();
+                        if compact || value.is_empty() {
+                            view()
+                        } else {
+                            view().px(px(5.)).py(px(6.)).child(
+                                text(value)
+                                    .text_color(crate::theme::nsh::dim)
+                                    .text_size(px(t.text_caption)),
+                            )
+                        }
+                    }));
+            }
+            panel = panel.child(pending::panel(w)).child(typed::panel(w));
+            if !focus_task_only {
+                panel = panel.child(catalog::panel(w, "inspector"));
+            }
             if let Some((id, _)) = task.get() {
                 let (label, fields) = w.read(|s| {
                     let label = match id.as_str() {
@@ -662,11 +669,13 @@ pub(super) fn properties(w: Window) -> View {
                         .unwrap_or_default();
                     (label, fields)
                 });
-                panel = panel.child(
-                    text(label)
-                        .text_color(crate::theme::nsh::foreground)
-                        .text_size(px(t.text_lead)),
-                );
+                if !in_focus {
+                    panel = panel.child(
+                        text(label)
+                            .text_color(crate::theme::nsh::foreground)
+                            .text_size(px(t.text_lead)),
+                    );
+                }
                 if w.read(|s| {
                     s.task.as_ref().is_some_and(|task| {
                         crate::typed_tasks::preview_tone(&task.command, &task.params).is_some()
@@ -815,7 +824,7 @@ pub(super) fn properties(w: Window) -> View {
                         )),
                 );
             }
-            if sketching.get() {
+            if sketching.get() || focus_task_only {
                 return panel;
             }
             panel = panel.child(super::inspector::advanced::assembly_check(w));

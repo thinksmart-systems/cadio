@@ -160,9 +160,11 @@ pub(super) fn render(w: Window) -> View {
         }
         container
     });
+    let t = w.colors();
     let card = col()
         .w(px(520.))
         .h(px(360.))
+        .overflow_hidden()
         .bg(crate::theme::nsh::card)
         .border(px(1.))
         .border_color(crate::theme::nsh::border)
@@ -172,6 +174,7 @@ pub(super) fn render(w: Window) -> View {
             scroll()
                 .flex_1()
                 .min_h(px(0.))
+                .overflow_hidden()
                 .px(px(6.))
                 .pb(px(6.))
                 .child(dynamic(move || {
@@ -180,24 +183,55 @@ pub(super) fn render(w: Window) -> View {
                     if palette_parts.query() != q {
                         palette_parts.set_query(&q);
                     }
-                    let mut list = col().gap(px(2.));
+                    let mut list = col().w_full().gap(px(2.));
                     for item in palette_parts.filtered_items() {
-                        let caption = format!(
-                            "{}    {}    {}",
-                            item.label,
-                            item.group.as_deref().unwrap_or(""),
-                            item.disabled_reason
-                                .as_deref()
-                                .or(item.shortcut.as_deref())
-                                .unwrap_or("")
-                        );
                         let id = item.key;
-                        list = list.child(button(
+                        let label = item.label;
+                        let disabled = item.disabled_reason.is_some();
+                        let meta = item.shortcut.or(item.group).unwrap_or_default();
+                        let params = json!({"command": id});
+                        let parts = use_button_parts(
+                            ButtonPartsConfig::new(format!("cadio.palette:{id}"), label.clone(), {
+                                let params = params.clone();
+                                move || w.run("ui.palette_run", params.clone())
+                            })
+                            .disabled_fn(move || disabled),
+                        );
+                        let item_row = row()
+                            .w_full()
+                            .h(px(26.))
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .items_center()
+                            .overflow_hidden()
+                            .cursor(Cursor::Pointer)
+                            .bg(AdaptiveColor::TRANSPARENT)
+                            .hover(move |v| v.bg(crate::theme::nsh::secondary))
+                            .active(move |v| v.bg(crate::theme::nsh::pressed))
+                            .child(
+                                text(label)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(t.text_body))
+                                    .text_color(if disabled {
+                                        crate::theme::nsh::muted_foreground
+                                    } else {
+                                        crate::theme::nsh::foreground
+                                    }),
+                            )
+                            .child(
+                                text(meta)
+                                    .flex_shrink_0()
+                                    .text_size(px(t.text_micro))
+                                    .text_color(crate::theme::nsh::muted_foreground),
+                            );
+                        list = list.child(named(
                             w,
                             format!("palette:{id}"),
-                            caption,
-                            "ui.palette_run",
-                            json!({"command": id}),
+                            Some("ui.palette_run".into()),
+                            Some(params),
+                            parts.bind_trigger(item_row),
                         ));
                     }
                     list

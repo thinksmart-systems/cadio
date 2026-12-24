@@ -519,7 +519,7 @@ pub(super) fn task_card(w: Window) -> View {
     let t = w.colors();
     let card_h = computed(move || {
         w.changed.get();
-        w.read(|s| (s.session().view().viewport().height * 0.56).clamp(280.0, 460.0))
+        w.read(|s| (s.session().view().viewport().height * 0.58).clamp(340.0, 500.0))
     });
     let close_parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.focus:task_card:close",
