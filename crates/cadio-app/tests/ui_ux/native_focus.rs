@@ -49,6 +49,17 @@ fn default_launch_opens_in_focus_mode_with_swiss_chrome_and_working_press_contra
     );
     a.press("focus:parameters:close").unwrap();
     assert!(!a.has("focus:parameters_drawer"));
+
+    // Parameters floating card must remain accessible in drawing mode too.
+    a.call("doc.create_body", json!({})).unwrap();
+    a.call("ui.drawing_view", json!({"open": true})).unwrap();
+    a.press("workspace:parameters").unwrap();
+    assert!(
+        a.has("focus:parameters_drawer"),
+        "floating Parameters card must stay visible when drawing mode is active"
+    );
+    a.press("focus:parameters:close").unwrap();
+    assert!(!a.has("focus:parameters_drawer"));
 }
 
 #[test]

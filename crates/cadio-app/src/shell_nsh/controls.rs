@@ -1237,6 +1237,7 @@ pub(super) fn workbench_with_camera(
                 )
                 .child(
                     col()
+                        .relative()
                         .h_full()
                         .flex_1()
                         .min_w(px(0.))
@@ -1266,14 +1267,6 @@ pub(super) fn workbench_with_camera(
                                 .child(sketch::overlay(w))
                                 .child(super::gizmo::overlay(w))
                                 .child(super::hud::compass(w))
-                                .child(dynamic(move || {
-                                    dark.get();
-                                    if focus_parameters_open.get() {
-                                        super::focus::parameters_drawer(w)
-                                    } else {
-                                        view()
-                                    }
-                                }))
                                 .child(super::adaptive_rail::rail(w))
                                 .child(super::adaptive_rail::measurement_strip(w))
                                 .child(super::motion_bar::overlay(w))
@@ -1307,6 +1300,14 @@ pub(super) fn workbench_with_camera(
                         .child(dynamic(move || {
                             if !start.get() && history_open.get() {
                                 view().child(super::inspector::history(w))
+                            } else {
+                                view()
+                            }
+                        }))
+                        .child(dynamic(move || {
+                            dark.get();
+                            if focus_parameters_open.get() {
+                                super::focus::parameters_drawer(w)
                             } else {
                                 view()
                             }
