@@ -161,6 +161,9 @@ pub(super) fn action(s: &Workbench, id: &'static str) -> Option<(&'static str, V
             _ => None,
         };
     }
+    if s.gizmo().direct.inline.is_some() || s.gizmo().joint.inline.is_some() {
+        return None;
+    }
     if let Some((name, value)) = &s.gizmo().inline {
         return if id == "doc.commit_body" {
             value

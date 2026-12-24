@@ -785,3 +785,46 @@ fn gizmo_screen_radius_and_leader_stay_bounded_across_all_z_up_and_y_up_orbits()
         }
     }
 }
+
+#[test]
+fn clicking_joint_leader_tag_commits_exact_angle_in_one_undo_step_and_esc_cancels() {
+    let (mut wb, _ground, _crank, _coupler, _rocker) = create_four_bar_workbench();
+    wb.set_focus_mode(true);
+    wb.workspace_action("workspace:parameters");
+    wb.session_mut().view_mut().set_viewport(1440.0, 900.0);
+
+    let joint = active_joint(&wb).expect("active revolute joint");
+    let view = wb.session().view();
+    let geom = leader_geometry(&joint, view.camera(), view.viewport(), 12.0)
+        .expect("joint leader geometry");
+    let tag_center = [
+        geom.tag_pos.x + geom.tag_size[0] * 0.5,
+        geom.tag_pos.y + geom.tag_size[1] * 0.5,
+    ];
+
+    // Click without dragging opens inline editor; Esc cancels cleanly.
+    assert!(wb.begin_joint_drag_at(tag_center));
+    wb.end_joint_drag().expect("release tag click");
+    assert!(wb.gizmo().joint.inline.is_some());
+
+    let undo_before = wb.session().undo_depth();
+    let angle_before = active_joint(&wb).expect("joint before").value;
+    wb.type_joint_inline("120.0");
+    wb.call("ui.escape", json!({}))
+        .expect("escape joint inline");
+    assert!(wb.gizmo().joint.inline.is_none());
+    assert_eq!(wb.session().undo_depth(), undo_before);
+    assert!((active_joint(&wb).expect("joint after esc").value - angle_before).abs() < 1e-6);
+
+    // Click again and commit exact angle 45.0 -> 1 atomic undo step.
+    assert!(wb.begin_joint_drag_at(tag_center));
+    wb.end_joint_drag().expect("release tag click");
+    assert!(wb.gizmo().joint.inline.is_some());
+    wb.commit_joint_inline(45.0).expect("commit joint angle");
+    assert!(wb.gizmo().joint.inline.is_none());
+    assert_eq!(wb.session().undo_depth(), undo_before + 1);
+    assert!((active_joint(&wb).expect("joint after commit").value - 45.0).abs() < 1e-3);
+
+    wb.call("doc.undo", json!({})).expect("undo joint commit");
+    assert!((active_joint(&wb).expect("joint after undo").value - angle_before).abs() < 1e-3);
+}

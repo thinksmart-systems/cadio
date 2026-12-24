@@ -339,11 +339,15 @@ impl Workbench {
             tab.session.end_edit();
         }
         tab.gizmo.joint.hover = false;
+        let joint_inline = tab.gizmo.joint.inline.take();
         let direct_drag = tab.gizmo.direct.drag.take();
+        let direct_inline = tab.gizmo.direct.inline.take();
         tab.gizmo.direct.hover = false;
         let g = &mut tab.gizmo;
         let active = joint_drag.is_some()
+            | joint_inline.is_some()
             | direct_drag.is_some()
+            | direct_inline.is_some()
             | g.drag.take().is_some()
             | g.inline.take().is_some()
             | g.preview.take().is_some();
@@ -361,6 +365,94 @@ impl Workbench {
     }
     pub(in crate::shell_nsh) fn hover_gizmo(&mut self, name: Option<String>) {
         self.tabs[self.active].gizmo.hover = name;
+    }
+
+    pub(in crate::shell_nsh) fn sync_gizmo_selection(&mut self) {
+        let picks = self.session().view().selection().picks();
+        if !picks.is_empty()
+            && picks.iter().all(|p| {
+                matches!(
+                    p.kind,
+                    cadio_viewer::PickKind::Face | cadio_viewer::PickKind::Edge
+                )
+            })
+            && self.gizmo().mode == crate::manipulator::GizmoMode::Move
+        {
+            self.gizmo_mut().mode = crate::manipulator::GizmoMode::Dimension;
+        }
+        let g = self.gizmo_mut();
+        g.direct.inline = None;
+        g.joint.inline = None;
+    }
+
+    pub(in crate::shell_nsh) fn viewport_gizmo_active(&self) -> bool {
+        self.joint_drag_active() || self.direct_drag_active()
+    }
+
+    pub(in crate::shell_nsh) fn begin_viewport_gizmo_at(&mut self, point: [f32; 2]) -> bool {
+        self.begin_joint_drag_at(point) || self.begin_direct_drag_at(point)
+    }
+
+    pub(in crate::shell_nsh) fn move_viewport_gizmo(
+        &mut self,
+        point: [f32; 2],
+        coarse: bool,
+    ) -> Result<(), CommandError> {
+        if self.joint_drag_active() {
+            self.move_joint_drag(point, coarse)
+        } else if self.direct_drag_active() {
+            self.move_direct_drag(point, coarse)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(in crate::shell_nsh) fn end_viewport_gizmo(&mut self) -> Result<(), CommandError> {
+        if self.joint_drag_active() {
+            self.end_joint_drag()
+        } else if self.direct_drag_active() {
+            self.end_direct_drag()
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(in crate::shell_nsh) fn update_viewport_gizmo_hover(&mut self, point: [f32; 2]) -> bool {
+        let direct_or_joint = self.update_joint_hover(point) | self.update_direct_hover(point);
+        if self.gizmo().joint.hover || self.gizmo().direct.hover {
+            if self.gizmo().hover.is_some() {
+                self.gizmo_mut().hover = None;
+                return true;
+            }
+            return direct_or_joint;
+        }
+        let next = if self.gizmo().drag.is_none() && self.gizmo().inline.is_none() {
+            let p = Point2::new(point[0], point[1]);
+            let v = self.session().view();
+            let handles = self.current_handles();
+            m::ring_under(handles.clone(), v.camera(), v.viewport(), p)
+                .or_else(|| m::arrow_under(handles, v.camera(), v.viewport(), p))
+                .map(|h| h.name)
+        } else {
+            None
+        };
+        if self.gizmo().hover != next {
+            self.gizmo_mut().hover = next;
+            true
+        } else {
+            direct_or_joint
+        }
+    }
+
+    pub(in crate::shell_nsh) fn leave_viewport_gizmo(&mut self) -> bool {
+        let changed =
+            self.clear_joint_hover() | self.clear_direct_hover() | self.viewport_gizmo_active();
+        if self.viewport_gizmo_active()
+            && let Err(err) = self.end_viewport_gizmo()
+        {
+            eprintln!("viewport gizmo leave: {err}");
+        }
+        changed
     }
 }
 

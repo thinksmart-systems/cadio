@@ -723,3 +723,232 @@ fn bound_document_parameter_face_drag_updates_parameter_not_literal_override() {
     assert_eq!(plan.params["name"], "h");
     assert_eq!(plan.params["expr"], "8");
 }
+
+#[test]
+fn clicking_face_leader_tag_opens_inline_and_commits_one_atomic_undo_with_rs_writeback() {
+    let source = r#"use cadio_design::prelude::*;
+
+pub fn plate() -> Part {
+    Part::new("plate").box_("b", 20.0.mm(), 20.0.mm(), 5.0.mm(), 1.0.mm())
+}
+"#;
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    wb.call("doc.apply_rust_dsl", json!({"source": source}))
+        .expect("apply rust dsl");
+
+    let box_id = wb.session().features()[0].id.clone();
+    let top_idx = find_top_face_index(&wb, &box_id);
+    wb.call("select.face", json!({"entity": box_id, "index": top_idx}))
+        .expect("select top face");
+
+    let target = active_target(&wb).expect("active face target");
+    let view = wb.session().view();
+    let geom = leader_geometry(&target, view.camera(), view.viewport(), 12.0, 10.0)
+        .expect("leader geometry");
+    let tag_center = [
+        geom.tag_pos.x + geom.tag_size[0] * 0.5,
+        geom.tag_pos.y + geom.tag_size[1] * 0.5,
+    ];
+
+    // Click without dragging opens inline numeric editor.
+    assert!(wb.begin_direct_drag_at(tag_center));
+    wb.end_direct_drag().expect("release tag click");
+    assert!(
+        wb.gizmo().direct.inline.is_some(),
+        "clicking 45 deg face leader tag must open inline numeric input"
+    );
+
+    let undo_before = wb.session().undo_depth();
+    wb.commit_direct_inline(3.0)
+        .expect("commit exact face offset");
+    assert!(wb.gizmo().direct.inline.is_none());
+    assert_eq!(
+        wb.session().undo_depth(),
+        undo_before + 1,
+        "inline numeric commit must record exactly one atomic undo step"
+    );
+    let rewritten = wb
+        .session()
+        .authored_rust_source()
+        .expect("rust source retained");
+    assert!(
+        rewritten.contains("4.0.mm()") && rewritten != source,
+        "expected .rs literal write-back (1.0 + 3.0 -> 4.0), got:\n{rewritten}"
+    );
+
+    wb.call("doc.undo", json!({})).expect("undo inline commit");
+    assert_eq!(wb.session().authored_rust_source(), Some(source));
+}
+
+#[test]
+fn escaping_direct_tag_inline_cancels_without_mutating_document() {
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    let box_id = wb
+        .call(
+            "doc.create_body",
+            json!({"width": 30.0, "height": 20.0, "above": 5.0, "below": 1.0}),
+        )
+        .expect("create box")
+        .result["id"]
+        .as_str()
+        .expect("box id")
+        .to_owned();
+    let top_idx = find_top_face_index(&wb, &box_id);
+    wb.call("select.face", json!({"entity": box_id, "index": top_idx}))
+        .expect("select top face");
+
+    let target = active_target(&wb).expect("active face target");
+    assert!(wb.open_direct_inline(target));
+    wb.type_direct_inline("42.0");
+
+    let undo_before = wb.session().undo_depth();
+    let rev_before = wb.session().revision();
+    wb.call("ui.escape", json!({})).expect("escape inline edit");
+    assert!(
+        wb.gizmo().direct.inline.is_none(),
+        "Esc must dismiss inline tag editor"
+    );
+    assert_eq!(wb.session().undo_depth(), undo_before);
+    assert_eq!(wb.session().revision(), rev_before);
+}
+
+#[test]
+fn direct_face_drag_360_continuity_in_ortho_and_persp_plus_hover_thickening() {
+    use cadio_viewer::{NamedView, Projection};
+
+    let mut wb = Workbench::new();
+    setup_viewport(&mut wb);
+    let box_id = wb
+        .call(
+            "doc.create_body",
+            json!({"width": 30.0, "height": 20.0, "above": 5.0, "below": 1.0}),
+        )
+        .expect("create box")
+        .result["id"]
+        .as_str()
+        .expect("box id")
+        .to_owned();
+    let top_idx = find_top_face_index(&wb, &box_id);
+    wb.call("select.face", json!({"entity": box_id, "index": top_idx}))
+        .expect("select top face");
+
+    let target = active_target(&wb).expect("active face target");
+    let vp = Viewport::new(1440.0, 900.0);
+
+    // Hover feedback: shaft and hub radii must thicken when hovered.
+    let base_prims = primitives(&wb);
+    wb.gizmo_mut().direct.hover = true;
+    let hover_prims = primitives(&wb);
+    wb.gizmo_mut().direct.hover = false;
+    match (&base_prims[0].kind, &hover_prims[0].kind) {
+        (
+            gpu::GizmoMeshKind::Hub { radius: r0, .. },
+            gpu::GizmoMeshKind::Hub { radius: r1, .. },
+        ) => assert!(r1 > r0, "hub must thicken on hover ({r0} -> {r1})"),
+        _ => panic!("expected hub primitive first"),
+    }
+    match (&base_prims[1].kind, &hover_prims[1].kind) {
+        (
+            gpu::GizmoMeshKind::Arrow {
+                shaft_radius: s0, ..
+            },
+            gpu::GizmoMeshKind::Arrow {
+                shaft_radius: s1, ..
+            },
+        ) => assert!(s1 > s0, "arrow shaft must thicken on hover ({s0} -> {s1})"),
+        _ => panic!("expected arrow primitive second"),
+    }
+
+    // 360-degree drag continuity in both Orthographic and Perspective.
+    for proj in [Projection::Orthographic, Projection::Perspective] {
+        for step in 0..12 {
+            for pitch in [0.35_f32, 1.48_f32] {
+                let mut cam = CameraState::new(target.kind.origin(), 80.0);
+                cam.set_z_up(true);
+                cam.set_projection(proj);
+                cam.set_named_view(NamedView::Front);
+                cam.orbit(std::f32::consts::TAU * (step as f32) / 12.0, pitch);
+
+                let start_screen = cam
+                    .project(target.kind.origin(), vp)
+                    .expect("project origin")
+                    .screen;
+                let start_axis_t =
+                    if m::axis_is_grazing(&cam, target.kind.origin(), target.kind.axis()) {
+                        None
+                    } else {
+                        m::axis_param_under_screen(
+                            &cam,
+                            vp,
+                            target.kind.origin(),
+                            target.kind.axis(),
+                            start_screen,
+                        )
+                    };
+                let mut drag = DirectDrag {
+                    target: target.clone(),
+                    start_screen,
+                    start_axis_t,
+                    current_delta: 0.0,
+                    moved: false,
+                    dragged_from_tag: false,
+                    revision: 0,
+                    error: None,
+                };
+                let end_screen = Point2::new(start_screen.x + 28.0, start_screen.y - 28.0);
+                let delta = project_drag_delta(&mut drag, &cam, vp, end_screen, false)
+                    .expect("360 drag must always yield a finite delta");
+                assert!(
+                    delta.is_finite() && delta.abs() <= 60.0,
+                    "proj={proj:?} step={step} pitch={pitch}: drag delta spiked to {delta}"
+                );
+            }
+        }
+    }
+
+    // Perspective near-grazing continuity: dragging pixel-by-pixel must never jump backward
+    // across the grazing cutoff because projection mode is fixed once at gesture start.
+    let mut cam = CameraState::new(target.kind.origin(), 80.0);
+    cam.set_z_up(true);
+    cam.set_projection(Projection::Perspective);
+    cam.set_orbit(0.0, std::f32::consts::FRAC_PI_2 - 13.0_f32.to_radians());
+    let start_screen = cam
+        .project(target.kind.origin(), vp)
+        .expect("project origin")
+        .screen;
+    let start_axis_t = if m::axis_is_grazing(&cam, target.kind.origin(), target.kind.axis()) {
+        None
+    } else {
+        m::axis_param_under_screen(
+            &cam,
+            vp,
+            target.kind.origin(),
+            target.kind.axis(),
+            start_screen,
+        )
+    };
+    let mut drag = DirectDrag {
+        target,
+        start_screen,
+        start_axis_t,
+        current_delta: 0.0,
+        moved: false,
+        dragged_from_tag: false,
+        revision: 0,
+        error: None,
+    };
+    let mut prev: Option<f64> = None;
+    for dx in 6..=45 {
+        let p = Point2::new(start_screen.x, start_screen.y - dx as f32);
+        let d = project_drag_delta(&mut drag, &cam, vp, p, false).expect("continuous delta");
+        if let Some(p_val) = prev {
+            assert!(
+                (d - p_val).abs() < 2.5,
+                "near-grazing drag jumped discontinuously at dx={dx}: {p_val} -> {d}"
+            );
+        }
+        prev = Some(d);
+    }
+}
