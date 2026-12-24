@@ -103,8 +103,9 @@ fn matches_occurrence(part: &Value, solid: &[f64; 26]) -> bool {
             }
             center += coef * part["centroid"][j].as_f64().unwrap();
         }
-        // Curved centroids include chord error. Keep the frame check independent.
-        if (solid[4 * i + 3] - origin).abs() > 1e-8 || (solid[14 + i] - center).abs() > 1e-3 {
+        // Curved centroids include chord error (scales with arc radius; R=78 mm collector arcs
+        // sit around ~2e-3 mm). Keep the frame check independent.
+        if (solid[4 * i + 3] - origin).abs() > 1e-8 || (solid[14 + i] - center).abs() > 5e-3 {
             return false;
         }
     }
