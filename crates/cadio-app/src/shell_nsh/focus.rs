@@ -273,33 +273,30 @@ fn mode_tab(
             Ok(())
         },
     ));
+    let bg_color = if !selected {
+        crate::theme::nsh::muted()
+    } else if dark {
+        crate::theme::nsh::secondary()
+    } else {
+        crate::theme::nsh::card()
+    };
+    let fg_color = if selected {
+        crate::theme::nsh::foreground()
+    } else {
+        crate::theme::nsh::dim()
+    };
     let item = view()
         .flex()
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .h(px(20.))
+        .h(px(22.))
         .min_w(px(width))
         .px(px(9.))
         .window_drag(false)
         .cursor(Cursor::Pointer)
-        .bg(move || {
-            if !selected {
-                crate::theme::nsh::muted()
-            } else if dark {
-                crate::theme::nsh::secondary()
-            } else {
-                crate::theme::nsh::card()
-            }
-        })
-        .hover(move |v| {
-            if selected {
-                v
-            } else {
-                v.bg(crate::theme::nsh::secondary)
-            }
-        })
+        .bg(bg_color)
         .child(
             view().pointer_events(nsh_core::PointerEvents::None).child(
                 text(label)
@@ -309,13 +306,7 @@ fn mode_tab(
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(move || {
-                        if selected {
-                            crate::theme::nsh::foreground()
-                        } else {
-                            crate::theme::nsh::dim()
-                        }
-                    }),
+                    .text_color(fg_color),
             ),
         );
     named(
