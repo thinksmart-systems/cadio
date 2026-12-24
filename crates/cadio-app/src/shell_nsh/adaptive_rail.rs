@@ -201,7 +201,7 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
                 },
                 RailAction {
                     key: "ask_agent",
-                    label: "Agent Edit",
+                    label: "Agent",
                     shortcut: agent_shortcut(),
                     command: "ui.toggle_agent",
                     params: json!({}),
@@ -279,7 +279,7 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
                 },
                 RailAction {
                     key: "ask_agent",
-                    label: "Agent Edit",
+                    label: "Agent",
                     shortcut: agent_shortcut(),
                     command: "ui.toggle_agent",
                     params: json!({}),
@@ -333,7 +333,7 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
                 },
                 RailAction {
                     key: "ask_agent",
-                    label: "Agent Edit",
+                    label: "Agent",
                     shortcut: agent_shortcut(),
                     command: "ui.toggle_agent",
                     params: json!({}),
@@ -575,16 +575,15 @@ pub(super) fn rail(w: Window) -> View {
                 return view().pointer_events(PointerEvents::None);
             };
             let header_label = match rail_model.kind {
-                SelectionKind::Face => "FACE",
-                SelectionKind::Edge => "EDGE",
-                SelectionKind::Body => "BODY",
+                SelectionKind::Face => "Face",
+                SelectionKind::Edge => "Edge",
+                SelectionKind::Body => "Body",
             };
             let mut list = view()
                 .flex()
                 .flex_col()
-                .w(px(148.))
-                .rounded(ely_nsh_base::tokens::radius::NONE)
-                .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+                .w(px(132.))
+                .border(px(1.))
                 .border_color(crate::theme::nsh::border)
                 .bg(crate::theme::nsh::card)
                 .pointer_events(PointerEvents::Auto)
@@ -592,14 +591,13 @@ pub(super) fn rail(w: Window) -> View {
                     view()
                         .px(px(10.))
                         .py(px(5.))
-                        .border_b(ely_nsh_base::tokens::stroke::HAIRLINE)
+                        .border_b(px(1.))
                         .border_color(crate::theme::nsh::border)
                         .child(
                             text(header_label)
-                                .font_family("monospace")
                                 .text_size(px(t.text_micro))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(crate::theme::nsh::dim),
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(crate::theme::nsh::muted_foreground),
                         ),
                 );
             for action in rail_model.actions {
@@ -633,27 +631,32 @@ fn rail_button(w: Window, action: RailAction) -> View {
         .flex_row()
         .items_center()
         .justify_between()
-        .h(px(30.))
+        .h(px(26.))
         .pl(px(8.))
-        .pr(px(8.))
-        .rounded(ely_nsh_base::tokens::radius::NONE)
+        .pr(px(10.))
         .border_l(px(2.))
         .border_color(move || {
             if active {
                 crate::theme::nsh::accent()
             } else {
-                crate::theme::nsh::card()
+                AdaptiveColor::TRANSPARENT
             }
         })
         .bg(move || {
             if active {
-                crate::theme::nsh::secondary()
+                crate::theme::nsh::accent_soft()
             } else {
-                crate::theme::nsh::card()
+                AdaptiveColor::TRANSPARENT
             }
         })
-        .hover(move |v| v.bg(crate::theme::nsh::secondary))
-        .opacity(if enabled { 1.0_f32 } else { 0.65_f32 })
+        .hover(move |v| {
+            if active {
+                v.bg(crate::theme::nsh::accent_soft)
+            } else {
+                v.bg(crate::theme::nsh::secondary)
+            }
+        })
+        .opacity(if enabled { 1.0_f32 } else { 0.55_f32 })
         .cursor(if enabled {
             Cursor::Pointer
         } else {
@@ -663,12 +666,14 @@ fn rail_button(w: Window, action: RailAction) -> View {
             text(action.label)
                 .text_size(px(t.text_caption))
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
+                    FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
                 .text_color(move || {
-                    if enabled {
+                    if active {
+                        crate::theme::nsh::accent_ink()
+                    } else if enabled {
                         crate::theme::nsh::foreground()
                     } else {
                         crate::theme::nsh::dim()
@@ -676,11 +681,10 @@ fn rail_button(w: Window, action: RailAction) -> View {
                 }),
         )
         .child(
-            view().pointer_events(PointerEvents::None).child(
-                ely_nsh_base::kbd()
-                    .keys(vec![SharedString::from(action.shortcut)])
-                    .size(ely_nsh_base::Size::Small),
-            ),
+            text(action.shortcut)
+                .font_family("monospace")
+                .text_size(px(t.text_micro))
+                .text_color(crate::theme::nsh::muted_foreground),
         );
     named(
         w,
@@ -691,7 +695,7 @@ fn rail_button(w: Window, action: RailAction) -> View {
     )
 }
 
-/// Render the Bottom-Center `0px` Live Measurement Strip stacked cleanly above the bottom nav/status bar.
+/// Render the Bottom-Center `0px` Live Measurement Strip stacked cleanly `4px` above the Command Bar.
 pub(super) fn measurement_strip(w: Window) -> View {
     let summary = computed(move || {
         w.changed.get();
@@ -702,7 +706,7 @@ pub(super) fn measurement_strip(w: Window) -> View {
         .absolute()
         .left(px(0.))
         .right(px(0.))
-        .bottom(px(50.))
+        .bottom(px(48.))
         .flex()
         .flex_col()
         .items_center()
@@ -711,19 +715,19 @@ pub(super) fn measurement_strip(w: Window) -> View {
             let Some(m) = summary.get() else {
                 return view().pointer_events(PointerEvents::None);
             };
+            let vdiv = || view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border);
             let mut row = view()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
-                .w(px(460.))
-                .max_w(px(480.))
+                .w(px(420.))
+                .max_w(px(460.))
                 .h(px(26.))
                 .px(px(10.))
                 .overflow_hidden()
-                .rounded(ely_nsh_base::tokens::radius::NONE)
-                .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+                .border(px(1.))
                 .border_color(crate::theme::nsh::border)
                 .bg(crate::theme::nsh::card)
                 .pointer_events(PointerEvents::None)
@@ -735,7 +739,7 @@ pub(super) fn measurement_strip(w: Window) -> View {
                             .font_family("monospace")
                             .tabular_nums()
                             .text_size(px(t.text_caption))
-                            .text_color(crate::theme::nsh::foreground),
+                            .text_color(crate::theme::nsh::dim),
                     ),
                 );
             if let Some(metrics) = m.metrics {
@@ -746,9 +750,7 @@ pub(super) fn measurement_strip(w: Window) -> View {
                         .items_center()
                         .gap(px(8.))
                         .flex_shrink_0()
-                        .child(view().h(px(14.)).child(
-                            ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical),
-                        ))
+                        .child(vdiv())
                         .child(
                             text(metrics)
                                 .flex_shrink_0()
@@ -767,14 +769,12 @@ pub(super) fn measurement_strip(w: Window) -> View {
                         .items_center()
                         .gap(px(8.))
                         .flex_shrink_0()
-                        .child(view().h(px(14.)).child(
-                            ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical),
-                        ))
+                        .child(vdiv())
                         .child(
                             text(hint)
                                 .font_family("monospace")
                                 .text_size(px(t.text_micro))
-                                .text_color(crate::theme::nsh::dim),
+                                .text_color(crate::theme::nsh::muted_foreground),
                         ),
                 );
             }

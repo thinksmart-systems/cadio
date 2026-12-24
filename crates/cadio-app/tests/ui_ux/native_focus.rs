@@ -27,13 +27,13 @@ fn default_launch_opens_in_focus_mode_with_swiss_chrome_and_working_press_contra
         "Focus view strip must preserve named compass handles for agent control"
     );
 
-    // Top-bar right cluster order: Commands -> Parameters -> Export -> Share -> Theme.
-    let cmd = a.handle("appbar:palette");
+    // Top-bar right cluster order: Parameters -> Export -> Share -> Commands -> Theme.
     let params = a.handle("workspace:parameters");
     let export = a.handle("appbar:topbar_export");
     let share = a.handle("appbar:share");
+    let cmd = a.handle("appbar:palette");
     let theme = a.handle("appbar:theme");
-    assert!(cmd.x < params.x && params.x < export.x && export.x < share.x && share.x < theme.x);
+    assert!(params.x < export.x && export.x < share.x && share.x < cmd.x && cmd.x < theme.x);
     assert_eq!(share.command.as_deref(), Some("system.press"));
 
     // `system.press` contracts for resting Agent Bar, Share, and Parameters close.
@@ -197,8 +197,8 @@ pub fn rig() -> Assembly {
     assert!(a.has("focus:param:crank_deg"));
     assert!(a.has("focus:param:bore"));
     assert!(a.has("focus:param:radius"));
-    assert!(a.text_count("PARAMETERS") > 0);
-    assert!(a.text_count("READ-ONLY") > 0);
+    assert!(a.text_count("Parameters") > 0);
+    assert!(a.text_count("Read-only") > 0);
 
     // 1. Placement-only drag fast path: multiple preview ticks push ZERO undo checkpoints.
     let undo_before = a.state.borrow().session().undo_depth();

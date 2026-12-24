@@ -219,9 +219,13 @@ impl Renderer {
         }
         let (material, metallic) = self.material.get().studio_uniforms();
         let half_line = 0.625 * self.line_scale.get();
-        let light_dir = [0.56, 0.76, 0.33];
         let shadow_enabled = u32::from(self.studio_shadows(mesh));
         let studio_pbr = self.studio_pbr_stage(mesh);
+        let light_dir = if studio_pbr && mesh.z_up {
+            [0.36, 0.30, 0.88]
+        } else {
+            [0.56, 0.76, 0.33]
+        };
         let studio_flags = u32::from(studio_pbr) | (u32::from(!self.dark_theme.get()) << 1);
         let light_view_projection = if shadow_enabled != 0 {
             transpose(directional_shadow_matrix(

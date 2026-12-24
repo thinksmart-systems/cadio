@@ -133,11 +133,7 @@ pub(super) fn app_bar(w: Window) -> View {
                 .child(wordmark(w, 92.)),
         );
     let theme = || button(w, "appbar:theme", "Theme", "ui.toggle_theme", json!({}));
-    bar = bar.child(
-        view()
-            .h(px(16.))
-            .child(ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical)),
-    );
+    bar = bar.child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
     // Keep the workspaces anchored as tabs open, until the documents need
     // the space. The left group includes the host caption inset and wordmark.
     let tab_room = w.read(|s| s.window_width * 0.5) - 245. - insets.left.0;
@@ -219,7 +215,7 @@ pub(super) fn app_bar(w: Window) -> View {
                 view()
                     .absolute()
                     .top(px(0.))
-                    .left(move || px(w.read(|s| s.window_width) * 0.5 - 65.0))
+                    .left(move || px(w.read(|s| s.window_width) * 0.5 - 56.0))
                     .child(focus_switch),
             );
         } else {
@@ -231,13 +227,15 @@ pub(super) fn app_bar(w: Window) -> View {
         let commands_btn = focus_commands_button(w);
         let export_btn = focus_export_button(w);
         let theme_btn = focus_theme_button(w);
-        let mut cluster = row().gap(px(6.)).flex_shrink_0();
+        let vdiv = || view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border);
+        let mut cluster = row().gap(px(4.)).flex_shrink_0();
         if w.read(|s| s.window_width >= 760.) {
             cluster = cluster
-                .child(commands_btn)
                 .child(super::super::focus::parameters_toggle(w))
                 .child(export_btn)
                 .child(super::super::share::trigger(w))
+                .child(view().px(px(4.)).child(vdiv()))
+                .child(commands_btn)
                 .child(theme_btn);
         } else {
             cluster = cluster
@@ -310,6 +308,7 @@ pub(super) fn app_bar(w: Window) -> View {
 }
 
 fn focus_commands_button(w: Window) -> View {
+    let t = w.colors();
     let shortcut = if nsh_core::element::apple_keys() {
         "⌘K"
     } else {
@@ -321,24 +320,25 @@ fn focus_commands_button(w: Window) -> View {
         move || w.run("ui.palette", json!({})),
     ));
     let body = row()
-        .gap(px(4.))
+        .h(px(26.))
+        .px(px(8.))
+        .gap(px(8.))
         .flex_shrink_0()
+        .border(px(1.))
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::muted)
+        .hover(|v| v.bg(crate::theme::nsh::secondary))
         .cursor(Cursor::Pointer)
         .child(
-            view().pointer_events(nsh_core::PointerEvents::None).child(
-                ely_nsh_base::button()
-                    .label("Commands")
-                    .variant(ely_nsh_base::ButtonVariant::Outline)
-                    .size(ely_nsh_base::Size::Small),
-            ),
+            text("Commands")
+                .text_size(px(t.text_caption))
+                .text_color(crate::theme::nsh::foreground),
         )
         .child(
-            view().pointer_events(nsh_core::PointerEvents::None).child(
-                ely_nsh_base::kbd()
-                    .keys(vec![SharedString::from(shortcut)])
-                    .variant(ely_nsh_base::KbdVariant::Outline)
-                    .size(ely_nsh_base::Size::Small),
-            ),
+            text(shortcut)
+                .font_family("monospace")
+                .text_size(px(t.text_micro))
+                .text_color(crate::theme::nsh::muted_foreground),
         );
     named(
         w,
@@ -350,6 +350,7 @@ fn focus_commands_button(w: Window) -> View {
 }
 
 fn focus_export_button(w: Window) -> View {
+    let t = w.colors();
     let open = computed(move || {
         w.changed.get();
         w.read(|s| s.ribbon_menu == Some(crate::ribbon::RibbonMenu::Export))
@@ -365,15 +366,38 @@ fn focus_export_button(w: Window) -> View {
             Ok(())
         },
     ));
-    let body = view().flex_shrink_0().cursor(Cursor::Pointer).child(
-        view().pointer_events(nsh_core::PointerEvents::None).child(
-            ely_nsh_base::toggle_button()
-                .label("Export")
-                .pressed(move || open.get())
-                .variant(ely_nsh_base::ToggleButtonVariant::Accent)
-                .size(ely_nsh_base::Size::Small),
-        ),
-    );
+    let body = row()
+        .h(px(26.))
+        .px(px(9.))
+        .justify_center()
+        .flex_shrink_0()
+        .cursor(Cursor::Pointer)
+        .bg(move || {
+            if open.get() {
+                crate::theme::nsh::accent_soft()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(move |v| {
+            if open.get() {
+                v.bg(crate::theme::nsh::accent_soft)
+            } else {
+                v.bg(crate::theme::nsh::secondary)
+            }
+        })
+        .child(
+            text("Export")
+                .text_size(px(t.text_caption))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if open.get() {
+                        crate::theme::nsh::accent_ink()
+                    } else {
+                        crate::theme::nsh::foreground()
+                    }
+                }),
+        );
     named(
         w,
         "appbar:topbar_export".into(),
@@ -397,14 +421,11 @@ fn focus_theme_button(w: Window) -> View {
         move || w.run("ui.toggle_theme", json!({})),
     ));
     let body = row()
-        .h(ely_nsh_base::tokens::size::CONTROL)
-        .w(ely_nsh_base::tokens::size::CONTROL)
+        .h(px(26.))
+        .w(px(26.))
         .justify_center()
         .flex_shrink_0()
-        .rounded(ely_nsh_base::tokens::radius::MICRO)
-        .border(ely_nsh_base::tokens::stroke::BORDER)
-        .border_color(crate::theme::nsh::border)
-        .bg(crate::theme::nsh::card)
+        .bg(AdaptiveColor::TRANSPARENT)
         .hover(move |v| v.bg(crate::theme::nsh::secondary))
         .cursor(Cursor::Pointer)
         .child(ribbon::glyph(&t, icon, false, 14.));

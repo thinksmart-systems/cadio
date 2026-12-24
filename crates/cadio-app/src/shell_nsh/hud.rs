@@ -202,8 +202,8 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
             .flex()
             .flex_row()
             .items_center()
-            .rounded(ely_nsh_base::tokens::radius::MICRO)
-            .border(ely_nsh_base::tokens::stroke::BORDER)
+            .h(px(26.))
+            .border(px(1.))
             .border_color(crate::theme::nsh::border)
             .bg(crate::theme::nsh::card)
             .overflow_hidden();
@@ -215,9 +215,7 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
         ];
         for (idx, (label, name, named_view)) in views.into_iter().enumerate() {
             if idx > 0 {
-                bar = bar.child(view().h(px(24.)).child(
-                    ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical),
-                ));
+                bar = bar.child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
             }
             let (cmd, params, btn_name) = match named_view {
                 Some(_) => (
@@ -248,15 +246,42 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
                 Some(cmd.into()),
                 Some(params),
                 parts.bind_trigger(
-                    view().flex_shrink_0().cursor(Cursor::Pointer).child(
-                        view().pointer_events(nsh_core::PointerEvents::None).child(
-                            ely_nsh_base::tab()
-                                .label(label)
-                                .selected(active)
-                                .variant(ely_nsh_base::TabVariant::Underline)
-                                .size(ely_nsh_base::Size::Small),
+                    view()
+                        .relative()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .h_full()
+                        .px(px(10.))
+                        .flex_shrink_0()
+                        .cursor(Cursor::Pointer)
+                        .bg(move || {
+                            if active() {
+                                crate::theme::nsh::accent_soft()
+                            } else {
+                                AdaptiveColor::TRANSPARENT
+                            }
+                        })
+                        .hover(move |v| {
+                            if active() {
+                                v.bg(crate::theme::nsh::accent_soft)
+                            } else {
+                                v.bg(crate::theme::nsh::secondary)
+                            }
+                        })
+                        .child(
+                            text(label)
+                                .text_size(px(t.text_caption))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || {
+                                    if active() {
+                                        crate::theme::nsh::accent_ink()
+                                    } else {
+                                        crate::theme::nsh::dim()
+                                    }
+                                }),
                         ),
-                    ),
                 ),
             );
             bar = bar.child(btn);
@@ -319,31 +344,39 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
             .bottom(px(14.))
             .flex()
             .flex_col()
-            .gap(px(4.));
+            .bg(crate::theme::nsh::card)
+            .border(px(1.))
+            .border_color(crate::theme::nsh::border);
         let items = [
             (
                 "nav:zoom_in",
                 "Zoom in",
-                ely_nsh_base::IconGlyph::Plus,
+                "+",
+                t.text_lead,
                 "view.zoom",
                 json!({"factor": 0.8}),
             ),
             (
                 "nav:zoom_out",
                 "Zoom out",
-                ely_nsh_base::IconGlyph::Minus,
+                "−",
+                t.text_lead,
                 "view.zoom",
                 json!({"factor": 1.25}),
             ),
             (
                 "nav:fit",
                 "Zoom fit",
-                ely_nsh_base::IconGlyph::Expand,
+                "Fit",
+                t.text_micro,
                 "view.fit",
                 json!({}),
             ),
         ];
-        for (name, label, glyph, id, params) in items {
+        for (idx, (name, label, glyph, size, id, params)) in items.into_iter().enumerate() {
+            if idx > 0 {
+                stack = stack.child(view().w_full().h(px(1.)).bg(crate::theme::nsh::border));
+            }
             let run_params = params.clone();
             let parts = use_button_parts(ButtonPartsConfig::new(
                 format!("cadio.{name}"),
@@ -356,15 +389,21 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
                 Some(id.into()),
                 Some(params),
                 parts.bind_trigger(
-                    view().flex_shrink_0().cursor(Cursor::Pointer).child(
-                        view().pointer_events(nsh_core::PointerEvents::None).child(
-                            ely_nsh_base::icon_button()
-                                .glyph(glyph)
-                                .label(label)
-                                .variant(ely_nsh_base::IconButtonVariant::Outline)
-                                .size(ely_nsh_base::Size::Small),
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .w(px(26.))
+                        .h(px(26.))
+                        .flex_shrink_0()
+                        .cursor(Cursor::Pointer)
+                        .hover(|v| v.bg(crate::theme::nsh::secondary))
+                        .child(
+                            text(glyph)
+                                .text_size(px(size))
+                                .text_color(crate::theme::nsh::dim),
                         ),
-                    ),
                 ),
             );
             stack = stack.child(btn);

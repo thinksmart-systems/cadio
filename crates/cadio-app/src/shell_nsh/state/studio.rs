@@ -110,9 +110,9 @@ impl Workbench {
             124_f32.max(span * 1.96)
         } else if let Some(b) = assembly {
             let clearance = 2. * (bounds.center() - center).length();
-            ((b.max - b.min).length() * 1.7).max(size.length() + clearance)
+            ((b.max - b.min).length() * 1.38).max(size.length() * 0.82 + clearance)
         } else {
-            span * 1.96
+            span * 1.48
         };
         let scale = if vp.height < 500. {
             scale * 1.15

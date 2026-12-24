@@ -20,7 +20,7 @@ use nsh_ui_sdk::{ButtonPartsConfig, InputPartsConfig, use_button_parts, use_inpu
 use serde_json::json;
 
 /// Resting single-line bar height in points.
-pub const RESTING_HEIGHT: f32 = 32.0;
+pub const RESTING_HEIGHT: f32 = 30.0;
 
 /// Active 3D selection context automatically attached to the Canvas-Native Agent Bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,42 +258,9 @@ pub(super) fn overlay(w: Window) -> View {
         }))
 }
 
-fn cmd_prefix_cell(t: crate::theme::Tokens, busy: bool) -> View {
-    view()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(5.))
-        .h_full()
-        .px(px(9.))
-        .flex_shrink_0()
-        .bg(crate::theme::nsh::secondary)
-        .border_r(ely_nsh_base::tokens::stroke::HAIRLINE)
-        .border_color(crate::theme::nsh::border)
-        .child(
-            text("⌖")
-                .flex_shrink_0()
-                .text_size(px(crate::theme::type_scale::PANEL_TITLE))
-                .text_color(move || {
-                    if busy {
-                        crate::theme::nsh::accent()
-                    } else {
-                        crate::theme::nsh::foreground()
-                    }
-                })
-                .font_weight(FontWeight::BOLD),
-        )
-        .child(
-            text("CMD")
-                .font_family("monospace")
-                .text_size(px(t.text_micro))
-                .font_weight(FontWeight::BOLD)
-                .text_color(crate::theme::nsh::foreground),
-        )
-}
-
 fn resting_bar(w: Window, state: &BarSnapshot) -> View {
     let t = w.colors();
+    let busy = state.alan_busy;
     let parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.agent_bar:resting",
         "Agent Command Bar",
@@ -305,33 +272,43 @@ fn resting_bar(w: Window, state: &BarSnapshot) -> View {
             Ok(())
         },
     ));
-    let mod_key: SharedString = if nsh_core::element::apple_keys() {
-        "⌘".into()
+    let shortcut = if nsh_core::element::apple_keys() {
+        "⌘I"
     } else {
-        "Ctrl".into()
+        "Ctrl+I"
     };
     let body = view()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
+        .gap(px(8.))
         .h(px(RESTING_HEIGHT))
-        .w(px(460.))
-        .max_w(px(480.))
-        .pr(px(8.))
-        .rounded(ely_nsh_base::tokens::radius::NONE)
+        .w(px(420.))
+        .max_w(px(460.))
+        .px(px(10.))
         .bg(crate::theme::nsh::card)
-        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .border(px(1.))
         .border_color(crate::theme::nsh::border)
         .hover(|v| v.bg(crate::theme::nsh::secondary))
         .cursor(Cursor::Pointer)
-        .child(cmd_prefix_cell(t, state.alan_busy))
+        .child(
+            text("⌖")
+                .flex_shrink_0()
+                .text_size(px(crate::theme::type_scale::PANEL_TITLE))
+                .text_color(move || {
+                    if busy {
+                        crate::theme::nsh::accent()
+                    } else {
+                        crate::theme::nsh::dim()
+                    }
+                }),
+        )
         .child(
             view()
                 .flex()
                 .flex_row()
                 .items_center()
-                .px(px(10.))
                 .min_w(px(0.))
                 .flex_1()
                 .overflow_hidden()
@@ -339,20 +316,16 @@ fn resting_bar(w: Window, state: &BarSnapshot) -> View {
                     text(state.cue.clone())
                         .truncate()
                         .min_w_0()
-                        .text_size(px(t.text_ui))
-                        .text_color(crate::theme::nsh::muted_foreground),
+                        .text_size(px(t.text_body))
+                        .text_color(crate::theme::nsh::dim),
                 ),
         )
         .child(
-            view()
+            text(shortcut)
                 .flex_shrink_0()
-                .pointer_events(nsh_core::PointerEvents::None)
-                .child(
-                    ely_nsh_base::kbd()
-                        .keys(vec![SharedString::from(format!("{mod_key}I"))])
-                        .variant(ely_nsh_base::KbdVariant::Outline)
-                        .size(ely_nsh_base::Size::Small),
-                ),
+                .font_family("monospace")
+                .text_size(px(t.text_micro))
+                .text_color(crate::theme::nsh::muted_foreground),
         );
 
     named(
@@ -368,11 +341,10 @@ fn expanded_bar(w: Window, state: &BarSnapshot) -> View {
     let mut shell = view()
         .flex()
         .flex_col()
-        .w(px(620.))
-        .max_w(px(680.))
-        .rounded(ely_nsh_base::tokens::radius::NONE)
+        .w(px(460.))
+        .max_w(px(560.))
         .bg(crate::theme::nsh::card)
-        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .border(px(1.))
         .border_color(crate::theme::nsh::border);
 
     if let Some(patch) = &state.patch {
@@ -390,6 +362,40 @@ fn expanded_bar(w: Window, state: &BarSnapshot) -> View {
     }
 
     pane(w, "agent_bar:expanded", shell)
+}
+
+#[derive(Clone, Copy)]
+enum ChipTone {
+    Neutral,
+    Added,
+    Accent,
+}
+
+fn delta_chip(t: crate::theme::Tokens, label: String, tone: ChipTone) -> View {
+    let bg = move || match tone {
+        ChipTone::Neutral => crate::theme::nsh::secondary(),
+        ChipTone::Added => crate::theme::nsh::secondary(),
+        ChipTone::Accent => crate::theme::nsh::accent_soft(),
+    };
+    let fg = move || match tone {
+        ChipTone::Neutral => crate::theme::nsh::dim(),
+        ChipTone::Added => crate::theme::nsh::ok(),
+        ChipTone::Accent => crate::theme::nsh::accent_ink(),
+    };
+    view().flex_shrink_0().px(px(6.)).py(px(2.)).bg(bg).child(
+        text(label)
+            .font_family("monospace")
+            .text_size(px(t.text_micro))
+            .text_color(fg),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum ActionTone {
+    Quiet,
+    Outline,
+    Primary,
+    Accent,
 }
 
 fn ghost_preview_strip(w: Window, patch: &PatchBarSnapshot) -> View {
@@ -413,66 +419,67 @@ fn ghost_preview_strip(w: Window, patch: &PatchBarSnapshot) -> View {
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.))
+        .gap(px(5.))
         .flex_wrap();
 
     if patch.added > 0 {
-        badges = badges.child(delta_badge(
+        badges = badges.child(delta_chip(
+            t,
             format!("+{} added", patch.added),
-            ely_nsh_base::BadgeVariant::Ink,
+            ChipTone::Added,
         ));
     }
     if patch.removed > 0 {
-        badges = badges.child(delta_badge(
+        badges = badges.child(delta_chip(
+            t,
             format!("-{} removed", patch.removed),
-            ely_nsh_base::BadgeVariant::Accent,
+            ChipTone::Accent,
         ));
     }
     if patch.modified > 0 {
-        badges = badges.child(delta_badge(
+        badges = badges.child(delta_chip(
+            t,
             format!("~{} modified", patch.modified),
-            ely_nsh_base::BadgeVariant::Outline,
+            ChipTone::Neutral,
         ));
     }
     if patch.added == 0 && patch.removed == 0 && patch.modified == 0 {
-        badges = badges.child(delta_badge(
-            "0 delta".to_owned(),
-            ely_nsh_base::BadgeVariant::Outline,
-        ));
+        badges = badges.child(delta_chip(t, "0 delta".to_owned(), ChipTone::Neutral));
     }
 
     let safety_label = if patch.drifted {
-        format!("{} drift · refresh required", patch.drift_count)
+        format!("{} drift · refresh", patch.drift_count)
     } else {
         "0 clashes · 1 undo".to_owned()
     };
-    badges = badges.child(delta_badge(
+    badges = badges.child(delta_chip(
+        t,
         safety_label,
         if patch.drifted {
-            ely_nsh_base::BadgeVariant::Accent
+            ChipTone::Accent
         } else {
-            ely_nsh_base::BadgeVariant::Outline
+            ChipTone::Neutral
         },
     ));
 
-    let reject_btn = swiss_action_button(
+    let reject_btn = bar_action_button(
         w,
         "agent_bar:patch_reject",
         "Reject",
         Some("Esc"),
-        ely_nsh_base::ButtonVariant::Quiet,
+        ActionTone::Quiet,
         false,
         move || {
             let _ = w.run("ui.patch_reject", json!({}));
         },
     );
 
-    let refine_btn = swiss_action_button(
+    let refine_btn = bar_action_button(
         w,
         "agent_bar:patch_refine",
         "Refine",
         None,
-        ely_nsh_base::ButtonVariant::Outline,
+        ActionTone::Outline,
         false,
         move || {
             w.workbench_event(|s| {
@@ -487,13 +494,23 @@ fn ghost_preview_strip(w: Window, patch: &PatchBarSnapshot) -> View {
     } else {
         "Ctrl+↵"
     };
-    let accept_btn = swiss_accept_button(w, patch.drifted, accept_key);
+    let accept_btn = bar_action_button(
+        w,
+        "agent_bar:patch_accept",
+        "Accept",
+        Some(accept_key),
+        ActionTone::Accent,
+        patch.drifted,
+        move || {
+            let _ = w.run("ui.patch_accept", json!({}));
+        },
+    );
 
     let actions = view()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.))
+        .gap(px(5.))
         .flex_shrink_0()
         .child(reject_btn)
         .child(refine_btn)
@@ -505,8 +522,8 @@ fn ghost_preview_strip(w: Window, patch: &PatchBarSnapshot) -> View {
         .gap(px(4.))
         .px(px(10.))
         .py(px(7.))
-        .bg(crate::theme::nsh::secondary)
-        .border_b(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .bg(crate::theme::nsh::muted)
+        .border_b(px(1.))
         .border_color(crate::theme::nsh::border)
         .child(
             view()
@@ -530,24 +547,16 @@ fn ghost_preview_strip(w: Window, patch: &PatchBarSnapshot) -> View {
     pane(w, "agent_bar:ghost_strip", strip)
 }
 
-fn delta_badge(label: String, variant: ely_nsh_base::BadgeVariant) -> View {
-    view().flex_shrink_0().child(
-        ely_nsh_base::badge()
-            .label(label)
-            .variant(variant)
-            .size(ely_nsh_base::Size::Default),
-    )
-}
-
-fn swiss_action_button(
+fn bar_action_button(
     w: Window,
     name: &'static str,
     label: &'static str,
     shortcut: Option<&'static str>,
-    variant: ely_nsh_base::ButtonVariant,
+    tone: ActionTone,
     disabled: bool,
     on_press: impl Fn() + Send + Sync + 'static,
 ) -> View {
+    let t = w.colors();
     let parts = use_button_parts(
         ButtonPartsConfig::new(format!("cadio.{name}"), label, move || {
             if !disabled {
@@ -557,49 +566,62 @@ fn swiss_action_button(
         })
         .disabled_fn(move || disabled),
     );
-    let display = match shortcut {
-        Some(k) => format!("{label}  {k}"),
-        None => label.to_owned(),
-    };
-    let control = ely_nsh_base::button()
-        .label(display)
-        .variant(variant)
-        .size(ely_nsh_base::Size::Small)
-        .disabled(disabled);
+    let mut btn = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.))
+        .h(px(24.))
+        .px(px(9.))
+        .flex_shrink_0()
+        .opacity(if disabled { 0.45_f32 } else { 1.0_f32 })
+        .cursor(if disabled {
+            Cursor::Default
+        } else {
+            Cursor::Pointer
+        })
+        .bg(move || match tone {
+            ActionTone::Quiet => AdaptiveColor::TRANSPARENT,
+            ActionTone::Outline => crate::theme::nsh::card(),
+            ActionTone::Primary => crate::theme::nsh::primary(),
+            ActionTone::Accent => crate::theme::nsh::accent(),
+        })
+        .style_when(matches!(tone, ActionTone::Outline), |v| {
+            v.border(px(1.)).border_color(crate::theme::nsh::border)
+        })
+        .hover(move |v| match tone {
+            ActionTone::Quiet | ActionTone::Outline => v.bg(crate::theme::nsh::secondary),
+            ActionTone::Primary | ActionTone::Accent => v,
+        })
+        .child(
+            text(label)
+                .text_size(px(t.text_caption))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || match tone {
+                    ActionTone::Quiet => crate::theme::nsh::dim(),
+                    ActionTone::Outline => crate::theme::nsh::foreground(),
+                    ActionTone::Primary => crate::theme::nsh::primary_foreground(),
+                    ActionTone::Accent => crate::theme::nsh::accent_foreground(),
+                }),
+        );
+    if let Some(key) = shortcut {
+        btn = btn.child(
+            text(key)
+                .font_family("monospace")
+                .text_size(px(t.text_micro))
+                .text_color(move || match tone {
+                    ActionTone::Accent => crate::theme::nsh::accent_foreground(),
+                    ActionTone::Primary => crate::theme::nsh::primary_foreground(),
+                    _ => crate::theme::nsh::muted_foreground(),
+                }),
+        );
+    }
     named(
         w,
         name.into(),
         Some("system.press".into()),
         Some(json!({"name": name})),
-        parts.bind_trigger(
-            view()
-                .flex_shrink_0()
-                .cursor(if disabled {
-                    Cursor::Default
-                } else {
-                    Cursor::Pointer
-                })
-                .child(
-                    view()
-                        .pointer_events(nsh_core::PointerEvents::None)
-                        .child(control),
-                ),
-        ),
-    )
-}
-
-/// Solid Signal Vermilion (`ButtonVariant::Accent`) Accept button built on `ely_nsh_base::button`.
-fn swiss_accept_button(w: Window, disabled: bool, shortcut: &'static str) -> View {
-    swiss_action_button(
-        w,
-        "agent_bar:patch_accept",
-        "Accept",
-        Some(shortcut),
-        ely_nsh_base::ButtonVariant::Accent,
-        disabled,
-        move || {
-            let _ = w.run("ui.patch_accept", json!({}));
-        },
+        parts.bind_trigger(btn),
     )
 }
 
@@ -622,14 +644,21 @@ fn refusal_strip(w: Window, refusal: &RefusalBarSnapshot) -> View {
         Some("system.press".into()),
         Some(json!({"name": "agent_bar:refusal_dismiss"})),
         dismiss_parts.bind_trigger(
-            view().flex_shrink_0().cursor(Cursor::Pointer).child(
-                view().pointer_events(nsh_core::PointerEvents::None).child(
-                    ely_nsh_base::button()
-                        .label("×")
-                        .variant(ely_nsh_base::ButtonVariant::Quiet)
-                        .size(ely_nsh_base::Size::Small),
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .w(px(20.))
+                .h(px(20.))
+                .flex_shrink_0()
+                .cursor(Cursor::Pointer)
+                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                .child(
+                    text("×")
+                        .text_size(px(t.text_lead))
+                        .text_color(crate::theme::nsh::dim),
                 ),
-            ),
         ),
     );
     pane(
@@ -643,9 +672,9 @@ fn refusal_strip(w: Window, refusal: &RefusalBarSnapshot) -> View {
             .gap(px(8.))
             .px(px(10.))
             .py(px(6.))
-            .bg(crate::theme::nsh::secondary)
-            .border_b(ely_nsh_base::tokens::stroke::HAIRLINE)
-            .border_color(crate::theme::nsh::destructive)
+            .bg(crate::theme::nsh::muted)
+            .border_b(px(1.))
+            .border_color(crate::theme::nsh::border)
             .child(
                 view()
                     .flex()
@@ -654,12 +683,7 @@ fn refusal_strip(w: Window, refusal: &RefusalBarSnapshot) -> View {
                     .gap(px(6.))
                     .flex_1()
                     .min_w(px(0.))
-                    .child(
-                        ely_nsh_base::badge()
-                            .label("REFUSED")
-                            .variant(ely_nsh_base::BadgeVariant::Accent)
-                            .size(ely_nsh_base::Size::Small),
-                    )
+                    .child(delta_chip(t, "Refused".to_owned(), ChipTone::Accent))
                     .child(
                         text(format!("{}: {}", refusal.command, refusal.reason))
                             .text_size(px(t.text_caption))
@@ -695,14 +719,14 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
     };
 
     let t = w.colors();
+    let busy = state.alan_busy;
     let field = input_parts
         .bind_input(
             input()
                 .flex_1()
                 .min_w(px(0.))
-                .h(px(28.))
-                .px(px(6.))
-                .rounded(ely_nsh_base::tokens::radius::NONE)
+                .h(px(26.))
+                .px(px(4.))
                 .value(move || draft.get())
                 .placeholder(placeholder_text)
                 .bg(crate::theme::nsh::card)
@@ -717,14 +741,11 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
         .flex_row()
         .items_center()
         .flex_shrink_0()
-        .max_w(px(210.))
-        .h(px(22.))
+        .max_w(px(180.))
+        .h(px(20.))
         .px(px(6.))
         .overflow_hidden()
-        .rounded(ely_nsh_base::tokens::radius::NONE)
         .bg(crate::theme::nsh::secondary)
-        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-        .border_color(crate::theme::nsh::border)
         .child(
             text(state.context_chip.clone())
                 .truncate()
@@ -739,9 +760,20 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
         .flex_row()
         .items_center()
         .gap(px(8.))
-        .h(px(44.))
-        .pr(px(8.))
-        .child(cmd_prefix_cell(t, state.alan_busy));
+        .h(px(36.))
+        .px(px(10.))
+        .child(
+            text("⌖")
+                .flex_shrink_0()
+                .text_size(px(crate::theme::type_scale::PANEL_TITLE))
+                .text_color(move || {
+                    if busy {
+                        crate::theme::nsh::accent()
+                    } else {
+                        crate::theme::nsh::dim()
+                    }
+                }),
+        );
 
     if state.selection.is_some() {
         row_view = row_view.child(pane(w, "agent_bar:context_badge", chip_view));
@@ -758,12 +790,12 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
     ));
 
     if state.alan_busy {
-        row_view = row_view.child(swiss_action_button(
+        row_view = row_view.child(bar_action_button(
             w,
             "agent_bar:stop",
             "Stop",
             None,
-            ely_nsh_base::ButtonVariant::Outline,
+            ActionTone::Outline,
             false,
             move || {
                 w.workbench_event(|s| {
@@ -773,9 +805,13 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
             },
         ));
     } else {
-        let run_parts = use_button_parts(ButtonPartsConfig::new(
-            "cadio.agent_bar:submit",
+        row_view = row_view.child(bar_action_button(
+            w,
+            "agent_bar:submit",
             "Run",
+            None,
+            ActionTone::Primary,
+            false,
             move || {
                 let text_val = draft.get_untracked();
                 w.workbench_event(|s| {
@@ -784,35 +820,18 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
                     }
                     Ok(())
                 });
-                Ok(())
             },
-        ));
-        row_view = row_view.child(named(
-            w,
-            "agent_bar:submit".into(),
-            Some("system.press".into()),
-            Some(json!({"name": "agent_bar:submit"})),
-            run_parts.bind_trigger(
-                view().flex_shrink_0().cursor(Cursor::Pointer).child(
-                    view().pointer_events(nsh_core::PointerEvents::None).child(
-                        ely_nsh_base::button()
-                            .label("RUN")
-                            .variant(ely_nsh_base::ButtonVariant::Accent)
-                            .size(ely_nsh_base::Size::Small),
-                    ),
-                ),
-            ),
         ));
     }
 
     if state.alan_can_undo && state.alan_rollback_steps > 0 {
         let steps = state.alan_rollback_steps;
-        row_view = row_view.child(swiss_action_button(
+        row_view = row_view.child(bar_action_button(
             w,
             "agent_bar:undo_alan",
             "Undo",
             None,
-            ely_nsh_base::ButtonVariant::Outline,
+            ActionTone::Outline,
             false,
             move || {
                 batch(|| {
@@ -846,14 +865,21 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
         Some("system.press".into()),
         Some(json!({"name": "agent_bar:close"})),
         close_parts.bind_trigger(
-            view().flex_shrink_0().cursor(Cursor::Pointer).child(
-                view().pointer_events(nsh_core::PointerEvents::None).child(
-                    ely_nsh_base::icon_button()
-                        .variant(ely_nsh_base::IconButtonVariant::Close)
-                        .label("Collapse Agent Bar")
-                        .size(ely_nsh_base::Size::Small),
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .w(px(22.))
+                .h(px(22.))
+                .flex_shrink_0()
+                .cursor(Cursor::Pointer)
+                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                .child(
+                    text("×")
+                        .text_size(px(t.text_lead))
+                        .text_color(crate::theme::nsh::dim),
                 ),
-            ),
         ),
     ));
 
@@ -868,7 +894,7 @@ fn alan_status_row(w: Window, state: &BarSnapshot) -> View {
         .gap(px(2.))
         .px(px(10.))
         .py(px(5.))
-        .border_t(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .border_t(px(1.))
         .border_color(crate::theme::nsh::border);
     if !state.alan_status.is_empty() {
         row = row.child(

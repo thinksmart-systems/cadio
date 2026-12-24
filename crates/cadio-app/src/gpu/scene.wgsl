@@ -749,7 +749,7 @@ fn vs_shadow(in: In) -> ShadowOut {
     return out;
 }
 
-// Wider 3x3 PCF kernel tuned for soft studio penumbras on the automatic ground shadow catcher.
+// Wide 5x5 Gaussian-weighted PCF kernel tuned for silky studio penumbras on the ground catcher.
 fn ground_shadow_pcf(world_pos: vec3<f32>, ground_n: vec3<f32>) -> f32 {
     if (uniforms.shadow_enabled == 0u) {
         return 1.0;
@@ -767,16 +767,21 @@ fn ground_shadow_pcf(world_pos: vec3<f32>, ground_n: vec3<f32>) -> f32 {
     }
     let dims = vec2<f32>(textureDimensions(shadow_map));
     let texel = 1.0 / max(dims, vec2<f32>(1.0));
-    let bias = max(0.0018 * (1.0 - nl), 0.0006);
+    let bias = max(0.0022 * (1.0 - nl), 0.0008);
     let cmp_z = clamp(ndc.z - bias, 0.0, 1.0);
     var vis = 0.0;
-    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-            let off = vec2<f32>(f32(dx), f32(dy)) * texel * 2.25;
-            vis += textureSampleCompare(shadow_map, shadow_sampler, uv + off, cmp_z);
+    var weight_sum = 0.0;
+    for (var dy: i32 = -2; dy <= 2; dy = dy + 1) {
+        for (var dx: i32 = -2; dx <= 2; dx = dx + 1) {
+            let fdx = f32(dx);
+            let fdy = f32(dy);
+            let w = exp(-(fdx * fdx + fdy * fdy) * 0.28);
+            let off = vec2<f32>(fdx, fdy) * texel * 3.4;
+            vis += w * textureSampleCompare(shadow_map, shadow_sampler, uv + off, cmp_z);
+            weight_sum += w;
         }
     }
-    return vis / 9.0;
+    return vis / max(weight_sum, 1e-4);
 }
 
 @fragment
@@ -786,16 +791,23 @@ fn fs_ground_shadow(in: ShadowOut) -> @location(0) vec4<f32> {
         if (radius >= 1.0) {
             discard;
         }
-        let edge_fade = 1.0 - smoothstep(0.58, 1.0, radius);
+        let is_light = (uniforms.studio_flags & 2u) != 0u;
+        let edge_fade = 1.0 - smoothstep(0.32, 0.92, radius);
         let ground_n = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), in.inner.z > 0.5);
         let pcf_occ = 1.0 - ground_shadow_pcf(in.world_pos, ground_n);
-        let contact_r = length(in.uv / max(in.inner.xy, vec2<f32>(0.15)));
-        let contact_ao = (1.0 - smoothstep(0.18, 1.15, contact_r));
-        let alpha = clamp((0.46 * pcf_occ + 0.24 * contact_ao * contact_ao) * edge_fade, 0.0, 0.62);
+        let contact_r = length(in.uv / max(in.inner.xy, vec2<f32>(0.22)));
+        let contact_ao = 1.0 - smoothstep(0.15, 1.25, contact_r);
+        let contact_soft = contact_ao * contact_ao;
+        let alpha = select(
+            clamp((0.15 * pcf_occ + 0.18 * contact_soft) * edge_fade, 0.0, 0.28),
+            clamp((0.08 * pcf_occ + 0.11 * contact_soft) * edge_fade, 0.0, 0.14),
+            is_light,
+        );
         if (alpha <= 1.0e-4) {
             discard;
         }
-        return vec4<f32>(0.003, 0.004, 0.006, alpha);
+        let tint = select(vec3<f32>(0.008, 0.009, 0.011), vec3<f32>(0.03, 0.03, 0.035), is_light);
+        return vec4<f32>(tint, alpha);
     }
     if (in.inner.z > 0.5) {
         // The transparent viewport is composited over the shell's dot grid.
