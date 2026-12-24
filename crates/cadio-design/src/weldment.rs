@@ -51,7 +51,6 @@ impl AsRef<str> for MemberRef {
 struct MemberEntry {
     id: String,
     params: WeldMemberParams,
-    bounding_radius: f64,
     at: Option<SourceLocation>,
 }
 
@@ -326,7 +325,6 @@ impl WeldmentBuilder {
         self.members.push(MemberEntry {
             id: id.clone(),
             params,
-            bounding_radius: profile.bounding_radius(),
             at,
         });
         MemberRef { id }
@@ -445,7 +443,6 @@ impl WeldmentBuilder {
         self.members.push(MemberEntry {
             id: id.clone(),
             params,
-            bounding_radius: leg_a.max(leg_b),
             at,
         });
         MemberRef { id }
@@ -543,7 +540,6 @@ impl WeldmentBuilder {
         self.members.push(MemberEntry {
             id: id.clone(),
             params,
-            bounding_radius: (hx * hx + hy * hy).sqrt(),
             at,
         });
         MemberRef { id }
@@ -586,81 +582,31 @@ fn apply_miter_stock_extensions(members: &mut [MemberEntry], trims: &[TrimEntry]
         if idx_a == idx_b {
             continue;
         }
-        let a_start = members[idx_a].params.start;
-        let a_end = members[idx_a].params.end;
-        let b_start = members[idx_b].params.start;
-        let b_end = members[idx_b].params.end;
-        let r_a = members[idx_a].bounding_radius;
-        let r_b = members[idx_b].bounding_radius;
 
-        // Identify which endpoint of A is closest to which endpoint of B.
-        let pairs = [
-            (true, true, dist3(a_start, b_start)),
-            (true, false, dist3(a_start, b_end)),
-            (false, true, dist3(a_end, b_start)),
-            (false, false, dist3(a_end, b_end)),
-        ];
-        let Some(&(a_is_start, b_is_start, gap)) = pairs.iter().min_by(|x, y| x.2.total_cmp(&y.2))
+        let Some(([a_is_start, a_is_end], pad_a, [b_is_start, b_is_end], pad_b)) =
+            cadio_kernel::weldment::required_miter_stock_extensions(
+                &members[idx_a].params,
+                &members[idx_b].params,
+            )
         else {
             continue;
         };
 
-        // Unit directions pointing AWAY from the shared miter corner along each member.
-        let dir_a = if a_is_start {
-            normalize3([
-                a_end[0] - a_start[0],
-                a_end[1] - a_start[1],
-                a_end[2] - a_start[2],
-            ])
-        } else {
-            normalize3([
-                a_start[0] - a_end[0],
-                a_start[1] - a_end[1],
-                a_start[2] - a_end[2],
-            ])
-        };
-        let dir_b = if b_is_start {
-            normalize3([
-                b_end[0] - b_start[0],
-                b_end[1] - b_start[1],
-                b_end[2] - b_start[2],
-            ])
-        } else {
-            normalize3([
-                b_start[0] - b_end[0],
-                b_start[1] - b_end[1],
-                b_start[2] - b_end[2],
-            ])
-        };
-
-        // Half-angle between `dir_a` and `dir_b`: the miter plane cuts each member at `half_angle`
-        // to its spine, requiring at least `r / tan(half_angle)` of raw stock past the corner.
-        // Clamp `tan(half_angle)` >= 0.05 (~2.86° half-angle) to guard near-parallel members.
-        let half_angle = 0.5 * dot3(dir_a, dir_b).clamp(-1.0, 1.0).acos();
-        let tan_half = half_angle.tan().max(0.05);
-        let pad_a = (r_a * 1.5 / tan_half + 0.5 * gap + 5.0).max(r_a * 2.0 + 5.0);
-        let pad_b = (r_b * 1.5 / tan_half + 0.5 * gap + 5.0).max(r_b * 2.0 + 5.0);
-
         if a_is_start {
             members[idx_a].params.extend_start_mm =
                 members[idx_a].params.extend_start_mm.max(pad_a);
-        } else {
+        }
+        if a_is_end {
             members[idx_a].params.extend_end_mm = members[idx_a].params.extend_end_mm.max(pad_a);
         }
         if b_is_start {
             members[idx_b].params.extend_start_mm =
                 members[idx_b].params.extend_start_mm.max(pad_b);
-        } else {
+        }
+        if b_is_end {
             members[idx_b].params.extend_end_mm = members[idx_b].params.extend_end_mm.max(pad_b);
         }
     }
-}
-
-fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let dx = a[0] - b[0];
-    let dy = a[1] - b[1];
-    let dz = a[2] - b[2];
-    (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {

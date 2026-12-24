@@ -11,9 +11,11 @@ use cadio_kernel::weldment::{
     trim_miter_pair_from_members,
 };
 use cadio_model::commands::{
-    CopeMemberParams, TrimMemberKind, TrimMemberParams, WELD_MEMBER, WeldMemberParams,
+    CopeMemberParams, TRIM_MEMBER, TrimMemberKind, TrimMemberParams, WELD_MEMBER, WeldMemberParams,
 };
-use cadio_model::{Body, Plane, Point2, Point3, Profile, Segment, Tolerance, Vector3, WeldCallout};
+use cadio_model::{
+    Body, Document, Plane, Point2, Point3, Profile, Segment, Tolerance, Vector3, WeldCallout,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +57,88 @@ pub struct StockTotal {
 pub struct CutListResult {
     pub items: Vec<CutListItem>,
     pub stock_totals: Vec<StockTotal>,
+}
+
+/// Pre-compute miter stock extensions across all `doc.trim_member` records in `document`
+/// before replay so multi-mitered members (e.g. mitered at both ends) receive their full
+/// required extensions up front when `doc.weld_member` executes, preserving all cuts.
+pub(super) fn precompute_miter_extensions(document: &mut Document) {
+    if !document.program.iter().any(|r| r.command == TRIM_MEMBER) {
+        return;
+    }
+    let mut member_indices: BTreeMap<String, usize> = BTreeMap::new();
+    let mut members: BTreeMap<usize, WeldMemberParams> = BTreeMap::new();
+    for (idx, rec) in document.program.iter().enumerate() {
+        if rec.command == WELD_MEMBER
+            && let Ok(params) = serde_json::from_value::<WeldMemberParams>(rec.params.clone())
+        {
+            member_indices.insert(rec.id.clone(), idx);
+            members.insert(idx, params);
+        }
+    }
+    if members.is_empty() {
+        return;
+    }
+
+    let mut changed = false;
+    for rec in &document.program {
+        if rec.command != TRIM_MEMBER {
+            continue;
+        }
+        let Ok(trim) = serde_json::from_value::<TrimMemberParams>(rec.params.clone()) else {
+            continue;
+        };
+        if trim.kind != TrimMemberKind::Miter
+            || (trim.plane_origin.is_some() && trim.plane_normal.is_some())
+        {
+            continue;
+        }
+        let Some(target_id) = trim.target.as_deref() else {
+            continue;
+        };
+        let Some(&idx_a) = member_indices.get(&trim.member) else {
+            continue;
+        };
+        let Some(&idx_b) = member_indices.get(target_id) else {
+            continue;
+        };
+        if idx_a == idx_b {
+            continue;
+        }
+        let Some(([a_s, a_e], pad_a, [b_s, b_e], pad_b)) =
+            required_miter_stock_extensions(&members[&idx_a], &members[&idx_b])
+        else {
+            continue;
+        };
+        if let Some(pa) = members.get_mut(&idx_a) {
+            if a_s && pad_a > pa.extend_start_mm + 1e-6 {
+                pa.extend_start_mm = pad_a;
+                changed = true;
+            }
+            if a_e && pad_a > pa.extend_end_mm + 1e-6 {
+                pa.extend_end_mm = pad_a;
+                changed = true;
+            }
+        }
+        if let Some(pb) = members.get_mut(&idx_b) {
+            if b_s && pad_b > pb.extend_start_mm + 1e-6 {
+                pb.extend_start_mm = pad_b;
+                changed = true;
+            }
+            if b_e && pad_b > pb.extend_end_mm + 1e-6 {
+                pb.extend_end_mm = pad_b;
+                changed = true;
+            }
+        }
+    }
+
+    if changed {
+        for (idx, params) in members {
+            if let Ok(val) = serde_json::to_value(params) {
+                document.program[idx].params = val;
+            }
+        }
+    }
 }
 
 /// Build the exact closed manifold B-Rep [`Body`] for a `doc.weld_member` recipe.
@@ -397,7 +481,7 @@ impl Session {
     /// Compute the deterministic structural cut list for all active linear weldment members.
     pub fn cut_list(&self) -> CutListResult {
         let tol = Tolerance::default();
-        let occ_counts = self.leaf_occurrence_counts();
+        let (occ_counts, referenced_defs) = self.leaf_occurrence_counts();
         type GroupKey = (String, i64, String, String, Option<String>);
         let mut grouped: BTreeMap<GroupKey, (usize, f64)> = BTreeMap::new();
         let mut stock_totals: BTreeMap<String, (f64, usize)> = BTreeMap::new();
@@ -412,6 +496,14 @@ impl Session {
             let Some(body) = feature.body.as_ref() else {
                 continue;
             };
+            let mult = if referenced_defs.contains(&feature.id) {
+                occ_counts.get(&feature.id).copied().unwrap_or(0).max(0) as usize
+            } else {
+                1
+            };
+            if mult == 0 {
+                continue;
+            }
             let spine = Vector3::new(
                 params.end[0] - params.start[0],
                 params.end[1] - params.start[1],
@@ -443,7 +535,6 @@ impl Session {
                 axis,
             );
 
-            let mult = occ_counts.get(&feature.id).copied().unwrap_or(1).max(1) as usize;
             let len_tenths = (meas.cut_length_mm * 10.0).round() as i64;
             let len_rounded = len_tenths as f64 / 10.0;
             let material = self.entity_materials().get(&feature.id).cloned();
@@ -549,7 +640,7 @@ impl Session {
             .collect();
 
         // Include weldment plates (gussets, end caps, base plates) in BOM independently of linear stock.
-        let occ_counts = self.leaf_occurrence_counts();
+        let (occ_counts, referenced_defs) = self.leaf_occurrence_counts();
         type PlateGroupKey = (String, String, Option<String>);
         let mut plate_groups: BTreeMap<PlateGroupKey, (usize, f64, f64)> = BTreeMap::new();
         for feature in self.computed_features().iter().filter(|f| !f.suppressed) {
@@ -562,7 +653,14 @@ impl Session {
             let Some(body) = feature.body.as_ref() else {
                 continue;
             };
-            let mult = occ_counts.get(&feature.id).copied().unwrap_or(1).max(1) as usize;
+            let mult = if referenced_defs.contains(&feature.id) {
+                occ_counts.get(&feature.id).copied().unwrap_or(0).max(0) as usize
+            } else {
+                1
+            };
+            if mult == 0 {
+                continue;
+            }
             let spec = effective_profile_spec(&params);
             let shape_sig = cadio_design::outline::custom_profile_spec(
                 params.circle_radius,

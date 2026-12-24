@@ -743,3 +743,105 @@ fn gussets_with_different_included_angles_stay_separate_bom_rows() {
     assert_eq!(gussets[0].quantity, 1);
     assert_eq!(gussets[1].quantity, 1);
 }
+
+#[test]
+fn resizing_two_ended_mitered_rail_preserves_both_miters() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+#[param(range = 30.0..250.0)]
+const TUBE_SIZE: f64 = 40.0;
+
+pub fn two_ended_miter() -> Weldment {
+    Weldment::build("two_ended_miter", |w| {
+        let sq = Profile::square_tube(TUBE_SIZE.mm(), 5.0.mm(), 0.0.mm());
+        let rail = w.member("rail", &sq, [0.0, 0.0, 0.0], [800.0, 0.0, 0.0]);
+        let left = w.member("left", &sq, [0.0, 0.0, 0.0], [0.0, 600.0, 0.0]);
+        let right = w.member("right", &sq, [800.0, 0.0, 0.0], [800.0, 600.0, 0.0]);
+        w.trim(&rail, &left, JointKind::Miter);
+        w.trim(&rail, &right, JointKind::Miter);
+    })
+}
+"#;
+
+    let mut doc = cadio_design::eval_rust_dsl(source)
+        .expect("eval two_ended_miter")
+        .document;
+    doc.parameters
+        .insert("TUBE_SIZE".to_owned(), "200".to_owned());
+    doc.resolve_bindings().expect("resolve TUBE_SIZE=200");
+
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let session = program::replay(&registry, &doc).expect("replay resized two-ended miter");
+    let cut = session.cut_list();
+
+    let rail = cut
+        .items
+        .iter()
+        .find(|i| (i.length_mm - 1000.0).abs() < 1.0)
+        .expect("200mm rail mitered at both ends should have 800 + 2*100 = 1000mm cut length");
+    assert_eq!(rail.profile, "SHS 200x200x5");
+    assert!(
+        rail.start_treatment.starts_with("miter(45.0deg")
+            && rail.end_treatment.starts_with("miter(45.0deg"),
+        "BOTH miters must be preserved after resize: {rail:?}"
+    );
+}
+
+#[test]
+fn suppressing_all_occurrences_of_weld_member_drops_quantity_to_zero() {
+    let w = Weldment::build("suppressed_occ_check", |w| {
+        let sq = Profile::square_tube(40.0.mm(), 3.0.mm(), 0.0.mm());
+        w.member("rail", &sq, [0.0, 0.0, 0.0], [300.0, 0.0, 0.0]);
+    });
+    let (registry, mut session, ui) = replay_weldment(&w);
+
+    let occ = registry
+        .call(
+            "doc.occurrence",
+            json!({
+                "definition": "suppressed_occ_check/rail",
+                "x": 0.0,
+                "y": 100.0,
+                "z": 0.0,
+                "quantity": 2
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("place occurrence");
+    let occ_id = occ.result["id"].as_str().expect("occ id").to_owned();
+
+    registry
+        .call(
+            "doc.set_suppressed",
+            json!({ "id": occ_id, "suppressed": true }),
+            &mut session,
+            &ui,
+        )
+        .expect("suppress occurrence");
+
+    let cut: CutListResult = serde_json::from_value(
+        registry
+            .call("observe.cut_list", json!({}), &mut session, &ui)
+            .expect("observe.cut_list")
+            .result,
+    )
+    .expect("decode CutListResult");
+    assert!(
+        cut.items.is_empty(),
+        "suppressing all occurrences must drop weld member from cut_list: {cut:?}"
+    );
+
+    let bom: Vec<BomRow> = serde_json::from_value(
+        registry
+            .call("observe.bom", json!({}), &mut session, &ui)
+            .expect("observe.bom")
+            .result,
+    )
+    .expect("decode BomRow list");
+    assert!(
+        bom.is_empty(),
+        "suppressing all occurrences must drop weld member from BOM: {bom:?}"
+    );
+}
