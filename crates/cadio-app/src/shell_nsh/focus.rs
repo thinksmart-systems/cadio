@@ -7,6 +7,8 @@ use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, RangePartsConfig, use_button_parts, use_number_field_parts};
 use serde_json::json;
 
+pub(in crate::shell_nsh) use super::focus_sketch::sketch_toolbar;
+
 /// Right-hand `Parameters` floating card width in Focus mode (points).
 pub(super) const DRAWER_WIDTH: f32 = 252.0;
 

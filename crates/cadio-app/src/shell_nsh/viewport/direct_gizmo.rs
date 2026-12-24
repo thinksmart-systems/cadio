@@ -137,6 +137,7 @@ pub(in crate::shell_nsh) struct DirectDrag {
 pub(in crate::shell_nsh) struct DirectGizmoState {
     pub drag: Option<DirectDrag>,
     pub hover: bool,
+    pub inline: Option<super::tag_input::DirectInlineEdit>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -792,20 +793,30 @@ pub(in crate::shell_nsh) fn primitives(wb: &Workbench) -> Vec<gpu::GizmoPrimitiv
     let Some(wpp) = m::world_per_px_at(cam, vp, origin) else {
         return Vec::new();
     };
-    let accent = crate::theme::tokens(wb.dark).accent;
-    let colour = gpu::linear(accent.r, accent.g, accent.b, 1.0);
+    let tokens = crate::theme::tokens(wb.dark);
     let active = wb.gizmo().direct.drag.is_some();
     let hovered = wb.gizmo().direct.hover;
+    let accent = if active || hovered {
+        m::lift_color(tokens.accent, tokens.on_accent, 0.22)
+    } else {
+        tokens.accent
+    };
+    let colour = gpu::linear(accent.r, accent.g, accent.b, 1.0);
     let center = [origin.x, origin.y, origin.z];
     let dir = [axis.x, axis.y, axis.z];
-    let shaft_radius = (if active || hovered { 2.5 } else { 2.0 }) * wpp;
-    let head_radius = (if active || hovered { 6.4 } else { 5.6 }) * wpp;
+    let shaft_radius = (if active || hovered { 2.8 } else { 2.0 }) * wpp;
+    let head_radius = (if active || hovered { 7.0 } else { 5.6 }) * wpp;
     let head_length = 14.0 * wpp;
+    let hub_radius = (if active || hovered {
+        HUB_PX * 1.25
+    } else {
+        HUB_PX
+    }) * wpp;
 
     let mut out = vec![gpu::GizmoPrimitive {
         kind: gpu::GizmoMeshKind::Hub {
             center,
-            radius: HUB_PX * wpp,
+            radius: hub_radius,
         },
         colour,
         active,
@@ -1063,11 +1074,12 @@ pub(in crate::shell_nsh) fn tag_overlay(
     camera_rev: Signal<u64>,
     bounds: Signal<[f32; 2]>,
 ) -> impl IntoElement {
+    let layout_state = state.clone();
     let layout = computed(move || {
         changed.get();
         camera_rev.get();
         let size = bounds.get();
-        let wb = state.borrow();
+        let wb = layout_state.borrow();
         let target = active_target(&wb)?;
         let vp = if size[0] > 0.0 && size[1] > 0.0 {
             Viewport::new(size[0], size[1])
@@ -1082,13 +1094,23 @@ pub(in crate::shell_nsh) fn tag_overlay(
             t.text_ui,
             t.text_micro,
         )?;
-        Some((geom, t.text_ui, t.text_micro))
+        let inline = wb.gizmo().direct.inline.clone();
+        Some((geom, t.text_ui, t.text_micro, inline))
     });
 
     dynamic(move || {
-        let Some((geom, text_ui, text_micro)) = layout.get() else {
+        let Some((geom, text_ui, text_micro, inline)) = layout.get() else {
             return view().pointer_events(PointerEvents::None);
         };
+        if let Some(edit) = inline {
+            return super::tag_input::direct_tag_inline_view(
+                state.clone(),
+                changed,
+                &geom,
+                text_ui,
+                edit,
+            );
+        }
         let mut container = view()
             .test_id("direct:leader_tag")
             .absolute()
@@ -1395,7 +1417,13 @@ impl Workbench {
             self.status = err.to_string();
             return Err(err);
         }
-        if !drag.moved || drag.current_delta.abs() < 1e-6 {
+        if !drag.moved {
+            if drag.dragged_from_tag {
+                self.open_direct_inline(drag.target);
+            }
+            return Ok(());
+        }
+        if drag.current_delta.abs() < 1e-6 {
             return Ok(());
         }
         let plan = match resolve_command(self.session(), &drag.target, drag.current_delta) {
@@ -1410,53 +1438,6 @@ impl Workbench {
             self.status = note;
         }
         Ok(())
-    }
-
-    pub(in crate::shell_nsh) fn viewport_gizmo_active(&self) -> bool {
-        self.joint_drag_active() || self.direct_drag_active()
-    }
-
-    pub(in crate::shell_nsh) fn begin_viewport_gizmo_at(&mut self, point: [f32; 2]) -> bool {
-        self.begin_joint_drag_at(point) || self.begin_direct_drag_at(point)
-    }
-
-    pub(in crate::shell_nsh) fn move_viewport_gizmo(
-        &mut self,
-        point: [f32; 2],
-        coarse: bool,
-    ) -> Result<(), CommandError> {
-        if self.joint_drag_active() {
-            self.move_joint_drag(point, coarse)
-        } else if self.direct_drag_active() {
-            self.move_direct_drag(point, coarse)
-        } else {
-            Ok(())
-        }
-    }
-
-    pub(in crate::shell_nsh) fn end_viewport_gizmo(&mut self) -> Result<(), CommandError> {
-        if self.joint_drag_active() {
-            self.end_joint_drag()
-        } else if self.direct_drag_active() {
-            self.end_direct_drag()
-        } else {
-            Ok(())
-        }
-    }
-
-    pub(in crate::shell_nsh) fn update_viewport_gizmo_hover(&mut self, point: [f32; 2]) -> bool {
-        self.update_joint_hover(point) | self.update_direct_hover(point)
-    }
-
-    pub(in crate::shell_nsh) fn leave_viewport_gizmo(&mut self) -> bool {
-        let changed =
-            self.clear_joint_hover() | self.clear_direct_hover() | self.viewport_gizmo_active();
-        if self.viewport_gizmo_active()
-            && let Err(err) = self.end_viewport_gizmo()
-        {
-            eprintln!("viewport gizmo leave: {err}");
-        }
-        changed
     }
 }
 

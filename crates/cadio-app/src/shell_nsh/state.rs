@@ -1472,20 +1472,7 @@ impl Workbench {
             if matches!(id, "select.face" | "select.at") {
                 self.typed_pick(policy)?;
             }
-            // Clear sticky GizmoMode::Move when transitioning to Face or Edge selection
-            // so direct push/pull and edge fillet/chamfer handles always appear cleanly.
-            let picks = self.session().view().selection().picks();
-            if !picks.is_empty()
-                && picks.iter().all(|p| {
-                    matches!(
-                        p.kind,
-                        cadio_viewer::PickKind::Face | cadio_viewer::PickKind::Edge
-                    )
-                })
-                && self.gizmo().mode == crate::manipulator::GizmoMode::Move
-            {
-                self.gizmo_mut().mode = crate::manipulator::GizmoMode::Dimension;
-            }
+            self.sync_gizmo_selection();
             self.sync_typed_selection(policy)?;
             self.sync_task_slot();
         }

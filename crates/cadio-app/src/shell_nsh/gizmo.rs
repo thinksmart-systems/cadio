@@ -1,11 +1,12 @@
 //! A small hit target follows each 3D handle. The full rotation tube also receives hits in the viewport.
 use super::{
-    controls::{Window, button, pane},
+    controls::{Window, pane},
     state::Workbench,
+    viewport::tag_input::{TagInputSpec, inline_tag_input},
 };
 use crate::manipulator as m;
 use cadio_viewer::Point2;
-use nsh_core::{element::input, prelude::*};
+use nsh_core::prelude::*;
 use serde_json::json;
 
 pub(super) fn paint(mut p: Painter, s: &Workbench) -> Painter {
@@ -400,56 +401,74 @@ pub(super) fn overlay(w: Window) -> View {
                 .map(|p| p.1.clone())
                 .unwrap_or_default()
         });
-        let at = computed(move || {
-            if target.with(|name| name == "gizmo:radius")
-                && let Some((_, end)) = leader.get()
-            {
-                return Point2::new(end.x - 50., end.y);
-            }
-            projects
-                .get()
+        let (pos, width, height, min, max, step, initial_value) = w.read(|s| {
+            let is_bore = target.with(|n| n == "gizmo:radius");
+            let pos = if is_bore && let Some((_, end)) = leader.get() {
+                Point2::new(end.x - 37.5, end.y - 13.)
+            } else {
+                let tip = projects
+                    .get()
+                    .into_iter()
+                    .find(|p| p.handle.name == target.with(|s| s.clone()))
+                    .map(|p| p.tip)
+                    .unwrap_or(Point2::new(50., 50.));
+                Point2::new(tip.x + 12., tip.y - 12.)
+            };
+            let (min, max, init) = s
+                .current_handles()
                 .into_iter()
-                .find(|p| p.handle.name == target.with(|s| s.clone()))
-                .map(|p| p.tip)
-                .unwrap_or(Point2::new(50., 50.))
+                .find(|h| target.with(|n| n == &h.name))
+                .map(|h| {
+                    let scale = f64::from(h.input_scale());
+                    (
+                        f64::from(h.row.min) * scale,
+                        f64::from(h.row.max) * scale,
+                        f64::from(h.row.value) * scale,
+                    )
+                })
+                .unwrap_or((-500.0, 500.0, value.trim().parse::<f64>().unwrap_or(0.0)));
+            (
+                pos,
+                if is_bore { 82. } else { 96. },
+                if is_bore { 26. } else { 24. },
+                min,
+                max,
+                0.5,
+                init,
+            )
         });
         pane(
             w,
             "gizmo:inline_input",
-            view()
-                .absolute()
-                .left(move || px(at.get().x + 12.))
-                .top(move || px(at.get().y - 12.))
-                .h(px(30.))
-                .w(px(105.))
-                .flex()
-                .flex_row()
-                .bg(color!(t, card))
-                .child(
-                    input()
-                        .test_id("gizmo:numeric_value")
-                        .flex_1()
-                        .h_full()
-                        .auto_focus(true)
-                        .default_value(value)
-                        .on_change(move |v: &str| {
-                            w.workbench_event(|s| {
-                                s.type_gizmo(v);
-                                Ok(())
-                            })
-                        })
-                        .on_submit(move |v: &str| {
-                            if let Ok(val) = v.trim().parse::<f64>()
-                                && val.is_finite()
-                            {
-                                let _ = w.run(
-                                    "ui.gizmo_set",
-                                    json!({"handle":target.with(|s|s.clone()),"value":w.read(|s|target.with(|n|s.inline_gizmo_value(n,val)))}),
-                                );
-                            }
-                        }),
-                )
-                .child(button(w, "gizmo:cancel", "×", "ui.escape", json!({}))),
+            inline_tag_input(
+                TagInputSpec {
+                    sdk_id: "cadio.gizmo:leader_tag".into(),
+                    label: "Gizmo dimension".into(),
+                    test_id: "gizmo:numeric_value",
+                    pos,
+                    width,
+                    height,
+                    text_size: t.text_ui,
+                    initial_value,
+                    initial_text: value,
+                    min,
+                    max,
+                    step,
+                },
+                move |v| {
+                    w.workbench_event(|s| {
+                        s.type_gizmo(v);
+                        Ok(())
+                    });
+                },
+                move |val| {
+                    let scaled = w.read(|s| target.with(|n| s.inline_gizmo_value(n, val)));
+                    w.run(
+                        "ui.gizmo_set",
+                        json!({"handle": target.with(|s| s.clone()), "value": scaled}),
+                    )
+                },
+            ),
         )
     });
     view()

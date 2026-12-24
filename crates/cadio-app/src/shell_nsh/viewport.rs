@@ -30,6 +30,7 @@ mod diagnostics;
 mod direct_callout;
 pub(in crate::shell_nsh) mod direct_gizmo;
 pub(in crate::shell_nsh) mod joint_gizmo;
+pub(in crate::shell_nsh) mod tag_input;
 use diagnostics::{
     Diagnostics, FrameBudgetRecorder, MeshLodKey, geometry_caption, patch_tint, software_model,
     source_tint,

@@ -182,8 +182,7 @@ pub(crate) fn ring_perimeter_dir(camera: &CameraState, origin: Vec3, axis: Vec3)
     if let Some(dir) = in_plane.normalize() {
         return dir;
     }
-    let yaw = camera.yaw();
-    let cam_right = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
+    let (_, cam_right, _) = camera.basis();
     let right_in_plane = cam_right - a * cam_right.dot(a);
     right_in_plane
         .normalize()
@@ -258,7 +257,8 @@ pub(crate) fn axis_param_under_screen(
     let w0 = origin - r0;
     let b = a.dot(rd);
     let denom = 1.0 - b * b;
-    if denom.abs() <= 1e-3 {
+    // Guard near-axial camera rays (<= ~11.5 deg) where ray-line closest point amplifies noise.
+    if denom.abs() <= 0.04 {
         return None;
     }
     let e = rd.dot(w0);
@@ -355,7 +355,12 @@ pub(crate) fn primitives(
         };
         let is_active = active_name == Some(handle.name.as_str());
         let is_hovered = hovered_name == Some(handle.name.as_str());
-        let c = handle.color.resolve(tokens);
+        let base = handle.color.resolve(tokens);
+        let c = if is_active || is_hovered {
+            lift_color(base, tokens.on_accent, 0.22)
+        } else {
+            base
+        };
         let colour = crate::gpu::linear(c.r, c.g, c.b, c.a);
 
         if handle.is_rotate {
@@ -390,9 +395,9 @@ pub(crate) fn primitives(
                     origin: [handle.origin.x, handle.origin.y, handle.origin.z],
                     axis: [handle.axis.x, handle.axis.y, handle.axis.z],
                     length: MOVE_ARROW_PX * wpp,
-                    shaft_radius: (if is_active || is_hovered { 2.4 } else { 2.0 }) * wpp,
+                    shaft_radius: (if is_active || is_hovered { 2.8 } else { 2.0 }) * wpp,
                     head_length: 15.0 * wpp,
-                    head_radius: (if is_active || is_hovered { 6.6 } else { 5.8 }) * wpp,
+                    head_radius: (if is_active || is_hovered { 7.0 } else { 5.8 }) * wpp,
                     anchor_radius: 0.0,
                 },
                 colour,
@@ -405,9 +410,9 @@ pub(crate) fn primitives(
                     origin: [handle.origin.x, handle.origin.y, handle.origin.z],
                     axis: [handle.axis.x, handle.axis.y, handle.axis.z],
                     length: DIM_ARROW_PX * wpp,
-                    shaft_radius: (if is_active || is_hovered { 2.2 } else { 1.8 }) * wpp,
+                    shaft_radius: (if is_active || is_hovered { 2.6 } else { 1.8 }) * wpp,
                     head_length: 14.0 * wpp,
-                    head_radius: (if is_active || is_hovered { 6.2 } else { 5.4 }) * wpp,
+                    head_radius: (if is_active || is_hovered { 6.6 } else { 5.4 }) * wpp,
                     anchor_radius: 3.2 * wpp,
                 },
                 colour,
@@ -468,6 +473,34 @@ pub(crate) fn ring_under(
     }
     near_hits.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
     near_hits.into_iter().next().map(|(_, _, h)| h)
+}
+
+/// Hit-test linear Move/Dimension arrow shafts in screen space for crisp hover feedback.
+pub(crate) fn arrow_under(
+    handles: Vec<GizmoHandle>,
+    camera: &CameraState,
+    viewport: Viewport,
+    screen: Point2,
+) -> Option<GizmoHandle> {
+    const ARROW_HIT_PX: f32 = 9.0;
+    let mut best: Option<(f32, f32, GizmoHandle)> = None;
+    for handle in handles {
+        if handle.is_rotate || handle.is_bore() {
+            continue;
+        }
+        let Some(proj) = project_handle(handle.clone(), camera, viewport) else {
+            continue;
+        };
+        let (dist, _) = dist_point_to_seg_2d(screen, proj.start, proj.tip);
+        if dist <= ARROW_HIT_PX
+            && best
+                .as_ref()
+                .is_none_or(|(bd, bdepth, _)| dist < *bd || (dist == *bd && proj.depth < *bdepth))
+        {
+            best = Some((dist, proj.depth, handle));
+        }
+    }
+    best.map(|(_, _, h)| h)
 }
 
 pub(crate) fn begin_drag(

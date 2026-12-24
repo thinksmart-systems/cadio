@@ -322,7 +322,7 @@ impl Workbench {
         name: &str,
     ) -> Option<Result<CallOutcome, CommandError>> {
         let d = self.tabs[self.active].sketch.as_mut()?;
-        if name == "sketch:auto_constrain" {
+        if matches!(name, "sketch:auto_constrain" | "focus:sketch:constraint") {
             self.sketch_auto_constrain = !self.sketch_auto_constrain;
             d.auto_constrain = self.sketch_auto_constrain;
             return Some(Ok(done(json!({"enabled":d.auto_constrain}))));

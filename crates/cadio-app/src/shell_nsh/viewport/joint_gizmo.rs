@@ -80,6 +80,7 @@ pub(in crate::shell_nsh) struct JointDrag {
 pub(in crate::shell_nsh) struct JointGizmoState {
     pub drag: Option<JointDrag>,
     pub hover: bool,
+    pub inline: Option<super::tag_input::JointInlineEdit>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -306,18 +307,28 @@ pub(in crate::shell_nsh) fn primitives(wb: &Workbench) -> Vec<gpu::GizmoPrimitiv
     let Some(wpp) = m::world_per_px_at(cam, vp, joint.origin) else {
         return Vec::new();
     };
-    let accent = crate::theme::tokens(wb.dark).accent;
-    let colour = gpu::linear(accent.r, accent.g, accent.b, 1.0);
+    let tokens = crate::theme::tokens(wb.dark);
     let drag = wb.gizmo().joint.drag.as_ref();
     let active = drag.is_some();
     let hovered = wb.gizmo().joint.hover;
+    let accent = if active || hovered {
+        m::lift_color(tokens.accent, tokens.on_accent, 0.22)
+    } else {
+        tokens.accent
+    };
+    let colour = gpu::linear(accent.r, accent.g, accent.b, 1.0);
     let center = [joint.origin.x, joint.origin.y, joint.origin.z];
     let axis = [joint.axis.x, joint.axis.y, joint.axis.z];
+    let hub_radius = (if active || hovered {
+        JOINT_HUB_PX * 1.25
+    } else {
+        JOINT_HUB_PX
+    }) * wpp;
 
     let mut out = vec![gpu::GizmoPrimitive {
         kind: gpu::GizmoMeshKind::Hub {
             center,
-            radius: JOINT_HUB_PX * wpp,
+            radius: hub_radius,
         },
         colour,
         active,
@@ -369,7 +380,7 @@ pub(in crate::shell_nsh) fn primitives(wb: &Workbench) -> Vec<gpu::GizmoPrimitiv
                         center,
                         axis,
                         major_radius: JOINT_RING_RADIUS_PX * wpp,
-                        tube_radius: (if active || hovered { 2.2 } else { 1.6 }) * wpp,
+                        tube_radius: (if active || hovered { 2.6 } else { 1.6 }) * wpp,
                         sweep,
                     },
                     colour,
@@ -379,8 +390,8 @@ pub(in crate::shell_nsh) fn primitives(wb: &Workbench) -> Vec<gpu::GizmoPrimitiv
             }
         }
         JointKind::Slider => {
-            let shaft_radius = (if active || hovered { 2.5 } else { 2.0 }) * wpp;
-            let head_radius = (if active || hovered { 6.4 } else { 5.6 }) * wpp;
+            let shaft_radius = (if active || hovered { 2.8 } else { 2.0 }) * wpp;
+            let head_radius = (if active || hovered { 7.0 } else { 5.6 }) * wpp;
             let head_length = 14.0 * wpp;
             let length = JOINT_ARROW_PX * wpp;
             for sign in [1.0_f32, -1.0_f32] {
@@ -634,11 +645,12 @@ pub(in crate::shell_nsh) fn tag_overlay(
     camera_rev: Signal<u64>,
     bounds: Signal<[f32; 2]>,
 ) -> impl IntoElement {
+    let layout_state = state.clone();
     let layout = computed(move || {
         changed.get();
         camera_rev.get();
         let size = bounds.get();
-        let wb = state.borrow();
+        let wb = layout_state.borrow();
         let joint = active_joint(&wb)?;
         let vp = if size[0] > 0.0 && size[1] > 0.0 {
             Viewport::new(size[0], size[1])
@@ -647,13 +659,48 @@ pub(in crate::shell_nsh) fn tag_overlay(
         };
         let t = crate::theme::tokens(wb.dark);
         let geom = leader_geometry(&joint, wb.session().view().camera(), vp, t.text_ui)?;
-        Some((geom, t.text_ui))
+        let inline = wb.gizmo().joint.inline.clone();
+        Some((geom, t.text_ui, inline))
     });
 
     dynamic(move || {
-        let Some((geom, text_ui)) = layout.get() else {
+        let Some((geom, text_ui, inline)) = layout.get() else {
             return view().pointer_events(PointerEvents::None);
         };
+        if let Some(edit) = inline {
+            let (min, max) = edit.joint.bounds.unwrap_or(match edit.joint.kind {
+                JointKind::Revolute => (-3600.0, 3600.0),
+                JointKind::Slider => (-500.0, 500.0),
+            });
+            let step = match edit.joint.kind {
+                JointKind::Revolute => 1.0,
+                JointKind::Slider => 0.5,
+            };
+            let saved_change = stored(state.clone());
+            let saved_commit = stored(state.clone());
+            return super::tag_input::inline_tag_input(
+                super::tag_input::TagInputSpec {
+                    sdk_id: "cadio.joint:leader_tag".into(),
+                    label: "Joint value".into(),
+                    test_id: "joint:inline_input",
+                    pos: geom.tag_pos,
+                    width: geom.tag_size[0],
+                    height: geom.tag_size[1],
+                    text_size: text_ui,
+                    initial_value: edit.joint.value,
+                    initial_text: edit.text,
+                    min,
+                    max,
+                    step,
+                },
+                move |raw| saved_change.with(|s| s.borrow_mut().type_joint_inline(raw)),
+                move |val| {
+                    let res = saved_commit.with(|s| s.borrow_mut().commit_joint_inline(val));
+                    changed.update(|n| *n = n.wrapping_add(1));
+                    res.map_err(|e| e.to_string())
+                },
+            );
+        }
         view()
             .test_id("joint:leader_tag")
             .absolute()
@@ -759,9 +806,43 @@ pub(in crate::shell_nsh) fn project_drag_value(
                 drag.prev_rad = Some(now);
                 drag.start_value + f64::from(drag.unwrapped_delta_rad.to_degrees())
             } else {
-                // Edge-on camera or direct tag scrub: horizontal screen drag maps smoothly to degrees.
-                let dx = f64::from(screen.x - drag.start_screen.x);
-                drag.start_value + dx * 0.5
+                // Edge-on camera or direct tag scrub: project along the rendered tangent arrow
+                // when dragging the handle, or horizontal screen drag when scrubbing the tag.
+                let dx = screen.x - drag.start_screen.x;
+                let dy = screen.y - drag.start_screen.y;
+                let along_px = if !drag.dragged_from_tag
+                    && let Some(wpp) = m::world_per_px_at(cam, vp, drag.joint.origin)
+                {
+                    let view_dir = cam
+                        .view_from(drag.joint.origin)
+                        .normalize()
+                        .unwrap_or(cam.basis().0 * -1.0);
+                    let tangent = drag
+                        .joint
+                        .axis
+                        .cross(view_dir)
+                        .normalize()
+                        .unwrap_or_else(|| cam.basis().1);
+                    let len = (JOINT_RING_RADIUS_PX * 0.72) * wpp;
+                    if let (Some(p0), Some(p1)) = (
+                        cam.project(drag.joint.origin, vp),
+                        cam.project(drag.joint.origin + tangent * len, vp),
+                    ) {
+                        let tx = p1.screen.x - p0.screen.x;
+                        let ty = p1.screen.y - p0.screen.y;
+                        let tlen = tx.hypot(ty);
+                        if tlen > 1e-3 {
+                            (dx * tx + dy * ty) / tlen
+                        } else {
+                            dx
+                        }
+                    } else {
+                        dx
+                    }
+                } else {
+                    dx
+                };
+                drag.start_value + f64::from(along_px) * 0.5
             }
         }
         JointKind::Slider => {
@@ -830,7 +911,7 @@ pub(in crate::shell_nsh) fn project_drag_value(
     Some(clean_zero_f64(final_val))
 }
 
-fn apply_motion_value(
+pub(super) fn apply_motion_value(
     wb: &mut Workbench,
     target: &JointDriveTarget,
     value: f64,
@@ -978,6 +1059,8 @@ impl Workbench {
                 .sync_motion_param_to_authored_source(param_name, drag.current_value);
             self.session_mut().end_edit();
             self.finish_fast_motion_edit(true);
+        } else if drag.dragged_from_tag && !drag.moved {
+            self.open_joint_inline(drag.joint);
         }
         Ok(())
     }
