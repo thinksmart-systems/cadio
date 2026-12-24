@@ -764,6 +764,8 @@ pub struct LintResult {
     pub components: Vec<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mated_with_air_gap: Vec<[String; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mated_unverified: Vec<[String; 2]>,
 }
 
 fn compile_session_facts(session: &Session, id: Option<&str>) -> Result<FactsResult, CommandError> {
@@ -1303,6 +1305,17 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
                 value: None,
             });
         }
+        for [a, b] in &connectivity.mated_unverified {
+            findings.push(LintFinding {
+                code: "mated_unverified".to_owned(),
+                severity: "error".to_owned(),
+                message: format!(
+                    "cannot verify physical contact between mated bodies `{a}` and `{b}`"
+                ),
+                bodies: vec![a.clone(), b.clone()],
+                value: None,
+            });
+        }
     }
     let clean = findings.is_empty();
     let include_contacts = !clean || params.include_contacts == Some(true);
@@ -1330,6 +1343,11 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         },
         mated_with_air_gap: if include_connectivity {
             connectivity.mated_with_air_gap
+        } else {
+            Vec::new()
+        },
+        mated_unverified: if include_connectivity {
+            connectivity.mated_unverified
         } else {
             Vec::new()
         },
