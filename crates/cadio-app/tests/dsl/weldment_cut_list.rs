@@ -559,3 +559,187 @@ fn weldment_plates_appear_in_bom_while_excluded_from_linear_cut_list_stock() {
         "base_plate must appear in observe.bom: {bom:?}"
     );
 }
+
+#[test]
+fn resizing_parameterized_mitered_tube_recomputes_extension_and_produces_clean_miter() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+#[param(range = 30.0..250.0)]
+const TUBE_SIZE: f64 = 40.0;
+
+pub fn miter_resize() -> Weldment {
+    Weldment::build("miter_resize", |w| {
+        let sq = Profile::square_tube(TUBE_SIZE.mm(), 5.0.mm(), 0.0.mm());
+        let a = w.member("a", &sq, [0.0, 0.0, 0.0], [600.0, 0.0, 0.0]);
+        let b = w.member("b", &sq, [0.0, 0.0, 0.0], [0.0, 600.0, 0.0]);
+        w.trim(&a, &b, JointKind::Miter);
+    })
+}
+"#;
+
+    let mut doc = cadio_design::eval_rust_dsl(source)
+        .expect("eval miter_resize")
+        .document;
+    doc.parameters
+        .insert("TUBE_SIZE".to_owned(), "200".to_owned());
+    doc.resolve_bindings().expect("resolve TUBE_SIZE=200");
+
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let session = program::replay(&registry, &doc).expect("replay resized mitered weldment");
+    let cut = session.cut_list();
+    assert_eq!(cut.items.len(), 1);
+    assert_eq!(cut.items[0].profile, "SHS 200x200x5");
+    assert_eq!(cut.items[0].quantity, 2);
+    // 600mm centerline + 100mm half-width on outer corner = 700mm clean 45-deg miter!
+    assert!(
+        (cut.items[0].length_mm - 700.0).abs() < 1.0,
+        "expected 700mm clean miter length for 200mm tube, got {:?}",
+        cut.items[0]
+    );
+    assert!(
+        cut.items[0].start_treatment.starts_with("miter(45.0deg")
+            || cut.items[0].end_treatment.starts_with("miter(45.0deg"),
+        "expected clean 45-deg miter after resize: {:?}",
+        cut.items[0]
+    );
+}
+
+#[test]
+fn placed_occurrences_multiply_cut_list_and_bom_without_duplicates() {
+    let w = Weldment::build("occ_weldment", |w| {
+        let sq = Profile::square_tube(40.0.mm(), 3.0.mm(), 0.0.mm());
+        w.member("rail", &sq, [0.0, 0.0, 0.0], [300.0, 0.0, 0.0]);
+    });
+    let (registry, mut session, ui) = replay_weldment(&w);
+
+    registry
+        .call(
+            "doc.occurrence",
+            json!({
+                "definition": "occ_weldment/rail",
+                "x": 0.0,
+                "y": 100.0,
+                "z": 0.0,
+                "quantity": 4
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("place occurrence");
+
+    let cut: CutListResult = serde_json::from_value(
+        registry
+            .call("observe.cut_list", json!({}), &mut session, &ui)
+            .expect("observe.cut_list")
+            .result,
+    )
+    .expect("decode CutListResult");
+    assert_eq!(cut.items.len(), 1);
+    assert_eq!(cut.items[0].quantity, 4);
+    assert_eq!(cut.stock_totals[0].count, 4);
+    assert!((cut.stock_totals[0].total_length_mm - 1200.0).abs() < 1.0);
+
+    let bom: Vec<BomRow> = serde_json::from_value(
+        registry
+            .call("observe.bom", json!({}), &mut session, &ui)
+            .expect("observe.bom")
+            .result,
+    )
+    .expect("decode BomRow list");
+    assert_eq!(
+        bom.len(),
+        1,
+        "weld member with placed occurrences must emit one BOM row without duplicates: {bom:?}"
+    );
+    assert_eq!(bom[0].quantity, 4);
+    assert_eq!(bom[0].profile.as_deref(), Some("SHS 40x40x3"));
+}
+
+#[test]
+fn material_presets_use_accurate_densities_in_cut_list() {
+    let w = Weldment::build("density_check", |w| {
+        let bar = Profile::circle(10.0.mm());
+        w.material(Material::BrushedAluminum);
+        w.member("alu_bar", &bar, [0.0, 0.0, 0.0], [100.0, 0.0, 0.0]);
+        let steel_bar = w.member("steel_bar", &bar, [0.0, 50.0, 0.0], [100.0, 50.0, 0.0]);
+        w.set_material(&steel_bar, Material::KnurledSteel);
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+    let cut: CutListResult = serde_json::from_value(
+        registry
+            .call("observe.cut_list", json!({}), &mut session, &ui)
+            .expect("observe.cut_list")
+            .result,
+    )
+    .expect("decode CutListResult");
+
+    let alu = cut
+        .items
+        .iter()
+        .find(|i| i.material.as_deref() == Some("brushed_aluminum"))
+        .expect("brushed_aluminum row");
+    let steel = cut
+        .items
+        .iter()
+        .find(|i| i.material.as_deref() == Some("knurled_steel"))
+        .expect("knurled_steel row");
+    // Volume = pi * 10^2 * 100 ≈ 31,415.9 mm^3 -> Alu ≈ 84.8 g, Steel ≈ 246.6 g
+    assert!(
+        (alu.mass_g - 84.8).abs() < 2.0,
+        "brushed_aluminum must use 2.70 g/cm^3 density, got {}g",
+        alu.mass_g
+    );
+    assert!(
+        (steel.mass_g - 246.6).abs() < 3.0,
+        "knurled_steel must use 7.85 g/cm^3 density, got {}g",
+        steel.mass_g
+    );
+}
+
+#[test]
+fn gussets_with_different_included_angles_stay_separate_bom_rows() {
+    let w = Weldment::build("gusset_angle_check", |w| {
+        w.gusset(
+            "g90",
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            50.0.mm(),
+            50.0.mm(),
+            6.0.mm(),
+        );
+        let a60 = 60.0_f64.to_radians();
+        w.gusset(
+            "g60",
+            [100.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [a60.cos(), a60.sin(), 0.0],
+            50.0.mm(),
+            50.0.mm(),
+            6.0.mm(),
+        );
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+    let bom: Vec<BomRow> = serde_json::from_value(
+        registry
+            .call("observe.bom", json!({}), &mut session, &ui)
+            .expect("observe.bom")
+            .result,
+    )
+    .expect("decode BomRow list");
+
+    let gussets: Vec<_> = bom
+        .iter()
+        .filter(|r| r.profile.as_deref() == Some("GUSSET 50x50x6"))
+        .collect();
+    assert_eq!(
+        gussets.len(),
+        2,
+        "90-deg and 60-deg GUSSET 50x50x6 must stay separate BOM rows: {gussets:?}"
+    );
+    assert_eq!(gussets[0].quantity, 1);
+    assert_eq!(gussets[1].quantity, 1);
+}

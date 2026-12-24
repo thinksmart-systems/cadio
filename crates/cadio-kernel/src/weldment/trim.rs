@@ -79,6 +79,55 @@ pub fn trim_miter_pair(
     Ok((trimmed_a, trimmed_b))
 }
 
+/// Compute the required raw stock extensions `(extend_a_start, extend_a_end, extend_b_start, extend_b_end)`
+/// for two mating structural members meeting at a miter corner, derived from their cross-section
+/// bounding radii and the joint half-angle.
+pub fn required_miter_stock_extensions(
+    a: &WeldMemberParams,
+    b: &WeldMemberParams,
+) -> Option<([bool; 2], f64, [bool; 2], f64)> {
+    let a0 = Point3::new(a.start[0], a.start[1], a.start[2]);
+    let a1 = Point3::new(a.end[0], a.end[1], a.end[2]);
+    let b0 = Point3::new(b.start[0], b.start[1], b.start[2]);
+    let b1 = Point3::new(b.end[0], b.end[1], b.end[2]);
+
+    let pairs = [
+        (true, true, a0, a1, b0, b1, a0.distance(b0)),
+        (true, false, a0, a1, b1, b0, a0.distance(b1)),
+        (false, true, a1, a0, b0, b1, a1.distance(b0)),
+        (false, false, a1, a0, b1, b0, a1.distance(b1)),
+    ];
+    let &(a_is_start, b_is_start, _a_near, a_far, _b_near, b_far, gap) =
+        pairs.iter().min_by(|x, y| x.6.total_cmp(&y.6))?;
+
+    let dir_a = (Vector3::from(a_far) - Vector3::from(_a_near)).normalized()?;
+    let dir_b = (Vector3::from(b_far) - Vector3::from(_b_near)).normalized()?;
+    let half_angle = 0.5 * dir_a.dot(dir_b).clamp(-1.0, 1.0).acos();
+    let tan_half = half_angle.tan().max(0.05);
+
+    let r_a = member_bounding_radius(a);
+    let r_b = member_bounding_radius(b);
+    let pad_a = (r_a * 1.5 / tan_half + 0.5 * gap + 5.0).max(r_a * 2.0 + 5.0);
+    let pad_b = (r_b * 1.5 / tan_half + 0.5 * gap + 5.0).max(r_b * 2.0 + 5.0);
+
+    Some((
+        [a_is_start, !a_is_start],
+        pad_a,
+        [b_is_start, !b_is_start],
+        pad_b,
+    ))
+}
+
+fn member_bounding_radius(m: &WeldMemberParams) -> f64 {
+    if let Some(r) = m.circle_radius {
+        return r;
+    }
+    m.points
+        .iter()
+        .map(|p| p[0].hypot(p[1]))
+        .fold(0.0_f64, f64::max)
+}
+
 /// Deterministic orthonormal cross-section frame `(u, v)` perpendicular to unit `axis`.
 pub fn member_local_frame(
     axis: Vector3,

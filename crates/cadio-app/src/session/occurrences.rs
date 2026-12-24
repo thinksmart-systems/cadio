@@ -503,6 +503,29 @@ impl Session {
     /// come in the order the definitions are first placed, which is a stable order.
     pub fn bom(&self) -> Vec<BomRow> {
         let mut rows: Vec<(&Feature, i64)> = Vec::new();
+        let counts = self.leaf_occurrence_counts();
+        for feature in self.computed_features().iter().filter(|f| !f.suppressed) {
+            if let Some(&quantity) = counts.get(&feature.id) {
+                rows.push((feature, quantity));
+            }
+        }
+        let mut out: Vec<BomRow> = rows
+            .into_iter()
+            .filter(|(part, _)| {
+                !part
+                    .recipe
+                    .as_ref()
+                    .is_some_and(|r| r.command == cadio_model::commands::WELD_MEMBER)
+            })
+            .map(|(part, quantity)| BomRow::of(part, quantity, self.unit()))
+            .collect();
+        out.extend(self.weldment_bom_rows());
+        out
+    }
+
+    /// Map each leaf definition `feature.id` to its total placed occurrence multiplicity.
+    pub(super) fn leaf_occurrence_counts(&self) -> std::collections::BTreeMap<String, i64> {
+        let mut counts = std::collections::BTreeMap::new();
         // An occurrence that another occurrence names as its definition is inside an assembly:
         // its parts are counted through the parent, so counting it here too would count them
         // twice.
@@ -549,22 +572,14 @@ impl Session {
                     }
                     None => {
                         if !definition.suppressed {
-                            match rows.iter_mut().find(|(part, _)| part.id == definition.id) {
-                                Some((_, count)) => *count += quantity,
-                                None => rows.push((definition, quantity)),
-                            }
+                            *counts.entry(definition.id.clone()).or_insert(0) += quantity;
                         }
                         break;
                     }
                 }
             }
         }
-        let mut out: Vec<BomRow> = rows
-            .into_iter()
-            .map(|(part, quantity)| BomRow::of(part, quantity, self.unit()))
-            .collect();
-        out.extend(self.weldment_bom_rows());
-        out
+        counts
     }
 
     /// The chain of definitions starting at `definition`, ending at the first part that has a

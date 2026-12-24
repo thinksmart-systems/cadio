@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cadio_kernel::weldment::{
-    EndTreatment, cope_member_to_body, infer_cope_keep_anchor, infer_member_keep_anchor,
-    measure_cut_member, member_local_frame, trim_member_butt, trim_member_butt_to_body,
-    trim_member_miter, trim_miter_pair_from_members,
+    canonicalize_cut_treatments, cope_member_to_body, infer_cope_keep_anchor,
+    infer_member_keep_anchor, measure_cut_member, member_local_frame,
+    required_miter_stock_extensions, trim_member_butt, trim_member_butt_to_body, trim_member_miter,
+    trim_miter_pair_from_members,
 };
 use cadio_model::commands::{
     CopeMemberParams, TrimMemberKind, TrimMemberParams, WELD_MEMBER, WeldMemberParams,
@@ -213,9 +214,43 @@ impl Session {
                             "automatic miter trim requires `{target_id}` to be a structural member"
                         )
                     })?;
-                let m_meta = member_meta.ok_or_else(|| {
+                let mut m_meta = member_meta.ok_or_else(|| {
                     format!("automatic miter trim requires `{member_id}` to be a structural member")
                 })?;
+                let mut target_meta = target_meta;
+                let mut member_body = member_body;
+                let mut target_body = target_body;
+
+                // Recompute miter stock extensions from the resolved member profiles and endpoints
+                // so parameter updates (e.g. resizing 40mm -> 200mm tubes) still yield full miters.
+                if let Some(([a_s, a_e], pad_a, [b_s, b_e], pad_b)) =
+                    required_miter_stock_extensions(&m_meta, &target_meta)
+                {
+                    let mut rebuild_a = false;
+                    if a_s && pad_a > m_meta.extend_start_mm + 1e-6 {
+                        m_meta.extend_start_mm = pad_a;
+                        rebuild_a = true;
+                    }
+                    if a_e && pad_a > m_meta.extend_end_mm + 1e-6 {
+                        m_meta.extend_end_mm = pad_a;
+                        rebuild_a = true;
+                    }
+                    if rebuild_a {
+                        member_body = Arc::new(build_weld_member_body(&m_meta)?);
+                    }
+                    let mut rebuild_b = false;
+                    if b_s && pad_b > target_meta.extend_start_mm + 1e-6 {
+                        target_meta.extend_start_mm = pad_b;
+                        rebuild_b = true;
+                    }
+                    if b_e && pad_b > target_meta.extend_end_mm + 1e-6 {
+                        target_meta.extend_end_mm = pad_b;
+                        rebuild_b = true;
+                    }
+                    if rebuild_b {
+                        target_body = Arc::new(build_weld_member_body(&target_meta)?);
+                    }
+                }
 
                 let explicit_anchor = params.keep_anchor.map(|a| Point3::new(a[0], a[1], a[2]));
                 let trim_both = params.trim_both.unwrap_or(true);
@@ -362,6 +397,7 @@ impl Session {
     /// Compute the deterministic structural cut list for all active linear weldment members.
     pub fn cut_list(&self) -> CutListResult {
         let tol = Tolerance::default();
+        let occ_counts = self.leaf_occurrence_counts();
         type GroupKey = (String, i64, String, String, Option<String>);
         let mut grouped: BTreeMap<GroupKey, (usize, f64)> = BTreeMap::new();
         let mut stock_totals: BTreeMap<String, (f64, usize)> = BTreeMap::new();
@@ -396,7 +432,7 @@ impl Session {
                 .copied()
                 .unwrap_or((false, false));
 
-            let (start_canon, end_canon) = canonicalize_end_treatments(
+            let (start_canon, end_canon) = canonicalize_cut_treatments(
                 &params,
                 &meas.start_treatment,
                 &meas.end_treatment,
@@ -407,11 +443,12 @@ impl Session {
                 axis,
             );
 
+            let mult = occ_counts.get(&feature.id).copied().unwrap_or(1).max(1) as usize;
             let len_tenths = (meas.cut_length_mm * 10.0).round() as i64;
             let len_rounded = len_tenths as f64 / 10.0;
             let material = self.entity_materials().get(&feature.id).cloned();
             let volume_mm3 = cadio_kernel::mass::volume(body).max(0.0);
-            let mass_g = volume_mm3 * material_density_g_per_mm3(material.as_deref());
+            let mass_g = volume_mm3 * material_density_g_per_mm3(material.as_deref()) * mult as f64;
 
             let profile_spec = effective_profile_spec(&params);
             let key = (
@@ -424,18 +461,18 @@ impl Session {
             grouped
                 .entry(key)
                 .and_modify(|(qty, mass)| {
-                    *qty += 1;
+                    *qty += mult;
                     *mass += mass_g;
                 })
-                .or_insert((1, mass_g));
+                .or_insert((mult, mass_g));
 
             stock_totals
                 .entry(profile_spec)
                 .and_modify(|(total_len, count)| {
-                    *total_len += len_rounded;
-                    *count += 1;
+                    *total_len += len_rounded * mult as f64;
+                    *count += mult;
                 })
-                .or_insert((len_rounded, 1));
+                .or_insert((len_rounded * mult as f64, mult));
         }
 
         let items = grouped
@@ -512,8 +549,9 @@ impl Session {
             .collect();
 
         // Include weldment plates (gussets, end caps, base plates) in BOM independently of linear stock.
-        let mut plate_groups: BTreeMap<(String, Option<String>), (usize, f64, f64)> =
-            BTreeMap::new();
+        let occ_counts = self.leaf_occurrence_counts();
+        type PlateGroupKey = (String, String, Option<String>);
+        let mut plate_groups: BTreeMap<PlateGroupKey, (usize, f64, f64)> = BTreeMap::new();
         for feature in self.computed_features().iter().filter(|f| !f.suppressed) {
             let Some(params) = extract_member_params(feature) else {
                 continue;
@@ -524,21 +562,29 @@ impl Session {
             let Some(body) = feature.body.as_ref() else {
                 continue;
             };
+            let mult = occ_counts.get(&feature.id).copied().unwrap_or(1).max(1) as usize;
             let spec = effective_profile_spec(&params);
+            let shape_sig = cadio_design::outline::custom_profile_spec(
+                params.circle_radius,
+                params.inner_radius,
+                &params.points,
+                &params.arcs,
+                &params.holes,
+            );
             let material = self.entity_materials().get(&feature.id).cloned();
-            let vol = cadio_kernel::mass::volume(body).max(0.0);
+            let vol = cadio_kernel::mass::volume(body).max(0.0) * mult as f64;
             let mass_g = vol * material_density_g_per_mm3(material.as_deref());
             plate_groups
-                .entry((spec, material))
+                .entry((spec, shape_sig, material))
                 .and_modify(|(qty, total_vol, total_mass)| {
-                    *qty += 1;
+                    *qty += mult;
                     *total_vol += vol;
                     *total_mass += mass_g;
                 })
-                .or_insert((1, vol, mass_g));
+                .or_insert((mult, vol, mass_g));
         }
 
-        for ((spec, _material), (qty, total_vol, total_mass)) in plate_groups {
+        for ((spec, _shape_sig, _material), (qty, total_vol, total_mass)) in plate_groups {
             rows.push(BomRow {
                 definition: spec.clone(),
                 name: spec.clone(),
@@ -584,190 +630,20 @@ fn is_closer_to_start(meta: &WeldMemberParams, pt: Point3) -> bool {
     s.distance(pt) <= e.distance(pt)
 }
 
-/// Check whether the 2D cross-section of `params` is invariant under `(x, y) -> (sx * x, sy * y)`.
-fn profile_preserves_transform(params: &WeldMemberParams, sx: f64, sy: f64) -> bool {
-    if params.circle_radius.is_some() {
-        return true;
-    }
-    if (sx - 1.0).abs() < 1e-12 && (sy - 1.0).abs() < 1e-12 {
-        return true;
-    }
-    let pts = &params.points;
-    if pts.is_empty() {
-        return false;
-    }
-    let match_pt = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-4;
-    if !pts
-        .iter()
-        .all(|&p| pts.iter().any(|&q| match_pt([sx * p[0], sy * p[1]], q)))
-    {
-        return false;
-    }
-    for arc in &params.arcs {
-        let p0 = pts[arc.after];
-        let p1 = pts[(arc.after + 1) % pts.len()];
-        let tp = [sx * arc.through[0], sy * arc.through[1]];
-        let q0 = [sx * p0[0], sy * p0[1]];
-        let q1 = [sx * p1[0], sy * p1[1]];
-        let found = params.arcs.iter().any(|other| {
-            let op0 = pts[other.after];
-            let op1 = pts[(other.after + 1) % pts.len()];
-            match_pt(other.through, tp)
-                && ((match_pt(op0, q0) && match_pt(op1, q1))
-                    || (match_pt(op0, q1) && match_pt(op1, q0)))
-        });
-        if !found {
-            return false;
-        }
-    }
-    for hole in &params.holes {
-        let found = params.holes.iter().any(|other| {
-            other.len() == hole.len()
-                && hole
-                    .iter()
-                    .all(|&p| other.iter().any(|&q| match_pt([sx * p[0], sy * p[1]], q)))
-        });
-        if !found {
-            return false;
-        }
-    }
-    true
-}
-
-/// Canonicalize the pair of end treatments under consistent whole-piece rigid symmetries (`D_2`:
-/// identity, 180° roll about spine, and 180° end-for-end flips about `u` and `v`), restricted to
-/// transforms that actually preserve the member's cross-section geometry.
-#[allow(clippy::too_many_arguments)]
-fn canonicalize_end_treatments(
-    params: &WeldMemberParams,
-    start: &EndTreatment,
-    end: &EndTreatment,
-    butt_start: bool,
-    butt_end: bool,
-    u_axis: Vector3,
-    v_axis: Vector3,
-    spine_axis: Vector3,
-) -> (String, String) {
-    // Proper rigid 3D rotations (det = +1) preserving the member's local frame axes:
-    // (u_sign, v_sign, swap_ends) where spine_sign = if swap_ends { -1 } else { +1 }.
-    const SYMMETRIES: [(f64, f64, bool); 4] = [
-        (1.0, 1.0, false),
-        (-1.0, -1.0, false),
-        (-1.0, 1.0, true),
-        (1.0, -1.0, true),
-    ];
-
-    SYMMETRIES
-        .into_iter()
-        .filter(|&(su, sv, _)| profile_preserves_transform(params, su, sv))
-        .map(|(su, sv, swap)| {
-            let ss = if swap { -1.0 } else { 1.0 };
-            let (first, first_butt, second, second_butt) = if swap {
-                (end, butt_end, start, butt_start)
-            } else {
-                (start, butt_start, end, butt_end)
-            };
-            let s_fmt = format_end_treatment_signed(
-                first, first_butt, u_axis, v_axis, spine_axis, su, sv, ss,
-            );
-            let e_fmt = format_end_treatment_signed(
-                second,
-                second_butt,
-                u_axis,
-                v_axis,
-                spine_axis,
-                su,
-                sv,
-                ss,
-            );
-            (s_fmt, e_fmt)
-        })
-        .min()
-        .unwrap_or_else(|| ("square".to_owned(), "square".to_owned()))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn format_end_treatment_signed(
-    treatment: &EndTreatment,
-    is_butt_hint: bool,
-    u_axis: Vector3,
-    v_axis: Vector3,
-    spine_axis: Vector3,
-    su: f64,
-    sv: f64,
-    ss: f64,
-) -> String {
-    match treatment {
-        EndTreatment::Square => {
-            if is_butt_hint {
-                "butt".to_owned()
-            } else {
-                "square".to_owned()
-            }
-        }
-        EndTreatment::Butt => "butt".to_owned(),
-        EndTreatment::Miter { angle_deg, normal } => {
-            let n = Vector3::new(normal[0], normal[1], normal[2]);
-            let nu = round_hundredths_clean(n.dot(u_axis) * su);
-            let nv = round_hundredths_clean(n.dot(v_axis) * sv);
-            format!(
-                "miter({:.1}deg, u={:.2}, v={:.2})",
-                round_tenths(*angle_deg),
-                nu,
-                nv
-            )
-        }
-        EndTreatment::Cope {
-            target_radius_mm,
-            intersection_angle_deg,
-            axis,
-        } => {
-            let a = Vector3::new(axis[0], axis[1], axis[2]);
-            let mut au = round_hundredths_clean(a.dot(u_axis) * su);
-            let mut av = round_hundredths_clean(a.dot(v_axis) * sv);
-            let mut as_ = round_hundredths_clean(a.dot(spine_axis) * ss);
-            // Cylinder axes are undirected (`a` and `-a` describe the same cylinder); canonicalize
-            // sign so the first non-zero component is positive.
-            let flip = if au.abs() > 1e-9 {
-                au < 0.0
-            } else if av.abs() > 1e-9 {
-                av < 0.0
-            } else {
-                as_ < 0.0
-            };
-            if flip {
-                au = round_hundredths_clean(-au);
-                av = round_hundredths_clean(-av);
-                as_ = round_hundredths_clean(-as_);
-            }
-            format!(
-                "cope(R{:.1}mm, {:.1}deg, [{:.2},{:.2},{:.2}])",
-                round_tenths(*target_radius_mm),
-                round_tenths(*intersection_angle_deg),
-                au,
-                av,
-                as_
-            )
-        }
-    }
-}
-
-fn round_hundredths_clean(v: f64) -> f64 {
-    let r = (v * 100.0).round() / 100.0;
-    if r.abs() < 1e-9 { 0.0 } else { r }
-}
-
 fn material_density_g_per_mm3(material: Option<&str>) -> f64 {
     match material.unwrap_or("steel") {
-        "aluminum" | "anodized_black" | "anodized_red" | "anodized_blue" => 2.70e-3,
-        "stainless" | "stainless_steel" => 7.93e-3,
+        "aluminum" | "brushed_aluminum" | "anodized_black" | "anodized_red" | "anodized_cobalt"
+        | "anodized_blue" => 2.70e-3,
+        "stainless" | "stainless_steel" | "chrome_steel" => 7.93e-3,
         "titanium" => 4.43e-3,
-        "brass" => 8.50e-3,
+        "brass" | "polished_brass" => 8.50e-3,
         "copper" => 8.96e-3,
         "cast_iron" => 7.20e-3,
         "carbon_fiber" => 1.60e-3,
-        "acrylic" => 1.18e-3,
-        "nylon" | "abs_black" | "abs_white" => 1.14e-3,
+        "acrylic" | "clear_acrylic" => 1.18e-3,
+        "nylon" | "abs_black" | "abs_white" | "matte_abs" => 1.14e-3,
+        "rubber_grip" => 1.20e-3,
+        "clay" | "slate" => 2.40e-3,
         _ => 7.85e-3, // Structural carbon steel default (7.85 g/cm³)
     }
 }

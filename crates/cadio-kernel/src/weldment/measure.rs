@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use cadio_model::commands::WeldMemberParams;
 use cadio_model::{Body, BodyKind, EntityId, Face, Sense, SurfaceDef, Tolerance, Vector3};
 
 use crate::classify::sample_interior_point;
@@ -328,4 +329,177 @@ fn canonicalize_axis(v: Vector3) -> Vector3 {
 
 fn clean_zero(v: f64) -> f64 {
     if v.abs() < 1e-12 { 0.0 } else { v }
+}
+
+/// Check whether the 2D cross-section of `params` is invariant under `(x, y) -> (sx * x, sy * y)`.
+pub fn profile_preserves_transform(params: &WeldMemberParams, sx: f64, sy: f64) -> bool {
+    if params.circle_radius.is_some() {
+        return true;
+    }
+    if (sx - 1.0).abs() < 1e-12 && (sy - 1.0).abs() < 1e-12 {
+        return true;
+    }
+    let pts = &params.points;
+    if pts.is_empty() {
+        return false;
+    }
+    let match_pt = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-4;
+    if !pts
+        .iter()
+        .all(|&p| pts.iter().any(|&q| match_pt([sx * p[0], sy * p[1]], q)))
+    {
+        return false;
+    }
+    for arc in &params.arcs {
+        let p0 = pts[arc.after];
+        let p1 = pts[(arc.after + 1) % pts.len()];
+        let tp = [sx * arc.through[0], sy * arc.through[1]];
+        let q0 = [sx * p0[0], sy * p0[1]];
+        let q1 = [sx * p1[0], sy * p1[1]];
+        let found = params.arcs.iter().any(|other| {
+            let op0 = pts[other.after];
+            let op1 = pts[(other.after + 1) % pts.len()];
+            match_pt(other.through, tp)
+                && ((match_pt(op0, q0) && match_pt(op1, q1))
+                    || (match_pt(op0, q1) && match_pt(op1, q0)))
+        });
+        if !found {
+            return false;
+        }
+    }
+    for hole in &params.holes {
+        let found = params.holes.iter().any(|other| {
+            other.len() == hole.len()
+                && hole
+                    .iter()
+                    .all(|&p| other.iter().any(|&q| match_pt([sx * p[0], sy * p[1]], q)))
+        });
+        if !found {
+            return false;
+        }
+    }
+    true
+}
+
+/// Canonicalize the pair of end treatments under consistent whole-piece rigid symmetries (`D_2`:
+/// identity, 180° roll about spine, and 180° end-for-end flips about `u` and `v`), restricted to
+/// transforms that actually preserve the member's cross-section geometry.
+#[allow(clippy::too_many_arguments)]
+pub fn canonicalize_cut_treatments(
+    params: &WeldMemberParams,
+    start: &EndTreatment,
+    end: &EndTreatment,
+    butt_start: bool,
+    butt_end: bool,
+    u_axis: Vector3,
+    v_axis: Vector3,
+    spine_axis: Vector3,
+) -> (String, String) {
+    const SYMMETRIES: [(f64, f64, bool); 4] = [
+        (1.0, 1.0, false),
+        (-1.0, -1.0, false),
+        (-1.0, 1.0, true),
+        (1.0, -1.0, true),
+    ];
+
+    SYMMETRIES
+        .into_iter()
+        .filter(|&(su, sv, _)| profile_preserves_transform(params, su, sv))
+        .map(|(su, sv, swap)| {
+            let ss = if swap { -1.0 } else { 1.0 };
+            let (first, first_butt, second, second_butt) = if swap {
+                (end, butt_end, start, butt_start)
+            } else {
+                (start, butt_start, end, butt_end)
+            };
+            let s_fmt = format_end_treatment_signed(
+                first, first_butt, u_axis, v_axis, spine_axis, su, sv, ss,
+            );
+            let e_fmt = format_end_treatment_signed(
+                second,
+                second_butt,
+                u_axis,
+                v_axis,
+                spine_axis,
+                su,
+                sv,
+                ss,
+            );
+            (s_fmt, e_fmt)
+        })
+        .min()
+        .unwrap_or_else(|| ("square".to_owned(), "square".to_owned()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_end_treatment_signed(
+    treatment: &EndTreatment,
+    is_butt_hint: bool,
+    u_axis: Vector3,
+    v_axis: Vector3,
+    spine_axis: Vector3,
+    su: f64,
+    sv: f64,
+    ss: f64,
+) -> String {
+    match treatment {
+        EndTreatment::Square => {
+            if is_butt_hint {
+                "butt".to_owned()
+            } else {
+                "square".to_owned()
+            }
+        }
+        EndTreatment::Butt => "butt".to_owned(),
+        EndTreatment::Miter { angle_deg, normal } => {
+            let n = Vector3::new(normal[0], normal[1], normal[2]);
+            let nu = round_hundredths_clean(n.dot(u_axis) * su);
+            let nv = round_hundredths_clean(n.dot(v_axis) * sv);
+            format!(
+                "miter({:.1}deg, u={:.2}, v={:.2})",
+                round_tenths(*angle_deg),
+                nu,
+                nv
+            )
+        }
+        EndTreatment::Cope {
+            target_radius_mm,
+            intersection_angle_deg,
+            axis,
+        } => {
+            let a = Vector3::new(axis[0], axis[1], axis[2]);
+            let mut au = round_hundredths_clean(a.dot(u_axis) * su);
+            let mut av = round_hundredths_clean(a.dot(v_axis) * sv);
+            let mut as_ = round_hundredths_clean(a.dot(spine_axis) * ss);
+            let flip = if au.abs() > 1e-9 {
+                au < 0.0
+            } else if av.abs() > 1e-9 {
+                av < 0.0
+            } else {
+                as_ < 0.0
+            };
+            if flip {
+                au = round_hundredths_clean(-au);
+                av = round_hundredths_clean(-av);
+                as_ = round_hundredths_clean(-as_);
+            }
+            format!(
+                "cope(R{:.1}mm, {:.1}deg, [{:.2},{:.2},{:.2}])",
+                round_tenths(*target_radius_mm),
+                round_tenths(*intersection_angle_deg),
+                au,
+                av,
+                as_
+            )
+        }
+    }
+}
+
+fn round_hundredths_clean(v: f64) -> f64 {
+    let r = (v * 100.0).round() / 100.0;
+    if r.abs() < 1e-9 { 0.0 } else { r }
+}
+
+fn round_tenths(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
 }
