@@ -419,11 +419,7 @@ impl Session {
         let mut grouped: BTreeMap<GroupKey, (usize, f64)> = BTreeMap::new();
         let mut stock_totals: BTreeMap<String, (f64, usize)> = BTreeMap::new();
 
-        for feature in self
-            .computed_features()
-            .iter()
-            .filter(|f| !f.suppressed && !f.hidden)
-        {
+        for feature in self.computed_features().iter().filter(|f| !f.suppressed) {
             let Some(params) = extract_member_params(feature) else {
                 continue;
             };
@@ -469,8 +465,9 @@ impl Session {
             let volume_mm3 = cadio_kernel::mass::volume(body).max(0.0);
             let mass_g = volume_mm3 * material_density_g_per_mm3(material.as_deref());
 
+            let profile_spec = effective_profile_spec(&params);
             let key = (
-                params.profile_spec.clone(),
+                profile_spec.clone(),
                 len_tenths,
                 start_canon,
                 end_canon,
@@ -485,7 +482,7 @@ impl Session {
                 .or_insert((1, mass_g));
 
             stock_totals
-                .entry(params.profile_spec)
+                .entry(profile_spec)
                 .and_modify(|(total_len, count)| {
                     *total_len += len_rounded;
                     *count += 1;
@@ -930,4 +927,130 @@ fn material_density_g_per_mm3(material: Option<&str>) -> f64 {
 
 fn round_tenths(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
+}
+
+fn effective_profile_spec(params: &WeldMemberParams) -> String {
+    let spec = params.profile_spec.as_str();
+    if spec.starts_with("BAR D")
+        && let Some(r) = params.circle_radius
+        && params.inner_radius.is_none()
+    {
+        return format!("BAR D{}", fmt_profile_dim(2.0 * r));
+    }
+    if spec.starts_with("CHS ")
+        && let (Some(ro), Some(ri)) = (params.circle_radius, params.inner_radius)
+    {
+        return format!(
+            "CHS {}x{}",
+            fmt_profile_dim(2.0 * ro),
+            fmt_profile_dim(ro - ri)
+        );
+    }
+    if (spec.starts_with("SHS ") || spec.starts_with("RHS "))
+        && let Some(hole) = params.holes.first()
+        && !hole.is_empty()
+    {
+        let prefix = if spec.starts_with("SHS ") {
+            "SHS"
+        } else {
+            "RHS"
+        };
+        let pts = &params.points;
+        let (w, h, r) = if pts.len() == 4 {
+            (2.0 * pts[1][0], 2.0 * pts[2][1], 0.0)
+        } else if pts.len() == 8 {
+            let hx = pts[2][0];
+            let hy = pts[4][1];
+            let cx = pts[1][0];
+            (2.0 * hx, 2.0 * hy, (hx - cx).max(0.0))
+        } else {
+            return params.profile_spec.clone();
+        };
+        let ihx = hole.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+        let t = 0.5 * w - ihx;
+        if w > 0.0 && h > 0.0 && t > 0.0 {
+            return if r > 1e-9 {
+                format!(
+                    "{prefix} {}x{}x{} R{}",
+                    fmt_profile_dim(w),
+                    fmt_profile_dim(h),
+                    fmt_profile_dim(t),
+                    fmt_profile_dim(r)
+                )
+            } else {
+                format!(
+                    "{prefix} {}x{}x{}",
+                    fmt_profile_dim(w),
+                    fmt_profile_dim(h),
+                    fmt_profile_dim(t)
+                )
+            };
+        }
+    }
+    if spec.starts_with("L ") && params.points.len() == 6 {
+        let pts = &params.points;
+        let a = pts[1][0] - pts[0][0];
+        let b = pts[4][1] - pts[0][1];
+        let t = pts[2][1] - pts[1][1];
+        if a > 0.0 && b > 0.0 && t > 0.0 {
+            return format!(
+                "L {}x{}x{}",
+                fmt_profile_dim(a),
+                fmt_profile_dim(b),
+                fmt_profile_dim(t)
+            );
+        }
+    }
+    if spec.starts_with("C ") && params.points.len() == 8 {
+        let pts = &params.points;
+        let h = pts[6][1] - pts[0][1];
+        let w = pts[1][0] - pts[0][0];
+        let tw = pts[3][0] - pts[0][0];
+        let tf = pts[2][1] - pts[1][1];
+        if h > 0.0 && w > 0.0 && tw > 0.0 && tf > 0.0 {
+            return format!(
+                "C {}x{}x{}x{}",
+                fmt_profile_dim(h),
+                fmt_profile_dim(w),
+                fmt_profile_dim(tw),
+                fmt_profile_dim(tf)
+            );
+        }
+    }
+    if spec.starts_with("I ") && params.points.len() == 12 {
+        let pts = &params.points;
+        let h = pts[6][1] - pts[0][1];
+        let w = pts[1][0] - pts[0][0];
+        let tw = pts[3][0] - pts[9][0];
+        let tf = pts[2][1] - pts[1][1];
+        if h > 0.0 && w > 0.0 && tw > 0.0 && tf > 0.0 {
+            return format!(
+                "I {}x{}x{}x{}",
+                fmt_profile_dim(h),
+                fmt_profile_dim(w),
+                fmt_profile_dim(tw),
+                fmt_profile_dim(tf)
+            );
+        }
+    }
+    if spec.starts_with("CUSTOM(") {
+        return cadio_design::outline::custom_profile_spec(
+            params.circle_radius,
+            params.inner_radius,
+            &params.points,
+            &params.arcs,
+            &params.holes,
+        );
+    }
+    params.profile_spec.clone()
+}
+
+fn fmt_profile_dim(v: f64) -> String {
+    let rounded = (v * 100.0).round() / 100.0;
+    if (rounded - rounded.round()).abs() < 1e-9 {
+        format!("{}", rounded.round() as i64)
+    } else {
+        let s = format!("{rounded:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
 }

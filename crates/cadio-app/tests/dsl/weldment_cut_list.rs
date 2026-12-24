@@ -321,6 +321,7 @@ pub fn parametric_beam() -> Weldment {
     let session_before = program::replay(&registry, &doc).expect("replay initial weldment");
     let cut_before = session_before.cut_list();
     assert_eq!(cut_before.items.len(), 1);
+    assert_eq!(cut_before.items[0].profile, "SHS 40x40x3");
     assert!((cut_before.items[0].length_mm - 400.0).abs() < 0.2);
 
     doc.parameters.insert("SPAN".to_owned(), "600".to_owned());
@@ -331,6 +332,11 @@ pub fn parametric_beam() -> Weldment {
     let session_after = program::replay(&registry, &doc).expect("replay updated weldment");
     let cut_after = session_after.cut_list();
     assert_eq!(cut_after.items.len(), 1);
+    assert_eq!(
+        cut_after.items[0].profile, "SHS 50x50x3",
+        "profile designation must refresh after TUBE_SIZE param update: {cut_after:?}"
+    );
+    assert_eq!(cut_after.stock_totals[0].profile, "SHS 50x50x3");
     assert!(
         (cut_after.items[0].length_mm - 600.0).abs() < 0.2,
         "cut length must reflect updated SPAN param: {cut_after:?}"
@@ -340,5 +346,117 @@ pub fn parametric_beam() -> Weldment {
         "mass must reflect both longer SPAN and larger TUBE_SIZE: before={}, after={}",
         cut_before.items[0].mass_g,
         cut_after.items[0].mass_g
+    );
+}
+
+#[test]
+fn hidden_members_stay_in_cut_list_and_bom_while_suppressed_are_excluded() {
+    let w = Weldment::build("visibility_check", |w| {
+        let sq = Profile::square_tube(40.0.mm(), 3.0.mm(), 0.0.mm());
+        w.member("m1", &sq, [0.0, 0.0, 0.0], [300.0, 0.0, 0.0]);
+        w.member("m2", &sq, [0.0, 100.0, 0.0], [300.0, 100.0, 0.0]);
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+
+    // Hide m2: must remain in observe.cut_list and observe.bom
+    registry
+        .call(
+            "doc.set_hidden",
+            json!({ "id": "visibility_check/m2", "hidden": true }),
+            &mut session,
+            &ui,
+        )
+        .expect("hide m2");
+    let cut_hidden: CutListResult = serde_json::from_value(
+        registry
+            .call("observe.cut_list", json!({}), &mut session, &ui)
+            .expect("observe.cut_list after hide")
+            .result,
+    )
+    .expect("decode CutListResult");
+    assert_eq!(cut_hidden.items.len(), 1);
+    assert_eq!(
+        cut_hidden.items[0].quantity, 2,
+        "hidden member must remain in cut list"
+    );
+    let bom_hidden: Vec<BomRow> = serde_json::from_value(
+        registry
+            .call("observe.bom", json!({}), &mut session, &ui)
+            .expect("observe.bom after hide")
+            .result,
+    )
+    .expect("decode BomRow list");
+    assert_eq!(
+        bom_hidden[0].quantity, 2,
+        "hidden member must remain in BOM"
+    );
+
+    // Suppress m2: must be excluded from observe.cut_list and observe.bom
+    registry
+        .call(
+            "doc.set_suppressed",
+            json!({ "id": "visibility_check/m2", "suppressed": true }),
+            &mut session,
+            &ui,
+        )
+        .expect("suppress m2");
+    let cut_suppressed: CutListResult = serde_json::from_value(
+        registry
+            .call("observe.cut_list", json!({}), &mut session, &ui)
+            .expect("observe.cut_list after suppress")
+            .result,
+    )
+    .expect("decode CutListResult");
+    assert_eq!(cut_suppressed.items.len(), 1);
+    assert_eq!(
+        cut_suppressed.items[0].quantity, 1,
+        "suppressed member must be excluded from cut list"
+    );
+    let bom_suppressed: Vec<BomRow> = serde_json::from_value(
+        registry
+            .call("observe.bom", json!({}), &mut session, &ui)
+            .expect("observe.bom after suppress")
+            .result,
+    )
+    .expect("decode BomRow list");
+    assert_eq!(
+        bom_suppressed[0].quantity, 1,
+        "suppressed member must be excluded from BOM"
+    );
+}
+
+#[test]
+fn acute_20_deg_miter_produces_clean_full_miter_cut() {
+    let w = Weldment::build("acute_20_miter", |w| {
+        let sq = Profile::square_tube(40.0.mm(), 3.0.mm(), 0.0.mm());
+        let leg_a = w.member("leg_a", &sq, [0.0, 0.0, 0.0], [500.0, 0.0, 0.0]);
+        let angle = 20.0_f64.to_radians();
+        let leg_b = w.member(
+            "leg_b",
+            &sq,
+            [0.0, 0.0, 0.0],
+            [500.0 * angle.cos(), 500.0 * angle.sin(), 0.0],
+        );
+        w.trim(&leg_a, &leg_b, JointKind::Miter);
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+    let cut: CutListResult = serde_json::from_value(
+        registry
+            .call("observe.cut_list", json!({}), &mut session, &ui)
+            .expect("observe.cut_list")
+            .result,
+    )
+    .expect("decode CutListResult");
+
+    assert_eq!(cut.items.len(), 1);
+    assert_eq!(cut.items[0].quantity, 2);
+    // 20 deg corner -> 10 deg half-angle -> 80 deg miter angle from spine normal
+    assert!(
+        cut.items[0].start_treatment.starts_with("miter(80.0deg")
+            || cut.items[0].end_treatment.starts_with("miter(80.0deg"),
+        "expected clean 80.0deg miter on acute 20deg corner, got {:?}",
+        cut.items[0]
     );
 }

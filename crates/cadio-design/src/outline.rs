@@ -542,18 +542,12 @@ impl Profile<Closed> {
         if let Some(spec) = &self.spec {
             return spec.clone();
         }
-        let hash = custom_profile_fingerprint(
+        custom_profile_spec(
             self.circle_radius,
             self.inner_radius,
             &self.points,
             &self.arcs,
             &self.holes,
-        );
-        format!(
-            "CUSTOM(pts={},arcs={},holes={},sig={hash:016x})",
-            self.points.len(),
-            self.arcs.len(),
-            self.holes.len()
         )
     }
 
@@ -870,6 +864,23 @@ fn fmt_profile_dim(v: f64) -> String {
         let s = format!("{rounded:.2}");
         s.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
+}
+
+/// Canonical `CUSTOM(...)` designation for an unnamed cross-section from its geometry.
+pub fn custom_profile_spec(
+    circle_radius: Option<f64>,
+    inner_radius: Option<f64>,
+    points: &[[f64; 2]],
+    arcs: &[ProfileArc],
+    holes: &[Vec<[f64; 2]>],
+) -> String {
+    let hash = custom_profile_fingerprint(circle_radius, inner_radius, points, arcs, holes);
+    format!(
+        "CUSTOM(pts={},arcs={},holes={},sig={hash:016x})",
+        points.len(),
+        arcs.len(),
+        holes.len()
+    )
 }
 
 /// Deterministic 64-bit FNV-1a geometry fingerprint over micrometre-quantized profile coordinates.

@@ -268,3 +268,32 @@ fn unnamed_custom_profiles_produce_distinct_deterministic_fingerprints() {
     assert_eq!(custom_a.profile_spec(), custom_a_dup.profile_spec());
     assert_ne!(custom_a.profile_spec(), custom_b.profile_spec());
 }
+
+#[test]
+fn acute_miter_joint_computes_angle_aware_stock_extension() {
+    let w = Weldment::build("acute_miter", |w| {
+        let sq = Profile::square_tube(40.0.mm(), 3.0.mm(), 0.0.mm());
+        let leg_a = w.member("leg_a", &sq, [0.0, 0.0, 0.0], [500.0, 0.0, 0.0]);
+        let angle = 15.0_f64.to_radians();
+        let leg_b = w.member(
+            "leg_b",
+            &sq,
+            [0.0, 0.0, 0.0],
+            [500.0 * angle.cos(), 500.0 * angle.sin(), 0.0],
+        );
+        w.trim(&leg_a, &leg_b, JointKind::Miter);
+    });
+
+    let doc = w.to_document();
+    let leg_a = doc
+        .program
+        .iter()
+        .find(|r| r.id == "acute_miter/leg_a")
+        .expect("leg_a record");
+    let ext = leg_a.params["extend_start_mm"].as_f64().unwrap_or(0.0);
+    let min_required = (20.0_f64 * 2.0_f64.sqrt()) / (7.5_f64.to_radians().tan());
+    assert!(
+        ext > min_required,
+        "15-deg acute miter requires extend_start_mm > {min_required:.1}mm, got {ext:.1}mm"
+    );
+}
