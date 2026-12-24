@@ -13,6 +13,7 @@ pub(crate) fn pick_pixel(point: [f32; 2], bounds: [f32; 2], target: [u32; 2]) ->
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Button {
     Left,
+    ShiftLeft,
     Middle,
 }
 
@@ -61,7 +62,7 @@ impl Pointer {
             return Some(Motion::Pan([p[0] - last[0], p[1] - last[1]]));
         }
         let start = self.down?;
-        if button != Some(Button::Left) {
+        if !matches!(button, Some(Button::Left | Button::ShiftLeft)) {
             self.down = None;
             return None;
         }
@@ -74,6 +75,8 @@ impl Pointer {
             Motion::Vertex(index, p)
         } else if self.marquee_additive.is_some() {
             Motion::Marquee(start, p)
+        } else if button == Some(Button::ShiftLeft) {
+            Motion::Pan([p[0] - from[0], p[1] - from[1]])
         } else {
             Motion::Orbit([p[0] - from[0], p[1] - from[1]])
         })

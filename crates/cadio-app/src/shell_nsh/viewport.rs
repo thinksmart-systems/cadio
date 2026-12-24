@@ -1030,7 +1030,7 @@ pub(super) fn viewport(
                     && !move_input.state.borrow().panels().marquee
                     && !move_input.state.borrow().sketch_open() =>
             {
-                Some(Button::Middle)
+                Some(Button::ShiftLeft)
             }
             Some(MouseButton::Left) => Some(Button::Left),
             _ => None,
