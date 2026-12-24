@@ -1356,4 +1356,33 @@ mod tests {
             vec![["a_solid".to_owned(), "b_empty".to_owned()]]
         );
     }
+
+    #[test]
+    fn multishell_contained_component_is_detected_by_fast_connectivity() {
+        let tol = Tolerance::default();
+        // Multi-shell body: one shell at [0, 10]^3 and a second shell far away at [100, 110]^3.
+        let first_shell = box_at(10.0, 10.0, 10.0, 5.0, 5.0, 5.0);
+        let far_shell = box_at(10.0, 10.0, 10.0, 105.0, 105.0, 105.0);
+        let multi_body = crate::fuse::general_fuse(
+            &first_shell,
+            &far_shell,
+            crate::BooleanOperation::Union,
+            tol,
+        )
+        .expect("disjoint union")
+        .body;
+        // Enclosing box spans [-5, 15]^3: encloses the first shell completely with no overlapping
+        // face AABBs, while neither overall AABB contains the other.
+        let enclosing = box_at(20.0, 20.0, 20.0, 5.0, 5.0, 5.0);
+        let bodies: Vec<(String, &Body)> = vec![
+            ("a_multi".to_owned(), &multi_body),
+            ("b_enclosing".to_owned(), &enclosing),
+        ];
+        let mates = vec![("a_multi".to_owned(), "b_enclosing".to_owned())];
+        let fast = assembly_connectivity_fast_with_mates(&bodies, &[], &mates, tol, 1e-3);
+        assert_eq!(fast.component_count, 1);
+        assert_eq!(fast.touching_body_count, 2);
+        assert!(fast.mated_with_air_gap.is_empty());
+        assert!(fast.mated_unverified.is_empty());
+    }
 }

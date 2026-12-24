@@ -829,6 +829,11 @@ impl<'a> IndexedBody<'a> {
         if !box_a.expanded(max_distance).intersects(box_b) {
             return false;
         }
+        // Multi-shell bodies may have one individual shell contained in the other body even when
+        // neither overall AABB contains the other and no face AABBs overlap.
+        if (self.body.shells.len() > 1 || other.body.shells.len() > 1) && box_a.intersects(box_b) {
+            return true;
+        }
         !bvh_a.overlap_pairs_within(bvh_b, max_distance).is_empty()
             || aabb_contains(box_a, box_b, max_distance)
             || aabb_contains(box_b, box_a, max_distance)
