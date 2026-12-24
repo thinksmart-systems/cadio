@@ -249,7 +249,7 @@ impl Workbench {
                     ws.agent_bar_refine = false;
                 }
             }
-            "workspace:agent_bar_open" | "agent_bar:resting" => {
+            "workspace:agent_bar_open" | "agent_bar:resting" | "focus:rail:ask_agent" => {
                 self.start = false;
                 ws.agent_bar_expanded = true;
             }
