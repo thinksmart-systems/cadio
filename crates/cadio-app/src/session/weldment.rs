@@ -276,8 +276,17 @@ impl Session {
                     };
                     let trimmed = trim_member_miter(&member_body, origin, normal, anchor, tol)
                         .map_err(|err| err.to_string())?;
+                    let trimmed_arc = Arc::new(trimmed);
+                    let updates = self.dependent_bodies(
+                        member_idx,
+                        Some(trimmed_arc.clone()),
+                        None,
+                        None,
+                        None,
+                    )?;
                     self.checkpoint();
-                    self.document.features[member_idx].body = Some(Arc::new(trimmed));
+                    self.replace_feature_body(member_idx, trimmed_arc, None);
+                    self.apply_dependent_changes(updates);
                     self.revision += 1;
                     self.dirty = true;
                     return Ok(self.document.features[member_idx].clone());
@@ -349,11 +358,23 @@ impl Session {
                 )
                 .map_err(|e| e.to_string())?;
 
+                let trimmed_a_arc = Arc::new(trimmed_a);
+                let trimmed_b_arc = trimmed_b.map(Arc::new);
+                let updates = {
+                    let mut staged = self.clone_document();
+                    staged.replace_feature_body(member_idx, trimmed_a_arc.clone(), None);
+                    if let Some(tb) = &trimmed_b_arc {
+                        staged.replace_feature_body(target_idx, tb.clone(), None);
+                    }
+                    self.evaluate_dependencies(&mut staged)?
+                };
+
                 self.checkpoint();
-                self.document.features[member_idx].body = Some(Arc::new(trimmed_a));
-                if let Some(tb) = trimmed_b {
-                    self.document.features[target_idx].body = Some(Arc::new(tb));
+                self.replace_feature_body(member_idx, trimmed_a_arc, None);
+                if let Some(tb) = trimmed_b_arc {
+                    self.replace_feature_body(target_idx, tb, None);
                 }
+                self.apply_dependent_changes(updates);
                 self.revision += 1;
                 self.dirty = true;
                 Ok(self.document.features[member_idx].clone())
@@ -404,8 +425,12 @@ impl Session {
                     .map_err(|err| err.to_string())?
                 };
 
+                let trimmed_arc = Arc::new(trimmed);
+                let updates =
+                    self.dependent_bodies(member_idx, Some(trimmed_arc.clone()), None, None, None)?;
                 self.checkpoint();
-                self.document.features[member_idx].body = Some(Arc::new(trimmed));
+                self.replace_feature_body(member_idx, trimmed_arc, None);
+                self.apply_dependent_changes(updates);
                 let entry = self
                     .document
                     .weld_butt_ends
@@ -456,8 +481,12 @@ impl Session {
 
         let coped = cope_member_to_body(&member_body, &target_body, keep_anchor, tol)
             .map_err(|err| err.to_string())?;
+        let coped_arc = Arc::new(coped);
+        let updates =
+            self.dependent_bodies(member_idx, Some(coped_arc.clone()), None, None, None)?;
         self.checkpoint();
-        self.document.features[member_idx].body = Some(Arc::new(coped));
+        self.replace_feature_body(member_idx, coped_arc, None);
+        self.apply_dependent_changes(updates);
         self.revision += 1;
         self.dirty = true;
         Ok(self.document.features[member_idx].clone())
@@ -481,6 +510,8 @@ impl Session {
     /// Compute the deterministic structural cut list for all active linear weldment members.
     pub fn cut_list(&self) -> CutListResult {
         let tol = Tolerance::default();
+        let scale = self.unit().millimetres_per_unit();
+        let vol_scale = scale.powi(3);
         let (occ_counts, referenced_defs) = self.leaf_occurrence_counts();
         type GroupKey = (String, i64, String, String, Option<String>);
         let mut grouped: BTreeMap<GroupKey, (usize, f64)> = BTreeMap::new();
@@ -535,10 +566,10 @@ impl Session {
                 axis,
             );
 
-            let len_tenths = (meas.cut_length_mm * 10.0).round() as i64;
+            let len_tenths = ((meas.cut_length_mm * scale) * 10.0).round() as i64;
             let len_rounded = len_tenths as f64 / 10.0;
             let material = self.entity_materials().get(&feature.id).cloned();
-            let volume_mm3 = cadio_kernel::mass::volume(body).max(0.0);
+            let volume_mm3 = cadio_kernel::mass::volume(body).max(0.0) * vol_scale;
             let mass_g = volume_mm3 * material_density_g_per_mm3(material.as_deref()) * mult as f64;
 
             let profile_spec = effective_profile_spec(&params);
@@ -606,13 +637,15 @@ impl Session {
     pub(super) fn weldment_bom_rows(&self) -> Vec<BomRow> {
         let cut = self.cut_list();
         let unit = self.unit().as_str().to_owned();
+        let scale = self.unit().millimetres_per_unit();
+        let vol_scale = scale.powi(3);
         let mut rows: Vec<BomRow> = cut
             .items
             .into_iter()
             .map(|item| {
                 let density = material_density_g_per_mm3(item.material.as_deref());
-                let approx_vol = if density > 0.0 {
-                    Some(round_tenths(item.mass_g / density))
+                let approx_vol = if density > 0.0 && vol_scale > 0.0 {
+                    Some(round_tenths((item.mass_g / density) / vol_scale))
                 } else {
                     None
                 };
@@ -671,7 +704,7 @@ impl Session {
             );
             let material = self.entity_materials().get(&feature.id).cloned();
             let vol = cadio_kernel::mass::volume(body).max(0.0) * mult as f64;
-            let mass_g = vol * material_density_g_per_mm3(material.as_deref());
+            let mass_g = (vol * vol_scale) * material_density_g_per_mm3(material.as_deref());
             plate_groups
                 .entry((spec, shape_sig, material))
                 .and_modify(|(qty, total_vol, total_mass)| {

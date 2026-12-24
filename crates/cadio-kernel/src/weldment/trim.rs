@@ -128,6 +128,47 @@ fn member_bounding_radius(m: &WeldMemberParams) -> f64 {
         .fold(0.0_f64, f64::max)
 }
 
+/// Compute the 3D spine endpoints, local `+X` axis, and 2D triangular outline `(start, end, x_axis, points)`
+/// for a structural gusset plate at `corner` extending `leg_a` along `dir_a` and `leg_b` along `dir_b`.
+pub fn gusset_plate_spec(
+    corner: [f64; 3],
+    dir_a: [f64; 3],
+    dir_b: [f64; 3],
+    leg_a: f64,
+    leg_b: f64,
+    thickness: f64,
+) -> ([f64; 3], [f64; 3], [f64; 3], Vec<[f64; 2]>) {
+    let ua = Vector3::new(dir_a[0], dir_a[1], dir_a[2])
+        .normalized()
+        .unwrap_or(Vector3::new(1.0, 0.0, 0.0));
+    let ub = Vector3::new(dir_b[0], dir_b[1], dir_b[2])
+        .normalized()
+        .unwrap_or(Vector3::new(0.0, 1.0, 0.0));
+    let n = ua
+        .cross(ub)
+        .normalized()
+        .unwrap_or(Vector3::new(0.0, 0.0, 1.0));
+    let v = n
+        .cross(ua)
+        .normalized()
+        .unwrap_or(Vector3::new(0.0, 1.0, 0.0));
+    let half_t = 0.5 * thickness;
+    let start = [
+        corner[0] - n.x * half_t,
+        corner[1] - n.y * half_t,
+        corner[2] - n.z * half_t,
+    ];
+    let end = [
+        corner[0] + n.x * half_t,
+        corner[1] + n.y * half_t,
+        corner[2] + n.z * half_t,
+    ];
+    let b_u = ub.dot(ua) * leg_b;
+    let b_v = ub.dot(v) * leg_b;
+    let points = vec![[0.0, 0.0], [leg_a, 0.0], [b_u, b_v]];
+    (start, end, [ua.x, ua.y, ua.z], points)
+}
+
 /// Deterministic orthonormal cross-section frame `(u, v)` perpendicular to unit `axis`.
 pub fn member_local_frame(
     axis: Vector3,

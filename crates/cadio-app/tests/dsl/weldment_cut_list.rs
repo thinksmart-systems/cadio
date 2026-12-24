@@ -845,3 +845,95 @@ fn suppressing_all_occurrences_of_weld_member_drops_quantity_to_zero() {
         "suppressing all occurrences must drop weld member from BOM: {bom:?}"
     );
 }
+
+#[test]
+fn placed_occurrence_reflects_subsequent_trim_member() {
+    let w = Weldment::build("occ_trim_sync", |w| {
+        let sq = Profile::square_tube(40.0.mm(), 3.0.mm(), 0.0.mm());
+        w.member("rail", &sq, [0.0, 0.0, 0.0], [300.0, 0.0, 0.0]);
+    });
+    let (registry, mut session, ui) = replay_weldment(&w);
+
+    let occ = registry
+        .call(
+            "doc.occurrence",
+            json!({
+                "definition": "occ_trim_sync/rail",
+                "x": 0.0,
+                "y": 100.0,
+                "z": 0.0,
+                "quantity": 1
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("place occurrence");
+    let occ_id = occ.result["id"].as_str().expect("occ id").to_owned();
+    let vol_before = occ.result["volume"].as_f64().expect("occ vol before");
+
+    registry
+        .call(
+            "doc.trim_member",
+            json!({
+                "member": "occ_trim_sync/rail",
+                "kind": "butt",
+                "plane_origin": [150.0, 0.0, 0.0],
+                "plane_normal": [1.0, 0.0, 0.0],
+                "keep_anchor": [250.0, 18.5, 0.0]
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("trim rail in half");
+
+    let occ_after = session
+        .features()
+        .iter()
+        .find(|f| f.id == occ_id)
+        .and_then(|f| f.body.as_ref())
+        .map(|b| cadio_kernel::mass::volume(b))
+        .expect("occ volume after trim");
+    assert!(
+        (occ_after - 0.5 * vol_before).abs() < 1e-3,
+        "placed occurrence must update to trimmed geometry: before={vol_before}, after={occ_after}"
+    );
+}
+
+#[test]
+fn inch_document_converts_cut_list_length_to_mm_and_mass_to_grams() {
+    let mut doc = cadio_model::Document::new(
+        cadio_model::DocumentId::new("inch_frame").expect("valid doc id"),
+        "inch_frame".to_owned(),
+        cadio_model::Unit::Inch,
+    );
+    // 10 in long, 1 in radius solid bar:
+    // length = 10 * 25.4 = 254.0 mm
+    // volume = pi * 1^2 * 10 in^3 = 31.4159265 in^3 = 514,815.96 mm^3
+    // mass (steel 7.85e-3 g/mm^3) ≈ 4041.3 g
+    doc.push(cadio_model::Record::new(
+        "inch_frame/bar",
+        cadio_model::commands::WELD_MEMBER,
+        json!({
+            "profile_spec": "BAR D2in",
+            "start": [0.0, 0.0, 0.0],
+            "end": [10.0, 0.0, 0.0],
+            "circle_radius": 1.0,
+            "name": "bar"
+        }),
+    ));
+
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let session = program::replay(&registry, &doc).expect("replay inch weldment");
+    let cut = session.cut_list();
+    assert_eq!(cut.items.len(), 1);
+    assert!(
+        (cut.items[0].length_mm - 254.0).abs() < 0.2,
+        "10 in member must report 254.0 mm, got {}",
+        cut.items[0].length_mm
+    );
+    assert!(
+        (cut.items[0].mass_g - 4041.3).abs() < 15.0,
+        "10 in x R1 in steel bar must report ~4041.3 g, got {}",
+        cut.items[0].mass_g
+    );
+}

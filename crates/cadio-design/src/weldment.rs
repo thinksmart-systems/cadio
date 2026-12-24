@@ -398,23 +398,9 @@ impl WeldmentBuilder {
         thickness: f64,
         at: Option<SourceLocation>,
     ) -> MemberRef {
-        let ua = normalize3(dir_a);
-        let ub = normalize3(dir_b);
-        let n = normalize3(cross3(ua, ub));
-        let v = normalize3(cross3(n, ua));
-        let half_t = 0.5 * thickness;
-        let start = [
-            corner[0] - n[0] * half_t,
-            corner[1] - n[1] * half_t,
-            corner[2] - n[2] * half_t,
-        ];
-        let end = [
-            corner[0] + n[0] * half_t,
-            corner[1] + n[1] * half_t,
-            corner[2] + n[2] * half_t,
-        ];
-        let b_u = dot3(ub, ua) * leg_b;
-        let b_v = dot3(ub, v) * leg_b;
+        let (start, end, ua, points) = cadio_kernel::weldment::gusset_plate_spec(
+            corner, dir_a, dir_b, leg_a, leg_b, thickness,
+        );
         let params = WeldMemberParams {
             profile_spec: format!(
                 "GUSSET {}x{}x{}",
@@ -429,7 +415,7 @@ impl WeldmentBuilder {
             roll_deg: 0.0,
             x_axis: Some(ua),
             is_plate: true,
-            points: vec![[0.0, 0.0], [leg_a, 0.0], [b_u, b_v]],
+            points,
             arcs: Vec::new(),
             holes: Vec::new(),
             circle_radius: None,
@@ -607,18 +593,6 @@ fn apply_miter_stock_extensions(members: &mut [MemberEntry], trims: &[TrimEntry]
             members[idx_b].params.extend_end_mm = members[idx_b].params.extend_end_mm.max(pad_b);
         }
     }
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn normalize3(v: [f64; 3]) -> [f64; 3] {
