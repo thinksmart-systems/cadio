@@ -146,8 +146,7 @@ pub(crate) fn world_per_px_at(
     if !viewport_usable(viewport) {
         return None;
     }
-    let yaw = camera.yaw();
-    let right = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
+    let (_, right, _) = camera.basis();
     let p0 = camera.project(origin, viewport)?;
     let p1 = camera.project(origin + right, viewport)?;
     let px_per_world = (p1.screen.x - p0.screen.x).hypot(p1.screen.y - p0.screen.y);

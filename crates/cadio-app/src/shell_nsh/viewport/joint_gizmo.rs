@@ -13,10 +13,11 @@ use nsh_core::{PointerEvents, prelude::*};
 use super::super::{Shared, state::Workbench};
 use crate::{gpu, manipulator as m, session::CommandError};
 
-const JOINT_RING_RADIUS_PX: f32 = 62.0;
-const JOINT_ARROW_PX: f32 = 58.0;
-const JOINT_HUB_PX: f32 = 4.5;
-const JOINT_HIT_PX: f32 = 12.0;
+const JOINT_RING_RADIUS_PX: f32 = 52.0;
+const JOINT_ARROW_PX: f32 = 54.0;
+const JOINT_HUB_PX: f32 = 3.5;
+const JOINT_HIT_PX: f32 = 9.0;
+const EDGE_ON_AXIS_DOT: f32 = 0.16;
 const LEADER_DIAG_PX: f32 = 74.0;
 const LEADER_SHOULDER_PX: f32 = 14.0;
 const TAG_PAD_X_PX: f32 = 7.0;
@@ -55,6 +56,7 @@ pub(in crate::shell_nsh) struct ActiveJoint {
     pub origin: Vec3,
     pub axis: Vec3,
     pub value: f64,
+    pub bounds: Option<(f64, f64)>,
     pub unit_label: &'static str,
     pub target: JointDriveTarget,
 }
@@ -197,6 +199,14 @@ fn from_solved_mate(
         return None;
     }
     let target = resolve_drive_target(session, &info.id)?;
+    let bounds = match &target {
+        JointDriveTarget::Parameter { name, .. } => session
+            .declared_params()
+            .iter()
+            .find(|p| p.name == *name)
+            .and_then(|p| p.range),
+        JointDriveTarget::Mate { .. } => None,
+    };
     Some(ActiveJoint {
         mate_id: info.id.clone(),
         parent_entity: info.parent_entity.clone(),
@@ -205,6 +215,7 @@ fn from_solved_mate(
         origin,
         axis,
         value,
+        bounds,
         unit_label: session.unit().as_str(),
         target,
     })
@@ -229,13 +240,25 @@ pub(in crate::shell_nsh) fn active_joint(wb: &Workbench) -> Option<ActiveJoint> 
         return Some(fallback);
     }
 
+    let picks = session.view().selection().picks();
+    if !picks.is_empty()
+        && picks.iter().all(|p| {
+            matches!(
+                p.kind,
+                cadio_viewer::PickKind::Face | cadio_viewer::PickKind::Edge
+            )
+        })
+    {
+        return None;
+    }
+
     let selected = session.selected_feature_ids();
     if selected.is_empty() {
-        if !wb.focus_mode() {
+        if !wb.focus_mode() || !wb.focus_parameters_open() {
             return None;
         }
-        // In Focus mode with no selection, surface the primary parameter-driven joint
-        // (e.g. `crank_deg` on an engine assembly) with its 45° Swiss engineering callout.
+        // In Focus mode with Parameters open and no selection, surface the primary
+        // parameter-driven joint (e.g. `crank_deg` on an engine assembly).
         for info in &solved.mates {
             if let Some(joint) = from_solved_mate(session, info)
                 && matches!(joint.target, JointDriveTarget::Parameter { .. })
@@ -250,7 +273,7 @@ pub(in crate::shell_nsh) fn active_joint(wb: &Workbench) -> Option<ActiveJoint> 
         }
         return None;
     }
-    // Prefer a driven joint whose child occurrence is selected, then fall back to parent.
+    // Prefer a driven joint whose child occurrence is selected.
     for info in &solved.mates {
         if selected.iter().any(|id| id == &info.child_entity)
             && let Some(joint) = from_solved_mate(session, info)
@@ -258,11 +281,15 @@ pub(in crate::shell_nsh) fn active_joint(wb: &Workbench) -> Option<ActiveJoint> 
             return Some(joint);
         }
     }
-    for info in &solved.mates {
-        if selected.iter().any(|id| id == &info.parent_entity)
-            && let Some(joint) = from_solved_mate(session, info)
-        {
-            return Some(joint);
+    // Only fall back to parent_entity when Parameters is open or outside Focus mode,
+    // so selecting a static housing body in Focus mode keeps its 3D Move triad unobstructed.
+    if !wb.focus_mode() || wb.focus_parameters_open() {
+        for info in &solved.mates {
+            if selected.iter().any(|id| id == &info.parent_entity)
+                && let Some(joint) = from_solved_mate(session, info)
+            {
+                return Some(joint);
+            }
         }
     }
     None
@@ -299,23 +326,57 @@ pub(in crate::shell_nsh) fn primitives(wb: &Workbench) -> Vec<gpu::GizmoPrimitiv
 
     match joint.kind {
         JointKind::Revolute => {
-            let sweep = drag.and_then(|d| {
-                let start_rad = d.start_rad?;
-                let delta_rad = ((d.current_value - d.start_value) as f32).to_radians();
-                Some((start_rad, delta_rad))
-            });
-            out.push(gpu::GizmoPrimitive {
-                kind: gpu::GizmoMeshKind::Ring {
-                    center,
-                    axis,
-                    major_radius: JOINT_RING_RADIUS_PX * wpp,
-                    tube_radius: (if active || hovered { 3.0 } else { 2.2 }) * wpp,
-                    sweep,
-                },
-                colour,
-                active,
-                hovered,
-            });
+            let view_dir = cam
+                .view_from(joint.origin)
+                .normalize()
+                .unwrap_or(cam.basis().0 * -1.0);
+            if view_dir.dot(joint.axis).abs() < EDGE_ON_AXIS_DOT {
+                // Edge-on view of the revolute plane: render a clean bidirectional tangent handle
+                // perpendicular to both camera view and joint axis instead of a collapsed 1D spike.
+                let tangent = joint
+                    .axis
+                    .cross(view_dir)
+                    .normalize()
+                    .unwrap_or_else(|| cam.basis().1);
+                let shaft_radius = (if active || hovered { 2.4 } else { 1.9 }) * wpp;
+                let head_radius = (if active || hovered { 6.0 } else { 5.2 }) * wpp;
+                let head_length = 13.0 * wpp;
+                let length = (JOINT_RING_RADIUS_PX * 0.72) * wpp;
+                for sign in [1.0_f32, -1.0_f32] {
+                    out.push(gpu::GizmoPrimitive {
+                        kind: gpu::GizmoMeshKind::Arrow {
+                            origin: center,
+                            axis: [tangent.x * sign, tangent.y * sign, tangent.z * sign],
+                            length,
+                            shaft_radius,
+                            head_length,
+                            head_radius,
+                            anchor_radius: 0.0,
+                        },
+                        colour,
+                        active,
+                        hovered,
+                    });
+                }
+            } else {
+                let sweep = drag.and_then(|d| {
+                    let start_rad = d.start_rad?;
+                    let delta_rad = ((d.current_value - d.start_value) as f32).to_radians();
+                    Some((start_rad, delta_rad))
+                });
+                out.push(gpu::GizmoPrimitive {
+                    kind: gpu::GizmoMeshKind::Ring {
+                        center,
+                        axis,
+                        major_radius: JOINT_RING_RADIUS_PX * wpp,
+                        tube_radius: (if active || hovered { 2.2 } else { 1.6 }) * wpp,
+                        sweep,
+                    },
+                    colour,
+                    active,
+                    hovered,
+                });
+            }
         }
         JointKind::Slider => {
             let shaft_radius = (if active || hovered { 2.5 } else { 2.0 }) * wpp;
@@ -412,18 +473,8 @@ pub(in crate::shell_nsh) fn leader_geometry(
         return None;
     }
     let wpp = m::world_per_px_at(cam, vp, joint.origin)?;
-    let anchor_world = match joint.kind {
-        JointKind::Revolute => {
-            let perim = m::ring_perimeter_dir(cam, joint.origin, joint.axis);
-            joint.origin + perim * (JOINT_RING_RADIUS_PX * wpp)
-        }
-        JointKind::Slider => joint.origin + joint.axis * (JOINT_ARROW_PX * wpp),
-    };
-    let anchor = cam
-        .project(anchor_world, vp)
-        .or_else(|| cam.project(joint.origin, vp))?
-        .screen;
-    if !anchor.x.is_finite() || !anchor.y.is_finite() {
+    let center = cam.project(joint.origin, vp)?.screen;
+    if !center.x.is_finite() || !center.y.is_finite() {
         return None;
     }
 
@@ -431,13 +482,85 @@ pub(in crate::shell_nsh) fn leader_geometry(
     let tag_w = (label.chars().count() as f32 * text_ui * 0.64 + TAG_PAD_X_PX * 2.0).ceil();
     let tag_h = TAG_HEIGHT_PX;
 
-    let go_right = anchor.x + LEADER_DIAG_PX + LEADER_SHOULDER_PX + tag_w + TAG_MARGIN_PX
+    // Pick outward quadrant from the projected joint center so the 45° leader extends away
+    // from the model and never crosses back over the ring at any camera orbit angle.
+    let go_right = center.x
+        + JOINT_RING_RADIUS_PX
+        + LEADER_DIAG_PX
+        + LEADER_SHOULDER_PX
+        + tag_w
+        + TAG_MARGIN_PX
         <= vp.width
-        || anchor.x < vp.width * 0.5;
-    let go_up = anchor.y - LEADER_DIAG_PX - tag_h * 0.5 >= TAG_MARGIN_PX;
+        || center.x < vp.width * 0.5;
+    let go_up = center.y - JOINT_RING_RADIUS_PX - LEADER_DIAG_PX - tag_h * 0.5 >= TAG_MARGIN_PX
+        || center.y >= vp.height * 0.5;
 
-    let sx = if go_right { 1.0 } else { -1.0 };
-    let sy = if go_up { -1.0 } else { 1.0 };
+    let sx = if go_right { 1.0_f32 } else { -1.0_f32 };
+    let sy = if go_up { -1.0_f32 } else { 1.0_f32 };
+
+    let anchor = match joint.kind {
+        JointKind::Revolute => {
+            let view_dir = cam
+                .view_from(joint.origin)
+                .normalize()
+                .unwrap_or(cam.basis().0 * -1.0);
+            let mut best: Option<(f32, Point2)> = None;
+            if view_dir.dot(joint.axis).abs() < EDGE_ON_AXIS_DOT {
+                let tangent = joint
+                    .axis
+                    .cross(view_dir)
+                    .normalize()
+                    .unwrap_or_else(|| cam.basis().1);
+                let len = (JOINT_RING_RADIUS_PX * 0.72) * wpp;
+                for sign in [-1.0_f32, 1.0_f32] {
+                    if let Some(proj) = cam.project(joint.origin + tangent * (len * sign), vp) {
+                        let p = proj.screen;
+                        let score = (p.x - center.x) * sx + (p.y - center.y) * sy;
+                        if best.is_none_or(|(b, _)| score > b) {
+                            best = Some((score, p));
+                        }
+                    }
+                }
+            } else {
+                let (u, v) = m::ring_basis(joint.axis);
+                let radius = JOINT_RING_RADIUS_PX * wpp;
+                for i in 0..32 {
+                    let a = std::f32::consts::TAU * i as f32 / 32.0;
+                    let world = joint.origin + (u * a.cos() + v * a.sin()) * radius;
+                    if let Some(proj) = cam.project(world, vp) {
+                        let p = proj.screen;
+                        let score = (p.x - center.x) * sx + (p.y - center.y) * sy;
+                        if best.is_none_or(|(b, _)| score > b) {
+                            best = Some((score, p));
+                        }
+                    }
+                }
+            }
+            best.map_or(center, |(_, p)| p)
+        }
+        JointKind::Slider => {
+            let len = JOINT_ARROW_PX * wpp;
+            let p_pos = cam
+                .project(joint.origin + joint.axis * len, vp)
+                .map(|p| p.screen);
+            let p_neg = cam
+                .project(joint.origin - joint.axis * len, vp)
+                .map(|p| p.screen);
+            match (p_pos, p_neg) {
+                (Some(a), Some(b)) => {
+                    let sa = (a.x - center.x) * sx + (a.y - center.y) * sy;
+                    let sb = (b.x - center.x) * sx + (b.y - center.y) * sy;
+                    if sa >= sb { a } else { b }
+                }
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => center,
+            }
+        }
+    };
+    if !anchor.x.is_finite() || !anchor.y.is_finite() {
+        return None;
+    }
+
     let elbow = Point2::new(
         (anchor.x + sx * LEADER_DIAG_PX)
             .clamp(TAG_MARGIN_PX, (vp.width - TAG_MARGIN_PX).max(TAG_MARGIN_PX)),
@@ -681,17 +804,30 @@ pub(in crate::shell_nsh) fn project_drag_value(
     if !raw.is_finite() {
         return None;
     }
+    let bounded = match drag.joint.bounds {
+        Some((min, max))
+            if drag.joint.kind == JointKind::Revolute && (max - min - 360.0).abs() < 1e-3 =>
+        {
+            min + (raw - min).rem_euclid(360.0)
+        }
+        Some((min, max)) => raw.clamp(min, max),
+        None => raw,
+    };
 
     let snapped = if coarse {
         let step = match drag.joint.kind {
             JointKind::Revolute => REVOLUTE_SNAP_DEG,
             JointKind::Slider => SLIDER_SNAP_UNIT,
         };
-        (raw / step).round() * step
+        (bounded / step).round() * step
     } else {
-        (raw * 10.0).round() / 10.0
+        (bounded * 10.0).round() / 10.0
     };
-    Some(clean_zero_f64(snapped))
+    let final_val = match drag.joint.bounds {
+        Some((min, max)) => snapped.clamp(min, max),
+        None => snapped,
+    };
+    Some(clean_zero_f64(final_val))
 }
 
 fn apply_motion_value(
@@ -834,6 +970,12 @@ impl Workbench {
             return Ok(());
         };
         if drag.edit_started {
+            let param_name = match &drag.joint.target {
+                JointDriveTarget::Parameter { name, .. } => Some(name.as_str()),
+                JointDriveTarget::Mate { .. } => None,
+            };
+            self.session_mut()
+                .sync_motion_param_to_authored_source(param_name, drag.current_value);
             self.session_mut().end_edit();
             self.finish_fast_motion_edit(true);
         }

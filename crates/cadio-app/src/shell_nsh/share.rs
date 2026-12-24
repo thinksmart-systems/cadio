@@ -21,11 +21,6 @@ use std::sync::{
 
 static NEXT_SHARE_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
-use ely_nsh_base::{
-    BadgeVariant, ButtonVariant, PanelVariant, ProgressBarVariant, Size, ToggleButtonVariant,
-    badge, button, divider, panel, progress_bar, toggle_button,
-    tokens::{radius, space, stroke, text as ely_text},
-};
 use nsh_core::{
     file_dialog::{FileFilter, SaveDialog},
     prelude::*,
@@ -156,23 +151,45 @@ pub(super) fn trigger(w: Window) -> View {
     ));
     let focus_mode = w.read(super::state::Workbench::focus_mode);
     let body = if focus_mode {
-        view().flex_shrink_0().cursor(Cursor::Pointer).child(
-            view().pointer_events(nsh_core::PointerEvents::None).child(
-                toggle_button()
-                    .label("↗ Share")
-                    .pressed(is_open)
-                    .variant(ToggleButtonVariant::Accent)
-                    .size(Size::Small),
-            ),
-        )
+        row()
+            .h(px(26.))
+            .px(px(9.))
+            .justify_center()
+            .flex_shrink_0()
+            .cursor(Cursor::Pointer)
+            .bg(move || {
+                if is_open() {
+                    crate::theme::nsh::accent_soft()
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+            .hover(move |v| {
+                if is_open() {
+                    v.bg(crate::theme::nsh::accent_soft)
+                } else {
+                    v.bg(crate::theme::nsh::secondary)
+                }
+            })
+            .child(
+                text("Share")
+                    .text_size(px(t.text_caption))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || {
+                        if is_open() {
+                            crate::theme::nsh::accent_ink()
+                        } else {
+                            crate::theme::nsh::foreground()
+                        }
+                    }),
+            )
     } else {
         row()
             .h(px(t.control_height))
             .px(px(8.))
             .gap(px(4.))
             .flex_shrink_0()
-            .rounded(radius::NONE)
-            .border(stroke::HAIRLINE)
+            .border(px(1.))
             .border_color(move || {
                 if is_open() {
                     crate::theme::nsh::accent()
@@ -244,7 +261,7 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
         let t = w.colors();
         let rows = w.read(|s| preset_rows(s.session()));
         let win_w = w.read(|s| s.window_width);
-        let popover_w = 324.0_f32;
+        let popover_w = 268.0_f32;
         let (x, y) = w.read(|s| {
             s.handles
                 .get("appbar:share")
@@ -264,26 +281,33 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
         let activity = activity_section(w, render_state);
         let footer = footer_section(w);
 
+        let header = row()
+            .w_full()
+            .px(px(12.))
+            .py(px(8.))
+            .border_b(px(1.))
+            .border_color(crate::theme::nsh::border)
+            .child(
+                text("Visual showcase")
+                    .text_size(px(t.text_caption))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(crate::theme::nsh::muted_foreground),
+            );
+
         let card = popover.bind_content(
-            view()
+            col()
                 .absolute()
                 .left(px(x))
                 .top(px(y))
                 .w(px(popover_w))
-                .child(
-                    panel()
-                        .title("SHARE VISUAL SHOWCASE")
-                        .meta("OFFSCREEN")
-                        .variant(PanelVariant::Ruled)
-                        .child(
-                            col()
-                                .w_full()
-                                .child(list)
-                                .child(activity)
-                                .child(divider())
-                                .child(footer),
-                        ),
-                ),
+                .bg(crate::theme::nsh::card)
+                .border(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .child(header)
+                .child(list)
+                .child(activity)
+                .child(view().w_full().h(px(1.)).bg(crate::theme::nsh::border))
+                .child(footer),
         );
 
         view()
@@ -307,35 +331,74 @@ fn activity_section(w: Window, render_state: Signal<UiRenderState>) -> impl Into
                 progress, cancel, ..
             } => {
                 let pct = progress.percent();
+                let frac = (pct as f32 / 100.0).clamp(0.0, 1.0);
                 let label = progress.label();
                 let cancel_flag = cancel.clone();
                 col()
                     .w_full()
-                    .px(space::S3)
-                    .py(space::S2)
-                    .gap(space::S2)
-                    .border_t(stroke::HAIRLINE)
+                    .px(px(12.))
+                    .py(px(8.))
+                    .gap(px(6.))
+                    .border_t(px(1.))
                     .border_color(crate::theme::nsh::border)
                     .bg(crate::theme::nsh::muted)
                     .child(
-                        progress_bar()
-                            .label(label)
-                            .value(pct)
-                            .format("{value}%")
-                            .variant(ProgressBarVariant::Fill)
-                            .size(Size::Small),
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .child(
+                                text(label)
+                                    .text_size(px(t.text_micro))
+                                    .text_color(crate::theme::nsh::dim),
+                            )
+                            .child(
+                                text(format!("{pct}%"))
+                                    .font_family("monospace")
+                                    .tabular_nums()
+                                    .text_size(px(t.text_micro))
+                                    .text_color(crate::theme::nsh::foreground),
+                            ),
                     )
                     .child(
-                        row().w_full().justify_end().child(
-                            button()
-                                .label("CANCEL")
-                                .variant(ButtonVariant::Quiet)
-                                .size(Size::Small)
-                                .on_press(move || {
-                                    cancel_flag.store(true, Ordering::Relaxed);
-                                }),
-                        ),
+                        view()
+                            .w_full()
+                            .h(px(2.))
+                            .bg(crate::theme::nsh::border)
+                            .child(
+                                view()
+                                    .h_full()
+                                    .w(percentage(frac))
+                                    .bg(crate::theme::nsh::accent),
+                            ),
                     )
+                    .child(row().w_full().justify_end().child({
+                        let cancel_parts = use_button_parts(ButtonPartsConfig::new(
+                            "cadio.share:cancel",
+                            "Cancel",
+                            move || {
+                                cancel_flag.store(true, Ordering::Relaxed);
+                                Ok(())
+                            },
+                        ));
+                        named(
+                            w,
+                            "share:cancel".to_owned(),
+                            None,
+                            None,
+                            cancel_parts.bind_trigger(
+                                row()
+                                    .h(px(22.))
+                                    .px(px(8.))
+                                    .cursor(Cursor::Pointer)
+                                    .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                    .child(
+                                        text("Cancel")
+                                            .text_size(px(t.text_micro))
+                                            .text_color(crate::theme::nsh::dim),
+                                    ),
+                            ),
+                        )
+                    }))
             }
             UiRenderState::Ready {
                 artifact,
@@ -343,32 +406,38 @@ fn activity_section(w: Window, render_state: Signal<UiRenderState>) -> impl Into
             } => {
                 let kb = (artifact.bytes.len() / 1024).max(1);
                 let summary = match &saved_path {
-                    Some(path) => format!("SAVED · {}", path.display()),
+                    Some(path) => format!("Saved · {}", path.display()),
                     None => format!("{} · {} KB", artifact.suggested_filename, kb),
                 };
                 let artifact_for_save = artifact.clone();
                 col()
                     .w_full()
-                    .px(space::S3)
-                    .py(space::S2)
-                    .gap(space::S2)
-                    .border_t(stroke::HAIRLINE)
+                    .px(px(12.))
+                    .py(px(8.))
+                    .gap(px(6.))
+                    .border_t(px(1.))
                     .border_color(crate::theme::nsh::border)
                     .bg(crate::theme::nsh::muted)
                     .child(
                         row()
                             .w_full()
                             .justify_between()
-                            .gap(space::S2)
+                            .gap(px(6.))
                             .child(
-                                badge()
-                                    .label("READY")
-                                    .variant(BadgeVariant::Accent)
-                                    .size(Size::Small),
+                                view()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .bg(crate::theme::nsh::accent_soft)
+                                    .child(
+                                        text("Ready")
+                                            .text_size(px(t.text_micro))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(crate::theme::nsh::accent_ink),
+                                    ),
                             )
                             .child(
                                 text(summary)
-                                    .font_family(ely_text::MICRO.font)
+                                    .font_family("monospace")
                                     .text_size(px(t.text_micro))
                                     .truncate()
                                     .text_color(crate::theme::nsh::foreground),
@@ -378,56 +447,116 @@ fn activity_section(w: Window, render_state: Signal<UiRenderState>) -> impl Into
                         row()
                             .w_full()
                             .justify_end()
-                            .gap(space::S2)
-                            .child(
-                                button()
-                                    .label("DISMISS")
-                                    .variant(ButtonVariant::Quiet)
-                                    .size(Size::Small)
-                                    .on_press(move || {
+                            .gap(px(6.))
+                            .child({
+                                let dismiss_parts = use_button_parts(ButtonPartsConfig::new(
+                                    "cadio.share:dismiss",
+                                    "Dismiss",
+                                    move || {
                                         render_state.set(UiRenderState::Idle);
-                                    }),
-                            )
-                            .child(
-                                button()
-                                    .label("SAVE AS…")
-                                    .variant(ButtonVariant::Accent)
-                                    .size(Size::Small)
-                                    .on_press(move || {
+                                        Ok(())
+                                    },
+                                ));
+                                named(
+                                    w,
+                                    "share:dismiss".to_owned(),
+                                    None,
+                                    None,
+                                    dismiss_parts.bind_trigger(
+                                        row()
+                                            .h(px(22.))
+                                            .px(px(8.))
+                                            .cursor(Cursor::Pointer)
+                                            .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                            .child(
+                                                text("Dismiss")
+                                                    .text_size(px(t.text_micro))
+                                                    .text_color(crate::theme::nsh::dim),
+                                            ),
+                                    ),
+                                )
+                            })
+                            .child({
+                                let save_parts = use_button_parts(ButtonPartsConfig::new(
+                                    "cadio.share:save_as",
+                                    "Save As…",
+                                    move || {
                                         save_artifact_via_dialog(
                                             w,
                                             artifact_for_save.clone(),
                                             render_state,
                                         );
-                                    }),
-                            ),
+                                        Ok(())
+                                    },
+                                ));
+                                named(
+                                    w,
+                                    "share:save_as".to_owned(),
+                                    None,
+                                    None,
+                                    save_parts.bind_trigger(
+                                        row()
+                                            .h(px(22.))
+                                            .px(px(9.))
+                                            .cursor(Cursor::Pointer)
+                                            .bg(crate::theme::nsh::primary)
+                                            .child(
+                                                text("Save As…")
+                                                    .text_size(px(t.text_micro))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(
+                                                        crate::theme::nsh::primary_foreground,
+                                                    ),
+                                            ),
+                                    ),
+                                )
+                            }),
                     )
             }
             UiRenderState::Status(msg) => row()
                 .w_full()
                 .justify_between()
-                .px(space::S3)
-                .py(space::S2)
-                .gap(space::S2)
-                .border_t(stroke::HAIRLINE)
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(6.))
+                .border_t(px(1.))
                 .border_color(crate::theme::nsh::border)
                 .bg(crate::theme::nsh::muted)
                 .child(
                     text(msg)
-                        .font_family(ely_text::MICRO.font)
+                        .font_family("monospace")
                         .text_size(px(t.text_micro))
                         .truncate()
                         .text_color(crate::theme::nsh::dim),
                 )
-                .child(
-                    button()
-                        .label("OK")
-                        .variant(ButtonVariant::Quiet)
-                        .size(Size::Small)
-                        .on_press(move || {
+                .child({
+                    let ok_parts = use_button_parts(ButtonPartsConfig::new(
+                        "cadio.share:ok",
+                        "OK",
+                        move || {
                             render_state.set(UiRenderState::Idle);
-                        }),
-                ),
+                            Ok(())
+                        },
+                    ));
+                    named(
+                        w,
+                        "share:ok".to_owned(),
+                        None,
+                        None,
+                        ok_parts.bind_trigger(
+                            row()
+                                .h(px(22.))
+                                .px(px(8.))
+                                .cursor(Cursor::Pointer)
+                                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                .child(
+                                    text("OK")
+                                        .text_size(px(t.text_micro))
+                                        .text_color(crate::theme::nsh::dim),
+                                ),
+                        ),
+                    )
+                }),
         }
     })
 }
@@ -454,27 +583,20 @@ fn footer_section(w: Window) -> View {
         export_link_parts.bind_trigger(
             row()
                 .w_full()
-                .py(px(2.))
-                .hover(|s| s.bg(crate::theme::nsh::muted))
+                .px(px(12.))
+                .py(px(8.))
+                .cursor(Cursor::Pointer)
+                .hover(|s| s.bg(crate::theme::nsh::secondary))
                 .child(
                     text("CAD / Fabrication (STEP, 3MF, STL) → Export")
-                        .font_family(ely_text::MICRO.font)
                         .text_size(px(t.text_micro))
-                        .text_color(crate::theme::nsh::accent),
+                        .text_color(crate::theme::nsh::accent_ink),
                 ),
         ),
     );
     col()
         .w_full()
-        .py(space::S1)
-        .gap(px(4.))
         .bg(crate::theme::nsh::card)
-        .child(
-            text("Renders in background · Document untouched")
-                .font_family(ely_text::MICRO.font)
-                .text_size(px(t.text_micro))
-                .text_color(crate::theme::nsh::dim),
-        )
         .child(export_link)
 }
 
@@ -499,83 +621,80 @@ fn preset_row_view(
             Ok(())
         },
     ));
-    let icon_box = row()
-        .w(px(22.))
-        .h(px(22.))
+    let icon = match preset {
+        SharePreset::TurntableGif => crate::icons::FocusIcon::Turntable,
+        SharePreset::MotionSweepGif => crate::icons::FocusIcon::MotionSweep,
+        SharePreset::SectionCutawayGif => crate::icons::FocusIcon::SectionCutaway,
+        SharePreset::StudioRtStillPng => crate::icons::FocusIcon::Aperture,
+    };
+    let glyph = row()
+        .w(px(16.))
         .justify_center()
         .flex_shrink_0()
-        .rounded(radius::NONE)
-        .border(stroke::HAIRLINE)
-        .border_color(crate::theme::nsh::border)
-        .bg(crate::theme::nsh::muted)
-        .child(
-            text(preset.glyph())
-                .text_size(px(t.text_caption))
-                .text_color(move || {
-                    if enabled {
-                        crate::theme::nsh::foreground()
-                    } else {
-                        crate::theme::nsh::dim()
-                    }
-                }),
-        );
+        .child(super::focus::focus_icon(
+            icon,
+            if enabled { t.dim } else { t.muted },
+            14.,
+        ));
     let content = row()
         .w_full()
-        .px(space::S3)
-        .py(space::S2)
-        .gap(space::S2)
+        .px(px(12.))
+        .py(px(8.))
+        .gap(px(10.))
         .justify_between()
-        .border_b(stroke::HAIRLINE)
-        .border_color(crate::theme::nsh::border)
         .bg(crate::theme::nsh::card)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
         .hover(move |s| {
             if enabled {
-                s.bg(crate::theme::nsh::muted)
+                s.bg(crate::theme::nsh::secondary)
             } else {
                 s
             }
         })
         .child(
-            row()
-                .flex_1()
-                .min_w_0()
-                .gap(space::S2)
-                .child(icon_box)
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(1.))
-                        .child(
-                            text(preset.title())
-                                .text_size(px(t.text_caption))
-                                .truncate()
-                                .text_color(move || {
-                                    if enabled {
-                                        crate::theme::nsh::foreground()
-                                    } else {
-                                        crate::theme::nsh::dim()
-                                    }
-                                }),
-                        )
-                        .child(
-                            text(item.spec)
-                                .font_family(ely_text::MICRO.font)
-                                .text_size(px(t.text_micro))
-                                .truncate()
-                                .text_color(crate::theme::nsh::dim),
-                        ),
-                ),
+            row().flex_1().min_w_0().gap(px(10.)).child(glyph).child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(
+                        text(preset.title())
+                            .text_size(px(t.text_caption))
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .text_color(move || {
+                                if enabled {
+                                    crate::theme::nsh::foreground()
+                                } else {
+                                    crate::theme::nsh::dim()
+                                }
+                            }),
+                    )
+                    .child(
+                        text(item.spec)
+                            .font_family("monospace")
+                            .text_size(px(t.text_micro))
+                            .truncate()
+                            .text_color(crate::theme::nsh::muted_foreground),
+                    ),
+            ),
         )
         .child(
-            badge()
-                .label(preset.format_badge())
-                .variant(if enabled {
-                    BadgeVariant::Outline
-                } else {
-                    BadgeVariant::Ink
-                })
-                .size(Size::Small),
+            view()
+                .flex_shrink_0()
+                .px(px(5.))
+                .py(px(2.))
+                .bg(crate::theme::nsh::secondary)
+                .child(
+                    text(preset.format_badge())
+                        .font_family("monospace")
+                        .text_size(px(t.text_micro))
+                        .text_color(crate::theme::nsh::muted_foreground),
+                ),
         );
     named(w, handle_name, None, None, parts.bind_trigger(content))
 }

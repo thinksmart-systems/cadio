@@ -1,5 +1,5 @@
 //! Swiss / Orthographic Industrial `Focus | Pro` workspace mode and collapsed-by-default
-//! `PARAMETERS` drawer built on `ely-nsh-base 0.3.4` and Cadio Kubai tokens.
+//! `Parameters` floating card hand-crafted on `nsh-core` and Cadio Kubai tokens.
 
 use super::controls::{Window, named, pane};
 use super::state::Workbench;
@@ -7,8 +7,27 @@ use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, RangePartsConfig, use_button_parts, use_number_field_parts};
 use serde_json::json;
 
-/// Right-hand `PARAMETERS` drawer width in Focus mode (points).
-pub(super) const DRAWER_WIDTH: f32 = 280.0;
+/// Right-hand `Parameters` floating card width in Focus mode (points).
+pub(super) const DRAWER_WIDTH: f32 = 252.0;
+
+/// Render a crisp `16×16` monochrome Focus Mode SVG icon tinted with `color`.
+pub(in crate::shell_nsh) fn focus_icon(
+    icon: crate::icons::FocusIcon,
+    color: crate::theme::Rgba,
+    size: f32,
+) -> View {
+    let markup = icon.markup(color);
+    view()
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+        .pointer_events(nsh_core::PointerEvents::None)
+        .child(
+            svg(nsh_core::element::ImageSrc::svg_markup(&markup))
+                .w_full()
+                .h_full(),
+        )
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FocusParamRow {
@@ -195,11 +214,12 @@ fn source_sync_label(session: &crate::session::Session) -> Option<String> {
     }
 }
 
-/// Top-bar `Focus | Pro` mode switcher (`0px` corners, `2px` Signal Vermilion bottom rule).
+/// Top-bar `Focus | Pro` Swiss recessed Segmented Switch (`24px` tall, `0px` corners,
+/// `1px` hairline track, crisp `card` / `secondary` active segment — zero orange underline).
 pub(super) fn mode_switch(w: Window, compact: bool) -> View {
-    let focus_active = computed(move || {
+    let state = computed(move || {
         w.changed.get();
-        w.read(Workbench::focus_mode)
+        w.read(|s| (s.focus_mode(), s.dark))
     });
     view()
         .flex()
@@ -207,15 +227,28 @@ pub(super) fn mode_switch(w: Window, compact: bool) -> View {
         .items_center()
         .flex_shrink_0()
         .child(dynamic(move || {
-            let is_focus = focus_active.get();
-            let width = if compact { 50. } else { 65. };
+            let (is_focus, dark) = state.get();
+            let width = if compact { 44. } else { 50. };
             view()
                 .flex()
                 .flex_row()
                 .items_center()
+                .h(px(26.))
+                .p(px(2.))
+                .bg(crate::theme::nsh::muted)
+                .border(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .window_drag(false)
                 .flex_shrink_0()
-                .child(mode_tab(w, "workspace:focus", "Focus", is_focus, width))
-                .child(mode_tab(w, "workspace:pro", "Pro", !is_focus, width))
+                .child(mode_tab(
+                    w,
+                    "workspace:focus",
+                    "Focus",
+                    is_focus,
+                    dark,
+                    width,
+                ))
+                .child(mode_tab(w, "workspace:pro", "Pro", !is_focus, dark, width))
         }))
 }
 
@@ -224,8 +257,10 @@ fn mode_tab(
     name: &'static str,
     label: &'static str,
     selected: bool,
+    dark: bool,
     width: f32,
 ) -> View {
+    let t = w.colors();
     let params = json!({"name": name});
     let parts = use_button_parts(ButtonPartsConfig::new(
         format!("cadio.{name}"),
@@ -238,21 +273,40 @@ fn mode_tab(
             Ok(())
         },
     ));
+    let bg_color = if !selected {
+        crate::theme::nsh::muted()
+    } else if dark {
+        crate::theme::nsh::secondary()
+    } else {
+        crate::theme::nsh::card()
+    };
+    let fg_color = if selected {
+        crate::theme::nsh::foreground()
+    } else {
+        crate::theme::nsh::dim()
+    };
     let item = view()
         .flex()
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .justify_center()
+        .h(px(22.))
         .min_w(px(width))
+        .px(px(9.))
+        .window_drag(false)
         .cursor(Cursor::Pointer)
+        .bg(bg_color)
         .child(
             view().pointer_events(nsh_core::PointerEvents::None).child(
-                ely_nsh_base::tab()
-                    .label(label)
-                    .selected(selected)
-                    .variant(ely_nsh_base::TabVariant::Underline)
-                    .size(ely_nsh_base::Size::Small),
+                text(label)
+                    .text_size(px(t.text_caption))
+                    .font_weight(if selected {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(fg_color),
             ),
         );
     named(
@@ -264,8 +318,9 @@ fn mode_tab(
     )
 }
 
-/// Top-right `ely_nsh_base::toggle_button` for `Parameters` in Focus mode.
+/// Top-right quiet borderless Title Case `Parameters` toggle in Focus mode.
 pub(super) fn parameters_toggle(w: Window) -> View {
+    let t = w.colors();
     let open = computed(move || {
         w.changed.get();
         w.read(Workbench::focus_parameters_open)
@@ -281,15 +336,43 @@ pub(super) fn parameters_toggle(w: Window) -> View {
             Ok(())
         },
     ));
-    let body = view().flex_shrink_0().cursor(Cursor::Pointer).child(
-        view().pointer_events(nsh_core::PointerEvents::None).child(
-            ely_nsh_base::toggle_button()
-                .label("Parameters")
-                .pressed(move || open.get())
-                .variant(ely_nsh_base::ToggleButtonVariant::Accent)
-                .size(ely_nsh_base::Size::Small),
-        ),
-    );
+    let body = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(26.))
+        .px(px(9.))
+        .flex_shrink_0()
+        .cursor(Cursor::Pointer)
+        .bg(move || {
+            if open.get() {
+                crate::theme::nsh::accent_soft()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(move |v| {
+            if open.get() {
+                v.bg(crate::theme::nsh::accent_soft)
+            } else {
+                v.bg(crate::theme::nsh::secondary)
+            }
+        })
+        .child(
+            view().pointer_events(nsh_core::PointerEvents::None).child(
+                text("Parameters")
+                    .text_size(px(t.text_caption))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || {
+                        if open.get() {
+                            crate::theme::nsh::accent_ink()
+                        } else {
+                            crate::theme::nsh::foreground()
+                        }
+                    }),
+            ),
+        );
     named(
         w,
         "workspace:parameters".into(),
@@ -299,8 +382,8 @@ pub(super) fn parameters_toggle(w: Window) -> View {
     )
 }
 
-/// Top-right floating `0px` Swiss / Orthographic Industrial `PARAMETERS` instrument card
-/// in Focus mode (auto-height up to ~65% viewport height — zero dead whitespace slab).
+/// Top-right floating quiet Swiss `Parameters` instrument card in Focus mode
+/// (`252px` wide, whisper-light `1px` border hairline, compact single-row header).
 pub(super) fn parameters_drawer(w: Window) -> View {
     let snapshot = computed(move || {
         w.changed.get();
@@ -335,51 +418,63 @@ pub(super) fn parameters_drawer(w: Window) -> View {
         Some("system.press".into()),
         Some(json!({"name": "focus:parameters:close"})),
         close_parts.bind_trigger(
-            view().flex_shrink_0().cursor(Cursor::Pointer).child(
-                view().pointer_events(nsh_core::PointerEvents::None).child(
-                    ely_nsh_base::icon_button()
-                        .variant(ely_nsh_base::IconButtonVariant::Close)
-                        .label("Close parameters")
-                        .size(ely_nsh_base::Size::Small),
-                ),
-            ),
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .w(px(20.))
+                .h(px(20.))
+                .flex_shrink_0()
+                .cursor(Cursor::Pointer)
+                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                .child(focus_icon(crate::icons::FocusIcon::Close, t.dim, 13.)),
         ),
     );
 
+    let card_header = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.))
+        .px(px(12.))
+        .py(px(8.))
+        .border_b(px(1.))
+        .border_color(crate::theme::nsh::border)
+        .child(
+            text("Parameters")
+                .text_size(px(t.text_body))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(crate::theme::nsh::foreground),
+        )
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .min_w_0()
+                .child(
+                    text(move || snapshot.get().2.unwrap_or_default())
+                        .truncate()
+                        .min_w_0()
+                        .font_family("monospace")
+                        .text_size(px(t.text_micro))
+                        .text_color(crate::theme::nsh::muted_foreground),
+                )
+                .child(close_btn),
+        );
+
     let drawer_body = scroll()
-        .max_h(move || px((snapshot.get().4 - 64.0).max(160.0)))
+        .max_h(move || px((snapshot.get().4 - 40.0).max(160.0)))
         .min_h(px(0.))
         .child(dynamic(move || {
-            let (_, _, sync_file, rows, _) = snapshot.get();
+            let (_, _, _, rows, _) = snapshot.get();
             let mut list = view().flex().flex_col();
-            let source_label = sync_file.unwrap_or_else(|| "SESSION".to_owned());
-            list = list
-                .child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .pb(px(6.))
-                        .child(
-                            ely_nsh_base::status_dot()
-                                .label("SYNC")
-                                .variant(ely_nsh_base::StatusDotVariant::Online)
-                                .size(ely_nsh_base::Size::Small),
-                        )
-                        .child(
-                            text(source_label)
-                                .truncate()
-                                .min_w_0()
-                                .font_family("monospace")
-                                .text_size(px(t.text_micro))
-                                .text_color(crate::theme::nsh::muted_foreground),
-                        ),
-                )
-                .child(ely_nsh_base::divider());
             if rows.is_empty() {
                 return list.child(
-                    view().p(px(10.)).child(
+                    view().px(px(12.)).py(px(10.)).child(
                         text("No declared #[param] parameters in this document.")
                             .text_size(px(t.text_caption))
                             .text_color(crate::theme::nsh::dim),
@@ -404,16 +499,183 @@ pub(super) fn parameters_drawer(w: Window) -> View {
             w,
             "focus:parameters_drawer",
             view()
-                .relative()
+                .flex()
+                .flex_col()
                 .w_full()
+                .bg(crate::theme::nsh::card)
+                .border(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .child(card_header)
+                .child(drawer_body),
+        ))
+}
+
+/// Fillet overflow/chordal mode buttons shared by the Inspector and Focus Task Card Options.
+pub(super) fn fillet_mode_buttons(w: Window) -> View {
+    let fillet = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            s.task
+                .as_ref()
+                .filter(|task| task.command == "doc.fillet")
+                .map(|task| task.params.clone())
+        })
+    });
+    view().child(dynamic(move || {
+        let Some(base) = fillet.get() else {
+            return view();
+        };
+        let mut chordal = base.clone();
+        chordal["radius"] = json!(0);
+        chordal["chordal_width"] = json!(1.0);
+        if let Some(map) = chordal.as_object_mut() {
+            map.remove("overflow_mode");
+        }
+        let mut trim = base;
+        if let Some(map) = trim.as_object_mut() {
+            map.remove("chordal_width");
+        }
+        trim["overflow_mode"] = json!("trim_at_keep_edge");
+        if trim["radius"].as_f64().unwrap_or(0.) <= 0. {
+            trim["radius"] = json!(1.);
+        }
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .child(super::controls::button(
+                w,
+                "task:fillet:mode:chordal",
+                "Chordal",
+                "ui.task",
+                json!({"command":"doc.fillet","params":chordal}),
+            ))
+            .child(super::controls::button(
+                w,
+                "task:fillet:mode:trim_at_keep_edge",
+                "Trim at keep edge",
+                "ui.task",
+                json!({"command":"doc.fillet","params":trim}),
+            ))
+    }))
+}
+
+/// Top-right floating `264px` Swiss Task Card for active Focus Mode operations
+/// (`Extrude`, `Offset`, `Fillet`, `Chamfer`, `Shell`, `Measure`, etc.).
+pub(super) fn task_card(w: Window) -> View {
+    let t = w.colors();
+    let card_h = computed(move || {
+        w.changed.get();
+        w.read(|s| (s.session().view().viewport().height * 0.45).clamp(250.0, 400.0))
+    });
+    let close_parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.focus:task_card:close",
+        "Close tool card",
+        move || {
+            let measure_only = w.read(|s| {
+                s.task.is_none()
+                    && s.typed.active().is_none()
+                    && s.session().pending().is_none()
+                    && s.panels().measure
+            });
+            if measure_only {
+                w.run("ui.toggle_measure", json!({}))
+            } else {
+                w.run("ui.escape", json!({}))
+            }
+        },
+    ));
+    let close_btn = named(
+        w,
+        "focus:task_card:close".into(),
+        Some("ui.escape".into()),
+        Some(json!({})),
+        close_parts.bind_trigger(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .w(px(20.))
+                .h(px(20.))
+                .flex_shrink_0()
+                .cursor(Cursor::Pointer)
+                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                .child(focus_icon(crate::icons::FocusIcon::Close, t.dim, 13.)),
+        ),
+    );
+    let title = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            if let Some(task) = &s.task {
+                match task.command.as_str() {
+                    "doc.fillet" => "Fillet".to_owned(),
+                    "doc.fillet_variable" => "Variable fillet".to_owned(),
+                    "doc.shell" => "Shell".to_owned(),
+                    "doc.boolean" => "Combine".to_owned(),
+                    other => s.registry.get(other).map_or(other, |c| c.label).to_owned(),
+                }
+            } else if let Some((cmd, _)) = s.typed.active() {
+                match cmd {
+                    "ui.begin_push_pull" => "Push / Pull".to_owned(),
+                    "ui.begin_chamfer" => "Chamfer".to_owned(),
+                    "ui.begin_draft" => "Draft".to_owned(),
+                    "ui.begin_mirror" => "Mirror".to_owned(),
+                    "ui.begin_pattern" => "Pattern".to_owned(),
+                    "ui.begin_loft" => "Loft".to_owned(),
+                    _ => "Tool".to_owned(),
+                }
+            } else if s.panels().measure {
+                "Measure".to_owned()
+            } else {
+                "Tool".to_owned()
+            }
+        })
+    });
+    view()
+        .absolute()
+        .right(px(12.))
+        .top(px(10.))
+        .w(px(264.))
+        .h(move || px(card_h.get()))
+        .pointer_events(nsh_core::PointerEvents::Auto)
+        .child(pane(
+            w,
+            "focus:task_card",
+            view()
+                .flex()
+                .flex_col()
+                .w_full()
+                .h_full()
+                .bg(crate::theme::nsh::card)
+                .border(px(1.))
+                .border_color(crate::theme::nsh::border)
                 .child(
-                    ely_nsh_base::panel()
-                        .title("PARAMETERS")
-                        .meta("")
-                        .variant(ely_nsh_base::PanelVariant::Ruled)
-                        .child(drawer_body),
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .w_full()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .border_b(px(1.))
+                        .border_color(crate::theme::nsh::border)
+                        .child(
+                            text(move || title.get())
+                                .text_size(px(t.text_body))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(crate::theme::nsh::foreground),
+                        )
+                        .child(close_btn),
                 )
-                .child(view().absolute().top(px(4.)).right(px(4.)).child(close_btn)),
+                .child(
+                    super::controls::properties(w)
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(0.)),
+                ),
         ))
 }
 
@@ -488,14 +750,14 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
                         .truncate()
                         .font_family("monospace")
                         .text_size(px(t.text_caption))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(crate::theme::nsh::foreground),
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(crate::theme::nsh::dim),
                 )
                 .child(if let Some(line) = row.line {
                     text(format!("L{line}"))
                         .font_family("monospace")
                         .text_size(px(t.text_micro))
-                        .text_color(crate::theme::nsh::dim)
+                        .text_color(crate::theme::nsh::muted_foreground)
                 } else {
                     text("").hidden()
                 }),
@@ -520,12 +782,11 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
     let mut body = view()
         .flex()
         .flex_col()
-        .gap(px(if featured { 8. } else { 6. }))
+        .gap(px(if featured { 6. } else { 5. }))
         .px(px(12.))
-        .py(px(if featured { 12. } else { 10. }))
+        .py(px(10.))
         .style_when(!is_last, |v| {
-            v.border_b(ely_nsh_base::tokens::stroke::HAIRLINE)
-                .border_color(crate::theme::nsh::border)
+            v.border_b(px(1.)).border_color(crate::theme::nsh::border)
         })
         .child(header);
 
@@ -534,7 +795,7 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
             text(move || stored_row.with(|r| r.format_value(current_value())))
                 .font_family("monospace")
                 .tabular_nums()
-                .text_size(px(crate::theme::type_scale::TITLE))
+                .text_size(px(crate::theme::type_scale::PARAM_HERO))
                 .font_weight(FontWeight::BOLD)
                 .text_color(move || {
                     if writable {
@@ -554,26 +815,31 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
                 .items_center()
                 .gap(px(6.))
                 .child(
-                    ely_nsh_base::badge()
-                        .label(badge.clone())
-                        .variant(ely_nsh_base::BadgeVariant::Outline)
-                        .size(ely_nsh_base::Size::Small),
+                    view()
+                        .px(px(5.))
+                        .py(px(2.))
+                        .bg(crate::theme::nsh::secondary)
+                        .child(
+                            text(badge.clone())
+                                .font_family("monospace")
+                                .text_size(px(t.text_micro))
+                                .text_color(crate::theme::nsh::dim),
+                        ),
                 )
                 .child(
-                    ely_nsh_base::badge()
-                        .label("READ-ONLY")
-                        .variant(ely_nsh_base::BadgeVariant::Ink)
-                        .size(ely_nsh_base::Size::Small),
+                    text("Read-only")
+                        .text_size(px(t.text_micro))
+                        .text_color(crate::theme::nsh::muted_foreground),
                 ),
         );
     }
 
-    // Swiss hairline slider track (`2px` hairline rail + vermilion fill + `0px` square accent thumb).
+    // Swiss hairline slider track (`2px` hairline rail + foreground fill + crisp `10x10` vermilion thumb, zero black border).
     let thumb_size = 10.0_f32;
     let track_visual = view()
         .relative()
         .w_full()
-        .h(px(20.))
+        .h(px(18.))
         .flex()
         .flex_row()
         .items_center()
@@ -586,7 +852,6 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
             view()
                 .w_full()
                 .h(px(2.))
-                .rounded(ely_nsh_base::tokens::radius::NONE)
                 .bg(crate::theme::nsh::border)
                 .relative()
                 .child(
@@ -599,7 +864,7 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
                         .pointer_events(nsh_core::PointerEvents::None)
                         .bg(move || {
                             if writable {
-                                crate::theme::nsh::accent()
+                                crate::theme::nsh::foreground()
                             } else {
                                 crate::theme::nsh::muted_foreground()
                             }
@@ -609,7 +874,7 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
         .child(
             view()
                 .absolute()
-                .top(px(5.))
+                .top(px(4.))
                 .left(move || {
                     let (_, width) = track_bounds.get();
                     let usable = (width - thumb_size).max(0.0);
@@ -617,9 +882,6 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
                 })
                 .w(px(thumb_size))
                 .h(px(thumb_size))
-                .rounded(ely_nsh_base::tokens::radius::NONE)
-                .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-                .border_color(crate::theme::nsh::foreground)
                 .pointer_events(nsh_core::PointerEvents::None)
                 .bg(move || {
                     if writable {
@@ -742,14 +1004,14 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
                 .font_family("monospace")
                 .tabular_nums()
                 .text_size(px(t.text_micro))
-                .text_color(crate::theme::nsh::dim),
+                .text_color(crate::theme::nsh::muted_foreground),
         )
         .child(
             text(row.format_value(row.max))
                 .font_family("monospace")
                 .tabular_nums()
                 .text_size(px(t.text_micro))
-                .text_color(crate::theme::nsh::dim),
+                .text_color(crate::theme::nsh::muted_foreground),
         );
 
     pane(w, key, body.child(slider_area).child(bounds_row))

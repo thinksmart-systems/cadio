@@ -246,6 +246,7 @@ pub struct Mesh {
     cpu_edges: Vec<Vertex>,
     entity_slices: Vec<EntityMeshSlice>,
     reference: bool,
+    z_up: bool,
 }
 
 impl Mesh {

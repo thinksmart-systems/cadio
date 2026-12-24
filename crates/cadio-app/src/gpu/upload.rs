@@ -247,6 +247,7 @@ impl Renderer {
             cpu_edges: edge_vertices,
             entity_slices,
             reference,
+            z_up: camera.z_up(),
         }
     }
 
@@ -507,6 +508,7 @@ impl Renderer {
         let bounds_changed = bounds_min != mesh.bounds_min || bounds_max != mesh.bounds_max;
         mesh.bounds_min = bounds_min;
         mesh.bounds_max = bounds_max;
+        mesh.z_up = camera.z_up();
         mesh.shadows = studio::shadows_from_bounds(
             &self.device,
             &part_bounds,
@@ -605,8 +607,8 @@ fn build_ground_catcher(
         let ry = ((bounds_max[1] - bounds_min[1]) * 0.5).max(0.25);
         let h = (bounds_max[2] - bounds_min[2]).max(0.25);
         let eps = (rx.max(ry) * 0.002).clamp(0.002, 0.05);
-        let qx = (rx * 2.6 + h * 0.9).max(rx * 2.8);
-        let qy = (ry * 2.6 + h * 1.1).max(ry * 2.8);
+        let qx = (rx * 1.85 + h * 0.45).max(rx * 2.0);
+        let qy = (ry * 1.85 + h * 0.45).max(ry * 2.0);
         (cx, cy, bounds_min[2] - eps, qx, qy, [rx / qx, ry / qy, 1.0])
     } else {
         let cx = (bounds_min[0] + bounds_max[0]) * 0.5;

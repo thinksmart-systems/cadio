@@ -377,6 +377,7 @@ pub fn rgba_hex(color: Rgba) -> String {
 pub(crate) mod type_scale {
     pub const PANEL_TITLE: f32 = 12.5;
     pub const DIMENSION: f32 = 30.;
+    pub const PARAM_HERO: f32 = 22.;
     pub const TITLE: f32 = 18.;
     pub const COVER: f32 = 48.;
     pub const START: f32 = 82.;

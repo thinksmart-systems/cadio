@@ -1188,3 +1188,98 @@ pub(crate) fn ribbon_tile_icon(id: &str, params: &Value) -> CadioIcon {
         _ => tile_glyph(id, params),
     }
 }
+
+/// Crisp `16×16`, `stroke-width="1.25"`, `radius=0`, `currentColor` monochrome SVGs
+/// curated for Focus Mode chrome and 3D CAD viewport controls.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FocusIcon {
+    Reticle,
+    Cube,
+    Sliders,
+    ShareSquare,
+    Download,
+    Turntable,
+    Aperture,
+    ChevronDown,
+    Close,
+    Moon,
+    Sun,
+    Ruler,
+    SectionCutaway,
+    MotionSweep,
+    ViewTop,
+    ViewFront,
+    ViewFit,
+    ZoomPlus,
+    ZoomMinus,
+}
+
+impl FocusIcon {
+    pub(crate) const fn svg(self) -> &'static str {
+        match self {
+            Self::Reticle => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.25 4.5 L2.25 2.25 L4.5 2.25"/><path d="M13.75 4.5 L13.75 2.25 L11.5 2.25"/><path d="M2.25 11.5 L2.25 13.75 L4.5 13.75"/><path d="M13.75 11.5 L13.75 13.75 L11.5 13.75"/><circle cx="8" cy="8" r="2.5"/><line x1="8" y1="3.5" x2="8" y2="5.5"/><line x1="8" y1="10.5" x2="8" y2="12.5"/><line x1="3.5" y1="8" x2="5.5" y2="8"/><line x1="10.5" y1="8" x2="12.5" y2="8"/></g></svg>"#
+            }
+            Self::Cube => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M8 1.75 L13.5 4.75 L13.5 11.25 L8 14.25 L2.5 11.25 L2.5 4.75 L8 1.75 Z"/><path d="M2.626 4.819 L8 7.75 L13.374 4.819"/><line x1="8" y1="7.75" x2="8" y2="14.125"/></g></svg>"#
+            }
+            Self::Sliders => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><line x1="2.25" y1="4.75" x2="7.75" y2="4.75"/><circle cx="9.75" cy="4.75" r="2"/><line x1="11.75" y1="4.75" x2="13.75" y2="4.75"/><line x1="2.25" y1="11.25" x2="4.25" y2="11.25"/><circle cx="6.25" cy="11.25" r="2"/><line x1="8.25" y1="11.25" x2="13.75" y2="11.25"/></g></svg>"#
+            }
+            Self::ShareSquare => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M5.25 7 L3 7 L3 14 L13 14 L13 7 L10.75 7"/><line x1="8" y1="2" x2="8" y2="9.75"/><path d="M5.5 4.5 L8 2 L10.5 4.5"/></g></svg>"#
+            }
+            Self::Download => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><line x1="8" y1="2.25" x2="8" y2="9.25"/><path d="M4.75 6 L8 9.25 L11.25 6"/><path d="M2.5 10.5 L2.5 13.5 L13.5 13.5 L13.5 10.5"/></g></svg>"#
+            }
+            Self::Turntable => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M5.5 9.621 L5.5 6.5 L7 4.75 L7 2 L9 2 L9 4.75 L10.5 6.5 L10.5 9.621 M10.361 14 L5.639 14"/><path d="M12.5 7.75 Q14.25 8.5 14.25 9.75 Q14.25 12 8 12 Q1.75 12 1.75 9.75 Q1.75 8.5 3.5 7.75"/></g></svg>"#
+            }
+            Self::Aperture => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="6"/><line x1="8" y1="5.25" x2="13.875" y2="8.625"/><line x1="10.375" y1="6.625" x2="10.375" y2="13.5"/><line x1="10.375" y1="9.375" x2="4.5" y2="12.75"/><line x1="8" y1="10.75" x2="2.125" y2="7.375"/><line x1="5.625" y1="9.375" x2="5.625" y2="2.5"/><line x1="5.625" y1="6.625" x2="11.5" y2="3.25"/></g></svg>"#
+            }
+            Self::ChevronDown => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(90 8 8)"><path d="M5.875 3.75 L10.125 8 L5.875 12.25"/></g></svg>"#
+            }
+            Self::Close => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><line x1="3.75" y1="3.75" x2="12.25" y2="12.25"/><line x1="12.25" y1="3.75" x2="3.75" y2="12.25"/></g></svg>"#
+            }
+            Self::Moon => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M13.5 9.5 A5.75 5.75 0 1 1 6.5 2.5 A5 5 0 0 0 13.5 9.5 Z"/></g></svg>"#
+            }
+            Self::Sun => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="2.75"/><line x1="8" y1="3.25" x2="8" y2="2"/><line x1="11.359" y1="4.641" x2="12.243" y2="3.757"/><line x1="12.75" y1="8" x2="14" y2="8"/><line x1="11.359" y1="11.359" x2="12.243" y2="12.243"/><line x1="8" y1="12.75" x2="8" y2="14"/><line x1="4.641" y1="11.359" x2="3.757" y2="12.243"/><line x1="3.25" y1="8" x2="2" y2="8"/><line x1="4.641" y1="4.641" x2="3.757" y2="3.757"/></g></svg>"#
+            }
+            Self::Ruler => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(-45 8 8)"><rect x="2.25" y="5.25" width="11.5" height="5.5" rx="0"/><line x1="5" y1="5.25" x2="5" y2="7.5"/><line x1="8" y1="5.25" x2="8" y2="8.5"/><line x1="11" y1="5.25" x2="11" y2="7.5"/></g></svg>"#
+            }
+            Self::SectionCutaway => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.5 8 L8 10.75 L13.5 8 L8 5.25 Z" fill="currentColor" fill-opacity="0.18"/><path d="M2.5 8 L2.5 11.25 L8 14.25 L13.5 11.25 L13.5 8"/><line x1="8" y1="10.75" x2="8" y2="14.25"/><path d="M2.5 5.25 L8 2.25 L13.5 5.25" stroke-dasharray="1.75 1.75"/><line x1="1.5" y1="8" x2="14.5" y2="8" stroke-opacity="0.45"/></g></svg>"#
+            }
+            Self::MotionSweep => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.75 9.75 A5.75 5.75 0 0 1 13.25 9.75"/><path d="M2.25 7.5 L2.75 9.75 L5 9.25"/><path d="M13.75 7.5 L13.25 9.75 L11 9.25"/><circle cx="8" cy="11.75" r="1.5"/><line x1="8" y1="10.25" x2="10.5" y2="6.25"/></g></svg>"#
+            }
+            Self::ViewTop => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.75" y="2.75" width="10.5" height="10.5" rx="0"/><rect x="4.75" y="4.75" width="6.5" height="6.5" rx="0" fill="currentColor" fill-opacity="0.2" stroke="none"/></g></svg>"#
+            }
+            Self::ViewFront => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.75" y="8" width="10.5" height="5.25" rx="0" fill="currentColor" fill-opacity="0.18" stroke="none"/><rect x="2.75" y="2.75" width="10.5" height="10.5" rx="0"/><line x1="2.75" y1="8" x2="13.25" y2="8"/></g></svg>"#
+            }
+            Self::ViewFit => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.25 5.25 L2.25 2.25 L5.25 2.25"/><path d="M10.75 2.25 L13.75 2.25 L13.75 5.25"/><path d="M2.25 10.75 L2.25 13.75 L5.25 13.75"/><path d="M10.75 13.75 L13.75 13.75 L13.75 10.75"/><path d="M8 6.25 L9.75 8 L8 9.75 L6.25 8 Z"/></g></svg>"#
+            }
+            Self::ZoomPlus => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><line x1="8" y1="3.5" x2="8" y2="12.5"/><line x1="3.5" y1="8" x2="12.5" y2="8"/></g></svg>"#
+            }
+            Self::ZoomMinus => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><line x1="3.5" y1="8" x2="12.5" y2="8"/></g></svg>"#
+            }
+        }
+    }
+
+    pub(crate) fn markup(self, color: crate::theme::Rgba) -> String {
+        self.svg()
+            .replace("currentColor", &crate::theme::rgba_hex(color))
+    }
+}

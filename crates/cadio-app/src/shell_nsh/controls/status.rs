@@ -145,31 +145,18 @@ pub(super) fn strip(
                 };
                 let field = || row().h(px(18.)).px(px(4.)).gap(px(4.));
                 if focus_mode {
-                    let vdiv = || {
-                        view().h(px(12.)).child(
-                            ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical),
-                        )
+                    let telemetry = if focus_summary.trim().is_empty() {
+                        "Ready".to_owned()
+                    } else {
+                        focus_summary
                     };
                     return row()
                         .gap(px(t.gap))
                         .flex_1()
                         .min_w_0()
                         .child(
-                            field().child(
-                                ely_nsh_base::status_dot()
-                                    .label("Focus")
-                                    .variant(if listening {
-                                        ely_nsh_base::StatusDotVariant::Online
-                                    } else {
-                                        ely_nsh_base::StatusDotVariant::Idle
-                                    })
-                                    .size(ely_nsh_base::Size::Small),
-                            ),
-                        )
-                        .child(vdiv())
-                        .child(
                             field().min_w_0().overflow_hidden().child(
-                                text(focus_summary)
+                                text(telemetry)
                                     .truncate()
                                     .min_w_0()
                                     .font_family("monospace")
@@ -187,9 +174,9 @@ pub(super) fn strip(
                                 }))
                                 .style_when(move || narrow, |v| v.hidden()),
                         )
-                        .child(vdiv().style_when(move || narrow, |v| v.hidden()))
+                        .child(separated().style_when(move || narrow, |v| v.hidden()))
                         .child(pane(w, "status:unit", field().child(label(unit.into()))))
-                        .child(vdiv())
+                        .child(separated())
                         .child(pane(
                             w,
                             "status:revision",

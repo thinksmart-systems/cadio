@@ -114,36 +114,35 @@ pub(super) fn app_bar(w: Window) -> View {
                     .child(toggle),
             );
     }
+    let focus_mode = w.read(Workbench::focus_mode);
     let mut bar = row()
         .w_full()
         .h(px(t.app_bar_height))
         .flex_shrink_0()
         .gap(px(if compact { 2. } else { t.gap }))
-        .pl(px(6. + insets.left.0))
+        .pl(px(if focus_mode { 10. } else { 6. } + insets.left.0))
         .pr(px(6. + insets.right.0))
-        .window_drag(true)
         .border_b(px(1.))
         .border_color(crate::theme::nsh::border)
-        .bg(crate::theme::nsh::card)
-        .child(
-            row()
-                .px(px(8.))
-                .style_when(compact, |v| v.hidden())
-                .flex_shrink_0()
-                .child(wordmark(w, 92.)),
-        );
+        .bg(crate::theme::nsh::card);
+    if !focus_mode {
+        bar = bar
+            .child(
+                row()
+                    .px(px(8.))
+                    .style_when(compact, |v| v.hidden())
+                    .flex_shrink_0()
+                    .child(wordmark(w, 92.)),
+            )
+            .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
+    }
     let theme = || button(w, "appbar:theme", "Theme", "ui.toggle_theme", json!({}));
-    bar = bar.child(
-        view()
-            .h(px(16.))
-            .child(ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical)),
-    );
     // Keep the workspaces anchored as tabs open, until the documents need
     // the space. The left group includes the host caption inset and wordmark.
     let tab_room = w.read(|s| s.window_width * 0.5) - 245. - insets.left.0;
     let centered =
         !compact && (!multiple || tab_room >= 166. + 76. * w.read(|s| s.tabs().tabs.len()) as f32);
-    if multiple {
+    if multiple && !focus_mode {
         bar = bar.child(
             scroll()
                 .horizontal()
@@ -185,7 +184,8 @@ pub(super) fn app_bar(w: Window) -> View {
                 let (fallback_name, dirty) = tabs
                     .get()
                     .into_iter()
-                    .next()
+                    .find(|tab| tab.active)
+                    .or_else(|| tabs.get().into_iter().next())
                     .map(|tab| (tab.name, tab.dirty))
                     .unwrap_or_else(|| ("Untitled".to_owned(), false));
                 let name = w.read(|s| {
@@ -196,48 +196,61 @@ pub(super) fn app_bar(w: Window) -> View {
                         display
                     }
                 });
-                button(
-                    w,
-                    "appbar:switcher",
-                    format!("{}{}   ⌄", name, if dirty { " •" } else { "" }),
-                    "ui.switcher",
-                    json!({}),
-                )
-                .max_w(px(if compact { 115. } else { 205. }))
-                .overflow_hidden()
+                if focus_mode {
+                    focus_document_switcher(w, name, dirty, compact)
+                } else {
+                    button(
+                        w,
+                        "appbar:switcher",
+                        format!("{}{}   ⌄", name, if dirty { " •" } else { "" }),
+                        "ui.switcher",
+                        json!({}),
+                    )
+                    .max_w(px(if compact { 115. } else { 205. }))
+                    .overflow_hidden()
+                }
             }))
             .child(view().flex_1().min_w_0().window_drag(true).h_full());
     }
-    let focus_mode = w.read(Workbench::focus_mode);
     if focus_mode {
         let focus_switch = super::super::focus::mode_switch(w, false);
         if centered {
-            if multiple {
-                bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
-            }
             bar = bar.child(
                 view()
                     .absolute()
                     .top(px(0.))
-                    .left(move || px(w.read(|s| s.window_width) * 0.5 - 65.0))
-                    .child(focus_switch),
+                    .left(px(0.))
+                    .right(px(0.))
+                    .h(px(t.app_bar_height))
+                    .z_index(2)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .pointer_events(nsh_core::PointerEvents::BoxNone)
+                    .child(
+                        focus_switch
+                            .pointer_events(nsh_core::PointerEvents::Auto)
+                            .window_drag(false),
+                    ),
             );
         } else {
-            bar = bar.child(focus_switch);
-            if !multiple {
-                bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
-            }
+            bar = bar
+                .child(focus_switch)
+                .child(view().flex_1().min_w_0().window_drag(true).h_full());
         }
         let commands_btn = focus_commands_button(w);
         let export_btn = focus_export_button(w);
         let theme_btn = focus_theme_button(w);
-        let mut cluster = row().gap(px(6.)).flex_shrink_0();
+        let vdiv = || view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border);
+        let mut cluster = row().gap(px(4.)).flex_shrink_0().window_drag(false);
         if w.read(|s| s.window_width >= 760.) {
             cluster = cluster
-                .child(commands_btn)
                 .child(super::super::focus::parameters_toggle(w))
                 .child(export_btn)
                 .child(super::super::share::trigger(w))
+                .child(view().px(px(4.)).child(vdiv()))
+                .child(commands_btn)
                 .child(theme_btn);
         } else {
             cluster = cluster
@@ -265,11 +278,9 @@ pub(super) fn app_bar(w: Window) -> View {
             bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
         }
     }
-    bar = bar.child(super::super::focus::mode_switch(w, true)).child(
-        view()
-            .h(px(16.))
-            .child(ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical)),
-    );
+    bar = bar
+        .child(super::super::focus::mode_switch(w, true))
+        .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
     let show_top_bar_share = w.read(|s| s.window_width >= 760.);
     if show_top_bar_share {
         bar = bar
@@ -309,7 +320,48 @@ pub(super) fn app_bar(w: Window) -> View {
     .child(theme())
 }
 
+fn focus_document_switcher(w: Window, name: String, dirty: bool, compact: bool) -> View {
+    let t = w.colors();
+    let label = format!("{name}{}", if dirty { " •" } else { "" });
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.appbar:switcher",
+        label.clone(),
+        move || w.run("ui.switcher", json!({})),
+    ));
+    let body = row()
+        .h(px(26.))
+        .px(px(6.))
+        .gap(px(5.))
+        .max_w(px(if compact { 120. } else { 210. }))
+        .overflow_hidden()
+        .window_drag(false)
+        .cursor(Cursor::Pointer)
+        .bg(AdaptiveColor::TRANSPARENT)
+        .hover(|v| v.bg(crate::theme::nsh::secondary))
+        .child(
+            text(label)
+                .truncate()
+                .min_w_0()
+                .text_size(px(crate::theme::type_scale::PANEL_TITLE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(crate::theme::nsh::foreground),
+        )
+        .child(super::super::focus::focus_icon(
+            crate::icons::FocusIcon::ChevronDown,
+            t.muted,
+            12.,
+        ));
+    named(
+        w,
+        "appbar:switcher".into(),
+        Some("ui.switcher".into()),
+        Some(json!({})),
+        parts.bind_trigger(body),
+    )
+}
+
 fn focus_commands_button(w: Window) -> View {
+    let t = w.colors();
     let shortcut = if nsh_core::element::apple_keys() {
         "⌘K"
     } else {
@@ -321,24 +373,25 @@ fn focus_commands_button(w: Window) -> View {
         move || w.run("ui.palette", json!({})),
     ));
     let body = row()
-        .gap(px(4.))
+        .h(px(26.))
+        .px(px(8.))
+        .gap(px(8.))
         .flex_shrink_0()
+        .border(px(1.))
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::muted)
+        .hover(|v| v.bg(crate::theme::nsh::secondary))
         .cursor(Cursor::Pointer)
         .child(
-            view().pointer_events(nsh_core::PointerEvents::None).child(
-                ely_nsh_base::button()
-                    .label("Commands")
-                    .variant(ely_nsh_base::ButtonVariant::Outline)
-                    .size(ely_nsh_base::Size::Small),
-            ),
+            text("Commands")
+                .text_size(px(t.text_caption))
+                .text_color(crate::theme::nsh::foreground),
         )
         .child(
-            view().pointer_events(nsh_core::PointerEvents::None).child(
-                ely_nsh_base::kbd()
-                    .keys(vec![SharedString::from(shortcut)])
-                    .variant(ely_nsh_base::KbdVariant::Outline)
-                    .size(ely_nsh_base::Size::Small),
-            ),
+            text(shortcut)
+                .font_family("monospace")
+                .text_size(px(t.text_micro))
+                .text_color(crate::theme::nsh::muted_foreground),
         );
     named(
         w,
@@ -350,6 +403,7 @@ fn focus_commands_button(w: Window) -> View {
 }
 
 fn focus_export_button(w: Window) -> View {
+    let t = w.colors();
     let open = computed(move || {
         w.changed.get();
         w.read(|s| s.ribbon_menu == Some(crate::ribbon::RibbonMenu::Export))
@@ -365,15 +419,38 @@ fn focus_export_button(w: Window) -> View {
             Ok(())
         },
     ));
-    let body = view().flex_shrink_0().cursor(Cursor::Pointer).child(
-        view().pointer_events(nsh_core::PointerEvents::None).child(
-            ely_nsh_base::toggle_button()
-                .label("Export")
-                .pressed(move || open.get())
-                .variant(ely_nsh_base::ToggleButtonVariant::Accent)
-                .size(ely_nsh_base::Size::Small),
-        ),
-    );
+    let body = row()
+        .h(px(26.))
+        .px(px(9.))
+        .justify_center()
+        .flex_shrink_0()
+        .cursor(Cursor::Pointer)
+        .bg(move || {
+            if open.get() {
+                crate::theme::nsh::accent_soft()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(move |v| {
+            if open.get() {
+                v.bg(crate::theme::nsh::accent_soft)
+            } else {
+                v.bg(crate::theme::nsh::secondary)
+            }
+        })
+        .child(
+            text("Export")
+                .text_size(px(t.text_caption))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if open.get() {
+                        crate::theme::nsh::accent_ink()
+                    } else {
+                        crate::theme::nsh::foreground()
+                    }
+                }),
+        );
     named(
         w,
         "appbar:topbar_export".into(),
@@ -387,9 +464,9 @@ fn focus_theme_button(w: Window) -> View {
     let t = w.colors();
     let dark = w.read(|s| s.dark);
     let icon = if dark {
-        crate::icons::CadioIcon::Sun
+        crate::icons::FocusIcon::Sun
     } else {
-        crate::icons::CadioIcon::Moon
+        crate::icons::FocusIcon::Moon
     };
     let parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.appbar:theme",
@@ -397,17 +474,14 @@ fn focus_theme_button(w: Window) -> View {
         move || w.run("ui.toggle_theme", json!({})),
     ));
     let body = row()
-        .h(ely_nsh_base::tokens::size::CONTROL)
-        .w(ely_nsh_base::tokens::size::CONTROL)
+        .h(px(26.))
+        .w(px(26.))
         .justify_center()
         .flex_shrink_0()
-        .rounded(ely_nsh_base::tokens::radius::MICRO)
-        .border(ely_nsh_base::tokens::stroke::BORDER)
-        .border_color(crate::theme::nsh::border)
-        .bg(crate::theme::nsh::card)
+        .bg(AdaptiveColor::TRANSPARENT)
         .hover(move |v| v.bg(crate::theme::nsh::secondary))
         .cursor(Cursor::Pointer)
-        .child(ribbon::glyph(&t, icon, false, 14.));
+        .child(super::super::focus::focus_icon(icon, t.dim, 14.));
     named(
         w,
         "appbar:theme".into(),
@@ -417,6 +491,7 @@ fn focus_theme_button(w: Window) -> View {
     )
 }
 
+#[allow(dead_code)]
 pub(super) fn file_tools(w: Window) -> View {
     let show_top_bar_share = w.read(|s| s.window_width >= 760.);
     let tools = row()

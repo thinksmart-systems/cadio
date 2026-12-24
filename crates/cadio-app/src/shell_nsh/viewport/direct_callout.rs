@@ -74,8 +74,33 @@ pub(super) fn callout_target(
             locked_reason: None,
         })
     });
+    let normal = if pick.kind == PickKind::Face {
+        session
+            .selected_planar_face(Some((&feature.id, pick.index)))
+            .and_then(|frame| {
+                Vec3::new(
+                    frame.normal.x as f32,
+                    frame.normal.y as f32,
+                    frame.normal.z as f32,
+                )
+                .normalize()
+            })
+            .or_else(|| {
+                entity
+                    .faces
+                    .get(pick.index)
+                    .filter(|r| r.len() >= 3)
+                    .and_then(|r| (r[1] - r[0]).cross(r[2] - r[0]).normalize())
+            })
+    } else {
+        None
+    };
     Some(ActiveDirectTarget {
-        kind: DirectKind::Callout { origin, label },
+        kind: DirectKind::Callout {
+            origin,
+            label,
+            normal,
+        },
         delta: 0.0,
         provenance,
     })

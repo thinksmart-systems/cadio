@@ -704,3 +704,84 @@ fn rebuild_backed_parameter_drag_clears_stale_redo_and_commits_single_undo() {
         "rebuild-backed drag must clear stale redo history"
     );
 }
+
+#[test]
+fn gizmo_screen_radius_and_leader_stay_bounded_across_all_z_up_and_y_up_orbits() {
+    use cadio_viewer::{NamedView, Projection};
+
+    let (mut wb, _ground, _crank, _coupler, _rocker) = create_four_bar_workbench();
+    wb.set_focus_mode(true);
+
+    // 1. Untouched idle launch in Focus mode must NOT clutter the viewport with a floating ring.
+    assert!(
+        active_joint(&wb).is_none(),
+        "idle Focus launch with Parameters closed must hide the joint ring"
+    );
+
+    // 2. Opening Parameters surfaces the driven joint cleanly.
+    wb.workspace_action("workspace:parameters");
+    let joint = active_joint(&wb).expect("joint surfaces when Parameters is open");
+    let vp = Viewport::new(1440.0, 900.0);
+
+    for z_up in [false, true] {
+        for proj in [Projection::Orthographic, Projection::Perspective] {
+            let mut base = CameraState::new(joint.origin, 60.0);
+            base.set_z_up(z_up);
+            base.set_projection(proj);
+
+            let mut cameras: Vec<(&'static str, CameraState)> = Vec::new();
+            for (name, nv) in [
+                ("iso", NamedView::Iso),
+                ("top", NamedView::Top),
+                ("front", NamedView::Front),
+                ("right", NamedView::Right),
+            ] {
+                let mut c = base;
+                c.set_named_view(nv);
+                cameras.push((name, c));
+            }
+            for step in 0..8 {
+                let mut c = base;
+                c.set_named_view(NamedView::Front);
+                let yaw = std::f32::consts::TAU * (step as f32) / 8.0 + 0.001;
+                let pitch = if step % 2 == 0 { 1.48 } else { 0.45 };
+                c.orbit(yaw, pitch);
+                cameras.push(("orbit", c));
+            }
+
+            for (label, cam) in cameras {
+                let wpp = m::world_per_px_at(&cam, vp, joint.origin)
+                    .expect("world_per_px_at must succeed at every orbit angle");
+                let (_, right, _) = cam.basis();
+                let center = cam.project(joint.origin, vp).expect("center").screen;
+                let ring_edge = cam
+                    .project(joint.origin + right * (JOINT_RING_RADIUS_PX * wpp), vp)
+                    .expect("ring_edge")
+                    .screen;
+                let ring_px = (ring_edge.x - center.x).hypot(ring_edge.y - center.y);
+                assert!(
+                    (24.0..=120.0).contains(&ring_px),
+                    "z_up={z_up} proj={proj:?} {label}: ring screen radius exploded to {ring_px:.1}px"
+                );
+                let arrow_tip = cam
+                    .project(joint.origin + right * (m::MOVE_ARROW_PX * wpp), vp)
+                    .expect("arrow_tip")
+                    .screen;
+                let arrow_px = (arrow_tip.x - center.x).hypot(arrow_tip.y - center.y);
+                assert!(
+                    (24.0..=120.0).contains(&arrow_px),
+                    "z_up={z_up} proj={proj:?} {label}: move arrow screen length exploded to {arrow_px:.1}px"
+                );
+                let leader = leader_geometry(&joint, &cam, vp, 12.0).expect("leader");
+                let radial_x = leader.anchor.x - center.x;
+                let radial_y = leader.anchor.y - center.y;
+                let dir_x = leader.elbow.x - leader.anchor.x;
+                let dir_y = leader.elbow.y - leader.anchor.y;
+                assert!(
+                    radial_x * dir_x + radial_y * dir_y >= -1e-2,
+                    "z_up={z_up} proj={proj:?} {label}: 45° leader crossed back over the ring"
+                );
+            }
+        }
+    }
+}

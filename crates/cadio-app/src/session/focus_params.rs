@@ -143,7 +143,10 @@ impl Session {
 /// Returns `true` only when the re-evaluated DSL program matches the live previewed program
 /// record-for-record (`id`, `command`, and `params`). Any structural or unbound placement delta
 /// falls back to full DSL replay.
-fn program_matches_preview(current: &[cadio_model::Record], next: &[cadio_model::Record]) -> bool {
+pub(super) fn program_matches_preview(
+    current: &[cadio_model::Record],
+    next: &[cadio_model::Record],
+) -> bool {
     current.len() == next.len()
         && current.iter().zip(next.iter()).all(|(old, new)| {
             old.id == new.id && old.command == new.command && old.params == new.params

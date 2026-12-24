@@ -481,7 +481,7 @@ pub(super) fn named(
 }
 
 mod chrome;
-use chrome::{app_bar, file_tools};
+use chrome::app_bar;
 mod assembly_browser;
 mod catalog;
 mod divider;
@@ -490,7 +490,7 @@ mod palette;
 pub(super) mod ribbon;
 mod status;
 
-fn properties(w: Window) -> View {
+pub(super) fn properties(w: Window) -> View {
     provide_agent_scope(AgentScope::section("inspector"));
     let details = computed(move || {
         w.changed.get();
@@ -552,7 +552,10 @@ fn properties(w: Window) -> View {
         .overflow_hidden()
         .p(px(t.card_padding))
         .bg(crate::theme::nsh::card)
-        .child(
+        .child(dynamic(move || {
+            if w.read(Workbench::focus_mode) {
+                return view();
+            }
             row()
                 .gap(px(3.))
                 .mx(px(-t.card_padding))
@@ -611,33 +614,40 @@ fn properties(w: Window) -> View {
                                     .text_color(crate::theme::nsh::dim),
                             ),
                     )
-                })),
-        )
+                }))
+        }))
         .child(body.child(dynamic(move || {
+            let in_focus = w.read(Workbench::focus_mode);
+            let focus_task_only =
+                in_focus && (task.get().is_some() || w.read(|s| s.typed.active().is_some()));
             let compact = focus.get() && !details.get();
             let mut panel = col()
                 .px(px(t.card_padding))
-                .pt(px(if compact { 4. } else { 0. }))
+                .pt(px(if compact || focus_task_only { 4. } else { 0. }))
                 .gap(px(if compact { 1. } else { 4. }))
-                .child(sketch::inspection(w))
-                .child(custom_features::inspector_panel(w))
-                .child(materials::inspector_panel(w))
-                .child(inspection::panel(w))
-                .child(dynamic(move || {
-                    let value = report.get();
-                    if compact || value.is_empty() {
-                        view()
-                    } else {
-                        view().px(px(5.)).py(px(6.)).child(
-                            text(value)
-                                .text_color(crate::theme::nsh::dim)
-                                .text_size(px(t.text_caption)),
-                        )
-                    }
-                }))
-                .child(pending::panel(w))
-                .child(typed::panel(w))
-                .child(catalog::panel(w, "inspector"));
+                .child(sketch::inspection(w));
+            if !focus_task_only {
+                panel = panel
+                    .child(custom_features::inspector_panel(w))
+                    .child(materials::inspector_panel(w))
+                    .child(inspection::panel(w))
+                    .child(dynamic(move || {
+                        let value = report.get();
+                        if compact || value.is_empty() {
+                            view()
+                        } else {
+                            view().px(px(5.)).py(px(6.)).child(
+                                text(value)
+                                    .text_color(crate::theme::nsh::dim)
+                                    .text_size(px(t.text_caption)),
+                            )
+                        }
+                    }));
+            }
+            panel = panel.child(pending::panel(w)).child(typed::panel(w));
+            if !focus_task_only {
+                panel = panel.child(catalog::panel(w, "inspector"));
+            }
             if let Some((id, _)) = task.get() {
                 let (label, fields) = w.read(|s| {
                     let label = match id.as_str() {
@@ -659,69 +669,33 @@ fn properties(w: Window) -> View {
                         .unwrap_or_default();
                     (label, fields)
                 });
-                panel = panel.child(
-                    text(label)
-                        .text_color(crate::theme::nsh::foreground)
-                        .text_size(px(t.text_lead)),
-                );
-                if w.read(|s| {
+                if !in_focus {
+                    panel = panel.child(
+                        text(label)
+                            .text_color(crate::theme::nsh::foreground)
+                            .text_size(px(t.text_lead)),
+                    );
+                }
+                let has_preview = w.read(|s| {
                     s.task.as_ref().is_some_and(|task| {
                         crate::typed_tasks::preview_tone(&task.command, &task.params).is_some()
                     })
-                }) {
-                    panel = panel.child(button(
-                        w,
-                        "task:preview",
-                        "Toggle preview",
-                        "ui.task_preview",
-                        json!({}),
-                    ));
+                });
+                if !in_focus {
+                    if has_preview {
+                        panel = panel.child(button(
+                            w,
+                            "task:preview",
+                            "Toggle preview",
+                            "ui.task_preview",
+                            json!({}),
+                        ));
+                    }
+                    if id == "doc.fillet" {
+                        panel = panel.child(super::focus::fillet_mode_buttons(w));
+                    }
                 }
-                if id == "doc.fillet" {
-                    let fillet = computed(move || {
-                        w.changed.get();
-                        w.read(|s| {
-                            s.task
-                                .as_ref()
-                                .filter(|task| task.command == "doc.fillet")
-                                .map(|task| task.params.clone())
-                        })
-                    });
-                    panel = panel.child(dynamic(move || {
-                        let Some(base) = fillet.get() else {
-                            return view();
-                        };
-                        let mut chordal = base.clone();
-                        chordal["radius"] = json!(0);
-                        chordal["chordal_width"] = json!(1.0);
-                        if let Some(map) = chordal.as_object_mut() {
-                            map.remove("overflow_mode");
-                        }
-                        let mut trim = base;
-                        if let Some(map) = trim.as_object_mut() {
-                            map.remove("chordal_width");
-                        }
-                        trim["overflow_mode"] = json!("trim_at_keep_edge");
-                        if trim["radius"].as_f64().unwrap_or(0.) <= 0. {
-                            trim["radius"] = json!(1.);
-                        }
-                        row()
-                            .child(button(
-                                w,
-                                "task:fillet:mode:chordal",
-                                "Chordal",
-                                "ui.task",
-                                json!({"command":"doc.fillet","params":chordal}),
-                            ))
-                            .child(button(
-                                w,
-                                "task:fillet:mode:trim_at_keep_edge",
-                                "Trim at keep edge",
-                                "ui.task",
-                                json!({"command":"doc.fillet","params":trim}),
-                            ))
-                    }));
-                }
+                let mut secondary_fields = Vec::new();
                 for f in fields {
                     let key = f.key;
                     if matches!(
@@ -789,7 +763,49 @@ fn properties(w: Window) -> View {
                         panel = panel.child(ui::task_number_field(w, key, f.label, integer, row));
                         continue;
                     }
-                    panel = panel.child(ui::task_text_field(w, key, f.label));
+                    if in_focus {
+                        secondary_fields.push((key, f.label));
+                    } else {
+                        panel = panel.child(ui::task_text_field(w, key, f.label));
+                    }
+                }
+                if in_focus && (has_preview || id == "doc.fillet" || !secondary_fields.is_empty()) {
+                    let show_options = signal(false);
+                    let is_fillet = id == "doc.fillet";
+                    panel = panel.child(dynamic(move || {
+                        let open = show_options.get();
+                        let mut box_col = col().gap(px(4.)).child(
+                            local_button(
+                                w,
+                                "focus:task:options",
+                                if open { "▾ Options" } else { "▸ Options" },
+                                move || show_options.set(!open),
+                            )
+                            .bg(AdaptiveColor::TRANSPARENT),
+                        );
+                        if open {
+                            if has_preview {
+                                box_col = box_col.child(button(
+                                    w,
+                                    "task:preview",
+                                    "Toggle preview",
+                                    "ui.task_preview",
+                                    json!({}),
+                                ));
+                            }
+                            if is_fillet {
+                                box_col = box_col.child(super::focus::fillet_mode_buttons(w));
+                            }
+                            for (key, label) in &secondary_fields {
+                                box_col = box_col.child(ui::task_text_field(
+                                    w,
+                                    key.clone(),
+                                    label.clone(),
+                                ));
+                            }
+                        }
+                        box_col
+                    }));
                 }
                 panel = panel.child(ui::task_feedback_slot(w, id)).child(
                     row()
@@ -812,7 +828,7 @@ fn properties(w: Window) -> View {
                         )),
                 );
             }
-            if sketching.get() {
+            if sketching.get() || focus_task_only {
                 return panel;
             }
             panel = panel.child(super::inspector::advanced::assembly_check(w));
@@ -1112,6 +1128,19 @@ pub(super) fn workbench_with_camera(
             }
         })
     });
+    let focus_task_open = computed(move || {
+        changed.get();
+        w.read(|s| {
+            s.focus_mode()
+                && !s.start
+                && !s.sketch_open()
+                && !s.drawing().is_open()
+                && (s.task.is_some()
+                    || s.typed.active().is_some()
+                    || s.session().pending().is_some()
+                    || s.panels().measure)
+        })
+    });
     let side_width = move || {
         right_width.get().unwrap_or_else(|| {
             dock::default_width(side.get(), bar_state.get().2, review_mode.get())
@@ -1181,13 +1210,6 @@ pub(super) fn workbench_with_camera(
                 return view();
             }
             sketch::bar(w, inspector)
-        }))
-        .child(dynamic(move || {
-            if palette_open.get() {
-                palette(w)
-            } else {
-                view()
-            }
         }))
         .child(dynamic(move || {
             dark.get();
@@ -1307,7 +1329,9 @@ pub(super) fn workbench_with_camera(
                         }))
                         .child(dynamic(move || {
                             dark.get();
-                            if focus_parameters_open.get() {
+                            if focus_task_open.get() {
+                                super::focus::task_card(w)
+                            } else if focus_parameters_open.get() {
                                 super::focus::parameters_drawer(w)
                             } else {
                                 view()
@@ -1383,7 +1407,13 @@ pub(super) fn workbench_with_camera(
                 view()
             }
         }))
-        .child(super::inspector::refusal_card(w))
+        .child(dynamic(move || {
+            if focus_mode.get() {
+                view()
+            } else {
+                view().child(super::inspector::refusal_card(w))
+            }
+        }))
         .child(
             status::strip(
                 w,
@@ -1394,6 +1424,40 @@ pub(super) fn workbench_with_camera(
             .style_when(move || start.get(), |v| v.hidden()),
         )
         .child(bindings)
+        .child(dynamic(move || {
+            if !focus_mode.get() {
+                return view().hidden();
+            }
+            w.changed.get();
+            if w.read(|s| s.refusal_card().is_some()) {
+                view()
+                    .absolute()
+                    .left(px(0.))
+                    .right(px(0.))
+                    .bottom(px(74.))
+                    .z_index(28)
+                    .flex()
+                    .flex_row()
+                    .justify_center()
+                    .pointer_events(nsh_core::PointerEvents::BoxNone)
+                    .child(
+                        view()
+                            .max_w(px(560.))
+                            .pointer_events(nsh_core::PointerEvents::Auto)
+                            .child(super::inspector::refusal_card(w)),
+                    )
+            } else {
+                view().hidden()
+            }
+        }))
+        .child(documents::switcher_overlay(w))
+        .child(dynamic(move || {
+            if palette_open.get() {
+                palette(w)
+            } else {
+                view()
+            }
+        }))
         .child(ribbon::menu_overlay(w))
         .child(super::share::popover_overlay(w))
 }

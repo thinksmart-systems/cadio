@@ -26,16 +26,43 @@ impl Session {
     }
 
     /// Mark a lightweight motion-playback edit without cloning an undo snapshot.
+    /// During an active edit group (e.g. 60fps joint drag), keeps `authored_rust_source`
+    /// and `declared_params` intact while clearing `ast_bindings` (avoiding per-frame DSL
+    /// evals or stale spans); callers sync or invalidate `.rs` source once on edit completion.
+    /// Outside an edit group, clears `.rs` metadata immediately so `doc.save` never writes stale
+    /// source.
     pub(super) fn mark_motion_edited(&mut self) {
         self.redo.clear();
-        self.document.authored_rust_source = None;
         self.document.ast_bindings = None;
-        self.document.declared_params.clear();
         if self.editing {
             self.edit_dirty = true;
         } else {
+            self.document.authored_rust_source = None;
+            self.document.declared_params.clear();
             self.dirty = true;
             self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Synchronize `authored_rust_source`, `ast_bindings`, and `declared_params` once after
+    /// a completed joint drag so `.rs` saves stay exact with zero per-frame DSL eval overhead.
+    pub fn sync_motion_param_to_authored_source(&mut self, name: Option<&str>, value: f64) {
+        if let Some(param) = name
+            && let Some(src) = self.document.authored_rust_source.clone()
+            && let Ok(rewritten) = cadio_design::rewrite_param_literal(&src, param, value)
+            && let Ok(evaluated) = cadio_design::eval_rust_dsl(&rewritten)
+            && super::focus_params::program_matches_preview(
+                &self.program,
+                &evaluated.document.program,
+            )
+        {
+            self.document.authored_rust_source = Some(rewritten);
+            self.document.ast_bindings = Some(evaluated.bindings);
+            self.document.declared_params = evaluated.declared_params;
+        } else {
+            self.document.authored_rust_source = None;
+            self.document.ast_bindings = None;
+            self.document.declared_params.clear();
         }
     }
 

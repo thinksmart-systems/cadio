@@ -11,8 +11,8 @@ fn default_launch_opens_in_focus_mode_with_swiss_chrome_and_working_press_contra
         "viewport:nav must not mount under Agent Bar in Focus mode"
     );
     assert!(
-        !a.has("viewport:compass"),
-        "RGB compass cube must be hidden in Focus mode"
+        a.has("viewport:compass"),
+        "3D orientation compass must be visible in Focus mode"
     );
     assert!(
         !a.has("workspace:system"),
@@ -27,13 +27,13 @@ fn default_launch_opens_in_focus_mode_with_swiss_chrome_and_working_press_contra
         "Focus view strip must preserve named compass handles for agent control"
     );
 
-    // Top-bar right cluster order: Commands -> Parameters -> Export -> Share -> Theme.
-    let cmd = a.handle("appbar:palette");
+    // Top-bar right cluster order: Parameters -> Export -> Share -> Commands -> Theme.
     let params = a.handle("workspace:parameters");
     let export = a.handle("appbar:topbar_export");
     let share = a.handle("appbar:share");
+    let cmd = a.handle("appbar:palette");
     let theme = a.handle("appbar:theme");
-    assert!(cmd.x < params.x && params.x < export.x && export.x < share.x && share.x < theme.x);
+    assert!(params.x < export.x && export.x < share.x && share.x < cmd.x && cmd.x < theme.x);
     assert_eq!(share.command.as_deref(), Some("system.press"));
 
     // `system.press` contracts for resting Agent Bar, Share, and Parameters close.
@@ -197,8 +197,8 @@ pub fn rig() -> Assembly {
     assert!(a.has("focus:param:crank_deg"));
     assert!(a.has("focus:param:bore"));
     assert!(a.has("focus:param:radius"));
-    assert!(a.text_count("PARAMETERS") > 0);
-    assert!(a.text_count("READ-ONLY") > 0);
+    assert!(a.text_count("Parameters") > 0);
+    assert!(a.text_count("Read-only") > 0);
 
     // 1. Placement-only drag fast path: multiple preview ticks push ZERO undo checkpoints.
     let undo_before = a.state.borrow().session().undo_depth();
@@ -554,18 +554,17 @@ fn focus_adaptive_rail_shortcuts_dispatch_contextual_actions() {
     a.frame();
 
     assert!(a.keyboard_chord("c"));
-    assert_eq!(
-        a.handle("context:action:apply").command.as_deref(),
-        Some("ui.begin_chamfer"),
-        "`c` with edge selected in Focus mode must start Chamfer, not cylinder"
+    assert!(
+        a.handle("task:chamfer").width > 0.0,
+        "`c` with edge selected in Focus mode must open Chamfer in Focus Task Card"
     );
     assert!(a.state.borrow().session().pending().is_none());
 
-    // Escape chamfer, then press `f` -> Fillet task.
+    // Escape chamfer, then press `f` -> Fillet task in Focus Task Card.
     a.call("ui.escape", json!({})).unwrap();
     assert!(a.keyboard_chord("f"));
     assert_eq!(
-        a.handle("context:action:apply").command.as_deref(),
+        a.handle("task:commit").command.as_deref(),
         Some("ui.task_commit"),
         "`f` with edge selected in Focus mode must start Fillet task, not view.fit"
     );
@@ -575,9 +574,57 @@ fn focus_adaptive_rail_shortcuts_dispatch_contextual_actions() {
     a.call("select.face", json!({"entity": id, "index": 0}))
         .unwrap();
     assert!(a.keyboard_chord("e"));
-    assert_eq!(
-        a.handle("context:action:apply").command.as_deref(),
-        Some("ui.begin_push_pull"),
-        "`e` with face selected in Focus mode must start Push/Pull"
+    assert!(
+        a.handle("task:push_pull").width > 0.0,
+        "`e` with face selected in Focus mode must open Push/Pull in Focus Task Card"
     );
+}
+
+#[test]
+fn focus_measure_task_card_close_and_dirty_switcher_close_behave_cleanly() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    let id = a
+        .call(
+            "doc.create_body",
+            json!({"width": 30.0, "height": 20.0, "above": 5.0, "below": 1.0}),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.call("select.face", json!({"entity": id, "index": 0}))
+        .unwrap();
+
+    // Open Measure-only Focus Task Card and close it via its close button:
+    // measure must turn off while preserving the active selection.
+    a.call("ui.toggle_measure", json!({})).unwrap();
+    a.frame();
+    assert!(a.handle("focus:task_card:close").width > 0.0);
+    a.click("focus:task_card:close");
+    assert!(
+        !a.has("focus:task_card"),
+        "closing a measure-only task card must dismiss the card"
+    );
+    assert!(
+        !a.state
+            .borrow()
+            .session()
+            .view()
+            .selection()
+            .picks()
+            .is_empty(),
+        "closing a measure-only task card must preserve selection"
+    );
+
+    // Open switcher on a dirty document and request close: switcher must dismiss so
+    // the close confirmation buttons are unobstructed.
+    a.call("ui.switcher", json!({})).unwrap();
+    a.frame();
+    assert!(a.has("appbar:tab:close:0"));
+    a.click("appbar:tab:close:0");
+    assert!(
+        !a.has("switcher:new_tab"),
+        "switcher must dismiss when close confirmation opens"
+    );
+    assert!(a.handle("confirm:close").width > 0.0);
 }

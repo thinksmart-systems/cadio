@@ -436,6 +436,7 @@ fn closing_a_dirty_tab_through_a_mounted_control_requires_an_explicit_choice() {
     press("appbar:tab:close:0");
     press("confirm:cancel");
     assert_eq!(state.borrow().session().features().len(), 1);
+    press("appbar:switcher");
     press("appbar:tab:close:0");
     press("confirm:close");
     assert!(state.borrow().session().features().is_empty());

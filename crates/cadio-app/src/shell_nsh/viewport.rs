@@ -979,9 +979,8 @@ pub(super) fn viewport(
             changed.update(|n| *n = n.wrapping_add(1));
             return;
         }
-        let marquee =
-            (!preview && !sketch_open && (box_mode || e.modifiers.shift || e.modifiers.alt))
-                .then_some(e.modifiers.shift);
+        let marquee = (!preview && !sketch_open && (box_mode || e.modifiers.alt))
+            .then_some(e.modifiers.shift);
         down_drag.set(false);
         down.borrow_mut().down(point, marquee, vertex);
     });
@@ -1025,8 +1024,15 @@ pub(super) fn viewport(
             return;
         }
         let button = match e.pressed_button {
+            Some(MouseButton::Middle) | Some(MouseButton::Right) => Some(Button::Middle),
+            Some(MouseButton::Left)
+                if e.modifiers.shift
+                    && !move_input.state.borrow().panels().marquee
+                    && !move_input.state.borrow().sketch_open() =>
+            {
+                Some(Button::ShiftLeft)
+            }
             Some(MouseButton::Left) => Some(Button::Left),
-            Some(MouseButton::Middle) => Some(Button::Middle),
             _ => None,
         };
         if button.is_none() && move_drag.replace(false) {
