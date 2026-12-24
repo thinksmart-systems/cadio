@@ -569,17 +569,21 @@ fn preset_row_view(
             Ok(())
         },
     ));
-    let glyph = row().w(px(16.)).justify_center().flex_shrink_0().child(
-        text(preset.glyph())
-            .text_size(px(crate::theme::type_scale::PANEL_TITLE))
-            .text_color(move || {
-                if enabled {
-                    crate::theme::nsh::dim()
-                } else {
-                    crate::theme::nsh::muted_foreground()
-                }
-            }),
-    );
+    let icon = match preset {
+        SharePreset::TurntableGif => crate::icons::FocusIcon::Turntable,
+        SharePreset::MotionSweepGif => crate::icons::FocusIcon::MotionSweep,
+        SharePreset::SectionCutawayGif => crate::icons::FocusIcon::SectionCutaway,
+        SharePreset::StudioRtStillPng => crate::icons::FocusIcon::Aperture,
+    };
+    let glyph = row()
+        .w(px(16.))
+        .justify_center()
+        .flex_shrink_0()
+        .child(super::focus::focus_icon(
+            icon,
+            if enabled { t.dim } else { t.muted },
+            14.,
+        ));
     let content = row()
         .w_full()
         .px(px(12.))

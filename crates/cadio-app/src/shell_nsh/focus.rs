@@ -10,6 +10,25 @@ use serde_json::json;
 /// Right-hand `Parameters` floating card width in Focus mode (points).
 pub(super) const DRAWER_WIDTH: f32 = 252.0;
 
+/// Render a crisp `16×16` monochrome Focus Mode SVG icon tinted with `color`.
+pub(in crate::shell_nsh) fn focus_icon(
+    icon: crate::icons::FocusIcon,
+    color: crate::theme::Rgba,
+    size: f32,
+) -> View {
+    let markup = icon.markup(color);
+    view()
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+        .pointer_events(nsh_core::PointerEvents::None)
+        .child(
+            svg(nsh_core::element::ImageSrc::svg_markup(&markup))
+                .w_full()
+                .h_full(),
+        )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FocusParamRow {
     pub name: String,
@@ -195,29 +214,40 @@ fn source_sync_label(session: &crate::session::Session) -> Option<String> {
     }
 }
 
-/// Top-bar `Focus | Pro` mode switcher (`2px` Signal Vermilion bottom underline, zero boxes).
+/// Top-bar `Focus | Pro` Swiss recessed Segmented Switch (`24px` tall, `0px` corners,
+/// `1px` hairline track, crisp `card` / `secondary` active segment — zero orange underline).
 pub(super) fn mode_switch(w: Window, compact: bool) -> View {
-    let focus_active = computed(move || {
+    let state = computed(move || {
         w.changed.get();
-        w.read(Workbench::focus_mode)
+        w.read(|s| (s.focus_mode(), s.dark))
     });
     view()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.))
         .flex_shrink_0()
         .child(dynamic(move || {
-            let is_focus = focus_active.get();
-            let width = if compact { 46. } else { 54. };
+            let (is_focus, dark) = state.get();
+            let width = if compact { 44. } else { 50. };
             view()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.))
+                .h(px(24.))
+                .p(px(2.))
+                .bg(crate::theme::nsh::muted)
+                .border(px(1.))
+                .border_color(crate::theme::nsh::border)
                 .flex_shrink_0()
-                .child(mode_tab(w, "workspace:focus", "Focus", is_focus, width))
-                .child(mode_tab(w, "workspace:pro", "Pro", !is_focus, width))
+                .child(mode_tab(
+                    w,
+                    "workspace:focus",
+                    "Focus",
+                    is_focus,
+                    dark,
+                    width,
+                ))
+                .child(mode_tab(w, "workspace:pro", "Pro", !is_focus, dark, width))
         }))
 }
 
@@ -226,6 +256,7 @@ fn mode_tab(
     name: &'static str,
     label: &'static str,
     selected: bool,
+    dark: bool,
     width: f32,
 ) -> View {
     let t = w.colors();
@@ -242,28 +273,36 @@ fn mode_tab(
         },
     ));
     let item = view()
-        .relative()
         .flex()
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .h(px(t.app_bar_height))
+        .h_full()
         .min_w(px(width))
-        .px(px(8.))
+        .px(px(9.))
         .cursor(Cursor::Pointer)
+        .bg(move || {
+            if !selected {
+                AdaptiveColor::TRANSPARENT
+            } else if dark {
+                crate::theme::nsh::secondary()
+            } else {
+                crate::theme::nsh::card()
+            }
+        })
         .hover(move |v| {
             if selected {
                 v
             } else {
-                v.bg(crate::theme::nsh::secondary)
+                v.text_color(crate::theme::nsh::foreground)
             }
         })
         .child(
             text(label)
-                .text_size(px(t.text_body))
+                .text_size(px(t.text_caption))
                 .font_weight(if selected {
-                    FontWeight::SEMIBOLD
+                    FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
@@ -274,19 +313,7 @@ fn mode_tab(
                         crate::theme::nsh::dim()
                     }
                 }),
-        )
-        .child(if selected {
-            view()
-                .absolute()
-                .left(px(6.))
-                .right(px(6.))
-                .bottom(px(0.))
-                .h(px(2.))
-                .bg(crate::theme::nsh::accent)
-                .pointer_events(nsh_core::PointerEvents::None)
-        } else {
-            view().hidden()
-        });
+        );
     named(
         w,
         name.into(),
@@ -404,11 +431,7 @@ pub(super) fn parameters_drawer(w: Window) -> View {
                 .flex_shrink_0()
                 .cursor(Cursor::Pointer)
                 .hover(|v| v.bg(crate::theme::nsh::secondary))
-                .child(
-                    text("×")
-                        .text_size(px(t.text_lead))
-                        .text_color(crate::theme::nsh::dim),
-                ),
+                .child(focus_icon(crate::icons::FocusIcon::Close, t.dim, 13.)),
         ),
     );
 

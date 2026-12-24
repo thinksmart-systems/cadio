@@ -292,18 +292,11 @@ fn resting_bar(w: Window, state: &BarSnapshot) -> View {
         .border_color(crate::theme::nsh::border)
         .hover(|v| v.bg(crate::theme::nsh::secondary))
         .cursor(Cursor::Pointer)
-        .child(
-            text("⌖")
-                .flex_shrink_0()
-                .text_size(px(crate::theme::type_scale::PANEL_TITLE))
-                .text_color(move || {
-                    if busy {
-                        crate::theme::nsh::accent()
-                    } else {
-                        crate::theme::nsh::dim()
-                    }
-                }),
-        )
+        .child(super::focus::focus_icon(
+            crate::icons::FocusIcon::Reticle,
+            if busy { t.accent } else { t.dim },
+            14.,
+        ))
         .child(
             view()
                 .flex()
@@ -654,11 +647,11 @@ fn refusal_strip(w: Window, refusal: &RefusalBarSnapshot) -> View {
                 .flex_shrink_0()
                 .cursor(Cursor::Pointer)
                 .hover(|v| v.bg(crate::theme::nsh::secondary))
-                .child(
-                    text("×")
-                        .text_size(px(t.text_lead))
-                        .text_color(crate::theme::nsh::dim),
-                ),
+                .child(super::focus::focus_icon(
+                    crate::icons::FocusIcon::Close,
+                    t.dim,
+                    13.,
+                )),
         ),
     );
     pane(
@@ -762,18 +755,11 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
         .gap(px(8.))
         .h(px(36.))
         .px(px(10.))
-        .child(
-            text("⌖")
-                .flex_shrink_0()
-                .text_size(px(crate::theme::type_scale::PANEL_TITLE))
-                .text_color(move || {
-                    if busy {
-                        crate::theme::nsh::accent()
-                    } else {
-                        crate::theme::nsh::dim()
-                    }
-                }),
-        );
+        .child(super::focus::focus_icon(
+            crate::icons::FocusIcon::Reticle,
+            if busy { t.accent } else { t.dim },
+            14.,
+        ));
 
     if state.selection.is_some() {
         row_view = row_view.child(pane(w, "agent_bar:context_badge", chip_view));
@@ -875,11 +861,11 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
                 .flex_shrink_0()
                 .cursor(Cursor::Pointer)
                 .hover(|v| v.bg(crate::theme::nsh::secondary))
-                .child(
-                    text("×")
-                        .text_size(px(t.text_lead))
-                        .text_color(crate::theme::nsh::dim),
-                ),
+                .child(super::focus::focus_icon(
+                    crate::icons::FocusIcon::Close,
+                    t.dim,
+                    13.,
+                )),
         ),
     ));
 

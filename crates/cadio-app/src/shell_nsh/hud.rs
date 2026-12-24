@@ -207,13 +207,28 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
             .border_color(crate::theme::nsh::border)
             .bg(crate::theme::nsh::card)
             .overflow_hidden();
-        let views: [(&str, &str, Option<NamedView>); 4] = [
-            ("Iso", "iso", Some(NamedView::Iso)),
-            ("Top", "top", Some(NamedView::Top)),
-            ("Front", "front", Some(NamedView::Front)),
-            ("Fit", "fit", None),
+        let views: [(&str, &str, crate::icons::FocusIcon, Option<NamedView>); 4] = [
+            (
+                "Iso",
+                "iso",
+                crate::icons::FocusIcon::Cube,
+                Some(NamedView::Iso),
+            ),
+            (
+                "Top",
+                "top",
+                crate::icons::FocusIcon::ViewTop,
+                Some(NamedView::Top),
+            ),
+            (
+                "Front",
+                "front",
+                crate::icons::FocusIcon::ViewFront,
+                Some(NamedView::Front),
+            ),
+            ("Fit", "fit", crate::icons::FocusIcon::ViewFit, None),
         ];
-        for (idx, (label, name, named_view)) in views.into_iter().enumerate() {
+        for (idx, (label, name, icon, named_view)) in views.into_iter().enumerate() {
             if idx > 0 {
                 bar = bar.child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
             }
@@ -252,8 +267,9 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
                         .flex_row()
                         .items_center()
                         .justify_center()
+                        .gap(px(5.))
                         .h_full()
-                        .px(px(10.))
+                        .px(px(9.))
                         .flex_shrink_0()
                         .cursor(Cursor::Pointer)
                         .bg(move || {
@@ -270,6 +286,7 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
                                 v.bg(crate::theme::nsh::secondary)
                             }
                         })
+                        .child(super::focus::focus_icon(icon, t.dim, 13.))
                         .child(
                             text(label)
                                 .text_size(px(t.text_caption))
@@ -351,29 +368,26 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
             (
                 "nav:zoom_in",
                 "Zoom in",
-                "+",
-                t.text_lead,
+                crate::icons::FocusIcon::ZoomPlus,
                 "view.zoom",
                 json!({"factor": 0.8}),
             ),
             (
                 "nav:zoom_out",
                 "Zoom out",
-                "−",
-                t.text_lead,
+                crate::icons::FocusIcon::ZoomMinus,
                 "view.zoom",
                 json!({"factor": 1.25}),
             ),
             (
                 "nav:fit",
                 "Zoom fit",
-                "Fit",
-                t.text_micro,
+                crate::icons::FocusIcon::ViewFit,
                 "view.fit",
                 json!({}),
             ),
         ];
-        for (idx, (name, label, glyph, size, id, params)) in items.into_iter().enumerate() {
+        for (idx, (name, label, icon, id, params)) in items.into_iter().enumerate() {
             if idx > 0 {
                 stack = stack.child(view().w_full().h(px(1.)).bg(crate::theme::nsh::border));
             }
@@ -399,11 +413,7 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
                         .flex_shrink_0()
                         .cursor(Cursor::Pointer)
                         .hover(|v| v.bg(crate::theme::nsh::secondary))
-                        .child(
-                            text(glyph)
-                                .text_size(px(size))
-                                .text_color(crate::theme::nsh::dim),
-                        ),
+                        .child(super::focus::focus_icon(icon, t.dim, 13.)),
                 ),
             );
             stack = stack.child(btn);

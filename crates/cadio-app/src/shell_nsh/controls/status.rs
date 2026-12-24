@@ -145,22 +145,18 @@ pub(super) fn strip(
                 };
                 let field = || row().h(px(18.)).px(px(4.)).gap(px(4.));
                 if focus_mode {
+                    let telemetry = if focus_summary.trim().is_empty() {
+                        "Ready".to_owned()
+                    } else {
+                        focus_summary
+                    };
                     return row()
                         .gap(px(t.gap))
                         .flex_1()
                         .min_w_0()
                         .child(
-                            field().child(
-                                text("Focus")
-                                    .text_size(px(t.text_caption))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(crate::theme::nsh::foreground),
-                            ),
-                        )
-                        .child(separated())
-                        .child(
                             field().min_w_0().overflow_hidden().child(
-                                text(focus_summary)
+                                text(telemetry)
                                     .truncate()
                                     .min_w_0()
                                     .font_family("monospace")

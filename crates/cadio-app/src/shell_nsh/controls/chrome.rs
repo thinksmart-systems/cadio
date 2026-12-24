@@ -114,26 +114,30 @@ pub(super) fn app_bar(w: Window) -> View {
                     .child(toggle),
             );
     }
+    let focus_mode = w.read(Workbench::focus_mode);
     let mut bar = row()
         .w_full()
         .h(px(t.app_bar_height))
         .flex_shrink_0()
         .gap(px(if compact { 2. } else { t.gap }))
-        .pl(px(6. + insets.left.0))
+        .pl(px(if focus_mode { 10. } else { 6. } + insets.left.0))
         .pr(px(6. + insets.right.0))
         .window_drag(true)
         .border_b(px(1.))
         .border_color(crate::theme::nsh::border)
-        .bg(crate::theme::nsh::card)
-        .child(
-            row()
-                .px(px(8.))
-                .style_when(compact, |v| v.hidden())
-                .flex_shrink_0()
-                .child(wordmark(w, 92.)),
-        );
+        .bg(crate::theme::nsh::card);
+    if !focus_mode {
+        bar = bar
+            .child(
+                row()
+                    .px(px(8.))
+                    .style_when(compact, |v| v.hidden())
+                    .flex_shrink_0()
+                    .child(wordmark(w, 92.)),
+            )
+            .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
+    }
     let theme = || button(w, "appbar:theme", "Theme", "ui.toggle_theme", json!({}));
-    bar = bar.child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
     // Keep the workspaces anchored as tabs open, until the documents need
     // the space. The left group includes the host caption inset and wordmark.
     let tab_room = w.read(|s| s.window_width * 0.5) - 245. - insets.left.0;
@@ -192,19 +196,22 @@ pub(super) fn app_bar(w: Window) -> View {
                         display
                     }
                 });
-                button(
-                    w,
-                    "appbar:switcher",
-                    format!("{}{}   ⌄", name, if dirty { " •" } else { "" }),
-                    "ui.switcher",
-                    json!({}),
-                )
-                .max_w(px(if compact { 115. } else { 205. }))
-                .overflow_hidden()
+                if focus_mode {
+                    focus_document_switcher(w, name, dirty, compact)
+                } else {
+                    button(
+                        w,
+                        "appbar:switcher",
+                        format!("{}{}   ⌄", name, if dirty { " •" } else { "" }),
+                        "ui.switcher",
+                        json!({}),
+                    )
+                    .max_w(px(if compact { 115. } else { 205. }))
+                    .overflow_hidden()
+                }
             }))
             .child(view().flex_1().min_w_0().window_drag(true).h_full());
     }
-    let focus_mode = w.read(Workbench::focus_mode);
     if focus_mode {
         let focus_switch = super::super::focus::mode_switch(w, false);
         if centered {
@@ -215,7 +222,11 @@ pub(super) fn app_bar(w: Window) -> View {
                 view()
                     .absolute()
                     .top(px(0.))
-                    .left(move || px(w.read(|s| s.window_width) * 0.5 - 56.0))
+                    .h(px(t.app_bar_height))
+                    .left(move || px(w.read(|s| s.window_width) * 0.5 - 52.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
                     .child(focus_switch),
             );
         } else {
@@ -305,6 +316,45 @@ pub(super) fn app_bar(w: Window) -> View {
         w.read(|s| s.follow_system),
     ))
     .child(theme())
+}
+
+fn focus_document_switcher(w: Window, name: String, dirty: bool, compact: bool) -> View {
+    let t = w.colors();
+    let label = format!("{name}{}", if dirty { " •" } else { "" });
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.appbar:switcher",
+        label.clone(),
+        move || w.run("ui.switcher", json!({})),
+    ));
+    let body = row()
+        .h(px(26.))
+        .px(px(6.))
+        .gap(px(5.))
+        .max_w(px(if compact { 120. } else { 210. }))
+        .overflow_hidden()
+        .cursor(Cursor::Pointer)
+        .bg(AdaptiveColor::TRANSPARENT)
+        .hover(|v| v.bg(crate::theme::nsh::secondary))
+        .child(
+            text(label)
+                .truncate()
+                .min_w_0()
+                .text_size(px(crate::theme::type_scale::PANEL_TITLE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(crate::theme::nsh::foreground),
+        )
+        .child(super::super::focus::focus_icon(
+            crate::icons::FocusIcon::ChevronDown,
+            t.muted,
+            12.,
+        ));
+    named(
+        w,
+        "appbar:switcher".into(),
+        Some("ui.switcher".into()),
+        Some(json!({})),
+        parts.bind_trigger(body),
+    )
 }
 
 fn focus_commands_button(w: Window) -> View {
@@ -411,9 +461,9 @@ fn focus_theme_button(w: Window) -> View {
     let t = w.colors();
     let dark = w.read(|s| s.dark);
     let icon = if dark {
-        crate::icons::CadioIcon::Sun
+        crate::icons::FocusIcon::Sun
     } else {
-        crate::icons::CadioIcon::Moon
+        crate::icons::FocusIcon::Moon
     };
     let parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.appbar:theme",
@@ -428,7 +478,7 @@ fn focus_theme_button(w: Window) -> View {
         .bg(AdaptiveColor::TRANSPARENT)
         .hover(move |v| v.bg(crate::theme::nsh::secondary))
         .cursor(Cursor::Pointer)
-        .child(ribbon::glyph(&t, icon, false, 14.));
+        .child(super::super::focus::focus_icon(icon, t.dim, 14.));
     named(
         w,
         "appbar:theme".into(),
