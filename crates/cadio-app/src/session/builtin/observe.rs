@@ -796,6 +796,52 @@ fn compile_session_facts(session: &Session, id: Option<&str>) -> Result<FactsRes
     Ok(FactsResult { bodies })
 }
 
+fn lint_body_checks(
+    id: &str,
+    body: &cadio_model::Body,
+    min_wall: Option<f64>,
+    tolerance: cadio_model::Tolerance,
+    findings: &mut Vec<LintFinding>,
+) {
+    if let Err(err) = cadio_kernel::validate::validate(body) {
+        findings.push(LintFinding {
+            code: "invalid_body".to_owned(),
+            severity: "error".to_owned(),
+            message: format!("body `{id}` failed B-Rep validation: {err:?}"),
+            bodies: vec![id.to_owned()],
+            value: None,
+        });
+    }
+    if let Some(min_wall_limit) = min_wall {
+        match cadio_kernel::wall::min_wall(body, tolerance) {
+            Ok(wall) if wall.thickness < min_wall_limit => {
+                findings.push(LintFinding {
+                    code: "thin_wall".to_owned(),
+                    severity: "warning".to_owned(),
+                    message: format!(
+                        "body `{id}` minimum wall {:.4} is below threshold {:.4}",
+                        wall.thickness, min_wall_limit
+                    ),
+                    bodies: vec![id.to_owned()],
+                    value: Some(wall.thickness),
+                });
+            }
+            Ok(_) => {}
+            Err(err) => {
+                findings.push(LintFinding {
+                    code: "wall_check_unsupported".to_owned(),
+                    severity: "warning".to_owned(),
+                    message: format!(
+                        "body `{id}` wall thickness could not be measured for min_wall check: {err}"
+                    ),
+                    bodies: vec![id.to_owned()],
+                    value: None,
+                });
+            }
+        }
+    }
+}
+
 fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, CommandError> {
     if let Some(mw) = params.min_wall
         && (!mw.is_finite() || mw <= 0.0)
@@ -836,43 +882,54 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         .collect();
 
     let mut findings = Vec::new();
-    for (id, body) in &placed_bodies {
-        if let Err(err) = cadio_kernel::validate::validate(body.as_ref()) {
-            findings.push(LintFinding {
-                code: "invalid_body".to_owned(),
-                severity: "error".to_owned(),
-                message: format!("body `{id}` failed B-Rep validation: {err:?}"),
-                bodies: vec![id.clone()],
-                value: None,
-            });
+    let validate_workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(placed_bodies.len());
+    if validate_workers <= 1 {
+        for (id, body) in &placed_bodies {
+            lint_body_checks(id, body.as_ref(), params.min_wall, tolerance, &mut findings);
         }
-        if let Some(min_wall_limit) = params.min_wall {
-            match cadio_kernel::wall::min_wall(body.as_ref(), tolerance) {
-                Ok(wall) if wall.thickness < min_wall_limit => {
-                    findings.push(LintFinding {
-                        code: "thin_wall".to_owned(),
-                        severity: "warning".to_owned(),
-                        message: format!(
-                            "body `{id}` minimum wall {:.4} is below threshold {:.4}",
-                            wall.thickness, min_wall_limit
-                        ),
-                        bodies: vec![id.clone()],
-                        value: Some(wall.thickness),
-                    });
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    findings.push(LintFinding {
-                        code: "wall_check_unsupported".to_owned(),
-                        severity: "warning".to_owned(),
-                        message: format!(
-                            "body `{id}` wall thickness could not be measured for min_wall check: {err}"
-                        ),
-                        bodies: vec![id.clone()],
-                        value: None,
-                    });
+    } else {
+        let cursor = std::sync::atomic::AtomicUsize::new(0);
+        let cursor_ref = &cursor;
+        let bodies_ref = &placed_bodies;
+        let min_wall = params.min_wall;
+        let mut per_body = Vec::new();
+        std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(validate_workers);
+            for _ in 0..validate_workers {
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if idx >= bodies_ref.len() {
+                            break;
+                        }
+                        let (id, body) = &bodies_ref[idx];
+                        let mut body_findings = Vec::new();
+                        lint_body_checks(
+                            id,
+                            body.as_ref(),
+                            min_wall,
+                            tolerance,
+                            &mut body_findings,
+                        );
+                        if !body_findings.is_empty() {
+                            local.push((idx, body_findings));
+                        }
+                    }
+                    local
+                }));
+            }
+            for handle in handles {
+                if let Ok(local) = handle.join() {
+                    per_body.extend(local);
                 }
             }
+        });
+        per_body.sort_unstable_by_key(|(idx, _)| *idx);
+        for (_, body_findings) in per_body {
+            findings.extend(body_findings);
         }
     }
 
@@ -880,10 +937,15 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         .iter()
         .map(|(id, body)| (id.clone(), body.as_ref()))
         .collect();
-    let graph = cadio_kernel::contact::assembly_contact_graph(&refs, tolerance, contact_tols);
+    let id_to_index: std::collections::BTreeMap<&str, usize> = refs
+        .iter()
+        .enumerate()
+        .map(|(idx, (id, _))| (id.as_str(), idx))
+        .collect();
 
     let unit = session.unit().as_str();
     let mut fits = std::collections::BTreeMap::new();
+    let mut required_pairs = Vec::new();
     for feature in session.computed_features().iter().filter(|f| !f.suppressed) {
         let Some(recipe) = feature
             .recipe
@@ -906,6 +968,13 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         });
         for first in left {
             for &second in &right {
+                if let (Some(&i), Some(&j)) = (
+                    id_to_index.get(first.as_str()),
+                    id_to_index.get(second.as_str()),
+                ) && i != j
+                {
+                    required_pairs.push((i.min(j), i.max(j)));
+                }
                 let mut pair = [first.clone(), second.clone()];
                 pair.sort();
                 fits.entry(pair)
@@ -914,6 +983,15 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
             }
         }
     }
+
+    let include_disjoint = refs.len() <= 32 || params.include_contacts == Some(true);
+    let graph = cadio_kernel::contact::assembly_contact_graph_filtered(
+        &refs,
+        &required_pairs,
+        include_disjoint,
+        tolerance,
+        contact_tols,
+    );
 
     use cadio_kernel::contact::ContactState;
     let mut contact_edges = Vec::with_capacity(graph.pairs.len());

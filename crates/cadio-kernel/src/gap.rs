@@ -23,14 +23,16 @@
 //! is excluded here — the corner-gap problem [`crate::wall::min_wall`] has cannot arise between two
 //! bodies.
 
+use std::sync::OnceLock;
+
 use cadio_model::{Body, BodyKind, Domain, EntityId, Face, Point3, SurfaceDef, Tolerance};
 
-use crate::classify::{DistanceIndex, PointLocation, classify_point, point_body_distance};
+use crate::classify::{DistanceIndex, PointClassifier, PointLocation, PreparedFaceTrim};
 use crate::error::KernelError;
 use crate::spatial::{Aabb3, Bvh};
 use crate::ssi::{SsiOutcome, intersect_surfaces};
 use crate::surface_eval::SurfaceEval;
-use crate::wall::{face_box, in_face, parameter_box, rim_points};
+use crate::wall::{face_box, is_seam_full_face, parameter_box, rim_points};
 
 /// The distance between two bodies' surfaces, and the two faces it was measured between.
 ///
@@ -63,57 +65,76 @@ const STILL: f64 = 1e-13;
 pub fn bodies_gap(a: &Body, b: &Body, tolerance: Tolerance) -> Result<Gap, KernelError> {
     let one = BodyFaces::of(a, tolerance);
     let other = BodyFaces::of(b, tolerance);
+    match bodies_gap_indexed(&one, &other, tolerance, None)? {
+        Some(gap) => Ok(gap),
+        None => Err(KernelError::unsupported(
+            crate::capability::Capability::MassProperties,
+            "no face of this body has a position to measure against",
+        )),
+    }
+}
+
+/// Exact surface-to-surface gap using prebuilt [`BodyFaces`], with an optional `max_reach` bound.
+///
+/// When `max_reach` is `Some(cap)`, faces and body pairs whose AABBs are separated by strictly
+/// more than `cap` are skipped; returns `Ok(None)` when no pair of boundary points lies within `cap`.
+pub(crate) fn bodies_gap_indexed(
+    one: &BodyFaces<'_>,
+    other: &BodyFaces<'_>,
+    tolerance: Tolerance,
+    max_reach: Option<f64>,
+) -> Result<Option<Gap>, KernelError> {
     if one.faces.is_empty() || other.faces.is_empty() {
         return Err(KernelError::Degenerate {
             what: "a body with no faces has no distance to another",
         });
     }
 
+    if let (Some(cap), Some(box_a), Some(box_b)) = (max_reach, one.overall, other.overall)
+        && !box_a.expanded(cap).intersects(&box_b)
+    {
+        return Ok(None);
+    }
+
     // Where the two surfaces meet *inside both trims* they touch, and the gap there is zero: a curve of
     // shared points is not a distance. A pair of surfaces that cross outside the piece either face
     // carries meets nowhere at all, which is what the trim is asked for.
-    if let Some([left, right]) = meet(&one, &other, tolerance) {
-        return Ok(Gap {
+    if let Some([left, right]) = meet(one, other, tolerance) {
+        return Ok(Some(Gap {
             distance: 0.0,
             between: [left, right],
-        });
+        }));
     }
 
     // A body wholly inside another shares material without its surfaces ever crossing: the answer is
-    // a parity question, and it is `classify_point` that answers it.
-    if let Some([inner, outer]) = contained(a, b, tolerance) {
-        return Ok(Gap {
+    // a parity question, and it is `PointClassifier` that answers it.
+    if let Some([inner, outer]) = contained_indexed(one, other, tolerance) {
+        return Ok(Some(Gap {
             distance: 0.0,
             between: [inner, outer],
-        });
+        }));
     }
-    if let Some([inner, outer]) = contained(b, a, tolerance) {
-        return Ok(Gap {
+    if let Some([inner, outer]) = contained_indexed(other, one, tolerance) {
+        return Ok(Some(Gap {
             distance: 0.0,
             between: [outer, inner],
-        });
+        }));
     }
 
     // Both directions are swept: a small feature of `b` facing a large face of `a` is a basin the
     // seeds of `a`'s face may never enter, and the same question asked from the other side reaches it.
-    let forward = sweep(&one, &other, tolerance, None, 0.0);
-    let backward = sweep(&other, &one, tolerance, forward, 0.0)
+    let forward = sweep(one, other, tolerance, None, 0.0, max_reach);
+    let backward = sweep(other, one, tolerance, forward, 0.0, max_reach)
         .map(|(distance, from, onto)| (distance, onto, from));
     let best = match (forward, backward) {
         (Some(found), Some(also)) if also.0 < found.0 => Some(also),
         (found, _) => found,
     };
 
-    match best {
-        Some((distance, one, other)) => Ok(Gap {
-            distance,
-            between: [one, other],
-        }),
-        None => Err(KernelError::unsupported(
-            crate::capability::Capability::MassProperties,
-            "no face of this body has a position to measure against",
-        )),
-    }
+    Ok(best.map(|(distance, left, right)| Gap {
+        distance,
+        between: [left, right],
+    }))
 }
 
 /// Fast-path boolean query for interference broad-phase using prebuilt [`BodyFaces`],
@@ -129,59 +150,147 @@ pub(crate) fn bodies_within_tolerance_indexed(
             what: "a body with no faces has no distance to another",
         });
     }
-    if meet(one, other, tolerance).is_some()
-        || contained(one.body, other.body, tolerance).is_some()
-        || contained(other.body, one.body, tolerance).is_some()
+    let threshold = tolerance.linear();
+    if let (Some(box_a), Some(box_b)) = (one.overall, other.overall)
+        && !box_a.expanded(threshold).intersects(&box_b)
+    {
+        return Ok(false);
+    }
+    let (hit, inconclusive) = meet_checked(one, other, tolerance);
+    if hit.is_some()
+        || contained_indexed(one, other, tolerance).is_some()
+        || contained_indexed(other, one, tolerance).is_some()
     {
         return Ok(true);
     }
-    let threshold = tolerance.linear();
-    let forward = sweep(one, other, tolerance, None, threshold);
+    // Only short-circuit when every overlapping face pair was mathematically proven
+    // `SsiOutcome::Disjoint` and neither solid is contained in the other (Jordan-Brouwer
+    // separation). Any SSI error or sampled-out transverse/coincident branch is treated as
+    // inconclusive and falls through to the distance sweep.
+    if !inconclusive && one.body.kind == BodyKind::Solid && other.body.kind == BodyKind::Solid {
+        return Ok(false);
+    }
+    let forward = sweep(one, other, tolerance, None, threshold, Some(threshold));
     if forward.is_some_and(|(d, _, _)| d <= threshold) {
         return Ok(true);
     }
-    let backward = sweep(other, one, tolerance, forward, threshold);
+    let backward = sweep(other, one, tolerance, forward, threshold, Some(threshold));
     Ok(backward.is_some_and(|(d, _, _)| d <= threshold))
 }
 
 /// One body's faces, in its own order, with the box of each and the tree over those boxes.
 pub(crate) struct BodyFaces<'a> {
     body: &'a Body,
+    tolerance: Tolerance,
     faces: Vec<&'a Face>,
     bounds: Vec<Option<Aabb3>>,
+    overall: Option<Aabb3>,
     param_domains: Vec<Option<Domain>>,
+    seam_full: Vec<bool>,
+    trims: OnceLock<Vec<Option<PreparedFaceTrim<'a>>>>,
     tree: Bvh,
-    distance_index: Option<DistanceIndex<'a>>,
+    distance_index: OnceLock<Option<DistanceIndex<'a>>>,
+    classifier: OnceLock<PointClassifier<'a>>,
+    witnesses: OnceLock<Vec<(EntityId, Point3)>>,
+    face_seeds: Vec<OnceLock<Vec<Point3>>>,
 }
 
 impl<'a> BodyFaces<'a> {
     pub(crate) fn of(body: &'a Body, tolerance: Tolerance) -> Self {
         let faces: Vec<&Face> = body.shells.iter().flat_map(|shell| &shell.faces).collect();
         let bounds = face_bounds(body, &faces, tolerance);
-        let param_domains = faces
-            .iter()
-            .map(|face| {
-                body.surface(face.surface).map(|surface| {
-                    let ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
-                    Domain::new(u0, u1, v0, v1)
-                })
-            })
-            .collect();
+        let overall = bounds.iter().flatten().copied().reduce(Aabb3::union);
+        let mut param_domains = Vec::with_capacity(faces.len());
+        let mut seam_full = Vec::with_capacity(faces.len());
+        for face in &faces {
+            if let Some(surface) = body.surface(face.surface) {
+                let range @ ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
+                param_domains.push(Some(Domain::new(u0, u1, v0, v1)));
+                seam_full.push(is_seam_full_face(body, face, surface, range));
+            } else {
+                param_domains.push(None);
+                seam_full.push(false);
+            }
+        }
         let tree = Bvh::build(&indexed(&bounds));
-        let distance_index = DistanceIndex::new(body, tolerance).ok();
+        let face_seeds = (0..faces.len()).map(|_| OnceLock::new()).collect();
         Self {
             body,
+            tolerance,
             faces,
             bounds,
+            overall,
             param_domains,
+            seam_full,
+            trims: OnceLock::new(),
             tree,
-            distance_index,
+            distance_index: OnceLock::new(),
+            classifier: OnceLock::new(),
+            witnesses: OnceLock::new(),
+            face_seeds,
         }
+    }
+
+    fn trims(&self) -> &[Option<PreparedFaceTrim<'a>>] {
+        self.trims.get_or_init(|| {
+            self.faces
+                .iter()
+                .map(|face| PreparedFaceTrim::new(self.body, face, self.tolerance))
+                .collect()
+        })
+    }
+
+    fn in_face_cached(&self, index: usize, uv: (f64, f64)) -> bool {
+        if self.seam_full[index]
+            && let Some(domain) = self.param_domains[index]
+        {
+            let margin = self.tolerance.linear().max(1e-9);
+            if uv.0 >= domain.u0 - margin
+                && uv.0 <= domain.u1 + margin
+                && uv.1 >= domain.v0 - margin
+                && uv.1 <= domain.v1 + margin
+            {
+                return true;
+            }
+        }
+        self.trims()[index]
+            .as_ref()
+            .is_some_and(|trim| trim.contains_uv(uv))
+    }
+
+    fn distance_index(&self) -> Option<&DistanceIndex<'a>> {
+        self.distance_index
+            .get_or_init(|| DistanceIndex::new(self.body, self.tolerance).ok())
+            .as_ref()
+    }
+
+    fn classifier(&self) -> &PointClassifier<'a> {
+        self.classifier
+            .get_or_init(|| PointClassifier::new(self.body, self.tolerance))
+    }
+
+    fn witnesses(&self) -> &[(EntityId, Point3)] {
+        self.witnesses
+            .get_or_init(|| witnesses(self.body, self.tolerance))
+    }
+
+    fn face_seeds(&self, index: usize, face: &Face, surface: &SurfaceDef) -> &[Point3] {
+        self.face_seeds[index].get_or_init(|| seeds(self, index, face, surface, self.tolerance))
     }
 }
 
 /// The two faces whose surfaces meet inside **both** trims, when any pair does.
 fn meet(one: &BodyFaces<'_>, other: &BodyFaces<'_>, tolerance: Tolerance) -> Option<[EntityId; 2]> {
+    meet_checked(one, other, tolerance).0
+}
+
+/// Like [`meet`], also reporting whether any overlapping face pair failed exact SSI.
+fn meet_checked(
+    one: &BodyFaces<'_>,
+    other: &BodyFaces<'_>,
+    tolerance: Tolerance,
+) -> (Option<[EntityId; 2]>, bool) {
+    let mut inconclusive = false;
     for (left_index, right_index) in one.tree.overlap_pairs(&other.tree) {
         let (Some(left), Some(right)) = (one.faces.get(left_index), other.faces.get(right_index))
         else {
@@ -193,48 +302,68 @@ fn meet(one: &BodyFaces<'_>, other: &BodyFaces<'_>, tolerance: Tolerance) -> Opt
         ) else {
             continue;
         };
+        let (Some(left_domain), Some(right_domain)) = (
+            one.param_domains[left_index],
+            other.param_domains[right_index],
+        ) else {
+            continue;
+        };
         let outcome = intersect_surfaces(
             left_surface,
-            domain_of(one.body, left, left_surface, tolerance),
+            left_domain,
             right_surface,
-            domain_of(other.body, right, right_surface, tolerance),
+            right_domain,
             tolerance,
         );
         let Ok(outcome) = outcome else {
+            inconclusive = true;
             continue;
         };
+        if matches!(outcome, SsiOutcome::Disjoint) {
+            continue;
+        }
         let (Some(left_bounds), Some(right_bounds)) =
             (one.bounds[left_index], other.bounds[right_index])
         else {
+            inconclusive = true;
             continue;
         };
         if touches(
             &Faces {
-                body: one.body,
+                faces: one,
+                index: left_index,
                 face: left,
                 surface: left_surface,
+                domain: left_domain,
             },
             &Faces {
-                body: other.body,
+                faces: other,
+                index: right_index,
                 face: right,
                 surface: right_surface,
+                domain: right_domain,
             },
             &outcome,
             left_bounds.union(right_bounds).diagonal(),
             tolerance,
         ) {
-            return Some([left.id, right.id]);
+            return (Some([left.id, right.id]), inconclusive);
         }
+        // `touches` tests finite parameter samples on transverse/coincident branches, which can
+        // miss a narrow overlap inside nonrectangular trims; keep the distance fallback active.
+        inconclusive = true;
     }
-    None
+    (None, inconclusive)
 }
 
 /// One face, read with the body that carries it.
 #[derive(Clone, Copy)]
-struct Faces<'a> {
-    body: &'a Body,
-    face: &'a Face,
-    surface: &'a SurfaceDef,
+struct Faces<'a, 'b> {
+    faces: &'a BodyFaces<'b>,
+    index: usize,
+    face: &'b Face,
+    surface: &'b SurfaceDef,
+    domain: Domain,
 }
 
 /// Whether the relation's own shared points lie inside both trims.
@@ -244,8 +373,8 @@ struct Faces<'a> {
 /// across the hole cut in it, so a cylinder standing in that hole meets the cap's *surface* in circles
 /// that lie in no part of the cap. Those are not contact, and the trim is what says so.
 fn touches(
-    one: &Faces<'_>,
-    other: &Faces<'_>,
+    one: &Faces<'_, '_>,
+    other: &Faces<'_, '_>,
     outcome: &SsiOutcome,
     reach: f64,
     tolerance: Tolerance,
@@ -256,9 +385,9 @@ fn touches(
         SsiOutcome::Disjoint => false,
         // One surface drawn as two patches states no curve between them: what says they meet is a
         // point of one patch being a point of the other, so each patch's own witnesses are asked.
-        SsiOutcome::Coincident { .. } => face_points(one.body, one.face, tolerance)
+        SsiOutcome::Coincident { .. } => face_points(one.faces.body, one.face, tolerance)
             .into_iter()
-            .chain(face_points(other.body, other.face, tolerance))
+            .chain(face_points(other.faces.body, other.face, tolerance))
             .any(on_both),
         SsiOutcome::TangentPoint { point, .. } => on_both(*point),
         SsiOutcome::TangentLine { origin, direction } => {
@@ -284,22 +413,18 @@ fn touches(
 const STEPS: i32 = 8;
 
 /// Whether a point of the two surfaces is inside one face's trim.
-fn on_trim(face: &Faces<'_>, point: Point3, tolerance: Tolerance) -> bool {
-    let ((u0, u1), (v0, v1)) = parameter_box(face.body, face.face, face.surface, tolerance);
-    let Some(projection) =
-        face.surface
-            .closest_point(point, Some(Domain::new(u0, u1, v0, v1)), tolerance.linear())
+fn on_trim(face: &Faces<'_, '_>, point: Point3, tolerance: Tolerance) -> bool {
+    let Some(projection) = face
+        .surface
+        .closest_point(point, Some(face.domain), tolerance.linear())
     else {
         return false;
     };
     // A point sampled from a fitted curve stands a rounding off the surface it was fitted to.
     projection.distance <= tolerance.linear() * 4.0
-        && in_face(
-            face.body,
-            face.face,
-            (projection.u, projection.v),
-            tolerance,
-        )
+        && face
+            .faces
+            .in_face_cached(face.index, (projection.u, projection.v))
 }
 
 /// The closest pair of boundary points, found by alternating exact projections from the seeds of every
@@ -307,28 +432,40 @@ fn on_trim(face: &Faces<'_>, point: Point3, tolerance: Tolerance) -> bool {
 ///
 /// `best` carries a pair already found, in `(distance, source face, target face)` order, so a second
 /// sweep starts with its broad phase already closed and costs one projection per face that could beat it.
+/// `max_reach`, when `Some(cap)`, prunes faces that cannot hold a pair within `cap`.
 fn sweep(
     source: &BodyFaces<'_>,
     target: &BodyFaces<'_>,
     tolerance: Tolerance,
     best: Option<(f64, EntityId, EntityId)>,
     early_stop: f64,
+    max_reach: Option<f64>,
 ) -> Option<(f64, EntityId, EntityId)> {
+    let cap = max_reach.unwrap_or(f64::INFINITY);
     let mut best = best;
+    let dedup_tol = (tolerance.linear() * 10.0).max(1e-9);
+    let mut seen_seeds: Vec<Point3> = Vec::new();
+    let mut seen_target: Vec<Point3> = Vec::new();
     for (index, face) in source.faces.iter().enumerate() {
         let Some(surface) = source.body.surface(face.surface) else {
             continue;
         };
-        // A face whose own box cannot reach the other body inside the best answer found so far holds
-        // no closer pair, and neither does any face of the target beyond it.
+        // A face whose own box cannot reach the other body inside the best answer found so far
+        // (or `cap`) holds no closer pair, and neither does any face of the target beyond it.
         let Some(bounds) = source.bounds[index] else {
             continue;
         };
-        let reach = best.map(|found| found.0).unwrap_or(f64::INFINITY);
+        let reach = best.map(|found| found.0).unwrap_or(f64::INFINITY).min(cap);
         if target.tree.query_aabb(bounds.expanded(reach)).is_empty() {
             continue;
         }
-        for seed in seeds(source.body, face, surface, tolerance) {
+        for &seed in source.face_seeds(index, face, surface) {
+            if seen_seeds.iter().any(|p| p.distance(seed) <= dedup_tol) {
+                continue;
+            }
+            if seen_seeds.len() < 512 {
+                seen_seeds.push(seed);
+            }
             let mut point = seed;
             let mut current = face.id;
             let mut reached = f64::INFINITY;
@@ -351,6 +488,12 @@ fn sweep(
                 }
                 if near.0 <= early_stop {
                     return best;
+                }
+                if seen_target.iter().any(|p| p.distance(near.2) <= dedup_tol) {
+                    break;
+                }
+                if seen_target.len() < 512 {
+                    seen_target.push(near.2);
                 }
                 // Back onto this body: the next projection starts from a point that really is on the
                 // surface it is projected from, so every step measures a pair of boundary points, and
@@ -390,13 +533,6 @@ fn indexed(bounds: &[Option<Aabb3>]) -> Vec<(usize, Aabb3)> {
         .collect()
 }
 
-/// The parameter box a face's surface is stated over, which is how an intersection is asked about a
-/// patch rather than a whole surface.
-fn domain_of(body: &Body, face: &Face, surface: &SurfaceDef, tolerance: Tolerance) -> Domain {
-    let ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
-    Domain::new(u0, u1, v0, v1)
-}
-
 /// Every point a body is probed at when asking whether it lies inside another: the inside of each of
 /// its faces and their rims.
 fn witnesses(body: &Body, tolerance: Tolerance) -> Vec<(EntityId, Point3)> {
@@ -422,44 +558,38 @@ fn face_points(body: &Body, face: &Face, tolerance: Tolerance) -> Vec<Point3> {
 }
 
 /// The two faces `inner` shares material through, when it lies inside `outer`.
-fn contained(inner: &Body, outer: &Body, tolerance: Tolerance) -> Option<[EntityId; 2]> {
-    if inner.kind != BodyKind::Solid {
+fn contained_indexed(
+    inner: &BodyFaces<'_>,
+    outer: &BodyFaces<'_>,
+    tolerance: Tolerance,
+) -> Option<[EntityId; 2]> {
+    if inner.body.kind != BodyKind::Solid || outer.body.kind != BodyKind::Solid {
         return None;
     }
-    // Containment needs the two bodies to occupy the same place at all, which is one box question
-    // and saves the parity rays a pair of parts that stand apart has no answer for.
-    let reach = |body: &Body| {
-        body.shells
-            .iter()
-            .flat_map(|shell| &shell.faces)
-            .filter_map(|face| body.surface(face.surface).map(|surface| (face, surface)))
-            .map(|(face, surface)| face_box(body, face, surface, tolerance))
-            .reduce(Aabb3::union)
-    };
-    let (Some(inner_bounds), Some(outer_bounds)) = (reach(inner), reach(outer)) else {
+    let (Some(inner_bounds), Some(outer_bounds)) = (inner.overall, outer.overall) else {
         return None;
     };
     if !inner_bounds.intersects(&outer_bounds) {
         return None;
     }
-    for (face, point) in witnesses(inner, tolerance) {
-        let Ok(location) = classify_point(outer, point, tolerance) else {
+    let outer_expanded = outer_bounds.expanded(tolerance.linear());
+    let mut classifier: Option<&PointClassifier<'_>> = None;
+    for &(face, point) in inner.witnesses() {
+        if !outer_expanded.contains_point(point) {
+            continue;
+        }
+        let clf = classifier.get_or_insert_with(|| outer.classifier());
+        let Ok(location) = clf.classify(point) else {
             continue;
         };
         if location == PointLocation::Outside {
             continue;
         }
-        let nearest = point_body_distance(outer, point, tolerance)
-            .ok()
+        let nearest = outer
+            .distance_index()
+            .and_then(|idx| idx.distance(point).ok())
             .map(|extremum| extremum.face)
-            .or_else(|| {
-                outer
-                    .shells
-                    .iter()
-                    .flat_map(|shell| &shell.faces)
-                    .next()
-                    .map(|face| face.id)
-            })?;
+            .or_else(|| outer.faces.first().map(|face| face.id))?;
         return Some([face, nearest]);
     }
     None
@@ -468,19 +598,16 @@ fn contained(inner: &Body, outer: &Body, tolerance: Tolerance) -> Option<[Entity
 /// The exact closest point of a body to `point`, and the face it stands on.
 ///
 /// Two readings of the same question, and the smaller of the two is the answer because each is a
-/// point that really is on the body: `classify::point_body_distance`, which follows the trim and each
-/// rim's own curve, and each face's own surface projection where that face carries it —
-/// [`in_face`], which knows a seam-bounded face from a trimmed one. A projection onto a trimmed face
-/// is clamped into the face's own parameter box, which for these parameterisations is the closest
-/// point of the bounded patch because the two partials are perpendicular.
+/// point that really is on the body: `classify::DistanceIndex::distance`, which follows the trim and
+/// each rim's own curve, and each face's own surface projection where that face carries it —
+/// cached [`BodyFaces::in_face_cached`], which knows a seam-bounded face from a trimmed one.
 fn closest_on_body(
     target: &BodyFaces<'_>,
     point: Point3,
     tolerance: Tolerance,
 ) -> Option<(f64, EntityId, Point3)> {
     let mut best = target
-        .distance_index
-        .as_ref()
+        .distance_index()
         .and_then(|idx| idx.distance(point).ok())
         .map(|extrema| (extrema.distance, extrema.face, extrema.point));
     let candidates: Vec<usize> = match best {
@@ -489,7 +616,13 @@ fn closest_on_body(
             .query_aabb(Aabb3::new(point, point).expanded(dist + tolerance.linear())),
         None => (0..target.faces.len()).collect(),
     };
+    let has_index = best.is_some();
     for idx in candidates {
+        // `DistanceIndex::distance` already evaluates surface + rim projection for every
+        // trimmed face; only seam-bounded full-period faces need the box-based trim fallback.
+        if has_index && !target.seam_full[idx] {
+            continue;
+        }
         let face = target.faces[idx];
         let (Some(surface), Some(domain)) =
             (target.body.surface(face.surface), target.param_domains[idx])
@@ -503,7 +636,7 @@ fn closest_on_body(
         if best.is_some_and(|found| projection.distance >= found.0) {
             continue;
         }
-        if !in_face(target.body, face, (projection.u, projection.v), tolerance) {
+        if !target.in_face_cached(idx, (projection.u, projection.v)) {
             continue;
         }
         best = Some((projection.distance, face.id, projection.point));
@@ -513,8 +646,18 @@ fn closest_on_body(
 
 /// The points a face is projected from: a grid over its own parameters, the point furthest inside its
 /// trim, and its rims.
-fn seeds(body: &Body, face: &Face, surface: &SurfaceDef, tolerance: Tolerance) -> Vec<Point3> {
-    let ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
+fn seeds(
+    source: &BodyFaces<'_>,
+    index: usize,
+    face: &Face,
+    surface: &SurfaceDef,
+    tolerance: Tolerance,
+) -> Vec<Point3> {
+    let Some(domain) = source.param_domains[index] else {
+        return Vec::new();
+    };
+    let (u0, u1) = (domain.u0, domain.u1);
+    let (v0, v1) = (domain.v0, domain.v1);
     let mut found = Vec::new();
     for i in 0..=SEEDS {
         for j in 0..=SEEDS {
@@ -522,15 +665,15 @@ fn seeds(body: &Body, face: &Face, surface: &SurfaceDef, tolerance: Tolerance) -
             let v = v0 + (v1 - v0) * j as f64 / SEEDS as f64;
             // A grid over the parameter box is not a grid over the face: a plate's hole leaves cells
             // inside its own box that belong to no material, and a seed there is not on the body.
-            if !in_face(body, face, (u, v), tolerance) {
+            if !source.in_face_cached(index, (u, v)) {
                 continue;
             }
             found.push(surface.eval(u, v).point);
         }
     }
-    if let Some((point, _)) = crate::classify::sample_interior_point(body, face, tolerance) {
+    if let Some((point, _)) = crate::classify::sample_interior_point(source.body, face, tolerance) {
         found.push(point);
     }
-    found.extend(rim_points(body, face, 2));
+    found.extend(rim_points(source.body, face, 2));
     found
 }

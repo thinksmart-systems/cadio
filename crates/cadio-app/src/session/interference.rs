@@ -83,6 +83,48 @@ impl Session {
         b: Option<&str>,
     ) -> Result<ClashReport, String> {
         let active = self.visible_placements()?;
+        let tolerance = cadio_model::Tolerance::default();
+        let mut clashes = Vec::new();
+        let mut entities = std::collections::BTreeSet::new();
+
+        if a.is_none() && b.is_none() {
+            let unique_ids: Vec<&str> = active.iter().map(|p| p.feature.id.as_str()).collect();
+            let placed_bodies: Vec<_> = active
+                .iter()
+                .map(|p| p.placement.apply_body(p.body))
+                .collect();
+            for (i, j, result) in cadio_kernel::interference::exact_interference_all_pairs(
+                placed_bodies.iter().map(std::ops::Deref::deref),
+                tolerance,
+            ) {
+                let hit = result.map_err(|error| {
+                    format!(
+                        "cannot verify interference between `{}` and `{}`: {error}",
+                        unique_ids[i], unique_ids[j]
+                    )
+                })?;
+                if hit.overlap_volume > 0.0 {
+                    let id_a = unique_ids[i].to_owned();
+                    let id_b = unique_ids[j].to_owned();
+                    entities.insert(id_a.clone());
+                    entities.insert(id_b.clone());
+                    clashes.push(ClashPair {
+                        a: id_a,
+                        b: id_b,
+                        overlap: hit.overlap_volume,
+                        resolution: hit.resolution.unwrap_or(tolerance.linear()),
+                        samples: 0,
+                        overlap_volume: hit.overlap_volume,
+                        fallback_used: hit.fallback_used,
+                    });
+                }
+            }
+            return Ok(ClashReport {
+                clashes,
+                entities: entities.into_iter().collect(),
+            });
+        }
+
         let mut pair_indices = Vec::new();
         if let Some(name) = a.or(b) {
             let left = self.resolve_clash_targets(&active, name)?;
@@ -103,13 +145,8 @@ impl Session {
                     }
                 }
             }
-        } else {
-            for i in 0..active.len() {
-                pair_indices.extend((i + 1..active.len()).map(|j| (i, j)));
-            }
         }
 
-        let tolerance = cadio_model::Tolerance::default();
         // Transform only the occurrences requested by this query.
         let mut slots = vec![None; active.len()];
         let mut unique_ids = Vec::new();
@@ -127,8 +164,6 @@ impl Session {
             *j = slot(*j);
         }
 
-        let mut clashes = Vec::new();
-        let mut entities = std::collections::BTreeSet::new();
         for (i, j, result) in cadio_kernel::interference::exact_interference_selected_pairs(
             placed_bodies.iter().map(std::ops::Deref::deref),
             pair_indices,

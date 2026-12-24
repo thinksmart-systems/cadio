@@ -7,13 +7,15 @@
 //! - [`ContactState::Disjoint`]: `gap > near_tol`.
 //! - [`ContactState::Unverified`]: distance or interference could not be determined.
 
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use cadio_model::{Body, Face, Tolerance};
 use serde::{Deserialize, Serialize};
 
-use crate::facts::compute_body_aabb;
-use crate::gap::bodies_gap;
-use crate::interference::{ExactHit, exact_interference};
-use crate::spatial::Aabb3;
+use crate::gap::bodies_gap_indexed;
+use crate::interference::{ExactHit, IndexedBody, exact_interference_indexed};
+use crate::spatial::{Aabb3, Bvh};
 
 /// Classification of the geometric relationship between two placed bodies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -87,70 +89,267 @@ pub fn assembly_contact_graph(
     tolerance: Tolerance,
     contact_tols: ContactTolerances,
 ) -> ContactGraph {
-    let aabbs: Vec<Option<Aabb3>> = bodies
+    assembly_contact_graph_filtered(bodies, &[], true, tolerance, contact_tols)
+}
+
+/// Classify pairs of placed bodies using a body-level [`Bvh`] broad-phase and parallel narrow-phase.
+///
+/// When `include_disjoint` is `false`, broad-phase `DISJOINT` pairs are omitted unless they appear
+/// in `required_pairs`, avoiding O(N²) edge materialization on large assemblies.
+pub fn assembly_contact_graph_filtered(
+    bodies: &[(String, &Body)],
+    required_pairs: &[(usize, usize)],
+    include_disjoint: bool,
+    tolerance: Tolerance,
+    contact_tols: ContactTolerances,
+) -> ContactGraph {
+    let count = bodies.len();
+    if count < 2 {
+        return ContactGraph {
+            body_count: count,
+            pairs: Vec::new(),
+        };
+    }
+
+    let indexed: Vec<IndexedBody<'_>> = bodies.iter().map(|(_, b)| IndexedBody::new(b)).collect();
+    let worker_count = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(count);
+
+    // Pre-warm body AABBs and face BVHs in parallel.
+    if worker_count <= 1 {
+        for body in &indexed {
+            let _ = body.bounds(tolerance);
+        }
+    } else {
+        let cursor = AtomicUsize::new(0);
+        let cursor_ref = &cursor;
+        let indexed_ref = &indexed;
+        std::thread::scope(|s| {
+            for _ in 0..worker_count {
+                s.spawn(move || {
+                    loop {
+                        let k = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                        if k >= count {
+                            break;
+                        }
+                        let _ = indexed_ref[k].bounds(tolerance);
+                    }
+                });
+            }
+        });
+    }
+
+    let aabbs: Vec<Option<Aabb3>> = indexed
         .iter()
-        .map(|(_, body)| {
-            let faces: Vec<&Face> = body.shells.iter().flat_map(|s| &s.faces).collect();
-            compute_body_aabb(body, &faces, tolerance)
-        })
+        .map(|b| b.bounds(tolerance).map(|(aabb, _)| *aabb))
         .collect();
 
-    let mut pairs = Vec::new();
-    for i in 0..bodies.len() {
-        for j in (i + 1)..bodies.len() {
-            let (id_a, body_a) = &bodies[i];
-            let (id_b, body_b) = &bodies[j];
-            let (a_name, b_name, left_body, right_body, left_box, right_box) = if id_a <= id_b {
-                (
-                    id_a.clone(),
-                    id_b.clone(),
-                    *body_a,
-                    *body_b,
-                    aabbs[i],
-                    aabbs[j],
-                )
-            } else {
-                (
-                    id_b.clone(),
-                    id_a.clone(),
-                    *body_b,
-                    *body_a,
-                    aabbs[j],
-                    aabbs[i],
-                )
-            };
-
-            let edge = classify_pair(
-                a_name,
-                b_name,
-                left_body,
-                right_body,
-                left_box,
-                right_box,
-                tolerance,
-                contact_tols,
-            );
-            pairs.push(edge);
+    let broad_tol = contact_tols.near_tol.max(contact_tols.contact_tol);
+    let half_broad = broad_tol * 0.5;
+    let mut bvh_items = Vec::with_capacity(count);
+    let mut degenerate = Vec::new();
+    for (i, aabb) in aabbs.iter().enumerate() {
+        if let Some(box_) = aabb {
+            bvh_items.push((i, box_.expanded(half_broad)));
+        } else {
+            degenerate.push(i);
         }
     }
+    let bvh = Bvh::build(&bvh_items);
+    let mut candidate_pairs = bvh.self_overlap_pairs();
+    if !degenerate.is_empty() {
+        for &d in &degenerate {
+            for other in 0..count {
+                if other != d {
+                    candidate_pairs.push((d.min(other), d.max(other)));
+                }
+            }
+        }
+        candidate_pairs.sort_unstable();
+        candidate_pairs.dedup();
+    }
+
+    // Evaluate all candidate close pairs in parallel, reusing IndexedBody bounds, hulls, and BodyFaces.
+    let cand_workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(candidate_pairs.len());
+    let candidate_edges: Vec<((usize, usize), ContactEdge)> = if cand_workers <= 1 {
+        candidate_pairs
+            .iter()
+            .map(|&(i, j)| {
+                let edge = classify_ordered_pair(
+                    bodies,
+                    &indexed,
+                    &aabbs,
+                    i,
+                    j,
+                    tolerance,
+                    contact_tols,
+                    broad_tol,
+                );
+                ((i, j), edge)
+            })
+            .collect()
+    } else {
+        let cursor = AtomicUsize::new(0);
+        let cursor_ref = &cursor;
+        let pairs_ref = &candidate_pairs;
+        let indexed_ref = &indexed;
+        let aabbs_ref = &aabbs;
+        let mut out = Vec::with_capacity(candidate_pairs.len());
+        std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(cand_workers);
+            for _ in 0..cand_workers {
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                        if idx >= pairs_ref.len() {
+                            break;
+                        }
+                        let (i, j) = pairs_ref[idx];
+                        let edge = classify_ordered_pair(
+                            bodies,
+                            indexed_ref,
+                            aabbs_ref,
+                            i,
+                            j,
+                            tolerance,
+                            contact_tols,
+                            broad_tol,
+                        );
+                        local.push(((i, j), edge));
+                    }
+                    local
+                }));
+            }
+            for handle in handles {
+                if let Ok(local) = handle.join() {
+                    out.extend(local);
+                }
+            }
+        });
+        out
+    };
+
+    let required_set: BTreeSet<(usize, usize)> = required_pairs
+        .iter()
+        .filter(|&&(i, j)| i != j && i < count && j < count)
+        .map(|&(i, j)| (i.min(j), i.max(j)))
+        .collect();
+
+    let mut pairs = if include_disjoint {
+        let mut evaluated = std::collections::BTreeMap::new();
+        for (key, edge) in candidate_edges {
+            evaluated.insert(key, edge);
+        }
+        let mut all = Vec::with_capacity(count * (count - 1) / 2);
+        for i in 0..count {
+            for j in (i + 1)..count {
+                if let Some(edge) = evaluated.remove(&(i, j)) {
+                    all.push(edge);
+                } else {
+                    all.push(disjoint_broad_phase_edge(bodies, &aabbs, i, j));
+                }
+            }
+        }
+        all
+    } else {
+        let mut seen_required = BTreeSet::new();
+        let mut kept = Vec::with_capacity(candidate_edges.len() + required_set.len());
+        for (key, edge) in candidate_edges {
+            let is_required = required_set.contains(&key);
+            if is_required {
+                seen_required.insert(key);
+            }
+            if edge.state != ContactState::Disjoint || is_required {
+                kept.push(edge);
+            }
+        }
+        for &(i, j) in &required_set {
+            if !seen_required.contains(&(i, j)) {
+                kept.push(disjoint_broad_phase_edge(bodies, &aabbs, i, j));
+            }
+        }
+        kept
+    };
 
     pairs.sort_by(|x, y| x.a.cmp(&y.a).then_with(|| x.b.cmp(&y.b)));
     ContactGraph {
-        body_count: bodies.len(),
+        body_count: count,
         pairs,
     }
+}
+
+fn disjoint_broad_phase_edge(
+    bodies: &[(String, &Body)],
+    aabbs: &[Option<Aabb3>],
+    i: usize,
+    j: usize,
+) -> ContactEdge {
+    let (id_a, id_b, box_a, box_b) = if bodies[i].0 <= bodies[j].0 {
+        (&bodies[i].0, &bodies[j].0, aabbs[i], aabbs[j])
+    } else {
+        (&bodies[j].0, &bodies[i].0, aabbs[j], aabbs[i])
+    };
+    let aabb_gap = match (box_a, box_b) {
+        (Some(ba), Some(bb)) => aabb_distance(ba, bb),
+        _ => 0.0,
+    };
+    ContactEdge {
+        a: id_a.clone(),
+        b: id_b.clone(),
+        state: ContactState::Disjoint,
+        gap: clean_gap(aabb_gap),
+        gap_is_lower_bound: true,
+        overlap_volume: None,
+        overlap_depth: None,
+        overlap_approximate: false,
+        overlap_resolution: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_ordered_pair(
+    bodies: &[(String, &Body)],
+    indexed: &[IndexedBody<'_>],
+    aabbs: &[Option<Aabb3>],
+    i: usize,
+    j: usize,
+    tolerance: Tolerance,
+    contact_tols: ContactTolerances,
+    broad_tol: f64,
+) -> ContactEdge {
+    let (a_name, b_name, left_idx, right_idx) = if bodies[i].0 <= bodies[j].0 {
+        (bodies[i].0.clone(), bodies[j].0.clone(), i, j)
+    } else {
+        (bodies[j].0.clone(), bodies[i].0.clone(), j, i)
+    };
+    classify_pair(
+        a_name,
+        b_name,
+        &indexed[left_idx],
+        &indexed[right_idx],
+        aabbs[left_idx],
+        aabbs[right_idx],
+        tolerance,
+        contact_tols,
+        broad_tol,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn classify_pair(
     a: String,
     b: String,
-    body_a: &Body,
-    body_b: &Body,
+    body_a: &IndexedBody<'_>,
+    body_b: &IndexedBody<'_>,
     box_a: Option<Aabb3>,
     box_b: Option<Aabb3>,
     tolerance: Tolerance,
     contact_tols: ContactTolerances,
+    broad_tol: f64,
 ) -> ContactEdge {
     let aabb_gap = match (box_a, box_b) {
         (Some(ba), Some(bb)) => aabb_distance(ba, bb),
@@ -169,17 +368,31 @@ fn classify_pair(
         overlap_resolution: None,
     };
     // A box gap proves separation in the broad phase. It cannot prove contact.
-    if aabb_gap > contact_tols.near_tol.max(contact_tols.contact_tol) {
+    if aabb_gap > broad_tol {
         edge.state = ContactState::Disjoint;
         return edge;
     }
-    let Ok(gap) = bodies_gap(body_a, body_b, tolerance) else {
+    // Conservative SAT + triangle-BVH check proves separation beyond `broad_tol` in microseconds.
+    if box_a.is_some() && box_b.is_some() && body_a.separated_beyond(body_b, broad_tol) {
+        edge.state = ContactState::Disjoint;
+        return edge;
+    }
+    let Ok(gap_opt) = bodies_gap_indexed(
+        body_a.gap_faces(tolerance),
+        body_b.gap_faces(tolerance),
+        tolerance,
+        Some(broad_tol),
+    ) else {
+        return edge;
+    };
+    let Some(gap) = gap_opt else {
+        edge.state = ContactState::Disjoint;
         return edge;
     };
     edge.gap = clean_gap(gap.distance);
     edge.gap_is_lower_bound = false;
     edge.state = if gap.distance <= contact_tols.contact_tol {
-        match exact_interference(body_a, body_b, tolerance) {
+        match exact_interference_indexed(body_a, body_b, tolerance) {
             Err(_) => ContactState::Unverified,
             Ok(Some(hit)) if hit.overlap_volume > contact_tols.overlap_tol => {
                 edge.gap = 0.;
@@ -302,5 +515,73 @@ mod tests {
         assert!(!touch_edge.gap_is_lower_bound);
         assert!(!near_edge.gap_is_lower_bound);
         assert!(!overlap_edge.gap_is_lower_bound);
+    }
+
+    #[test]
+    fn bvh_parallel_contact_graph_matches_brute_force_and_filtered_preserves_required() {
+        let tol = Tolerance::default();
+        let contact_tols = ContactTolerances::default();
+        let b0 = box_at(10.0, 10.0, 10.0, 0.0, 0.0, 0.0);
+        let b1 = box_at(10.0, 10.0, 10.0, 10.0, 0.0, 0.0); // contact with b0
+        let b2 = box_at(10.0, 10.0, 10.0, 0.0, 10.05, 0.0); // near_gap with b0
+        let b3 = box_at(10.0, 10.0, 10.0, 0.0, 0.0, 8.0); // intersecting b0
+        let mut far = Vec::new();
+        for k in 0..12 {
+            far.push(box_at(6.0, 6.0, 6.0, 60.0 + k as f64 * 20.0, 0.0, 0.0));
+        }
+
+        let mut bodies: Vec<(String, &Body)> = vec![
+            ("p00_base".to_owned(), &b0),
+            ("p01_touch".to_owned(), &b1),
+            ("p02_near".to_owned(), &b2),
+            ("p03_overlap".to_owned(), &b3),
+        ];
+        for (k, b) in far.iter().enumerate() {
+            bodies.push((format!("p{:02}_far", k + 4), b));
+        }
+
+        let full = assembly_contact_graph(&bodies, tol, contact_tols);
+        assert_eq!(full.pairs.len(), bodies.len() * (bodies.len() - 1) / 2);
+
+        // Verify every edge against independent brute-force bodies_gap + exact_interference.
+        for edge in &full.pairs {
+            let body_a = bodies.iter().find(|(n, _)| n == &edge.a).unwrap().1;
+            let body_b = bodies.iter().find(|(n, _)| n == &edge.b).unwrap().1;
+            let gap = crate::gap::bodies_gap(body_a, body_b, tol).expect("gap");
+            let expected_state = if gap.distance <= contact_tols.contact_tol {
+                match crate::interference::exact_interference(body_a, body_b, tol).expect("int") {
+                    Some(hit) if hit.overlap_volume > contact_tols.overlap_tol => {
+                        ContactState::Intersecting
+                    }
+                    _ => ContactState::Contact,
+                }
+            } else if gap.distance <= contact_tols.near_tol {
+                ContactState::NearGap
+            } else {
+                ContactState::Disjoint
+            };
+            assert_eq!(
+                edge.state, expected_state,
+                "pair ({}, {}) mismatch: got {:?}, expected {:?} (gap={})",
+                edge.a, edge.b, edge.state, expected_state, gap.distance
+            );
+        }
+
+        // Filtered graph omits unrequested disjoint pairs while keeping all non-disjoint edges
+        // and any explicitly required disjoint pair (e.g., a declared `doc.fit`).
+        let required = vec![(0usize, 10usize)];
+        let filtered =
+            assembly_contact_graph_filtered(&bodies, &required, false, tol, contact_tols);
+        let non_disjoint_count = full
+            .pairs
+            .iter()
+            .filter(|e| e.state != ContactState::Disjoint)
+            .count();
+        assert_eq!(filtered.pairs.len(), non_disjoint_count + 1);
+        assert!(
+            filtered.pairs.iter().any(|e| e.a == "p00_base"
+                && e.b == "p10_far"
+                && e.state == ContactState::Disjoint)
+        );
     }
 }

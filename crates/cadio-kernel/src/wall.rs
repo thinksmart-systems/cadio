@@ -633,14 +633,19 @@ fn inside(range: ParameterBox, uv: (f64, f64)) -> bool {
 /// instead — a whole ring is one face whose loop is the seam circle traversed both ways — and that loop
 /// closes on itself in the chart, so the trim reads it as a boundary where there is none. A face like
 /// that is its own parameter box, and the box is what this asks.
+pub(crate) fn is_seam_full_face(
+    body: &Body,
+    face: &Face,
+    surface: &SurfaceDef,
+    range: ParameterBox,
+) -> bool {
+    seam_bounded(face) && wraps(surface, range) && crate::classify::Cap::of(body, face).is_none()
+}
+
 pub(crate) fn in_face(body: &Body, face: &Face, uv: (f64, f64), tolerance: Tolerance) -> bool {
     if let Some(surface) = body.surface(face.surface) {
         let range = parameter_box(body, face, surface, tolerance);
-        if seam_bounded(face)
-            && wraps(surface, range)
-            && inside(range, uv)
-            && crate::classify::Cap::of(body, face).is_none()
-        {
+        if is_seam_full_face(body, face, surface, range) && inside(range, uv) {
             return true;
         }
     }
