@@ -241,7 +241,7 @@ pub(super) fn app_bar(w: Window) -> View {
         let export_btn = focus_export_button(w);
         let theme_btn = focus_theme_button(w);
         let vdiv = || view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border);
-        let mut cluster = row().gap(px(4.)).flex_shrink_0();
+        let mut cluster = row().gap(px(4.)).flex_shrink_0().window_drag(false);
         if w.read(|s| s.window_width >= 760.) {
             cluster = cluster
                 .child(super::super::focus::parameters_toggle(w))
@@ -332,6 +332,7 @@ fn focus_document_switcher(w: Window, name: String, dirty: bool, compact: bool) 
         .gap(px(5.))
         .max_w(px(if compact { 120. } else { 210. }))
         .overflow_hidden()
+        .window_drag(false)
         .cursor(Cursor::Pointer)
         .bg(AdaptiveColor::TRANSPARENT)
         .hover(|v| v.bg(crate::theme::nsh::secondary))

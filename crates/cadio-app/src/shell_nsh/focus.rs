@@ -238,6 +238,7 @@ pub(super) fn mode_switch(w: Window, compact: bool) -> View {
                 .bg(crate::theme::nsh::muted)
                 .border(px(1.))
                 .border_color(crate::theme::nsh::border)
+                .window_drag(false)
                 .flex_shrink_0()
                 .child(mode_tab(
                     w,
@@ -281,6 +282,7 @@ fn mode_tab(
         .h_full()
         .min_w(px(width))
         .px(px(9.))
+        .window_drag(false)
         .cursor(Cursor::Pointer)
         .bg(move || {
             if !selected {
