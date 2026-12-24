@@ -370,3 +370,59 @@ pub fn plate_params() -> Weldment {
     assert_eq!(bp1.params["end"][2].as_f64(), Some(12.0));
     assert_eq!(bp1.params["points"][1][0].as_f64(), Some(60.0));
 }
+
+#[test]
+fn weld_callout_params_preserve_bindings_and_update_on_resolve() {
+    let source = r#"
+#[param]
+const WELD_SIZE: f64 = 5.0;
+#[param]
+const WELD_PITCH: f64 = 50.0;
+#[param]
+const WELD_LEN: f64 = 25.0;
+
+pub fn build() -> Weldment {
+    Weldment::build("callout_params", |w| {
+        let sq = Profile::square_tube(40.0.mm(), 3.0.mm(), 0.0.mm());
+        let a = w.member("a", &sq, [0.0, 0.0, 0.0], [200.0, 0.0, 0.0]);
+        let b = w.member("b", &sq, [0.0, 0.0, 0.0], [0.0, 200.0, 0.0]);
+        w.weld_callout(WeldCallout {
+            standard: WeldStandard::AwsA24,
+            kind: WeldKind::Fillet,
+            size_mm: WELD_SIZE,
+            pitch_mm: Some(WELD_PITCH),
+            length_mm: Some(WELD_LEN),
+            all_around: false,
+            field_weld: false,
+            target_bodies: vec![a, b],
+            anchor_edge: None,
+        });
+    })
+}
+"#;
+
+    let evaluated = eval_rust_dsl(source).expect("eval_rust_dsl on callout_params");
+    let mut doc = evaluated.document;
+
+    assert!(doc.bindings.contains_key("callout_params/weld#0.size_mm"));
+    assert!(doc.bindings.contains_key("callout_params/weld#0.pitch_mm"));
+    assert!(doc.bindings.contains_key("callout_params/weld#0.length_mm"));
+
+    doc.parameters
+        .insert("WELD_SIZE".to_owned(), "8".to_owned());
+    doc.parameters
+        .insert("WELD_PITCH".to_owned(), "75".to_owned());
+    doc.parameters
+        .insert("WELD_LEN".to_owned(), "30".to_owned());
+    doc.resolve_bindings()
+        .expect("resolve updated weld callout params");
+
+    let rec = doc
+        .program
+        .iter()
+        .find(|r| r.id == "callout_params/weld#0")
+        .expect("weld#0 record");
+    assert_eq!(rec.params["size_mm"].as_f64(), Some(8.0));
+    assert_eq!(rec.params["pitch_mm"].as_f64(), Some(75.0));
+    assert_eq!(rec.params["length_mm"].as_f64(), Some(30.0));
+}

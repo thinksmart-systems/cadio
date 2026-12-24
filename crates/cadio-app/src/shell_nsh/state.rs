@@ -26,21 +26,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-#[derive(Default)]
-pub(super) struct Panels {
-    pub source: bool,
-    pub source_draft: Option<String>,
-    pub bom: bool,
-    pub measure: bool,
-    pub details: bool,
-    pub navigation: bool,
-    pub fit_collapsed: bool,
-    pub blank_collapsed: bool,
-    pub dimension_focus: (u64, String),
-    pub marquee: bool,
-    pub explode: bool,
-    pub motor: bool,
-}
+pub(super) use workspace::Panels;
 
 struct Tab {
     pending_inputs: std::collections::BTreeMap<String, crate::typed_tasks::FieldDraft>,

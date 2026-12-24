@@ -541,8 +541,10 @@ impl WeldmentBuilder {
         &mut self,
         callout: WeldCallout,
         at: Option<SourceLocation>,
-    ) {
+    ) -> usize {
+        let idx = self.callouts.len();
         self.callouts.push(CalloutEntry { callout, at });
+        idx
     }
 }
 

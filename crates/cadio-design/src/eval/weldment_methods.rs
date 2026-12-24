@@ -7,6 +7,14 @@ use super::*;
 use crate::outline::{Closed, Profile};
 use crate::weldment::{Weldment, WeldmentBuilder};
 
+#[derive(Clone, Debug)]
+pub(super) struct TrackedWeldCallout {
+    pub(super) callout: WeldCallout,
+    pub(super) size_mm: TrackedScalar,
+    pub(super) pitch_mm: Option<TrackedScalar>,
+    pub(super) length_mm: Option<TrackedScalar>,
+}
+
 pub(super) struct ActiveWeldmentBuilder {
     pub(super) name: String,
     pub(super) builder: WeldmentBuilder,
@@ -290,7 +298,7 @@ impl EvalCtx<'_> {
             }
             "weld_callout" => {
                 check_arity(method, args, 1, span, self.source)?;
-                let Value::WeldCallout(callout) = &args[0] else {
+                let Value::WeldCallout(tracked) = &args[0] else {
                     return Err(self.source.err(
                         arg_exprs[0].span(),
                         format!(
@@ -299,11 +307,27 @@ impl EvalCtx<'_> {
                         ),
                     ));
                 };
-                callout
+                tracked
+                    .callout
                     .validate()
                     .map_err(|err| self.source.err(arg_exprs[0].span(), err))?;
+                let active_loop = self.active_loop();
+                let mut fields = Vec::new();
+                push_scalar_field("size_mm", &tracked.size_mm, active_loop, &mut fields);
+                if let Some(pitch) = &tracked.pitch_mm {
+                    push_scalar_field("pitch_mm", pitch, active_loop, &mut fields);
+                }
+                if let Some(length) = &tracked.length_mm {
+                    push_scalar_field("length_mm", length, active_loop, &mut fields);
+                }
                 let active = self.take_weldment_builder(builder_idx, span)?;
-                active.builder.weld_callout_internal(callout.clone(), at);
+                let idx = active
+                    .builder
+                    .weld_callout_internal(tracked.callout.clone(), at);
+                let qualified_id = format!("{}/weld#{idx}", active.name);
+                active
+                    .member_metas
+                    .insert(qualified_id, FeatureMeta { line, fields });
                 Ok(Value::WeldmentBuilderRef(builder_idx))
             }
             "material" => {
@@ -390,20 +414,20 @@ impl EvalCtx<'_> {
         let (size_v, size_span) = field_vals
             .get("size_mm")
             .ok_or_else(|| self.source.err(span, "`WeldCallout` missing `size_mm`"))?;
-        let size_mm = expect_into_mm(size_v, *size_span, self.source)?.value;
-        let pitch_mm = match field_vals.get("pitch_mm") {
+        let size_t = expect_into_mm(size_v, *size_span, self.source)?;
+        let pitch_t = match field_vals.get("pitch_mm") {
             Some((Value::Option(None), _)) | None => None,
             Some((Value::Option(Some(inner)), fspan)) => {
-                Some(expect_into_mm(inner, *fspan, self.source)?.value)
+                Some(expect_into_mm(inner, *fspan, self.source)?)
             }
-            Some((v, fspan)) => Some(expect_into_mm(v, *fspan, self.source)?.value),
+            Some((v, fspan)) => Some(expect_into_mm(v, *fspan, self.source)?),
         };
-        let length_mm = match field_vals.get("length_mm") {
+        let length_t = match field_vals.get("length_mm") {
             Some((Value::Option(None), _)) | None => None,
             Some((Value::Option(Some(inner)), fspan)) => {
-                Some(expect_into_mm(inner, *fspan, self.source)?.value)
+                Some(expect_into_mm(inner, *fspan, self.source)?)
             }
-            Some((v, fspan)) => Some(expect_into_mm(v, *fspan, self.source)?.value),
+            Some((v, fspan)) => Some(expect_into_mm(v, *fspan, self.source)?),
         };
         let all_around = match field_vals.get("all_around") {
             Some((v, fspan)) => expect_bool(v, *fspan, self.source)?,
@@ -424,15 +448,20 @@ impl EvalCtx<'_> {
         let callout = WeldCallout {
             standard,
             kind,
-            size_mm,
-            pitch_mm,
-            length_mm,
+            size_mm: size_t.value,
+            pitch_mm: pitch_t.as_ref().map(|t| t.value),
+            length_mm: length_t.as_ref().map(|t| t.value),
             all_around,
             field_weld,
             target_bodies,
             anchor_edge,
         };
-        Ok(Value::WeldCallout(callout))
+        Ok(Value::WeldCallout(TrackedWeldCallout {
+            callout,
+            size_mm: size_t,
+            pitch_mm: pitch_t,
+            length_mm: length_t,
+        }))
     }
     fn ts_mul(&self, a: &TrackedScalar, b: &TrackedScalar, line: usize) -> TrackedScalar {
         let model_expr = match (a.model_expr.as_deref(), b.model_expr.as_deref()) {

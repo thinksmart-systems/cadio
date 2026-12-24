@@ -725,7 +725,7 @@ enum Value {
     JointKind(crate::weldment::JointKind),
     WeldStandard(cadio_model::WeldStandard),
     WeldKind(cadio_model::WeldKind),
-    WeldCallout(cadio_model::WeldCallout),
+    WeldCallout(weldment_methods::TrackedWeldCallout),
     ConstraintBuilderRef,
     DefaultMarker,
 }
