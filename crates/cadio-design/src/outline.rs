@@ -534,11 +534,27 @@ impl Profile<Closed> {
     }
 
     /// Canonical structural profile specification string for cut lists.
+    ///
+    /// Named/standard profiles return their specification (e.g. `"SHS 40x40x3 R3"`). Unnamed custom
+    /// profiles return a deterministic canonical geometry fingerprint so distinct custom cross
+    /// sections never collapse into one cut-list group.
     pub fn profile_spec(&self) -> String {
         if let Some(spec) = &self.spec {
             return spec.clone();
         }
-        "CUSTOM".to_owned()
+        let hash = custom_profile_fingerprint(
+            self.circle_radius,
+            self.inner_radius,
+            &self.points,
+            &self.arcs,
+            &self.holes,
+        );
+        format!(
+            "CUSTOM(pts={},arcs={},holes={},sig={hash:016x})",
+            self.points.len(),
+            self.arcs.len(),
+            self.holes.len()
+        )
     }
 
     /// Maximum radial distance from the profile origin `(0, 0)` to any outer point/circle.
@@ -854,4 +870,65 @@ fn fmt_profile_dim(v: f64) -> String {
         let s = format!("{rounded:.2}");
         s.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
+}
+
+/// Deterministic 64-bit FNV-1a geometry fingerprint over micrometre-quantized profile coordinates.
+fn custom_profile_fingerprint(
+    circle_radius: Option<f64>,
+    inner_radius: Option<f64>,
+    points: &[[f64; 2]],
+    arcs: &[ProfileArc],
+    holes: &[Vec<[f64; 2]>],
+) -> u64 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+    let mut hash = FNV_OFFSET;
+    let mut feed_bytes = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+    };
+    let quantize = |v: f64| -> i64 {
+        let q = (v * 1000.0).round();
+        if q == 0.0 { 0 } else { q as i64 }
+    };
+
+    if let Some(r) = circle_radius {
+        feed_bytes(&[1]);
+        feed_bytes(&quantize(r).to_le_bytes());
+    } else {
+        feed_bytes(&[0]);
+    }
+    if let Some(ri) = inner_radius {
+        feed_bytes(&[1]);
+        feed_bytes(&quantize(ri).to_le_bytes());
+    } else {
+        feed_bytes(&[0]);
+    }
+
+    feed_bytes(&(points.len() as u64).to_le_bytes());
+    for pt in points {
+        feed_bytes(&quantize(pt[0]).to_le_bytes());
+        feed_bytes(&quantize(pt[1]).to_le_bytes());
+    }
+
+    feed_bytes(&(arcs.len() as u64).to_le_bytes());
+    for arc in arcs {
+        feed_bytes(&(arc.after as u64).to_le_bytes());
+        feed_bytes(&quantize(arc.through[0]).to_le_bytes());
+        feed_bytes(&quantize(arc.through[1]).to_le_bytes());
+    }
+
+    feed_bytes(&(holes.len() as u64).to_le_bytes());
+    for hole in holes {
+        feed_bytes(&(hole.len() as u64).to_le_bytes());
+        for pt in hole {
+            feed_bytes(&quantize(pt[0]).to_le_bytes());
+            feed_bytes(&quantize(pt[1]).to_le_bytes());
+        }
+    }
+
+    hash
 }

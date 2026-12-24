@@ -5,7 +5,19 @@ use cadio_model::{SourceLocation, WeldCallout, WeldKind, WeldStandard};
 
 use super::*;
 use crate::outline::{Closed, Profile};
-use crate::weldment::WeldmentBuilder;
+use crate::weldment::{Weldment, WeldmentBuilder};
+
+pub(super) struct ActiveWeldmentBuilder {
+    pub(super) name: String,
+    pub(super) builder: WeldmentBuilder,
+    pub(super) member_metas: BTreeMap<String, FeatureMeta>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct TrackedWeldment {
+    pub(super) weldment: Weldment,
+    pub(super) member_metas: BTreeMap<String, FeatureMeta>,
+}
 
 impl EvalCtx<'_> {
     pub(super) fn eval_weldment_build(&mut self, c: &syn::ExprCall) -> Result<Value, DslEvalError> {
@@ -56,7 +68,11 @@ impl EvalCtx<'_> {
 
         let builder_idx = self.active_weldment_builders.len();
         self.active_weldment_builders
-            .push(Some(WeldmentBuilder::new(name)));
+            .push(Some(ActiveWeldmentBuilder {
+                name: name.clone(),
+                builder: WeldmentBuilder::new(name),
+                member_metas: BTreeMap::new(),
+            }));
         self.push_scope();
         self.insert_var(
             param_name,
@@ -70,13 +86,16 @@ impl EvalCtx<'_> {
         let _closure_return = self.pending_return.take();
         self.pending_return = saved_return;
         self.pop_scope();
-        let builder = self.active_weldment_builders.pop().flatten();
+        let active = self.active_weldment_builders.pop().flatten();
         body_res?;
-        let builder = builder.ok_or_else(|| {
+        let active = active.ok_or_else(|| {
             self.source
                 .err(span, "internal error: missing active `WeldmentBuilder`")
         })?;
-        Ok(Value::Weldment(builder.finish()))
+        Ok(Value::Weldment(TrackedWeldment {
+            weldment: active.builder.finish(),
+            member_metas: active.member_metas,
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -95,16 +114,44 @@ impl EvalCtx<'_> {
                 let expected = if method == "member" { 4 } else { 5 };
                 check_arity(method, args, expected, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
-                let profile = expect_closed_profile(&args[1], arg_exprs[1].span(), self.source)?;
-                let start = expect_point3_array(&args[2], arg_exprs[2].span(), self.source)?;
-                let end = expect_point3_array(&args[3], arg_exprs[3].span(), self.source)?;
+                let active_loop = self.active_loop();
+                let mut fields = Vec::new();
+                let profile = expect_closed_profile(
+                    &args[1],
+                    arg_exprs[1].span(),
+                    self.source,
+                    active_loop,
+                    &mut fields,
+                )?;
+                let start_tracked = expect_vec3(&args[2], arg_exprs[2].span(), self.source)?;
+                let end_tracked = expect_vec3(&args[3], arg_exprs[3].span(), self.source)?;
+                push_vec3_fields("start", &start_tracked, active_loop, &mut fields);
+                push_vec3_fields("end", &end_tracked, active_loop, &mut fields);
                 let roll_deg = if method == "member_rolled" {
-                    expect_into_deg(&args[4], arg_exprs[4].span(), self.source)?.value
+                    let roll = expect_into_deg(&args[4], arg_exprs[4].span(), self.source)?;
+                    push_scalar_field("roll_deg", &roll, active_loop, &mut fields);
+                    roll.value
                 } else {
                     0.0
                 };
-                let builder = self.take_weldment_builder(builder_idx, span)?;
-                let member_ref = builder.member_internal(id, &profile, start, end, roll_deg, at);
+                let start = [
+                    start_tracked[0].value,
+                    start_tracked[1].value,
+                    start_tracked[2].value,
+                ];
+                let end = [
+                    end_tracked[0].value,
+                    end_tracked[1].value,
+                    end_tracked[2].value,
+                ];
+                let active = self.take_weldment_builder(builder_idx, span)?;
+                let member_ref = active
+                    .builder
+                    .member_internal(id, &profile, start, end, roll_deg, at);
+                let qualified_id = format!("{}/{}", active.name, member_ref.id());
+                active
+                    .member_metas
+                    .insert(qualified_id, FeatureMeta { line, fields });
                 Ok(Value::MemberRef(member_ref.id().to_owned()))
             }
             "trim" => {
@@ -123,8 +170,8 @@ impl EvalCtx<'_> {
                         ));
                     }
                 };
-                let builder = self.take_weldment_builder(builder_idx, span)?;
-                builder.trim_internal(member, target, kind, at);
+                let active = self.take_weldment_builder(builder_idx, span)?;
+                active.builder.trim_internal(member, target, kind, at);
                 Ok(Value::WeldmentBuilderRef(builder_idx))
             }
             "gusset" => {
@@ -136,9 +183,10 @@ impl EvalCtx<'_> {
                 let leg_a = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?.value;
                 let leg_b = expect_into_mm(&args[5], arg_exprs[5].span(), self.source)?.value;
                 let thickness = expect_into_mm(&args[6], arg_exprs[6].span(), self.source)?.value;
-                let builder = self.take_weldment_builder(builder_idx, span)?;
-                let mref =
-                    builder.gusset_internal(id, corner, dir_a, dir_b, leg_a, leg_b, thickness, at);
+                let active = self.take_weldment_builder(builder_idx, span)?;
+                let mref = active
+                    .builder
+                    .gusset_internal(id, corner, dir_a, dir_b, leg_a, leg_b, thickness, at);
                 Ok(Value::MemberRef(mref.id().to_owned()))
             }
             "end_cap" | "base_plate" => {
@@ -154,8 +202,9 @@ impl EvalCtx<'_> {
                 } else {
                     "PLATE"
                 };
-                let builder = self.take_weldment_builder(builder_idx, span)?;
-                let mref = builder
+                let active = self.take_weldment_builder(builder_idx, span)?;
+                let mref = active
+                    .builder
                     .rect_plate_internal(id, prefix, center, normal, width, height, thickness, at);
                 Ok(Value::MemberRef(mref.id().to_owned()))
             }
@@ -173,8 +222,8 @@ impl EvalCtx<'_> {
                 callout
                     .validate()
                     .map_err(|err| self.source.err(arg_exprs[0].span(), err))?;
-                let builder = self.take_weldment_builder(builder_idx, span)?;
-                builder.weld_callout_internal(callout.clone(), at);
+                let active = self.take_weldment_builder(builder_idx, span)?;
+                active.builder.weld_callout_internal(callout.clone(), at);
                 Ok(Value::WeldmentBuilderRef(builder_idx))
             }
             "material" => {
@@ -186,8 +235,8 @@ impl EvalCtx<'_> {
                     ));
                 };
                 let mat_name = mat_name.clone();
-                let builder = self.take_weldment_builder(builder_idx, span)?;
-                builder.set_default_material_name(mat_name);
+                let active = self.take_weldment_builder(builder_idx, span)?;
+                active.builder.set_default_material_name(mat_name);
                 Ok(Value::WeldmentBuilderRef(builder_idx))
             }
             "set_material" => {
@@ -200,8 +249,8 @@ impl EvalCtx<'_> {
                     ));
                 };
                 let mat_name = mat_name.clone();
-                let builder = self.take_weldment_builder(builder_idx, span)?;
-                builder.set_entity_material_name(&member, mat_name);
+                let active = self.take_weldment_builder(builder_idx, span)?;
+                active.builder.set_entity_material_name(&member, mat_name);
                 Ok(Value::WeldmentBuilderRef(builder_idx))
             }
             _ => Err(self.source.err(
@@ -215,7 +264,7 @@ impl EvalCtx<'_> {
         &mut self,
         builder_idx: usize,
         span: Span,
-    ) -> Result<&mut WeldmentBuilder, DslEvalError> {
+    ) -> Result<&mut ActiveWeldmentBuilder, DslEvalError> {
         self.active_weldment_builders
             .get_mut(builder_idx)
             .and_then(Option::as_mut)
@@ -311,11 +360,29 @@ fn expect_closed_profile(
     val: &Value,
     span: Span,
     source: &SourceIndex<'_>,
+    active_loop: Option<usize>,
+    fields: &mut Vec<FieldRecordEntry>,
 ) -> Result<Profile<Closed>, DslEvalError> {
     match val {
-        Value::OutlineProfile(op) => Ok(op.profile.clone()),
-        Value::CircleProfile(r) => Ok(Profile::circle(r.value)),
-        Value::AnnulusProfile { outer, inner } => Ok(Profile::annulus(outer.value, inner.value)),
+        Value::OutlineProfile(op) => {
+            for (raw_key, scalar) in &op.fields {
+                let json_key = raw_key
+                    .strip_prefix("source.params.")
+                    .unwrap_or(raw_key.as_str());
+                push_scalar_field(json_key, scalar, active_loop, fields);
+            }
+            Ok(op.profile.clone())
+        }
+        Value::CircleProfile(r) => {
+            push_scalar_field("circle_radius", r, active_loop, fields);
+            Ok(Profile::circle(r.value))
+        }
+        Value::AnnulusProfile { outer, inner } => {
+            push_scalar_field("circle_radius", outer, active_loop, fields);
+            push_scalar_field("inner_radius", inner, active_loop, fields);
+            Ok(Profile::annulus(outer.value, inner.value))
+        }
+        Value::ImportedProfile(p) => Ok((**p).clone()),
         other => Err(source.err(
             span,
             format!(

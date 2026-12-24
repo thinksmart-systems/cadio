@@ -6,15 +6,12 @@ use std::sync::Arc;
 
 use cadio_kernel::weldment::{
     EndTreatment, cope_member_to_body, measure_cut_member, miter_bisecting_plane, trim_member_butt,
-    trim_member_miter,
+    trim_member_butt_to_body, trim_member_miter,
 };
 use cadio_model::commands::{
     CopeMemberParams, TrimMemberKind, TrimMemberParams, WELD_MEMBER, WeldMemberParams,
 };
-use cadio_model::{
-    Body, Plane, Point2, Point3, Profile, Segment, Sense, SurfaceDef, Tolerance, Vector3,
-    WeldCallout,
-};
+use cadio_model::{Body, Plane, Point2, Point3, Profile, Segment, Tolerance, Vector3, WeldCallout};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -294,7 +291,7 @@ impl Session {
                 Ok(self.document.features[member_idx].clone())
             }
             TrimMemberKind::Butt => {
-                let (origin, normal, keep_anchor, is_start_end) = if let (Some(orig), Some(norm)) =
+                let (trimmed, is_start_end) = if let (Some(orig), Some(norm)) =
                     (params.plane_origin, params.plane_normal)
                 {
                     let o = Point3::new(orig[0], orig[1], orig[2]);
@@ -309,7 +306,9 @@ impl Session {
                     let is_start = member_meta
                         .as_ref()
                         .is_some_and(|m| is_closer_to_start(m, o));
-                    (o, n, a, is_start)
+                    let body = trim_member_butt(&member_body, o, n, a, tol)
+                        .map_err(|err| err.to_string())?;
+                    (body, is_start)
                 } else {
                     let target_raw = params.target.as_deref().ok_or_else(|| {
                         "butt trim without explicit plane requires `target`".to_owned()
@@ -325,15 +324,20 @@ impl Session {
                             "automatic butt trim requires `{member_id}` to be a structural member"
                         )
                     })?;
-                    infer_butt_plane(
-                        &m_meta,
+                    let m_start = Point3::new(m_meta.start[0], m_meta.start[1], m_meta.start[2]);
+                    let m_end = Point3::new(m_meta.end[0], m_meta.end[1], m_meta.end[2]);
+                    let explicit_anchor = params.keep_anchor.map(|p| Point3::new(p[0], p[1], p[2]));
+                    trim_member_butt_to_body(
+                        &member_body,
+                        m_start,
+                        m_end,
                         &target_body,
-                        params.keep_anchor.map(|p| Point3::new(p[0], p[1], p[2])),
-                    )?
+                        explicit_anchor,
+                        tol,
+                    )
+                    .map_err(|err| err.to_string())?
                 };
 
-                let trimmed = trim_member_butt(&member_body, origin, normal, keep_anchor, tol)
-                    .map_err(|err| err.to_string())?;
                 self.checkpoint();
                 self.document.features[member_idx].body = Some(Arc::new(trimmed));
                 let entry = self
@@ -449,14 +453,15 @@ impl Session {
                 .copied()
                 .unwrap_or((false, false));
 
-            let raw_start =
-                format_end_treatment(&meas.start_treatment, butt_start, u_axis, v_axis, axis);
-            let raw_end = format_end_treatment(&meas.end_treatment, butt_end, u_axis, v_axis, axis);
-            let (start_canon, end_canon) = if raw_start <= raw_end {
-                (raw_start, raw_end)
-            } else {
-                (raw_end, raw_start)
-            };
+            let (start_canon, end_canon) = canonicalize_end_treatments(
+                &meas.start_treatment,
+                &meas.end_treatment,
+                butt_start,
+                butt_end,
+                u_axis,
+                v_axis,
+                axis,
+            );
 
             let len_tenths = (meas.cut_length_mm * 10.0).round() as i64;
             let len_rounded = len_tenths as f64 / 10.0;
@@ -628,77 +633,6 @@ fn infer_miter_geometry(
     Ok((vertex, dir_a, dir_b, anchor_a, anchor_b))
 }
 
-fn infer_butt_plane(
-    member: &WeldMemberParams,
-    target: &Body,
-    explicit_anchor: Option<Point3>,
-) -> Result<(Point3, Vector3, Point3, bool), String> {
-    let m0 = Point3::new(member.start[0], member.start[1], member.start[2]);
-    let m1 = Point3::new(member.end[0], member.end[1], member.end[2]);
-    let target_center = body_vertex_center(target)?;
-
-    let (near, far, is_start_end) = if m0.distance(target_center) <= m1.distance(target_center) {
-        (m0, m1, true)
-    } else {
-        (m1, m0, false)
-    };
-    let dir_away = (Vector3::from(far) - Vector3::from(near))
-        .normalized()
-        .ok_or_else(|| "degenerate member spine for butt trim".to_owned())?;
-    let len = near.distance(far);
-    let keep_anchor = explicit_anchor.unwrap_or_else(|| {
-        let p = Vector3::from(near) + dir_away * (len * 0.75);
-        member_solid_anchor(member, Point3::new(p.x, p.y, p.z))
-    });
-
-    // Cast ray from `keep_anchor` toward `near` (along `-dir_away`) against planar faces of `target`
-    // facing toward `keep_anchor` (`outward_n.dot(dir_away) > 0.1`).
-    let ray_origin = Vector3::from(keep_anchor);
-    let ray_dir = dir_away * -1.0;
-    let vertex_map: BTreeMap<cadio_model::EntityId, Point3> =
-        target.vertices.iter().map(|v| (v.id, v.point)).collect();
-    let edge_map: BTreeMap<cadio_model::EntityId, [cadio_model::EntityId; 2]> =
-        target.edges.iter().map(|e| (e.id, e.vertices)).collect();
-
-    let mut best_hit: Option<(f64, Point3, Vector3)> = None;
-    for shell in &target.shells {
-        for face in &shell.faces {
-            let Some(SurfaceDef::Plane { origin, normal }) = target.surface(face.surface) else {
-                continue;
-            };
-            let Some(unit_n) = normal.normalized() else {
-                continue;
-            };
-            let outward_n = match face.sense {
-                Sense::Forward => unit_n,
-                Sense::Reversed => unit_n * -1.0,
-            };
-            let denom = outward_n.dot(ray_dir);
-            if denom >= -0.1 {
-                // Face does not face toward `keep_anchor`.
-                continue;
-            }
-            let t = (Vector3::from(*origin) - ray_origin).dot(outward_n) / denom;
-            if !t.is_finite() || t <= 1e-6 || t >= len * 1.5 {
-                continue;
-            }
-            let hit = ray_origin + ray_dir * t;
-            // Check hit point lies within face AABB (padded slightly for grazing contact).
-            if !point_in_face_aabb(hit, face, &edge_map, &vertex_map, 2.0) {
-                continue;
-            }
-            if best_hit.as_ref().is_none_or(|(best_t, _, _)| t < *best_t) {
-                best_hit = Some((t, *origin, outward_n));
-            }
-        }
-    }
-
-    let (_, plane_origin, plane_normal) = best_hit.ok_or_else(|| {
-        "no planar outer face on target intersects member spine for butt trim".to_owned()
-    })?;
-    Ok((plane_origin, plane_normal, keep_anchor, is_start_end))
-}
-
 fn infer_far_anchor(member: &WeldMemberParams, target: &Body) -> Result<Point3, String> {
     let m0 = Point3::new(member.start[0], member.start[1], member.start[2]);
     let m1 = Point3::new(member.end[0], member.end[1], member.end[2]);
@@ -855,50 +789,69 @@ fn body_vertex_center(body: &Body) -> Result<Point3, String> {
     ))
 }
 
-fn point_in_face_aabb(
-    pt: Vector3,
-    face: &cadio_model::Face,
-    edge_map: &BTreeMap<cadio_model::EntityId, [cadio_model::EntityId; 2]>,
-    vertex_map: &BTreeMap<cadio_model::EntityId, Point3>,
-    pad: f64,
-) -> bool {
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    let mut any = false;
-    for lp in &face.loops {
-        for ce in &lp.coedges {
-            if let Some(&[v0, v1]) = edge_map.get(&ce.edge) {
-                for vid in [v0, v1] {
-                    if let Some(&p) = vertex_map.get(&vid) {
-                        any = true;
-                        min[0] = min[0].min(p.x);
-                        min[1] = min[1].min(p.y);
-                        min[2] = min[2].min(p.z);
-                        max[0] = max[0].max(p.x);
-                        max[1] = max[1].max(p.y);
-                        max[2] = max[2].max(p.z);
-                    }
-                }
-            }
-        }
-    }
-    if !any {
-        return false;
-    }
-    pt.x >= min[0] - pad
-        && pt.x <= max[0] + pad
-        && pt.y >= min[1] - pad
-        && pt.y <= max[1] + pad
-        && pt.z >= min[2] - pad
-        && pt.z <= max[2] + pad
+/// Canonicalize the pair of end treatments under consistent whole-piece rigid symmetries (`D_2`:
+/// identity, 180° roll about spine, and 180° end-for-end flips about `u` and `v`).
+///
+/// Applying sign flips jointly across BOTH ends guarantees that identical pieces (e.g. front and
+/// rear rails of a rectangular frame) still group together, while pieces with different relative
+/// miter orientations (e.g. parallel `/--/` vs opposing `\--/` 45° miters) NEVER collapse into the
+/// same cut-list key.
+fn canonicalize_end_treatments(
+    start: &EndTreatment,
+    end: &EndTreatment,
+    butt_start: bool,
+    butt_end: bool,
+    u_axis: Vector3,
+    v_axis: Vector3,
+    spine_axis: Vector3,
+) -> (String, String) {
+    // Proper rigid 3D rotations (det = +1) preserving the member's local frame axes:
+    // (u_sign, v_sign, swap_ends) where spine_sign = if swap_ends { -1 } else { +1 }.
+    const SYMMETRIES: [(f64, f64, bool); 4] = [
+        (1.0, 1.0, false),
+        (-1.0, -1.0, false),
+        (-1.0, 1.0, true),
+        (1.0, -1.0, true),
+    ];
+
+    SYMMETRIES
+        .into_iter()
+        .map(|(su, sv, swap)| {
+            let ss = if swap { -1.0 } else { 1.0 };
+            let (first, first_butt, second, second_butt) = if swap {
+                (end, butt_end, start, butt_start)
+            } else {
+                (start, butt_start, end, butt_end)
+            };
+            let s_fmt = format_end_treatment_signed(
+                first, first_butt, u_axis, v_axis, spine_axis, su, sv, ss,
+            );
+            let e_fmt = format_end_treatment_signed(
+                second,
+                second_butt,
+                u_axis,
+                v_axis,
+                spine_axis,
+                su,
+                sv,
+                ss,
+            );
+            (s_fmt, e_fmt)
+        })
+        .min()
+        .unwrap_or_else(|| ("square".to_owned(), "square".to_owned()))
 }
 
-fn format_end_treatment(
+#[allow(clippy::too_many_arguments)]
+fn format_end_treatment_signed(
     treatment: &EndTreatment,
     is_butt_hint: bool,
     u_axis: Vector3,
     v_axis: Vector3,
     spine_axis: Vector3,
+    su: f64,
+    sv: f64,
+    ss: f64,
 ) -> String {
     match treatment {
         EndTreatment::Square => {
@@ -911,8 +864,8 @@ fn format_end_treatment(
         EndTreatment::Butt => "butt".to_owned(),
         EndTreatment::Miter { angle_deg, normal } => {
             let n = Vector3::new(normal[0], normal[1], normal[2]);
-            let nu = n.dot(u_axis).abs();
-            let nv = n.dot(v_axis).abs();
+            let nu = round_hundredths_clean(n.dot(u_axis) * su);
+            let nv = round_hundredths_clean(n.dot(v_axis) * sv);
             format!(
                 "miter({:.1}deg, u={:.2}, v={:.2})",
                 round_tenths(*angle_deg),
@@ -926,9 +879,23 @@ fn format_end_treatment(
             axis,
         } => {
             let a = Vector3::new(axis[0], axis[1], axis[2]);
-            let au = a.dot(u_axis).abs();
-            let av = a.dot(v_axis).abs();
-            let as_ = a.dot(spine_axis).abs();
+            let mut au = round_hundredths_clean(a.dot(u_axis) * su);
+            let mut av = round_hundredths_clean(a.dot(v_axis) * sv);
+            let mut as_ = round_hundredths_clean(a.dot(spine_axis) * ss);
+            // Cylinder axes are undirected (`a` and `-a` describe the same cylinder); canonicalize
+            // sign so the first non-zero component is positive.
+            let flip = if au.abs() > 1e-9 {
+                au < 0.0
+            } else if av.abs() > 1e-9 {
+                av < 0.0
+            } else {
+                as_ < 0.0
+            };
+            if flip {
+                au = round_hundredths_clean(-au);
+                av = round_hundredths_clean(-av);
+                as_ = round_hundredths_clean(-as_);
+            }
             format!(
                 "cope(R{:.1}mm, {:.1}deg, [{:.2},{:.2},{:.2}])",
                 round_tenths(*target_radius_mm),
@@ -939,6 +906,11 @@ fn format_end_treatment(
             )
         }
     }
+}
+
+fn round_hundredths_clean(v: f64) -> f64 {
+    let r = (v * 100.0).round() / 100.0;
+    if r.abs() < 1e-9 { 0.0 } else { r }
 }
 
 fn material_density_g_per_mm3(material: Option<&str>) -> f64 {

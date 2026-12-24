@@ -74,6 +74,7 @@ use tracked::{
     TrackedReplaceSurface, TrackedSketch, TrackedSweepCurve, TrackedSweepOptions, TrackedSweepPath,
     push_scalar_field, push_vec3_fields,
 };
+use weldment_methods::{ActiveWeldmentBuilder, TrackedWeldment};
 mod source_text;
 use source_text::{SourceIndex, fmt_rust_float};
 pub use source_text::{rewrite_ast_binding, rewrite_param_literal};
@@ -718,7 +719,7 @@ enum Value {
     Process(Process),
     Part(TrackedPart),
     Assembly(TrackedAssembly),
-    Weldment(crate::weldment::Weldment),
+    Weldment(TrackedWeldment),
     WeldmentBuilderRef(usize),
     MemberRef(String),
     JointKind(crate::weldment::JointKind),
@@ -746,7 +747,7 @@ struct EvalCtx<'a> {
     active_constraints: Option<Vec<TrackedConstraint>>,
     active_part_builders: Vec<Option<TrackedPart>>,
     active_assembly_builders: Vec<ActiveAssemblyBuilder>,
-    active_weldment_builders: Vec<Option<crate::weldment::WeldmentBuilder>>,
+    active_weldment_builders: Vec<Option<ActiveWeldmentBuilder>>,
     part_fn_to_name: BTreeMap<String, String>,
     user_structs: BTreeMap<String, UserStructDef>,
     helper_fns: BTreeMap<String, syn::ItemFn>,
@@ -757,7 +758,7 @@ struct EvalCtx<'a> {
     current_fn: String,
     parts: Vec<TrackedPart>,
     assemblies: Vec<TrackedAssembly>,
-    weldments: Vec<crate::weldment::Weldment>,
+    weldments: Vec<TrackedWeldment>,
 }
 
 impl<'a> EvalCtx<'a> {

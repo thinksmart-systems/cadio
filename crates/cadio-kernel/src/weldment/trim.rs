@@ -1,11 +1,14 @@
 //! Planar miter and butt member trimming.
 
+use std::collections::BTreeMap;
+
 use cadio_model::{
-    Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, Face, Loop, Plane, Point3,
-    Profile, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
+    Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop, Plane,
+    Point3, Profile, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
 };
 
 use crate::capability::{BooleanOperation, Limit};
+use crate::classify::{PointLocation, classify_point};
 use crate::error::KernelError;
 use crate::extrude::extrude_on;
 use crate::fuse::{FuseOptions, general_fuse_with_options, split_solid_by_sheet};
@@ -85,6 +88,190 @@ pub fn trim_member_butt(
     tolerance: Tolerance,
 ) -> Result<Body, KernelError> {
     trim_solid_by_plane(member, plane_origin, plane_normal, keep_anchor, tolerance)
+}
+
+/// Infer the planar butt-trim plane `(plane_origin, plane_normal, is_start_end)` where a
+/// secondary member (`member_start -> member_end`) meets a planar outer face of `target`.
+///
+/// Casts a ray from `ray_origin` (or a default point 75% along the member away from `target`)
+/// back toward the mating end and selects the closest planar face of `target` facing toward the
+/// retained portion of the member.
+pub fn infer_butt_plane(
+    member_start: Point3,
+    member_end: Point3,
+    target: &Body,
+    ray_origin: Option<Point3>,
+    tolerance: Tolerance,
+) -> Result<(Point3, Vector3, bool), KernelError> {
+    let target_aabb = body_aabb(target, tolerance).ok_or(KernelError::Degenerate {
+        what: "target body has no measurable bounding box for butt trim",
+    })?;
+    let target_center = Point3::new(
+        0.5 * (target_aabb.min.x + target_aabb.max.x),
+        0.5 * (target_aabb.min.y + target_aabb.max.y),
+        0.5 * (target_aabb.min.z + target_aabb.max.z),
+    );
+
+    let (near, far, is_start_end) =
+        if member_start.distance(target_center) <= member_end.distance(target_center) {
+            (member_start, member_end, true)
+        } else {
+            (member_end, member_start, false)
+        };
+    let dir_away = (Vector3::from(far) - Vector3::from(near))
+        .normalized()
+        .ok_or(KernelError::Degenerate {
+            what: "degenerate member spine for butt trim",
+        })?;
+    let len = near.distance(far);
+    let origin_pt = ray_origin.unwrap_or_else(|| {
+        let p = Vector3::from(near) + dir_away * (len * 0.75);
+        Point3::new(p.x, p.y, p.z)
+    });
+
+    // Cast ray from `origin_pt` toward `near` (along `-dir_away`) against planar faces of `target`
+    // facing toward the retained half (`outward_n.dot(dir_away) > 0.1`).
+    let ray_origin_v = Vector3::from(origin_pt);
+    let ray_dir = dir_away * -1.0;
+    let vertex_map: BTreeMap<EntityId, Point3> =
+        target.vertices.iter().map(|v| (v.id, v.point)).collect();
+    let edge_map: BTreeMap<EntityId, [EntityId; 2]> =
+        target.edges.iter().map(|e| (e.id, e.vertices)).collect();
+
+    let mut best_hit: Option<(f64, Point3, Vector3)> = None;
+    for shell in &target.shells {
+        for face in &shell.faces {
+            let Some(SurfaceDef::Plane { origin, normal }) = target.surface(face.surface) else {
+                continue;
+            };
+            let Some(unit_n) = normal.normalized() else {
+                continue;
+            };
+            let outward_n = match face.sense {
+                Sense::Forward => unit_n,
+                Sense::Reversed => unit_n * -1.0,
+            };
+            let denom = outward_n.dot(ray_dir);
+            if denom >= -0.1 {
+                // Face does not face toward the retained side of `member`.
+                continue;
+            }
+            let t = (Vector3::from(*origin) - ray_origin_v).dot(outward_n) / denom;
+            if !t.is_finite() || t <= 1e-6 || t >= len * 1.5 {
+                continue;
+            }
+            let hit = ray_origin_v + ray_dir * t;
+            // Check hit point lies within face AABB (padded slightly for grazing contact).
+            if !point_in_face_aabb(hit, face, &edge_map, &vertex_map, 2.0) {
+                continue;
+            }
+            if best_hit.as_ref().is_none_or(|(best_t, _, _)| t < *best_t) {
+                best_hit = Some((t, *origin, outward_n));
+            }
+        }
+    }
+
+    let (_, plane_origin, plane_normal) = best_hit.ok_or(KernelError::Degenerate {
+        what: "no planar outer face on target intersects member spine for butt trim",
+    })?;
+    Ok((plane_origin, plane_normal, is_start_end))
+}
+
+/// Automatically infer the mating planar butt face on `target` and trim `member` flush against it.
+///
+/// Returns `(trimmed_body, is_start_end)` where `is_start_end` indicates whether the trimmed end
+/// is `member_start` (`true`) or `member_end` (`false`).
+pub fn trim_member_butt_to_body(
+    member: &Body,
+    member_start: Point3,
+    member_end: Point3,
+    target: &Body,
+    keep_anchor: Option<Point3>,
+    tolerance: Tolerance,
+) -> Result<(Body, bool), KernelError> {
+    let (plane_origin, plane_normal, is_start_end) =
+        infer_butt_plane(member_start, member_end, target, keep_anchor, tolerance)?;
+    let anchor = match keep_anchor {
+        Some(a) => a,
+        None => {
+            let (near, far) = if is_start_end {
+                (member_start, member_end)
+            } else {
+                (member_end, member_start)
+            };
+            let dir_away = (Vector3::from(far) - Vector3::from(near))
+                .normalized()
+                .ok_or(KernelError::Degenerate {
+                    what: "degenerate member spine for butt trim",
+                })?;
+            let p75 = Vector3::from(near) + dir_away * (near.distance(far) * 0.75);
+            let candidate = Point3::new(p75.x, p75.y, p75.z);
+            let signed = (Vector3::from(candidate) - Vector3::from(plane_origin)).dot(plane_normal);
+            if signed > tolerance.linear()
+                && matches!(
+                    classify_point(member, candidate, tolerance),
+                    Ok(PointLocation::Inside)
+                )
+            {
+                candidate
+            } else {
+                member
+                    .vertices
+                    .iter()
+                    .max_by(|a, b| {
+                        let da = (Vector3::from(a.point) - Vector3::from(plane_origin))
+                            .dot(plane_normal);
+                        let db = (Vector3::from(b.point) - Vector3::from(plane_origin))
+                            .dot(plane_normal);
+                        da.total_cmp(&db)
+                    })
+                    .map(|v| v.point)
+                    .ok_or(KernelError::Degenerate {
+                        what: "member has no vertices to infer keep_anchor for butt trim",
+                    })?
+            }
+        }
+    };
+    let trimmed = trim_member_butt(member, plane_origin, plane_normal, anchor, tolerance)?;
+    Ok((trimmed, is_start_end))
+}
+
+fn point_in_face_aabb(
+    pt: Vector3,
+    face: &Face,
+    edge_map: &BTreeMap<EntityId, [EntityId; 2]>,
+    vertex_map: &BTreeMap<EntityId, Point3>,
+    pad: f64,
+) -> bool {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    let mut any = false;
+    for lp in &face.loops {
+        for ce in &lp.coedges {
+            if let Some(&[v0, v1]) = edge_map.get(&ce.edge) {
+                for vid in [v0, v1] {
+                    if let Some(&p) = vertex_map.get(&vid) {
+                        any = true;
+                        min[0] = min[0].min(p.x);
+                        min[1] = min[1].min(p.y);
+                        min[2] = min[2].min(p.z);
+                        max[0] = max[0].max(p.x);
+                        max[1] = max[1].max(p.y);
+                        max[2] = max[2].max(p.z);
+                    }
+                }
+            }
+        }
+    }
+    if !any {
+        return false;
+    }
+    pt.x >= min[0] - pad
+        && pt.x <= max[0] + pad
+        && pt.y >= min[1] - pad
+        && pt.y <= max[1] + pad
+        && pt.z >= min[2] - pad
+        && pt.z <= max[2] + pad
 }
 
 fn trim_solid_by_plane(

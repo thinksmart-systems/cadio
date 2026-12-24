@@ -107,7 +107,7 @@ pub(super) fn build_evaluated_design(
             .parts
             .first()
             .map(|p| p.part.name().to_owned())
-            .or_else(|| ctx.weldments.first().map(|w| w.name().to_owned()))
+            .or_else(|| ctx.weldments.first().map(|w| w.weldment.name().to_owned()))
             .or_else(|| ctx.assemblies.first().map(|a| a.assembly.name().to_owned()))
             .unwrap_or_else(|| "design".to_owned());
         let doc_id = DocumentId::new(&doc_name)
@@ -157,14 +157,31 @@ pub(super) fn build_evaluated_design(
         }
     }
 
-    for weldment in &ctx.weldments {
-        for (entity, material) in weldment.entity_materials() {
+    for tw in &ctx.weldments {
+        for (entity, material) in tw.weldment.entity_materials() {
             document
                 .entity_materials
                 .insert(entity.clone(), material.clone());
         }
-        for record in weldment.lower() {
+        for record in tw.weldment.lower() {
+            let record_index = document.program.len();
+            let record_id = record.id.clone();
             document.push(record);
+            if let Some(meta) = tw.member_metas.get(&record_id) {
+                for entry in &meta.fields {
+                    binding_map.entries.insert(
+                        (record_index, entry.json_key.clone()),
+                        entry.ownership.clone(),
+                    );
+                    if let Some(expr) = &entry.binding_expr {
+                        let target = format!("{record_id}.{}", entry.json_key);
+                        document
+                            .bindings
+                            .entry(target)
+                            .or_insert_with(|| expr.clone());
+                    }
+                }
+            }
         }
     }
 

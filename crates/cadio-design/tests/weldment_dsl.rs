@@ -160,3 +160,111 @@ fn eval_rust_dsl_evaluates_robot_chassis_weldment_showcase() {
         "expected 5 AWS A2.4 weld callouts"
     );
 }
+
+#[test]
+fn eval_rust_dsl_preserves_param_bindings_on_weldment_members() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+#[param(range = 200.0..800.0)]
+const SPAN: f64 = 400.0;
+#[param(range = 20.0..80.0)]
+const TUBE_SIZE: f64 = 40.0;
+#[param(range = 2.0..6.0)]
+const WALL: f64 = 3.0;
+#[param(range = 0.0..90.0)]
+const ROLL: f64 = 15.0;
+#[param(range = 20.0..60.0)]
+const PIPE_OD: f64 = 30.0;
+
+pub fn param_frame() -> Weldment {
+    Weldment::build("param_frame", |w| {
+        let sq = Profile::square_tube(TUBE_SIZE.mm(), WALL.mm(), 0.0.mm());
+        let pipe = Profile::round_tube(PIPE_OD.mm(), WALL.mm());
+        w.member_rolled("rail", &sq, [0.0, 0.0, 0.0], [SPAN, 0.0, 0.0], ROLL.deg());
+        w.member("pipe", &pipe, [0.0, 100.0, 0.0], [SPAN, 100.0, 0.0]);
+    })
+}
+"#;
+
+    let evaluated = eval_rust_dsl(source).expect("eval_rust_dsl on parameterized weldment");
+    let mut doc = evaluated.document;
+
+    assert!(
+        doc.bindings.contains_key("param_frame/rail.end[0]"),
+        "missing end[0] binding: {:?}",
+        doc.bindings
+    );
+    assert!(
+        doc.bindings.contains_key("param_frame/rail.roll_deg"),
+        "missing roll_deg binding: {:?}",
+        doc.bindings
+    );
+    assert!(
+        doc.bindings.contains_key("param_frame/rail.points[0][0]"),
+        "missing square_tube outer point binding: {:?}",
+        doc.bindings
+    );
+    assert!(
+        doc.bindings.contains_key("param_frame/rail.holes[0][0][0]"),
+        "missing square_tube hole point binding: {:?}",
+        doc.bindings
+    );
+    assert!(
+        doc.bindings.contains_key("param_frame/pipe.circle_radius"),
+        "missing round_tube circle_radius binding: {:?}",
+        doc.bindings
+    );
+    assert!(
+        doc.bindings.contains_key("param_frame/pipe.inner_radius"),
+        "missing round_tube inner_radius binding: {:?}",
+        doc.bindings
+    );
+
+    // Update #[param] values and re-resolve document bindings.
+    doc.parameters.insert("SPAN".to_owned(), "550".to_owned());
+    doc.parameters
+        .insert("TUBE_SIZE".to_owned(), "50".to_owned());
+    doc.parameters.insert("ROLL".to_owned(), "30".to_owned());
+    doc.parameters.insert("PIPE_OD".to_owned(), "40".to_owned());
+    doc.resolve_bindings().expect("resolve updated bindings");
+
+    let rail = doc
+        .program
+        .iter()
+        .find(|r| r.id == "param_frame/rail")
+        .expect("rail record");
+    assert_eq!(rail.params["end"][0].as_f64(), Some(550.0));
+    assert_eq!(rail.params["roll_deg"].as_f64(), Some(30.0));
+    assert_eq!(rail.params["points"][0][0].as_f64(), Some(-25.0));
+    assert_eq!(rail.params["holes"][0][0][0].as_f64(), Some(-22.0));
+
+    let pipe = doc
+        .program
+        .iter()
+        .find(|r| r.id == "param_frame/pipe")
+        .expect("pipe record");
+    assert_eq!(pipe.params["end"][0].as_f64(), Some(550.0));
+    assert_eq!(pipe.params["circle_radius"].as_f64(), Some(20.0));
+    assert_eq!(pipe.params["inner_radius"].as_f64(), Some(17.0));
+}
+
+#[test]
+fn unnamed_custom_profiles_produce_distinct_deterministic_fingerprints() {
+    let custom_a =
+        Profile::from_points([[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]])
+            .close()
+            .expect("close custom_a");
+    let custom_a_dup =
+        Profile::from_points([[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]])
+            .close()
+            .expect("close custom_a_dup");
+    let custom_b =
+        Profile::from_points([[-20.0, -10.0], [20.0, -10.0], [20.0, 10.0], [-20.0, 10.0]])
+            .close()
+            .expect("close custom_b");
+
+    assert!(custom_a.profile_spec().starts_with("CUSTOM("));
+    assert_eq!(custom_a.profile_spec(), custom_a_dup.profile_spec());
+    assert_ne!(custom_a.profile_spec(), custom_b.profile_spec());
+}

@@ -12,7 +12,10 @@ mod trim;
 
 pub use cope::cope_member_to_body;
 pub use measure::measure_cut_member;
-pub use trim::{miter_bisecting_plane, trim_member_butt, trim_member_miter, trim_miter_pair};
+pub use trim::{
+    infer_butt_plane, miter_bisecting_plane, trim_member_butt, trim_member_butt_to_body,
+    trim_member_miter, trim_miter_pair,
+};
 
 /// Canonical end-treatment classification for one end of a cut structural member.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

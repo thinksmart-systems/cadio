@@ -207,3 +207,138 @@ fn cut_list_groups_identical_members_and_never_merges_differently_coped_or_miter
     assert_eq!(reopened_session.weld_callouts(), session.weld_callouts());
     assert_eq!(reopened_session.cut_list(), cut_list);
 }
+
+#[test]
+fn cut_list_never_merges_parallel_and_opposing_45_deg_miters() {
+    let w = Weldment::build("miter_orientation_check", |w| {
+        let sq = Profile::square_tube(40.0.mm(), 3.0.mm(), 0.0.mm());
+
+        // Opposing 45-deg miters (`\--/`): both mating legs go in `+Y`.
+        let opp_rail = w.member("opp_rail", &sq, [0.0, 0.0, 0.0], [300.0, 0.0, 0.0]);
+        let opp_left = w.member("opp_left", &sq, [0.0, 0.0, 0.0], [0.0, 180.0, 0.0]);
+        let opp_right = w.member("opp_right", &sq, [300.0, 0.0, 0.0], [300.0, 180.0, 0.0]);
+        w.trim(&opp_rail, &opp_left, JointKind::Miter);
+        w.trim(&opp_rail, &opp_right, JointKind::Miter);
+
+        // Parallel 45-deg miters (`/--/`): left leg goes in `+Y`, right leg goes in `-Y`.
+        let par_rail = w.member("par_rail", &sq, [0.0, 400.0, 0.0], [300.0, 400.0, 0.0]);
+        let par_left = w.member("par_left", &sq, [0.0, 400.0, 0.0], [0.0, 580.0, 0.0]);
+        let par_right = w.member("par_right", &sq, [300.0, 400.0, 0.0], [300.0, 220.0, 0.0]);
+        w.trim(&par_rail, &par_left, JointKind::Miter);
+        w.trim(&par_rail, &par_right, JointKind::Miter);
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+    let cut_json = registry
+        .call("observe.cut_list", json!({}), &mut session, &ui)
+        .expect("observe.cut_list");
+    let cut_list: CutListResult =
+        serde_json::from_value(cut_json.result).expect("decode CutListResult");
+
+    // Both `opp_rail` and `par_rail` are 340 mm long SHS 40x40x3 with 45 deg miters on both ends,
+    // but their relative miter orientations differ (`\--/` vs `/--/`), so they MUST NOT merge.
+    let rails: Vec<_> = cut_list
+        .items
+        .iter()
+        .filter(|i| i.profile == "SHS 40x40x3" && (i.length_mm - 340.0).abs() < 1.0)
+        .collect();
+    assert_eq!(
+        rails.len(),
+        2,
+        "opposing and parallel 45-deg mitered tubes must NEVER merge: {rails:?}"
+    );
+    assert_eq!(rails[0].quantity, 1);
+    assert_eq!(rails[1].quantity, 1);
+    assert_ne!(
+        (&rails[0].start_treatment, &rails[0].end_treatment),
+        (&rails[1].start_treatment, &rails[1].end_treatment)
+    );
+}
+
+#[test]
+fn cut_list_never_merges_different_unnamed_custom_profiles() {
+    let w = Weldment::build("custom_profile_check", |w| {
+        let custom_sq =
+            Profile::from_points([[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]])
+                .close()
+                .expect("close custom_sq");
+        let custom_rect =
+            Profile::from_points([[-20.0, -10.0], [20.0, -10.0], [20.0, 10.0], [-20.0, 10.0]])
+                .close()
+                .expect("close custom_rect");
+
+        w.member("sq_a", &custom_sq, [0.0, 0.0, 0.0], [250.0, 0.0, 0.0]);
+        w.member("sq_b", &custom_sq, [0.0, 60.0, 0.0], [250.0, 60.0, 0.0]);
+        w.member(
+            "rect_a",
+            &custom_rect,
+            [0.0, 120.0, 0.0],
+            [250.0, 120.0, 0.0],
+        );
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+    let cut_json = registry
+        .call("observe.cut_list", json!({}), &mut session, &ui)
+        .expect("observe.cut_list");
+    let cut_list: CutListResult =
+        serde_json::from_value(cut_json.result).expect("decode CutListResult");
+
+    assert_eq!(
+        cut_list.items.len(),
+        2,
+        "distinct unnamed custom profiles must NOT collapse into one group: {cut_list:?}"
+    );
+    let mut quantities: Vec<usize> = cut_list.items.iter().map(|i| i.quantity).collect();
+    quantities.sort_unstable();
+    assert_eq!(quantities, vec![1, 2]);
+    assert_ne!(cut_list.items[0].profile, cut_list.items[1].profile);
+}
+
+#[test]
+fn updating_weldment_member_param_updates_geometry_and_cut_list() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+#[param(range = 200.0..800.0)]
+const SPAN: f64 = 400.0;
+#[param(range = 25.0..60.0)]
+const TUBE_SIZE: f64 = 40.0;
+
+pub fn parametric_beam() -> Weldment {
+    Weldment::build("parametric_beam", |w| {
+        let sq = Profile::square_tube(TUBE_SIZE.mm(), 3.0.mm(), 0.0.mm());
+        w.member("beam", &sq, [0.0, 0.0, 0.0], [SPAN, 0.0, 0.0]);
+    })
+}
+"#;
+
+    let mut doc = cadio_design::eval_rust_dsl(source)
+        .expect("eval parametric weldment")
+        .document;
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+
+    let session_before = program::replay(&registry, &doc).expect("replay initial weldment");
+    let cut_before = session_before.cut_list();
+    assert_eq!(cut_before.items.len(), 1);
+    assert!((cut_before.items[0].length_mm - 400.0).abs() < 0.2);
+
+    doc.parameters.insert("SPAN".to_owned(), "600".to_owned());
+    doc.parameters
+        .insert("TUBE_SIZE".to_owned(), "50".to_owned());
+    doc.resolve_bindings().expect("resolve updated params");
+
+    let session_after = program::replay(&registry, &doc).expect("replay updated weldment");
+    let cut_after = session_after.cut_list();
+    assert_eq!(cut_after.items.len(), 1);
+    assert!(
+        (cut_after.items[0].length_mm - 600.0).abs() < 0.2,
+        "cut length must reflect updated SPAN param: {cut_after:?}"
+    );
+    assert!(
+        cut_after.items[0].mass_g > cut_before.items[0].mass_g * 1.5,
+        "mass must reflect both longer SPAN and larger TUBE_SIZE: before={}, after={}",
+        cut_before.items[0].mass_g,
+        cut_after.items[0].mass_g
+    );
+}
