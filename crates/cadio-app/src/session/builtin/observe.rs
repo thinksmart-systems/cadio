@@ -686,6 +686,33 @@ pub struct LintParams {
     /// Optional surface-gap tolerance used for connectivity edges (defaults to `contact_tol`).
     #[serde(default)]
     pub connectivity_tol: Option<f64>,
+    /// Optional maximum 3D-printing overhang angle from vertical in degrees (0..=90).
+    #[serde(default)]
+    pub max_overhang_deg: Option<f64>,
+    /// Build axis for `max_overhang_deg` (`"x"`, `"y"`, `"z"`, `"-x"`, `"-y"`, `"-z"`; default `"z"`).
+    #[serde(default)]
+    pub build_axis: Option<String>,
+    /// Optional minimum internal vertical corner fillet radius for CNC milling.
+    #[serde(default)]
+    pub min_internal_fillet: Option<f64>,
+    /// Primary CNC tool axis (`"x"`, `"y"`, `"z"`, `"-x"`, `"-y"`, `"-z"`; default `"z"`).
+    #[serde(default)]
+    pub tool_axis: Option<String>,
+    /// Check for CNC undercuts against `tool_axes` (or `[tool_axis]` / `["z"]`).
+    #[serde(default)]
+    pub check_undercuts: Option<bool>,
+    /// Multi-setup CNC tool approach axes for `check_undercuts`.
+    #[serde(default)]
+    pub tool_axes: Option<Vec<String>>,
+    /// Optional maximum CNC pocket/hole/slot depth-to-width aspect ratio.
+    #[serde(default)]
+    pub max_pocket_aspect_ratio: Option<f64>,
+    /// Optional 3D-printing process preset (`"fdm"`, `"sla"`, `"sls"`) for assembly clearance checks.
+    #[serde(default)]
+    pub print_process: Option<String>,
+    /// Evaluate DFM rules declared on parts in the active Rust DSL source (default `true`).
+    #[serde(default)]
+    pub check_declared_dfm: Option<bool>,
 }
 
 /// One deterministic defect finding reported by `observe.lint`.
@@ -954,6 +981,7 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         }
     }
 
+    let dfm = super::observe_dfm::parse_dfm_params(params)?;
     let tolerance = cadio_model::Tolerance::default();
     let placed = session
         .visible_placements()
@@ -970,12 +998,14 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
     if validate_workers <= 1 {
         for (id, body) in &placed_bodies {
             lint_body_checks(id, body.as_ref(), params.min_wall, tolerance, &mut findings);
+            super::observe_dfm::lint_body_dfm(id, body.as_ref(), &dfm, tolerance, &mut findings);
         }
     } else {
         let cursor = std::sync::atomic::AtomicUsize::new(0);
         let cursor_ref = &cursor;
         let bodies_ref = &placed_bodies;
         let min_wall = params.min_wall;
+        let dfm_ref = &dfm;
         let mut per_body = Vec::new();
         std::thread::scope(|s| {
             let mut handles = Vec::with_capacity(validate_workers);
@@ -993,6 +1023,13 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
                             id,
                             body.as_ref(),
                             min_wall,
+                            tolerance,
+                            &mut body_findings,
+                        );
+                        super::observe_dfm::lint_body_dfm(
+                            id,
+                            body.as_ref(),
+                            dfm_ref,
                             tolerance,
                             &mut body_findings,
                         );
@@ -1014,6 +1051,16 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
             findings.extend(body_findings);
         }
     }
+
+    super::observe_dfm::lint_session_dfm(
+        session,
+        &placed,
+        &placed_bodies,
+        params,
+        &dfm,
+        tolerance,
+        &mut findings,
+    );
 
     let refs: Vec<(String, &cadio_model::Body)> = placed_bodies
         .iter()

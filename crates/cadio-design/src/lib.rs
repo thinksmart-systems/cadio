@@ -77,7 +77,7 @@ pub use part::{
     SweepProfileInput, SweepSpineInput, TORUS, body_command,
 };
 pub use placement::Placement;
-pub use rules::{Context, Exit, Refusal, Rule, Status};
+pub use rules::{Context, Exit, Process, Refusal, Rule, Status};
 pub use selector::{
     EdgeQuery, FaceQuery, edges, faces, format_edge_selector, format_face_selector,
 };
@@ -110,7 +110,7 @@ pub mod prelude {
     pub use crate::outline::{Profile, ProfileImportError};
     pub use crate::part::{BodyRef, Part, PartBuilder, SweepCurveExt};
     pub use crate::placement::Placement;
-    pub use crate::rules::Rule;
+    pub use crate::rules::{Process, Rule};
     pub use crate::selector::{EdgeQuery, FaceQuery, edges, faces};
     pub use crate::sketch::{IntoMm, Plane, Sketch};
     pub use crate::unit::{

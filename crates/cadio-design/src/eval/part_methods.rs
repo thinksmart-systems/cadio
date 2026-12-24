@@ -79,12 +79,12 @@ impl EvalCtx<'_> {
             }
             "rule" => {
                 check_arity(method, args, 1, span, self.source)?;
-                let Value::Rule(rule) = args[0] else {
+                let Value::Rule(rule) = &args[0] else {
                     return Err(self
                         .source
                         .err(arg_exprs[0].span(), "`.rule(...)` expects a `Rule`"));
                 };
-                tp.part = tp.part.rule(rule);
+                tp.part = tp.part.rule(rule.clone());
                 Ok(Value::Part(tp))
             }
             "placed" => {

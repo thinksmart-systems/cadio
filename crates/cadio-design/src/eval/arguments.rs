@@ -976,6 +976,7 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::ExtrudedSketch(_) => "ExtrudedSketch",
         Value::Command(_) => "Command",
         Value::Rule(_) => "Rule",
+        Value::Process(_) => "Process",
         Value::Part(_) => "Part",
         Value::Assembly(_) => "Assembly",
         Value::AssemblyBuilderRef(_) => "AssemblyBuilder",
@@ -985,6 +986,55 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::PartRef(_) => "PartFn",
         Value::ConstraintBuilderRef => "ConstraintBuilder",
         Value::DefaultMarker => "Default",
+    }
+}
+
+pub(super) fn expect_signed_axis(
+    val: &Value,
+    span: Span,
+    source: &SourceIndex,
+) -> Result<crate::anchor::Axis, DslEvalError> {
+    match val {
+        Value::Axis(axis) => Ok(*axis),
+        other => Err(source.err(
+            span,
+            format!("expected Axis, found {}", value_kind_name(other)),
+        )),
+    }
+}
+
+pub(super) fn expect_signed_axes(
+    val: &Value,
+    span: Span,
+    source: &SourceIndex,
+) -> Result<Vec<crate::anchor::Axis>, DslEvalError> {
+    match val {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| expect_signed_axis(item, span, source))
+            .collect(),
+        Value::Axis(axis) => Ok(vec![*axis]),
+        other => Err(source.err(
+            span,
+            format!(
+                "expected `[Axis; N]` or `Axis`, found {}",
+                value_kind_name(other)
+            ),
+        )),
+    }
+}
+
+pub(super) fn expect_process(
+    val: &Value,
+    span: Span,
+    source: &SourceIndex,
+) -> Result<Process, DslEvalError> {
+    match val {
+        Value::Process(process) => Ok(*process),
+        other => Err(source.err(
+            span,
+            format!("expected Process, found {}", value_kind_name(other)),
+        )),
     }
 }
 
