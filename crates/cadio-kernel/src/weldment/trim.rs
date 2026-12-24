@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use cadio_model::commands::WeldMemberParams;
 use cadio_model::{
     Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop, Plane,
-    Point3, Profile, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
+    Point2, Point3, Profile, Segment, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3,
+    Vertex,
 };
 
 use crate::capability::{BooleanOperation, Limit};
@@ -15,6 +16,115 @@ use crate::extrude::extrude_on;
 use crate::fuse::{FuseOptions, general_fuse_with_options, split_solid_by_sheet};
 
 use super::shell_utils::{body_aabb, keep_shell_containing_anchor};
+
+/// Build the exact closed manifold B-Rep [`Body`] for a structural weldment member
+/// from `params` (effective spine, local frame, and 2D profile / annular arc reconstruction).
+pub fn build_weld_member_body(
+    params: &WeldMemberParams,
+    tolerance: Tolerance,
+) -> Result<Body, KernelError> {
+    params.validate().map_err(|_| KernelError::Degenerate {
+        what: "invalid weld member parameters",
+    })?;
+    let start = Point3::new(params.start[0], params.start[1], params.start[2]);
+    let end = Point3::new(params.end[0], params.end[1], params.end[2]);
+    let spine = Vector3::from(end) - Vector3::from(start);
+    let axis = spine.normalized().ok_or(KernelError::Degenerate {
+        what: "weld member spine has zero length",
+    })?;
+
+    let eff_start = Vector3::from(start) - axis * params.extend_start_mm;
+    let eff_end = Vector3::from(end) + axis * params.extend_end_mm;
+    let total_len = (eff_end - eff_start).length();
+    if !total_len.is_finite() || total_len <= 1e-6 {
+        return Err(KernelError::Degenerate {
+            what: "weld member effective length must be positive",
+        });
+    }
+    let mid_v = (eff_start + eff_end) * 0.5;
+    let mid = Point3::new(mid_v.x, mid_v.y, mid_v.z);
+    let half = 0.5 * total_len;
+
+    let (u_axis, _v_axis) = member_local_frame(axis, params.x_axis, params.roll_deg);
+    let plane = Plane::new(mid, axis, u_axis);
+    let model_profile = build_member_profile(params)?;
+
+    extrude_on(
+        &model_profile,
+        plane,
+        Limit::offset(half),
+        Limit::offset(half),
+        tolerance,
+    )
+}
+
+fn build_member_profile(params: &WeldMemberParams) -> Result<Profile, KernelError> {
+    if let (Some(ro), Some(ri)) = (params.circle_radius, params.inner_radius) {
+        let inner_pts = [
+            Point2::new(ri, 0.0),
+            Point2::new(0.0, -ri),
+            Point2::new(-ri, 0.0),
+            Point2::new(0.0, ri),
+        ];
+        let d = ri * std::f64::consts::FRAC_1_SQRT_2;
+        let inner_mids = [
+            Point2::new(d, -d),
+            Point2::new(-d, -d),
+            Point2::new(-d, d),
+            Point2::new(d, d),
+        ];
+        let mut hole = Vec::with_capacity(4);
+        for i in 0..4 {
+            let seg = Segment::arc_through(inner_pts[i], inner_mids[i], inner_pts[(i + 1) % 4])
+                .map_err(|_| KernelError::Degenerate {
+                    what: "invalid annular inner bore arc",
+                })?;
+            hole.push(seg);
+        }
+        return Ok(Profile::circle(ro).with_holes(vec![hole]));
+    }
+    if let Some(r) = params.circle_radius {
+        return Ok(Profile::circle(r));
+    }
+
+    let pts = &params.points;
+    let mut segments = Vec::with_capacity(pts.len());
+    for i in 0..pts.len() {
+        let from = Point2::new(pts[i][0], pts[i][1]);
+        let to = Point2::new(pts[(i + 1) % pts.len()][0], pts[(i + 1) % pts.len()][1]);
+        let seg = match params.arcs.iter().find(|a| a.after == i) {
+            Some(arc) => {
+                Segment::arc_through(from, Point2::new(arc.through[0], arc.through[1]), to)
+                    .map_err(|_| KernelError::Degenerate {
+                        what: "invalid weld member profile arc",
+                    })?
+            }
+            None => Segment::Line { from, to },
+        };
+        segments.push(seg);
+    }
+    let mut prof = Profile::from_segments(segments);
+    if !params.holes.is_empty() {
+        let hole_loops: Vec<Vec<Segment>> = params
+            .holes
+            .iter()
+            .map(|hole| {
+                (0..hole.len())
+                    .map(|i| {
+                        let from = Point2::new(hole[i][0], hole[i][1]);
+                        let to = Point2::new(
+                            hole[(i + 1) % hole.len()][0],
+                            hole[(i + 1) % hole.len()][1],
+                        );
+                        Segment::Line { from, to }
+                    })
+                    .collect()
+            })
+            .collect();
+        prof = prof.with_holes(hole_loops);
+    }
+    Ok(prof)
+}
 
 /// Compute the exact bisecting miter plane `(origin, normal)` for two coplanar members meeting
 /// at `vertex` along unit directions `dir_a` and `dir_b` (both pointing away from `vertex`, or

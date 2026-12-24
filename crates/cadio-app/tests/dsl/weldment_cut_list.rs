@@ -1063,3 +1063,62 @@ fn centered_and_laterally_offset_copes_stay_separate_cut_list_rows() {
     assert_eq!(branches[0].quantity, 1);
     assert_eq!(branches[1].quantity, 1);
 }
+
+#[test]
+fn placed_primary_tube_is_respected_by_cope_and_trim() {
+    let w = Weldment::build("placed_cope_check", |w| {
+        let main_tube = Profile::round_tube(40.0.mm(), 3.0.mm());
+        let branch = Profile::round_tube(20.0.mm(), 2.0.mm());
+
+        // Place primary post at X=200 initially, then move it to X=0 via doc.place before coping.
+        w.member("post", &main_tube, [200.0, 0.0, 0.0], [200.0, 0.0, 200.0]);
+        w.member("branch", &branch, [0.0, 0.0, 100.0], [150.0, 0.0, 100.0]);
+    });
+    let (registry, mut session, ui) = replay_weldment(&w);
+
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": "placed_cope_check/post", "x": -200.0, "y": 0.0, "z": 0.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("move post to X=0 via doc.place");
+
+    registry
+        .call(
+            "doc.cope_member",
+            json!({
+                "member": "placed_cope_check/branch",
+                "target": "placed_cope_check/post"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("cope branch against placed post");
+
+    let cut: CutListResult = serde_json::from_value(
+        registry
+            .call("observe.cut_list", json!({}), &mut session, &ui)
+            .expect("observe.cut_list")
+            .result,
+    )
+    .expect("decode CutListResult");
+
+    let br = cut
+        .items
+        .iter()
+        .find(|i| i.profile == "CHS 20x2")
+        .expect("coped branch");
+    // Post moved to X=0 with R=20mm, so branch [0..150] is coped back to ~130-132mm and has a Cope treatment.
+    assert!(
+        br.length_mm < 135.0,
+        "branch must be coped at placed post X=0 (length < 135mm), got {}",
+        br.length_mm
+    );
+    assert!(
+        br.start_treatment.starts_with("cope(R20.0mm")
+            || br.end_treatment.starts_with("cope(R20.0mm"),
+        "branch must have cope(R20.0mm) treatment at placed post: {br:?}"
+    );
+}

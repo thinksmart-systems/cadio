@@ -5,21 +5,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cadio_kernel::weldment::{
-    canonicalize_cut_treatments, cope_member_to_body, infer_cope_keep_anchor,
-    infer_member_keep_anchor, measure_cut_member, member_local_frame,
-    required_miter_stock_extensions, trim_member_butt, trim_member_butt_to_body, trim_member_miter,
-    trim_miter_pair_from_members,
+    build_weld_member_body as kernel_build_weld_member_body, canonicalize_cut_treatments,
+    cope_member_to_body, infer_cope_keep_anchor, infer_member_keep_anchor, measure_cut_member,
+    member_local_frame, required_miter_stock_extensions, trim_member_butt,
+    trim_member_butt_to_body, trim_member_miter, trim_miter_pair_from_members,
 };
 use cadio_model::commands::{
     CopeMemberParams, TRIM_MEMBER, TrimMemberKind, TrimMemberParams, WELD_MEMBER, WeldMemberParams,
 };
-use cadio_model::{
-    Body, Document, Plane, Point2, Point3, Profile, Segment, Tolerance, Vector3, WeldCallout,
-};
+use cadio_model::{Body, Document, Point3, Tolerance, Vector3, WeldCallout};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{BomRow, Feature, Recipe, Session};
+use super::{BomRow, Feature, Placement, Recipe, Session};
 
 /// One grouped cut-list row returned by `observe.cut_list`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -145,100 +143,7 @@ pub(super) fn precompute_miter_extensions(document: &mut Document) {
 
 /// Build the exact closed manifold B-Rep [`Body`] for a `doc.weld_member` recipe.
 pub(super) fn build_weld_member_body(params: &WeldMemberParams) -> Result<Body, String> {
-    params.validate()?;
-    let start = Point3::new(params.start[0], params.start[1], params.start[2]);
-    let end = Point3::new(params.end[0], params.end[1], params.end[2]);
-    let spine = Vector3::from(end) - Vector3::from(start);
-    let axis = spine
-        .normalized()
-        .ok_or_else(|| "weld member spine has zero length".to_owned())?;
-
-    let eff_start = Vector3::from(start) - axis * params.extend_start_mm;
-    let eff_end = Vector3::from(end) + axis * params.extend_end_mm;
-    let total_len = (eff_end - eff_start).length();
-    if !total_len.is_finite() || total_len <= 1e-6 {
-        return Err("weld member effective length must be positive".to_owned());
-    }
-    let mid_v = (eff_start + eff_end) * 0.5;
-    let mid = Point3::new(mid_v.x, mid_v.y, mid_v.z);
-    let half = 0.5 * total_len;
-
-    let (u_axis, _v_axis) = member_local_frame(axis, params.x_axis, params.roll_deg);
-    let plane = Plane::new(mid, axis, u_axis);
-    let model_profile = build_model_profile(params)?;
-
-    cadio_kernel::extrude_on(
-        &model_profile,
-        plane,
-        cadio_kernel::Limit::offset(half),
-        cadio_kernel::Limit::offset(half),
-        Tolerance::default(),
-    )
-    .map_err(|err| err.to_string())
-}
-
-fn build_model_profile(params: &WeldMemberParams) -> Result<Profile, String> {
-    if let (Some(ro), Some(ri)) = (params.circle_radius, params.inner_radius) {
-        let inner_pts = [
-            Point2::new(ri, 0.0),
-            Point2::new(0.0, -ri),
-            Point2::new(-ri, 0.0),
-            Point2::new(0.0, ri),
-        ];
-        let d = ri * std::f64::consts::FRAC_1_SQRT_2;
-        let inner_mids = [
-            Point2::new(d, -d),
-            Point2::new(-d, -d),
-            Point2::new(-d, d),
-            Point2::new(d, d),
-        ];
-        let mut hole = Vec::with_capacity(4);
-        for i in 0..4 {
-            let seg = Segment::arc_through(inner_pts[i], inner_mids[i], inner_pts[(i + 1) % 4])
-                .map_err(|e| e.words().to_owned())?;
-            hole.push(seg);
-        }
-        return Ok(Profile::circle(ro).with_holes(vec![hole]));
-    }
-    if let Some(r) = params.circle_radius {
-        return Ok(Profile::circle(r));
-    }
-
-    let pts = &params.points;
-    let mut segments = Vec::with_capacity(pts.len());
-    for i in 0..pts.len() {
-        let from = Point2::new(pts[i][0], pts[i][1]);
-        let to = Point2::new(pts[(i + 1) % pts.len()][0], pts[(i + 1) % pts.len()][1]);
-        let seg = match params.arcs.iter().find(|a| a.after == i) {
-            Some(arc) => {
-                Segment::arc_through(from, Point2::new(arc.through[0], arc.through[1]), to)
-                    .map_err(|e| e.words().to_owned())?
-            }
-            None => Segment::Line { from, to },
-        };
-        segments.push(seg);
-    }
-    let mut prof = Profile::from_segments(segments);
-    if !params.holes.is_empty() {
-        let hole_loops: Vec<Vec<Segment>> = params
-            .holes
-            .iter()
-            .map(|hole| {
-                (0..hole.len())
-                    .map(|i| {
-                        let from = Point2::new(hole[i][0], hole[i][1]);
-                        let to = Point2::new(
-                            hole[(i + 1) % hole.len()][0],
-                            hole[(i + 1) % hole.len()][1],
-                        );
-                        Segment::Line { from, to }
-                    })
-                    .collect()
-            })
-            .collect();
-        prof = prof.with_holes(hole_loops);
-    }
-    Ok(prof)
+    kernel_build_weld_member_body(params, Tolerance::default()).map_err(|err| err.to_string())
 }
 
 impl Session {
@@ -255,11 +160,17 @@ impl Session {
         let tol = Tolerance::default();
         let member_id = self.resolve_feature_alias(&params.member).to_owned();
         let member_idx = self.find_active_feature_index(&member_id)?;
-        let member_body = self.document.features[member_idx]
+        let member_placement = self.document.features[member_idx].placement;
+        let member_body_local = self.document.features[member_idx]
             .body
             .clone()
             .ok_or_else(|| format!("feature `{member_id}` has no solid body"))?;
-        let member_meta = extract_member_params(&self.document.features[member_idx]);
+        let mut member_body: Arc<Body> = match member_placement.apply_body(&member_body_local) {
+            std::borrow::Cow::Borrowed(_) => member_body_local,
+            std::borrow::Cow::Owned(placed) => Arc::new(placed),
+        };
+        let member_meta = extract_member_params(&self.document.features[member_idx])
+            .map(|m| placed_member_params(&member_placement, &m));
 
         match params.kind {
             TrimMemberKind::Miter => {
@@ -276,9 +187,11 @@ impl Session {
                         )
                         .map_err(|e| e.to_string())?,
                     };
-                    let trimmed = trim_member_miter(&member_body, origin, normal, anchor, tol)
-                        .map_err(|err| err.to_string())?;
-                    let trimmed_arc = Arc::new(trimmed);
+                    let trimmed_world =
+                        trim_member_miter(&member_body, origin, normal, anchor, tol)
+                            .map_err(|err| err.to_string())?;
+                    let trimmed_arc =
+                        Arc::new(member_placement.unapply_body(&trimmed_world).into_owned());
                     let updates = self.dependent_bodies(
                         member_idx,
                         Some(trimmed_arc.clone()),
@@ -299,11 +212,18 @@ impl Session {
                 })?;
                 let target_id = self.resolve_feature_alias(target_raw);
                 let target_idx = self.find_active_feature_index(target_id)?;
-                let target_body = self.document.features[target_idx]
+                let target_placement = self.document.features[target_idx].placement;
+                let target_body_local = self.document.features[target_idx]
                     .body
                     .clone()
                     .ok_or_else(|| format!("target feature `{target_id}` has no solid body"))?;
-                let target_meta = extract_member_params(&self.document.features[target_idx])
+                let mut target_body: Arc<Body> =
+                    match target_placement.apply_body(&target_body_local) {
+                        std::borrow::Cow::Borrowed(_) => target_body_local,
+                        std::borrow::Cow::Owned(placed) => Arc::new(placed),
+                    };
+                let mut target_meta = extract_member_params(&self.document.features[target_idx])
+                    .map(|m| placed_member_params(&target_placement, &m))
                     .ok_or_else(|| {
                         format!(
                             "automatic miter trim requires `{target_id}` to be a structural member"
@@ -312,9 +232,6 @@ impl Session {
                 let mut m_meta = member_meta.ok_or_else(|| {
                     format!("automatic miter trim requires `{member_id}` to be a structural member")
                 })?;
-                let mut target_meta = target_meta;
-                let mut member_body = member_body;
-                let mut target_body = target_body;
 
                 // Recompute miter stock extensions from the resolved member profiles and endpoints
                 // so parameter updates (e.g. resizing 40mm -> 200mm tubes) still yield full miters.
@@ -349,7 +266,7 @@ impl Session {
 
                 let explicit_anchor = params.keep_anchor.map(|a| Point3::new(a[0], a[1], a[2]));
                 let trim_both = params.trim_both.unwrap_or(true);
-                let (trimmed_a, trimmed_b) = trim_miter_pair_from_members(
+                let (trimmed_a_world, trimmed_b_world) = trim_miter_pair_from_members(
                     &member_body,
                     &m_meta,
                     &target_body,
@@ -360,8 +277,10 @@ impl Session {
                 )
                 .map_err(|e| e.to_string())?;
 
-                let trimmed_a_arc = Arc::new(trimmed_a);
-                let trimmed_b_arc = trimmed_b.map(Arc::new);
+                let trimmed_a_arc =
+                    Arc::new(member_placement.unapply_body(&trimmed_a_world).into_owned());
+                let trimmed_b_arc = trimmed_b_world
+                    .map(|tb| Arc::new(target_placement.unapply_body(&tb).into_owned()));
                 let updates = {
                     let mut staged = self.clone_document();
                     staged.replace_feature_body(member_idx, trimmed_a_arc.clone(), None);
@@ -382,7 +301,7 @@ impl Session {
                 Ok(self.document.features[member_idx].clone())
             }
             TrimMemberKind::Butt => {
-                let (trimmed, is_start_end) = if let (Some(orig), Some(norm)) =
+                let (trimmed_world, is_start_end) = if let (Some(orig), Some(norm)) =
                     (params.plane_origin, params.plane_normal)
                 {
                     let o = Point3::new(orig[0], orig[1], orig[2]);
@@ -404,10 +323,16 @@ impl Session {
                     })?;
                     let target_id = self.resolve_feature_alias(target_raw);
                     let target_idx = self.find_active_feature_index(target_id)?;
-                    let target_body = self.document.features[target_idx]
+                    let target_placement = self.document.features[target_idx].placement;
+                    let target_body_local = self.document.features[target_idx]
                         .body
                         .clone()
                         .ok_or_else(|| format!("target feature `{target_id}` has no solid body"))?;
+                    let target_body: Arc<Body> =
+                        match target_placement.apply_body(&target_body_local) {
+                            std::borrow::Cow::Borrowed(_) => target_body_local,
+                            std::borrow::Cow::Owned(placed) => Arc::new(placed),
+                        };
                     let m_meta = member_meta.ok_or_else(|| {
                         format!(
                             "automatic butt trim requires `{member_id}` to be a structural member"
@@ -427,7 +352,8 @@ impl Session {
                     .map_err(|err| err.to_string())?
                 };
 
-                let trimmed_arc = Arc::new(trimmed);
+                let trimmed_arc =
+                    Arc::new(member_placement.unapply_body(&trimmed_world).into_owned());
                 let updates =
                     self.dependent_bodies(member_idx, Some(trimmed_arc.clone()), None, None, None)?;
                 self.checkpoint();
@@ -459,19 +385,30 @@ impl Session {
         let member_idx = self.find_active_feature_index(&member_id)?;
         let target_idx = self.find_active_feature_index(target_id)?;
 
-        let member_body = self.document.features[member_idx]
+        let member_placement = self.document.features[member_idx].placement;
+        let target_placement = self.document.features[target_idx].placement;
+        let member_body_local = self.document.features[member_idx]
             .body
             .clone()
             .ok_or_else(|| format!("feature `{member_id}` has no solid body"))?;
-        let target_body = self.document.features[target_idx]
+        let target_body_local = self.document.features[target_idx]
             .body
             .clone()
             .ok_or_else(|| format!("target feature `{target_id}` has no solid body"))?;
+        let member_body: Arc<Body> = match member_placement.apply_body(&member_body_local) {
+            std::borrow::Cow::Borrowed(_) => member_body_local,
+            std::borrow::Cow::Owned(placed) => Arc::new(placed),
+        };
+        let target_body: Arc<Body> = match target_placement.apply_body(&target_body_local) {
+            std::borrow::Cow::Borrowed(_) => target_body_local,
+            std::borrow::Cow::Owned(placed) => Arc::new(placed),
+        };
 
         let keep_anchor = match params.keep_anchor {
             Some(a) => Point3::new(a[0], a[1], a[2]),
             None => {
                 let m_meta = extract_member_params(&self.document.features[member_idx])
+                    .map(|m| placed_member_params(&member_placement, &m))
                     .ok_or_else(|| {
                         format!(
                             "automatic cope requires `{member_id}` to be a structural member or specify `keep_anchor`"
@@ -481,9 +418,9 @@ impl Session {
             }
         };
 
-        let coped = cope_member_to_body(&member_body, &target_body, keep_anchor, tol)
+        let coped_world = cope_member_to_body(&member_body, &target_body, keep_anchor, tol)
             .map_err(|err| err.to_string())?;
-        let coped_arc = Arc::new(coped);
+        let coped_arc = Arc::new(member_placement.unapply_body(&coped_world).into_owned());
         let updates =
             self.dependent_bodies(member_idx, Some(coped_arc.clone()), None, None, None)?;
         self.checkpoint();
@@ -755,6 +692,25 @@ fn extract_member_params(feature: &Feature) -> Option<WeldMemberParams> {
         return None;
     }
     serde_json::from_value(recipe.params.clone()).ok()
+}
+
+fn placed_member_params(placement: &Placement, params: &WeldMemberParams) -> WeldMemberParams {
+    let s = placement.apply(Point3::new(
+        params.start[0],
+        params.start[1],
+        params.start[2],
+    ));
+    let e = placement.apply(Point3::new(params.end[0], params.end[1], params.end[2]));
+    let x_axis = params.x_axis.map(|ax| {
+        let o = placement.apply(Point3::new(0.0, 0.0, 0.0));
+        let p = placement.apply(Point3::new(ax[0], ax[1], ax[2]));
+        [p.x - o.x, p.y - o.y, p.z - o.z]
+    });
+    let mut out = params.clone();
+    out.start = [s.x, s.y, s.z];
+    out.end = [e.x, e.y, e.z];
+    out.x_axis = x_axis;
+    out
 }
 
 fn is_closer_to_start(meta: &WeldMemberParams, pt: Point3) -> bool {

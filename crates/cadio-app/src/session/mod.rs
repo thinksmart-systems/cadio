@@ -613,6 +613,37 @@ impl Placement {
         }
         std::borrow::Cow::Owned(placed)
     }
+
+    /// Invert `apply_body`, transforming a world-frame `Body` back into this placement's local frame.
+    pub fn unapply_body<'a>(
+        &self,
+        body: &'a cadio_model::Body,
+    ) -> std::borrow::Cow<'a, cadio_model::Body> {
+        let occ = self.to_occurrence_placement();
+        if occ.x == 0.0
+            && occ.y == 0.0
+            && occ.z == 0.0
+            && occ.spin == 0.0
+            && occ.tilt == 0.0
+            && occ.roll == 0.0
+        {
+            return std::borrow::Cow::Borrowed(body);
+        }
+        let mut local = body.clone();
+        if occ.x != 0.0 || occ.y != 0.0 || occ.z != 0.0 {
+            local = local.translated([-occ.x, -occ.y, -occ.z]);
+        }
+        if occ.roll != 0.0 {
+            local = local.rotated_about(cadio_model::Axis::Y, -occ.roll);
+        }
+        if occ.tilt != 0.0 {
+            local = local.rotated_about(cadio_model::Axis::X, -occ.tilt);
+        }
+        if occ.spin != 0.0 {
+            local = local.rotated_about(cadio_model::Axis::Z, -occ.spin);
+        }
+        std::borrow::Cow::Owned(local)
+    }
 }
 
 /// A part seen in a position, as the model states it.
