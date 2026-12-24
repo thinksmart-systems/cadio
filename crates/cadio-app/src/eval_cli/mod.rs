@@ -62,6 +62,8 @@ OPTIONS:
   --height <px>                    Render height in pixels (default: 800)
   --strict-interference            Fail with non-zero exit if any body interference is found
                                    (including any --check-motion phase clash)
+  --strict-connectivity            Fail with non-zero exit if a multi-body assembly has
+                                   disconnected components or floating bodies
   --report-json <path>             Write B-Rep JSON report to file instead of stdout
   -h, --help                       Show this help message";
 
@@ -129,6 +131,7 @@ struct EvalArgs {
     width: u32,
     height: u32,
     strict_interference: bool,
+    strict_connectivity: bool,
     report_json: Option<PathBuf>,
 }
 
@@ -183,6 +186,77 @@ pub fn run(args: Vec<String>) -> ExitCode {
                 );
                 return ExitCode::from(1);
             }
+            if parsed.strict_connectivity {
+                let component_count = report
+                    .get("component_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if component_count > 1 {
+                    let floating_count = report
+                        .get("floating_count")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let touching_body_count = report
+                        .get("touching_body_count")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "error: --strict-connectivity failed: {component_count} disconnected component(s) detected ({touching_body_count} touching, {floating_count} floating body(s))"
+                    );
+                    if let Some(floating) = report.get("floating_bodies").and_then(|v| v.as_array())
+                        && !floating.is_empty()
+                    {
+                        let shown: Vec<&str> = floating
+                            .iter()
+                            .take(20)
+                            .filter_map(|v| v.as_str())
+                            .collect();
+                        let suffix = if floating.len() > shown.len() {
+                            format!(" ... (+{} more)", floating.len() - shown.len())
+                        } else {
+                            String::new()
+                        };
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "  floating bodies: {}{suffix}",
+                            shown.join(", ")
+                        );
+                    }
+                    if let Some(components) = report.get("components").and_then(|v| v.as_array()) {
+                        let secondary: Vec<&Vec<serde_json::Value>> = components
+                            .iter()
+                            .skip(1)
+                            .filter_map(|v| v.as_array())
+                            .filter(|c| c.len() > 1)
+                            .collect();
+                        for (idx, comp) in secondary.iter().take(10).enumerate() {
+                            let names: Vec<&str> =
+                                comp.iter().take(10).filter_map(|v| v.as_str()).collect();
+                            let suffix = if comp.len() > names.len() {
+                                format!(" ... (+{} more)", comp.len() - names.len())
+                            } else {
+                                String::new()
+                            };
+                            let _ = writeln!(
+                                std::io::stderr(),
+                                "  disconnected sub-assembly #{} ({} bodies): {}{suffix}",
+                                idx + 1,
+                                comp.len(),
+                                names.join(", ")
+                            );
+                        }
+                        if secondary.len() > 10 {
+                            let _ = writeln!(
+                                std::io::stderr(),
+                                "  ... (+{} more disconnected sub-assemblies)",
+                                secondary.len() - 10
+                            );
+                        }
+                    }
+                    return ExitCode::from(1);
+                }
+            }
             ExitCode::SUCCESS
         }
         Err(err) => {
@@ -213,6 +287,7 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
     let mut width: u32 = 1280;
     let mut height: u32 = 800;
     let mut strict_interference = false;
+    let mut strict_connectivity = false;
     let mut report_json = None;
 
     let mut i = 0;
@@ -333,6 +408,9 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
             "--strict-interference" => {
                 strict_interference = true;
             }
+            "--strict-connectivity" => {
+                strict_connectivity = true;
+            }
             "--report-json" => {
                 report_json = Some(PathBuf::from(next_val(&mut i, "--report-json")?));
             }
@@ -375,6 +453,7 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
         width,
         height,
         strict_interference,
+        strict_connectivity,
         report_json,
     })
 }
@@ -914,6 +993,24 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         }
     }
 
+    let (connectivity, connectivity_ms) = if args.strict_connectivity {
+        let conn_start = Instant::now();
+        progress(&format!(
+            "checking assembly connectivity ({body_count} bodies) ..."
+        ));
+        let summary = run_connectivity_check(host.session())?;
+        let ms = conn_start.elapsed().as_millis();
+        progress(&format!(
+            "connectivity check done in {ms}ms ({} component(s), {} touching, {} floating)",
+            summary.component_count,
+            summary.touching_body_count,
+            summary.floating_bodies.len()
+        ));
+        (Some(summary), Some(ms))
+    } else {
+        (None, None)
+    };
+
     let rt_backend = (args.render_mode == "rt" && needs_render).then(|| {
         crate::gpu::pathtrace::last_rt_backend_name().unwrap_or_else(crate::gpu::rt_backend_name)
     });
@@ -938,15 +1035,29 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
             "motion_checks".to_owned(),
             serde_json::Value::Array(motion_checks),
         );
-        obj.insert(
-            "timings_ms".to_owned(),
-            json!({
-                "load": load_ms,
-                "interference": clash_ms,
-                "motion": motion_ms,
-                "total": total_ms,
-            }),
-        );
+        if let Some(conn) = connectivity {
+            obj.insert("component_count".to_owned(), json!(conn.component_count));
+            obj.insert(
+                "floating_count".to_owned(),
+                json!(conn.floating_bodies.len()),
+            );
+            obj.insert(
+                "touching_body_count".to_owned(),
+                json!(conn.touching_body_count),
+            );
+            obj.insert("floating_bodies".to_owned(), json!(conn.floating_bodies));
+            obj.insert("components".to_owned(), json!(conn.components));
+        }
+        let mut timings = json!({
+            "load": load_ms,
+            "interference": clash_ms,
+            "motion": motion_ms,
+            "total": total_ms,
+        });
+        if let (Some(ms), Some(map)) = (connectivity_ms, timings.as_object_mut()) {
+            map.insert("connectivity".to_owned(), json!(ms));
+        }
+        obj.insert("timings_ms".to_owned(), timings);
         if let Some(backend) = rt_backend {
             obj.insert("rt_backend".to_owned(), json!(backend));
             obj.insert(
@@ -956,6 +1067,12 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         }
     }
     Ok(report)
+}
+
+fn run_connectivity_check(
+    session: &crate::session::Session,
+) -> Result<cadio_kernel::contact::ConnectivitySummary, String> {
+    crate::session::builtin::evaluate_connectivity_fast(session)
 }
 
 pub(super) fn call_host(

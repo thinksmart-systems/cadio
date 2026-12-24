@@ -159,3 +159,18 @@ fn parse_camera_flag_with_optional_distance_scale() {
         );
     }
 }
+
+#[test]
+fn parse_strict_connectivity_flag() {
+    let default_args = parse_args(&s(&["model.rs"])).expect("default args");
+    assert!(!default_args.strict_connectivity);
+
+    let strict = parse_args(&s(&[
+        "model.rs",
+        "--strict-interference",
+        "--strict-connectivity",
+    ]))
+    .expect("strict args");
+    assert!(strict.strict_interference);
+    assert!(strict.strict_connectivity);
+}
