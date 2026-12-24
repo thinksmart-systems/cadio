@@ -321,9 +321,16 @@ pub enum SweepCurve {
     /// Straight line segment from `start` to `end`.
     Line { start: [f64; 3], end: [f64; 3] },
     /// Circular arc (or full circle when `span` = ±2π).
+    ///
+    /// When `x_axis` is `Some(dir)`, `start = 0` aligns with `dir` projected onto
+    /// the circle plane (so `normal: [0, 0, 1], x_axis: Some([1, 0, 0])` measures
+    /// `start` CCW from `+X`, matching `Placement::polar`). When `None`, `start`
+    /// is measured from `CurveDef::basis(normal).0`.
     Circle {
         centre: [f64; 3],
         normal: [f64; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x_axis: Option<[f64; 3]>,
         radius: f64,
         #[serde(default)]
         start: f64,
@@ -368,6 +375,7 @@ impl SweepCurve {
             SweepCurve::Circle {
                 centre,
                 normal,
+                x_axis,
                 radius,
                 start,
                 span,
@@ -385,11 +393,23 @@ impl SweepCurve {
                             .to_owned(),
                     );
                 }
+                let effective_start = if let Some(raw_x) = x_axis {
+                    let x_vec = validate_nonzero_vec3("sweep circle x_axis", *raw_x)?;
+                    let projected = (x_vec - normal_vec * x_vec.dot(normal_vec))
+                        .normalized()
+                        .ok_or_else(|| {
+                            "sweep circle `x_axis` must not be parallel to `normal`".to_owned()
+                        })?;
+                    let (u, v) = CurveDef::basis(normal_vec);
+                    *start + projected.dot(v).atan2(projected.dot(u))
+                } else {
+                    *start
+                };
                 Ok(CurveDef::arc(
                     Point3::new(centre[0], centre[1], centre[2]),
                     normal_vec,
                     *radius,
-                    *start,
+                    effective_start,
                     *span,
                 ))
             }
@@ -480,6 +500,7 @@ impl SweepCurve {
             } => Ok(SweepCurve::Circle {
                 centre: [centre.x, centre.y, centre.z],
                 normal: [normal.x, normal.y, normal.z],
+                x_axis: None,
                 radius: *radius,
                 start: *start,
                 span: *span,
@@ -665,5 +686,51 @@ impl Default for LoftParams {
             guides: Vec::new(),
             name: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::FRAC_PI_2;
+
+    #[test]
+    fn sweep_circle_with_x_axis_starts_at_positive_x() {
+        let curve = SweepCurve::Circle {
+            centre: [1.0, 2.0, -44.0],
+            normal: [0.0, 0.0, 1.0],
+            x_axis: Some([1.0, 0.0, 0.0]),
+            radius: 78.0,
+            start: 0.0,
+            span: FRAC_PI_2,
+        }
+        .to_curve_def()
+        .expect("valid circle with x_axis");
+
+        let p0 = curve.point_at(0.0);
+        let p1 = curve.point_at(1.0);
+        assert!(
+            (p0.x - 79.0).abs() < 1e-9 && (p0.y - 2.0).abs() < 1e-9 && (p0.z + 44.0).abs() < 1e-9,
+            "start=0 should lie on +X from centre, got {p0:?}"
+        );
+        assert!(
+            (p1.x - 1.0).abs() < 1e-9 && (p1.y - 80.0).abs() < 1e-9 && (p1.z + 44.0).abs() < 1e-9,
+            "span=pi/2 should end on +Y from centre, got {p1:?}"
+        );
+    }
+
+    #[test]
+    fn sweep_circle_rejects_x_axis_parallel_to_normal() {
+        let err = SweepCurve::Circle {
+            centre: [0.0, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            x_axis: Some([0.0, 0.0, -2.0]),
+            radius: 10.0,
+            start: 0.0,
+            span: FRAC_PI_2,
+        }
+        .to_curve_def()
+        .expect_err("parallel x_axis must error");
+        assert!(err.contains("parallel"));
     }
 }

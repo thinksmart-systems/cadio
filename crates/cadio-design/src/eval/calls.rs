@@ -798,6 +798,34 @@ impl EvalCtx<'_> {
                     knots,
                 })))
             }
+            "SweepCurve::arc_xy"
+            | "cadio_design::SweepCurve::arc_xy"
+            | "cadio_model::commands::SweepCurve::arc_xy" => {
+                check_arity(&fn_name, &args, 4, span, self.source)?;
+                let centre = expect_vec3(&args[0], c.args[0].span(), self.source)?;
+                let radius = expect_scalar(&args[1], c.args[1].span(), self.source)?;
+                let start = expect_scalar(&args[2], c.args[2].span(), self.source)?;
+                let span_val = expect_scalar(&args[3], c.args[3].span(), self.source)?;
+                let active_loop = self.active_loop();
+                let normal = [
+                    TrackedScalar::implicit(0.0, "arc_xy normal x", line, active_loop),
+                    TrackedScalar::implicit(0.0, "arc_xy normal y", line, active_loop),
+                    TrackedScalar::implicit(1.0, "arc_xy normal z", line, active_loop),
+                ];
+                let x_axis = [
+                    TrackedScalar::implicit(1.0, "arc_xy x_axis x", line, active_loop),
+                    TrackedScalar::implicit(0.0, "arc_xy x_axis y", line, active_loop),
+                    TrackedScalar::implicit(0.0, "arc_xy x_axis z", line, active_loop),
+                ];
+                Ok(Value::SweepCurve(Box::new(TrackedSweepCurve::Circle {
+                    centre,
+                    normal,
+                    x_axis: Some(x_axis),
+                    radius,
+                    start,
+                    span: span_val,
+                })))
+            }
             "SweepPath::Text" | "cadio_model::commands::SweepPath::Text" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
                 let text = expect_str(&args[0], c.args[0].span(), self.source)?;

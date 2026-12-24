@@ -791,6 +791,10 @@ impl EvalCtx<'_> {
                     .get("normal")
                     .ok_or_else(|| self.source.err(span, "SweepCurve::Circle missing `normal`"))?;
                 let normal = expect_vec3(n_val, *n_span, self.source)?;
+                let x_axis = match field_vals.get("x_axis") {
+                    Some((v, fspan)) => expect_opt_vec3(v, *fspan, self.source)?,
+                    None => None,
+                };
                 let (r_val, r_span) = field_vals
                     .get("radius")
                     .ok_or_else(|| self.source.err(span, "SweepCurve::Circle missing `radius`"))?;
@@ -816,6 +820,7 @@ impl EvalCtx<'_> {
                 Ok(Value::SweepCurve(Box::new(TrackedSweepCurve::Circle {
                     centre,
                     normal,
+                    x_axis,
                     radius,
                     start,
                     span: span_val,

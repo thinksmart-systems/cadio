@@ -549,6 +549,7 @@ fn hollow_pipes_and_torus_tube_evaluate_via_fluent_builder_dsl_and_lift() {
     let spine = SweepCurve::Circle {
         centre: [0.0, 0.0, 0.0],
         normal: [0.0, 0.0, 1.0],
+        x_axis: None,
         radius: 20.0,
         start: 0.0,
         span: std::f64::consts::FRAC_PI_2,
@@ -647,4 +648,58 @@ pub fn header_part() -> Part {
     );
     let re_eval = eval_rust_dsl(&lifted.source).expect("re-eval lifted torus_tube");
     assert_eq!(re_eval.document.program[0].params["inner_radius"], 6.5);
+}
+
+#[test]
+fn sweep_curve_arc_xy_starts_at_positive_x_in_rust_and_dsl() {
+    use cadio_design::SweepCurveExt;
+    use std::f64::consts::FRAC_PI_2;
+
+    let arc = SweepCurve::arc_xy([0.0, 0.0, -44.0], 78.0, 0.0, FRAC_PI_2);
+    let def = arc.to_curve_def().expect("arc_xy to CurveDef");
+    let start_pt = def.point_at(0.0);
+    let end_pt = def.point_at(1.0);
+    assert!((start_pt.x - 78.0).abs() < 1e-9 && start_pt.y.abs() < 1e-9);
+    assert!(end_pt.x.abs() < 1e-9 && (end_pt.y - 78.0).abs() < 1e-9);
+
+    let source = r#"use cadio_design::prelude::*;
+
+pub fn arc_pipe() -> Part {
+    Part::new("arc_pipe").sweep(
+        "pipe",
+        Profile::annulus(5.6.mm(), 4.2.mm()),
+        SweepCurve::arc_xy([0.0, 0.0, 0.0], 78.0, 0.0, 90.0_f64.to_radians()),
+    )
+}
+"#;
+    let evaluated = eval_rust_dsl(source).expect("eval arc_xy DSL");
+    let spine: SweepCurve =
+        serde_json::from_value(evaluated.document.program[0].params["spine"].clone())
+            .expect("deserialize spine");
+    let eval_def = spine.to_curve_def().expect("DSL spine to CurveDef");
+    let dsl_start = eval_def.point_at(0.0);
+    assert!(
+        (dsl_start.x - 78.0).abs() < 1e-9 && dsl_start.y.abs() < 1e-9,
+        "DSL arc_xy start should be at +X (78, 0, 0), got {dsl_start:?}"
+    );
+
+    let lifted_part = Part::new("arc_lift")
+        .sketch(
+            "prof",
+            Sketch::xy()
+                .closed_loop([[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]])
+                .extrude(0.5, 0.5),
+        )
+        .sweep("pipe", "prof", arc);
+    let lift_doc = lifted_part
+        .try_program(Unit::Millimetre)
+        .expect("arc_lift program");
+    let lifted = lift_document(&lift_doc);
+    assert!(lifted.is_complete(), "unlifted: {:?}", lifted.unlifted);
+    assert!(lifted.source.contains("x_axis: Some("));
+    let re_eval = eval_rust_dsl(&lifted.source).expect("re-eval lifted arc_xy");
+    assert_eq!(
+        re_eval.document.program[1].params["spine"],
+        lift_doc.program[1].params["spine"]
+    );
 }
