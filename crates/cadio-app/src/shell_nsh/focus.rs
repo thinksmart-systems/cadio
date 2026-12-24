@@ -299,20 +299,22 @@ fn mode_tab(
             }
         })
         .child(
-            text(label)
-                .text_size(px(t.text_caption))
-                .font_weight(if selected {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(move || {
-                    if selected {
-                        crate::theme::nsh::foreground()
+            view().pointer_events(nsh_core::PointerEvents::None).child(
+                text(label)
+                    .text_size(px(t.text_caption))
+                    .font_weight(if selected {
+                        FontWeight::MEDIUM
                     } else {
-                        crate::theme::nsh::dim()
-                    }
-                }),
+                        FontWeight::NORMAL
+                    })
+                    .text_color(move || {
+                        if selected {
+                            crate::theme::nsh::foreground()
+                        } else {
+                            crate::theme::nsh::dim()
+                        }
+                    }),
+            ),
         );
     named(
         w,
@@ -365,16 +367,18 @@ pub(super) fn parameters_toggle(w: Window) -> View {
             }
         })
         .child(
-            text("Parameters")
-                .text_size(px(t.text_caption))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if open.get() {
-                        crate::theme::nsh::accent_ink()
-                    } else {
-                        crate::theme::nsh::foreground()
-                    }
-                }),
+            view().pointer_events(nsh_core::PointerEvents::None).child(
+                text("Parameters")
+                    .text_size(px(t.text_caption))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || {
+                        if open.get() {
+                            crate::theme::nsh::accent_ink()
+                        } else {
+                            crate::theme::nsh::foreground()
+                        }
+                    }),
+            ),
         );
     named(
         w,
@@ -513,13 +517,64 @@ pub(super) fn parameters_drawer(w: Window) -> View {
         ))
 }
 
+/// Fillet overflow/chordal mode buttons shared by the Inspector and Focus Task Card Options.
+pub(super) fn fillet_mode_buttons(w: Window) -> View {
+    let fillet = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            s.task
+                .as_ref()
+                .filter(|task| task.command == "doc.fillet")
+                .map(|task| task.params.clone())
+        })
+    });
+    view().child(dynamic(move || {
+        let Some(base) = fillet.get() else {
+            return view();
+        };
+        let mut chordal = base.clone();
+        chordal["radius"] = json!(0);
+        chordal["chordal_width"] = json!(1.0);
+        if let Some(map) = chordal.as_object_mut() {
+            map.remove("overflow_mode");
+        }
+        let mut trim = base;
+        if let Some(map) = trim.as_object_mut() {
+            map.remove("chordal_width");
+        }
+        trim["overflow_mode"] = json!("trim_at_keep_edge");
+        if trim["radius"].as_f64().unwrap_or(0.) <= 0. {
+            trim["radius"] = json!(1.);
+        }
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .child(super::controls::button(
+                w,
+                "task:fillet:mode:chordal",
+                "Chordal",
+                "ui.task",
+                json!({"command":"doc.fillet","params":chordal}),
+            ))
+            .child(super::controls::button(
+                w,
+                "task:fillet:mode:trim_at_keep_edge",
+                "Trim at keep edge",
+                "ui.task",
+                json!({"command":"doc.fillet","params":trim}),
+            ))
+    }))
+}
+
 /// Top-right floating `264px` Swiss Task Card for active Focus Mode operations
 /// (`Extrude`, `Offset`, `Fillet`, `Chamfer`, `Shell`, `Measure`, etc.).
 pub(super) fn task_card(w: Window) -> View {
     let t = w.colors();
     let card_h = computed(move || {
         w.changed.get();
-        w.read(|s| (s.session().view().viewport().height * 0.58).clamp(340.0, 500.0))
+        w.read(|s| (s.session().view().viewport().height * 0.45).clamp(250.0, 400.0))
     });
     let close_parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.focus:task_card:close",

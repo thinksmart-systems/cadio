@@ -225,6 +225,7 @@ pub(super) fn app_bar(w: Window) -> View {
                     .top(px(0.))
                     .h(px(t.app_bar_height))
                     .left(move || px(w.read(|s| s.window_width) * 0.5 - 52.0))
+                    .z_index(2)
                     .flex()
                     .flex_row()
                     .items_center()

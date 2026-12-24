@@ -676,64 +676,26 @@ pub(super) fn properties(w: Window) -> View {
                             .text_size(px(t.text_lead)),
                     );
                 }
-                if w.read(|s| {
+                let has_preview = w.read(|s| {
                     s.task.as_ref().is_some_and(|task| {
                         crate::typed_tasks::preview_tone(&task.command, &task.params).is_some()
                     })
-                }) {
-                    panel = panel.child(button(
-                        w,
-                        "task:preview",
-                        "Toggle preview",
-                        "ui.task_preview",
-                        json!({}),
-                    ));
+                });
+                if !in_focus {
+                    if has_preview {
+                        panel = panel.child(button(
+                            w,
+                            "task:preview",
+                            "Toggle preview",
+                            "ui.task_preview",
+                            json!({}),
+                        ));
+                    }
+                    if id == "doc.fillet" {
+                        panel = panel.child(super::focus::fillet_mode_buttons(w));
+                    }
                 }
-                if id == "doc.fillet" {
-                    let fillet = computed(move || {
-                        w.changed.get();
-                        w.read(|s| {
-                            s.task
-                                .as_ref()
-                                .filter(|task| task.command == "doc.fillet")
-                                .map(|task| task.params.clone())
-                        })
-                    });
-                    panel = panel.child(dynamic(move || {
-                        let Some(base) = fillet.get() else {
-                            return view();
-                        };
-                        let mut chordal = base.clone();
-                        chordal["radius"] = json!(0);
-                        chordal["chordal_width"] = json!(1.0);
-                        if let Some(map) = chordal.as_object_mut() {
-                            map.remove("overflow_mode");
-                        }
-                        let mut trim = base;
-                        if let Some(map) = trim.as_object_mut() {
-                            map.remove("chordal_width");
-                        }
-                        trim["overflow_mode"] = json!("trim_at_keep_edge");
-                        if trim["radius"].as_f64().unwrap_or(0.) <= 0. {
-                            trim["radius"] = json!(1.);
-                        }
-                        row()
-                            .child(button(
-                                w,
-                                "task:fillet:mode:chordal",
-                                "Chordal",
-                                "ui.task",
-                                json!({"command":"doc.fillet","params":chordal}),
-                            ))
-                            .child(button(
-                                w,
-                                "task:fillet:mode:trim_at_keep_edge",
-                                "Trim at keep edge",
-                                "ui.task",
-                                json!({"command":"doc.fillet","params":trim}),
-                            ))
-                    }));
-                }
+                let mut secondary_fields = Vec::new();
                 for f in fields {
                     let key = f.key;
                     if matches!(
@@ -801,7 +763,49 @@ pub(super) fn properties(w: Window) -> View {
                         panel = panel.child(ui::task_number_field(w, key, f.label, integer, row));
                         continue;
                     }
-                    panel = panel.child(ui::task_text_field(w, key, f.label));
+                    if in_focus {
+                        secondary_fields.push((key, f.label));
+                    } else {
+                        panel = panel.child(ui::task_text_field(w, key, f.label));
+                    }
+                }
+                if in_focus && (has_preview || id == "doc.fillet" || !secondary_fields.is_empty()) {
+                    let show_options = signal(false);
+                    let is_fillet = id == "doc.fillet";
+                    panel = panel.child(dynamic(move || {
+                        let open = show_options.get();
+                        let mut box_col = col().gap(px(4.)).child(
+                            local_button(
+                                w,
+                                "focus:task:options",
+                                if open { "▾ Options" } else { "▸ Options" },
+                                move || show_options.set(!open),
+                            )
+                            .bg(AdaptiveColor::TRANSPARENT),
+                        );
+                        if open {
+                            if has_preview {
+                                box_col = box_col.child(button(
+                                    w,
+                                    "task:preview",
+                                    "Toggle preview",
+                                    "ui.task_preview",
+                                    json!({}),
+                                ));
+                            }
+                            if is_fillet {
+                                box_col = box_col.child(super::focus::fillet_mode_buttons(w));
+                            }
+                            for (key, label) in &secondary_fields {
+                                box_col = box_col.child(ui::task_text_field(
+                                    w,
+                                    key.clone(),
+                                    label.clone(),
+                                ));
+                            }
+                        }
+                        box_col
+                    }));
                 }
                 panel = panel.child(ui::task_feedback_slot(w, id)).child(
                     row()

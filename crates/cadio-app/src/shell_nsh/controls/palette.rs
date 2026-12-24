@@ -189,12 +189,21 @@ pub(super) fn render(w: Window) -> View {
                         let label = item.label;
                         let disabled = item.disabled_reason.is_some();
                         let meta = item.shortcut.or(item.group).unwrap_or_default();
+                        let accessible_label = if meta.is_empty() {
+                            label.clone()
+                        } else {
+                            format!("{label} {meta}")
+                        };
                         let params = json!({"command": id});
                         let parts = use_button_parts(
-                            ButtonPartsConfig::new(format!("cadio.palette:{id}"), label.clone(), {
-                                let params = params.clone();
-                                move || w.run("ui.palette_run", params.clone())
-                            })
+                            ButtonPartsConfig::new(
+                                format!("cadio.palette:{id}"),
+                                accessible_label,
+                                {
+                                    let params = params.clone();
+                                    move || w.run("ui.palette_run", params.clone())
+                                },
+                            )
                             .disabled_fn(move || disabled),
                         );
                         let item_row = row()

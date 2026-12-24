@@ -641,10 +641,7 @@ fn nav(w: Window) -> View {
                 s.panels().explode,
                 v.explode(),
                 s.previewed_task(),
-                (
-                    s.focus_mode(),
-                    s.task.is_some() || s.typed.active().is_some(),
-                ),
+                s.focus_mode(),
                 s.mode() == crate::workspace::Mode::Model
                     && s.task.is_none()
                     && s.typed.active().is_none()
@@ -675,7 +672,7 @@ fn nav(w: Window) -> View {
             explode,
             factor,
             preview,
-            (focus_mode, focus_task_active),
+            focus_mode,
             bore,
         ) = states.get();
         if preview.is_some() {
@@ -717,13 +714,6 @@ fn nav(w: Window) -> View {
                 ));
         }
         if focus_mode {
-            if focus_task_active && let Some(model) = suggestions.get() {
-                let (_, width) = context.get();
-                return view()
-                    .pb(px(66.))
-                    .pointer_events(nsh_core::PointerEvents::BoxNone)
-                    .child(actions::bar(w, model, width));
-            }
             return view().pointer_events(nsh_core::PointerEvents::None);
         }
         let ortho = projection == cadio_viewer::Projection::Orthographic;

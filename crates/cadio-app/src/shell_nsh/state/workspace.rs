@@ -5,9 +5,9 @@ impl Workbench {
     pub(in crate::shell_nsh) fn close_focus_popovers(&mut self) {
         self.ribbon_menu = None;
         self.share_open = false;
-        self.switcher = false;
         self.palette = false;
         if self.workspace.focus {
+            self.switcher = false;
             self.workspace.focus_parameters = false;
         }
     }

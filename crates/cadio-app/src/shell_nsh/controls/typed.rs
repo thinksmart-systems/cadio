@@ -56,9 +56,10 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             "chamfer" => "Chamfer",
             _ => label,
         };
-        let mut rows = col()
-            .gap(px(4.))
-            .child(text(label).text_color(crate::theme::nsh::foreground));
+        let mut rows = col().gap(px(4.));
+        if !w.read(Workbench::focus_mode) {
+            rows = rows.child(text(label).text_color(crate::theme::nsh::foreground));
+        }
         let modes = mode_choices(id);
         if !modes.is_empty() {
             let mut choices = row().gap(px(2.));
@@ -321,7 +322,7 @@ fn mate_preview_buttons(w: Window) -> View {
     col()
         .child(dynamic(move || {
             let items = mates.get();
-            if items.is_empty() {
+            if w.read(Workbench::focus_mode) || items.is_empty() {
                 return view();
             }
             let t = w.colors();

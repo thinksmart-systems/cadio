@@ -554,18 +554,17 @@ fn focus_adaptive_rail_shortcuts_dispatch_contextual_actions() {
     a.frame();
 
     assert!(a.keyboard_chord("c"));
-    assert_eq!(
-        a.handle("context:action:apply").command.as_deref(),
-        Some("ui.begin_chamfer"),
-        "`c` with edge selected in Focus mode must start Chamfer, not cylinder"
+    assert!(
+        a.handle("task:chamfer").width > 0.0,
+        "`c` with edge selected in Focus mode must open Chamfer in Focus Task Card"
     );
     assert!(a.state.borrow().session().pending().is_none());
 
-    // Escape chamfer, then press `f` -> Fillet task.
+    // Escape chamfer, then press `f` -> Fillet task in Focus Task Card.
     a.call("ui.escape", json!({})).unwrap();
     assert!(a.keyboard_chord("f"));
     assert_eq!(
-        a.handle("context:action:apply").command.as_deref(),
+        a.handle("task:commit").command.as_deref(),
         Some("ui.task_commit"),
         "`f` with edge selected in Focus mode must start Fillet task, not view.fit"
     );
@@ -575,9 +574,8 @@ fn focus_adaptive_rail_shortcuts_dispatch_contextual_actions() {
     a.call("select.face", json!({"entity": id, "index": 0}))
         .unwrap();
     assert!(a.keyboard_chord("e"));
-    assert_eq!(
-        a.handle("context:action:apply").command.as_deref(),
-        Some("ui.begin_push_pull"),
-        "`e` with face selected in Focus mode must start Push/Pull"
+    assert!(
+        a.handle("task:push_pull").width > 0.0,
+        "`e` with face selected in Focus mode must open Push/Pull in Focus Task Card"
     );
 }
