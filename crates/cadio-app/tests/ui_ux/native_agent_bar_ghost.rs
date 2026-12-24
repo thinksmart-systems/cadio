@@ -187,8 +187,8 @@ fn ghost_preview_accept_is_atomic_single_undo_and_reject_has_zero_side_effects()
         assert!(a.has("agent_bar:patch_accept"));
         assert!(a.has("agent_bar:patch_reject"));
         assert!(a.has("agent_bar:patch_refine"));
-        assert!(a.text_count("+1 added") > 0);
-        assert!(a.text_count("0 clashes · 1 undo") > 0);
+        assert!(a.text_count("+1 ADDED") > 0);
+        assert!(a.text_count("0 CLASHES · 1 UNDO") > 0);
 
         // Refine keeps Ghost Preview open and switches composer into refine mode.
         a.click("agent_bar:patch_refine");

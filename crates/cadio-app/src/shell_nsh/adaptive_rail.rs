@@ -162,7 +162,7 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
                 },
                 RailAction {
                     key: "ask_agent",
-                    label: "Ask Agent",
+                    label: "Agent Edit",
                     shortcut: agent_shortcut(),
                     command: "ui.toggle_agent",
                     params: json!({}),
@@ -240,7 +240,7 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
                 },
                 RailAction {
                     key: "ask_agent",
-                    label: "Ask Agent",
+                    label: "Agent Edit",
                     shortcut: agent_shortcut(),
                     command: "ui.toggle_agent",
                     params: json!({}),
@@ -294,7 +294,7 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
                 },
                 RailAction {
                     key: "ask_agent",
-                    label: "Ask Agent",
+                    label: "Agent Edit",
                     shortcut: agent_shortcut(),
                     command: "ui.toggle_agent",
                     params: json!({}),
@@ -696,12 +696,9 @@ pub(super) fn measurement_strip(w: Window) -> View {
                         .items_center()
                         .gap(px(8.))
                         .flex_shrink_0()
-                        .child(
-                            view()
-                                .w(ely_nsh_base::tokens::stroke::HAIRLINE)
-                                .h(px(12.))
-                                .bg(crate::theme::nsh::border),
-                        )
+                        .child(view().h(px(14.)).child(
+                            ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical),
+                        ))
                         .child(
                             text(hint)
                                 .font_family("monospace")

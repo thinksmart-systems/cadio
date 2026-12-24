@@ -61,7 +61,7 @@ impl SharePreset {
         match self {
             Self::TurntableGif => "↻",
             Self::MotionSweepGif => "⇄",
-            Self::SectionCutawayGif => "✂",
+            Self::SectionCutawayGif => "◫",
             Self::StudioRtStillPng => "◎",
         }
     }

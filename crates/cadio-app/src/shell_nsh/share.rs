@@ -22,7 +22,8 @@ use std::sync::{
 static NEXT_SHARE_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
 use ely_nsh_base::{
-    BadgeVariant, ButtonVariant, ProgressBarVariant, Size, badge, button, progress_bar,
+    BadgeVariant, ButtonVariant, PanelVariant, ProgressBarVariant, Size, ToggleButtonVariant,
+    badge, button, divider, panel, progress_bar, toggle_button,
     tokens::{radius, space, stroke, text as ely_text},
 };
 use nsh_core::{
@@ -154,47 +155,59 @@ pub(super) fn trigger(w: Window) -> View {
         },
     ));
     let focus_mode = w.read(super::state::Workbench::focus_mode);
-    let body = row()
-        .h(px(if focus_mode { 26. } else { t.control_height }))
-        .px(px(8.))
-        .gap(px(4.))
-        .flex_shrink_0()
-        .rounded(radius::NONE)
-        .border(stroke::HAIRLINE)
-        .border_color(move || {
-            if is_open() {
-                crate::theme::nsh::accent()
-            } else {
-                crate::theme::nsh::border()
-            }
-        })
-        .bg(move || {
-            if is_open() {
-                crate::theme::nsh::accent_soft()
-            } else {
-                crate::theme::nsh::card()
-            }
-        })
-        .hover(|s| s.bg(crate::theme::nsh::secondary))
-        .cursor(Cursor::Pointer)
-        .child(text("↗").text_size(px(t.text_caption)).text_color(move || {
-            if is_open() {
-                crate::theme::nsh::accent_ink()
-            } else {
-                crate::theme::nsh::foreground()
-            }
-        }))
-        .child(
-            text("Share")
-                .text_size(px(t.text_caption))
-                .text_color(move || {
-                    if is_open() {
-                        crate::theme::nsh::accent_ink()
-                    } else {
-                        crate::theme::nsh::foreground()
-                    }
-                }),
-        );
+    let body = if focus_mode {
+        view().flex_shrink_0().cursor(Cursor::Pointer).child(
+            view().pointer_events(nsh_core::PointerEvents::None).child(
+                toggle_button()
+                    .label("↗ Share")
+                    .pressed(is_open)
+                    .variant(ToggleButtonVariant::Accent)
+                    .size(Size::Small),
+            ),
+        )
+    } else {
+        row()
+            .h(px(t.control_height))
+            .px(px(8.))
+            .gap(px(4.))
+            .flex_shrink_0()
+            .rounded(radius::NONE)
+            .border(stroke::HAIRLINE)
+            .border_color(move || {
+                if is_open() {
+                    crate::theme::nsh::accent()
+                } else {
+                    crate::theme::nsh::border()
+                }
+            })
+            .bg(move || {
+                if is_open() {
+                    crate::theme::nsh::accent_soft()
+                } else {
+                    crate::theme::nsh::card()
+                }
+            })
+            .hover(|s| s.bg(crate::theme::nsh::secondary))
+            .cursor(Cursor::Pointer)
+            .child(text("↗").text_size(px(t.text_caption)).text_color(move || {
+                if is_open() {
+                    crate::theme::nsh::accent_ink()
+                } else {
+                    crate::theme::nsh::foreground()
+                }
+            }))
+            .child(
+                text("Share")
+                    .text_size(px(t.text_caption))
+                    .text_color(move || {
+                        if is_open() {
+                            crate::theme::nsh::accent_ink()
+                        } else {
+                            crate::theme::nsh::foreground()
+                        }
+                    }),
+            )
+    };
     named(
         w,
         "appbar:share".to_owned(),
@@ -243,31 +256,6 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
                 .unwrap_or(((win_w - popover_w - 12.0).max(8.0), t.app_bar_height + 4.0))
         });
 
-        let header = row()
-            .w_full()
-            .justify_between()
-            .px(space::S3)
-            .py(space::S2)
-            .border_b(stroke::HAIRLINE)
-            .border_color(crate::theme::nsh::border)
-            .child(
-                row()
-                    .gap(space::S2)
-                    .child(view().size(px(5.)).bg(crate::theme::nsh::accent))
-                    .child(
-                        text("SHARE VISUAL SHOWCASE")
-                            .font_family(ely_text::MICRO.font)
-                            .text_size(px(t.text_micro))
-                            .text_color(crate::theme::nsh::dim),
-                    ),
-            )
-            .child(
-                badge()
-                    .label("OFFSCREEN")
-                    .variant(BadgeVariant::Outline)
-                    .size(Size::Small),
-            );
-
         let mut list = col().w_full();
         for item in rows {
             list = list.child(preset_row_view(w, item, render_state, active_job_id));
@@ -277,19 +265,25 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
         let footer = footer_section(w);
 
         let card = popover.bind_content(
-            col()
+            view()
                 .absolute()
                 .left(px(x))
                 .top(px(y))
                 .w(px(popover_w))
-                .rounded(radius::NONE)
-                .border(stroke::HAIRLINE)
-                .border_color(crate::theme::nsh::border)
-                .bg(crate::theme::nsh::card)
-                .child(header)
-                .child(list)
-                .child(activity)
-                .child(footer),
+                .child(
+                    panel()
+                        .title("SHARE VISUAL SHOWCASE")
+                        .meta("OFFSCREEN")
+                        .variant(PanelVariant::Ruled)
+                        .child(
+                            col()
+                                .w_full()
+                                .child(list)
+                                .child(activity)
+                                .child(divider())
+                                .child(footer),
+                        ),
+                ),
         );
 
         view()
@@ -442,7 +436,7 @@ fn footer_section(w: Window) -> View {
     let t = w.colors();
     let export_link_parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.share:route_export",
-        "Need STEP, 3MF, or STL? Use Export",
+        "CAD / Fabrication (STEP, 3MF, STL) → Export",
         move || {
             w.workbench_event(|s| {
                 s.share_open = false;
@@ -463,7 +457,7 @@ fn footer_section(w: Window) -> View {
                 .py(px(2.))
                 .hover(|s| s.bg(crate::theme::nsh::muted))
                 .child(
-                    text("Need STEP, 3MF, or STL? Use Export →")
+                    text("CAD / Fabrication (STEP, 3MF, STL) → Export")
                         .font_family(ely_text::MICRO.font)
                         .text_size(px(t.text_micro))
                         .text_color(crate::theme::nsh::accent),
@@ -472,11 +466,8 @@ fn footer_section(w: Window) -> View {
     );
     col()
         .w_full()
-        .px(space::S3)
-        .py(space::S2)
+        .py(space::S1)
         .gap(px(4.))
-        .border_t(stroke::HAIRLINE)
-        .border_color(crate::theme::nsh::border)
         .bg(crate::theme::nsh::card)
         .child(
             text("Renders in background · Document untouched")

@@ -226,7 +226,6 @@ fn mode_tab(
     selected: bool,
     width: f32,
 ) -> View {
-    let t = w.colors();
     let params = json!({"name": name});
     let parts = use_button_parts(ButtonPartsConfig::new(
         format!("cadio.{name}"),
@@ -245,35 +244,16 @@ fn mode_tab(
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .w(px(width))
-        .h(px(t.app_bar_height - 1.))
-        .pt(px(2.))
-        .rounded(ely_nsh_base::tokens::radius::NONE)
-        .border_b(px(2.))
-        .bg(crate::theme::nsh::card)
-        .border_color(move || {
-            if selected {
-                crate::theme::nsh::accent()
-            } else {
-                crate::theme::nsh::card()
-            }
-        })
-        .hover(move |v| v.bg(crate::theme::nsh::secondary))
+        .min_w(px(width))
+        .cursor(Cursor::Pointer)
         .child(
-            text(label)
-                .text_size(px(crate::theme::type_scale::PANEL_TITLE))
-                .text_color(move || {
-                    if selected {
-                        crate::theme::nsh::foreground()
-                    } else {
-                        crate::theme::nsh::dim()
-                    }
-                })
-                .font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                }),
+            view().pointer_events(nsh_core::PointerEvents::None).child(
+                ely_nsh_base::tab()
+                    .label(label)
+                    .selected(selected)
+                    .variant(ely_nsh_base::TabVariant::Underline)
+                    .size(ely_nsh_base::Size::Small),
+            ),
         );
     named(
         w,
@@ -284,10 +264,8 @@ fn mode_tab(
     )
 }
 
-/// Top-right `0px` `Parameters` toggle button in Focus mode (`26px` hairline Swiss button,
-/// subtle `accent_soft` blush tint when active).
+/// Top-right `ely_nsh_base::toggle_button` for `Parameters` in Focus mode.
 pub(super) fn parameters_toggle(w: Window) -> View {
-    let t = w.colors();
     let open = computed(move || {
         w.changed.get();
         w.read(Workbench::focus_parameters_open)
@@ -303,44 +281,15 @@ pub(super) fn parameters_toggle(w: Window) -> View {
             Ok(())
         },
     ));
-    let body = view()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .h(px(26.))
-        .px(px(10.))
-        .rounded(ely_nsh_base::tokens::radius::NONE)
-        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-        .border_color(move || {
-            if open.get() {
-                crate::theme::nsh::accent()
-            } else {
-                crate::theme::nsh::border()
-            }
-        })
-        .bg(move || {
-            if open.get() {
-                crate::theme::nsh::accent_soft()
-            } else {
-                crate::theme::nsh::card()
-            }
-        })
-        .hover(move |v| v.bg(crate::theme::nsh::secondary))
-        .cursor(Cursor::Pointer)
-        .child(
-            text("Parameters")
-                .text_size(px(t.text_caption))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if open.get() {
-                        crate::theme::nsh::accent_ink()
-                    } else {
-                        crate::theme::nsh::foreground()
-                    }
-                }),
-        );
+    let body = view().flex_shrink_0().cursor(Cursor::Pointer).child(
+        view().pointer_events(nsh_core::PointerEvents::None).child(
+            ely_nsh_base::toggle_button()
+                .label("Parameters")
+                .pressed(move || open.get())
+                .variant(ely_nsh_base::ToggleButtonVariant::Accent)
+                .size(ely_nsh_base::Size::Small),
+        ),
+    );
     named(
         w,
         "workspace:parameters".into(),
@@ -386,23 +335,63 @@ pub(super) fn parameters_drawer(w: Window) -> View {
         Some("system.press".into()),
         Some(json!({"name": "focus:parameters:close"})),
         close_parts.bind_trigger(
-            view()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .w(px(22.))
-                .h(px(22.))
-                .rounded(ely_nsh_base::tokens::radius::NONE)
-                .hover(|v| v.bg(crate::theme::nsh::secondary))
-                .cursor(Cursor::Pointer)
-                .child(
-                    text("×")
-                        .text_size(px(t.text_lead))
-                        .text_color(crate::theme::nsh::dim),
+            view().flex_shrink_0().cursor(Cursor::Pointer).child(
+                view().pointer_events(nsh_core::PointerEvents::None).child(
+                    ely_nsh_base::icon_button()
+                        .variant(ely_nsh_base::IconButtonVariant::Close)
+                        .label("Close parameters")
+                        .size(ely_nsh_base::Size::Small),
                 ),
+            ),
         ),
     );
+
+    let drawer_body = scroll()
+        .max_h(move || px((snapshot.get().4 - 64.0).max(160.0)))
+        .min_h(px(0.))
+        .child(dynamic(move || {
+            let (_, _, sync_file, rows, _) = snapshot.get();
+            let mut list = view().flex().flex_col();
+            let source_label = sync_file.unwrap_or_else(|| "SESSION".to_owned());
+            list = list
+                .child(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .pb(px(6.))
+                        .child(
+                            ely_nsh_base::status_dot()
+                                .label("SYNC")
+                                .variant(ely_nsh_base::StatusDotVariant::Online)
+                                .size(ely_nsh_base::Size::Small),
+                        )
+                        .child(
+                            text(source_label)
+                                .truncate()
+                                .min_w_0()
+                                .font_family("monospace")
+                                .text_size(px(t.text_micro))
+                                .text_color(crate::theme::nsh::muted_foreground),
+                        ),
+                )
+                .child(ely_nsh_base::divider());
+            if rows.is_empty() {
+                return list.child(
+                    view().p(px(10.)).child(
+                        text("No declared #[param] parameters in this document.")
+                            .text_size(px(t.text_caption))
+                            .text_color(crate::theme::nsh::dim),
+                    ),
+                );
+            }
+            let count = rows.len();
+            for (idx, row) in rows.into_iter().enumerate() {
+                list = list.child(parameter_row(w, row, idx == 0, idx + 1 == count));
+            }
+            list
+        }));
 
     view()
         .absolute()
@@ -415,97 +404,16 @@ pub(super) fn parameters_drawer(w: Window) -> View {
             w,
             "focus:parameters_drawer",
             view()
-                .flex()
-                .flex_col()
+                .relative()
                 .w_full()
-                .max_h(move || px(snapshot.get().4))
-                .rounded(ely_nsh_base::tokens::radius::NONE)
-                .bg(crate::theme::nsh::card)
-                .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-                .border_color(crate::theme::nsh::border)
                 .child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .px(px(12.))
-                        .py(px(8.))
-                        .border_b(ely_nsh_base::tokens::stroke::HAIRLINE)
-                        .border_color(crate::theme::nsh::border)
-                        .child(
-                            view()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.))
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .child(
-                                    text("PARAMETERS")
-                                        .flex_shrink_0()
-                                        .text_size(px(crate::theme::type_scale::PANEL_TITLE))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(crate::theme::nsh::foreground),
-                                )
-                                .child(dynamic(move || {
-                                    let (_, _, sync_file, _, _) = snapshot.get();
-                                    if let Some(file) = sync_file {
-                                        view()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .child(
-                                                view()
-                                                    .w(px(5.))
-                                                    .h(px(5.))
-                                                    .flex_shrink_0()
-                                                    .rounded(ely_nsh_base::tokens::radius::NONE)
-                                                    .bg(crate::theme::nsh::ok),
-                                            )
-                                            .child(
-                                                text(file)
-                                                    .truncate()
-                                                    .min_w_0()
-                                                    .font_family("monospace")
-                                                    .text_size(px(t.text_micro))
-                                                    .text_color(
-                                                        crate::theme::nsh::muted_foreground,
-                                                    ),
-                                            )
-                                    } else {
-                                        view().child(
-                                            text("SESSION")
-                                                .font_family("monospace")
-                                                .text_size(px(t.text_micro))
-                                                .text_color(crate::theme::nsh::dim),
-                                        )
-                                    }
-                                })),
-                        )
-                        .child(close_btn),
+                    ely_nsh_base::panel()
+                        .title("PARAMETERS")
+                        .meta("")
+                        .variant(ely_nsh_base::PanelVariant::Ruled)
+                        .child(drawer_body),
                 )
-                .child(scroll().min_h(px(0.)).child(dynamic(move || {
-                    let (_, _, _, rows, _) = snapshot.get();
-                    if rows.is_empty() {
-                        return view().p(px(14.)).child(
-                            text("No declared #[param] parameters in this document.")
-                                .text_size(px(t.text_caption))
-                                .text_color(crate::theme::nsh::dim),
-                        );
-                    }
-                    let count = rows.len();
-                    let mut list = view().flex().flex_col();
-                    for (idx, row) in rows.into_iter().enumerate() {
-                        list = list.child(parameter_row(w, row, idx == 0, idx + 1 == count));
-                    }
-                    list
-                }))),
+                .child(view().absolute().top(px(4.)).right(px(4.)).child(close_btn)),
         ))
 }
 
@@ -646,26 +554,16 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
                 .items_center()
                 .gap(px(6.))
                 .child(
-                    view()
-                        .px(px(5.))
-                        .py(px(2.))
-                        .rounded(ely_nsh_base::tokens::radius::NONE)
-                        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-                        .border_color(crate::theme::nsh::border)
-                        .bg(crate::theme::nsh::secondary)
-                        .child(
-                            text(badge.clone())
-                                .truncate()
-                                .font_family("monospace")
-                                .text_size(px(t.text_micro))
-                                .text_color(crate::theme::nsh::accent_ink),
-                        ),
+                    ely_nsh_base::badge()
+                        .label(badge.clone())
+                        .variant(ely_nsh_base::BadgeVariant::Outline)
+                        .size(ely_nsh_base::Size::Small),
                 )
                 .child(
-                    text("READ-ONLY")
-                        .font_family("monospace")
-                        .text_size(px(t.text_micro))
-                        .text_color(crate::theme::nsh::dim),
+                    ely_nsh_base::badge()
+                        .label("READ-ONLY")
+                        .variant(ely_nsh_base::BadgeVariant::Ink)
+                        .size(ely_nsh_base::Size::Small),
                 ),
         );
     }

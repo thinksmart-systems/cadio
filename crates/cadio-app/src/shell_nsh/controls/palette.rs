@@ -77,7 +77,7 @@ pub(super) fn render(w: Window) -> View {
             input()
                 .test_id("palette:query")
                 .value(move || query.get())
-                .placeholder("Find command or ask Alan (⌘K)")
+                .placeholder("Run command or agent edit (⌘K)")
                 .h(px(t.control_height))
                 .bg(crate::theme::nsh::secondary)
                 .text_color(crate::theme::nsh::foreground),
@@ -102,9 +102,9 @@ pub(super) fn render(w: Window) -> View {
                 )
             });
         let ask_label = if prompt_text.is_empty() {
-            "Ask Alan".to_owned()
+            "Run with Agent".to_owned()
         } else {
-            format!("Ask Alan: {prompt_text}")
+            format!("Run: {prompt_text}")
         };
         let mut bar_row = row().gap(px(6.)).items_center();
         if !busy {

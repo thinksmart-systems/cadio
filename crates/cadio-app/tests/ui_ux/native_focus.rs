@@ -19,6 +19,13 @@ fn default_launch_opens_in_focus_mode_with_swiss_chrome_and_working_press_contra
         "Auto button must not clutter Focus top bar"
     );
     assert!(a.has("agent_bar:resting"));
+    assert!(
+        a.has("compass:iso")
+            && a.has("compass:top")
+            && a.has("compass:front")
+            && a.has("compass:fit"),
+        "Focus view strip must preserve named compass handles for agent control"
+    );
 
     // Top-bar right cluster order: Commands -> Parameters -> Export -> Share -> Theme.
     let cmd = a.handle("appbar:palette");
@@ -34,6 +41,13 @@ fn default_launch_opens_in_focus_mode_with_swiss_chrome_and_working_press_contra
     assert!(a.has("agent_bar:expanded"));
     a.press("agent_bar:close").unwrap();
     assert!(a.has("agent_bar:resting"));
+    assert!(
+        a.has("compass:iso")
+            && a.has("compass:top")
+            && a.has("compass:front")
+            && a.has("compass:fit"),
+        "Focus view strip must preserve named compass handles for agent control"
+    );
 
     let share_open = a.press("appbar:share").unwrap();
     assert_eq!(share_open["open"], json!(true));

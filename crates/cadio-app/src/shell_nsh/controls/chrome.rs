@@ -133,7 +133,11 @@ pub(super) fn app_bar(w: Window) -> View {
                 .child(wordmark(w, 92.)),
         );
     let theme = || button(w, "appbar:theme", "Theme", "ui.toggle_theme", json!({}));
-    bar = bar.child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
+    bar = bar.child(
+        view()
+            .h(px(16.))
+            .child(ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical)),
+    );
     // Keep the workspaces anchored as tabs open, until the documents need
     // the space. The left group includes the host caption inset and wordmark.
     let tab_room = w.read(|s| s.window_width * 0.5) - 245. - insets.left.0;
@@ -261,9 +265,11 @@ pub(super) fn app_bar(w: Window) -> View {
             bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
         }
     }
-    bar = bar
-        .child(super::super::focus::mode_switch(w, true))
-        .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
+    bar = bar.child(super::super::focus::mode_switch(w, true)).child(
+        view()
+            .h(px(16.))
+            .child(ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical)),
+    );
     let show_top_bar_share = w.read(|s| s.window_width >= 760.);
     if show_top_bar_share {
         bar = bar
@@ -273,7 +279,11 @@ pub(super) fn app_bar(w: Window) -> View {
                 "appbar:topbar_export",
                 "Export ▾",
             ))
-            .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
+            .child(
+                view()
+                    .h(px(16.))
+                    .child(ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical)),
+            )
             .child(super::super::share::trigger(w));
     }
     bar.child(button(
@@ -286,7 +296,7 @@ pub(super) fn app_bar(w: Window) -> View {
     .child(button(
         w,
         "appbar:agent",
-        "✳   Agent",
+        "⌖   Agent",
         "ui.toggle_agent",
         json!({}),
     ))
@@ -300,7 +310,6 @@ pub(super) fn app_bar(w: Window) -> View {
 }
 
 fn focus_commands_button(w: Window) -> View {
-    let t = w.colors();
     let shortcut = if nsh_core::element::apple_keys() {
         "⌘K"
     } else {
@@ -312,26 +321,24 @@ fn focus_commands_button(w: Window) -> View {
         move || w.run("ui.palette", json!({})),
     ));
     let body = row()
-        .h(px(26.))
-        .px(px(9.))
-        .gap(px(6.))
+        .gap(px(4.))
         .flex_shrink_0()
-        .rounded(ely_nsh_base::tokens::radius::NONE)
-        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-        .border_color(crate::theme::nsh::border)
-        .bg(crate::theme::nsh::card)
-        .hover(move |v| v.bg(crate::theme::nsh::secondary))
         .cursor(Cursor::Pointer)
         .child(
-            text("Commands")
-                .text_size(px(t.text_caption))
-                .text_color(crate::theme::nsh::foreground),
+            view().pointer_events(nsh_core::PointerEvents::None).child(
+                ely_nsh_base::button()
+                    .label("Commands")
+                    .variant(ely_nsh_base::ButtonVariant::Outline)
+                    .size(ely_nsh_base::Size::Small),
+            ),
         )
         .child(
-            text(shortcut)
-                .font_family("monospace")
-                .text_size(px(t.text_micro))
-                .text_color(crate::theme::nsh::dim),
+            view().pointer_events(nsh_core::PointerEvents::None).child(
+                ely_nsh_base::kbd()
+                    .keys(vec![SharedString::from(shortcut)])
+                    .variant(ely_nsh_base::KbdVariant::Outline)
+                    .size(ely_nsh_base::Size::Small),
+            ),
         );
     named(
         w,
@@ -343,7 +350,6 @@ fn focus_commands_button(w: Window) -> View {
 }
 
 fn focus_export_button(w: Window) -> View {
-    let t = w.colors();
     let open = computed(move || {
         w.changed.get();
         w.read(|s| s.ribbon_menu == Some(crate::ribbon::RibbonMenu::Export))
@@ -359,39 +365,15 @@ fn focus_export_button(w: Window) -> View {
             Ok(())
         },
     ));
-    let body = row()
-        .h(px(26.))
-        .px(px(10.))
-        .flex_shrink_0()
-        .rounded(ely_nsh_base::tokens::radius::NONE)
-        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-        .border_color(move || {
-            if open.get() {
-                crate::theme::nsh::accent()
-            } else {
-                crate::theme::nsh::border()
-            }
-        })
-        .bg(move || {
-            if open.get() {
-                crate::theme::nsh::accent_soft()
-            } else {
-                crate::theme::nsh::card()
-            }
-        })
-        .hover(move |v| v.bg(crate::theme::nsh::secondary))
-        .cursor(Cursor::Pointer)
-        .child(
-            text("Export")
-                .text_size(px(t.text_caption))
-                .text_color(move || {
-                    if open.get() {
-                        crate::theme::nsh::accent_ink()
-                    } else {
-                        crate::theme::nsh::foreground()
-                    }
-                }),
-        );
+    let body = view().flex_shrink_0().cursor(Cursor::Pointer).child(
+        view().pointer_events(nsh_core::PointerEvents::None).child(
+            ely_nsh_base::toggle_button()
+                .label("Export")
+                .pressed(move || open.get())
+                .variant(ely_nsh_base::ToggleButtonVariant::Accent)
+                .size(ely_nsh_base::Size::Small),
+        ),
+    );
     named(
         w,
         "appbar:topbar_export".into(),
@@ -415,12 +397,12 @@ fn focus_theme_button(w: Window) -> View {
         move || w.run("ui.toggle_theme", json!({})),
     ));
     let body = row()
-        .h(px(26.))
-        .w(px(28.))
+        .h(ely_nsh_base::tokens::size::CONTROL)
+        .w(ely_nsh_base::tokens::size::CONTROL)
         .justify_center()
         .flex_shrink_0()
-        .rounded(ely_nsh_base::tokens::radius::NONE)
-        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .rounded(ely_nsh_base::tokens::radius::MICRO)
+        .border(ely_nsh_base::tokens::stroke::BORDER)
         .border_color(crate::theme::nsh::border)
         .bg(crate::theme::nsh::card)
         .hover(move |v| v.bg(crate::theme::nsh::secondary))
