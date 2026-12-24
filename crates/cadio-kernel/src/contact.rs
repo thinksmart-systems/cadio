@@ -8,12 +8,13 @@
 //! - [`ContactState::Unverified`]: distance or interference could not be determined.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cadio_model::{Body, Face, Tolerance};
 use serde::{Deserialize, Serialize};
 
-use crate::gap::bodies_gap_indexed;
+use crate::gap::{bodies_gap_indexed, bodies_within_distance_indexed};
 use crate::interference::{ExactHit, IndexedBody, exact_interference_indexed};
 use crate::spatial::{Aabb3, Bvh};
 
@@ -83,7 +84,7 @@ pub struct ContactGraph {
     pub pairs: Vec<ContactEdge>,
 }
 
-/// Deterministic connected-components analysis over an assembly's contact graph.
+/// Deterministic connected-components analysis over an assembly's physical contact graph.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectivitySummary {
     /// Total number of unique bodies analyzed.
@@ -93,14 +94,18 @@ pub struct ConnectivitySummary {
     /// Number of bodies with at least one geometric contact/overlap edge within tolerance.
     pub touching_body_count: usize,
     /// Bodies in singleton components when `body_count > 1` (neither geometrically touching nor
-    /// linked by a declared fit or kinematic mate).
+    /// linked by a declared fit).
     pub floating_bodies: Vec<String>,
     /// Connected components sorted largest-first, breaking ties lexicographically by member ID.
     pub components: Vec<Vec<String>>,
+    /// Kinematic mate pairs that have no physical contact within tolerance (and no declared fit),
+    /// sorted lexicographically as `[a, b]` with `a <= b`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mated_with_air_gap: Vec<[String; 2]>,
 }
 
-/// Compute deterministic connected components from a [`ContactGraph`] and optional logical edges
-/// (such as declared `doc.fit` pairs or kinematic mates).
+/// Compute deterministic connected components from a [`ContactGraph`] and optional declared fit
+/// edges (`doc.fit`).
 ///
 /// Geometric [`ContactState::Contact`] and [`ContactState::Intersecting`] edges always connect
 /// their endpoints. When `max_gap` is `Some(tol)`, any verified edge with exact surface distance
@@ -109,6 +114,20 @@ pub fn assembly_connectivity(
     body_ids: &[String],
     graph: &ContactGraph,
     extra_edges: &[(String, String)],
+    max_gap: Option<f64>,
+) -> ConnectivitySummary {
+    assembly_connectivity_with_mates(body_ids, graph, extra_edges, &[], max_gap)
+}
+
+/// Like [`assembly_connectivity`], while keeping kinematic `mate_edges` separate from the
+/// physical contact graph: mated pairs do **not** bridge components unless they touch physically
+/// (or are backed by a declared fit in `fit_edges`), and any gapped mated pair is reported in
+/// [`ConnectivitySummary::mated_with_air_gap`].
+pub fn assembly_connectivity_with_mates(
+    body_ids: &[String],
+    graph: &ContactGraph,
+    fit_edges: &[(String, String)],
+    mate_edges: &[(String, String)],
     max_gap: Option<f64>,
 ) -> ConnectivitySummary {
     let contact_pairs: Vec<(String, String)> = graph
@@ -126,7 +145,8 @@ pub fn assembly_connectivity(
         })
         .map(|edge| (edge.a.clone(), edge.b.clone()))
         .collect();
-    build_connectivity_summary(body_ids, &contact_pairs, extra_edges)
+    let mated_with_air_gap = find_mated_air_gaps(body_ids, &contact_pairs, fit_edges, mate_edges);
+    build_connectivity_summary(body_ids, &contact_pairs, fit_edges, mated_with_air_gap)
 }
 
 /// Fast BVH-accelerated assembly connectivity analysis that checks geometric surface contact
@@ -140,10 +160,31 @@ pub fn assembly_connectivity_fast(
     tolerance: Tolerance,
     contact_tol: f64,
 ) -> ConnectivitySummary {
+    assembly_connectivity_fast_with_mates(bodies, extra_edges, &[], tolerance, contact_tol)
+}
+
+/// Fast BVH-accelerated physical connectivity analysis that keeps kinematic `mate_edges` separate
+/// from the physical contact graph.
+///
+/// - Only geometric physical contact (`gap <= contact_tol`) and declared `fit_edges` bridge
+///   connected components.
+/// - Every pair in `mate_edges` (not already backed by a declared fit) is explicitly checked for
+///   physical contact within `contact_tol`; gapped mates are reported in
+///   [`ConnectivitySummary::mated_with_air_gap`].
+/// - Non-mate BVH candidate pairs whose endpoints are already in the same physical-contact
+///   component are skipped without loss of exactness (both endpoints already have
+///   `touching = true` and merging them is a no-op).
+pub fn assembly_connectivity_fast_with_mates(
+    bodies: &[(String, &Body)],
+    fit_edges: &[(String, String)],
+    mate_edges: &[(String, String)],
+    tolerance: Tolerance,
+    contact_tol: f64,
+) -> ConnectivitySummary {
     let body_ids: Vec<String> = bodies.iter().map(|(id, _)| id.clone()).collect();
     let count = bodies.len();
     if count <= 1 {
-        return build_connectivity_summary(&body_ids, &[], extra_edges);
+        return build_connectivity_summary(&body_ids, &[], fit_edges, Vec::new());
     }
 
     let tol = contact_tol.max(0.0);
@@ -179,7 +220,122 @@ pub fn assembly_connectivity_fast(
         .iter()
         .map(|b| b.bounds(tolerance).map(|(aabb, _)| *aabb))
         .collect();
+    let face_counts: Vec<usize> = bodies.iter().map(|(_, b)| b.face_count()).collect();
+    let has_nurbs: Vec<u8> = bodies
+        .iter()
+        .map(|(_, b)| {
+            u8::from(
+                b.surfaces
+                    .iter()
+                    .any(|s| matches!(s, cadio_model::SurfaceDef::Nurbs(_))),
+            )
+        })
+        .collect();
 
+    let id_to_idx: BTreeMap<&str, usize> = bodies
+        .iter()
+        .enumerate()
+        .map(|(idx, (id, _))| (id.as_str(), idx))
+        .collect();
+    let fit_idx_pairs: BTreeSet<(usize, usize)> = fit_edges
+        .iter()
+        .filter_map(|(a, b)| {
+            let (&ia, &ib) = (id_to_idx.get(a.as_str())?, id_to_idx.get(b.as_str())?);
+            (ia != ib).then_some((ia.min(ib), ia.max(ib)))
+        })
+        .collect();
+    let mate_idx_pairs: Vec<(usize, usize)> = mate_edges
+        .iter()
+        .filter_map(|(a, b)| {
+            let (&ia, &ib) = (id_to_idx.get(a.as_str())?, id_to_idx.get(b.as_str())?);
+            let pair = (ia.min(ib), ia.max(ib));
+            (ia != ib && !fit_idx_pairs.contains(&pair)).then_some(pair)
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mate_idx_set: BTreeSet<(usize, usize)> = mate_idx_pairs.iter().copied().collect();
+
+    let check_physical_contact = |i: usize, j: usize| -> bool {
+        let (Some(ba), Some(bb)) = (aabbs[i], aabbs[j]) else {
+            return false;
+        };
+        if aabb_distance(ba, bb) > tol {
+            return false;
+        }
+        if !indexed[i].face_bvh_may_be_within(&indexed[j], tolerance, tol) {
+            return false;
+        }
+        if indexed[i].separated_beyond(&indexed[j], tol) {
+            return false;
+        }
+        bodies_within_distance_indexed(
+            indexed[i].gap_faces(tolerance),
+            indexed[j].gap_faces(tolerance),
+            tolerance,
+            tol,
+        )
+        .unwrap_or(false)
+    };
+
+    let uf = Mutex::new(DisjointSet::new(count));
+    let mut contact_pairs: Vec<(String, String)> = Vec::new();
+    let mut mated_with_air_gap: Vec<[String; 2]> = Vec::new();
+
+    // 1. Explicitly verify all kinematic mate pairs (not backed by a declared fit).
+    if !mate_idx_pairs.is_empty() {
+        let mate_workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(mate_idx_pairs.len());
+        let mate_results: Vec<(usize, usize, bool)> = if mate_workers <= 1 {
+            mate_idx_pairs
+                .iter()
+                .map(|&(i, j)| (i, j, check_physical_contact(i, j)))
+                .collect()
+        } else {
+            let cursor = AtomicUsize::new(0);
+            let cursor_ref = &cursor;
+            let pairs_ref = &mate_idx_pairs;
+            let check_ref = &check_physical_contact;
+            let mut out = Vec::with_capacity(mate_idx_pairs.len());
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(mate_workers);
+                for _ in 0..mate_workers {
+                    handles.push(s.spawn(move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= pairs_ref.len() {
+                                break;
+                            }
+                            let (i, j) = pairs_ref[idx];
+                            local.push((i, j, check_ref(i, j)));
+                        }
+                        local
+                    }));
+                }
+                for handle in handles {
+                    if let Ok(local) = handle.join() {
+                        out.extend(local);
+                    }
+                }
+            });
+            out
+        };
+        if let Ok(mut guard) = uf.lock() {
+            for (i, j, touches) in mate_results {
+                if touches {
+                    guard.union(i, j);
+                    contact_pairs.push((bodies[i].0.clone(), bodies[j].0.clone()));
+                } else {
+                    mated_with_air_gap.push(sorted_pair(&bodies[i].0, &bodies[j].0));
+                }
+            }
+        }
+    }
+
+    // 2. Build body BVH and prune to face-BVH-overlapping non-mate candidate pairs,
+    // ordered simplest-first so cheap bodies merge into components before complex NURBS pairs.
     let half_tol = tol * 0.5;
     let mut bvh_items = Vec::with_capacity(count);
     for (i, aabb) in aabbs.iter().enumerate() {
@@ -188,47 +344,47 @@ pub fn assembly_connectivity_fast(
         }
     }
     let bvh = Bvh::build(&bvh_items);
-    let candidate_pairs = bvh.self_overlap_pairs();
-
-    let check_pair = |i: usize, j: usize| -> Option<(String, String)> {
-        let (Some(ba), Some(bb)) = (aabbs[i], aabbs[j]) else {
-            return None;
-        };
-        if aabb_distance(ba, bb) > tol {
-            return None;
-        }
-        if indexed[i].separated_beyond(&indexed[j], tol) {
-            return None;
-        }
-        let Ok(Some(gap)) = bodies_gap_indexed(
-            indexed[i].gap_faces(tolerance),
-            indexed[j].gap_faces(tolerance),
-            tolerance,
-            Some(tol),
-        ) else {
-            return None;
-        };
-        if gap.distance <= tol {
-            Some((bodies[i].0.clone(), bodies[j].0.clone()))
-        } else {
-            None
-        }
-    };
+    let mut candidate_pairs: Vec<(usize, usize)> = bvh
+        .self_overlap_pairs()
+        .into_iter()
+        .filter(|&(i, j)| {
+            !mate_idx_set.contains(&(i, j))
+                && aabbs[i]
+                    .zip(aabbs[j])
+                    .is_some_and(|(ba, bb)| aabb_distance(ba, bb) <= tol)
+                && indexed[i].face_bvh_may_be_within(&indexed[j], tolerance, tol)
+        })
+        .collect();
+    candidate_pairs.sort_by_key(|&(i, j)| {
+        (
+            has_nurbs[i] + has_nurbs[j],
+            face_counts[i].saturating_add(face_counts[j]),
+            i,
+            j,
+        )
+    });
 
     let cand_workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(candidate_pairs.len());
-    let contact_pairs: Vec<(String, String)> = if cand_workers <= 1 {
-        candidate_pairs
-            .iter()
-            .filter_map(|&(i, j)| check_pair(i, j))
-            .collect()
+    if cand_workers <= 1 {
+        for &(i, j) in &candidate_pairs {
+            if uf.lock().is_ok_and(|mut g| g.same(i, j)) {
+                continue;
+            }
+            if check_physical_contact(i, j) {
+                if let Ok(mut g) = uf.lock() {
+                    g.union(i, j);
+                }
+                contact_pairs.push((bodies[i].0.clone(), bodies[j].0.clone()));
+            }
+        }
     } else {
         let cursor = AtomicUsize::new(0);
         let cursor_ref = &cursor;
         let pairs_ref = &candidate_pairs;
-        let check_ref = &check_pair;
-        let mut out = Vec::new();
+        let check_ref = &check_physical_contact;
+        let uf_ref = &uf;
         std::thread::scope(|s| {
             let mut handles = Vec::with_capacity(cand_workers);
             for _ in 0..cand_workers {
@@ -240,8 +396,14 @@ pub fn assembly_connectivity_fast(
                             break;
                         }
                         let (i, j) = pairs_ref[idx];
-                        if let Some(pair) = check_ref(i, j) {
-                            local.push(pair);
+                        if uf_ref.lock().is_ok_and(|mut g| g.same(i, j)) {
+                            continue;
+                        }
+                        if check_ref(i, j) {
+                            if let Ok(mut g) = uf_ref.lock() {
+                                g.union(i, j);
+                            }
+                            local.push((bodies[i].0.clone(), bodies[j].0.clone()));
                         }
                     }
                     local
@@ -249,20 +411,99 @@ pub fn assembly_connectivity_fast(
             }
             for handle in handles {
                 if let Ok(local) = handle.join() {
-                    out.extend(local);
+                    contact_pairs.extend(local);
                 }
             }
         });
-        out
-    };
+    }
 
-    build_connectivity_summary(&body_ids, &contact_pairs, extra_edges)
+    mated_with_air_gap.sort();
+    mated_with_air_gap.dedup();
+    build_connectivity_summary(&body_ids, &contact_pairs, fit_edges, mated_with_air_gap)
+}
+
+struct DisjointSet {
+    parent: Vec<usize>,
+    rank: Vec<u8>,
+}
+
+impl DisjointSet {
+    fn new(count: usize) -> Self {
+        Self {
+            parent: (0..count).collect(),
+            rank: vec![0; count],
+        }
+    }
+
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+
+    fn same(&mut self, a: usize, b: usize) -> bool {
+        self.find(a) == self.find(b)
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra == rb {
+            return;
+        }
+        if self.rank[ra] < self.rank[rb] {
+            self.parent[ra] = rb;
+        } else if self.rank[ra] > self.rank[rb] {
+            self.parent[rb] = ra;
+        } else {
+            self.parent[rb] = ra;
+            self.rank[ra] = self.rank[ra].saturating_add(1);
+        }
+    }
+}
+
+fn sorted_pair(a: &str, b: &str) -> [String; 2] {
+    if a <= b {
+        [a.to_owned(), b.to_owned()]
+    } else {
+        [b.to_owned(), a.to_owned()]
+    }
+}
+
+fn find_mated_air_gaps(
+    body_ids: &[String],
+    contact_pairs: &[(String, String)],
+    fit_edges: &[(String, String)],
+    mate_edges: &[(String, String)],
+) -> Vec<[String; 2]> {
+    if mate_edges.is_empty() {
+        return Vec::new();
+    }
+    let known: BTreeSet<&str> = body_ids.iter().map(String::as_str).collect();
+    let backed: BTreeSet<[String; 2]> = contact_pairs
+        .iter()
+        .chain(fit_edges.iter())
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| sorted_pair(a, b))
+        .collect();
+    let mut gapped: Vec<[String; 2]> = mate_edges
+        .iter()
+        .filter(|(a, b)| a != b && known.contains(a.as_str()) && known.contains(b.as_str()))
+        .map(|(a, b)| sorted_pair(a, b))
+        .filter(|pair| !backed.contains(pair))
+        .collect();
+    gapped.sort();
+    gapped.dedup();
+    gapped
 }
 
 fn build_connectivity_summary(
     body_ids: &[String],
     contact_pairs: &[(String, String)],
     extra_edges: &[(String, String)],
+    mated_with_air_gap: Vec<[String; 2]>,
 ) -> ConnectivitySummary {
     let unique_ids: Vec<String> = body_ids
         .iter()
@@ -278,6 +519,7 @@ fn build_connectivity_summary(
             touching_body_count: 0,
             floating_bodies: Vec::new(),
             components: Vec::new(),
+            mated_with_air_gap,
         };
     }
 
@@ -287,32 +529,7 @@ fn build_connectivity_summary(
         .map(|(idx, id)| (id.as_str(), idx))
         .collect();
 
-    let mut parent: Vec<usize> = (0..count).collect();
-    let mut rank: Vec<u8> = vec![0; count];
-
-    fn find(parent: &mut [usize], mut x: usize) -> usize {
-        while parent[x] != x {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        x
-    }
-
-    fn union(parent: &mut [usize], rank: &mut [u8], a: usize, b: usize) {
-        let ra = find(parent, a);
-        let rb = find(parent, b);
-        if ra == rb {
-            return;
-        }
-        if rank[ra] < rank[rb] {
-            parent[ra] = rb;
-        } else if rank[ra] > rank[rb] {
-            parent[rb] = ra;
-        } else {
-            parent[rb] = ra;
-            rank[ra] = rank[ra].saturating_add(1);
-        }
-    }
+    let mut dsu = DisjointSet::new(count);
 
     let mut touching = vec![false; count];
     for (a, b) in contact_pairs {
@@ -321,20 +538,20 @@ fn build_connectivity_summary(
         {
             touching[ia] = true;
             touching[ib] = true;
-            union(&mut parent, &mut rank, ia, ib);
+            dsu.union(ia, ib);
         }
     }
     for (a, b) in extra_edges {
         if let (Some(&ia), Some(&ib)) = (id_to_idx.get(a.as_str()), id_to_idx.get(b.as_str()))
             && ia != ib
         {
-            union(&mut parent, &mut rank, ia, ib);
+            dsu.union(ia, ib);
         }
     }
 
     let mut groups: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for (idx, id) in unique_ids.iter().enumerate() {
-        let root = find(&mut parent, idx);
+        let root = dsu.find(idx);
         groups.entry(root).or_default().push(id.clone());
     }
 
@@ -363,6 +580,7 @@ fn build_connectivity_summary(
         touching_body_count: touching.into_iter().filter(|&t| t).count(),
         floating_bodies,
         components,
+        mated_with_air_gap,
     }
 }
 
@@ -925,5 +1143,114 @@ mod tests {
         assert_eq!(loose.component_count, 2);
         assert_eq!(loose.touching_body_count, 4);
         assert_eq!(loose.floating_bodies, vec!["e_floating".to_owned()]);
+    }
+
+    #[test]
+    fn mated_pair_with_air_gap_is_not_bridged_and_is_reported() {
+        let tol = Tolerance::default();
+        // base <-> collar physically touch; gapped_rod has a 0.4 mm air gap from base
+        // (like link_rod_shank -> knuckle_bushing) despite being kinematically mated.
+        // bridge_a <-> bridge_b touch each other, and bridge_c touches bridge_b while
+        // having a 0.4 mm air gap to bridge_a with a kinematic mate (indirectly connected).
+        let base = box_at(10.0, 10.0, 10.0, 0.0, 0.0, 0.0);
+        let collar = box_at(10.0, 10.0, 10.0, 10.0, 0.0, 0.0);
+        let gapped_rod = box_at(10.0, 10.0, 10.0, 0.0, 10.4, 0.0);
+        let fit_cap = box_at(10.0, 10.0, 10.0, 0.0, -10.1, 0.0);
+        let bridge_top = box_at(10.0, 10.0, 10.0, 10.0, 0.0, 10.0);
+        let bridge_gapped = box_at(10.0, 10.0, 10.0, 10.0, 0.0, 20.0);
+
+        let bodies: Vec<(String, &Body)> = vec![
+            ("a_base".to_owned(), &base),
+            ("b_collar".to_owned(), &collar),
+            ("c_gapped_rod".to_owned(), &gapped_rod),
+            ("d_fit_cap".to_owned(), &fit_cap),
+            ("e_bridge_top".to_owned(), &bridge_top),
+            ("f_bridge_gapped".to_owned(), &bridge_gapped),
+        ];
+        let body_ids: Vec<String> = bodies.iter().map(|(id, _)| id.clone()).collect();
+        let fit_edges = vec![("a_base".to_owned(), "d_fit_cap".to_owned())];
+        let mate_edges = vec![
+            // Physically touching mate -> valid, not flagged.
+            ("a_base".to_owned(), "b_collar".to_owned()),
+            // Fit-backed mate -> valid, not flagged.
+            ("a_base".to_owned(), "d_fit_cap".to_owned()),
+            // Gapped mate (0.4 mm air gap, otherwise disconnected) -> NOT bridged AND flagged.
+            ("a_base".to_owned(), "c_gapped_rod".to_owned()),
+            // Gapped mate (indirectly connected via b_collar -> e_bridge_top) -> STILL flagged.
+            ("b_collar".to_owned(), "f_bridge_gapped".to_owned()),
+        ];
+
+        let graph = assembly_contact_graph(&bodies, tol, ContactTolerances::default());
+        let from_graph =
+            assembly_connectivity_with_mates(&body_ids, &graph, &fit_edges, &mate_edges, None);
+        let fast =
+            assembly_connectivity_fast_with_mates(&bodies, &fit_edges, &mate_edges, tol, 1e-3);
+
+        assert_eq!(fast, from_graph);
+        // c_gapped_rod cannot hide behind its kinematic mate: it remains floating (2 components).
+        assert_eq!(fast.component_count, 2);
+        assert_eq!(fast.floating_bodies, vec!["c_gapped_rod".to_owned()]);
+        assert_eq!(
+            fast.mated_with_air_gap,
+            vec![
+                ["a_base".to_owned(), "c_gapped_rod".to_owned()],
+                ["b_collar".to_owned(), "f_bridge_gapped".to_owned()],
+            ]
+        );
+    }
+
+    #[test]
+    fn large_multibody_connectivity_fast_is_rapid_and_deterministic() {
+        let tol = Tolerance::default();
+        // 100 touching blocks in a 10x10 grid + 1 floating block + 1 gapped mated block.
+        let mut owned: Vec<(String, Body)> = Vec::with_capacity(102);
+        for row in 0..10 {
+            for col in 0..10 {
+                let id = format!("grid_{row:02}_{col:02}");
+                owned.push((
+                    id,
+                    box_at(10.0, 10.0, 5.0, col as f64 * 10.0, row as f64 * 10.0, 0.0),
+                ));
+            }
+        }
+        owned.push((
+            "floating_arc_proxy".to_owned(),
+            box_at(6.0, 6.0, 5.0, 250.0, 0.0, 0.0),
+        ));
+        owned.push((
+            "mated_gapped_part".to_owned(),
+            box_at(10.0, 10.0, 5.0, 0.0, -10.4, 0.0),
+        ));
+
+        let refs: Vec<(String, &Body)> = owned.iter().map(|(id, b)| (id.clone(), b)).collect();
+        let mates = vec![
+            ("grid_00_00".to_owned(), "grid_00_01".to_owned()),
+            ("grid_00_00".to_owned(), "mated_gapped_part".to_owned()),
+        ];
+
+        let t0 = std::time::Instant::now();
+        let first = assembly_connectivity_fast_with_mates(&refs, &[], &mates, tol, 1e-3);
+        let elapsed = t0.elapsed();
+        let second = assembly_connectivity_fast_with_mates(&refs, &[], &mates, tol, 1e-3);
+
+        assert_eq!(first, second, "connectivity summary must be deterministic");
+        assert_eq!(first.body_count, 102);
+        assert_eq!(first.component_count, 3);
+        assert_eq!(first.touching_body_count, 100);
+        assert_eq!(
+            first.floating_bodies,
+            vec![
+                "floating_arc_proxy".to_owned(),
+                "mated_gapped_part".to_owned(),
+            ]
+        );
+        assert_eq!(
+            first.mated_with_air_gap,
+            vec![["grid_00_00".to_owned(), "mated_gapped_part".to_owned()]]
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "102-body connectivity took too long: {elapsed:?}"
+        );
     }
 }
