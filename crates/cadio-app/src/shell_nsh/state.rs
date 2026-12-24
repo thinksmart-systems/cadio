@@ -1112,6 +1112,7 @@ impl Workbench {
                         values[k] = v.clone();
                     }
                 }
+                self.close_focus_popovers();
                 if self.task.is_some()
                     || self.typed.active().is_some()
                     || self.mate_preview.is_some()

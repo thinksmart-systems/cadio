@@ -692,8 +692,7 @@ impl Session {
                 changed_records.push((prog_idx, new_rec));
             }
         }
-        let saved_rust_state = self.snapshot_rust_dsl_state();
-        let applied = if changed_records.is_empty() {
+        if changed_records.is_empty() {
             let changed = self.document.parameters != mini_doc.parameters;
             self.document.parameters = mini_doc.parameters;
             self.document.evaluated_parameters = eval_params;
@@ -701,23 +700,18 @@ impl Session {
             if changed {
                 self.mark_motion_edited();
             }
-            true
-        } else {
-            self.apply_fast_record_updates(
-                changed_records,
-                mini_doc.parameters,
-                mini_doc.bindings,
-                mini_doc.configurations,
-                mini_doc.active_configuration,
-                &eval_params,
-                &eval_bindings,
-                false,
-            )?
-        };
-        if applied {
-            self.resync_motion_param_source(name, value, saved_rust_state);
+            return Ok(true);
         }
-        Ok(applied)
+        self.apply_fast_record_updates(
+            changed_records,
+            mini_doc.parameters,
+            mini_doc.bindings,
+            mini_doc.configurations,
+            mini_doc.active_configuration,
+            &eval_params,
+            &eval_bindings,
+            false,
+        )
     }
 
     /// Lightweight motion-playback scalar mate update: solves assembly placements in place

@@ -970,6 +970,12 @@ impl Workbench {
             return Ok(());
         };
         if drag.edit_started {
+            let param_name = match &drag.joint.target {
+                JointDriveTarget::Parameter { name, .. } => Some(name.as_str()),
+                JointDriveTarget::Mate { .. } => None,
+            };
+            self.session_mut()
+                .sync_motion_param_to_authored_source(param_name, drag.current_value);
             self.session_mut().end_edit();
             self.finish_fast_motion_edit(true);
         }
