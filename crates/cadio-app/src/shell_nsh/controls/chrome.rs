@@ -143,7 +143,7 @@ pub(super) fn app_bar(w: Window) -> View {
     let tab_room = w.read(|s| s.window_width * 0.5) - 245. - insets.left.0;
     let centered =
         !compact && (!multiple || tab_room >= 166. + 76. * w.read(|s| s.tabs().tabs.len()) as f32);
-    if multiple {
+    if multiple && !focus_mode {
         bar = bar.child(
             scroll()
                 .horizontal()
@@ -185,7 +185,8 @@ pub(super) fn app_bar(w: Window) -> View {
                 let (fallback_name, dirty) = tabs
                     .get()
                     .into_iter()
-                    .next()
+                    .find(|tab| tab.active)
+                    .or_else(|| tabs.get().into_iter().next())
                     .map(|tab| (tab.name, tab.dirty))
                     .unwrap_or_else(|| ("Untitled".to_owned(), false));
                 let name = w.read(|s| {
@@ -274,11 +275,9 @@ pub(super) fn app_bar(w: Window) -> View {
             bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
         }
     }
-    bar = bar.child(super::super::focus::mode_switch(w, true)).child(
-        view()
-            .h(px(16.))
-            .child(ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical)),
-    );
+    bar = bar
+        .child(super::super::focus::mode_switch(w, true))
+        .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border));
     let show_top_bar_share = w.read(|s| s.window_width >= 760.);
     if show_top_bar_share {
         bar = bar
@@ -488,6 +487,7 @@ fn focus_theme_button(w: Window) -> View {
     )
 }
 
+#[allow(dead_code)]
 pub(super) fn file_tools(w: Window) -> View {
     let show_top_bar_share = w.read(|s| s.window_width >= 760.);
     let tools = row()

@@ -154,16 +154,79 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
     .w_full()
     .h_full()
     .pointer_events(nsh_core::PointerEvents::None);
-    let mut cube = view().relative().w_full().h(px(76.)).child(
-        drawing
-            .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .w(px(88.))
-            .h(px(76.)),
-    );
     let z_up = w.read(|s| s.session().view().camera().z_up());
-    for (i, (label, view, ink)) in [
+    let mut cube = view()
+        .relative()
+        .w_full()
+        .h(px(76.))
+        .cursor(Cursor::Pointer)
+        .on_press(move |e: &PressEvent| {
+            let click = [e.position.x.0, e.position.y.0];
+            let (forward, right, up) = camera.get().basis();
+            let proj = |p: Vec3| [44. + 13.5 * p.dot(right), 38. - 13.5 * p.dot(up)];
+            let corners: [Vec3; 8] = std::array::from_fn(|i| {
+                Vec3::new(
+                    if i & 1 == 0 { -1. } else { 1. },
+                    if i & 2 == 0 { -1. } else { 1. },
+                    if i & 4 == 0 { -1. } else { 1. },
+                )
+            });
+            let faces: [([usize; 4], Vec3, &'static str); 6] = [
+                ([1, 3, 7, 5], AXES[0], "right"),
+                ([0, 4, 6, 2], AXES[0] * -1., "left"),
+                ([2, 6, 7, 3], AXES[1], if z_up { "back" } else { "top" }),
+                (
+                    [0, 1, 5, 4],
+                    AXES[1] * -1.,
+                    if z_up { "front" } else { "bottom" },
+                ),
+                ([4, 5, 7, 6], AXES[2], if z_up { "top" } else { "front" }),
+                (
+                    [0, 2, 3, 1],
+                    AXES[2] * -1.,
+                    if z_up { "bottom" } else { "back" },
+                ),
+            ];
+            let point_in_quad = |pt: [f32; 2], q: [[f32; 2]; 4]| -> bool {
+                let mut pos = 0;
+                let mut neg = 0;
+                for k in 0..4 {
+                    let a = q[k];
+                    let b = q[(k + 1) % 4];
+                    let cross = (b[0] - a[0]) * (pt[1] - a[1]) - (b[1] - a[1]) * (pt[0] - a[0]);
+                    if cross > 0.0 {
+                        pos += 1;
+                    } else if cross < 0.0 {
+                        neg += 1;
+                    }
+                }
+                pos == 0 || neg == 0
+            };
+            let mut best: Option<(f32, &'static str)> = None;
+            for (indices, normal, view_name) in faces {
+                let facing = normal.dot(forward);
+                if facing >= -0.05 {
+                    continue;
+                }
+                let quad = indices.map(|idx| proj(corners[idx]));
+                if point_in_quad(click, quad) && best.is_none_or(|(b, _)| facing < b) {
+                    best = Some((facing, view_name));
+                }
+            }
+            if let Some((_, view_name)) = best {
+                let _ = w.run("view.named", json!({"name": view_name}));
+            }
+        })
+        .child(
+            drawing
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .w(px(88.))
+                .h(px(76.)),
+        );
+    let light_ink = color!(crate::theme::tokens(false), card);
+    for (i, (label, view_name, ink)) in [
         ("X", "right", color!(t, axis_x)),
         ("Y", if z_up { "front" } else { "top" }, color!(t, axis_y)),
         ("Z", if z_up { "top" } else { "front" }, color!(t, axis_z)),
@@ -172,30 +235,52 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
     .enumerate()
     {
         let axis = AXES[i];
-        cube = cube.child(
-            button(
-                w,
-                format!("compass:{}", label.to_ascii_lowercase()),
-                label,
-                "view.named",
-                json!({"name":view}),
-            )
+        let btn_name = format!("compass:{}", label.to_ascii_lowercase());
+        let params = json!({"name": view_name});
+        let run_params = params.clone();
+        let parts = use_button_parts(ButtonPartsConfig::new(
+            format!("cadio.{btn_name}"),
+            label,
+            move || w.run("view.named", run_params.clone()),
+        ));
+        let pill = view()
             .absolute()
             .left(move || px(project(axis, 24.)[0] - 8.))
             .top(move || px(project(axis, 24.)[1] - 8.))
-            .w(px(14.))
-            .h(px(14.))
-            .px(px(0.))
+            .w(px(15.))
+            .h(px(15.))
+            .flex()
+            .flex_row()
+            .items_center()
             .justify_center()
-            .rounded(px(7.))
+            .rounded(px(8.))
+            .cursor(Cursor::Pointer)
             .bg(move || {
                 if axis.dot(camera.get().basis().0) > 0.05 {
                     color!(t, chip)
                 } else {
                     ink
                 }
-            }),
-        );
+            })
+            .child(
+                text(label)
+                    .text_size(px(t.text_micro))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || {
+                        if axis.dot(camera.get().basis().0) > 0.05 {
+                            color!(t, ink)
+                        } else {
+                            light_ink
+                        }
+                    }),
+            );
+        cube = cube.child(named(
+            w,
+            btn_name,
+            Some("view.named".into()),
+            Some(params),
+            parts.bind_trigger(pill),
+        ));
     }
     let strip = if focus_mode {
         let mut bar = view()

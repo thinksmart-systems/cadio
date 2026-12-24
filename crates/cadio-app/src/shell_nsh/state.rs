@@ -534,18 +534,6 @@ impl Workbench {
         Ok(self.tab_result(!fresh, !fresh, false))
     }
 
-    pub(super) fn toggle_ribbon_menu(&mut self, menu: crate::ribbon::RibbonMenu) -> CallOutcome {
-        self.share_open = false;
-        self.ribbon_menu = (self.ribbon_menu != Some(menu)).then_some(menu);
-        done(json!({"menu": menu.as_str(), "open": self.ribbon_menu.is_some()}))
-    }
-
-    pub(super) fn toggle_share_popover(&mut self) -> CallOutcome {
-        self.ribbon_menu = None;
-        self.share_open = !self.share_open;
-        done(json!({"open": self.share_open}))
-    }
-
     pub(super) fn dismiss(&mut self) {
         self.ribbon_menu = None;
         self.share_open = false;
@@ -852,8 +840,11 @@ impl Workbench {
             }
             "ui.switcher" => {
                 let _: builtin::NoParams = parsed(params)?;
-                self.palette = false;
-                self.switcher = !self.switcher;
+                let next = !self.switcher;
+                if next {
+                    self.close_focus_popovers();
+                }
+                self.switcher = next;
                 Ok(done(json!({"open":self.switcher})))
             }
             "ui.new_tab" => {
@@ -1056,6 +1047,7 @@ impl Workbench {
             }
             "ui.palette" => {
                 let _: builtin::NoParams = parsed(params)?;
+                self.close_focus_popovers();
                 self.palette = true;
                 self.query.clear();
                 Ok(done(json!({"open":true})))
@@ -1463,6 +1455,20 @@ impl Workbench {
         {
             if matches!(id, "select.face" | "select.at") {
                 self.typed_pick(policy)?;
+            }
+            // Clear sticky GizmoMode::Move when transitioning to Face or Edge selection
+            // so direct push/pull and edge fillet/chamfer handles always appear cleanly.
+            let picks = self.session().view().selection().picks();
+            if !picks.is_empty()
+                && picks.iter().all(|p| {
+                    matches!(
+                        p.kind,
+                        cadio_viewer::PickKind::Face | cadio_viewer::PickKind::Edge
+                    )
+                })
+                && self.gizmo().mode == crate::manipulator::GizmoMode::Move
+            {
+                self.gizmo_mut().mode = crate::manipulator::GizmoMode::Dimension;
             }
             self.sync_typed_selection(policy)?;
             self.sync_task_slot();

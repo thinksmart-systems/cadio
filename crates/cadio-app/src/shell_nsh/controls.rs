@@ -481,7 +481,7 @@ pub(super) fn named(
 }
 
 mod chrome;
-use chrome::{app_bar, file_tools};
+use chrome::app_bar;
 mod assembly_browser;
 mod catalog;
 mod divider;
@@ -490,7 +490,7 @@ mod palette;
 pub(super) mod ribbon;
 mod status;
 
-fn properties(w: Window) -> View {
+pub(super) fn properties(w: Window) -> View {
     provide_agent_scope(AgentScope::section("inspector"));
     let details = computed(move || {
         w.changed.get();
@@ -1112,6 +1112,19 @@ pub(super) fn workbench_with_camera(
             }
         })
     });
+    let focus_task_open = computed(move || {
+        changed.get();
+        w.read(|s| {
+            s.focus_mode()
+                && !s.start
+                && !s.sketch_open()
+                && !s.drawing().is_open()
+                && (s.task.is_some()
+                    || s.typed.active().is_some()
+                    || s.session().pending().is_some()
+                    || s.panels().measure)
+        })
+    });
     let side_width = move || {
         right_width.get().unwrap_or_else(|| {
             dock::default_width(side.get(), bar_state.get().2, review_mode.get())
@@ -1181,13 +1194,6 @@ pub(super) fn workbench_with_camera(
                 return view();
             }
             sketch::bar(w, inspector)
-        }))
-        .child(dynamic(move || {
-            if palette_open.get() {
-                palette(w)
-            } else {
-                view()
-            }
         }))
         .child(dynamic(move || {
             dark.get();
@@ -1306,7 +1312,9 @@ pub(super) fn workbench_with_camera(
                         }))
                         .child(dynamic(move || {
                             dark.get();
-                            if focus_parameters_open.get() {
+                            if focus_task_open.get() {
+                                super::focus::task_card(w)
+                            } else if focus_parameters_open.get() {
                                 super::focus::parameters_drawer(w)
                             } else {
                                 view()
@@ -1382,7 +1390,13 @@ pub(super) fn workbench_with_camera(
                 view()
             }
         }))
-        .child(super::inspector::refusal_card(w))
+        .child(dynamic(move || {
+            if focus_mode.get() {
+                view()
+            } else {
+                view().child(super::inspector::refusal_card(w))
+            }
+        }))
         .child(
             status::strip(
                 w,
@@ -1393,6 +1407,36 @@ pub(super) fn workbench_with_camera(
             .style_when(move || start.get(), |v| v.hidden()),
         )
         .child(bindings)
+        .child(dynamic(move || {
+            if focus_mode.get() {
+                view()
+                    .absolute()
+                    .left(px(0.))
+                    .right(px(0.))
+                    .bottom(px(74.))
+                    .z_index(28)
+                    .flex()
+                    .flex_row()
+                    .justify_center()
+                    .pointer_events(nsh_core::PointerEvents::BoxNone)
+                    .child(
+                        view()
+                            .max_w(px(560.))
+                            .pointer_events(nsh_core::PointerEvents::Auto)
+                            .child(super::inspector::refusal_card(w)),
+                    )
+            } else {
+                view()
+            }
+        }))
+        .child(documents::switcher_overlay(w))
+        .child(dynamic(move || {
+            if palette_open.get() {
+                palette(w)
+            } else {
+                view()
+            }
+        }))
         .child(ribbon::menu_overlay(w))
         .child(super::share::popover_overlay(w))
 }

@@ -56,6 +56,7 @@ pub(in crate::shell_nsh) struct ActiveJoint {
     pub origin: Vec3,
     pub axis: Vec3,
     pub value: f64,
+    pub bounds: Option<(f64, f64)>,
     pub unit_label: &'static str,
     pub target: JointDriveTarget,
 }
@@ -198,6 +199,14 @@ fn from_solved_mate(
         return None;
     }
     let target = resolve_drive_target(session, &info.id)?;
+    let bounds = match &target {
+        JointDriveTarget::Parameter { name, .. } => session
+            .declared_params()
+            .iter()
+            .find(|p| p.name == *name)
+            .and_then(|p| p.range),
+        JointDriveTarget::Mate { .. } => None,
+    };
     Some(ActiveJoint {
         mate_id: info.id.clone(),
         parent_entity: info.parent_entity.clone(),
@@ -206,6 +215,7 @@ fn from_solved_mate(
         origin,
         axis,
         value,
+        bounds,
         unit_label: session.unit().as_str(),
         target,
     })
@@ -794,17 +804,30 @@ pub(in crate::shell_nsh) fn project_drag_value(
     if !raw.is_finite() {
         return None;
     }
+    let bounded = match drag.joint.bounds {
+        Some((min, max))
+            if drag.joint.kind == JointKind::Revolute && (max - min - 360.0).abs() < 1e-3 =>
+        {
+            min + (raw - min).rem_euclid(360.0)
+        }
+        Some((min, max)) => raw.clamp(min, max),
+        None => raw,
+    };
 
     let snapped = if coarse {
         let step = match drag.joint.kind {
             JointKind::Revolute => REVOLUTE_SNAP_DEG,
             JointKind::Slider => SLIDER_SNAP_UNIT,
         };
-        (raw / step).round() * step
+        (bounded / step).round() * step
     } else {
-        (raw * 10.0).round() / 10.0
+        (bounded * 10.0).round() / 10.0
     };
-    Some(clean_zero_f64(snapped))
+    let final_val = match drag.joint.bounds {
+        Some((min, max)) => snapped.clamp(min, max),
+        None => snapped,
+    };
+    Some(clean_zero_f64(final_val))
 }
 
 fn apply_motion_value(

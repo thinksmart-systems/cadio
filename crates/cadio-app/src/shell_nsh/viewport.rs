@@ -1024,8 +1024,15 @@ pub(super) fn viewport(
             return;
         }
         let button = match e.pressed_button {
+            Some(MouseButton::Middle) | Some(MouseButton::Right) => Some(Button::Middle),
+            Some(MouseButton::Left)
+                if e.modifiers.shift
+                    && !move_input.state.borrow().panels().marquee
+                    && !move_input.state.borrow().sketch_open() =>
+            {
+                Some(Button::Middle)
+            }
             Some(MouseButton::Left) => Some(Button::Left),
-            Some(MouseButton::Middle) => Some(Button::Middle),
             _ => None,
         };
         if button.is_none() && move_drag.replace(false) {

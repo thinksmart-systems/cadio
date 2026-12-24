@@ -203,10 +203,10 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
                     key: "ask_agent",
                     label: "Agent",
                     shortcut: agent_shortcut(),
-                    command: "ui.toggle_agent",
-                    params: json!({}),
+                    command: "system.press",
+                    params: json!({"name": "workspace:agent_bar_open"}),
                     active: agent_active,
-                    enabled: wb.control_available("ui.toggle_agent", None),
+                    enabled: true,
                 },
             ],
         )
@@ -281,10 +281,10 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
                     key: "ask_agent",
                     label: "Agent",
                     shortcut: agent_shortcut(),
-                    command: "ui.toggle_agent",
-                    params: json!({}),
+                    command: "system.press",
+                    params: json!({"name": "workspace:agent_bar_open"}),
                     active: agent_active,
-                    enabled: wb.control_available("ui.toggle_agent", None),
+                    enabled: true,
                 },
             ],
         )
@@ -335,10 +335,10 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
                     key: "ask_agent",
                     label: "Agent",
                     shortcut: agent_shortcut(),
-                    command: "ui.toggle_agent",
-                    params: json!({}),
+                    command: "system.press",
+                    params: json!({"name": "workspace:agent_bar_open"}),
                     active: agent_active,
-                    enabled: wb.control_available("ui.toggle_agent", None),
+                    enabled: true,
                 },
             ],
         )
@@ -507,10 +507,12 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
                 ));
             }
         }
+        let push_pull_ready = direct_gizmo::active_target(wb)
+            .is_some_and(|t| matches!(t.kind, DirectKind::FacePushPull { .. }));
         return Some(LiveMeasurement {
             primary: parts.join(" · "),
             metrics: None,
-            hint: Some("↕ Push / Pull".to_owned()),
+            hint: push_pull_ready.then(|| "↕ Push / Pull".to_owned()),
         });
     }
 

@@ -513,6 +513,111 @@ pub(super) fn parameters_drawer(w: Window) -> View {
         ))
 }
 
+/// Top-right floating `264px` Swiss Task Card for active Focus Mode operations
+/// (`Extrude`, `Offset`, `Fillet`, `Chamfer`, `Shell`, `Measure`, etc.).
+pub(super) fn task_card(w: Window) -> View {
+    let t = w.colors();
+    let max_h = computed(move || {
+        w.changed.get();
+        w.read(|s| (s.session().view().viewport().height * 0.65).clamp(240.0, 560.0))
+    });
+    let close_parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.focus:task_card:close",
+        "Close tool card",
+        move || w.run("ui.escape", json!({})),
+    ));
+    let close_btn = named(
+        w,
+        "focus:task_card:close".into(),
+        Some("ui.escape".into()),
+        Some(json!({})),
+        close_parts.bind_trigger(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .w(px(20.))
+                .h(px(20.))
+                .flex_shrink_0()
+                .cursor(Cursor::Pointer)
+                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                .child(focus_icon(crate::icons::FocusIcon::Close, t.dim, 13.)),
+        ),
+    );
+    let title = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            if let Some(task) = &s.task {
+                match task.command.as_str() {
+                    "doc.fillet" => "Fillet".to_owned(),
+                    "doc.fillet_variable" => "Variable fillet".to_owned(),
+                    "doc.shell" => "Shell".to_owned(),
+                    "doc.boolean" => "Combine".to_owned(),
+                    other => s.registry.get(other).map_or(other, |c| c.label).to_owned(),
+                }
+            } else if let Some((cmd, _)) = s.typed.active() {
+                match cmd {
+                    "ui.begin_push_pull" => "Push / Pull".to_owned(),
+                    "ui.begin_chamfer" => "Chamfer".to_owned(),
+                    "ui.begin_draft" => "Draft".to_owned(),
+                    "ui.begin_mirror" => "Mirror".to_owned(),
+                    "ui.begin_pattern" => "Pattern".to_owned(),
+                    "ui.begin_loft" => "Loft".to_owned(),
+                    _ => "Tool".to_owned(),
+                }
+            } else if s.panels().measure {
+                "Measure".to_owned()
+            } else {
+                "Tool".to_owned()
+            }
+        })
+    });
+    view()
+        .absolute()
+        .right(px(12.))
+        .top(px(10.))
+        .w(px(264.))
+        .max_h(move || px(max_h.get()))
+        .pointer_events(nsh_core::PointerEvents::Auto)
+        .child(pane(
+            w,
+            "focus:task_card",
+            view()
+                .flex()
+                .flex_col()
+                .w_full()
+                .bg(crate::theme::nsh::card)
+                .border(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .child(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .w_full()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .border_b(px(1.))
+                        .border_color(crate::theme::nsh::border)
+                        .child(
+                            text(move || title.get())
+                                .text_size(px(t.text_body))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(crate::theme::nsh::foreground),
+                        )
+                        .child(close_btn),
+                )
+                .child(
+                    scroll()
+                        .max_h(move || px((max_h.get() - 40.0).max(160.0)))
+                        .min_h(px(0.))
+                        .child(super::controls::properties(w).w_full()),
+                ),
+        ))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct DragSession {
     start_value: f64,

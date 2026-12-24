@@ -2,6 +2,37 @@ use super::*;
 use crate::workspace::{Mode, Sheet};
 
 impl Workbench {
+    pub(in crate::shell_nsh) fn close_focus_popovers(&mut self) {
+        self.ribbon_menu = None;
+        self.share_open = false;
+        self.switcher = false;
+        self.palette = false;
+        if self.workspace.focus {
+            self.workspace.focus_parameters = false;
+        }
+    }
+
+    pub(in crate::shell_nsh) fn toggle_ribbon_menu(
+        &mut self,
+        menu: crate::ribbon::RibbonMenu,
+    ) -> CallOutcome {
+        let next = (self.ribbon_menu != Some(menu)).then_some(menu);
+        if next.is_some() {
+            self.close_focus_popovers();
+        }
+        self.ribbon_menu = next;
+        done(json!({"menu": menu.as_str(), "open": self.ribbon_menu.is_some()}))
+    }
+
+    pub(in crate::shell_nsh) fn toggle_share_popover(&mut self) -> CallOutcome {
+        let next = !self.share_open;
+        if next {
+            self.close_focus_popovers();
+        }
+        self.share_open = next;
+        done(json!({"open": self.share_open}))
+    }
+
     pub(super) fn edit_selected_bore(&mut self) -> Result<(), CommandError> {
         let h = self
             .projected_gizmos()
@@ -200,12 +231,16 @@ impl Workbench {
             }
             "workspace:parameters" | "focus:parameters:close" => {
                 self.start = false;
-                if ws.focus {
-                    ws.focus_parameters = !ws.focus_parameters;
+                let will_open = if self.workspace.focus {
+                    !self.workspace.focus_parameters
                 } else {
-                    ws.focus = true;
-                    ws.focus_parameters = true;
+                    true
+                };
+                if will_open {
+                    self.close_focus_popovers();
                 }
+                self.workspace.focus = true;
+                self.workspace.focus_parameters = will_open;
             }
             "workspace:agent_bar_toggle" => {
                 self.start = false;

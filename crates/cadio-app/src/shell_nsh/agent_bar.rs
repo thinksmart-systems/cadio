@@ -334,8 +334,8 @@ fn expanded_bar(w: Window, state: &BarSnapshot) -> View {
     let mut shell = view()
         .flex()
         .flex_col()
-        .w(px(460.))
-        .max_w(px(560.))
+        .w(px(500.))
+        .max_w(px(580.))
         .bg(crate::theme::nsh::card)
         .border(px(1.))
         .border_color(crate::theme::nsh::border);
@@ -708,7 +708,7 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
     let placeholder_text = if state.refine_mode {
         "Refine proposed patch…"
     } else {
-        "Enter geometry edit or parameter change…"
+        "Describe an edit or parameter change…"
     };
 
     let t = w.colors();

@@ -139,6 +139,7 @@ struct LaunchProps {
 #[cfg(feature = "nsh")]
 #[component]
 fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
+    nsh_ui_sdk::provide_layer_stack();
     let bridge = nsh_ui_sdk::use_live_agent_bridge().with_actor(cadio_agent_actor());
     let mut workbench = state::Workbench::at_start();
     workbench.attach_sdk_bridge(bridge);

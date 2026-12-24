@@ -760,14 +760,27 @@ pub(super) fn menu_overlay(w: Window) -> impl IntoElement {
             ),
         };
         let (x, y) = w.read(|s| {
-            if let Some(h) = s.handles.get(handle) {
+            let menu_w = 168.0_f32;
+            let focus = s.focus_mode();
+            if menu == RibbonMenu::Export && focus {
+                if let Some(h) = s.handles.get("appbar:topbar_export") {
+                    let right_aligned = (h.x + h.width - menu_w).max(8.0);
+                    let clamped_x = right_aligned.min((s.window_width - menu_w - 8.0).max(8.0));
+                    (clamped_x, h.y + h.height + 4.0)
+                } else {
+                    (
+                        (s.window_width - menu_w - 140.0).max(8.0),
+                        t.app_bar_height + 4.0,
+                    )
+                }
+            } else if let Some(h) = s.handles.get(handle) {
                 (h.x, h.y + h.height + 2.)
             } else if menu == RibbonMenu::Export
                 && let Some(h) = s.handles.get("appbar:topbar_export")
             {
                 (
-                    h.x.min((s.window_width - 176.).max(0.)),
-                    h.y + h.height + 2.,
+                    h.x.min((s.window_width - menu_w - 8.0).max(0.)),
+                    h.y + h.height + 4.,
                 )
             } else {
                 (

@@ -371,23 +371,34 @@ fn activity_section(w: Window, render_state: Signal<UiRenderState>) -> impl Into
                                     .bg(crate::theme::nsh::accent),
                             ),
                     )
-                    .child(
-                        row().w_full().justify_end().child(
-                            row()
-                                .h(px(22.))
-                                .px(px(8.))
-                                .cursor(Cursor::Pointer)
-                                .hover(|v| v.bg(crate::theme::nsh::secondary))
-                                .on_press(move |_: &PressEvent| {
-                                    cancel_flag.store(true, Ordering::Relaxed);
-                                })
-                                .child(
-                                    text("Cancel")
-                                        .text_size(px(t.text_micro))
-                                        .text_color(crate::theme::nsh::dim),
-                                ),
-                        ),
-                    )
+                    .child(row().w_full().justify_end().child({
+                        let cancel_parts = use_button_parts(ButtonPartsConfig::new(
+                            "cadio.share:cancel",
+                            "Cancel",
+                            move || {
+                                cancel_flag.store(true, Ordering::Relaxed);
+                                Ok(())
+                            },
+                        ));
+                        named(
+                            w,
+                            "share:cancel".to_owned(),
+                            None,
+                            None,
+                            cancel_parts.bind_trigger(
+                                row()
+                                    .h(px(22.))
+                                    .px(px(8.))
+                                    .cursor(Cursor::Pointer)
+                                    .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                    .child(
+                                        text("Cancel")
+                                            .text_size(px(t.text_micro))
+                                            .text_color(crate::theme::nsh::dim),
+                                    ),
+                            ),
+                        )
+                    }))
             }
             UiRenderState::Ready {
                 artifact,
@@ -437,41 +448,69 @@ fn activity_section(w: Window, render_state: Signal<UiRenderState>) -> impl Into
                             .w_full()
                             .justify_end()
                             .gap(px(6.))
-                            .child(
-                                row()
-                                    .h(px(22.))
-                                    .px(px(8.))
-                                    .cursor(Cursor::Pointer)
-                                    .hover(|v| v.bg(crate::theme::nsh::secondary))
-                                    .on_press(move |_: &PressEvent| {
+                            .child({
+                                let dismiss_parts = use_button_parts(ButtonPartsConfig::new(
+                                    "cadio.share:dismiss",
+                                    "Dismiss",
+                                    move || {
                                         render_state.set(UiRenderState::Idle);
-                                    })
-                                    .child(
-                                        text("Dismiss")
-                                            .text_size(px(t.text_micro))
-                                            .text_color(crate::theme::nsh::dim),
+                                        Ok(())
+                                    },
+                                ));
+                                named(
+                                    w,
+                                    "share:dismiss".to_owned(),
+                                    None,
+                                    None,
+                                    dismiss_parts.bind_trigger(
+                                        row()
+                                            .h(px(22.))
+                                            .px(px(8.))
+                                            .cursor(Cursor::Pointer)
+                                            .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                            .child(
+                                                text("Dismiss")
+                                                    .text_size(px(t.text_micro))
+                                                    .text_color(crate::theme::nsh::dim),
+                                            ),
                                     ),
-                            )
-                            .child(
-                                row()
-                                    .h(px(22.))
-                                    .px(px(9.))
-                                    .cursor(Cursor::Pointer)
-                                    .bg(crate::theme::nsh::primary)
-                                    .on_press(move |_: &PressEvent| {
+                                )
+                            })
+                            .child({
+                                let save_parts = use_button_parts(ButtonPartsConfig::new(
+                                    "cadio.share:save_as",
+                                    "Save As…",
+                                    move || {
                                         save_artifact_via_dialog(
                                             w,
                                             artifact_for_save.clone(),
                                             render_state,
                                         );
-                                    })
-                                    .child(
-                                        text("Save As…")
-                                            .text_size(px(t.text_micro))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(crate::theme::nsh::primary_foreground),
+                                        Ok(())
+                                    },
+                                ));
+                                named(
+                                    w,
+                                    "share:save_as".to_owned(),
+                                    None,
+                                    None,
+                                    save_parts.bind_trigger(
+                                        row()
+                                            .h(px(22.))
+                                            .px(px(9.))
+                                            .cursor(Cursor::Pointer)
+                                            .bg(crate::theme::nsh::primary)
+                                            .child(
+                                                text("Save As…")
+                                                    .text_size(px(t.text_micro))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(
+                                                        crate::theme::nsh::primary_foreground,
+                                                    ),
+                                            ),
                                     ),
-                            ),
+                                )
+                            }),
                     )
             }
             UiRenderState::Status(msg) => row()
@@ -490,21 +529,34 @@ fn activity_section(w: Window, render_state: Signal<UiRenderState>) -> impl Into
                         .truncate()
                         .text_color(crate::theme::nsh::dim),
                 )
-                .child(
-                    row()
-                        .h(px(22.))
-                        .px(px(8.))
-                        .cursor(Cursor::Pointer)
-                        .hover(|v| v.bg(crate::theme::nsh::secondary))
-                        .on_press(move |_: &PressEvent| {
+                .child({
+                    let ok_parts = use_button_parts(ButtonPartsConfig::new(
+                        "cadio.share:ok",
+                        "OK",
+                        move || {
                             render_state.set(UiRenderState::Idle);
-                        })
-                        .child(
-                            text("OK")
-                                .text_size(px(t.text_micro))
-                                .text_color(crate::theme::nsh::dim),
+                            Ok(())
+                        },
+                    ));
+                    named(
+                        w,
+                        "share:ok".to_owned(),
+                        None,
+                        None,
+                        ok_parts.bind_trigger(
+                            row()
+                                .h(px(22.))
+                                .px(px(8.))
+                                .cursor(Cursor::Pointer)
+                                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                .child(
+                                    text("OK")
+                                        .text_size(px(t.text_micro))
+                                        .text_color(crate::theme::nsh::dim),
+                                ),
                         ),
-                ),
+                    )
+                }),
         }
     })
 }
