@@ -720,15 +720,18 @@ fn placed_member_params(placement: &Placement, params: &WeldMemberParams) -> Wel
         params.start[2],
     ));
     let e = placement.apply(Point3::new(params.end[0], params.end[1], params.end[2]));
-    let x_axis = params.x_axis.map(|ax| {
-        let o = placement.apply(Point3::new(0.0, 0.0, 0.0));
-        let p = placement.apply(Point3::new(ax[0], ax[1], ax[2]));
-        [p.x - o.x, p.y - o.y, p.z - o.z]
-    });
+    let local_axis = (Vector3::new(params.end[0], params.end[1], params.end[2])
+        - Vector3::new(params.start[0], params.start[1], params.start[2]))
+    .normalized()
+    .unwrap_or(Vector3::new(1.0, 0.0, 0.0));
+    let orig_x = cadio_kernel::weldment::member_local_frame(local_axis, params.x_axis, 0.0).0;
+    let o = placement.apply(Point3::new(0.0, 0.0, 0.0));
+    let p = placement.apply(Point3::new(orig_x.x, orig_x.y, orig_x.z));
+    let placed_x = [p.x - o.x, p.y - o.y, p.z - o.z];
     let mut out = params.clone();
     out.start = [s.x, s.y, s.z];
     out.end = [e.x, e.y, e.z];
-    out.x_axis = x_axis;
+    out.x_axis = Some(placed_x);
     out
 }
 

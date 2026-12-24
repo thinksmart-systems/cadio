@@ -279,6 +279,29 @@ pub fn gusset_plate_spec(
     (start, end, [ua.x, ua.y, ua.z], points)
 }
 
+/// Compute rectangular plate (`PLATE` / `END_CAP`) spine endpoints and 2D profile loop
+/// from a center, extrusion normal, width, height, and thickness.
+pub fn rect_plate_spec(
+    center: [f64; 3],
+    normal: [f64; 3],
+    width: f64,
+    height: f64,
+    thickness: f64,
+) -> ([f64; 3], [f64; 3], Vec<[f64; 2]>) {
+    let n = Vector3::new(normal[0], normal[1], normal[2])
+        .normalized()
+        .unwrap_or(Vector3::new(0.0, 0.0, 1.0));
+    let end = [
+        center[0] + n.x * thickness,
+        center[1] + n.y * thickness,
+        center[2] + n.z * thickness,
+    ];
+    let hx = 0.5 * width;
+    let hy = 0.5 * height;
+    let points = vec![[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]];
+    (center, end, points)
+}
+
 /// Deterministic orthonormal cross-section frame `(u, v)` perpendicular to unit `axis`.
 pub fn member_local_frame(
     axis: Vector3,

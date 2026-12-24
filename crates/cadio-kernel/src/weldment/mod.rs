@@ -15,7 +15,7 @@ pub use measure::{canonicalize_cut_treatments, measure_cut_member, profile_prese
 pub use trim::{
     build_weld_member_body, gusset_plate_spec, infer_butt_plane, infer_cope_keep_anchor,
     infer_member_keep_anchor, infer_miter_pair_anchors, infer_profile_spec, member_local_frame,
-    miter_bisecting_plane, required_miter_stock_extensions, trim_member_butt,
+    miter_bisecting_plane, rect_plate_spec, required_miter_stock_extensions, trim_member_butt,
     trim_member_butt_to_body, trim_member_miter, trim_miter_pair, trim_miter_pair_from_members,
 };
 

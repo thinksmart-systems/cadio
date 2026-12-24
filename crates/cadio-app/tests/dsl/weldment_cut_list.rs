@@ -1258,3 +1258,61 @@ pub fn build() -> Weldment {
         "updated plate must report resolved 80x80x10 profile: {bom_after:?}"
     );
 }
+
+#[test]
+fn placed_rotated_rect_tube_preserves_cross_section_orientation_on_trim() {
+    let w = Weldment::build("placed_rot_rect", |w| {
+        let rect = Profile::rect_tube(80.0.mm(), 20.0.mm(), 2.0.mm(), 0.0.mm());
+        w.member("rail", &rect, [0.0, 0.0, 0.0], [200.0, 0.0, 0.0]);
+        let post_sq = Profile::square_tube(20.0.mm(), 2.0.mm(), 0.0.mm());
+        w.member("post", &post_sq, [-100.0, 150.0, 0.0], [100.0, 150.0, 0.0]);
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+    // Rotate rail 90 degrees about Z so its spine runs along +Y and its 80mm width lies along X.
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": "placed_rot_rect/rail", "spin": 90.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("spin rail 90 deg");
+
+    // Trim the +Y end with a plane tilted in X-Y (45 deg miter).
+    registry
+        .call(
+            "doc.trim_member",
+            json!({
+                "member": "placed_rot_rect/rail",
+                "target": "placed_rot_rect/post",
+                "kind": "miter",
+                "plane_origin": [0.0, 150.0, 0.0],
+                "plane_normal": [-1.0, -1.0, 0.0]
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("miter-trim placed rotated rect tube");
+
+    let cut: CutListResult = serde_json::from_value(
+        registry
+            .call("observe.cut_list", json!({}), &mut session, &ui)
+            .expect("observe.cut_list")
+            .result,
+    )
+    .expect("decode CutListResult");
+
+    let item = cut
+        .items
+        .iter()
+        .find(|i| i.profile == "RHS 80x20x2")
+        .expect("rotated RHS 80x20x2 item");
+    // Because the 80mm width is along X (perpendicular to the +Y spine and tilted in the X-Y cut plane),
+    // the 45-degree miter spans +/-40mm along Y around Y=150, so max Y = 190mm.
+    assert!(
+        (item.length_mm - 190.0).abs() < 1.5,
+        "rotated 80x20 tube mitered across its 80mm width must measure ~190mm, got {}",
+        item.length_mm
+    );
+}

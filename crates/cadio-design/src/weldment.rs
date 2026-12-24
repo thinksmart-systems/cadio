@@ -490,14 +490,8 @@ impl WeldmentBuilder {
         thickness: f64,
         at: Option<SourceLocation>,
     ) -> MemberRef {
-        let n = normalize3(normal);
-        let end = [
-            center[0] + n[0] * thickness,
-            center[1] + n[1] * thickness,
-            center[2] + n[2] * thickness,
-        ];
-        let hx = 0.5 * width;
-        let hy = 0.5 * height;
+        let (start, end, points) =
+            cadio_kernel::weldment::rect_plate_spec(center, normal, width, height, thickness);
         let params = WeldMemberParams {
             profile_spec: format!(
                 "{prefix} {}x{}x{}",
@@ -505,14 +499,14 @@ impl WeldmentBuilder {
                 fmt_dim(height),
                 fmt_dim(thickness)
             ),
-            start: center,
+            start,
             end,
             extend_start_mm: 0.0,
             extend_end_mm: 0.0,
             roll_deg: 0.0,
             x_axis: None,
             is_plate: true,
-            points: vec![[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]],
+            points,
             arcs: Vec::new(),
             holes: Vec::new(),
             circle_radius: None,
@@ -594,15 +588,6 @@ fn apply_miter_stock_extensions(members: &mut [MemberEntry], trims: &[TrimEntry]
         if b_is_end {
             members[idx_b].params.extend_end_mm = members[idx_b].params.extend_end_mm.max(pad_b);
         }
-    }
-}
-
-fn normalize3(v: [f64; 3]) -> [f64; 3] {
-    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if len > 1e-12 {
-        [v[0] / len, v[1] / len, v[2] / len]
-    } else {
-        [0.0, 0.0, 1.0]
     }
 }
 
