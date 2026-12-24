@@ -224,13 +224,24 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
                 assert (abs(menu["x"]-button["x"])<2 and
                         abs(menu["y"]-(button["y"]+button["height"]+2))<2),(menu,button)
             def click_handle(name):
-                h = wait(lambda: handle(name))
+                h = wait(lambda: (
+                    c if (c := handle(name)) and c["width"] > 0 and c["height"] > 0 else None
+                ))
                 frame = display.dims(wid)
                 display.click(float(frame["X"])+h["x"]+h["width"]/2,
                               float(frame["Y"])+h["y"]+h["height"]/2)
+                return h, frame
             assert ui["viewport"][1] == 37, ui["viewport"]
-            click_handle("workspace:pro")
-            wait(lambda: call("observe.ui")["viewport"][1] == 72)
+            pro_h, pro_frame = click_handle("workspace:pro")
+            try:
+                wait(lambda: call("observe.ui")["viewport"][1] == 72)
+            except RuntimeError as err:
+                raise AssertionError({
+                    "pro_before": pro_h,
+                    "pro_after": handle("workspace:pro"),
+                    "frame": pro_frame,
+                    "ui": call("observe.ui"),
+                }) from err
             ui = call("observe.ui")
             assert ui["viewport"][1] == 72, ui["viewport"]
             assert abs(float(display.dims(wid)["HEIGHT"])-sum(ui["viewport"][1::2])-59)<1, ui["viewport"]
