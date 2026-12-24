@@ -181,6 +181,7 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
         if editor:
             # Exercise the native editor's real keyboard and selection. Its UTF-8
             # text, clipboard operations and shortcut must affect the live model.
+            call("system.press", {"name":"workspace:pro"})
             source = 'use cadio_design::Part;\n// 尺寸 abc\npub fn plate() -> Part {\n    Part::new("plate").box_("base", 10.0, 8.0, 2.0, 3.0)\n}'
             call("ui.rust_edit", {"active":True,"text":source})
             wait(lambda:any(h["name"]=="source:rust:edit" for h in call("observe.handles")["handles"]))
@@ -227,6 +228,10 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
                 frame = display.dims(wid)
                 display.click(float(frame["X"])+h["x"]+h["width"]/2,
                               float(frame["Y"])+h["y"]+h["height"]/2)
+            assert ui["viewport"][1] == 37, ui["viewport"]
+            click_handle("workspace:pro")
+            wait(lambda: call("observe.ui")["viewport"][1] == 72)
+            ui = call("observe.ui")
             assert ui["viewport"][1] == 72, ui["viewport"]
             assert abs(float(display.dims(wid)["HEIGHT"])-sum(ui["viewport"][1::2])-59)<1, ui["viewport"]
             full=display.dims(wid)
