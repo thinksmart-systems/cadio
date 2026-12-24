@@ -72,7 +72,10 @@ pub mod validate;
 pub mod wall;
 pub mod zone;
 
-pub use bezier2d::{flatten_cubic_bezier_2d, flatten_quadratic_bezier_2d};
+pub use bezier2d::{
+    SampledLoop2d, flatten_cubic_bezier_2d, flatten_quadratic_bezier_2d, sample_cw_circle_2d,
+    sample_loop_to_polygon_2d,
+};
 pub use boolean::{Hole, Rod, cut, cut_through_hole, union_through_rod};
 pub use capability::{
     Bedrock, BooleanOperation, Capability, Evidence, Limit, LimitKind, Support, bedrock_matrix,

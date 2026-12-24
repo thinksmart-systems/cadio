@@ -3,9 +3,84 @@
 //! Owned by `cadio-kernel` so exchange readers extract raw control points while
 //! geometric approximation and chord-tolerance subdivision stay in the kernel.
 
-use cadio_model::Point2;
+use cadio_model::{Point2, Segment};
 
 const MAX_BEZIER_DEPTH: usize = 12;
+const MAX_ARC_CHORD_STEPS: usize = 4096;
+
+/// Result of sampling a 2D closed segment loop (lines + circular arcs) into a polygon.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SampledLoop2d {
+    /// Sampled polygon vertices in loop order.
+    pub points: Vec<[f64; 2]>,
+    /// Number of circular arc segments approximated into chords.
+    pub curved_arcs: usize,
+    /// Worst-case sagitta (chord deviation) actually achieved across all sampled arcs.
+    pub achieved_chord_tolerance: f64,
+}
+
+/// Sample a clockwise circle of `radius` centered at the origin into polygon vertices
+/// meeting `chord_tol`, offset by half a step angle to avoid cardinal axis ray vertices.
+pub fn sample_cw_circle_2d(radius: f64, chord_tol: f64) -> Vec<[f64; 2]> {
+    let (steps, _) = arc_chord_steps(radius, std::f64::consts::TAU, chord_tol);
+    let steps = steps.max(16);
+    (0..steps)
+        .map(|i| {
+            let a = -std::f64::consts::TAU * ((i as f64 + 0.5) / steps as f64);
+            [radius * a.cos(), radius * a.sin()]
+        })
+        .collect()
+}
+
+/// Sample a 2D loop of line and circular-arc segments into a polygon, subdividing each
+/// arc to meet `chord_tol` and reporting the exact worst-case achieved sagitta.
+pub fn sample_loop_to_polygon_2d(loop_: &[Segment], chord_tol: f64) -> SampledLoop2d {
+    let mut points = Vec::new();
+    let mut curved_arcs = 0usize;
+    let mut achieved_chord_tolerance = 0.0f64;
+    for &seg in loop_ {
+        match seg {
+            Segment::Line { from, .. } => points.push([from.x, from.y]),
+            Segment::Arc {
+                centre,
+                radius,
+                from,
+                ..
+            } => {
+                curved_arcs += 1;
+                let sweep = seg.sweep();
+                let a0 = (from.y - centre.y).atan2(from.x - centre.x);
+                let (steps, achieved_sagitta) = arc_chord_steps(radius, sweep.abs(), chord_tol);
+                achieved_chord_tolerance = achieved_chord_tolerance.max(achieved_sagitta);
+                for i in 0..steps {
+                    let a = a0 + sweep * (i as f64 / steps as f64);
+                    points.push([centre.x + radius * a.cos(), centre.y + radius * a.sin()]);
+                }
+            }
+        }
+    }
+    SampledLoop2d {
+        points,
+        curved_arcs,
+        achieved_chord_tolerance,
+    }
+}
+
+fn arc_chord_steps(radius: f64, abs_sweep: f64, chord_tol: f64) -> (usize, f64) {
+    if !radius.is_finite() || radius <= 0.0 || !chord_tol.is_finite() || chord_tol <= 0.0 {
+        return (4, chord_tol.max(0.0));
+    }
+    let ratio = (chord_tol / radius).min(1.0);
+    let max_angle = 2.0 * (1.0 - ratio).clamp(-1.0, 1.0).acos();
+    let steps = if max_angle <= 1e-12 {
+        MAX_ARC_CHORD_STEPS
+    } else {
+        ((abs_sweep / max_angle).ceil() as usize).clamp(4, MAX_ARC_CHORD_STEPS)
+    };
+    let half_step = abs_sweep / (2.0 * steps as f64);
+    let achieved_sagitta = radius * (1.0 - half_step.cos());
+    (steps, achieved_sagitta)
+}
 
 /// Adaptively flatten a 2D quadratic Bézier curve `(p0, q1, p2)` into a polyline
 /// whose vertices stay within `chord_tol` of the exact curve.
@@ -114,5 +189,34 @@ mod tests {
         assert!(q.len() > 4);
         assert_eq!(q.first().copied(), Some(p0));
         assert_eq!(q.last().copied(), Some(p3));
+    }
+
+    #[test]
+    fn arc_loop_sampling_honors_chord_tolerance_and_reports_achieved_sagitta() {
+        let r = 5000.0;
+        let centre = Point2::new(0.0, 0.0);
+        let loop_ = vec![
+            Segment::Arc {
+                centre,
+                radius: r,
+                from: Point2::new(r, 0.0),
+                to: Point2::new(-r, 0.0),
+                turn: cadio_model::Turn::Cw,
+            },
+            Segment::Arc {
+                centre,
+                radius: r,
+                from: Point2::new(-r, 0.0),
+                to: Point2::new(r, 0.0),
+                turn: cadio_model::Turn::Cw,
+            },
+        ];
+        let sampled = sample_loop_to_polygon_2d(&loop_, 0.05);
+        assert_eq!(sampled.curved_arcs, 2);
+        assert!(sampled.points.len() > 512);
+        assert!(sampled.achieved_chord_tolerance <= 0.05 + 1e-12);
+
+        let circle = sample_cw_circle_2d(10.0, 0.05);
+        assert!(circle.len() >= 16);
     }
 }

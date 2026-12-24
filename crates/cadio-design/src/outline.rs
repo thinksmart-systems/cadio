@@ -209,10 +209,10 @@ impl Profile<Closed> {
             .holes()
             .iter()
             .map(|hole_loop| {
-                let (pts, curved_arcs, achieved_tol) = sample_loop_to_polygon(hole_loop, chord_tol);
-                approximated_hole_arcs += curved_arcs;
-                max_achieved_tol = max_achieved_tol.max(achieved_tol);
-                pts
+                let sampled = cadio_kernel::sample_loop_to_polygon_2d(hole_loop, chord_tol);
+                approximated_hole_arcs += sampled.curved_arcs;
+                max_achieved_tol = max_achieved_tol.max(sampled.achieved_chord_tolerance);
+                sampled.points
             })
             .collect();
         if approximated_hole_arcs > 0 {
@@ -288,7 +288,8 @@ impl Profile<Closed> {
                 .arc(2, [-d, -d])
                 .arc(3, [d, -d]);
             if let Some(inner) = self.inner_radius {
-                let hole_pts = sample_cw_circle_polygon(inner, DEFAULT_PROFILE_CHORD_TOLERANCE_MM);
+                let hole_pts =
+                    cadio_kernel::sample_cw_circle_2d(inner, DEFAULT_PROFILE_CHORD_TOLERANCE_MM);
                 sk = sk.hole(hole_pts);
             }
             return sk;
@@ -381,61 +382,4 @@ fn take_single_profile(
             "{format} contains {count} disjoint outer profiles; expected exactly 1"
         ))),
     }
-}
-
-const MAX_ARC_CHORD_STEPS: usize = 4096;
-
-fn arc_chord_steps(radius: f64, abs_sweep: f64, chord_tol: f64) -> (usize, f64) {
-    if !radius.is_finite() || radius <= 0.0 || !chord_tol.is_finite() || chord_tol <= 0.0 {
-        return (4, chord_tol.max(0.0));
-    }
-    let ratio = (chord_tol / radius).min(1.0);
-    let max_angle = 2.0 * (1.0 - ratio).clamp(-1.0, 1.0).acos();
-    let steps = if max_angle <= 1e-12 {
-        MAX_ARC_CHORD_STEPS
-    } else {
-        ((abs_sweep / max_angle).ceil() as usize).clamp(4, MAX_ARC_CHORD_STEPS)
-    };
-    let half_step = abs_sweep / (2.0 * steps as f64);
-    let achieved_sagitta = radius * (1.0 - half_step.cos());
-    (steps, achieved_sagitta)
-}
-
-fn sample_cw_circle_polygon(radius: f64, chord_tol: f64) -> Vec<[f64; 2]> {
-    let (steps, _) = arc_chord_steps(radius, std::f64::consts::TAU, chord_tol);
-    let steps = steps.max(16);
-    (0..steps)
-        .map(|i| {
-            let a = -std::f64::consts::TAU * ((i as f64 + 0.5) / steps as f64);
-            [radius * a.cos(), radius * a.sin()]
-        })
-        .collect()
-}
-
-fn sample_loop_to_polygon(loop_: &[Segment], chord_tol: f64) -> (Vec<[f64; 2]>, usize, f64) {
-    let mut pts = Vec::new();
-    let mut curved_arcs = 0usize;
-    let mut max_achieved_tol = 0.0f64;
-    for &seg in loop_ {
-        match seg {
-            Segment::Line { from, .. } => pts.push([from.x, from.y]),
-            Segment::Arc {
-                centre,
-                radius,
-                from,
-                ..
-            } => {
-                curved_arcs += 1;
-                let sweep = seg.sweep();
-                let a0 = (from.y - centre.y).atan2(from.x - centre.x);
-                let (steps, achieved_sagitta) = arc_chord_steps(radius, sweep.abs(), chord_tol);
-                max_achieved_tol = max_achieved_tol.max(achieved_sagitta);
-                for i in 0..steps {
-                    let a = a0 + sweep * (i as f64 / steps as f64);
-                    pts.push([centre.x + radius * a.cos(), centre.y + radius * a.sin()]);
-                }
-            }
-        }
-    }
-    (pts, curved_arcs, max_achieved_tol)
 }
