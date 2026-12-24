@@ -813,6 +813,32 @@ impl<'a> IndexedBody<'a> {
             .get_or_init(|| BodyFaces::of(self.body, tolerance))
     }
 
+    /// Returns `true` when this body and `other` have at least one pair of face AABBs within
+    /// `max_distance` or one overall AABB contains the other (zero tessellation broad-phase).
+    pub(crate) fn face_bvh_may_be_within(
+        &self,
+        other: &IndexedBody<'_>,
+        tolerance: Tolerance,
+        max_distance: f64,
+    ) -> bool {
+        let (Some((box_a, bvh_a)), Some((box_b, bvh_b))) =
+            (self.bounds(tolerance), other.bounds(tolerance))
+        else {
+            return false;
+        };
+        if !box_a.expanded(max_distance).intersects(box_b) {
+            return false;
+        }
+        // Multi-shell bodies may have one individual shell contained in the other body even when
+        // neither overall AABB contains the other and no face AABBs overlap.
+        if (self.body.shells.len() > 1 || other.body.shells.len() > 1) && box_a.intersects(box_b) {
+            return true;
+        }
+        !bvh_a.overlap_pairs_within(bvh_b, max_distance).is_empty()
+            || aabb_contains(box_a, box_b, max_distance)
+            || aabb_contains(box_b, box_a, max_distance)
+    }
+
     /// Returns `true` when this body and `other` are conservatively proven to be strictly farther
     /// apart than `min_gap` (cannot be in contact or near-gap within `min_gap`).
     pub(crate) fn separated_beyond(&self, other: &IndexedBody<'_>, min_gap: f64) -> bool {
@@ -929,7 +955,7 @@ impl SeparatingHull {
             }
             faces.push((kind, pts));
         }
-        if faces.is_empty() || axes.is_empty() {
+        if faces.is_empty() {
             return None;
         }
         let mut shell_probes: Vec<[f64; 3]> = shell_probe_slots.into_iter().flatten().collect();
@@ -1026,7 +1052,9 @@ impl SeparatingHull {
             .overlap_pairs_within(&other.tri_bvh, min_gap)
             .into_iter()
             .any(|(ia, ib)| {
-                !tris_separated_by_plane(&self.triangles[ia], &other.triangles[ib], margin)
+                let ta = &self.triangles[ia];
+                let tb = &other.triangles[ib];
+                crate::spatial::tris_within_distance([ta.a, ta.b, ta.c], [tb.a, tb.b, tb.c], margin)
             });
         if !any_close_pair && !self.any_component_inside(other) && !other.any_component_inside(self)
         {

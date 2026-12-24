@@ -64,7 +64,8 @@ OPTIONS:
   --strict-interference            Fail with non-zero exit if any body interference is found
                                    (including any --check-motion phase clash)
   --strict-connectivity            Fail with non-zero exit if a multi-body assembly has
-                                   disconnected components or floating bodies
+                                   disconnected components, floating bodies, or mated pairs
+                                   with a physical air gap
   --strict-dfm                     Fail with non-zero exit if any 3D-printing or CNC DFM
                                    rule violation is detected
   --report-json <path>             Write B-Rep JSON report to file instead of stdout
@@ -196,7 +197,15 @@ pub fn run(args: Vec<String>) -> ExitCode {
                     .get("component_count")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0);
-                if component_count > 1 {
+                let mated_air_gap_count = report
+                    .get("mated_with_air_gap_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let mated_unverified_count = report
+                    .get("mated_unverified_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if component_count > 1 || mated_air_gap_count > 0 || mated_unverified_count > 0 {
                     let floating_count = report
                         .get("floating_count")
                         .and_then(|v| v.as_u64())
@@ -207,7 +216,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
                         .unwrap_or(0);
                     let _ = writeln!(
                         std::io::stderr(),
-                        "error: --strict-connectivity failed: {component_count} disconnected component(s) detected ({touching_body_count} touching, {floating_count} floating body(s))"
+                        "error: --strict-connectivity failed: {component_count} physical component(s) ({touching_body_count} touching, {floating_count} floating body(s), {mated_air_gap_count} mated pair(s) with air gap, {mated_unverified_count} unverified mated pair(s))"
                     );
                     if let Some(floating) = report.get("floating_bodies").and_then(|v| v.as_array())
                         && !floating.is_empty()
@@ -225,6 +234,60 @@ pub fn run(args: Vec<String>) -> ExitCode {
                         let _ = writeln!(
                             std::io::stderr(),
                             "  floating bodies: {}{suffix}",
+                            shown.join(", ")
+                        );
+                    }
+                    if let Some(mated_gaps) =
+                        report.get("mated_with_air_gap").and_then(|v| v.as_array())
+                        && !mated_gaps.is_empty()
+                    {
+                        let shown: Vec<String> = mated_gaps
+                            .iter()
+                            .take(20)
+                            .filter_map(|pair| {
+                                let arr = pair.as_array()?;
+                                Some(format!(
+                                    "{} <-> {}",
+                                    arr.first()?.as_str()?,
+                                    arr.get(1)?.as_str()?
+                                ))
+                            })
+                            .collect();
+                        let suffix = if mated_gaps.len() > shown.len() {
+                            format!(" ... (+{} more)", mated_gaps.len() - shown.len())
+                        } else {
+                            String::new()
+                        };
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "  mated with air gap: {}{suffix}",
+                            shown.join(", ")
+                        );
+                    }
+                    if let Some(mated_unverified) =
+                        report.get("mated_unverified").and_then(|v| v.as_array())
+                        && !mated_unverified.is_empty()
+                    {
+                        let shown: Vec<String> = mated_unverified
+                            .iter()
+                            .take(20)
+                            .filter_map(|pair| {
+                                let arr = pair.as_array()?;
+                                Some(format!(
+                                    "{} <-> {}",
+                                    arr.first()?.as_str()?,
+                                    arr.get(1)?.as_str()?
+                                ))
+                            })
+                            .collect();
+                        let suffix = if mated_unverified.len() > shown.len() {
+                            format!(" ... (+{} more)", mated_unverified.len() - shown.len())
+                        } else {
+                            String::new()
+                        };
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "  mated unverified: {}{suffix}",
                             shown.join(", ")
                         );
                     }
@@ -1052,10 +1115,11 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         let summary = run_connectivity_check(host.session())?;
         let ms = conn_start.elapsed().as_millis();
         progress(&format!(
-            "connectivity check done in {ms}ms ({} component(s), {} touching, {} floating)",
+            "connectivity check done in {ms}ms ({} component(s), {} touching, {} floating, {} mated with air gap)",
             summary.component_count,
             summary.touching_body_count,
-            summary.floating_bodies.len()
+            summary.floating_bodies.len(),
+            summary.mated_with_air_gap.len()
         ));
         (Some(summary), Some(ms))
     } else {
@@ -1129,6 +1193,19 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
             );
             obj.insert("floating_bodies".to_owned(), json!(conn.floating_bodies));
             obj.insert("components".to_owned(), json!(conn.components));
+            obj.insert(
+                "mated_with_air_gap_count".to_owned(),
+                json!(conn.mated_with_air_gap.len()),
+            );
+            obj.insert(
+                "mated_with_air_gap".to_owned(),
+                json!(conn.mated_with_air_gap),
+            );
+            obj.insert(
+                "mated_unverified_count".to_owned(),
+                json!(conn.mated_unverified.len()),
+            );
+            obj.insert("mated_unverified".to_owned(), json!(conn.mated_unverified));
         }
         if let Some(dfm) = dfm_findings {
             obj.insert("dfm_violation_count".to_owned(), json!(dfm.len()));

@@ -145,16 +145,44 @@ pub(crate) fn bodies_within_tolerance_indexed(
     other: &BodyFaces<'_>,
     tolerance: Tolerance,
 ) -> Result<bool, KernelError> {
+    bodies_within_distance_indexed(one, other, tolerance, tolerance.linear())
+}
+
+/// Fast-path boolean query returning `true` iff the exact surface-to-surface gap between `one`
+/// and `other` is `<= max_distance`, short-circuiting as soon as any exact witness within
+/// `max_distance` is found.
+pub(crate) fn bodies_within_distance_indexed(
+    one: &BodyFaces<'_>,
+    other: &BodyFaces<'_>,
+    tolerance: Tolerance,
+    max_distance: f64,
+) -> Result<bool, KernelError> {
     if one.faces.is_empty() || other.faces.is_empty() {
         return Err(KernelError::Degenerate {
             what: "a body with no faces has no distance to another",
         });
     }
-    let threshold = tolerance.linear();
+    let threshold = max_distance.max(0.0);
     if let (Some(box_a), Some(box_b)) = (one.overall, other.overall)
         && !box_a.expanded(threshold).intersects(&box_b)
     {
         return Ok(false);
+    }
+    let face_pairs = one.tree.overlap_pairs_within(&other.tree, threshold);
+    if face_pairs.is_empty() {
+        return Ok(contained_indexed(one, other, tolerance).is_some()
+            || contained_indexed(other, one, tolerance).is_some());
+    }
+    // Fast exact-surface contact witness: test boundary vertices/midpoints/interior samples of
+    // overlapping face pairs directly against the opposite face's analytic surface and trim.
+    // Any hit proves exact distance <= threshold without running SSI, PointClassifier, or building
+    // full-body DistanceIndex charts.
+    for &(left_idx, right_idx) in &face_pairs {
+        if face_witness_touches_face(one, left_idx, other, right_idx, tolerance, threshold)
+            || face_witness_touches_face(other, right_idx, one, left_idx, tolerance, threshold)
+        {
+            return Ok(true);
+        }
     }
     let (hit, inconclusive) = meet_checked(one, other, tolerance);
     if hit.is_some()
@@ -164,10 +192,13 @@ pub(crate) fn bodies_within_tolerance_indexed(
         return Ok(true);
     }
     // Only short-circuit when every overlapping face pair was mathematically proven
-    // `SsiOutcome::Disjoint` and neither solid is contained in the other (Jordan-Brouwer
-    // separation). Any SSI error or sampled-out transverse/coincident branch is treated as
-    // inconclusive and falls through to the distance sweep.
-    if !inconclusive && one.body.kind == BodyKind::Solid && other.body.kind == BodyKind::Solid {
+    // `SsiOutcome::Disjoint`, neither solid is contained in the other (Jordan-Brouwer
+    // separation), and we are only testing zero-gap contact (`threshold <= tolerance.linear()`).
+    if !inconclusive
+        && threshold <= tolerance.linear()
+        && one.body.kind == BodyKind::Solid
+        && other.body.kind == BodyKind::Solid
+    {
         return Ok(false);
     }
     let forward = sweep(one, other, tolerance, None, threshold, Some(threshold));
@@ -176,6 +207,40 @@ pub(crate) fn bodies_within_tolerance_indexed(
     }
     let backward = sweep(other, one, tolerance, forward, threshold, Some(threshold));
     Ok(backward.is_some_and(|(d, _, _)| d <= threshold))
+}
+
+fn face_witness_touches_face(
+    src: &BodyFaces<'_>,
+    src_idx: usize,
+    dst: &BodyFaces<'_>,
+    dst_idx: usize,
+    tolerance: Tolerance,
+    threshold: f64,
+) -> bool {
+    let (Some(dst_face), Some(dst_domain), Some(dst_box)) = (
+        dst.faces.get(dst_idx),
+        dst.param_domains[dst_idx],
+        dst.bounds[dst_idx],
+    ) else {
+        return false;
+    };
+    let Some(dst_surface) = dst.body.surface(dst_face.surface) else {
+        return false;
+    };
+    let dst_expanded = dst_box.expanded(threshold);
+    for &point in src.face_witness_points(src_idx) {
+        if !dst_expanded.contains_point(point) {
+            continue;
+        }
+        let Some(proj) = dst_surface.closest_point(point, Some(dst_domain), tolerance.linear())
+        else {
+            continue;
+        };
+        if proj.distance <= threshold && dst.in_face_cached(dst_idx, (proj.u, proj.v)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// One body's faces, in its own order, with the box of each and the tree over those boxes.
@@ -187,11 +252,12 @@ pub(crate) struct BodyFaces<'a> {
     overall: Option<Aabb3>,
     param_domains: Vec<Option<Domain>>,
     seam_full: Vec<bool>,
-    trims: OnceLock<Vec<Option<PreparedFaceTrim<'a>>>>,
+    trims: Vec<OnceLock<Option<PreparedFaceTrim<'a>>>>,
     tree: Bvh,
     distance_index: OnceLock<Option<DistanceIndex<'a>>>,
     classifier: OnceLock<PointClassifier<'a>>,
     witnesses: OnceLock<Vec<(EntityId, Point3)>>,
+    face_witnesses: Vec<OnceLock<Vec<Point3>>>,
     face_seeds: Vec<OnceLock<Vec<Point3>>>,
 }
 
@@ -213,6 +279,8 @@ impl<'a> BodyFaces<'a> {
             }
         }
         let tree = Bvh::build(&indexed(&bounds));
+        let trims = (0..faces.len()).map(|_| OnceLock::new()).collect();
+        let face_witnesses = (0..faces.len()).map(|_| OnceLock::new()).collect();
         let face_seeds = (0..faces.len()).map(|_| OnceLock::new()).collect();
         Self {
             body,
@@ -222,22 +290,20 @@ impl<'a> BodyFaces<'a> {
             overall,
             param_domains,
             seam_full,
-            trims: OnceLock::new(),
+            trims,
             tree,
             distance_index: OnceLock::new(),
             classifier: OnceLock::new(),
             witnesses: OnceLock::new(),
+            face_witnesses,
             face_seeds,
         }
     }
 
-    fn trims(&self) -> &[Option<PreparedFaceTrim<'a>>] {
-        self.trims.get_or_init(|| {
-            self.faces
-                .iter()
-                .map(|face| PreparedFaceTrim::new(self.body, face, self.tolerance))
-                .collect()
-        })
+    fn trim_of(&self, index: usize) -> Option<&PreparedFaceTrim<'a>> {
+        self.trims[index]
+            .get_or_init(|| PreparedFaceTrim::new(self.body, self.faces[index], self.tolerance))
+            .as_ref()
     }
 
     fn in_face_cached(&self, index: usize, uv: (f64, f64)) -> bool {
@@ -253,9 +319,12 @@ impl<'a> BodyFaces<'a> {
                 return true;
             }
         }
-        self.trims()[index]
-            .as_ref()
-            .is_some_and(|trim| trim.contains_uv(uv))
+        self.trim_of(index).is_some_and(|trim| trim.contains_uv(uv))
+    }
+
+    fn face_witness_points(&self, index: usize) -> &[Point3] {
+        self.face_witnesses[index]
+            .get_or_init(|| face_points(self.body, self.faces[index], self.tolerance))
     }
 
     fn distance_index(&self) -> Option<&DistanceIndex<'a>> {

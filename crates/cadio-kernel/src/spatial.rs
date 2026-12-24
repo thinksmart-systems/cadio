@@ -786,3 +786,169 @@ fn exact_in_circle_2d(a: Point2, b: Point2, c: Point2, d: Point2) -> f64 {
     );
     expansion_sign(&expansion_sum(&expansion_sum(&term_a, &term_b), &term_c))
 }
+
+/// Returns `true` when two 3D triangles have exact minimum Euclidean distance `<= margin`.
+///
+/// Exact for both intersecting and non-intersecting triangles: first tests fast plane separation,
+/// then edge-against-triangle intersection (Möller–Trumbore), then the 6 vertex-to-triangle and
+/// 9 edge-to-edge squared distances.
+pub(crate) fn tris_within_distance(a: [Point3; 3], b: [Point3; 3], margin: f64) -> bool {
+    let margin_sq = margin * margin;
+    // Fast plane-separation reject.
+    for (plane_tri, query_tri) in [(a, b), (b, a)] {
+        let e1 = plane_tri[1] - plane_tri[0];
+        let e2 = plane_tri[2] - plane_tri[0];
+        if let Some(normal) = e1.cross(e2).normalized() {
+            let d0 = (query_tri[0] - plane_tri[0]).dot(normal);
+            let d1 = (query_tri[1] - plane_tri[0]).dot(normal);
+            let d2 = (query_tri[2] - plane_tri[0]).dot(normal);
+            if (d0 > margin && d1 > margin && d2 > margin)
+                || (d0 < -margin && d1 < -margin && d2 < -margin)
+            {
+                return false;
+            }
+        }
+    }
+    let edges_a = [(a[0], a[1]), (a[1], a[2]), (a[2], a[0])];
+    let edges_b = [(b[0], b[1]), (b[1], b[2]), (b[2], b[0])];
+    // Any edge piercing the opposite triangle implies distance == 0 <= margin.
+    for &(p, q) in &edges_a {
+        if segment_intersects_triangle(p, q, b) {
+            return true;
+        }
+    }
+    for &(p, q) in &edges_b {
+        if segment_intersects_triangle(p, q, a) {
+            return true;
+        }
+    }
+    // Minimum distance between non-intersecting triangles is achieved at a vertex-triangle
+    // or edge-edge pair.
+    for &v in &a {
+        if point_triangle_distance_sq(v, b) <= margin_sq {
+            return true;
+        }
+    }
+    for &v in &b {
+        if point_triangle_distance_sq(v, a) <= margin_sq {
+            return true;
+        }
+    }
+    for &(p1, q1) in &edges_a {
+        for &(p2, q2) in &edges_b {
+            if segment_segment_distance_sq(p1, q1, p2, q2) <= margin_sq {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn segment_intersects_triangle(p0: Point3, p1: Point3, tri: [Point3; 3]) -> bool {
+    let dir = p1 - p0;
+    let e1 = tri[1] - tri[0];
+    let e2 = tri[2] - tri[0];
+    let h = dir.cross(e2);
+    let det = e1.dot(h);
+    if det.abs() <= 1e-15 {
+        return false;
+    }
+    let inv_det = 1.0 / det;
+    let s = p0 - tri[0];
+    let u = inv_det * s.dot(h);
+    if !(-1e-12..=1.0 + 1e-12).contains(&u) {
+        return false;
+    }
+    let q = s.cross(e1);
+    let v = inv_det * dir.dot(q);
+    if v < -1e-12 || u + v > 1.0 + 1e-12 {
+        return false;
+    }
+    let t = inv_det * e2.dot(q);
+    (-1e-12..=1.0 + 1e-12).contains(&t)
+}
+
+fn point_triangle_distance_sq(p: Point3, tri: [Point3; 3]) -> f64 {
+    let [a, b, c] = tri;
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return ap.dot(ap);
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return bp.dot(bp);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        let diff = p - (a + ab * v);
+        return diff.dot(diff);
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return cp.dot(cp);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        let diff = p - (a + ac * w);
+        return diff.dot(diff);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let diff = p - (b + (c - b) * w);
+        return diff.dot(diff);
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    let diff = p - (a + ab * v + ac * w);
+    diff.dot(diff)
+}
+
+fn segment_segment_distance_sq(p1: Point3, q1: Point3, p2: Point3, q2: Point3) -> f64 {
+    let d1 = q1 - p1;
+    let d2 = q2 - p2;
+    let r = p1 - p2;
+    let a = d1.dot(d1);
+    let e = d2.dot(d2);
+    let f = d2.dot(r);
+    let (s, t) = if a <= 1e-24 && e <= 1e-24 {
+        (0.0, 0.0)
+    } else if a <= 1e-24 {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = d1.dot(r);
+        if e <= 1e-24 {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            let mut s = if denom != 0.0 {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mut t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            (s, t)
+        }
+    };
+    let diff = (p1 + d1 * s) - (p2 + d2 * t);
+    diff.dot(diff)
+}
