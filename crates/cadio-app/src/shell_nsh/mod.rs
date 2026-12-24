@@ -42,6 +42,7 @@ mod linux;
 mod motion_bar;
 mod native_panel;
 mod parameters;
+mod print_preview;
 mod review;
 pub mod share;
 mod shortcuts;

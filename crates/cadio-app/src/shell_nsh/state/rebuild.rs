@@ -73,6 +73,7 @@ impl Workbench {
                 match result.outcome {
                     Ok(evaluated) => {
                         tab.session.apply_evaluated(evaluated);
+                        tab.print_preview.sync(&mut tab.session);
                         tab.source.cancel_scrub();
                         tab.panels.source_draft = None;
                         tab.fit_pending = true;

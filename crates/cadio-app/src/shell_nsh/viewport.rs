@@ -217,6 +217,7 @@ impl Snapshot {
                 }
             }
         }
+        super::print_preview::append_highlights(wb, &geometry.id_strings, &t, &mut highlights);
         highlights.truncate(gpu::MAX_HIGHLIGHTS);
         let mut gizmos = if wb.gizmo().drag.is_some()
             || wb.previewed_task().is_some()

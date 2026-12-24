@@ -492,7 +492,7 @@ fn nav(w: Window) -> View {
             (
                 v.camera().projection(),
                 v.render_mode(),
-                v.section(),
+                (v.section(), s.print_preview().enabled()),
                 s.panels().measure,
                 v.grid(),
                 s.panels().marquee,
@@ -526,7 +526,7 @@ fn nav(w: Window) -> View {
         let (
             projection,
             render_mode,
-            section,
+            (section, print_preview_enabled),
             measure,
             grid,
             marquee,
@@ -602,7 +602,7 @@ fn nav(w: Window) -> View {
             .items_center()
             .gap(px(4.))
             .pointer_events(nsh_core::PointerEvents::BoxNone);
-        if section.enabled {
+        if section.enabled && !print_preview_enabled {
             let mut tools = view()
                 .flex()
                 .flex_row()

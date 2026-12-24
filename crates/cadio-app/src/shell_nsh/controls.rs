@@ -1270,6 +1270,7 @@ pub(super) fn workbench_with_camera(
                                 .child(super::adaptive_rail::rail(w))
                                 .child(super::adaptive_rail::measurement_strip(w))
                                 .child(super::motion_bar::overlay(w))
+                                .child(super::print_preview::overlay(w))
                                 .child(super::review::viewport_banner(
                                     w,
                                     showing_side_diff,
