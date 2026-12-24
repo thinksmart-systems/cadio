@@ -70,6 +70,7 @@ pub mod torus;
 pub mod trim;
 pub mod validate;
 pub mod wall;
+pub mod weldment;
 pub mod zone;
 
 pub use bezier2d::{

@@ -1,5 +1,6 @@
 //! An outline is open until it closes, and only a closed one is a profile.
 
+use std::f64::consts::PI;
 use std::fmt;
 use std::marker::PhantomData;
 use std::path::Path;
@@ -9,7 +10,7 @@ use cadio_exchange::{
     read_dxf_profiles_with_report, read_dxf_str, read_svg_profiles_with_report, read_svg_str,
     svg_to_profiles_with_report,
 };
-use cadio_model::commands::ProfileArc;
+use cadio_model::commands::{CreateProfileParams, ProfileArc};
 use cadio_model::{Segment, Unit as ModelUnit};
 
 use crate::body::Plate;
@@ -238,6 +239,75 @@ impl Profile<Closed> {
         }
     }
 
+    /// Standard structural hollow round tube (pipe / CHS) centered at the origin,
+    /// defined by outer diameter `od` and wall thickness `wall`.
+    pub fn round_tube(od: impl IntoMm, wall: impl IntoMm) -> Self {
+        let od_mm = od.into_mm();
+        let wall_mm = wall.into_mm();
+        assert!(
+            od_mm.is_finite() && od_mm > 0.0,
+            "round_tube `od` must be finite and positive, got {od_mm}"
+        );
+        assert!(
+            wall_mm.is_finite() && wall_mm > 0.0 && 2.0 * wall_mm < od_mm,
+            "round_tube `wall` must satisfy 0 < 2*wall < od, got wall={wall_mm}, od={od_mm}"
+        );
+        let outer_radius = od_mm * 0.5;
+        let inner_radius = outer_radius - wall_mm;
+        Self::annulus(outer_radius, inner_radius)
+    }
+
+    /// Standard structural hollow square tube (SHS) centered at the origin,
+    /// defined by outer width `size`, wall thickness `wall`, and outer `corner_radius` (`0.0` for sharp corners).
+    pub fn square_tube(size: impl IntoMm, wall: impl IntoMm, corner_radius: impl IntoMm) -> Self {
+        let s = size.into_mm();
+        Self::rect_tube(s, s, wall, corner_radius)
+    }
+
+    /// Standard structural hollow rectangular tube (RHS) centered at the origin,
+    /// defined by outer `width`, outer `height`, wall thickness `wall`, and outer `corner_radius`
+    /// (`0.0` for sharp corners).
+    pub fn rect_tube(
+        width: impl IntoMm,
+        height: impl IntoMm,
+        wall: impl IntoMm,
+        corner_radius: impl IntoMm,
+    ) -> Self {
+        let w = width.into_mm();
+        let h = height.into_mm();
+        let t = wall.into_mm();
+        let r_o = corner_radius.into_mm();
+        assert!(
+            w.is_finite() && w > 0.0 && h.is_finite() && h > 0.0,
+            "rect_tube dimensions must be finite and positive, got {w}x{h}"
+        );
+        assert!(
+            t.is_finite() && t > 0.0 && 2.0 * t < w && 2.0 * t < h,
+            "rect_tube wall must satisfy 0 < 2*wall < min(width, height), got wall={t}, {w}x{h}"
+        );
+        assert!(
+            r_o.is_finite() && r_o >= 0.0 && 2.0 * r_o < w && 2.0 * r_o < h,
+            "rect_tube corner_radius must satisfy 0 <= 2*r < min(width, height), got r={r_o}"
+        );
+
+        let (points, arcs) = rounded_rect_ccw(w, h, r_o);
+        let wi = w - 2.0 * t;
+        let hi = h - 2.0 * t;
+        let r_i = (r_o - t).max(0.0);
+        let hole = rounded_rect_cw_polyline(wi, hi, r_i);
+
+        Self {
+            points,
+            arcs,
+            holes: vec![hole],
+            circle_radius: None,
+            inner_radius: None,
+            model_profile: None,
+            import_report: None,
+            state: PhantomData,
+        }
+    }
+
     /// Provenance and approximation report when this profile was imported from SVG or DXF.
     pub fn import_report(&self) -> Option<&ProfileImportReport> {
         self.import_report.as_ref()
@@ -248,14 +318,145 @@ impl Profile<Closed> {
         self.model_profile.as_ref()
     }
 
-    /// Circular arcs on the outer loop, if any.
-    pub fn arcs(&self) -> &[ProfileArc] {
-        &self.arcs
+    /// Standard structural L-section (angle iron) with bounding box centered at the origin,
+    /// defined by horizontal `leg_a`, vertical `leg_b`, and uniform `thickness`.
+    pub fn angle_iron(leg_a: impl IntoMm, leg_b: impl IntoMm, thickness: impl IntoMm) -> Self {
+        let a = leg_a.into_mm();
+        let b = leg_b.into_mm();
+        let t = thickness.into_mm();
+        assert!(
+            a.is_finite() && a > 0.0 && b.is_finite() && b > 0.0,
+            "angle_iron leg dimensions must be finite and positive, got {a}x{b}"
+        );
+        assert!(
+            t.is_finite() && t > 0.0 && t < a && t < b,
+            "angle_iron thickness must satisfy 0 < thickness < min(leg_a, leg_b), got t={t}"
+        );
+        let x0 = -0.5 * a;
+        let x1 = 0.5 * a;
+        let y0 = -0.5 * b;
+        let y1 = 0.5 * b;
+        Self {
+            points: vec![
+                [x0, y0],
+                [x1, y0],
+                [x1, y0 + t],
+                [x0 + t, y0 + t],
+                [x0 + t, y1],
+                [x0, y1],
+            ],
+            arcs: Vec::new(),
+            holes: Vec::new(),
+            circle_radius: None,
+            inner_radius: None,
+            model_profile: None,
+            import_report: None,
+            state: PhantomData,
+        }
     }
 
-    /// Nested hole loops, if any.
-    pub fn holes(&self) -> &[Vec<[f64; 2]>] {
-        &self.holes
+    /// Standard structural C-channel centered at the origin, defined by overall `height`,
+    /// `flange_width`, `web_thickness`, and `flange_thickness`.
+    pub fn c_channel(
+        height: impl IntoMm,
+        flange_width: impl IntoMm,
+        web_thickness: impl IntoMm,
+        flange_thickness: impl IntoMm,
+    ) -> Self {
+        let h = height.into_mm();
+        let w = flange_width.into_mm();
+        let tw = web_thickness.into_mm();
+        let tf = flange_thickness.into_mm();
+        assert!(
+            h.is_finite() && h > 0.0 && w.is_finite() && w > 0.0,
+            "c_channel height and flange_width must be finite and positive, got {h}x{w}"
+        );
+        assert!(
+            tw.is_finite() && tw > 0.0 && tw < w,
+            "c_channel web_thickness must satisfy 0 < tw < flange_width, got tw={tw}, w={w}"
+        );
+        assert!(
+            tf.is_finite() && tf > 0.0 && 2.0 * tf < h,
+            "c_channel flange_thickness must satisfy 0 < 2*tf < height, got tf={tf}, h={h}"
+        );
+        let x0 = -0.5 * w;
+        let x1 = 0.5 * w;
+        let y0 = -0.5 * h;
+        let y1 = 0.5 * h;
+        Self {
+            points: vec![
+                [x0, y0],
+                [x1, y0],
+                [x1, y0 + tf],
+                [x0 + tw, y0 + tf],
+                [x0 + tw, y1 - tf],
+                [x1, y1 - tf],
+                [x1, y1],
+                [x0, y1],
+            ],
+            arcs: Vec::new(),
+            holes: Vec::new(),
+            circle_radius: None,
+            inner_radius: None,
+            model_profile: None,
+            import_report: None,
+            state: PhantomData,
+        }
+    }
+
+    /// Standard structural I-beam (wide-flange / H-beam) centered at the origin, defined by
+    /// overall `height`, `flange_width`, `web_thickness`, and `flange_thickness`.
+    pub fn i_beam(
+        height: impl IntoMm,
+        flange_width: impl IntoMm,
+        web_thickness: impl IntoMm,
+        flange_thickness: impl IntoMm,
+    ) -> Self {
+        let h = height.into_mm();
+        let w = flange_width.into_mm();
+        let tw = web_thickness.into_mm();
+        let tf = flange_thickness.into_mm();
+        assert!(
+            h.is_finite() && h > 0.0 && w.is_finite() && w > 0.0,
+            "i_beam height and flange_width must be finite and positive, got {h}x{w}"
+        );
+        assert!(
+            tw.is_finite() && tw > 0.0 && tw < w,
+            "i_beam web_thickness must satisfy 0 < tw < flange_width, got tw={tw}, w={w}"
+        );
+        assert!(
+            tf.is_finite() && tf > 0.0 && 2.0 * tf < h,
+            "i_beam flange_thickness must satisfy 0 < 2*tf < height, got tf={tf}, h={h}"
+        );
+        let x0 = -0.5 * w;
+        let x1 = 0.5 * w;
+        let xw0 = -0.5 * tw;
+        let xw1 = 0.5 * tw;
+        let y0 = -0.5 * h;
+        let y1 = 0.5 * h;
+        Self {
+            points: vec![
+                [x0, y0],
+                [x1, y0],
+                [x1, y0 + tf],
+                [xw1, y0 + tf],
+                [xw1, y1 - tf],
+                [x1, y1 - tf],
+                [x1, y1],
+                [x0, y1],
+                [x0, y1 - tf],
+                [xw0, y1 - tf],
+                [xw0, y0 + tf],
+                [x0, y0 + tf],
+            ],
+            arcs: Vec::new(),
+            holes: Vec::new(),
+            circle_radius: None,
+            inner_radius: None,
+            model_profile: None,
+            import_report: None,
+            state: PhantomData,
+        }
     }
 
     /// Radius when this profile was created with [`Profile::circle`].
@@ -267,12 +468,13 @@ impl Profile<Closed> {
         }
     }
 
-    /// `(outer_radius, inner_radius)` when this profile was created with [`Profile::annulus`].
+    /// `(outer_radius, inner_radius)` when this profile was created with [`Profile::annulus`] or
+    /// [`Profile::round_tube`].
     pub fn annulus_radii(&self) -> Option<(f64, f64)> {
         self.circle_radius.zip(self.inner_radius)
     }
 
-    /// The corners of the loop, in order.
+    /// The corners of the outer loop, in order.
     pub fn points(&self) -> &[[f64; 2]] {
         &self.points
     }
@@ -319,12 +521,57 @@ impl Profile<Closed> {
         self.to_sketch(Plane::XY).extrude_symmetric(thickness)
     }
 
+    /// Circular arc segments on the outer loop.
+    pub fn arcs(&self) -> &[ProfileArc] {
+        &self.arcs
+    }
+
+    /// Inner hole loops (clockwise), if any.
+    pub fn holes(&self) -> &[Vec<[f64; 2]>] {
+        &self.holes
+    }
+
+    /// Exact cross-sectional area of this closed profile in square millimetres.
+    pub fn area(&self) -> f64 {
+        if let Some((ro, ri)) = self.annulus_radii() {
+            return PI * (ro * ro - ri * ri);
+        }
+        if let Some(r) = self.circle_radius() {
+            return PI * r * r;
+        }
+        let outer = loop_signed_area(&self.points, &self.arcs).abs();
+        let holes: f64 = self
+            .holes
+            .iter()
+            .map(|h| loop_signed_area(h, &[]).abs())
+            .sum();
+        (outer - holes).max(0.0)
+    }
+
+    /// Lower this closed profile to a [`CreateProfileParams`] record for extrusion or sweeping.
+    pub fn to_create_profile_params(&self, below: f64, above: f64) -> CreateProfileParams {
+        CreateProfileParams {
+            points: self.points.clone(),
+            arcs: self.arcs.clone(),
+            dimensions: Vec::new(),
+            projections: Vec::new(),
+            holes: self.holes.clone(),
+            width: 0.0,
+            height: 0.0,
+            below,
+            above,
+            plane: Some("xy".to_owned()),
+            at: 0.0,
+            name: None,
+        }
+    }
+
     /// Sweep the closed loop into a plate.
     ///
     /// `extrude` lives on the closed state alone, so an outline that does not close has no
     /// extrusion to call: the refusal is a missing method rather than a runtime message.
     pub fn extrude(self, thickness: Length<Millimetre>) -> Plate {
-        Plate::new(self.points, thickness.value())
+        Plate::new(self, thickness.value())
     }
 }
 
@@ -382,4 +629,126 @@ fn take_single_profile(
             "{format} contains {count} disjoint outer profiles; expected exactly 1"
         ))),
     }
+}
+
+/// Build a CCW centered rectangle of size `w x h`, optionally with exact quarter-circle arcs
+/// of radius `r` at each corner.
+fn rounded_rect_ccw(w: f64, h: f64, r: f64) -> (Vec<[f64; 2]>, Vec<ProfileArc>) {
+    let hx = 0.5 * w;
+    let hy = 0.5 * h;
+    if r <= 1e-9 {
+        return (vec![[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]], Vec::new());
+    }
+    let k = std::f64::consts::FRAC_1_SQRT_2 * r;
+    let cx = hx - r;
+    let cy = hy - r;
+    let points = vec![
+        [-cx, -hy], // 0 -> 1 bottom edge
+        [cx, -hy],  // 1 -> 2 bottom-right arc
+        [hx, -cy],  // 2 -> 3 right edge
+        [hx, cy],   // 3 -> 4 top-right arc
+        [cx, hy],   // 4 -> 5 top edge
+        [-cx, hy],  // 5 -> 6 top-left arc
+        [-hx, cy],  // 6 -> 7 left edge
+        [-hx, -cy], // 7 -> 0 bottom-left arc
+    ];
+    let arcs = vec![
+        ProfileArc {
+            after: 1,
+            through: [cx + k, -cy - k],
+        },
+        ProfileArc {
+            after: 3,
+            through: [cx + k, cy + k],
+        },
+        ProfileArc {
+            after: 5,
+            through: [-cx - k, cy + k],
+        },
+        ProfileArc {
+            after: 7,
+            through: [-cx - k, -cy - k],
+        },
+    ];
+    (points, arcs)
+}
+
+/// Build a CW centered inner hole rectangle of size `w x h`, with smooth polyline corner fillets
+/// when `r > 0` (matching `CreateProfileParams.holes` polygonal loop representation).
+fn rounded_rect_cw_polyline(w: f64, h: f64, r: f64) -> Vec<[f64; 2]> {
+    let hx = 0.5 * w;
+    let hy = 0.5 * h;
+    if r <= 1e-9 {
+        return vec![[-hx, -hy], [-hx, hy], [hx, hy], [hx, -hy]];
+    }
+    let segs_per_corner = 8usize;
+    let cx = hx - r;
+    let cy = hy - r;
+    // Traverse clockwise: bottom-left -> top-left -> top-right -> bottom-right.
+    let corners = [
+        ([-cx, -cy], -0.5 * PI, -PI),
+        ([-cx, cy], PI, 0.5 * PI),
+        ([cx, cy], 0.5 * PI, 0.0),
+        ([cx, -cy], 0.0, -0.5 * PI),
+    ];
+    let mut pts = Vec::with_capacity(4 * (segs_per_corner + 1));
+    for ([ox, oy], a0, a1) in corners {
+        for i in 0..=segs_per_corner {
+            let t = i as f64 / segs_per_corner as f64;
+            let a = a0 + (a1 - a0) * t;
+            pts.push([ox + r * a.cos(), oy + r * a.sin()]);
+        }
+    }
+    pts
+}
+
+/// Exact signed area of a closed 2D loop with optional circular arc segments.
+fn loop_signed_area(points: &[[f64; 2]], arcs: &[ProfileArc]) -> f64 {
+    let n = points.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut area = 0.0;
+    for i in 0..n {
+        let p0 = points[i];
+        let p1 = points[(i + 1) % n];
+        // Shoelace contribution for chord p0 -> p1.
+        area += 0.5 * (p0[0] * p1[1] - p1[0] * p0[1]);
+        if let Some(arc) = arcs.iter().find(|a| a.after == i) {
+            area += circular_segment_signed_area(p0, arc.through, p1);
+        }
+    }
+    area
+}
+
+/// Signed area of the circular segment between chord `p0 -> p1` and the arc through `pm`.
+fn circular_segment_signed_area(p0: [f64; 2], pm: [f64; 2], p1: [f64; 2]) -> f64 {
+    let ax = p0[0];
+    let ay = p0[1];
+    let bx = pm[0];
+    let by = pm[1];
+    let cx = p1[0];
+    let cy = p1[1];
+    let d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+    if d.abs() < 1e-12 {
+        return 0.0;
+    }
+    let a2 = ax * ax + ay * ay;
+    let b2 = bx * bx + by * by;
+    let c2 = cx * cx + cy * cy;
+    let ox = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+    let oy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+    let r = ((ax - ox).hypot(ay - oy)).max(0.0);
+    let ang0 = (ay - oy).atan2(ax - ox);
+    let angm = (by - oy).atan2(bx - ox);
+    let ang1 = (cy - oy).atan2(cx - ox);
+    // Compute signed sweep angle from ang0 to ang1 passing through angm.
+    let ccw_m = (angm - ang0).rem_euclid(2.0 * PI);
+    let ccw_1 = (ang1 - ang0).rem_euclid(2.0 * PI);
+    let sweep = if ccw_m < ccw_1 {
+        ccw_1
+    } else {
+        ccw_1 - 2.0 * PI
+    };
+    0.5 * r * r * (sweep - sweep.sin())
 }

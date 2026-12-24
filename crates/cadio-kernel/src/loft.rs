@@ -174,6 +174,29 @@ pub fn sweep_along_curve(
     tolerance: Tolerance,
 ) -> Result<Body, KernelError> {
     check_options(options)?;
+    if let CurveDef::Line {
+        origin,
+        direction,
+        length,
+    } = *spine
+        && options.twist_radians == 0.0
+        && (options.end_scale - 1.0).abs() <= 1e-12
+        && !profile.holes().is_empty()
+        && length > tolerance.linear()
+        && let Some(dir) = direction.normalized()
+    {
+        let (u_axis, _) = CurveDef::basis(dir);
+        let mid_v = Vector3::from(origin) + dir * (0.5 * length);
+        let mid = Point3::new(mid_v.x, mid_v.y, mid_v.z);
+        let ext_plane = cadio_model::Plane::new(mid, dir, u_axis);
+        return crate::extrude::extrude_on(
+            profile,
+            ext_plane,
+            crate::Limit::offset(0.5 * length),
+            crate::Limit::offset(0.5 * length),
+            tolerance,
+        );
+    }
     let closed = spine.is_closed();
     if closed {
         let turns = options.twist_radians / TAU;
@@ -233,6 +256,48 @@ pub fn sweep_hollow_tube(
         });
     }
     check_options(options)?;
+    if let CurveDef::Line {
+        origin,
+        direction,
+        length,
+    } = *spine
+        && options.twist_radians == 0.0
+        && (options.end_scale - 1.0).abs() <= 1e-12
+        && length > tolerance.linear()
+        && let Some(dir) = direction.normalized()
+    {
+        let (u_axis, _) = CurveDef::basis(dir);
+        let mid_v = Vector3::from(origin) + dir * (0.5 * length);
+        let mid = Point3::new(mid_v.x, mid_v.y, mid_v.z);
+        let ext_plane = cadio_model::Plane::new(mid, dir, u_axis);
+        let inner_pts = [
+            Point2::new(inner_radius, 0.0),
+            Point2::new(0.0, -inner_radius),
+            Point2::new(-inner_radius, 0.0),
+            Point2::new(0.0, inner_radius),
+        ];
+        let d = inner_radius * std::f64::consts::FRAC_1_SQRT_2;
+        let inner_mids = [
+            Point2::new(d, -d),
+            Point2::new(-d, -d),
+            Point2::new(-d, d),
+            Point2::new(d, d),
+        ];
+        let mut hole = Vec::with_capacity(4);
+        for i in 0..4 {
+            let seg = Segment::arc_through(inner_pts[i], inner_mids[i], inner_pts[(i + 1) % 4])
+                .map_err(|e| KernelError::Degenerate { what: e.words() })?;
+            hole.push(seg);
+        }
+        let hollow_profile = Profile::circle(outer_radius).with_holes(vec![hole]);
+        return crate::extrude::extrude_on(
+            &hollow_profile,
+            ext_plane,
+            crate::Limit::offset(0.5 * length),
+            crate::Limit::offset(0.5 * length),
+            tolerance,
+        );
+    }
     let closed = spine.is_closed();
     if closed {
         let turns = options.twist_radians / TAU;

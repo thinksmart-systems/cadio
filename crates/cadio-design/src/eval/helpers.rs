@@ -722,6 +722,22 @@ impl EvalCtx<'_> {
                 };
                 (None, Some(recipe), inner_opt, input)
             }
+            Value::OutlineProfile(tracked) => {
+                for (path, scalar) in &tracked.fields {
+                    push_scalar_field(path, scalar, active_loop, &mut fields);
+                }
+                let params = tracked.profile.to_create_profile_params(0.5, 0.5);
+                let recipe = cadio_model::commands::SweepSourceRecipe {
+                    command: cadio_model::commands::CREATE_PROFILE.to_owned(),
+                    params: serde_json::to_value(params).unwrap_or(serde_json::Value::Null),
+                };
+                let input = crate::part::SweepProfileInput::Outline {
+                    points: tracked.profile.points().to_vec(),
+                    arcs: tracked.profile.arcs().to_vec(),
+                    holes: tracked.profile.holes().to_vec(),
+                };
+                (None, Some(recipe), None, input)
+            }
             _ => {
                 let profile = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 (
@@ -791,6 +807,18 @@ impl EvalCtx<'_> {
                 p.to_sweep_path(),
                 opts.to_options(),
             ),
+            (
+                outline @ crate::part::SweepProfileInput::Outline { .. },
+                TrackedSweepSpine::Curve(c),
+            ) => tp
+                .part
+                .sweep_with(&id, outline, c.to_sweep_curve(), opts.to_options()),
+            (
+                outline @ crate::part::SweepProfileInput::Outline { .. },
+                TrackedSweepSpine::Path(p),
+            ) => tp
+                .part
+                .sweep_with(&id, outline, p.to_sweep_path(), opts.to_options()),
         };
         tp.feature_metas.push(FeatureMeta { line, fields });
         Ok(Value::Part(tp))

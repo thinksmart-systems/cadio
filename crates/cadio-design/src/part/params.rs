@@ -787,11 +787,23 @@ pub enum SweepProfileInput {
         outer_radius: f64,
         inner_radius: f64,
     },
+    /// Inline closed outline profile (e.g. `Profile::square_tube`, `Profile::i_beam`, etc.).
+    Outline {
+        points: Vec<[f64; 2]>,
+        arcs: Vec<cadio_model::commands::ProfileArc>,
+        holes: Vec<Vec<[f64; 2]>>,
+    },
 }
 
 /// Conversion into a [`SweepProfileInput`] for [`super::Part::sweep`].
 pub trait IntoSweepProfile {
     fn into_sweep_profile(self) -> SweepProfileInput;
+}
+
+impl IntoSweepProfile for SweepProfileInput {
+    fn into_sweep_profile(self) -> SweepProfileInput {
+        self
+    }
 }
 
 impl IntoSweepProfile for &str {
@@ -820,11 +832,17 @@ impl IntoSweepProfile for crate::outline::Profile<crate::outline::Closed> {
                 inner_radius,
             };
         }
-        match self.circle_radius() {
-            Some(radius) => SweepProfileInput::Circle { radius },
-            None => panic!(
-                "inline `Profile<Closed>` in `Part::sweep` currently supports `Profile::circle(radius)` or `Profile::annulus(outer, inner)`"
-            ),
+        if let Some(radius) = self.circle_radius() {
+            return SweepProfileInput::Circle { radius };
+        }
+        assert!(
+            !self.points().is_empty(),
+            "inline `Profile<Closed>` in `Part::sweep` must be non-empty"
+        );
+        SweepProfileInput::Outline {
+            points: self.points().to_vec(),
+            arcs: self.arcs().to_vec(),
+            holes: self.holes().to_vec(),
         }
     }
 }
