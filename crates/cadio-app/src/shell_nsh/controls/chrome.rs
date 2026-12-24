@@ -214,9 +214,31 @@ pub(super) fn app_bar(w: Window) -> View {
     }
     if focus_mode {
         let focus_switch = super::super::focus::mode_switch(w, false);
-        bar = bar
-            .child(focus_switch)
-            .child(view().flex_1().min_w_0().window_drag(true).h_full());
+        if centered {
+            bar = bar.child(
+                view()
+                    .absolute()
+                    .top(px(0.))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .h(px(t.app_bar_height))
+                    .z_index(2)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .pointer_events(nsh_core::PointerEvents::BoxNone)
+                    .child(
+                        focus_switch
+                            .pointer_events(nsh_core::PointerEvents::Auto)
+                            .window_drag(false),
+                    ),
+            );
+        } else {
+            bar = bar
+                .child(focus_switch)
+                .child(view().flex_1().min_w_0().window_drag(true).h_full());
+        }
         let commands_btn = focus_commands_button(w);
         let export_btn = focus_export_button(w);
         let theme_btn = focus_theme_button(w);

@@ -1424,7 +1424,11 @@ pub(super) fn workbench_with_camera(
         )
         .child(bindings)
         .child(dynamic(move || {
-            if focus_mode.get() {
+            if !focus_mode.get() {
+                return view().hidden();
+            }
+            w.changed.get();
+            if w.read(|s| s.refusal_card().is_some()) {
                 view()
                     .absolute()
                     .left(px(0.))
@@ -1442,7 +1446,7 @@ pub(super) fn workbench_with_camera(
                             .child(super::inspector::refusal_card(w)),
                     )
             } else {
-                view()
+                view().hidden()
             }
         }))
         .child(documents::switcher_overlay(w))
