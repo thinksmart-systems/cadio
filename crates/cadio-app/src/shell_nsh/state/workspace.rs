@@ -51,6 +51,8 @@ impl Workbench {
             self.palette = false;
             self.query.clear();
             Some("palette")
+        } else if self.cancel_gizmo() {
+            Some("gizmo")
         } else if self.workspace.focus && self.workspace.focus_parts {
             self.workspace.focus_parts = false;
             Some("focus_parts")
@@ -60,8 +62,6 @@ impl Workbench {
         } else if self.workspace.focus && self.workspace.focus_parameters {
             self.workspace.focus_parameters = false;
             Some("focus_parameters")
-        } else if self.cancel_gizmo() {
-            Some("gizmo")
         } else if let Some(source) = self.escape_source() {
             Some(source)
         } else if self.clear_sweep() {
