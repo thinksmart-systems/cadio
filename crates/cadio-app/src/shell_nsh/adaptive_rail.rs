@@ -39,7 +39,46 @@ pub(in crate::shell_nsh) struct RailModel {
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::shell_nsh) struct LiveMeasurement {
     pub primary: String,
+    pub metrics: Option<String>,
     pub hint: Option<String>,
+}
+
+/// Shorten verbose boolean-recipe or namespaced body labels for the compact
+/// `Live Measurement Strip` so numeric volume/area readouts are never crowded.
+fn short_body_display_name(raw_name: &str, feature_id: &str) -> String {
+    let trimmed = raw_name.trim();
+    let is_boolean_recipe = [" difference ", " union ", " intersect "]
+        .iter()
+        .any(|op| trimmed.contains(op));
+    let candidate = if is_boolean_recipe {
+        let from_id = feature_id
+            .rsplit('/')
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(leaf) = from_id {
+            leaf
+        } else {
+            let lhs = [" difference ", " union ", " intersect "]
+                .iter()
+                .filter_map(|op| trimmed.split_once(op).map(|(left, _)| left))
+                .next()
+                .unwrap_or(trimmed);
+            lhs.rsplit('/').next().map(str::trim).unwrap_or(lhs)
+        }
+    } else {
+        trimmed
+            .rsplit('/')
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(trimmed)
+    };
+    if candidate.is_empty() {
+        "body".to_owned()
+    } else {
+        candidate.to_owned()
+    }
 }
 
 fn agent_shortcut() -> &'static str {
@@ -395,6 +434,7 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
                 let noun = if count == 1 { "face" } else { "faces" };
                 Some(LiveMeasurement {
                     primary: format!("{count} {noun} · {delta:+.2} {unit}"),
+                    metrics: None,
                     hint: Some("Push / Pull · Release to commit".to_owned()),
                 })
             }
@@ -421,6 +461,7 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
                 };
                 Some(LiveMeasurement {
                     primary: format!("{count} {noun} · {op}"),
+                    metrics: None,
                     hint: Some("Release to commit".to_owned()),
                 })
             }
@@ -443,6 +484,7 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
         };
         return Some(LiveMeasurement {
             primary,
+            metrics: None,
             hint: Some("← Chamfer · Fillet →".to_owned()),
         });
     }
@@ -467,6 +509,7 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
         }
         return Some(LiveMeasurement {
             primary: parts.join(" · "),
+            metrics: None,
             hint: Some("↕ Push / Pull".to_owned()),
         });
     }
@@ -476,23 +519,26 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
         if let [id] = ids.as_slice()
             && let Some(feature) = session.document_feature(id)
         {
-            let mut parts = vec![feature.name.clone()];
+            let label = short_body_display_name(&feature.name, id);
+            let mut metric_parts = Vec::new();
             if let Some(vol) = feature.volume() {
-                parts.push(format!("{vol:.2} {unit}³"));
+                metric_parts.push(format!("{vol:.2} {unit}³"));
             }
             if let Some(area) = feature.area() {
-                parts.push(format!("{area:.2} {unit}²"));
+                metric_parts.push(format!("{area:.2} {unit}²"));
             }
-            if parts.len() > 1 {
+            if !metric_parts.is_empty() {
                 return Some(LiveMeasurement {
-                    primary: parts.join(" · "),
+                    primary: label,
+                    metrics: Some(metric_parts.join(" · ")),
                     hint: None,
                 });
             }
         }
         if !report.formatted.is_empty() {
             return Some(LiveMeasurement {
-                primary: format!("{} · {}", report.primary_label, report.formatted),
+                primary: short_body_display_name(&report.primary_label, ""),
+                metrics: Some(format_two_decimals(&report.formatted)),
                 hint: None,
             });
         }
@@ -500,7 +546,8 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
 
     if !report.formatted.is_empty() {
         return Some(LiveMeasurement {
-            primary: format!("{} · {}", report.primary_label, report.formatted),
+            primary: short_body_display_name(&report.primary_label, ""),
+            metrics: Some(format_two_decimals(&report.formatted)),
             hint: None,
         });
     }
@@ -670,24 +717,48 @@ pub(super) fn measurement_strip(w: Window) -> View {
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
-                .w(px(440.))
-                .max_w(px(460.))
+                .w(px(460.))
+                .max_w(px(480.))
                 .h(px(26.))
                 .px(px(10.))
+                .overflow_hidden()
                 .rounded(ely_nsh_base::tokens::radius::NONE)
                 .border(ely_nsh_base::tokens::stroke::HAIRLINE)
                 .border_color(crate::theme::nsh::border)
                 .bg(crate::theme::nsh::card)
                 .pointer_events(PointerEvents::None)
                 .child(
-                    text(m.primary)
-                        .truncate()
-                        .min_w_0()
-                        .font_family("monospace")
-                        .tabular_nums()
-                        .text_size(px(t.text_caption))
-                        .text_color(crate::theme::nsh::foreground),
+                    view().flex_1().min_w_0().overflow_hidden().child(
+                        text(m.primary)
+                            .truncate()
+                            .min_w_0()
+                            .font_family("monospace")
+                            .tabular_nums()
+                            .text_size(px(t.text_caption))
+                            .text_color(crate::theme::nsh::foreground),
+                    ),
                 );
+            if let Some(metrics) = m.metrics {
+                row = row.child(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .flex_shrink_0()
+                        .child(view().h(px(14.)).child(
+                            ely_nsh_base::divider().variant(ely_nsh_base::DividerVariant::Vertical),
+                        ))
+                        .child(
+                            text(metrics)
+                                .flex_shrink_0()
+                                .font_family("monospace")
+                                .tabular_nums()
+                                .text_size(px(t.text_caption))
+                                .text_color(crate::theme::nsh::foreground),
+                        ),
+                );
+            }
             if let Some(hint) = m.hint {
                 row = row.child(
                     view()
@@ -709,4 +780,36 @@ pub(super) fn measurement_strip(w: Window) -> View {
             }
             pane(w, "focus:measurement_strip", row)
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_body_display_name;
+
+    #[test]
+    fn short_body_display_name_condenses_boolean_recipes_and_paths() {
+        assert_eq!(
+            short_body_display_name(
+                "crankcase_half/case_body__od difference crankcase_half/case_body__id",
+                "radial5/crankcase_half#1"
+            ),
+            "crankcase_half#1"
+        );
+        assert_eq!(
+            short_body_display_name(
+                "crankcase_half/case_body__od difference crankcase_half/case_body__id",
+                ""
+            ),
+            "case_body__od"
+        );
+        assert_eq!(
+            short_body_display_name("assembly/subpart/piston_head union ring_boss", ""),
+            "piston_head"
+        );
+        assert_eq!(
+            short_body_display_name("crankcase_half/case_body__od", "ignored"),
+            "case_body__od"
+        );
+        assert_eq!(short_body_display_name("  ", ""), "body");
+    }
 }
