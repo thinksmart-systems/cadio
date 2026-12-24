@@ -245,6 +245,21 @@ pub(crate) fn project_handle(
     })
 }
 
+/// True when the camera view direction at `origin` is nearly parallel to `axis`
+/// (within ~11.5°), so ray-axis projection would amplify pointer noise and a linear
+/// drag should commit to screen-space projection once at gesture start.
+pub(crate) fn axis_is_grazing(camera: &CameraState, origin: Vec3, axis: Vec3) -> bool {
+    let Some(a) = axis.normalize() else {
+        return true;
+    };
+    let view_dir = camera
+        .view_from(origin)
+        .normalize()
+        .unwrap_or(camera.basis().0 * -1.0);
+    let b = a.dot(view_dir);
+    (1.0 - b * b).abs() <= 0.04
+}
+
 pub(crate) fn axis_param_under_screen(
     camera: &CameraState,
     viewport: Viewport,
@@ -257,8 +272,7 @@ pub(crate) fn axis_param_under_screen(
     let w0 = origin - r0;
     let b = a.dot(rd);
     let denom = 1.0 - b * b;
-    // Guard near-axial camera rays (<= ~11.5 deg) where ray-line closest point amplifies noise.
-    if denom.abs() <= 0.04 {
+    if denom.abs() <= 1e-3 {
         return None;
     }
     let e = rd.dot(w0);
@@ -519,11 +533,12 @@ pub(crate) fn begin_drag(
             (None, Some(rad), None)
         }
     } else {
-        (
-            axis_param_under_screen(camera, viewport, handle.origin, handle.axis, screen),
-            None,
-            None,
-        )
+        let start_axis_t = if axis_is_grazing(camera, handle.origin, handle.axis) {
+            None
+        } else {
+            axis_param_under_screen(camera, viewport, handle.origin, handle.axis, screen)
+        };
+        (start_axis_t, None, None)
     };
     let start_value = handle.row.value;
     GizmoDrag {
@@ -597,16 +612,14 @@ pub(crate) fn drag_value(
             }
         };
         delta_rad.to_degrees()
-    } else if let (Some(t0), Some(t1)) = (
-        drag.start_axis_t,
-        axis_param_under_screen(
+    } else if let Some(t0) = drag.start_axis_t {
+        let t1 = axis_param_under_screen(
             camera,
             viewport,
             drag.handle.origin,
             drag.handle.axis,
             screen,
-        ),
-    ) {
+        )?;
         t1 - t0
     } else {
         let proj = project_handle(drag.handle.clone(), camera, viewport)?;

@@ -847,11 +847,15 @@ pub(in crate::shell_nsh) fn project_drag_value(
         }
         JointKind::Slider => {
             if !drag.dragged_from_tag
-                && let (Some(start_t), Some(cur_t)) = (
-                    drag.start_axis_t,
-                    m::axis_param_under_screen(cam, vp, drag.joint.origin, drag.joint.axis, screen),
-                )
+                && let Some(start_t) = drag.start_axis_t
             {
+                let cur_t = m::axis_param_under_screen(
+                    cam,
+                    vp,
+                    drag.joint.origin,
+                    drag.joint.axis,
+                    screen,
+                )?;
                 drag.start_value + f64::from(cur_t - start_t)
             } else {
                 let wpp = m::world_per_px_at(cam, vp, drag.joint.origin)?;
@@ -986,7 +990,9 @@ impl Workbench {
         } else {
             None
         };
-        let start_axis_t = if joint.kind == JointKind::Slider {
+        let start_axis_t = if joint.kind == JointKind::Slider
+            && !m::axis_is_grazing(&cam, joint.origin, joint.axis)
+        {
             m::axis_param_under_screen(&cam, vp, joint.origin, joint.axis, screen)
         } else {
             None

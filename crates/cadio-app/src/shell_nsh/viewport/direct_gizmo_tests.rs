@@ -875,13 +875,18 @@ fn direct_face_drag_360_continuity_in_ortho_and_persp_plus_hover_thickening() {
                     .project(target.kind.origin(), vp)
                     .expect("project origin")
                     .screen;
-                let start_axis_t = m::axis_param_under_screen(
-                    &cam,
-                    vp,
-                    target.kind.origin(),
-                    target.kind.axis(),
-                    start_screen,
-                );
+                let start_axis_t =
+                    if m::axis_is_grazing(&cam, target.kind.origin(), target.kind.axis()) {
+                        None
+                    } else {
+                        m::axis_param_under_screen(
+                            &cam,
+                            vp,
+                            target.kind.origin(),
+                            target.kind.axis(),
+                            start_screen,
+                        )
+                    };
                 let mut drag = DirectDrag {
                     target: target.clone(),
                     start_screen,
@@ -901,5 +906,49 @@ fn direct_face_drag_360_continuity_in_ortho_and_persp_plus_hover_thickening() {
                 );
             }
         }
+    }
+
+    // Perspective near-grazing continuity: dragging pixel-by-pixel must never jump backward
+    // across the grazing cutoff because projection mode is fixed once at gesture start.
+    let mut cam = CameraState::new(target.kind.origin(), 80.0);
+    cam.set_z_up(true);
+    cam.set_projection(Projection::Perspective);
+    cam.set_orbit(0.0, std::f32::consts::FRAC_PI_2 - 13.0_f32.to_radians());
+    let start_screen = cam
+        .project(target.kind.origin(), vp)
+        .expect("project origin")
+        .screen;
+    let start_axis_t = if m::axis_is_grazing(&cam, target.kind.origin(), target.kind.axis()) {
+        None
+    } else {
+        m::axis_param_under_screen(
+            &cam,
+            vp,
+            target.kind.origin(),
+            target.kind.axis(),
+            start_screen,
+        )
+    };
+    let mut drag = DirectDrag {
+        target,
+        start_screen,
+        start_axis_t,
+        current_delta: 0.0,
+        moved: false,
+        dragged_from_tag: false,
+        revision: 0,
+        error: None,
+    };
+    let mut prev: Option<f64> = None;
+    for dx in 6..=45 {
+        let p = Point2::new(start_screen.x, start_screen.y - dx as f32);
+        let d = project_drag_delta(&mut drag, &cam, vp, p, false).expect("continuous delta");
+        if let Some(p_val) = prev {
+            assert!(
+                (d - p_val).abs() < 2.5,
+                "near-grazing drag jumped discontinuously at dx={dx}: {p_val} -> {d}"
+            );
+        }
+        prev = Some(d);
     }
 }

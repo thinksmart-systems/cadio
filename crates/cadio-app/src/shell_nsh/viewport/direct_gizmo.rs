@@ -1234,10 +1234,9 @@ pub(in crate::shell_nsh) fn project_drag_delta(
     let origin = drag.target.kind.origin();
     let axis = drag.target.kind.axis();
     let raw = if !drag.dragged_from_tag
-        && let (Some(start_t), Some(cur_t)) = (
-            drag.start_axis_t,
-            m::axis_param_under_screen(cam, vp, origin, axis, screen),
-        ) {
+        && let Some(start_t) = drag.start_axis_t
+    {
+        let cur_t = m::axis_param_under_screen(cam, vp, origin, axis, screen)?;
         f64::from(cur_t - start_t)
     } else {
         let wpp = m::world_per_px_at(cam, vp, origin)?;
@@ -1311,8 +1310,11 @@ impl Workbench {
         let view = self.session().view();
         let cam = *view.camera();
         let vp = view.viewport();
-        let start_axis_t =
-            m::axis_param_under_screen(&cam, vp, target.kind.origin(), target.kind.axis(), screen);
+        let start_axis_t = if m::axis_is_grazing(&cam, target.kind.origin(), target.kind.axis()) {
+            None
+        } else {
+            m::axis_param_under_screen(&cam, vp, target.kind.origin(), target.kind.axis(), screen)
+        };
         let revision = self.session().revision();
         self.gizmo_mut().direct.drag = Some(DirectDrag {
             target,
