@@ -1,11 +1,12 @@
-//! Five-cylinder radial aircraft engine with 477 instances of 75 part definitions.
+//! Five-cylinder radial aircraft engine with mechanically continuous B-Rep geometry.
 //!
 //! Inspired by the Forest Edwards 5-Cylinder Radial Aircraft Engine (~252 mm diameter):
 //! - Declarative closed-loop kinematics (`Assembly::build`, rigid sub-assemblies, `revolute`, `slider`)
 //! - Reusable `crankshaft_unit`, `master_rod_unit`, `link_rod_unit`, `piston_unit`, `valve_unit`,
 //!   and `cylinder_unit` sub-assemblies with zero manual initial guesses
-//! - True pointed solid cone propeller spinner, continuous B-Rep `Part::torus` collector & ignition
-//!   rings, and 3D curved NURBS `Part::sweep` intake runners & copper exhaust headers
+//! - Solidly seated crankcase bearing bulkheads, radial rear mounting arms & lugs, hollowed
+//!   combustion chamber cylinder heads, continuous crankshaft & rods, and seated NURBS intake
+//!   runners & copper exhaust headers
 //! - Verify zero-clash motion sweep:
 //!   `cadio eval examples/showcase/radial_5_aircraft_engine.rs --check-motion crank_deg=0..360:4 --strict-interference`
 
@@ -18,7 +19,6 @@ const CRANK_THROW: f64 = 13.0;
 const MASTER_ROD_LEN: f64 = 64.0;
 const KNUCKLE_RADIUS: f64 = 18.0;
 const LINK_ROD_LEN: f64 = 46.0;
-const LINK_SHANK_CENTER: f64 = 0.48 * LINK_ROD_LEN;
 const VALVE_MAX_LIFT: f64 = 1.4;
 
 // --- Shared Geometry & Cam Helpers ---
@@ -42,22 +42,26 @@ fn valve_lift(phase_deg: f64) -> f64 {
     VALVE_MAX_LIFT * s * s
 }
 
-// --- Crankcase, Nose, Rear Diffuser & Carburetor ---
+// --- Crankcase, Bearing Bulkheads, Nose, Rear Diffuser & Carburetor ---
 
 pub fn crankcase_half() -> Part {
     Part::build("crankcase_half", |p| {
-        p.tube("case_body", 38.6.mm(), 31.2.mm(), 14.5.mm());
+        p.tube("case_body", 38.6.mm(), 31.2.mm(), 15.0.mm());
         p.material(Material::BrushedAluminum);
-        p.anchor("main_axis", [0.0.mm(), 0.0.mm(), -10.25.mm()], Axis::Z);
+        p.anchor("main_axis", [0.0.mm(), 0.0.mm(), -10.5.mm()], Axis::Z);
     })
 }
 
+pub fn bearing_bulkhead() -> Part {
+    tube_part("bearing_bulkhead", 31.2, 19.5, 5.0, Material::BrushedAluminum)
+}
+
 pub fn case_web_pillar() -> Part {
-    box_part("case_web_pillar", 3.2, 11.0, 2.7, Material::BrushedAluminum)
+    box_part("case_web_pillar", 3.2, 11.0, 3.0, Material::BrushedAluminum)
 }
 
 pub fn case_flange() -> Part {
-    tube_part("case_flange", 44.2, 39.2, 2.2, Material::BrushedAluminum)
+    tube_part("case_flange", 44.2, 38.6, 2.2, Material::BrushedAluminum)
 }
 
 pub fn flange_bolt() -> Part {
@@ -65,7 +69,7 @@ pub fn flange_bolt() -> Part {
 }
 
 pub fn flange_washer() -> Part {
-    tube_part("flange_washer", 2.3, 1.85, 0.5, Material::PolishedBrass)
+    tube_part("flange_washer", 2.3, 1.2, 0.5, Material::PolishedBrass)
 }
 
 pub fn flange_nut() -> Part {
@@ -77,11 +81,11 @@ pub fn bearing_outer_race() -> Part {
 }
 
 pub fn bearing_inner_race() -> Part {
-    tube_part("bearing_inner_race", 11.6, 8.6, 5.0, Material::ChromeSteel)
+    tube_part("bearing_inner_race", 11.6, 8.4, 5.0, Material::ChromeSteel)
 }
 
 pub fn bearing_roller() -> Part {
-    cyl_part("bearing_roller", 1.9, 4.2, Material::ChromeSteel)
+    cyl_part("bearing_roller", 2.4, 4.2, Material::ChromeSteel)
 }
 
 pub fn nose_case() -> Part {
@@ -99,15 +103,15 @@ pub fn nose_bolt() -> Part {
 }
 
 pub fn prop_shaft() -> Part {
-    cyl_part("prop_shaft", 8.0, 47.2, Material::ChromeSteel)
+    cyl_part("prop_shaft", 8.0, 48.8, Material::ChromeSteel)
 }
 
 pub fn prop_thrust_collar() -> Part {
-    tube_part("prop_thrust_collar", 13.8, 8.4, 2.6, Material::PolishedBrass)
+    tube_part("prop_thrust_collar", 13.8, 8.0, 2.6, Material::PolishedBrass)
 }
 
 pub fn prop_hub_flange() -> Part {
-    tube_part("prop_hub_flange", 21.5, 8.4, 4.2, Material::BrushedAluminum)
+    tube_part("prop_hub_flange", 21.5, 8.0, 5.8, Material::BrushedAluminum)
 }
 
 pub fn prop_spinner() -> Part {
@@ -130,12 +134,16 @@ pub fn rear_cover_plate() -> Part {
     tube_part("rear_cover_plate", 28.5, 10.5, 3.2, Material::AnodizedBlack)
 }
 
+pub fn mount_arm() -> Part {
+    box_part("mount_arm", 9.3, 7.0, 1.6, Material::BrushedAluminum)
+}
+
 pub fn mount_lug() -> Part {
-    tube_part("mount_lug", 6.2, 3.4, 4.2, Material::BrushedAluminum)
+    tube_part("mount_lug", 6.2, 3.4, 3.2, Material::BrushedAluminum)
 }
 
 pub fn mount_bushing() -> Part {
-    tube_part("mount_bushing", 3.1, 1.8, 3.8, Material::RubberGrip)
+    tube_part("mount_bushing", 3.4, 1.8, 3.8, Material::RubberGrip)
 }
 
 pub fn rear_bolt() -> Part {
@@ -159,7 +167,7 @@ pub fn throttle_arm() -> Part {
 // --- Crankshaft, Master Rod & Articulated Link Rods ---
 
 pub fn crank_rear_journal() -> Part {
-    cyl_part("crank_rear_journal", 8.0, 6.2, Material::ChromeSteel)
+    cyl_part("crank_rear_journal", 8.0, 6.8, Material::ChromeSteel)
 }
 
 pub fn crank_web() -> Part {
@@ -167,19 +175,19 @@ pub fn crank_web() -> Part {
 }
 
 pub fn crankpin() -> Part {
-    tube_part("crankpin", 5.6, 2.4, 10.4, Material::ChromeSteel)
+    tube_part("crankpin", 5.6, 2.4, 11.6, Material::ChromeSteel)
 }
 
 pub fn master_rod_hub() -> Part {
-    tube_part("master_rod_hub", 13.6, 8.4, 7.6, Material::KnurledSteel)
+    tube_part("master_rod_hub", 14.6, 8.4, 7.6, Material::KnurledSteel)
 }
 
 pub fn master_rod_bushing() -> Part {
-    tube_part("master_rod_bushing", 8.0, 6.0, 7.2, Material::PolishedBrass)
+    tube_part("master_rod_bushing", 8.4, 6.0, 7.2, Material::PolishedBrass)
 }
 
 pub fn master_rod_shank() -> Part {
-    box_part("master_rod_shank", 6.2, 41.0, 2.4, Material::KnurledSteel)
+    box_part("master_rod_shank", 6.2, 43.6, 2.4, Material::KnurledSteel)
 }
 
 pub fn knuckle_pin() -> Part {
@@ -187,11 +195,11 @@ pub fn knuckle_pin() -> Part {
 }
 
 pub fn knuckle_bushing() -> Part {
-    tube_part("knuckle_bushing", 3.4, 2.55, 5.2, Material::PolishedBrass)
+    tube_part("knuckle_bushing", 3.4, 2.3, 5.2, Material::PolishedBrass)
 }
 
 pub fn link_rod_shank() -> Part {
-    box_part("link_rod_shank", 4.4, 32.0, 2.0, Material::KnurledSteel)
+    box_part("link_rod_shank", 4.4, 36.4, 2.0, Material::KnurledSteel)
 }
 
 pub fn rod_small_end() -> Part {
@@ -199,12 +207,16 @@ pub fn rod_small_end() -> Part {
 }
 
 pub fn cam_drive_pinion() -> Part {
-    tube_part("cam_drive_pinion", 12.6, 8.4, 4.0, Material::PolishedBrass)
+    tube_part("cam_drive_pinion", 12.6, 8.0, 4.0, Material::PolishedBrass)
+}
+
+pub fn ignition_mount_ring() -> Part {
+    tube_part("ignition_mount_ring", 30.0, 28.580357, 1.0, Material::AnodizedBlack)
 }
 
 pub fn ignition_ring() -> Part {
     Part::new("ignition_ring")
-        .torus("ir", 31.8.mm(), 1.5.mm())
+        .torus("ir", 28.750401.mm(), 1.5.mm())
         .material(Material::AnodizedBlack)
 }
 
@@ -223,37 +235,41 @@ pub fn piston_crown() -> Part {
 }
 
 pub fn piston_ring() -> Part {
-    tube_part("piston_ring", 13.9, 13.55, 1.0, Material::CastIron)
+    tube_part("piston_ring", 13.9, 13.4, 1.0, Material::CastIron)
 }
 
 pub fn wrist_pin() -> Part {
-    tube_part("wrist_pin", 3.4, 1.8, 15.6, Material::ChromeSteel)
+    tube_part("wrist_pin", 3.4, 1.8, 18.057058, Material::ChromeSteel)
 }
 
 pub fn wrist_circlip() -> Part {
-    tube_part("wrist_circlip", 3.5, 2.4, 0.8, Material::Copper)
+    tube_part("wrist_circlip", 3.4, 2.4, 0.8, Material::Copper)
 }
 
-// --- Finned Cylinders, Heads, Valvetrain, Intake & Exhaust ---
+// --- Finned Cylinders, Hollowed Heads, Valvetrain, Intake & Exhaust ---
+
+pub fn cyl_crankcase_pad() -> Part {
+    box_part("cyl_crankcase_pad", 3.4, 10.0, 3.0, Material::BrushedAluminum)
+}
 
 pub fn cyl_base_flange() -> Part {
     tube_part("cyl_base_flange", 22.5, 14.3, 2.6, Material::CastIron)
 }
 
 pub fn cyl_barrel() -> Part {
-    tube_part("cyl_barrel", 17.4, 14.3, 43.0, Material::KnurledSteel)
+    tube_part("cyl_barrel", 17.4, 14.3, 44.0, Material::KnurledSteel)
 }
 
 pub fn cyl_fin_sm() -> Part {
-    tube_part("cyl_fin_sm", 22.0, 17.8, 1.6, Material::BrushedAluminum)
+    tube_part("cyl_fin_sm", 22.0, 17.4, 1.6, Material::BrushedAluminum)
 }
 
 pub fn cyl_fin_md() -> Part {
-    tube_part("cyl_fin_md", 24.0, 17.8, 1.6, Material::BrushedAluminum)
+    tube_part("cyl_fin_md", 24.0, 17.4, 1.6, Material::BrushedAluminum)
 }
 
 pub fn cyl_fin_lg() -> Part {
-    tube_part("cyl_fin_lg", 26.0, 17.8, 1.6, Material::BrushedAluminum)
+    tube_part("cyl_fin_lg", 26.0, 17.4, 1.6, Material::BrushedAluminum)
 }
 
 pub fn base_flange_bolt() -> Part {
@@ -265,13 +281,51 @@ pub fn cyl_stud_nut() -> Part {
 }
 
 pub fn cyl_head_dome() -> Part {
-    Part::new("cyl_head_dome")
-        .revolve("hd", 0.0.mm(), 22.5.mm(), 17.5.mm(), 14.0.mm())
-        .material(Material::BrushedAluminum)
+    Part::build("cyl_head_dome", |p| {
+        let outer = p.revolve("outer", 0.0.mm(), 22.5.mm(), 17.5.mm(), 14.0.mm());
+        // Integral cast aluminum intake (+X) and exhaust (-X) port bosses extending from the
+        // head wall out to z = -26.1 mm (local y = +26.1 mm under tilted(-90°)).
+        let boss_raw = p.cylinder("boss_raw", 5.0.mm(), 15.4.mm());
+        let in_boss = p.place_feature(
+            "in_boss",
+            boss_raw,
+            Placement::at(10.5.mm(), 18.8.mm(), 7.0.mm()).tilted(90.0.deg()),
+        );
+        let ex_boss = p.place_feature(
+            "ex_boss",
+            boss_raw,
+            Placement::at(-10.5.mm(), 18.8.mm(), 7.0.mm()).tilted(90.0.deg()),
+        );
+        let u1 = p.union("u1", outer, in_boss);
+        let u2 = p.union("u2", u1, ex_boss);
+        let chamber_raw = p.revolve("chamber_raw", 0.0.mm(), 15.2.mm(), 13.5.mm(), 11.5.mm());
+        let chamber = p.place_feature("chamber", chamber_raw, Placement::at_z(-0.5.mm()));
+        let h1 = p.subtract("h1", u2, chamber);
+        // Bore true hollow intake (r=2.8) and exhaust (r=3.0) passages into the combustion chamber.
+        let in_bore_raw = p.cylinder("in_bore_raw", 2.8.mm(), 20.0.mm());
+        let in_bore = p.place_feature(
+            "in_bore",
+            in_bore_raw,
+            Placement::at(10.5.mm(), 18.0.mm(), 7.0.mm()).tilted(90.0.deg()),
+        );
+        let ex_bore_raw = p.cylinder("ex_bore_raw", 3.0.mm(), 20.0.mm());
+        let ex_bore = p.place_feature(
+            "ex_bore",
+            ex_bore_raw,
+            Placement::at(-10.5.mm(), 18.0.mm(), 7.0.mm()).tilted(90.0.deg()),
+        );
+        let h2 = p.subtract("h2", h1, in_bore);
+        let hd = p.subtract("hd", h2, ex_bore);
+        p.material(hd, Material::BrushedAluminum);
+    })
 }
 
-pub fn head_fin() -> Part {
-    tube_part("head_fin", 26.4, 22.9, 1.5, Material::BrushedAluminum)
+pub fn head_fin_lo() -> Part {
+    tube_part("head_fin_lo", 26.4, 22.411, 1.5, Material::BrushedAluminum)
+}
+
+pub fn head_fin_hi() -> Part {
+    tube_part("head_fin_hi", 26.4, 18.125, 1.5, Material::BrushedAluminum)
 }
 
 pub fn rocker_box() -> Part {
@@ -316,15 +370,15 @@ pub fn pushrod_head_socket() -> Part {
 }
 
 pub fn rocker_pushrod_bridge() -> Part {
-    box_part("rocker_pushrod_bridge", 13.6, 6.2, 3.0, Material::BrushedAluminum)
+    box_part("rocker_pushrod_bridge", 14.1, 6.2, 3.0, Material::BrushedAluminum)
 }
 
 pub fn pushrod_tube() -> Part {
-    tube_part("pushrod_tube", 2.2, 1.55, 64.0, Material::ChromeSteel)
+    tube_part("pushrod_tube", 2.2, 1.55, 71.431, Material::ChromeSteel)
 }
 
 pub fn pushrod_inner() -> Part {
-    cyl_part("pushrod_inner", 1.1, 62.0, Material::KnurledSteel)
+    cyl_part("pushrod_inner", 1.1, 68.0, Material::KnurledSteel)
 }
 
 pub fn spark_plug_hex() -> Part {
@@ -343,46 +397,151 @@ pub fn intake_runner_swept() -> Part {
     Part::new("intake_runner_swept")
         .sweep(
             "runner",
-            Profile::circle(3.8.mm()),
-            SweepCurve::nurbs(2, vec![[6.0, 41.0, -32.6], [9.5, 72.0, -32.6], [10.5, 97.5, -32.4]]),
+            Profile::annulus(3.8.mm(), 2.8.mm()),
+            SweepCurve::nurbs(
+                2,
+                vec![
+                    [6.0, 32.955695, -32.6],
+                    [6.0, 48.0, -32.6],
+                    [9.5, 82.0, -33.5],
+                    [10.5, 98.2, -33.5],
+                    [10.5, 98.2, -27.9],
+                ],
+            ),
         )
         .material(Material::BrushedAluminum)
 }
 
 pub fn intake_port_flange() -> Part {
-    tube_part("intake_port_flange", 6.8, 4.3, 1.4, Material::BrushedAluminum)
+    tube_part("intake_port_flange", 6.8, 2.8, 1.4, Material::BrushedAluminum)
 }
 
 pub fn exhaust_header_swept() -> Part {
     Part::new("exhaust_header_swept")
         .sweep(
             "header",
-            Profile::circle(4.0.mm()),
-            SweepCurve::nurbs(2, vec![[-10.5, 97.5, -32.6], [-11.5, 94.0, -40.5], [-10.0, 84.8, -44.0]]),
+            Profile::annulus(4.0.mm(), 3.0.mm()),
+            SweepCurve::nurbs(
+                2,
+                vec![
+                    [-10.5, 98.2, -27.9],
+                    [-10.5, 98.2, -36.0],
+                    [-11.555016, 91.271452, -44.0],
+                    [-10.801441, 85.319065, -44.0],
+                ],
+            ),
         )
         .material(Material::Copper)
 }
 
 pub fn exhaust_port_flange() -> Part {
-    tube_part("exhaust_port_flange", 7.0, 4.5, 1.4, Material::PolishedBrass)
+    tube_part("exhaust_port_flange", 7.0, 3.0, 1.4, Material::PolishedBrass)
 }
 
-pub fn exhaust_collector_torus() -> Part {
-    Part::new("exhaust_collector_torus")
-        .torus("ring", 78.0.mm(), 5.6.mm())
+fn collector_arc_part(name: &str, start_deg: f64, span_deg: f64) -> Part {
+    Part::new(name)
+        .sweep(
+            "tube",
+            Profile::annulus(5.6.mm(), 4.2.mm()),
+            SweepCurve::Circle {
+                centre: [0.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                radius: 78.0,
+                start: start_deg.to_radians(),
+                span: span_deg.to_radians(),
+            },
+        )
         .material(Material::Copper)
 }
 
-pub fn exhaust_ring_clamp() -> Part {
-    tube_part("exhaust_ring_clamp", 7.1, 6.0, 4.2, Material::PolishedBrass)
+pub fn exhaust_collector_arc_long() -> Part {
+    // 72.0° sector between adjacent header tees, trimmed 2.6° inside each brass tee sleeve
+    // so the open copper ends seat cleanly inside the sleeve without blocking the 3.0 mm radial port.
+    collector_arc_part("exhaust_collector_arc_long", 2.6, 66.8)
+}
+
+pub fn exhaust_collector_arc_outlet_left() -> Part {
+    // Sector from header 3 (241.2153°) to the bottom outlet tee (270.0°), leaving both tee bores open.
+    collector_arc_part("exhaust_collector_arc_outlet_left", 241.2153 + 2.6, 28.7847 - 2.6 - 3.6)
+}
+
+pub fn exhaust_collector_arc_outlet_right() -> Part {
+    // Sector from the bottom outlet tee (270.0°) to header 2 (313.2153°), leaving both tee bores open.
+    collector_arc_part("exhaust_collector_arc_outlet_right", 270.0 + 3.6, 43.2153 - 3.6 - 2.6)
+}
+
+pub fn exhaust_outlet_tee() -> Part {
+    // Machined brass saddle outlet tee seated on the collector ring at (0, -78, -44),
+    // presenting a full-360° flat angled socket face along 35.4378° at distance 8.0 mm for the tailpipe,
+    // with both the 4.0 mm outlet passage and 5.885 mm sleeve bore drilled cleanly through.
+    Part::build("exhaust_outlet_tee", |p| {
+        let sleeve_raw = p.cylinder("sleeve_raw", 7.1.mm(), 13.0.mm());
+        let sleeve = p.place_feature("sleeve", sleeve_raw, Placement::origin().rolled(90.0.deg()));
+        let boss_raw = p.cylinder("boss_raw", 5.4.mm(), 3.0.mm());
+        let boss = p.place_feature(
+            "boss",
+            boss_raw,
+            Placement::at(0.0.mm(), -3.768823.mm(), -5.295842.mm())
+                .tilted(35.4378.deg())
+                .rolled(180.0.deg()),
+        );
+        let raw = p.union("raw", sleeve, boss);
+        let branch_bore_raw = p.cylinder("branch_bore_raw", 4.0.mm(), 10.0.mm());
+        let branch_bore = p.place_feature(
+            "branch_bore",
+            branch_bore_raw,
+            Placement::at(0.0.mm(), -2.899095.mm(), -4.073725.mm())
+                .tilted(35.4378.deg())
+                .rolled(180.0.deg()),
+        );
+        let with_branch = p.subtract("with_branch", raw, branch_bore);
+        let sleeve_bore_raw = p.cylinder("sleeve_bore_raw", 5.885.mm(), 15.0.mm());
+        let sleeve_bore =
+            p.place_feature("sleeve_bore", sleeve_bore_raw, Placement::origin().rolled(90.0.deg()));
+        let body = p.subtract("body", with_branch, sleeve_bore);
+        p.material(body, Material::PolishedBrass);
+    })
 }
 
 pub fn exhaust_tailpipe() -> Part {
-    tube_part("exhaust_tailpipe", 5.8, 4.2, 22.0, Material::Copper)
+    tube_part("exhaust_tailpipe", 5.2, 4.0, 19.6, Material::Copper)
+}
+
+pub fn exhaust_header_tee() -> Part {
+    // Machined brass saddle tee collar seated around the collector ring at each header junction,
+    // sleeve along local X (tangent to torus) and hollow radial socket boss along local +Y to r = 86.0 mm,
+    // with both the 3.0 mm radial header passage and 5.80 mm sleeve bore drilled cleanly through.
+    Part::build("exhaust_header_tee", |p| {
+        let sleeve_raw = p.cylinder("sleeve_raw", 7.1.mm(), 11.0.mm());
+        let sleeve = p.place_feature("sleeve", sleeve_raw, Placement::origin().rolled(90.0.deg()));
+        let boss_raw = p.cylinder("boss_raw", 4.6.mm(), 2.4.mm());
+        let boss = p.place_feature(
+            "boss",
+            boss_raw,
+            Placement::at(0.0.mm(), 6.8.mm(), 0.0.mm()).tilted(-90.0.deg()),
+        );
+        let raw = p.union("raw", sleeve, boss);
+        let branch_bore_raw = p.cylinder("branch_bore_raw", 3.0.mm(), 10.0.mm());
+        let branch_bore = p.place_feature(
+            "branch_bore",
+            branch_bore_raw,
+            Placement::at(0.0.mm(), 5.0.mm(), 0.0.mm()).tilted(-90.0.deg()),
+        );
+        let with_branch = p.subtract("with_branch", raw, branch_bore);
+        let sleeve_bore_raw = p.cylinder("sleeve_bore_raw", 5.80.mm(), 13.0.mm());
+        let sleeve_bore =
+            p.place_feature("sleeve_bore", sleeve_bore_raw, Placement::origin().rolled(90.0.deg()));
+        let body = p.subtract("body", with_branch, sleeve_bore);
+        p.material(body, Material::PolishedBrass);
+    })
+}
+
+pub fn exhaust_ring_clamp() -> Part {
+    tube_part("exhaust_ring_clamp", 7.1, 5.6305, 4.2, Material::PolishedBrass)
 }
 
 pub fn exhaust_tail_tip() -> Part {
-    tube_part("exhaust_tail_tip", 6.8, 4.8, 4.0, Material::PolishedBrass)
+    tube_part("exhaust_tail_tip", 6.4, 4.0, 4.0, Material::PolishedBrass)
 }
 
 // --- Rigid Mechanical Sub-Assemblies ---
@@ -391,14 +550,14 @@ fn crankshaft_unit() -> Assembly {
     Assembly::build("crankshaft_unit", |u| {
         u.place(prop_shaft, Placement::at_z(35.0.mm()));
         u.place(prop_thrust_collar, Placement::at_z(52.3.mm()));
-        u.place(prop_hub_flange, Placement::at_z(56.4.mm()));
+        u.place(prop_hub_flange, Placement::at_z(56.5.mm()));
         u.place(prop_spinner, Placement::at_z(59.4.mm()));
-        u.place(crank_rear_journal, Placement::at_z(-14.3.mm()));
+        u.place(crank_rear_journal, Placement::at_z(-14.0.mm()));
         u.place(crank_web, Placement::at_z(8.2.mm()));
         u.place(crank_web, Placement::at_z(-8.2.mm()));
         u.place(crankpin, Placement::at_y(CRANK_THROW.mm()));
         u.place(cam_drive_pinion, Placement::at_z(22.5.mm()));
-        u.pattern_circular(spinner_bolt, Placement::at(16.5.mm(), 0.0.mm(), 52.8.mm()), Axis::Z, 6);
+        u.pattern_circular(spinner_bolt, Placement::at(16.5.mm(), 0.0.mm(), 52.7.mm()), Axis::Z, 6);
         u.anchor("main_axis", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z);
         u.anchor("crankpin", [0.0.mm(), CRANK_THROW.mm(), 0.0.mm()], Axis::Z);
     })
@@ -408,7 +567,7 @@ fn master_rod_unit() -> Assembly {
     Assembly::build("master_rod_unit", |u| {
         u.add(master_rod_hub);
         u.add(master_rod_bushing);
-        u.place(master_rod_shank, Placement::at_y(36.0.mm()));
+        u.place(master_rod_shank, Placement::at_y(36.4.mm()));
         u.place(rod_small_end, Placement::at_y(MASTER_ROD_LEN.mm()));
         for i in 1..5 {
             let ka = (90.0 - 72.0 * (i as f64)).deg();
@@ -427,7 +586,7 @@ fn master_rod_unit() -> Assembly {
 
 fn link_rod_unit() -> Assembly {
     Assembly::build("link_rod_unit", |u| {
-        u.place(link_rod_shank, Placement::at_y(LINK_SHANK_CENTER.mm()));
+        u.place(link_rod_shank, Placement::at_y(22.0.mm()));
         u.place(rod_small_end, Placement::at_y(LINK_ROD_LEN.mm()));
         u.anchor("big_end", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z);
         u.anchor("small_end", [0.0.mm(), LINK_ROD_LEN.mm(), 0.0.mm()], Axis::Z);
@@ -438,12 +597,12 @@ fn piston_unit() -> Assembly {
     Assembly::build("piston_unit", |u| {
         u.add(wrist_pin);
         u.place(piston_skirt, Placement::origin().tilted(-90.0.deg()));
-        u.place(piston_crown, Placement::at_y(9.6.mm()).tilted(-90.0.deg()));
+        u.place(piston_crown, Placement::at_y(8.3.mm()).tilted(-90.0.deg()));
         for k in 0..3 {
-            u.place(piston_ring, Placement::at_y((6.2 + 1.8 * (k as f64)).mm()).tilted(-90.0.deg()));
+            u.place(piston_ring, Placement::at_y((6.2 + 1.4 * (k as f64)).mm()).tilted(-90.0.deg()));
         }
-        u.place(wrist_circlip, Placement::at_z(-8.5.mm()));
-        u.place(wrist_circlip, Placement::at_z(8.5.mm()));
+        u.place(wrist_circlip, Placement::at_z(-9.428529.mm()));
+        u.place(wrist_circlip, Placement::at_z(9.428529.mm()));
         u.anchor("wrist_pin", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z);
         u.anchor("bore_slide", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Y);
     })
@@ -452,7 +611,7 @@ fn piston_unit() -> Assembly {
 fn valve_unit() -> Assembly {
     Assembly::build("valve_unit", |u| {
         u.add(valve_stem);
-        u.place(valve_retainer, Placement::at_z(3.9.mm()));
+        u.place(valve_retainer, Placement::at_z(3.3.mm()));
         u.anchor("guide", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::NegZ);
     })
 }
@@ -463,8 +622,14 @@ fn bore_orient(y: f64) -> Placement {
 
 fn cylinder_unit() -> Assembly {
     Assembly::build("cylinder_unit", |u| {
+        for sz in [-16.0, 16.0] {
+            u.place(
+                cyl_crankcase_pad,
+                Placement::at(0.0.mm(), 41.6.mm(), sz.mm()).tilted(-90.0.deg()).rolled(90.0.deg()),
+            );
+        }
         u.place(cyl_base_flange, bore_orient(45.9));
-        u.place(cyl_barrel, bore_orient(69.1));
+        u.place(cyl_barrel, bore_orient(69.2));
         for k in 0..3 {
             u.place(cyl_fin_sm, bore_orient(50.5 + 4.5 * (k as f64)));
         }
@@ -478,58 +643,59 @@ fn cylinder_unit() -> Assembly {
             for sz in [-1.0, 1.0] {
                 u.place(
                     base_flange_bolt,
-                    Placement::at((14.5 * sx).mm(), 48.3.mm(), (14.5 * sz).mm()).tilted(-90.0.deg()),
+                    Placement::at((14.5 * sx).mm(), 48.1.mm(), (14.5 * sz).mm()).tilted(-90.0.deg()),
                 );
+            }
+            for bz in [-12.0, 13.5] {
                 u.place(
                     cyl_stud_nut,
-                    Placement::at((18.5 * sx).mm(), 106.4.mm(), (14.0 * sz).mm()).tilted(-90.0.deg()),
+                    Placement::at((3.5 * sx).mm(), 106.3.mm(), bz.mm()).tilted(-90.0.deg()),
                 );
             }
         }
-        u.place(cyl_head_dome, bore_orient(91.2));
-        u.place(head_fin, bore_orient(96.0));
-        u.place(head_fin, bore_orient(101.0));
+        u.place(cyl_head_dome, Placement::at_y(91.2.mm()).tilted(-90.0.deg()));
+        u.place(head_fin_lo, bore_orient(92.2));
+        u.place(head_fin_hi, bore_orient(104.2));
 
-        // Dual overhead rocker boxes, valve springs & angled pushrod tubes (intake +X, exhaust -X)
+        // Dual overhead rocker boxes, valve springs & pushrod tubes (intake +X, exhaust -X)
         for side in [1.0, -1.0] {
             let x = 10.5 * side;
-            u.place(rocker_box, Placement::at(x.mm(), 111.4.mm(), 2.0.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
-            u.place(rocker_cover, Placement::at(x.mm(), 118.5.mm(), 2.0.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
+            u.place(rocker_box, Placement::at(x.mm(), 110.6.mm(), 2.0.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
+            u.place(rocker_cover, Placement::at(x.mm(), 117.2.mm(), 2.0.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
             for bz in [-4.8, 8.8] {
-                u.place(rocker_bolt, Placement::at(x.mm(), 120.7.mm(), bz.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
+                u.place(rocker_bolt, Placement::at(x.mm(), 119.1.mm(), bz.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
             }
             for k in 0..3 {
                 u.place(
                     valve_spring_coil,
-                    Placement::at(x.mm(), (107.2 + 1.6 * (k as f64)).mm(), -1.5.mm())
+                    Placement::at(x.mm(), (105.6 + 0.8 * (k as f64)).mm(), -1.5.mm())
                         .tilted(-90.0.deg())
                         .rolled(90.0.deg()),
                 );
             }
-            u.place(rocker_arm, Placement::at(x.mm(), 115.2.mm(), 2.0.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
-            let roll = 108.785 * side;
-            u.place(tappet_boss, Placement::at((7.56 * side).mm(), 36.5.mm(), 30.8.mm()).tilted(-87.5641.deg()).rolled(roll.deg()));
-            u.place(pushrod_tube, Placement::at((9.03 * side).mm(), 73.0.mm(), 30.3.mm()).tilted(-87.5641.deg()).rolled(roll.deg()));
-            u.place(pushrod_head_socket, Placement::at(x.mm(), 109.5.mm(), 29.8.mm()).tilted(-87.5641.deg()).rolled(roll.deg()));
-            u.place(rocker_pushrod_bridge, Placement::at(x.mm(), 111.0.mm(), 18.8.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
+            u.place(rocker_arm, Placement::at(x.mm(), 114.9.mm(), 2.0.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
+            u.place(tappet_boss, Placement::at(x.mm(), 34.768929.mm(), 28.5.mm()).tilted(-90.0.deg()));
+            u.place(pushrod_tube, Placement::at(x.mm(), 72.6844645.mm(), 28.5.mm()).tilted(-90.0.deg()));
+            u.place(pushrod_head_socket, Placement::at(x.mm(), 110.6.mm(), 28.5.mm()).tilted(-90.0.deg()));
+            u.place(rocker_pushrod_bridge, Placement::at(x.mm(), 110.6.mm(), 18.05.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
         }
 
-        // Angled spark plug, ignition boot, swept intake runner & copper exhaust header
-        u.place(spark_plug_hex, Placement::at(0.0.mm(), 107.0.mm(), 21.5.mm()).tilted(-46.0534.deg()));
-        u.place(spark_plug_ceramic, Placement::at(0.0.mm(), 112.184.mm(), 26.4968.mm()).tilted(-46.0534.deg()));
-        u.place(spark_plug_tip, Placement::at(0.0.mm(), 116.792.mm(), 30.9384.mm()).tilted(-46.0534.deg()));
-        u.place(ignition_boot, Placement::at(0.0.mm(), 35.8.mm(), 36.0.mm()).tilted(-90.0.deg()));
+        // Seated spark plug, ignition boot, swept intake runner & copper exhaust header
+        u.place(spark_plug_hex, Placement::at(0.0.mm(), 107.4.mm(), 6.5.mm()).tilted(-90.0.deg()));
+        u.place(spark_plug_ceramic, Placement::at(0.0.mm(), 113.3.mm(), 6.5.mm()).tilted(-90.0.deg()));
+        u.place(spark_plug_tip, Placement::at(0.0.mm(), 118.2.mm(), 6.5.mm()).tilted(-90.0.deg()));
+        u.place(ignition_boot, Placement::at(0.0.mm(), 32.550401.mm(), 36.0.mm()).tilted(-90.0.deg()));
         u.add(intake_runner_swept);
-        u.place(intake_port_flange, Placement::at(10.5.mm(), 97.5.mm(), -27.6.mm()));
+        u.place(intake_port_flange, Placement::at(10.5.mm(), 98.2.mm(), -27.2.mm()));
         u.add(exhaust_header_swept);
-        u.place(exhaust_port_flange, Placement::at(-10.5.mm(), 97.5.mm(), -27.6.mm()));
+        u.place(exhaust_port_flange, Placement::at(-10.5.mm(), 98.2.mm(), -27.2.mm()));
 
         // Mechanical anchors for piston bore sliding and intake/exhaust valve & pushrod guides
         u.anchor("bore_axis", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Y);
         u.anchor("in_valve", [10.5.mm(), 109.6.mm(), -1.5.mm()], Axis::NegY);
         u.anchor("ex_valve", [-10.5.mm(), 109.6.mm(), -1.5.mm()], Axis::NegY);
-        u.anchor("in_pushrod", [9.03.mm(), 73.0.mm(), 30.3.mm()], [0.040238, 0.999096, -0.013686]);
-        u.anchor("ex_pushrod", [-9.03.mm(), 73.0.mm(), 30.3.mm()], [-0.040238, 0.999096, -0.013686]);
+        u.anchor("in_pushrod", [10.5.mm(), 72.684465.mm(), 28.5.mm()], Axis::Y);
+        u.anchor("ex_pushrod", [-10.5.mm(), 72.684465.mm(), 28.5.mm()], Axis::Y);
     })
 }
 
@@ -542,9 +708,9 @@ pub fn assembly() -> Assembly {
     let valve_template = valve_unit();
 
     Assembly::build("radial5", |asm| {
-        // 1. Grounded crankcase, circumferential flange, roller bearings, nose & rear diffuser
-        let case = asm.place(crankcase_half, Placement::at_z(10.25.mm())).grounded();
-        asm.place(crankcase_half, Placement::at_z(-10.25.mm()));
+        // 1. Grounded crankcase, bearing bulkheads, flange, roller bearings, nose & rear diffuser
+        let case = asm.place(crankcase_half, Placement::at_z(10.5.mm())).grounded();
+        asm.place(crankcase_half, Placement::at_z(-10.5.mm()));
         asm.pattern_circular(
             case_web_pillar,
             Placement::polar(36.8.mm(), 54.0.deg(), 0.0.mm()).turned(54.0.deg()),
@@ -553,38 +719,73 @@ pub fn assembly() -> Assembly {
         );
         asm.place(case_flange, Placement::at_z(4.3.mm()));
         asm.place(case_flange, Placement::at_z(-4.3.mm()));
-        asm.pattern_circular(flange_washer, Placement::polar(41.8.mm(), 18.0.deg(), 5.95.mm()), Axis::Z, 10);
-        asm.pattern_circular(flange_bolt, Placement::polar(41.8.mm(), 18.0.deg(), 7.55.mm()), Axis::Z, 10);
-        asm.pattern_circular(flange_nut, Placement::polar(41.8.mm(), 18.0.deg(), -6.85.mm()), Axis::Z, 10);
+        asm.pattern_circular(flange_washer, Placement::polar(41.8.mm(), 18.0.deg(), 5.65.mm()), Axis::Z, 10);
+        asm.pattern_circular(flange_bolt, Placement::polar(41.8.mm(), 18.0.deg(), 6.8.mm()), Axis::Z, 10);
+        asm.pattern_circular(flange_nut, Placement::polar(41.8.mm(), 18.0.deg(), -6.3.mm()), Axis::Z, 10);
 
         for bz in [14.2, -14.2] {
+            asm.place(bearing_bulkhead, Placement::at_z(bz.mm()));
             asm.place(bearing_outer_race, Placement::at_z(bz.mm()));
             asm.place(bearing_inner_race, Placement::at_z(bz.mm()));
             asm.pattern_circular(bearing_roller, Placement::at(14.0.mm(), 0.0.mm(), bz.mm()), Axis::Z, 10);
         }
 
         asm.place(nose_case, Placement::at_z(18.0.mm()));
-        asm.place(nose_retainer, Placement::at_z(48.4.mm()));
-        asm.pattern_circular(nose_bolt, Placement::polar(41.2.mm(), 54.0.deg(), 19.6.mm()), Axis::Z, 5);
+        asm.place(nose_retainer, Placement::at_z(47.8.mm()));
+        asm.pattern_circular(nose_bolt, Placement::polar(16.5.mm(), 54.0.deg(), 50.6.mm()), Axis::Z, 5);
 
         asm.place(rear_diffuser, Placement::at_z(-18.0.mm()).tilted(180.0.deg()));
-        asm.place(rear_cover_plate, Placement::at_z(-42.2.mm()));
-        asm.pattern_circular(mount_lug, Placement::polar(44.0.mm(), 54.0.deg(), -42.2.mm()), Axis::Z, 5);
-        asm.pattern_circular(mount_bushing, Placement::polar(44.0.mm(), 54.0.deg(), -42.2.mm()), Axis::Z, 5);
-        asm.pattern_circular(rear_bolt, Placement::at(24.5.mm(), 0.0.mm(), -45.2.mm()), Axis::Z, 8);
-        asm.place(carb_body, Placement::at_z(-51.25.mm()));
-        asm.place(carb_venturi, Placement::at_z(-58.6.mm()).tilted(180.0.deg()));
-        asm.place(throttle_arm, Placement::at(16.8.mm(), 0.0.mm(), -51.25.mm()));
-        asm.place(ignition_ring, Placement::at_z(36.0.mm()));
-        asm.place(exhaust_collector_torus, Placement::at_z(-44.0.mm()));
+        asm.place(rear_cover_plate, Placement::at_z(-41.6.mm()));
         asm.pattern_circular(
-            exhaust_ring_clamp,
-            Placement::at(0.0.mm(), -78.0.mm(), -44.0.mm()).rolled(90.0.deg()),
+            mount_arm,
+            Placement::polar(33.15.mm(), 54.0.deg(), -41.6.mm()).turned(54.0.deg()),
             Axis::Z,
             5,
         );
-        asm.place(exhaust_tailpipe, Placement::at(0.0.mm(), -88.67.mm(), -58.99.mm()).tilted(35.4378.deg()).rolled(180.0.deg()));
-        asm.place(exhaust_tail_tip, Placement::at(0.0.mm(), -96.38.mm(), -69.83.mm()).tilted(35.4378.deg()).rolled(180.0.deg()));
+        asm.pattern_circular(mount_lug, Placement::polar(44.0.mm(), 54.0.deg(), -41.6.mm()), Axis::Z, 5);
+        asm.pattern_circular(mount_bushing, Placement::polar(44.0.mm(), 54.0.deg(), -41.6.mm()), Axis::Z, 5);
+        asm.pattern_circular(rear_bolt, Placement::at(24.5.mm(), 0.0.mm(), -44.1.mm()), Axis::Z, 8);
+        asm.place(carb_body, Placement::at_z(-49.9.mm()));
+        asm.place(carb_venturi, Placement::at_z(-56.6.mm()).tilted(180.0.deg()));
+        asm.place(throttle_arm, Placement::at(16.0.mm(), 0.0.mm(), -49.9.mm()));
+        asm.place(ignition_mount_ring, Placement::at_z(34.0.mm()));
+        asm.place(ignition_ring, Placement::at_z(36.0.mm()));
+        for start_deg in [25.2153, 97.2153, 169.2153, 313.2153] {
+            asm.place(
+                exhaust_collector_arc_long,
+                Placement::at_z(-44.0.mm()).turned(start_deg.deg()),
+            );
+        }
+        asm.place(exhaust_collector_arc_outlet_left, Placement::at_z(-44.0.mm()));
+        asm.place(exhaust_collector_arc_outlet_right, Placement::at_z(-44.0.mm()));
+        asm.pattern_circular(
+            exhaust_header_tee,
+            Placement::polar(78.0.mm(), 97.2153.deg(), -44.0.mm()).turned(7.2153.deg()),
+            Axis::Z,
+            5,
+        );
+        asm.pattern_circular(
+            exhaust_ring_clamp,
+            Placement::at(0.0.mm(), 78.0.mm(), -44.0.mm()).rolled(90.0.deg()),
+            Axis::Z,
+            5,
+        );
+        asm.place(
+            exhaust_outlet_tee,
+            Placement::at(0.0.mm(), -78.0.mm(), -44.0.mm()),
+        );
+        asm.place(
+            exhaust_tailpipe,
+            Placement::at(0.0.mm(), -88.320807.mm(), -58.502502.mm())
+                .tilted(35.4378.deg())
+                .rolled(180.0.deg()),
+        );
+        asm.place(
+            exhaust_tail_tip,
+            Placement::at(0.0.mm(), -95.162695.mm(), -68.116546.mm())
+                .tilted(35.4378.deg())
+                .rolled(180.0.deg()),
+        );
 
         // 2. Driven crankshaft & master connecting rod rigid sub-assemblies
         let crank = asm.place_assembly("crankshaft", crankshaft_unit(), Placement::origin());

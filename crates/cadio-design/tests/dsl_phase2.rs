@@ -424,14 +424,14 @@ fn showcase_radial_5_aircraft_engine_evaluates_cleanly_with_declarative_kinemati
     );
 
     let evaluated = eval_rust_dsl(source).expect("eval radial_5_aircraft_engine.rs");
-    assert_eq!(evaluated.parts.len(), 75, "expected 75 part definitions");
+    assert_eq!(evaluated.parts.len(), 84, "expected 84 part definitions");
     let occ_count = evaluated
         .document
         .program
         .iter()
         .filter(|r| r.command == cadio_model::commands::OCCURRENCE)
         .count();
-    assert_eq!(occ_count, 477, "expected 477 total occurrences");
+    assert_eq!(occ_count, 506, "expected 506 total occurrences");
     let driven_bindings: Vec<_> = evaluated
         .document
         .bindings
