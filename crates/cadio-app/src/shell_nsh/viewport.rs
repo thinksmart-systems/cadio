@@ -978,9 +978,8 @@ pub(super) fn viewport(
             changed.update(|n| *n = n.wrapping_add(1));
             return;
         }
-        let marquee =
-            (!preview && !sketch_open && (box_mode || e.modifiers.shift || e.modifiers.alt))
-                .then_some(e.modifiers.shift);
+        let marquee = (!preview && !sketch_open && (box_mode || e.modifiers.alt))
+            .then_some(e.modifiers.shift);
         down_drag.set(false);
         down.borrow_mut().down(point, marquee, vertex);
     });
