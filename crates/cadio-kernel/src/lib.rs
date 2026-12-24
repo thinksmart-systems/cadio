@@ -12,6 +12,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// when nobody bumped the version.
 pub const BUILD: &str = env!("CADIO_BUILD");
 
+pub mod bezier2d;
 pub mod blend;
 pub mod boolean;
 pub mod capability;
@@ -71,6 +72,7 @@ pub mod validate;
 pub mod wall;
 pub mod zone;
 
+pub use bezier2d::{flatten_cubic_bezier_2d, flatten_quadratic_bezier_2d};
 pub use boolean::{Hole, Rod, cut, cut_through_hole, union_through_rod};
 pub use capability::{
     Bedrock, BooleanOperation, Capability, Evidence, Limit, LimitKind, Support, bedrock_matrix,

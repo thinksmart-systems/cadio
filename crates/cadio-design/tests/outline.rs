@@ -284,3 +284,40 @@ fn circle_and_annulus_profiles_convert_via_to_sketch_and_extrude() {
         mass::volume(&tube)
     );
 }
+
+#[test]
+fn large_radius_curved_hole_honors_reported_chord_tolerance() {
+    let r = 5000.0_f64;
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="12000mm" height="12000mm" viewBox="0 0 12000 12000">
+  <rect x="0" y="0" width="12000" height="12000"/>
+  <circle cx="6000" cy="6000" r="5000"/>
+</svg>"#;
+    let profile = Profile::from_svg_str(svg).expect("import large-radius circular hole");
+    let report = profile.import_report().expect("report");
+    let reported_tol = report.chord_tolerance.expect("chord_tolerance reported");
+    assert!(report.approximated);
+    assert!(
+        (reported_tol - cadio_exchange::DEFAULT_PROFILE_CHORD_TOLERANCE_MM).abs() < 1e-12,
+        "expected 0.05 mm chord tolerance, got {reported_tol}"
+    );
+
+    let hole = &profile.holes()[0];
+    assert!(
+        hole.len() > 512,
+        "r=5000mm hole must exceed 512 chords to satisfy 0.05mm sagitta, got {}",
+        hole.len()
+    );
+    let cx = 6000.0_f64;
+    let cy = 6000.0_f64;
+    for i in 0..hole.len() {
+        let a = hole[i];
+        let b = hole[(i + 1) % hole.len()];
+        let mid_x = 0.5 * (a[0] + b[0]);
+        let mid_y = 0.5 * (a[1] + b[1]);
+        let sagitta = r - (mid_x - cx).hypot(mid_y - cy);
+        assert!(
+            sagitta <= reported_tol + 1e-9,
+            "chord {i} sagitta {sagitta} exceeds reported tolerance {reported_tol}"
+        );
+    }
+}
