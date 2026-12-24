@@ -335,5 +335,51 @@ pub fn pocket_part() -> Part {
         "sharp pocket must fail --strict-dfm: {fail_report}"
     );
 
+    // 3. Failing part instantiated inside a DSL Assembly (source part hidden, occurrence `asm/pocket_part#1` visible).
+    let asm_path = dir.join("fail_assembly.rs");
+    std::fs::write(
+        &asm_path,
+        r#"
+use cadio_design::prelude::*;
+
+pub fn pocket_part() -> Part {
+    Part::new("pocket_part")
+        .sketch(
+            "stock",
+            Sketch::on(Plane::XY)
+                .closed_loop([[0.0, 0.0], [30.0, 0.0], [30.0, 30.0], [0.0, 30.0]])
+                .extrude(mm(7.5), 7.5),
+        )
+        .sketch(
+            "pkt",
+            Sketch::on(Plane::XY)
+                .at(mm(5.0))
+                .closed_loop([[8.0, 8.0], [22.0, 8.0], [22.0, 22.0], [8.0, 22.0]])
+                .extrude(mm(5.0), 5.0),
+        )
+        .subtract("body", "stock", "pkt")
+        .rule(Rule::min_internal_fillet(mm(2.0), Axis::Z))
+}
+
+pub fn housing_asm() -> Assembly {
+    Assembly::new("housing_asm")
+        .place("pocket_part", Placement::origin(), 1)
+        .expect("place pocket_part")
+}
+"#,
+    )
+    .expect("write fail_assembly.rs");
+    let asm_args = parse_args(&s(&[asm_path.to_str().expect("utf8 path"), "--strict-dfm"]))
+        .expect("parse asm args");
+    let asm_report = execute(&asm_args).expect("execute fail_assembly.rs");
+    assert!(
+        asm_report
+            .get("dfm_violation_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            >= 1,
+        "assembly containing DFM-violating occurrence must fail --strict-dfm: {asm_report}"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -492,7 +492,7 @@ fn findings(
         |id: &str, definition: &str, placement: Option<crate::placement::Placement>| {
             if let Some(body) = bodies.get(definition) {
                 let placed = placement.map_or_else(|| body.clone(), |pose| pose.apply(body));
-                members.push((id.to_owned(), placed));
+                members.push((id.to_owned(), definition.to_owned(), placed));
             } else {
                 refused += 1;
                 findings.push(Finding::new(
@@ -522,7 +522,7 @@ fn findings(
     }
 
     for (i, j, measurement) in cadio_kernel::interference::exact_interferences(
-        members.iter().map(|(_, body)| body),
+        members.iter().map(|(_, _, body)| body),
         context.tolerance,
     ) {
         let pair = format!("{} ↔ {}", members[i].0, members[j].0);
@@ -594,7 +594,7 @@ fn sort_findings(report: &mut Report) {
 fn answer(
     part: &Part,
     bodies: &BTreeMap<String, Body>,
-    members: &[(String, Body)],
+    members: &[(String, String, Body)],
     refusals: &[Refusal],
     rule: &Rule,
     context: &Context,
@@ -913,17 +913,9 @@ fn answer(
         Rule::PrintClearance { process } => {
             let least = process.min_clearance_mm();
             let subject = format!("print_clearance({}, >={least:.2})", process.as_str());
-            let own_members: Vec<&(String, Body)> = members
+            let own_members: Vec<&(String, String, Body)> = members
                 .iter()
-                .filter(|(id, _)| {
-                    id == part.name()
-                        || id.ends_with(&format!("/{}", part.name()))
-                        || id.starts_with(&format!("{}/", part.name()))
-                })
-                .collect();
-            let other_members: Vec<&(String, Body)> = members
-                .iter()
-                .filter(|(id, _)| !own_members.iter().any(|(own_id, _)| own_id == id))
+                .filter(|(_, def, _)| def == part.name())
                 .collect();
             if own_members.is_empty() {
                 return Finding::new(
@@ -934,7 +926,10 @@ fn answer(
                     Outcome::Refused,
                 );
             }
-            if other_members.is_empty() {
+            let has_other = own_members
+                .iter()
+                .any(|(own_id, _, _)| members.iter().any(|(other_id, _, _)| other_id != own_id));
+            if !has_other {
                 return Finding::new(
                     "rule",
                     subject,
@@ -944,8 +939,11 @@ fn answer(
                 );
             }
             let mut worst: Option<(f64, String, [cadio_model::EntityId; 2])> = None;
-            for (own_id, own_body) in &own_members {
-                for (other_id, other_body) in &other_members {
+            for (own_id, _, own_body) in &own_members {
+                for (other_id, _, other_body) in members {
+                    if other_id == own_id {
+                        continue;
+                    }
                     match cadio_kernel::gap::bodies_gap(own_body, other_body, context.tolerance) {
                         Ok(gap) => {
                             if worst

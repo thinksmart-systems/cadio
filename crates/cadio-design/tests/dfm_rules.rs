@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use cadio_design::rules::{Context, Process, Rule, Status, check_with_assembly};
-use cadio_design::{Axis, Outcome, Part, deg, eval_rust_dsl, mm};
+use cadio_design::{Assembly, Axis, Outcome, Part, Placement, deg, eval_rust_dsl, mm};
 use cadio_kernel::Limit;
 use cadio_kernel::extrude::{extrude, extrude_on};
 use cadio_model::{Plane, Point2, Point3, Profile, Tolerance, Unit, Vector3};
@@ -79,6 +79,56 @@ fn print_clearance_rule_passes_and_fails_by_process_preset() {
     ok_bodies.insert("b".to_owned(), body_b_ok);
 
     let pass_report = check_with_assembly(&[part_a, part_b], &ok_bodies, &[], &ctx(), &[]);
+    assert_eq!(pass_report.status(), Status::Passed);
+}
+
+#[test]
+fn print_clearance_rule_with_assembly_matches_by_definition() {
+    let tol = Tolerance::default();
+    let base = Part::new("base").rule(Rule::print_clearance(Process::Fdm));
+    let lid = Part::new("lid");
+
+    let unit_cube = extrude(
+        &rect(0.0, 0.0, 10.0, 10.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        tol,
+    )
+    .expect("unit cube");
+    let mut bodies = BTreeMap::new();
+    bodies.insert("base".to_owned(), unit_cube.clone());
+    bodies.insert("lid".to_owned(), unit_cube);
+
+    // Assembly with 0.15 mm gap (< FDM 0.30 mm) -> must fail.
+    let tight_asm = Assembly::new("enclosure")
+        .place("base", Placement::origin(), 1)
+        .expect("place base")
+        .place("lid", Placement::at_x(mm(10.15)), 1)
+        .expect("place lid");
+    let fail_report = check_with_assembly(
+        &[base.clone(), lid.clone()],
+        &bodies,
+        &[],
+        &ctx(),
+        &[tight_asm],
+    );
+    assert_eq!(fail_report.status(), Status::Failed);
+    assert!(
+        fail_report
+            .findings
+            .iter()
+            .any(|f| f.subject.starts_with("print_clearance(fdm") && f.outcome == Outcome::Failed),
+        "assembly with 0.15mm gap must fail FDM print_clearance: {:?}",
+        fail_report.findings
+    );
+
+    // Assembly with 0.35 mm gap (>= FDM 0.30 mm) -> must pass.
+    let ok_asm = Assembly::new("enclosure")
+        .place("base", Placement::origin(), 1)
+        .expect("place base")
+        .place("lid", Placement::at_x(mm(10.35)), 1)
+        .expect("place lid");
+    let pass_report = check_with_assembly(&[base, lid], &bodies, &[], &ctx(), &[ok_asm]);
     assert_eq!(pass_report.status(), Status::Passed);
 }
 

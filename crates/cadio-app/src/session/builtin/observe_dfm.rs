@@ -126,8 +126,10 @@ pub(crate) fn lint_body_dfm(
 
 /// Run assembly-level `print_process` clearance check and any DFM rules declared in the session's
 /// authored Rust DSL source.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn lint_session_dfm(
     session: &Session,
+    placed: &[crate::session::links::PlacedBody<'_>],
     placed_bodies: &[(String, Cow<'_, Body>)],
     params: &LintParams,
     dfm: &ParsedDfmParams,
@@ -148,18 +150,25 @@ pub(crate) fn lint_session_dfm(
         return;
     };
 
-    // Map part names to their visible placed bodies.
+    // Map declared part names to their visible placed occurrences using each `PlacedBody`'s
+    // resolved `definition` (so assembly occurrences like `asm/bracket#1` resolve back to the
+    // hidden source part `bracket` / `bracket/body`).
     let mut part_bodies: BTreeMap<String, Vec<(String, &Body)>> = BTreeMap::new();
-    for (id, body) in placed_bodies {
-        part_bodies
-            .entry(id.clone())
-            .or_default()
-            .push((id.clone(), body.as_ref()));
-        if let Some((prefix, _)) = id.split_once('/') {
-            part_bodies
-                .entry(prefix.to_owned())
-                .or_default()
-                .push((id.clone(), body.as_ref()));
+    for (pb, (occ_id, body)) in placed.iter().zip(placed_bodies.iter()) {
+        let mut keys = std::collections::BTreeSet::new();
+        keys.insert(pb.definition.to_owned());
+        if let Some((def_prefix, _)) = pb.definition.split_once('/') {
+            keys.insert(def_prefix.to_owned());
+        }
+        keys.insert(occ_id.clone());
+        if let Some((occ_prefix, _)) = occ_id.split_once('/') {
+            keys.insert(occ_prefix.to_owned());
+        }
+        for key in keys {
+            let entry = part_bodies.entry(key).or_default();
+            if !entry.iter().any(|(existing_id, _)| existing_id == occ_id) {
+                entry.push((occ_id.clone(), body.as_ref()));
+            }
         }
     }
 
@@ -182,7 +191,6 @@ pub(crate) fn lint_session_dfm(
                 }
                 Rule::PrintClearance { process } => {
                     check_part_print_clearance(
-                        part.name(),
                         targets,
                         placed_bodies,
                         *process,
@@ -429,7 +437,6 @@ fn check_assembly_print_clearance(
 }
 
 fn check_part_print_clearance(
-    part_name: &str,
     targets: &[(String, &Body)],
     all_bodies: &[(String, Cow<'_, Body>)],
     process: Process,
@@ -439,7 +446,7 @@ fn check_part_print_clearance(
     let min_clearance = process.min_clearance_mm();
     for (own_id, own_body) in targets {
         for (other_id, other_body) in all_bodies {
-            if other_id == own_id || other_id.starts_with(&format!("{part_name}/")) {
+            if other_id == own_id {
                 continue;
             }
             if let Ok(gap) = cadio_kernel::gap::bodies_gap(own_body, other_body.as_ref(), tolerance)

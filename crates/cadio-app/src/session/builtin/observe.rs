@@ -1054,6 +1054,7 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
 
     super::observe_dfm::lint_session_dfm(
         session,
+        &placed,
         &placed_bodies,
         params,
         &dfm,
