@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cadio_kernel::weldment::{
-    EndTreatment, cope_member_to_body, measure_cut_member, miter_bisecting_plane, trim_member_butt,
-    trim_member_butt_to_body, trim_member_miter,
+    EndTreatment, cope_member_to_body, infer_cope_keep_anchor, infer_member_keep_anchor,
+    measure_cut_member, member_local_frame, trim_member_butt, trim_member_butt_to_body,
+    trim_member_miter, trim_miter_pair_from_members,
 };
 use cadio_model::commands::{
     CopeMemberParams, TrimMemberKind, TrimMemberParams, WELD_MEMBER, WeldMemberParams,
@@ -87,49 +88,6 @@ pub(super) fn build_weld_member_body(params: &WeldMemberParams) -> Result<Body, 
         Tolerance::default(),
     )
     .map_err(|err| err.to_string())
-}
-
-/// Deterministic orthonormal cross-section frame `(u, v)` perpendicular to unit `axis`.
-pub(super) fn member_local_frame(
-    axis: Vector3,
-    explicit_x: Option<[f64; 3]>,
-    roll_deg: f64,
-) -> (Vector3, Vector3) {
-    let base_u = if let Some(x) = explicit_x {
-        let xv = Vector3::new(x[0], x[1], x[2]);
-        let proj = xv - axis * xv.dot(axis);
-        proj.normalized()
-    } else {
-        None
-    };
-
-    let u0 = base_u.unwrap_or_else(|| {
-        if axis.z.abs() < 0.99 {
-            let up = Vector3::new(0.0, 0.0, 1.0);
-            let v_up = (up - axis * up.dot(axis))
-                .normalized()
-                .unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-            v_up.cross(axis)
-                .normalized()
-                .unwrap_or(Vector3::new(1.0, 0.0, 0.0))
-        } else {
-            let x = Vector3::new(1.0, 0.0, 0.0);
-            let proj = x - axis * x.dot(axis);
-            proj.normalized().unwrap_or(Vector3::new(1.0, 0.0, 0.0))
-        }
-    });
-    let v0 = axis
-        .cross(u0)
-        .normalized()
-        .unwrap_or(Vector3::new(0.0, 1.0, 0.0));
-
-    if roll_deg.abs() <= 1e-12 {
-        return (u0, v0);
-    }
-    let (s, c) = roll_deg.to_radians().sin_cos();
-    let u = (u0 * c + v0 * s).normalized().unwrap_or(u0);
-    let v = axis.cross(u).normalized().unwrap_or(v0);
-    (u, v)
 }
 
 fn build_model_profile(params: &WeldMemberParams) -> Result<Profile, String> {
@@ -221,18 +179,16 @@ impl Session {
                 if let (Some(orig), Some(norm)) = (params.plane_origin, params.plane_normal) {
                     let origin = Point3::new(orig[0], orig[1], orig[2]);
                     let normal = Vector3::new(norm[0], norm[1], norm[2]);
-                    let anchor = params
-                        .keep_anchor
-                        .map(|a| Point3::new(a[0], a[1], a[2]))
-                        .or_else(|| {
-                            default_anchor_from_plane(
-                                &member_body,
-                                origin,
-                                normal,
-                                member_meta.as_ref(),
-                            )
-                        })
-                        .ok_or_else(|| "unable to infer `keep_anchor` for miter trim".to_owned())?;
+                    let anchor = match params.keep_anchor {
+                        Some(a) => Point3::new(a[0], a[1], a[2]),
+                        None => infer_member_keep_anchor(
+                            &member_body,
+                            origin,
+                            normal,
+                            member_meta.as_ref(),
+                        )
+                        .map_err(|e| e.to_string())?,
+                    };
                     let trimmed = trim_member_miter(&member_body, origin, normal, anchor, tol)
                         .map_err(|err| err.to_string())?;
                     self.checkpoint();
@@ -261,25 +217,18 @@ impl Session {
                     format!("automatic miter trim requires `{member_id}` to be a structural member")
                 })?;
 
-                let (vertex, dir_a, dir_b, anchor_a, anchor_b) =
-                    infer_miter_geometry(&m_meta, &target_meta)?;
-                let keep_a = params
-                    .keep_anchor
-                    .map(|a| Point3::new(a[0], a[1], a[2]))
-                    .unwrap_or(anchor_a);
-                let (origin, normal) =
-                    miter_bisecting_plane(vertex, dir_a, dir_b).map_err(|e| e.to_string())?;
-                let trimmed_a = trim_member_miter(&member_body, origin, normal, keep_a, tol)
-                    .map_err(|e| e.to_string())?;
+                let explicit_anchor = params.keep_anchor.map(|a| Point3::new(a[0], a[1], a[2]));
                 let trim_both = params.trim_both.unwrap_or(true);
-                let trimmed_b = if trim_both {
-                    Some(
-                        trim_member_miter(&target_body, origin, normal, anchor_b, tol)
-                            .map_err(|e| e.to_string())?,
-                    )
-                } else {
-                    None
-                };
+                let (trimmed_a, trimmed_b) = trim_miter_pair_from_members(
+                    &member_body,
+                    &m_meta,
+                    &target_body,
+                    &target_meta,
+                    explicit_anchor,
+                    trim_both,
+                    tol,
+                )
+                .map_err(|e| e.to_string())?;
 
                 self.checkpoint();
                 self.document.features[member_idx].body = Some(Arc::new(trimmed_a));
@@ -296,13 +245,11 @@ impl Session {
                 {
                     let o = Point3::new(orig[0], orig[1], orig[2]);
                     let n = Vector3::new(norm[0], norm[1], norm[2]);
-                    let a = params
-                        .keep_anchor
-                        .map(|p| Point3::new(p[0], p[1], p[2]))
-                        .or_else(|| {
-                            default_anchor_from_plane(&member_body, o, n, member_meta.as_ref())
-                        })
-                        .ok_or_else(|| "unable to infer `keep_anchor` for butt trim".to_owned())?;
+                    let a = match params.keep_anchor {
+                        Some(p) => Point3::new(p[0], p[1], p[2]),
+                        None => infer_member_keep_anchor(&member_body, o, n, member_meta.as_ref())
+                            .map_err(|e| e.to_string())?,
+                    };
                     let is_start = member_meta
                         .as_ref()
                         .is_some_and(|m| is_closer_to_start(m, o));
@@ -384,7 +331,7 @@ impl Session {
                             "automatic cope requires `{member_id}` to be a structural member or specify `keep_anchor`"
                         )
                     })?;
-                infer_far_anchor(&m_meta, &target_body)?
+                infer_cope_keep_anchor(&m_meta, &target_body).map_err(|e| e.to_string())?
             }
         };
 
@@ -450,6 +397,7 @@ impl Session {
                 .unwrap_or((false, false));
 
             let (start_canon, end_canon) = canonicalize_end_treatments(
+                &params,
                 &meas.start_treatment,
                 &meas.end_treatment,
                 butt_start,
@@ -530,7 +478,8 @@ impl Session {
     pub(super) fn weldment_bom_rows(&self) -> Vec<BomRow> {
         let cut = self.cut_list();
         let unit = self.unit().as_str().to_owned();
-        cut.items
+        let mut rows: Vec<BomRow> = cut
+            .items
             .into_iter()
             .map(|item| {
                 let density = material_density_g_per_mm3(item.material.as_deref());
@@ -560,7 +509,56 @@ impl Session {
                     mass_g: Some(item.mass_g),
                 }
             })
-            .collect()
+            .collect();
+
+        // Include weldment plates (gussets, end caps, base plates) in BOM independently of linear stock.
+        let mut plate_groups: BTreeMap<(String, Option<String>), (usize, f64, f64)> =
+            BTreeMap::new();
+        for feature in self.computed_features().iter().filter(|f| !f.suppressed) {
+            let Some(params) = extract_member_params(feature) else {
+                continue;
+            };
+            if !params.is_plate {
+                continue;
+            }
+            let Some(body) = feature.body.as_ref() else {
+                continue;
+            };
+            let spec = effective_profile_spec(&params);
+            let material = self.entity_materials().get(&feature.id).cloned();
+            let vol = cadio_kernel::mass::volume(body).max(0.0);
+            let mass_g = vol * material_density_g_per_mm3(material.as_deref());
+            plate_groups
+                .entry((spec, material))
+                .and_modify(|(qty, total_vol, total_mass)| {
+                    *qty += 1;
+                    *total_vol += vol;
+                    *total_mass += mass_g;
+                })
+                .or_insert((1, vol, mass_g));
+        }
+
+        for ((spec, _material), (qty, total_vol, total_mass)) in plate_groups {
+            rows.push(BomRow {
+                definition: spec.clone(),
+                name: spec.clone(),
+                quantity: qty as i64,
+                unit: unit.clone(),
+                volume: Some(round_tenths(total_vol)),
+                area: None,
+                mass_unavailable: None,
+                source_path: None,
+                source_configuration: None,
+                part_label: None,
+                profile: Some(spec),
+                cut_length_mm: None,
+                start_treatment: None,
+                end_treatment: None,
+                mass_g: Some(round_tenths(total_mass)),
+            });
+        }
+
+        rows
     }
 
     fn find_active_feature_index(&self, id: &str) -> Result<usize, String> {
@@ -580,220 +578,68 @@ fn extract_member_params(feature: &Feature) -> Option<WeldMemberParams> {
     serde_json::from_value(recipe.params.clone()).ok()
 }
 
-fn infer_miter_geometry(
-    a: &WeldMemberParams,
-    b: &WeldMemberParams,
-) -> Result<(Point3, Vector3, Vector3, Point3, Point3), String> {
-    let a0 = Point3::new(a.start[0], a.start[1], a.start[2]);
-    let a1 = Point3::new(a.end[0], a.end[1], a.end[2]);
-    let b0 = Point3::new(b.start[0], b.start[1], b.start[2]);
-    let b1 = Point3::new(b.end[0], b.end[1], b.end[2]);
-
-    let pairs = [
-        (a0, a1, b0, b1, a0.distance(b0)),
-        (a0, a1, b1, b0, a0.distance(b1)),
-        (a1, a0, b0, b1, a1.distance(b0)),
-        (a1, a0, b1, b0, a1.distance(b1)),
-    ];
-    let Some(&(a_near, a_far, b_near, b_far, _)) = pairs.iter().min_by(|x, y| x.4.total_cmp(&y.4))
-    else {
-        return Err("unable to determine miter corner between members".to_owned());
-    };
-
-    let vertex = Point3::new(
-        0.5 * (a_near.x + b_near.x),
-        0.5 * (a_near.y + b_near.y),
-        0.5 * (a_near.z + b_near.z),
-    );
-    let dir_a = (Vector3::from(a_far) - Vector3::from(vertex))
-        .normalized()
-        .ok_or_else(|| "degenerate member A direction for miter".to_owned())?;
-    let dir_b = (Vector3::from(b_far) - Vector3::from(vertex))
-        .normalized()
-        .ok_or_else(|| "degenerate member B direction for miter".to_owned())?;
-    let anchor_a = member_solid_anchor(
-        a,
-        Point3::new(
-            0.5 * (vertex.x + a_far.x),
-            0.5 * (vertex.y + a_far.y),
-            0.5 * (vertex.z + a_far.z),
-        ),
-    );
-    let anchor_b = member_solid_anchor(
-        b,
-        Point3::new(
-            0.5 * (vertex.x + b_far.x),
-            0.5 * (vertex.y + b_far.y),
-            0.5 * (vertex.z + b_far.z),
-        ),
-    );
-    Ok((vertex, dir_a, dir_b, anchor_a, anchor_b))
-}
-
-fn infer_far_anchor(member: &WeldMemberParams, target: &Body) -> Result<Point3, String> {
-    let m0 = Point3::new(member.start[0], member.start[1], member.start[2]);
-    let m1 = Point3::new(member.end[0], member.end[1], member.end[2]);
-    let target_center = body_vertex_center(target)?;
-    let (near, far) = if m0.distance(target_center) <= m1.distance(target_center) {
-        (m0, m1)
-    } else {
-        (m1, m0)
-    };
-    let dir = (Vector3::from(far) - Vector3::from(near))
-        .normalized()
-        .ok_or_else(|| "degenerate member spine for cope".to_owned())?;
-    let len = near.distance(far);
-    let p = Vector3::from(near) + dir * (len * 0.85);
-    Ok(member_solid_anchor(member, Point3::new(p.x, p.y, p.z)))
-}
-
-/// Shift a centerline point into the solid cross-section material of a structural member
-/// (critical for hollow tubes where the centerline itself lies in the interior void bore).
-fn member_solid_anchor(member: &WeldMemberParams, centerline_pt: Point3) -> Point3 {
-    let spine = Vector3::new(
-        member.end[0] - member.start[0],
-        member.end[1] - member.start[1],
-        member.end[2] - member.start[2],
-    );
-    let Some(axis) = spine.normalized() else {
-        return centerline_pt;
-    };
-    let (u, v) = member_local_frame(axis, member.x_axis, member.roll_deg);
-    let (ox, oy) = profile_interior_offset_2d(member);
-    let p = Vector3::from(centerline_pt) + u * ox + v * oy;
-    Point3::new(p.x, p.y, p.z)
-}
-
-fn profile_interior_offset_2d(member: &WeldMemberParams) -> (f64, f64) {
-    if let (Some(ro), Some(ri)) = (member.circle_radius, member.inner_radius) {
-        return (0.5 * (ro + ri), 0.0);
-    }
-    if member.circle_radius.is_some() {
-        return (0.0, 0.0);
-    }
-    if let Some(hole) = member.holes.first()
-        && !member.points.is_empty()
-        && !hole.is_empty()
-    {
-        let outer_max_x = member
-            .points
-            .iter()
-            .map(|p| p[0])
-            .fold(f64::NEG_INFINITY, f64::max);
-        let inner_max_x = hole.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
-        if outer_max_x.is_finite() && inner_max_x.is_finite() && outer_max_x > inner_max_x {
-            return (0.5 * (outer_max_x + inner_max_x), 0.0);
-        }
-    }
-    if member.points.len() >= 3 {
-        if point_in_polygon_2d(0.0, 0.0, &member.points) {
-            return (0.0, 0.0);
-        }
-        // Fallback for non-origin-containing open sections (e.g. angle iron / C-channel):
-        // sample slightly inward from the first edge midpoint along the CCW left normal.
-        let p0 = member.points[0];
-        let p1 = member.points[1];
-        let dx = p1[0] - p0[0];
-        let dy = p1[1] - p0[1];
-        let len = dx.hypot(dy);
-        if len > 1e-9 {
-            let mx = 0.5 * (p0[0] + p1[0]);
-            let my = 0.5 * (p0[1] + p1[1]);
-            let nx = -dy / len;
-            let ny = dx / len;
-            for step in [0.5, 0.25, 0.1, 1.0] {
-                let cx = mx + nx * step;
-                let cy = my + ny * step;
-                if point_in_polygon_2d(cx, cy, &member.points) {
-                    return (cx, cy);
-                }
-            }
-        }
-    }
-    (0.0, 0.0)
-}
-
-fn point_in_polygon_2d(x: f64, y: f64, poly: &[[f64; 2]]) -> bool {
-    let mut inside = false;
-    let n = poly.len();
-    let mut j = n.saturating_sub(1);
-    for i in 0..n {
-        let xi = poly[i][0];
-        let yi = poly[i][1];
-        let xj = poly[j][0];
-        let yj = poly[j][1];
-        if ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
-}
-
-fn default_anchor_from_plane(
-    body: &Body,
-    origin: Point3,
-    normal: Vector3,
-    meta: Option<&WeldMemberParams>,
-) -> Option<Point3> {
-    let unit_n = normal.normalized()?;
-    if let Some(m) = meta {
-        let s = Point3::new(m.start[0], m.start[1], m.start[2]);
-        let e = Point3::new(m.end[0], m.end[1], m.end[2]);
-        let ds = (Vector3::from(s) - Vector3::from(origin)).dot(unit_n);
-        let de = (Vector3::from(e) - Vector3::from(origin)).dot(unit_n);
-        if ds > de && ds > 1e-6 {
-            return Some(s);
-        }
-        if de > 1e-6 {
-            return Some(e);
-        }
-    }
-    body.vertices
-        .iter()
-        .max_by(|a, b| {
-            let da = (Vector3::from(a.point) - Vector3::from(origin)).dot(unit_n);
-            let db = (Vector3::from(b.point) - Vector3::from(origin)).dot(unit_n);
-            da.total_cmp(&db)
-        })
-        .map(|v| v.point)
-}
-
 fn is_closer_to_start(meta: &WeldMemberParams, pt: Point3) -> bool {
     let s = Point3::new(meta.start[0], meta.start[1], meta.start[2]);
     let e = Point3::new(meta.end[0], meta.end[1], meta.end[2]);
     s.distance(pt) <= e.distance(pt)
 }
 
-fn body_vertex_center(body: &Body) -> Result<Point3, String> {
-    if body.vertices.is_empty() {
-        return Err("target body has no vertices".to_owned());
+/// Check whether the 2D cross-section of `params` is invariant under `(x, y) -> (sx * x, sy * y)`.
+fn profile_preserves_transform(params: &WeldMemberParams, sx: f64, sy: f64) -> bool {
+    if params.circle_radius.is_some() {
+        return true;
     }
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    for v in &body.vertices {
-        min[0] = min[0].min(v.point.x);
-        min[1] = min[1].min(v.point.y);
-        min[2] = min[2].min(v.point.z);
-        max[0] = max[0].max(v.point.x);
-        max[1] = max[1].max(v.point.y);
-        max[2] = max[2].max(v.point.z);
+    if (sx - 1.0).abs() < 1e-12 && (sy - 1.0).abs() < 1e-12 {
+        return true;
     }
-    Ok(Point3::new(
-        0.5 * (min[0] + max[0]),
-        0.5 * (min[1] + max[1]),
-        0.5 * (min[2] + max[2]),
-    ))
+    let pts = &params.points;
+    if pts.is_empty() {
+        return false;
+    }
+    let match_pt = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-4;
+    if !pts
+        .iter()
+        .all(|&p| pts.iter().any(|&q| match_pt([sx * p[0], sy * p[1]], q)))
+    {
+        return false;
+    }
+    for arc in &params.arcs {
+        let p0 = pts[arc.after];
+        let p1 = pts[(arc.after + 1) % pts.len()];
+        let tp = [sx * arc.through[0], sy * arc.through[1]];
+        let q0 = [sx * p0[0], sy * p0[1]];
+        let q1 = [sx * p1[0], sy * p1[1]];
+        let found = params.arcs.iter().any(|other| {
+            let op0 = pts[other.after];
+            let op1 = pts[(other.after + 1) % pts.len()];
+            match_pt(other.through, tp)
+                && ((match_pt(op0, q0) && match_pt(op1, q1))
+                    || (match_pt(op0, q1) && match_pt(op1, q0)))
+        });
+        if !found {
+            return false;
+        }
+    }
+    for hole in &params.holes {
+        let found = params.holes.iter().any(|other| {
+            other.len() == hole.len()
+                && hole
+                    .iter()
+                    .all(|&p| other.iter().any(|&q| match_pt([sx * p[0], sy * p[1]], q)))
+        });
+        if !found {
+            return false;
+        }
+    }
+    true
 }
 
 /// Canonicalize the pair of end treatments under consistent whole-piece rigid symmetries (`D_2`:
-/// identity, 180° roll about spine, and 180° end-for-end flips about `u` and `v`).
-///
-/// Applying sign flips jointly across BOTH ends guarantees that identical pieces (e.g. front and
-/// rear rails of a rectangular frame) still group together, while pieces with different relative
-/// miter orientations (e.g. parallel `/--/` vs opposing `\--/` 45° miters) NEVER collapse into the
-/// same cut-list key.
+/// identity, 180° roll about spine, and 180° end-for-end flips about `u` and `v`), restricted to
+/// transforms that actually preserve the member's cross-section geometry.
+#[allow(clippy::too_many_arguments)]
 fn canonicalize_end_treatments(
+    params: &WeldMemberParams,
     start: &EndTreatment,
     end: &EndTreatment,
     butt_start: bool,
@@ -813,6 +659,7 @@ fn canonicalize_end_treatments(
 
     SYMMETRIES
         .into_iter()
+        .filter(|&(su, sv, _)| profile_preserves_transform(params, su, sv))
         .map(|(su, sv, swap)| {
             let ss = if swap { -1.0 } else { 1.0 };
             let (first, first_butt, second, second_butt) = if swap {

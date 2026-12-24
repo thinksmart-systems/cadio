@@ -879,5 +879,111 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             result_check: Some(|r| r["undone"] == json!("document")),
             needs_allow_paths: false,
         },
+        // ---- Structural Weldments ----
+        ContractSpec {
+            id: "doc.weld_member",
+            seed: Empty,
+            undo: DocUndo,
+            valid_params: |_| {
+                json!({
+                    "profile_spec": "BAR D20",
+                    "start": [0.0, 0.0, 0.0],
+                    "end": [100.0, 0.0, 0.0],
+                    "circle_radius": 10.0,
+                    "name": "rail_1"
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "profile_spec": "",
+                    "start": [0.0, 0.0, 0.0],
+                    "end": [0.0, 0.0, 0.0]
+                })
+            },
+            expect_result_keys: &["id", "name", "suppressed", "hidden", "faces", "volume"],
+            result_check: Some(|r| {
+                r["name"] == json!("rail_1") && r["volume"].as_f64().is_some_and(|v| v > 0.0)
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.trim_member",
+            seed: ExtrudedBox,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "member": c.body_id,
+                    "kind": "miter",
+                    "plane_origin": [0.0, 0.0, 0.0],
+                    "plane_normal": [1.0, 0.0, 0.0],
+                    "keep_anchor": [5.0, 0.0, 0.0]
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "member": "missing_member",
+                    "kind": "miter",
+                    "plane_origin": [0.0, 0.0, 0.0],
+                    "plane_normal": [1.0, 0.0, 0.0]
+                })
+            },
+            expect_result_keys: &["id", "name", "suppressed", "hidden", "faces", "volume"],
+            result_check: Some(|r| r["faces"].as_u64().is_some_and(|f| f >= 6)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.cope_member",
+            seed: BoxAndCylinder,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "member": c.body_id,
+                    "target": c.second_id,
+                    "keep_anchor": [-8.0, 0.0, 0.0]
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "member": c.body_id,
+                    "target": c.body_id
+                })
+            },
+            expect_result_keys: &["id", "name", "suppressed", "hidden", "faces", "volume"],
+            result_check: Some(|r| r["faces"].as_u64().is_some_and(|f| f >= 6)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.weld_callout",
+            seed: ExtrudedBox,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "standard": "aws_a24",
+                    "kind": "fillet",
+                    "size_mm": 4.0,
+                    "target_bodies": [c.body_id]
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "standard": "aws_a24",
+                    "kind": "fillet",
+                    "size_mm": -1.0
+                })
+            },
+            expect_result_keys: &["standard", "kind", "size_mm"],
+            result_check: Some(|r| r["size_mm"] == json!(4.0)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "observe.cut_list",
+            seed: Empty,
+            undo: ReadOnly,
+            valid_params: empty,
+            invalid_params: bogus,
+            expect_result_keys: &["items", "stock_totals"],
+            result_check: Some(|r| r["items"].is_array() && r["stock_totals"].is_array()),
+            needs_allow_paths: false,
+        },
     ]
 }

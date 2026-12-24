@@ -460,3 +460,102 @@ fn acute_20_deg_miter_produces_clean_full_miter_cut() {
         cut.items[0]
     );
 }
+
+#[test]
+fn asymmetric_unequal_angle_iron_opposite_miter_slopes_never_merge() {
+    let w = Weldment::build("asymmetric_angle_miter", |w| {
+        let angle = Profile::angle_iron(60.0.mm(), 40.0.mm(), 5.0.mm());
+
+        // Member A: mitered at +45 deg in +u (`[1, 0, 0]` vs `[0, 1, 0]`)
+        let a = w.member("a", &angle, [0.0, 0.0, 0.0], [300.0, 0.0, 0.0]);
+        let a_mate = w.member("a_mate", &angle, [0.0, 0.0, 0.0], [0.0, 200.0, 0.0]);
+        w.trim(&a, &a_mate, JointKind::Miter);
+
+        // Member B: same length & profile, but mitered on the opposite side (`-u` / `-Y` mate)
+        let b = w.member("b", &angle, [0.0, 300.0, 0.0], [300.0, 300.0, 0.0]);
+        let b_mate = w.member("b_mate", &angle, [0.0, 300.0, 0.0], [0.0, 100.0, 0.0]);
+        w.trim(&b, &b_mate, JointKind::Miter);
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+    let cut: CutListResult = serde_json::from_value(
+        registry
+            .call("observe.cut_list", json!({}), &mut session, &ui)
+            .expect("observe.cut_list")
+            .result,
+    )
+    .expect("decode CutListResult");
+
+    let long_angles: Vec<_> = cut
+        .items
+        .iter()
+        .filter(|i| i.profile == "L 60x40x5" && i.length_mm > 280.0)
+        .collect();
+    assert_eq!(
+        long_angles.len(),
+        2,
+        "asymmetric unequal-leg angle irons with opposite miter slopes must NOT merge: {long_angles:?}"
+    );
+    assert_eq!(long_angles[0].quantity, 1);
+    assert_eq!(long_angles[1].quantity, 1);
+}
+
+#[test]
+fn weldment_plates_appear_in_bom_while_excluded_from_linear_cut_list_stock() {
+    let w = Weldment::build("plates_bom", |w| {
+        let sq = Profile::square_tube(40.0.mm(), 3.0.mm(), 0.0.mm());
+        w.member("beam", &sq, [0.0, 0.0, 0.0], [400.0, 0.0, 0.0]);
+        w.gusset(
+            "g1",
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            50.0.mm(),
+            50.0.mm(),
+            6.0.mm(),
+        );
+        w.base_plate(
+            "bp1",
+            [400.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            80.0.mm(),
+            80.0.mm(),
+            8.0.mm(),
+        );
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+
+    let cut: CutListResult = serde_json::from_value(
+        registry
+            .call("observe.cut_list", json!({}), &mut session, &ui)
+            .expect("observe.cut_list")
+            .result,
+    )
+    .expect("decode CutListResult");
+    assert_eq!(
+        cut.items.len(),
+        1,
+        "plates must stay excluded from linear cut_list: {cut:?}"
+    );
+    assert_eq!(cut.stock_totals.len(), 1);
+    assert_eq!(cut.stock_totals[0].profile, "SHS 40x40x3");
+
+    let bom: Vec<BomRow> = serde_json::from_value(
+        registry
+            .call("observe.bom", json!({}), &mut session, &ui)
+            .expect("observe.bom")
+            .result,
+    )
+    .expect("decode BomRow list");
+    assert!(
+        bom.iter()
+            .any(|r| r.profile.as_deref() == Some("GUSSET 50x50x6") && r.quantity == 1),
+        "gusset must appear in observe.bom: {bom:?}"
+    );
+    assert!(
+        bom.iter()
+            .any(|r| r.profile.as_deref() == Some("PLATE 80x80x8") && r.quantity == 1),
+        "base_plate must appear in observe.bom: {bom:?}"
+    );
+}

@@ -297,3 +297,76 @@ fn acute_miter_joint_computes_angle_aware_stock_extension() {
         "15-deg acute miter requires extend_start_mm > {min_required:.1}mm, got {ext:.1}mm"
     );
 }
+
+#[test]
+fn eval_rust_dsl_preserves_param_bindings_on_gussets_and_plates() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+#[param(range = 20.0..120.0)]
+const GUSSET_LEG: f64 = 40.0;
+#[param(range = 3.0..20.0)]
+const PLATE_THICK: f64 = 6.0;
+#[param(range = 40.0..200.0)]
+const PLATE_W: f64 = 80.0;
+
+pub fn plate_params() -> Weldment {
+    Weldment::build("plate_params", |w| {
+        w.gusset(
+            "g1",
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            GUSSET_LEG.mm(),
+            GUSSET_LEG.mm(),
+            PLATE_THICK.mm(),
+        );
+        w.base_plate(
+            "bp1",
+            [100.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            PLATE_W.mm(),
+            60.0.mm(),
+            PLATE_THICK.mm(),
+        );
+    })
+}
+"#;
+
+    let evaluated = eval_rust_dsl(source).expect("eval_rust_dsl on plate_params");
+    let mut doc = evaluated.document;
+
+    assert!(doc.bindings.contains_key("plate_params/g1.start[2]"));
+    assert!(doc.bindings.contains_key("plate_params/g1.end[2]"));
+    assert!(doc.bindings.contains_key("plate_params/g1.points[1][0]"));
+    assert!(doc.bindings.contains_key("plate_params/g1.points[2][1]"));
+    assert!(doc.bindings.contains_key("plate_params/bp1.end[2]"));
+    assert!(doc.bindings.contains_key("plate_params/bp1.points[1][0]"));
+
+    doc.parameters
+        .insert("GUSSET_LEG".to_owned(), "75".to_owned());
+    doc.parameters
+        .insert("PLATE_THICK".to_owned(), "12".to_owned());
+    doc.parameters
+        .insert("PLATE_W".to_owned(), "120".to_owned());
+    doc.resolve_bindings()
+        .expect("resolve updated plate params");
+
+    let g1 = doc
+        .program
+        .iter()
+        .find(|r| r.id == "plate_params/g1")
+        .expect("g1 record");
+    assert_eq!(g1.params["start"][2].as_f64(), Some(-6.0));
+    assert_eq!(g1.params["end"][2].as_f64(), Some(6.0));
+    assert_eq!(g1.params["points"][1][0].as_f64(), Some(75.0));
+    assert_eq!(g1.params["points"][2][1].as_f64(), Some(75.0));
+
+    let bp1 = doc
+        .program
+        .iter()
+        .find(|r| r.id == "plate_params/bp1")
+        .expect("bp1 record");
+    assert_eq!(bp1.params["end"][2].as_f64(), Some(12.0));
+    assert_eq!(bp1.params["points"][1][0].as_f64(), Some(60.0));
+}

@@ -177,26 +177,102 @@ impl EvalCtx<'_> {
             "gusset" => {
                 check_arity(method, args, 7, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
-                let corner = expect_point3_array(&args[1], arg_exprs[1].span(), self.source)?;
-                let dir_a = expect_point3_array(&args[2], arg_exprs[2].span(), self.source)?;
-                let dir_b = expect_point3_array(&args[3], arg_exprs[3].span(), self.source)?;
-                let leg_a = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?.value;
-                let leg_b = expect_into_mm(&args[5], arg_exprs[5].span(), self.source)?.value;
-                let thickness = expect_into_mm(&args[6], arg_exprs[6].span(), self.source)?.value;
+                let corner_t = expect_vec3(&args[1], arg_exprs[1].span(), self.source)?;
+                let dir_a_t = expect_vec3(&args[2], arg_exprs[2].span(), self.source)?;
+                let dir_b_t = expect_vec3(&args[3], arg_exprs[3].span(), self.source)?;
+                let leg_a_t = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?;
+                let leg_b_t = expect_into_mm(&args[5], arg_exprs[5].span(), self.source)?;
+                let thickness_t = expect_into_mm(&args[6], arg_exprs[6].span(), self.source)?;
+
+                let corner = [corner_t[0].value, corner_t[1].value, corner_t[2].value];
+                let dir_a = [dir_a_t[0].value, dir_a_t[1].value, dir_a_t[2].value];
+                let dir_b = [dir_b_t[0].value, dir_b_t[1].value, dir_b_t[2].value];
+                let leg_a = leg_a_t.value;
+                let leg_b = leg_b_t.value;
+                let thickness = thickness_t.value;
+
+                let active_loop = self.active_loop();
+                let mut fields = Vec::new();
+                let ua = self.ts_normalize3(&dir_a_t, line);
+                let ub = self.ts_normalize3(&dir_b_t, line);
+                let n = self.ts_normalize3(&self.ts_cross3(&ua, &ub, line), line);
+                let v = self.ts_normalize3(&self.ts_cross3(&n, &ua, line), line);
+                let half_t = self.ts_mul_const(&thickness_t, 0.5, line);
+                let start_t = [
+                    self.ts_sub(&corner_t[0], &self.ts_mul(&n[0], &half_t, line), line),
+                    self.ts_sub(&corner_t[1], &self.ts_mul(&n[1], &half_t, line), line),
+                    self.ts_sub(&corner_t[2], &self.ts_mul(&n[2], &half_t, line), line),
+                ];
+                let end_t = [
+                    self.ts_add(&corner_t[0], &self.ts_mul(&n[0], &half_t, line), line),
+                    self.ts_add(&corner_t[1], &self.ts_mul(&n[1], &half_t, line), line),
+                    self.ts_add(&corner_t[2], &self.ts_mul(&n[2], &half_t, line), line),
+                ];
+                let b_u = self.ts_mul(&self.ts_dot3(&ub, &ua, line), &leg_b_t, line);
+                let b_v = self.ts_mul(&self.ts_dot3(&ub, &v, line), &leg_b_t, line);
+                let zero = TrackedScalar::implicit(0.0, "gusset origin", line, active_loop);
+
+                push_vec3_fields("start", &start_t, active_loop, &mut fields);
+                push_vec3_fields("end", &end_t, active_loop, &mut fields);
+                push_vec3_fields("x_axis", &ua, active_loop, &mut fields);
+                push_scalar_field("points[0][0]", &zero, active_loop, &mut fields);
+                push_scalar_field("points[0][1]", &zero, active_loop, &mut fields);
+                push_scalar_field("points[1][0]", &leg_a_t, active_loop, &mut fields);
+                push_scalar_field("points[1][1]", &zero, active_loop, &mut fields);
+                push_scalar_field("points[2][0]", &b_u, active_loop, &mut fields);
+                push_scalar_field("points[2][1]", &b_v, active_loop, &mut fields);
+
                 let active = self.take_weldment_builder(builder_idx, span)?;
                 let mref = active
                     .builder
                     .gusset_internal(id, corner, dir_a, dir_b, leg_a, leg_b, thickness, at);
+                let qualified_id = format!("{}/{}", active.name, mref.id());
+                active
+                    .member_metas
+                    .insert(qualified_id, FeatureMeta { line, fields });
                 Ok(Value::MemberRef(mref.id().to_owned()))
             }
             "end_cap" | "base_plate" => {
                 check_arity(method, args, 6, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
-                let center = expect_point3_array(&args[1], arg_exprs[1].span(), self.source)?;
-                let normal = expect_point3_array(&args[2], arg_exprs[2].span(), self.source)?;
-                let width = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?.value;
-                let height = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?.value;
-                let thickness = expect_into_mm(&args[5], arg_exprs[5].span(), self.source)?.value;
+                let center_t = expect_vec3(&args[1], arg_exprs[1].span(), self.source)?;
+                let normal_t = expect_vec3(&args[2], arg_exprs[2].span(), self.source)?;
+                let width_t = expect_into_mm(&args[3], arg_exprs[3].span(), self.source)?;
+                let height_t = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?;
+                let thickness_t = expect_into_mm(&args[5], arg_exprs[5].span(), self.source)?;
+
+                let center = [center_t[0].value, center_t[1].value, center_t[2].value];
+                let normal = [normal_t[0].value, normal_t[1].value, normal_t[2].value];
+                let width = width_t.value;
+                let height = height_t.value;
+                let thickness = thickness_t.value;
+
+                let active_loop = self.active_loop();
+                let mut fields = Vec::new();
+                let n = self.ts_normalize3(&normal_t, line);
+                let end_t = [
+                    self.ts_add(&center_t[0], &self.ts_mul(&n[0], &thickness_t, line), line),
+                    self.ts_add(&center_t[1], &self.ts_mul(&n[1], &thickness_t, line), line),
+                    self.ts_add(&center_t[2], &self.ts_mul(&n[2], &thickness_t, line), line),
+                ];
+                let hx = self.ts_mul_const(&width_t, 0.5, line);
+                let hy = self.ts_mul_const(&height_t, 0.5, line);
+                let neg_hx = self.ts_neg(&hx, line);
+                let neg_hy = self.ts_neg(&hy, line);
+
+                push_vec3_fields("start", &center_t, active_loop, &mut fields);
+                push_vec3_fields("end", &end_t, active_loop, &mut fields);
+                let pts = [
+                    (&neg_hx, &neg_hy),
+                    (&hx, &neg_hy),
+                    (&hx, &hy),
+                    (&neg_hx, &hy),
+                ];
+                for (i, (px, py)) in pts.iter().enumerate() {
+                    push_scalar_field(&format!("points[{i}][0]"), px, active_loop, &mut fields);
+                    push_scalar_field(&format!("points[{i}][1]"), py, active_loop, &mut fields);
+                }
+
                 let prefix = if method == "end_cap" {
                     "END_CAP"
                 } else {
@@ -206,6 +282,10 @@ impl EvalCtx<'_> {
                 let mref = active
                     .builder
                     .rect_plate_internal(id, prefix, center, normal, width, height, thickness, at);
+                let qualified_id = format!("{}/{}", active.name, mref.id());
+                active
+                    .member_metas
+                    .insert(qualified_id, FeatureMeta { line, fields });
                 Ok(Value::MemberRef(mref.id().to_owned()))
             }
             "weld_callout" => {
@@ -354,6 +434,118 @@ impl EvalCtx<'_> {
         };
         Ok(Value::WeldCallout(callout))
     }
+    fn ts_mul(&self, a: &TrackedScalar, b: &TrackedScalar, line: usize) -> TrackedScalar {
+        let model_expr = match (a.model_expr.as_deref(), b.model_expr.as_deref()) {
+            (Some(ae), Some(be)) => Some(format!("(({ae}) * ({be}))")),
+            _ => None,
+        };
+        TrackedScalar {
+            value: clean_zero(a.value * b.value),
+            origin: self.formula_or_loop("mul".to_owned(), line),
+            model_expr,
+            refs_param: a.refs_param || b.refs_param,
+        }
+    }
+
+    fn ts_div(&self, a: &TrackedScalar, b: &TrackedScalar, line: usize) -> TrackedScalar {
+        let model_expr = match (a.model_expr.as_deref(), b.model_expr.as_deref()) {
+            (Some(ae), Some(be)) => Some(format!("(({ae}) / ({be}))")),
+            _ => None,
+        };
+        let val = if b.value.abs() > 1e-12 {
+            a.value / b.value
+        } else {
+            0.0
+        };
+        TrackedScalar {
+            value: clean_zero(val),
+            origin: self.formula_or_loop("div".to_owned(), line),
+            model_expr,
+            refs_param: a.refs_param || b.refs_param,
+        }
+    }
+
+    fn ts_dot3(
+        &self,
+        a: &[TrackedScalar; 3],
+        b: &[TrackedScalar; 3],
+        line: usize,
+    ) -> TrackedScalar {
+        let p0 = self.ts_mul(&a[0], &b[0], line);
+        let p1 = self.ts_mul(&a[1], &b[1], line);
+        let p2 = self.ts_mul(&a[2], &b[2], line);
+        let s01 = self.ts_add(&p0, &p1, line);
+        self.ts_add(&s01, &p2, line)
+    }
+
+    fn ts_cross3(
+        &self,
+        a: &[TrackedScalar; 3],
+        b: &[TrackedScalar; 3],
+        line: usize,
+    ) -> [TrackedScalar; 3] {
+        let x0 = self.ts_mul(&a[1], &b[2], line);
+        let x1 = self.ts_mul(&a[2], &b[1], line);
+        let y0 = self.ts_mul(&a[2], &b[0], line);
+        let y1 = self.ts_mul(&a[0], &b[2], line);
+        let z0 = self.ts_mul(&a[0], &b[1], line);
+        let z1 = self.ts_mul(&a[1], &b[0], line);
+        [
+            self.ts_sub(&x0, &x1, line),
+            self.ts_sub(&y0, &y1, line),
+            self.ts_sub(&z0, &z1, line),
+        ]
+    }
+
+    fn ts_normalize3(&self, v: &[TrackedScalar; 3], line: usize) -> [TrackedScalar; 3] {
+        let len_sq =
+            (v[0].value * v[0].value + v[1].value * v[1].value + v[2].value * v[2].value).sqrt();
+        if len_sq <= 1e-12 {
+            return [
+                TrackedScalar {
+                    value: 0.0,
+                    origin: self.formula_or_loop("0.0".to_owned(), line),
+                    model_expr: Some("0".to_owned()),
+                    refs_param: false,
+                },
+                TrackedScalar {
+                    value: 0.0,
+                    origin: self.formula_or_loop("0.0".to_owned(), line),
+                    model_expr: Some("0".to_owned()),
+                    refs_param: false,
+                },
+                TrackedScalar {
+                    value: 1.0,
+                    origin: self.formula_or_loop("1.0".to_owned(), line),
+                    model_expr: Some("1".to_owned()),
+                    refs_param: false,
+                },
+            ];
+        }
+        if !(v[0].refs_param || v[1].refs_param || v[2].refs_param) {
+            return [0, 1, 2].map(|i| {
+                let c = clean_zero(v[i].value / len_sq);
+                TrackedScalar {
+                    value: c,
+                    origin: self.formula_or_loop("unit".to_owned(), line),
+                    model_expr: Some(fmt_rust_float(c)),
+                    refs_param: false,
+                }
+            });
+        }
+        let dot = self.ts_dot3(v, v, line);
+        let len = TrackedScalar {
+            value: len_sq,
+            origin: self.formula_or_loop("len".to_owned(), line),
+            model_expr: dot.model_expr.as_deref().map(|d| format!("sqrt({d})")),
+            refs_param: dot.refs_param,
+        };
+        [
+            self.ts_div(&v[0], &len, line),
+            self.ts_div(&v[1], &len, line),
+            self.ts_div(&v[2], &len, line),
+        ]
+    }
 }
 
 fn expect_closed_profile(
@@ -391,13 +583,4 @@ fn expect_closed_profile(
             ),
         )),
     }
-}
-
-fn expect_point3_array(
-    val: &Value,
-    span: Span,
-    source: &SourceIndex<'_>,
-) -> Result<[f64; 3], DslEvalError> {
-    let v = expect_vec3(val, span, source)?;
-    Ok([v[0].value, v[1].value, v[2].value])
 }

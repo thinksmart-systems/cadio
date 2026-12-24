@@ -13,8 +13,9 @@ mod trim;
 pub use cope::cope_member_to_body;
 pub use measure::measure_cut_member;
 pub use trim::{
-    infer_butt_plane, miter_bisecting_plane, trim_member_butt, trim_member_butt_to_body,
-    trim_member_miter, trim_miter_pair,
+    infer_butt_plane, infer_cope_keep_anchor, infer_member_keep_anchor, infer_miter_pair_anchors,
+    member_local_frame, miter_bisecting_plane, trim_member_butt, trim_member_butt_to_body,
+    trim_member_miter, trim_miter_pair, trim_miter_pair_from_members,
 };
 
 /// Canonical end-treatment classification for one end of a cut structural member.
