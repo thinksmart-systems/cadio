@@ -59,7 +59,8 @@ impl Session {
     }
 
     /// Rewrite and restore `.rs` metadata after a parameter-backed motion fast-path update.
-    /// Leaves `authored_rust_source` cleared if the parameter literal cannot be rewritten.
+    /// Leaves `authored_rust_source` cleared if the parameter literal cannot be rewritten,
+    /// and defers full AST byte-span refresh until `end_edit` while a live drag is active.
     pub(super) fn resync_motion_param_source(
         &mut self,
         name: &str,
@@ -70,12 +71,35 @@ impl Session {
             Vec<cadio_design::DeclaredParam>,
         )>,
     ) {
-        if let Some((src, bindings, declared)) = saved
-            && let Ok(rewritten) = cadio_design::rewrite_param_literal(&src, name, value)
-        {
+        let Some((src, _old_bindings, old_declared)) = saved else {
+            return;
+        };
+        let Ok(rewritten) = cadio_design::rewrite_param_literal(&src, name, value) else {
+            return;
+        };
+        if self.editing {
             self.document.authored_rust_source = Some(rewritten);
-            self.document.ast_bindings = bindings;
-            self.document.declared_params = declared;
+            self.document.ast_bindings = None;
+            self.document.declared_params = old_declared;
+            return;
+        }
+        self.refresh_authored_rust_metadata(rewritten);
+    }
+
+    /// Recompute `ast_bindings` and `declared_params` from rewritten `.rs` source so
+    /// byte offsets never go stale after literal length changes (e.g. `30.0` -> `120.0`).
+    pub(super) fn refresh_authored_rust_metadata(&mut self, source: String) {
+        match cadio_design::eval_rust_dsl(&source) {
+            Ok(evaluated) => {
+                self.document.authored_rust_source = Some(source);
+                self.document.ast_bindings = Some(evaluated.bindings);
+                self.document.declared_params = evaluated.declared_params;
+            }
+            Err(_) => {
+                self.document.authored_rust_source = None;
+                self.document.ast_bindings = None;
+                self.document.declared_params.clear();
+            }
         }
     }
 

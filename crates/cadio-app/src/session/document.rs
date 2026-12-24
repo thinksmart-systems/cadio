@@ -505,6 +505,11 @@ impl Session {
         if self.edit_dirty {
             self.dirty = true;
             self.revision += 1;
+            if self.document.ast_bindings.is_none()
+                && let Some(source) = self.document.authored_rust_source.clone()
+            {
+                self.refresh_authored_rust_metadata(source);
+            }
         } else if self.edit_snapshot {
             self.undo.pop();
         }
