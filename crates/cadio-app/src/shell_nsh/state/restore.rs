@@ -325,6 +325,7 @@ mod tests {
         let (mut harness, state) =
             AgentCoreHarness::mount_with_tokens(Some(crate::theme::nsh::default_tokens()), || {
                 let mut w = plate();
+                w.set_focus_mode(false);
                 plan(&mut w, "22.4");
                 assert!(!w.agent_open);
                 // Review must update an already mounted journal without closing it.

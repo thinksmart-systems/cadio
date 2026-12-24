@@ -1,6 +1,23 @@
 //! The document status strip keeps engineering context available below the timeline.
 use super::*;
 
+#[derive(Clone, PartialEq)]
+struct StatusSnapshot {
+    unit: &'static str,
+    source: crate::session::Source,
+    rev: u64,
+    undo: usize,
+    listening: bool,
+    agent: String,
+    filter: cadio_viewer::PickFilter,
+    picks: usize,
+    sketch: Option<usize>,
+    projection: cadio_viewer::Projection,
+    narrow: bool,
+    focus_mode: bool,
+    focus_summary: String,
+}
+
 pub(super) fn strip(
     w: Window,
     is_dark: Memo<bool>,
@@ -26,20 +43,62 @@ pub(super) fn strip(
                 "Agent offline".into()
             };
             let selection = d.view().selection();
-            (
-                d.unit().as_str(),
-                d.source(),
-                d.revision(),
-                s.sketch_draft()
+            let focus_summary = if s.focus_mode() {
+                if let Some(ctx) = super::super::agent_bar::collect_selection_context(d) {
+                    let count = selection.picks().len();
+                    let noun = match ctx.pick_kind {
+                        cadio_viewer::PickKind::Face => {
+                            if count == 1 {
+                                "face"
+                            } else {
+                                "faces"
+                            }
+                        }
+                        cadio_viewer::PickKind::Edge => {
+                            if count == 1 {
+                                "edge"
+                            } else {
+                                "edges"
+                            }
+                        }
+                        cadio_viewer::PickKind::Entity => {
+                            if count == 1 {
+                                "body"
+                            } else {
+                                "bodies"
+                            }
+                        }
+                    };
+                    match ctx.source_location {
+                        Some(loc) => format!("{count} {noun} selected · {loc}"),
+                        None => format!("{count} {noun} selected"),
+                    }
+                } else if let Some(first) = super::super::focus::collect_focus_parameters(d).first()
+                {
+                    format!("{} {}", first.name, first.format_value(first.value))
+                } else {
+                    display_document_name(d)
+                }
+            } else {
+                String::new()
+            };
+            StatusSnapshot {
+                unit: d.unit().as_str(),
+                source: d.source(),
+                rev: d.revision(),
+                undo: s
+                    .sketch_draft()
                     .map_or_else(|| d.undo_depth(), |draft| draft.undo_depth()),
-                agent.listening,
-                agent_label,
-                selection.filter(),
-                selection.picks().len(),
-                s.sketch_draft().map(|d| d.selection_count()),
-                d.view().camera().projection(),
-                s.window_width < 970.,
-            )
+                listening: agent.listening,
+                agent: agent_label,
+                filter: selection.filter(),
+                picks: selection.picks().len(),
+                sketch: s.sketch_draft().map(|d| d.selection_count()),
+                projection: d.view().camera().projection(),
+                narrow: s.window_width < 970.,
+                focus_mode: s.focus_mode(),
+                focus_summary,
+            }
         })
     });
     let t = w.colors();
@@ -59,7 +118,7 @@ pub(super) fn strip(
             .child(dynamic(move || {
                 is_dark.get();
                 let t = w.colors();
-                let (
+                let StatusSnapshot {
                     unit,
                     source,
                     rev,
@@ -71,7 +130,9 @@ pub(super) fn strip(
                     sketch,
                     projection,
                     narrow,
-                ) = status.get();
+                    focus_mode,
+                    focus_summary,
+                } = status.get();
                 let dot = |ink: fn() -> nsh_core::element::AdaptiveColor| {
                     view().size(px(6.)).rounded_full().bg(ink)
                 };
@@ -82,6 +143,48 @@ pub(super) fn strip(
                         .text_color(crate::theme::nsh::dim)
                         .text_size(px(t.text_caption))
                 };
+                let field = || row().h(px(18.)).px(px(4.)).gap(px(4.));
+                if focus_mode {
+                    return row()
+                        .gap(px(t.gap))
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            field().child(
+                                text("Focus")
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(crate::theme::nsh::foreground)
+                                    .text_size(px(t.text_caption)),
+                            ),
+                        )
+                        .child(separated())
+                        .child(
+                            field().min_w_0().overflow_hidden().child(
+                                text(focus_summary)
+                                    .truncate()
+                                    .min_w_0()
+                                    .font_family("monospace")
+                                    .tabular_nums()
+                                    .text_color(crate::theme::nsh::dim)
+                                    .text_size(px(t.text_caption)),
+                            ),
+                        )
+                        .child(view().flex_1().min_w_0())
+                        .child(
+                            view()
+                                .child(label(match projection {
+                                    cadio_viewer::Projection::Orthographic => "Orthographic".into(),
+                                    cadio_viewer::Projection::Perspective => "Perspective".into(),
+                                }))
+                                .style_when(move || narrow, |v| v.hidden()),
+                        )
+                        .child(pane(w, "status:unit", field().child(label(unit.into()))))
+                        .child(pane(
+                            w,
+                            "status:revision",
+                            field().child(label(format!("Rev {rev}"))),
+                        ));
+                }
                 use cadio_viewer::PickFilter::*;
                 let (mode, next) = match filter {
                     Both => ("faces+edges", "faces"),
@@ -100,7 +203,6 @@ pub(super) fn strip(
                     crate::session::Source::Kernel => crate::theme::nsh::ok,
                     _ => crate::theme::nsh::warning,
                 };
-                let field = || row().h(px(18.)).px(px(4.)).gap(px(4.));
                 row()
                     .gap(px(t.gap))
                     .flex_1()
@@ -200,28 +302,34 @@ pub(super) fn strip(
                     .text_size(px(t.text_caption)),
                 ),
             ))
-            .child(view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border))
             .child(dynamic(move || {
-                let mode = match status.get().1 {
+                let snap = status.get();
+                if snap.focus_mode {
+                    return view();
+                }
+                let mode = match snap.source {
                     crate::session::Source::Empty => "Empty",
                     crate::session::Source::Kernel => "B-Rep",
                     crate::session::Source::Fixture => "Fixture",
                     crate::session::Source::Mixed => "Mixed",
                 };
-                pane(
-                    w,
-                    "status:mode",
-                    row()
-                        .h(px(18.))
-                        .px(px(6.))
-                        .rounded(px(t.radius_chip))
-                        .bg(crate::theme::nsh::secondary)
-                        .child(
-                            text(mode)
-                                .text_size(px(t.text_caption))
-                                .text_color(crate::theme::nsh::secondary_foreground),
-                        ),
-                )
+                row()
+                    .gap(px(t.gap))
+                    .child(view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border))
+                    .child(pane(
+                        w,
+                        "status:mode",
+                        row()
+                            .h(px(18.))
+                            .px(px(6.))
+                            .rounded(px(t.radius_chip))
+                            .bg(crate::theme::nsh::secondary)
+                            .child(
+                                text(mode)
+                                    .text_size(px(t.text_caption))
+                                    .text_color(crate::theme::nsh::secondary_foreground),
+                            ),
+                    ))
             })),
     )
 }

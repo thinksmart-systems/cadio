@@ -3,7 +3,7 @@ use super::*;
 
 /// Prefer the root assembly namespace (e.g. `radial5`) or file stem when an assembly is loaded
 /// and `session.name()` still reflects the first placed part definition (`crankcase_half`).
-pub(super) fn display_document_name(session: &crate::session::Session) -> String {
+pub(in crate::shell_nsh) fn display_document_name(session: &crate::session::Session) -> String {
     let raw = session.name();
     let mut asm_prefix: Option<&str> = None;
     let mut multi_prefix = false;
@@ -224,36 +224,24 @@ pub(super) fn app_bar(w: Window) -> View {
                 bar = bar.child(view().flex_1().min_w_0().window_drag(true).h_full());
             }
         }
+        let commands_btn = focus_commands_button(w);
+        let export_btn = focus_export_button(w);
+        let theme_btn = focus_theme_button(w);
+        let mut cluster = row().gap(px(6.)).flex_shrink_0();
         if w.read(|s| s.window_width >= 760.) {
-            bar = bar
+            cluster = cluster
+                .child(commands_btn)
                 .child(super::super::focus::parameters_toggle(w))
-                .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
-                .child(ribbon::menu_button(
-                    w,
-                    crate::ribbon::RibbonMenu::Export,
-                    "appbar:topbar_export",
-                    "Export ▾",
-                ))
-                .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
-                .child(super::super::share::trigger(w));
+                .child(export_btn)
+                .child(super::super::share::trigger(w))
+                .child(theme_btn);
         } else {
-            bar = bar.child(super::super::focus::parameters_toggle(w));
+            cluster = cluster
+                .child(super::super::focus::parameters_toggle(w))
+                .child(commands_btn)
+                .child(theme_btn);
         }
-        return bar
-            .child(button(
-                w,
-                "appbar:palette",
-                "Commands",
-                "ui.palette",
-                json!({}),
-            ))
-            .child(workspace::action(
-                w,
-                "workspace:system",
-                "Auto",
-                w.read(|s| s.follow_system),
-            ))
-            .child(theme());
+        return bar.child(cluster);
     }
     let mode = workspace::modes(w);
     if centered {
@@ -309,6 +297,142 @@ pub(super) fn app_bar(w: Window) -> View {
         w.read(|s| s.follow_system),
     ))
     .child(theme())
+}
+
+fn focus_commands_button(w: Window) -> View {
+    let t = w.colors();
+    let shortcut = if nsh_core::element::apple_keys() {
+        "⌘K"
+    } else {
+        "Ctrl+K"
+    };
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.appbar:palette",
+        "Commands",
+        move || w.run("ui.palette", json!({})),
+    ));
+    let body = row()
+        .h(px(26.))
+        .px(px(9.))
+        .gap(px(6.))
+        .flex_shrink_0()
+        .rounded(ely_nsh_base::tokens::radius::NONE)
+        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::card)
+        .hover(move |v| v.bg(crate::theme::nsh::secondary))
+        .cursor(Cursor::Pointer)
+        .child(
+            text("Commands")
+                .text_size(px(t.text_caption))
+                .text_color(crate::theme::nsh::foreground),
+        )
+        .child(
+            text(shortcut)
+                .font_family("monospace")
+                .text_size(px(t.text_micro))
+                .text_color(crate::theme::nsh::dim),
+        );
+    named(
+        w,
+        "appbar:palette".into(),
+        Some("ui.palette".into()),
+        Some(json!({})),
+        parts.bind_trigger(body),
+    )
+}
+
+fn focus_export_button(w: Window) -> View {
+    let t = w.colors();
+    let open = computed(move || {
+        w.changed.get();
+        w.read(|s| s.ribbon_menu == Some(crate::ribbon::RibbonMenu::Export))
+    });
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.appbar:topbar_export",
+        "Export",
+        move || {
+            w.workbench_event(|s| {
+                s.toggle_ribbon_menu(crate::ribbon::RibbonMenu::Export);
+                Ok(())
+            });
+            Ok(())
+        },
+    ));
+    let body = row()
+        .h(px(26.))
+        .px(px(10.))
+        .flex_shrink_0()
+        .rounded(ely_nsh_base::tokens::radius::NONE)
+        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .border_color(move || {
+            if open.get() {
+                crate::theme::nsh::accent()
+            } else {
+                crate::theme::nsh::border()
+            }
+        })
+        .bg(move || {
+            if open.get() {
+                crate::theme::nsh::accent_soft()
+            } else {
+                crate::theme::nsh::card()
+            }
+        })
+        .hover(move |v| v.bg(crate::theme::nsh::secondary))
+        .cursor(Cursor::Pointer)
+        .child(
+            text("Export")
+                .text_size(px(t.text_caption))
+                .text_color(move || {
+                    if open.get() {
+                        crate::theme::nsh::accent_ink()
+                    } else {
+                        crate::theme::nsh::foreground()
+                    }
+                }),
+        );
+    named(
+        w,
+        "appbar:topbar_export".into(),
+        Some("system.press".into()),
+        Some(json!({"name": "appbar:topbar_export"})),
+        parts.bind_trigger(body),
+    )
+}
+
+fn focus_theme_button(w: Window) -> View {
+    let t = w.colors();
+    let dark = w.read(|s| s.dark);
+    let icon = if dark {
+        crate::icons::CadioIcon::Sun
+    } else {
+        crate::icons::CadioIcon::Moon
+    };
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.appbar:theme",
+        "Theme",
+        move || w.run("ui.toggle_theme", json!({})),
+    ));
+    let body = row()
+        .h(px(26.))
+        .w(px(28.))
+        .justify_center()
+        .flex_shrink_0()
+        .rounded(ely_nsh_base::tokens::radius::NONE)
+        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::card)
+        .hover(move |v| v.bg(crate::theme::nsh::secondary))
+        .cursor(Cursor::Pointer)
+        .child(ribbon::glyph(&t, icon, false, 14.));
+    named(
+        w,
+        "appbar:theme".into(),
+        Some("ui.toggle_theme".into()),
+        Some(json!({})),
+        parts.bind_trigger(body),
+    )
 }
 
 pub(super) fn file_tools(w: Window) -> View {

@@ -53,7 +53,16 @@ impl Mounted {
     pub(crate) fn sized(w: Workbench, width: f32, height: f32) -> Self {
         Self::scaled(w, width, height, 1.)
     }
-    pub(crate) fn scaled(w: Workbench, width: f32, height: f32, scale: f32) -> Self {
+    pub(crate) fn sized_focus(w: Workbench, width: f32, height: f32) -> Self {
+        Self::mount_inner(w, width, height, 1.)
+    }
+    pub(crate) fn scaled(mut w: Workbench, width: f32, height: f32, scale: f32) -> Self {
+        // Legacy Pro-mode workbench suites construct `Mounted::new/sized/scaled(Workbench::new())`
+        // expecting Pro docks/ribbon; Focus-mode tests use `sized_focus` or click `workspace:focus`.
+        w.set_focus_mode(false);
+        Self::mount_inner(w, width, height, scale)
+    }
+    fn mount_inner(w: Workbench, width: f32, height: f32, scale: f32) -> Self {
         assert!(scale > 0. && scale.is_finite());
         let state = Rc::new(RefCell::new(w));
         INSTANCE.with(|v| *v.borrow_mut() = Some(state.clone()));

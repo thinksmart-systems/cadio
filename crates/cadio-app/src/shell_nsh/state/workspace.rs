@@ -36,6 +36,18 @@ impl Workbench {
         self.workspace.focus
     }
 
+    /// Explicitly switch between Focus and Pro modes (used by Pro-mode integration harnesses).
+    pub fn set_focus_mode(&mut self, focus: bool) {
+        self.workspace.focus = focus;
+    }
+
+    /// Construct a fresh Pro-mode workbench for integration tests targeting Pro chrome.
+    pub fn pro() -> Self {
+        let mut wb = Self::new();
+        wb.set_focus_mode(false);
+        wb
+    }
+
     /// Whether the Focus-mode `PARAMETERS` drawer is currently expanded.
     pub fn focus_parameters_open(&self) -> bool {
         self.workspace.focus && self.workspace.focus_parameters
@@ -186,7 +198,7 @@ impl Workbench {
                 self.start = false;
                 ws.focus = false;
             }
-            "workspace:parameters" => {
+            "workspace:parameters" | "focus:parameters:close" => {
                 self.start = false;
                 if ws.focus {
                     ws.focus_parameters = !ws.focus_parameters;
@@ -202,11 +214,11 @@ impl Workbench {
                     ws.agent_bar_refine = false;
                 }
             }
-            "workspace:agent_bar_open" => {
+            "workspace:agent_bar_open" | "agent_bar:resting" => {
                 self.start = false;
                 ws.agent_bar_expanded = true;
             }
-            "workspace:agent_bar_close" => {
+            "workspace:agent_bar_close" | "agent_bar:close" => {
                 ws.agent_bar_expanded = false;
                 ws.agent_bar_refine = false;
             }

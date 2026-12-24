@@ -153,8 +153,9 @@ pub(super) fn trigger(w: Window) -> View {
             Ok(())
         },
     ));
+    let focus_mode = w.read(super::state::Workbench::focus_mode);
     let body = row()
-        .h(px(t.control_height))
+        .h(px(if focus_mode { 26. } else { t.control_height }))
         .px(px(8.))
         .gap(px(4.))
         .flex_shrink_0()
@@ -174,10 +175,11 @@ pub(super) fn trigger(w: Window) -> View {
                 crate::theme::nsh::card()
             }
         })
-        .hover(|s| s.bg(crate::theme::nsh::muted))
+        .hover(|s| s.bg(crate::theme::nsh::secondary))
+        .cursor(Cursor::Pointer)
         .child(text("↗").text_size(px(t.text_caption)).text_color(move || {
             if is_open() {
-                crate::theme::nsh::accent()
+                crate::theme::nsh::accent_ink()
             } else {
                 crate::theme::nsh::foreground()
             }
@@ -187,7 +189,7 @@ pub(super) fn trigger(w: Window) -> View {
                 .text_size(px(t.text_caption))
                 .text_color(move || {
                     if is_open() {
-                        crate::theme::nsh::accent()
+                        crate::theme::nsh::accent_ink()
                     } else {
                         crate::theme::nsh::foreground()
                     }
@@ -196,8 +198,8 @@ pub(super) fn trigger(w: Window) -> View {
     named(
         w,
         "appbar:share".to_owned(),
-        None,
-        None,
+        Some("system.press".to_owned()),
+        Some(serde_json::json!({"name": "appbar:share"})),
         parts.bind_trigger(body),
     )
 }
@@ -236,9 +238,9 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
                 .map(|h| {
                     let right_aligned = (h.x + h.width - popover_w).max(8.0);
                     let clamped_x = right_aligned.min((win_w - popover_w - 8.0).max(8.0));
-                    (clamped_x, h.y + h.height + 2.0)
+                    (clamped_x, h.y + h.height + 4.0)
                 })
-                .unwrap_or(((win_w - popover_w - 12.0).max(8.0), t.app_bar_height + 2.0))
+                .unwrap_or(((win_w - popover_w - 12.0).max(8.0), t.app_bar_height + 4.0))
         });
 
         let header = row()

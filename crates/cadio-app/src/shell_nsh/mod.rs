@@ -93,6 +93,16 @@ pub fn native_workbench(
     alan_bar::mount(state.clone(), agent_core, changed);
     let camera_rev = signal(0_u64);
     let viewport = viewport::viewport(state.clone(), changed, camera_rev);
+    let presence_state = state.clone();
+    let presence_right = computed(move || {
+        changed.get();
+        let wb = presence_state.borrow();
+        if wb.focus_parameters_open() {
+            focus::DRAWER_WIDTH + 24.
+        } else {
+            0.
+        }
+    });
     view()
         .relative()
         .w_full()
@@ -102,16 +112,15 @@ pub fn native_workbench(
         ))
         .child(
             // Keep the top-left origin aligned with the window for targeted control reticles,
-            // while lifting the bottom edge above the status bar and history strip so fallback
-            // `Agent · <cmd>` pills never overlap either strip.
+            // while lifting the bottom edge above the bottom-right zoom stack (and shifting left
+            // of the floating Focus Parameters card when open) so fallback `Agent · <cmd>` pills
+            // never collide with viewport controls.
             view()
                 .absolute()
                 .top(px(0.))
                 .left(px(0.))
-                .right(px(0.))
-                .bottom(px(crate::theme::NATIVE_STATUS_BAR
-                    + crate::theme::HISTORY_HEIGHT
-                    + 6.))
+                .right(move || px(presence_right.get()))
+                .bottom(px(crate::theme::NATIVE_STATUS_BAR + 108.))
                 .pointer_events(nsh_core::PointerEvents::None)
                 .focusable(false)
                 .child(

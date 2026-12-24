@@ -24,6 +24,8 @@ fn a_real_project_finding_reveals_the_statement_and_its_edit_rechecks_the_file()
     let (mut app, wb) = AgentCoreHarness::mount_with_tokens(
         Some(cadio_app::theme::nsh::default_tokens()),
         move || {
+            let mut w = w;
+            w.set_focus_mode(false);
             let wb = std::rc::Rc::new(std::cell::RefCell::new(w));
             (
                 cadio_app::shell_nsh::workbench(wb.clone(), signal(0), view()),
@@ -84,6 +86,8 @@ fn native_project_controls_add_one_typed_statement_and_undo_restores_the_actual_
     let (mut app, wb) = AgentCoreHarness::mount_with_tokens(
         Some(cadio_app::theme::nsh::default_tokens()),
         move || {
+            let mut w = w;
+            w.set_focus_mode(false);
             let wb = std::rc::Rc::new(std::cell::RefCell::new(w));
             (
                 cadio_app::shell_nsh::workbench(wb.clone(), signal(0), view()),

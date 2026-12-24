@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod diagnostics;
+mod direct_callout;
 pub(in crate::shell_nsh) mod direct_gizmo;
 pub(in crate::shell_nsh) mod joint_gizmo;
 use diagnostics::{

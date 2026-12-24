@@ -1,6 +1,7 @@
 //! Native workbench chrome. Buttons expose the same command and arguments to NSH
 //! accessibility, to pointer input and to Cadio's existing control protocol.
 pub(super) mod context;
+pub(super) use chrome::display_document_name;
 mod custom_features;
 mod dock;
 mod document_metadata;
@@ -1236,6 +1237,7 @@ pub(super) fn workbench_with_camera(
                 )
                 .child(
                     col()
+                        .relative()
                         .h_full()
                         .flex_1()
                         .min_w(px(0.))
@@ -1301,6 +1303,14 @@ pub(super) fn workbench_with_camera(
                             } else {
                                 view()
                             }
+                        }))
+                        .child(dynamic(move || {
+                            dark.get();
+                            if focus_parameters_open.get() {
+                                super::focus::parameters_drawer(w)
+                            } else {
+                                view()
+                            }
                         })),
                 )
                 .child(
@@ -1362,14 +1372,6 @@ pub(super) fn workbench_with_camera(
                         ),
                     };
                     shell.child(view().w_full().flex_1().min_h(px(0.)).child(content))
-                }))
-                .child(dynamic(move || {
-                    dark.get();
-                    if focus_parameters_open.get() {
-                        super::focus::parameters_drawer(w)
-                    } else {
-                        view()
-                    }
                 })),
         )
         .child(dynamic(move || {

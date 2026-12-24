@@ -3,6 +3,66 @@ use cadio_app::shell_nsh::state::Workbench;
 use serde_json::json;
 
 #[test]
+fn default_launch_opens_in_focus_mode_with_swiss_chrome_and_working_press_contracts() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    assert!(a.state.borrow().focus_mode());
+    assert!(
+        !a.has("viewport:nav"),
+        "viewport:nav must not mount under Agent Bar in Focus mode"
+    );
+    assert!(
+        !a.has("viewport:compass"),
+        "RGB compass cube must be hidden in Focus mode"
+    );
+    assert!(
+        !a.has("workspace:system"),
+        "Auto button must not clutter Focus top bar"
+    );
+    assert!(a.has("agent_bar:resting"));
+
+    // Top-bar right cluster order: Commands -> Parameters -> Export -> Share -> Theme.
+    let cmd = a.handle("appbar:palette");
+    let params = a.handle("workspace:parameters");
+    let export = a.handle("appbar:topbar_export");
+    let share = a.handle("appbar:share");
+    let theme = a.handle("appbar:theme");
+    assert!(cmd.x < params.x && params.x < export.x && export.x < share.x && share.x < theme.x);
+    assert_eq!(share.command.as_deref(), Some("system.press"));
+
+    // `system.press` contracts for resting Agent Bar, Share, and Parameters close.
+    a.press("agent_bar:resting").unwrap();
+    assert!(a.has("agent_bar:expanded"));
+    a.press("agent_bar:close").unwrap();
+    assert!(a.has("agent_bar:resting"));
+
+    let share_open = a.press("appbar:share").unwrap();
+    assert_eq!(share_open["open"], json!(true));
+    let share_closed = a.press("appbar:share").unwrap();
+    assert_eq!(share_closed["open"], json!(false));
+
+    a.press("workspace:parameters").unwrap();
+    assert!(a.has("focus:parameters_drawer"));
+    let drawer = a.handle("focus:parameters_drawer");
+    assert!(
+        drawer.height < 600.0,
+        "floating Parameters card must hug content instead of full-height blank slab: {drawer:?}"
+    );
+    a.press("focus:parameters:close").unwrap();
+    assert!(!a.has("focus:parameters_drawer"));
+
+    // Parameters floating card must remain accessible in drawing mode too.
+    a.call("doc.create_body", json!({})).unwrap();
+    a.call("ui.drawing_view", json!({"open": true})).unwrap();
+    a.press("workspace:parameters").unwrap();
+    assert!(
+        a.has("focus:parameters_drawer"),
+        "floating Parameters card must stay visible when drawing mode is active"
+    );
+    a.press("focus:parameters:close").unwrap();
+    assert!(!a.has("focus:parameters_drawer"));
+}
+
+#[test]
 fn focus_pro_switch_preserves_state_and_collapses_pro_chrome() {
     let mut a = Mounted::sized(Workbench::new(), 1440., 900.);
     a.call("doc.create_body", json!({})).unwrap();

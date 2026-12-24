@@ -247,7 +247,7 @@ fn mounted_ribbon_uses_published_controls_and_the_same_cylinder_command_as_the_r
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let (mut harness, state) =
         AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
-            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
+            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::pro()));
             (
                 cadio_app::shell_nsh::workbench(state.clone(), signal(0_u64), view()),
                 state,
@@ -418,7 +418,7 @@ fn closing_a_dirty_tab_through_a_mounted_control_requires_an_explicit_choice() {
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let (mut harness, state) =
         AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
-            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
+            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::pro()));
             state
                 .borrow_mut()
                 .call("doc.create_body", json!({}))
@@ -1301,7 +1301,7 @@ fn mounted_constraint_badges_update_the_selected_dimension_and_projection_badges
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let (mut app, state) =
         AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
-            let mut w = Workbench::new();
+            let mut w = Workbench::pro();
             w.session_mut().view_mut().set_viewport(750., 500.);
             w.call("doc.create_body", json!({})).unwrap();
             w.call(

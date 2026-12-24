@@ -82,6 +82,7 @@ fn the_native_editor_applies_the_visible_draft_and_closing_it_does_not_write_a_f
     let (mut app, b) =
         AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
             let mut b = Workbench::new();
+            b.set_focus_mode(false);
             b.call("ui.rust_edit", json!({"active":true,"text":DSL}))
                 .unwrap();
             let b = std::rc::Rc::new(std::cell::RefCell::new(b));
