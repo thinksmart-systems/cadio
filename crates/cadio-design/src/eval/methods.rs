@@ -151,6 +151,9 @@ impl EvalCtx<'_> {
                 self.eval_loft_section_method(*sec, &method, &args, &m.args, span)
             }
             Value::Sketch(sk) => self.eval_sketch_method(sk, &method, &args, &m.args, line, span),
+            Value::ImportedProfile(profile) => {
+                self.eval_imported_profile_method(*profile, &method, &args, &m.args, line, span)
+            }
             Value::ConstraintBuilderRef => {
                 self.eval_constraint_builder_method(&method, &args, &m.args, span)
             }

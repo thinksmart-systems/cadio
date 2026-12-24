@@ -1,6 +1,91 @@
 use super::*;
 
 impl EvalCtx<'_> {
+    pub(super) fn eval_imported_profile_method(
+        &self,
+        profile: crate::outline::Profile<crate::outline::Closed>,
+        method: &str,
+        args: &[Value],
+        arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+        line: usize,
+        span: Span,
+    ) -> Result<Value, DslEvalError> {
+        let to_tracked_sketch = |plane: Plane| -> TrackedSketch {
+            let active_loop = self.active_loop();
+            let make_pt = |pt: [f64; 2], label: &str| -> [TrackedScalar; 2] {
+                [
+                    TrackedScalar::implicit(pt[0], label, line, active_loop),
+                    TrackedScalar::implicit(pt[1], label, line, active_loop),
+                ]
+            };
+            let points = profile
+                .points()
+                .iter()
+                .map(|&pt| make_pt(pt, "imported_profile"))
+                .collect();
+            let arcs = profile
+                .arcs()
+                .iter()
+                .map(|arc| (arc.after, make_pt(arc.through, "imported_profile_arc")))
+                .collect();
+            let holes = profile
+                .holes()
+                .iter()
+                .map(|hole| {
+                    hole.iter()
+                        .map(|&pt| make_pt(pt, "imported_profile_hole"))
+                        .collect()
+                })
+                .collect();
+            TrackedSketch {
+                projections: Vec::new(),
+                plane,
+                datum_plane: None,
+                at: None,
+                name: None,
+                points,
+                arcs,
+                dimensions: Vec::new(),
+                holes,
+                size: None,
+                constraints: Vec::new(),
+                init_line: line,
+            }
+        };
+        match method {
+            "unwrap" => {
+                check_arity(method, args, 0, span, self.source)?;
+                Ok(Value::ImportedProfile(Box::new(profile)))
+            }
+            "expect" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let _ = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                Ok(Value::ImportedProfile(Box::new(profile)))
+            }
+            "to_sketch" => {
+                check_arity(method, args, 1, span, self.source)?;
+                let plane = expect_plane(&args[0], arg_exprs[0].span(), self.source)?;
+                Ok(Value::Sketch(to_tracked_sketch(plane)))
+            }
+            "extrude" => {
+                let sk = to_tracked_sketch(Plane::XY);
+                self.eval_sketch_method(sk, "extrude", args, arg_exprs, line, span)
+            }
+            "extrude_on" => {
+                let sk = to_tracked_sketch(Plane::XY);
+                self.eval_sketch_method(sk, "extrude_on", args, arg_exprs, line, span)
+            }
+            "extrude_symmetric" => {
+                let sk = to_tracked_sketch(Plane::XY);
+                self.eval_sketch_method(sk, "extrude_symmetric", args, arg_exprs, line, span)
+            }
+            _ => Err(self.source.err(
+                span,
+                format!("unsupported method `.{method}` on imported `Profile`"),
+            )),
+        }
+    }
+
     pub(super) fn eval_sketch_method(
         &self,
         mut sk: TrackedSketch,

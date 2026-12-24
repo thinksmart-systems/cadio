@@ -31,6 +31,7 @@ OPTIONS:
   --save <out.cadio>               Write canonical .cadio document
   --export-step <out.step>         Export B-Rep STEP AP214/AP242
   --export-stl <out.stl>           Export binary STL mesh
+  --export-3mf <out.3mf>           Export 3MF Core 1.2.3 archive with materials & placements
   --render <out.png>               Render isometric PBR viewport PNG
   --section <axis>=<off>[:<out.png>]
                                    Render GPU section cutaway PNG (axis: x|y|z; repeatable).
@@ -116,6 +117,7 @@ struct EvalArgs {
     save: Option<PathBuf>,
     export_step: Option<PathBuf>,
     export_stl: Option<PathBuf>,
+    export_3mf: Option<PathBuf>,
     render: Option<PathBuf>,
     sections: Vec<SectionSpec>,
     active_section: Option<SectionPlaneSpec>,
@@ -272,6 +274,7 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
     let mut save = None;
     let mut export_step = None;
     let mut export_stl = None;
+    let mut export_3mf = None;
     let mut render = None;
     let mut sections = Vec::new();
     let mut active_section = None;
@@ -315,6 +318,7 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
                 export_step = Some(PathBuf::from(next_val(&mut i, "--export-step")?));
             }
             "--export-stl" => export_stl = Some(PathBuf::from(next_val(&mut i, "--export-stl")?)),
+            "--export-3mf" => export_3mf = Some(PathBuf::from(next_val(&mut i, "--export-3mf")?)),
             "--render" => render = Some(PathBuf::from(next_val(&mut i, "--render")?)),
             "--section" => {
                 let raw = next_val(&mut i, "--section")?;
@@ -438,6 +442,7 @@ fn parse_args(args: &[String]) -> Result<EvalArgs, String> {
         save,
         export_step,
         export_stl,
+        export_3mf,
         render,
         sections,
         active_section,
@@ -693,6 +698,16 @@ fn execute(args: &EvalArgs) -> Result<serde_json::Value, String> {
         call_host(
             &mut host,
             "doc.export_stl",
+            json!({ "path": abs_out.display().to_string() }),
+            allow_scope_for(&abs_out),
+        )?;
+    }
+    if let Some(ref out_path) = args.export_3mf {
+        let abs_out = resolve_abs_path(out_path)?;
+        ensure_parent_dir(&abs_out)?;
+        call_host(
+            &mut host,
+            "doc.export_3mf",
             json!({ "path": abs_out.display().to_string() }),
             allow_scope_for(&abs_out),
         )?;

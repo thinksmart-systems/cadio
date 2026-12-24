@@ -5,6 +5,25 @@ use cadio_model::{Point2, Profile, Segment, Turn};
 const HALF_TURN: f64 = std::f64::consts::PI;
 const FULL_TURN: f64 = std::f64::consts::TAU;
 
+/// Default chord tolerance (in millimetres) for adaptive Bezier curve flattening.
+pub const DEFAULT_PROFILE_CHORD_TOLERANCE_MM: f64 = 0.05;
+
+/// Provenance and approximation report for 2D profile import (SVG / DXF).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileImportReport {
+    /// Whether any curve was approximated (e.g. SVG cubic/quadratic Bezier flattening).
+    pub approximated: bool,
+    /// Chord tolerance (in the target profile's unit) used for curve approximation,
+    /// or `None` when `approximated == false`.
+    pub chord_tolerance: Option<f64>,
+    /// Number of exact geometric primitives or path commands mapped without approximation.
+    pub exact_entities: usize,
+    /// Number of curve entities or path commands approximated via adaptive flattening.
+    pub approximated_entities: usize,
+    /// Number of non-profile entities skipped (e.g. DXF `TEXT` annotations).
+    pub skipped_entities: usize,
+}
+
 /// Collects closed loops and open segments from a 2D format reader and assembles
 /// validated `Profile`s (outer CCW, nested holes CW).
 #[derive(Default)]

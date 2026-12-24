@@ -366,9 +366,38 @@ pub(super) fn resolve_export_path(
     export_path(ctx, named, extension)
 }
 
+fn linear_to_srgb_u8(c: f32) -> u8 {
+    let clamped = c.clamp(0.0, 1.0);
+    let s = if clamped <= 0.003_130_8 {
+        clamped * 12.92
+    } else {
+        1.055 * clamped.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn resolve_export_color_srgb(ctx: &CallCtx<'_>, target: &ExportTarget) -> Option<[u8; 3]> {
+    let mat_name = ctx
+        .session
+        .entity_materials()
+        .get(&target.id)
+        .or_else(|| ctx.session.entity_materials().get(&target.object_id))
+        .map(String::as_str)
+        .unwrap_or_else(|| ctx.session.view().material_name());
+    crate::gpu::MaterialPreset::parse(mat_name).map(|preset| {
+        let (base, _) = preset.studio_uniforms();
+        [
+            linear_to_srgb_u8(base[0]),
+            linear_to_srgb_u8(base[1]),
+            linear_to_srgb_u8(base[2]),
+        ]
+    })
+}
+
 struct ClosedExportMesh {
     object_id: String,
     body: Arc<Body>,
+    color_srgb: Option<[u8; 3]>,
     mesh: Vec<cadio_kernel::Triangle>,
 }
 
@@ -384,14 +413,15 @@ pub(super) fn prepare_closed_export_scene(
     tol: cadio_model::Tolerance,
 ) -> Result<ClosedExportScene, CommandError> {
     let targets = resolve_export_targets(ctx, id)?;
-    let mut object_indices: std::collections::BTreeMap<usize, usize> =
+    let mut object_indices: std::collections::BTreeMap<(usize, Option<[u8; 3]>), usize> =
         std::collections::BTreeMap::new();
     let mut meshes = Vec::new();
     let mut placements = Vec::with_capacity(targets.len());
     let mut triangles_total = 0usize;
 
     for target in &targets {
-        let key = Arc::as_ptr(&target.body) as usize;
+        let color_srgb = resolve_export_color_srgb(ctx, target);
+        let key = (Arc::as_ptr(&target.body) as usize, color_srgb);
         let object_index = if let Some(&idx) = object_indices.get(&key) {
             idx
         } else {
@@ -403,12 +433,20 @@ pub(super) fn prepare_closed_export_scene(
                     target.id
                 )));
             }
+            let vol = cadio_kernel::mesh_volume(&mesh);
+            if !vol.is_finite() || vol <= 0.0 {
+                return Err(CommandError::Refused(format!(
+                    "`{}` mesh encloses non-positive volume ({vol})",
+                    target.id
+                )));
+            }
             triangles_total += mesh.len();
             let idx = meshes.len();
             object_indices.insert(key, idx);
             meshes.push(ClosedExportMesh {
                 object_id: target.object_id.clone(),
                 body: target.body.clone(),
+                color_srgb,
                 mesh,
             });
             idx
@@ -441,7 +479,7 @@ fn run_export_3mf(
         .map(|entry| cadio_exchange::ThreeMfObject {
             id: entry.object_id.clone(),
             body: entry.body.as_ref(),
-            color_srgb: None,
+            color_srgb: entry.color_srgb,
             mesh: Some(entry.mesh.clone()),
         })
         .collect();

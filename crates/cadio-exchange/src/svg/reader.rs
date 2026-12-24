@@ -4,11 +4,13 @@ use std::path::Path;
 
 use cadio_model::{Point2, Profile, Segment, Turn, Unit};
 
-use crate::contour2d::ContourCollector;
+use crate::contour2d::{ContourCollector, DEFAULT_PROFILE_CHORD_TOLERANCE_MM, ProfileImportReport};
 use crate::dxf::mm_per;
 use crate::threemf::tokenize_xml;
 
 use super::{MM_PER_INCH, MM_PER_PX, SvgDrawing, SvgEntity, SvgError};
+
+const MAX_BEZIER_DEPTH: usize = 12;
 
 // ---------------------------------------------------------------------------
 // Pure-Rust SVG 1.1 reader & 2D Profile extractor
@@ -23,8 +25,17 @@ pub fn read_svg(path: &Path) -> Result<SvgDrawing, SvgError> {
 
 /// Read an SVG 1.1 file from `path` and extract validated closed `Profile`s in `target_unit`.
 pub fn read_svg_profiles(path: &Path, target_unit: Unit) -> Result<Vec<Profile>, SvgError> {
+    read_svg_profiles_with_report(path, target_unit).map(|(profiles, _)| profiles)
+}
+
+/// Read an SVG 1.1 file from `path` and extract validated closed `Profile`s in `target_unit`,
+/// returning an explicit [`ProfileImportReport`] describing exact vs approximated curves.
+pub fn read_svg_profiles_with_report(
+    path: &Path,
+    target_unit: Unit,
+) -> Result<(Vec<Profile>, ProfileImportReport), SvgError> {
     let drawing = read_svg(path)?;
-    svg_to_profiles(&drawing, target_unit)
+    svg_to_profiles_with_report(&drawing, target_unit)
 }
 
 /// Parse an SVG 1.1 XML string into `SvgDrawing`.
@@ -179,12 +190,23 @@ pub fn read_svg_str(text: &str) -> Result<SvgDrawing, SvgError> {
 /// physical unit / `viewBox` ratio into `target_unit`, orients outer contours CCW and nested
 /// holes CW, and validates every `Profile`.
 pub fn svg_to_profiles(drawing: &SvgDrawing, target_unit: Unit) -> Result<Vec<Profile>, SvgError> {
+    svg_to_profiles_with_report(drawing, target_unit).map(|(profiles, _)| profiles)
+}
+
+/// Convert a parsed `SvgDrawing` into closed 2D `Profile`s scaled into `target_unit`,
+/// returning an explicit [`ProfileImportReport`] recording exact vs approximated entities.
+pub fn svg_to_profiles_with_report(
+    drawing: &SvgDrawing,
+    target_unit: Unit,
+) -> Result<(Vec<Profile>, ProfileImportReport), SvgError> {
     let scale = drawing.user_to_mm / mm_per(target_unit);
+    let chord_tol = DEFAULT_PROFILE_CHORD_TOLERANCE_MM / mm_per(target_unit);
     let y_ref = drawing.view_box.map_or(0.0, |vb| vb[1] + vb[3]);
     let map_pt =
         |x: f64, y_down: f64| -> Point2 { Point2::new(x * scale, (y_ref - y_down) * scale) };
 
     let mut collector = ContourCollector::default();
+    let mut report = ProfileImportReport::default();
 
     for entity in &drawing.entities {
         match entity {
@@ -196,11 +218,13 @@ pub fn svg_to_profiles(drawing: &SvgDrawing, target_unit: Unit) -> Result<Vec<Pr
                 collector
                     .push_open_segment(seg)
                     .map_err(SvgError::InvalidProfile)?;
+                report.exact_entities += 1;
             }
             SvgEntity::Circle { cx, cy, r } => {
                 collector
                     .push_circle(map_pt(*cx, *cy), *r * scale)
                     .map_err(SvgError::InvalidProfile)?;
+                report.exact_entities += 1;
             }
             SvgEntity::Rect {
                 x,
@@ -221,6 +245,7 @@ pub fn svg_to_profiles(drawing: &SvgDrawing, target_unit: Unit) -> Result<Vec<Pr
                     &map_pt,
                     scale,
                 )?;
+                report.exact_entities += 1;
             }
             SvgEntity::Polygon { points } => {
                 if points.len() < 3 {
@@ -247,6 +272,7 @@ pub fn svg_to_profiles(drawing: &SvgDrawing, target_unit: Unit) -> Result<Vec<Pr
                 collector
                     .push_closed_loop(segs)
                     .map_err(SvgError::InvalidProfile)?;
+                report.exact_entities += 1;
             }
             SvgEntity::Polyline { points } => {
                 if points.len() < 2 {
@@ -284,14 +310,18 @@ pub fn svg_to_profiles(drawing: &SvgDrawing, target_unit: Unit) -> Result<Vec<Pr
                             .map_err(SvgError::InvalidProfile)?;
                     }
                 }
+                report.exact_entities += 1;
             }
             SvgEntity::Path { d } => {
-                push_svg_path(&mut collector, d, &map_pt, scale)?;
+                push_svg_path(&mut collector, d, &map_pt, scale, chord_tol, &mut report)?;
             }
         }
     }
 
-    collector.build_profiles().map_err(SvgError::InvalidProfile)
+    let profiles = collector
+        .build_profiles()
+        .map_err(SvgError::InvalidProfile)?;
+    Ok((profiles, report))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -408,6 +438,8 @@ fn push_svg_path(
     d: &str,
     map_pt: &dyn Fn(f64, f64) -> Point2,
     scale: f64,
+    chord_tol: f64,
+    report: &mut ProfileImportReport,
 ) -> Result<(), SvgError> {
     let mut parser = PathDataParser::new(d);
     let mut cur = [0.0f64; 2];
@@ -415,6 +447,8 @@ fn push_svg_path(
     let mut has_subpath = false;
     let mut sub_segs: Vec<Segment> = Vec::new();
     let mut cmd: Option<char> = None;
+    let mut last_cubic_ctrl: Option<[f64; 2]> = None;
+    let mut last_quad_ctrl: Option<[f64; 2]> = None;
 
     let flush_subpath = |collector: &mut ContourCollector,
                          segs: &mut Vec<Segment>,
@@ -474,6 +508,8 @@ fn push_svg_path(
                     cur = sub_start;
                     has_subpath = false;
                 }
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
                 cmd = None;
                 continue;
             }
@@ -499,6 +535,8 @@ fn push_svg_path(
                 cur = next;
                 sub_start = next;
                 has_subpath = true;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
                 // Implicit subsequent coordinate pairs after M/m are L/l.
                 cmd = Some(if active == 'm' { 'l' } else { 'L' });
             }
@@ -515,6 +553,9 @@ fn push_svg_path(
                 if p0.distance(p1) > 1e-9 * (1.0 + scale) {
                     sub_segs.push(Segment::Line { from: p0, to: p1 });
                 }
+                report.exact_entities += 1;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
                 cur = next;
             }
             'H' | 'h' => {
@@ -525,6 +566,9 @@ fn push_svg_path(
                 if p0.distance(p1) > 1e-9 * (1.0 + scale) {
                     sub_segs.push(Segment::Line { from: p0, to: p1 });
                 }
+                report.exact_entities += 1;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
                 cur = next;
             }
             'V' | 'v' => {
@@ -535,6 +579,9 @@ fn push_svg_path(
                 if p0.distance(p1) > 1e-9 * (1.0 + scale) {
                     sub_segs.push(Segment::Line { from: p0, to: p1 });
                 }
+                report.exact_entities += 1;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
                 cur = next;
             }
             'A' | 'a' => {
@@ -566,6 +613,123 @@ fn push_svg_path(
                         sub_segs.push(arc);
                     }
                 }
+                report.exact_entities += 1;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
+                cur = next;
+            }
+            'C' | 'c' => {
+                let x1 = parser.read_number()?;
+                let y1 = parser.read_number()?;
+                let x2 = parser.read_number()?;
+                let y2 = parser.read_number()?;
+                let x = parser.read_number()?;
+                let y = parser.read_number()?;
+                let (c1, c2, next) = if active == 'c' {
+                    (
+                        [cur[0] + x1, cur[1] + y1],
+                        [cur[0] + x2, cur[1] + y2],
+                        [cur[0] + x, cur[1] + y],
+                    )
+                } else {
+                    ([x1, y1], [x2, y2], [x, y])
+                };
+                push_flattened_cubic(
+                    &mut sub_segs,
+                    map_pt(cur[0], cur[1]),
+                    map_pt(c1[0], c1[1]),
+                    map_pt(c2[0], c2[1]),
+                    map_pt(next[0], next[1]),
+                    chord_tol,
+                    scale,
+                );
+                report.approximated = true;
+                report.chord_tolerance = Some(chord_tol);
+                report.approximated_entities += 1;
+                last_cubic_ctrl = Some(c2);
+                last_quad_ctrl = None;
+                cur = next;
+            }
+            'S' | 's' => {
+                let x2 = parser.read_number()?;
+                let y2 = parser.read_number()?;
+                let x = parser.read_number()?;
+                let y = parser.read_number()?;
+                let c1 = match last_cubic_ctrl {
+                    Some(prev) => [2.0 * cur[0] - prev[0], 2.0 * cur[1] - prev[1]],
+                    None => cur,
+                };
+                let (c2, next) = if active == 's' {
+                    ([cur[0] + x2, cur[1] + y2], [cur[0] + x, cur[1] + y])
+                } else {
+                    ([x2, y2], [x, y])
+                };
+                push_flattened_cubic(
+                    &mut sub_segs,
+                    map_pt(cur[0], cur[1]),
+                    map_pt(c1[0], c1[1]),
+                    map_pt(c2[0], c2[1]),
+                    map_pt(next[0], next[1]),
+                    chord_tol,
+                    scale,
+                );
+                report.approximated = true;
+                report.chord_tolerance = Some(chord_tol);
+                report.approximated_entities += 1;
+                last_cubic_ctrl = Some(c2);
+                last_quad_ctrl = None;
+                cur = next;
+            }
+            'Q' | 'q' => {
+                let x1 = parser.read_number()?;
+                let y1 = parser.read_number()?;
+                let x = parser.read_number()?;
+                let y = parser.read_number()?;
+                let (q1, next) = if active == 'q' {
+                    ([cur[0] + x1, cur[1] + y1], [cur[0] + x, cur[1] + y])
+                } else {
+                    ([x1, y1], [x, y])
+                };
+                push_flattened_quadratic(
+                    &mut sub_segs,
+                    map_pt(cur[0], cur[1]),
+                    map_pt(q1[0], q1[1]),
+                    map_pt(next[0], next[1]),
+                    chord_tol,
+                    scale,
+                );
+                report.approximated = true;
+                report.chord_tolerance = Some(chord_tol);
+                report.approximated_entities += 1;
+                last_quad_ctrl = Some(q1);
+                last_cubic_ctrl = None;
+                cur = next;
+            }
+            'T' | 't' => {
+                let x = parser.read_number()?;
+                let y = parser.read_number()?;
+                let q1 = match last_quad_ctrl {
+                    Some(prev) => [2.0 * cur[0] - prev[0], 2.0 * cur[1] - prev[1]],
+                    None => cur,
+                };
+                let next = if active == 't' {
+                    [cur[0] + x, cur[1] + y]
+                } else {
+                    [x, y]
+                };
+                push_flattened_quadratic(
+                    &mut sub_segs,
+                    map_pt(cur[0], cur[1]),
+                    map_pt(q1[0], q1[1]),
+                    map_pt(next[0], next[1]),
+                    chord_tol,
+                    scale,
+                );
+                report.approximated = true;
+                report.chord_tolerance = Some(chord_tol);
+                report.approximated_entities += 1;
+                last_quad_ctrl = Some(q1);
+                last_cubic_ctrl = None;
                 cur = next;
             }
             other => {
@@ -580,6 +744,91 @@ fn push_svg_path(
         flush_subpath(collector, &mut sub_segs, false, cur, sub_start)?;
     }
     Ok(())
+}
+
+fn push_flattened_quadratic(
+    out: &mut Vec<Segment>,
+    p0: Point2,
+    q1: Point2,
+    p2: Point2,
+    chord_tol: f64,
+    scale: f64,
+) {
+    // Exact degree elevation of quadratic Bezier (p0, q1, p2) to cubic (p0, c1, c2, p2).
+    let c1 = Point2::new(
+        p0.x + (2.0 / 3.0) * (q1.x - p0.x),
+        p0.y + (2.0 / 3.0) * (q1.y - p0.y),
+    );
+    let c2 = Point2::new(
+        p2.x + (2.0 / 3.0) * (q1.x - p2.x),
+        p2.y + (2.0 / 3.0) * (q1.y - p2.y),
+    );
+    push_flattened_cubic(out, p0, c1, c2, p2, chord_tol, scale);
+}
+
+fn push_flattened_cubic(
+    out: &mut Vec<Segment>,
+    p0: Point2,
+    p1: Point2,
+    p2: Point2,
+    p3: Point2,
+    chord_tol: f64,
+    scale: f64,
+) {
+    let mut pts = vec![p0];
+    subdivide_cubic(p0, p1, p2, p3, chord_tol, 0, &mut pts);
+    let min_len = 1e-9 * (1.0 + scale);
+    let mut prev = pts[0];
+    for &pt in &pts[1..] {
+        if prev.distance(pt) > min_len {
+            out.push(Segment::Line { from: prev, to: pt });
+            prev = pt;
+        }
+    }
+    if prev.distance(p3) > min_len {
+        out.push(Segment::Line { from: prev, to: p3 });
+    }
+}
+
+fn subdivide_cubic(
+    p0: Point2,
+    p1: Point2,
+    p2: Point2,
+    p3: Point2,
+    chord_tol: f64,
+    depth: usize,
+    pts: &mut Vec<Point2>,
+) {
+    let d1 = point_to_segment_distance(p1, p0, p3);
+    let d2 = point_to_segment_distance(p2, p0, p3);
+    if d1.max(d2) <= chord_tol || depth >= MAX_BEZIER_DEPTH {
+        pts.push(p3);
+        return;
+    }
+    let m01 = midpoint(p0, p1);
+    let m12 = midpoint(p1, p2);
+    let m23 = midpoint(p2, p3);
+    let m012 = midpoint(m01, m12);
+    let m123 = midpoint(m12, m23);
+    let mid = midpoint(m012, m123);
+    subdivide_cubic(p0, m01, m012, mid, chord_tol, depth + 1, pts);
+    subdivide_cubic(mid, m123, m23, p3, chord_tol, depth + 1, pts);
+}
+
+fn midpoint(a: Point2, b: Point2) -> Point2 {
+    Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y))
+}
+
+fn point_to_segment_distance(p: Point2, a: Point2, b: Point2) -> f64 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq <= 1e-24 {
+        return p.distance(a);
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len_sq).clamp(0.0, 1.0);
+    let proj = Point2::new(a.x + t * dx, a.y + t * dy);
+    p.distance(proj)
 }
 
 /// Convert SVG endpoint-parameterized arc in Y-up CAD points to a `Segment::Arc`.

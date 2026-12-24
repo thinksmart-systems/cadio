@@ -16,13 +16,15 @@ use std::fmt;
 use cadio_model::drawing::LinetypeSemantic;
 use cadio_model::{Point2, Unit};
 
+pub use crate::contour2d::{DEFAULT_PROFILE_CHORD_TOLERANCE_MM, ProfileImportReport};
 pub use annotations::{DxfSheetError, dxf_resolved_sheet_text, write_dxf_resolved_sheet};
 pub use gdt::{
     DatumSymbol, DimensionalTolerance, DrawingGdtOverlay, FeatureControlFrame, GdtCharacteristic,
     TolerancedDimension, ViewGdtAnnotations,
 };
 pub use reader::{
-    dxf_to_profiles, read_dxf, read_dxf_profiles, read_dxf_profiles_with_unit, read_dxf_str,
+    dxf_to_profiles, dxf_to_profiles_with_report, read_dxf, read_dxf_profiles,
+    read_dxf_profiles_with_report, read_dxf_profiles_with_unit, read_dxf_str,
 };
 pub use writer::{
     dxf_engineering_drawing_annotated_text, dxf_engineering_drawing_text, dxf_profile_text,
