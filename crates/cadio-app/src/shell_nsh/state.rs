@@ -57,6 +57,7 @@ struct Tab {
     rebuild: Option<rebuild::Rebuild>,
     panels: Panels,
     drawing: super::drawing::DrawingWorkbench,
+    print_preview: super::print_preview::PrintPreviewState,
     id: u64,
     document_generation: u64,
     session: Session,
@@ -181,6 +182,7 @@ impl Workbench {
                 sketch: None,
                 panels: Default::default(),
                 drawing: Default::default(),
+                print_preview: Default::default(),
                 id: 1,
                 document_generation: 0,
                 session: Session::new(),
@@ -473,12 +475,17 @@ impl Workbench {
             sketch: None,
             panels: Default::default(),
             drawing: Default::default(),
+            print_preview: Default::default(),
             id: self.next_id,
             document_generation: 0,
             session,
         });
         self.next_id += 1;
         self.active = self.tabs.len() - 1;
+    }
+
+    pub(super) fn print_preview(&self) -> &super::print_preview::PrintPreviewState {
+        &self.tabs[self.active].print_preview
     }
 
     pub fn open_path(&mut self, path: &Path) -> Result<CallOutcome, CommandError> {
@@ -1380,6 +1387,10 @@ impl Workbench {
                     .call(id, params.clone(), &mut tab.session, &ui)?;
                 tab.drawing.command(&tab.session, &params, &mut out.result);
                 Ok(out)
+            }
+            "ui.print_preview" => {
+                let tab = &mut self.tabs[self.active];
+                tab.print_preview.command(&mut tab.session, params)
             }
             "ui.toggle_agent" | "ui.toggle_theme" => {
                 let ui = self.command_snapshot();

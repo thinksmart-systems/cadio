@@ -1,5 +1,44 @@
 use super::*;
 
+/// Parameters for `ui.print_preview`: configure lightweight Z-sweep 3D print preview.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrintPreviewParams {
+    /// Enable or disable Z-sweep print preview. Omitting all fields toggles the mode.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// Normalized sweep progress (`0.0..=1.0`) from build-plate `min_proj` to `max_proj`.
+    #[serde(default)]
+    pub progress: Option<f64>,
+    /// Start or pause automatic layer sweep playback.
+    #[serde(default)]
+    pub playing: Option<bool>,
+    /// Build axis (`"x"`, `"y"`, or `"z"`). Defaults to `"z"`.
+    #[serde(default)]
+    pub build_axis: Option<crate::session::SectionAxis>,
+    /// Maximum overhang angle from vertical in degrees (`0.0..=90.0`). Defaults to `45.0`.
+    #[serde(default)]
+    pub limit_deg: Option<f64>,
+}
+
+/// Live Z-sweep print preview state and overhang evaluation summary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PrintPreviewInfo {
+    pub enabled: bool,
+    pub progress: f64,
+    pub playing: bool,
+    pub build_axis: crate::session::SectionAxis,
+    pub limit_deg: f64,
+    pub min_proj: f64,
+    pub max_proj: f64,
+    pub current_height: f64,
+    pub layer_height_mm: f64,
+    pub total_height_mm: f64,
+    pub worst_overhang_deg: f64,
+    pub offending_faces: usize,
+    pub offending_entities: std::collections::BTreeMap<String, Vec<u32>>,
+}
+
 /// The presentation the command wants.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ThemeInfo {
@@ -972,6 +1011,51 @@ pub(super) fn tools(commands: &mut Vec<Command>) {
                     appeared: Vec::new(),
                     changes: Vec::new(),
                     results: Vec::new(),
+                })
+            },
+        )
+        .off_tile(),
+        command::<PrintPreviewParams, PrintPreviewInfo>(
+            "ui.print_preview",
+            "Toggle or scrub lightweight Z-sweep 3D print preview with overhang face highlighting",
+            "Print Preview",
+            Group::View,
+            None,
+            |_, params| {
+                if let Some(progress) = params.progress
+                    && !(progress.is_finite() && (0.0..=1.0).contains(&progress))
+                {
+                    return Err(CommandError::InvalidParams(
+                        "`progress` must be finite and within 0.0..=1.0".to_owned(),
+                    ));
+                }
+                if let Some(limit_deg) = params.limit_deg
+                    && !(limit_deg.is_finite() && (0.0..=90.0).contains(&limit_deg))
+                {
+                    return Err(CommandError::InvalidParams(
+                        "`limit_deg` must be finite and within 0.0..=90.0".to_owned(),
+                    ));
+                }
+                let enabled = params.enabled.unwrap_or(
+                    params.progress.is_some()
+                        || params.playing.is_some()
+                        || params.build_axis.is_some()
+                        || params.limit_deg.is_some(),
+                );
+                Ok(PrintPreviewInfo {
+                    enabled,
+                    progress: params.progress.unwrap_or(1.0),
+                    playing: params.playing.unwrap_or(false) && enabled,
+                    build_axis: params.build_axis.unwrap_or(crate::session::SectionAxis::Z),
+                    limit_deg: params.limit_deg.unwrap_or(45.0),
+                    min_proj: 0.0,
+                    max_proj: 0.0,
+                    current_height: 0.0,
+                    layer_height_mm: 0.0,
+                    total_height_mm: 0.0,
+                    worst_overhang_deg: 0.0,
+                    offending_faces: 0,
+                    offending_entities: std::collections::BTreeMap::new(),
                 })
             },
         )

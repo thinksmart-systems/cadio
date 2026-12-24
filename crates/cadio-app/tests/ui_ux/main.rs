@@ -63,3 +63,6 @@ mod native_inference;
 
 #[cfg(feature = "nsh-workbench")]
 mod native_sdk_semantics;
+
+#[cfg(feature = "nsh-workbench")]
+mod native_print_preview;
