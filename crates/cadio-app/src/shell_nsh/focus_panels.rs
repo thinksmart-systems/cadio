@@ -940,20 +940,74 @@ fn history_step_row(w: Window, display_idx: usize, step: FocusHistoryStep) -> Vi
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HudPopoverMode {
+    Section,
+    Explode,
+}
+
+fn section_slider_bounds(
+    session: &crate::session::Session,
+    section: crate::session::SectionPlane,
+) -> (f64, f64, f64) {
+    let offset = f64::from(section.offset);
+    let (mut min, mut max) = match session.scene_bounds() {
+        Some(bounds) => {
+            let (lo, hi) = match section.axis {
+                crate::session::SectionAxis::X => {
+                    (f64::from(bounds.min.x), f64::from(bounds.max.x))
+                }
+                crate::session::SectionAxis::Y => {
+                    (f64::from(bounds.min.y), f64::from(bounds.max.y))
+                }
+                crate::session::SectionAxis::Z => {
+                    (f64::from(bounds.min.z), f64::from(bounds.max.z))
+                }
+            };
+            if lo.is_finite() && hi.is_finite() {
+                let pad = ((hi - lo).abs() * 0.05).max(1.0);
+                (lo.min(hi) - pad, lo.max(hi) + pad)
+            } else {
+                (-50.0, 50.0)
+            }
+        }
+        None => (-50.0, 50.0),
+    };
+    if offset.is_finite() {
+        min = min.min(offset);
+        max = max.max(offset);
+    }
+    if (max - min).abs() < 1e-3 {
+        min -= 10.0;
+        max += 10.0;
+    }
+    let span = max - min;
+    let step = if span <= 10.0 {
+        0.1
+    } else if span <= 200.0 {
+        0.5
+    } else {
+        1.0
+    };
+    (min, max, step)
+}
+
 /// Compact floating `0px` Swiss slider popover anchored directly below the Focus top-center bar
 /// for `Section` and `Explode` without shifting layout.
 pub(super) fn hud_inspection_popover(w: Window) -> View {
-    let state = computed(move || {
+    let mode = computed(move || {
         w.changed.get();
         w.read(|s| {
-            let v = s.session().view();
-            (
-                s.focus_mode(),
-                v.section(),
-                s.print_preview().enabled(),
-                s.panels().explode,
-                v.explode(),
-            )
+            if !s.focus_mode() {
+                return None;
+            }
+            if s.panels().explode {
+                Some(HudPopoverMode::Explode)
+            } else if s.session().view().section().enabled && !s.print_preview().enabled() {
+                Some(HudPopoverMode::Section)
+            } else {
+                None
+            }
         })
     });
     let section_popover = use_popover_parts(PopoverPartsConfig::new(
@@ -993,55 +1047,44 @@ pub(super) fn hud_inspection_popover(w: Window) -> View {
         .flex_row()
         .justify_center()
         .pointer_events(PointerEvents::BoxNone)
-        .child(dynamic(move || {
-            let (focus_mode, section, print_preview, explode_open, explode_factor) = state.get();
-            if !focus_mode {
-                return view().pointer_events(PointerEvents::None);
-            }
-            if explode_open {
-                let card = explode_popover_card(w, f64::from(explode_factor));
-                return view()
+        .child(dynamic(move || match mode.get() {
+            Some(HudPopoverMode::Explode) => {
+                let card = explode_popover_card(w);
+                view()
                     .pointer_events(PointerEvents::Auto)
-                    .child(explode_popover.bind_content(card));
+                    .child(explode_popover.bind_content(card))
             }
-            if section.enabled && !print_preview {
-                let card = section_popover_card(w, section);
-                return view()
+            Some(HudPopoverMode::Section) => {
+                let card = section_popover_card(w);
+                view()
                     .pointer_events(PointerEvents::Auto)
-                    .child(section_popover.bind_content(card));
+                    .child(section_popover.bind_content(card))
             }
-            view().pointer_events(PointerEvents::None)
+            None => view().pointer_events(PointerEvents::None),
         }))
-}
-
-struct SliderSpec {
-    name: &'static str,
-    label: &'static str,
-    value: f64,
-    min: f64,
-    max: f64,
-    step: f64,
 }
 
 fn swiss_slider(
     w: Window,
-    spec: SliderSpec,
+    name: &'static str,
+    label: &'static str,
+    state: Memo<(f64, f64, f64, f64)>,
     on_commit: impl Fn(f64) -> Result<(), String> + Clone + Send + Sync + 'static,
 ) -> View {
-    let SliderSpec {
-        name,
-        label,
-        value,
-        min,
-        max,
-        step,
-    } = spec;
     let track_bounds = signal((0.0_f32, 120.0_f32));
     let draft = signal(None::<f64>);
-    let current = move || draft.get().unwrap_or(value).clamp(min, max);
-    let span = (max - min).max(1e-6);
-    let fraction = move || ((current() - min) / span).clamp(0.0, 1.0) as f32;
+    let current = move || {
+        let (value, min, max, _) = state.get();
+        draft.get().unwrap_or(value).clamp(min, max)
+    };
+    let fraction = move || {
+        let (_, min, max, _) = state.get();
+        let span = (max - min).max(1e-6);
+        ((current() - min) / span).clamp(0.0, 1.0) as f32
+    };
     let snap = move |frac: f64| -> f64 {
+        let (_, min, max, step) = state.get_untracked();
+        let span = (max - min).max(1e-6);
         let raw = min + span * frac.clamp(0.0, 1.0);
         if step > 0.0 {
             (min + ((raw - min) / step).round() * step).clamp(min, max)
@@ -1050,9 +1093,10 @@ fn swiss_slider(
         }
     };
 
+    let (_, init_min, init_max, init_step) = state.get_untracked();
     let parts = use_number_field_parts(
         RangePartsConfig::new(format!("cadio.{name}"), label, current, on_commit.clone())
-            .bounds(min, max, step),
+            .bounds(init_min, init_max, init_step),
     );
     let thumb_size = 8.0_f32;
     let on_grant = on_commit.clone();
@@ -1130,7 +1174,7 @@ fn popover_micro_button(
     label: &'static str,
     command: &'static str,
     params: serde_json::Value,
-    active: bool,
+    active: impl Fn() -> bool + Copy + Send + Sync + 'static,
 ) -> View {
     let t = w.colors();
     let run_params = params.clone();
@@ -1154,14 +1198,14 @@ fn popover_micro_button(
                 .px(px(7.))
                 .cursor(Cursor::Pointer)
                 .bg(move || {
-                    if active {
+                    if active() {
                         crate::theme::nsh::accent_soft()
                     } else {
                         AdaptiveColor::TRANSPARENT
                     }
                 })
                 .hover(move |v| {
-                    if active {
+                    if active() {
                         v.bg(crate::theme::nsh::accent_soft)
                     } else {
                         v.bg(crate::theme::nsh::secondary)
@@ -1172,7 +1216,7 @@ fn popover_micro_button(
                         .text_size(px(t.text_micro))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || {
-                            if active {
+                            if active() {
                                 crate::theme::nsh::accent_ink()
                             } else {
                                 crate::theme::nsh::dim()
@@ -1183,8 +1227,20 @@ fn popover_micro_button(
     )
 }
 
-fn section_popover_card(w: Window, section: crate::session::SectionPlane) -> View {
+fn section_popover_card(w: Window) -> View {
     let t = w.colors();
+    let section_state = computed(move || {
+        w.changed.get();
+        w.read(|s| s.session().view().section())
+    });
+    let slider_state = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            let sec = s.session().view().section();
+            let (min, max, step) = section_slider_bounds(s.session(), sec);
+            (f64::from(sec.offset), min, max, step)
+        })
+    });
     let vdiv = || view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border);
     let mut bar = view()
         .flex()
@@ -1207,20 +1263,65 @@ fn section_popover_card(w: Window, section: crate::session::SectionPlane) -> Vie
             label,
             "view.section",
             json!({"axis": axis}),
-            section.axis.as_str() == axis,
+            move || section_state.get().axis.as_str() == axis,
         ));
     }
     let slider = swiss_slider(
         w,
-        SliderSpec {
-            name: "focus:section:slider",
-            label: "Section offset",
-            value: f64::from(section.offset),
-            min: -50.0,
-            max: 50.0,
-            step: 0.5,
-        },
+        "focus:section:slider",
+        "Section offset",
+        slider_state,
         move |val| w.run("view.section", json!({"offset": val})),
+    );
+    let flip_parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.focus:section:flip",
+        "Flip",
+        move || {
+            let flipped = w.read(|s| s.session().view().section().flip);
+            w.run("view.section", json!({"flip": !flipped}))
+        },
+    ));
+    let flip_btn = named(
+        w,
+        "focus:section:flip".into(),
+        Some("view.section".into()),
+        Some(json!({})),
+        flip_parts.bind_trigger(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .h(px(22.))
+                .px(px(7.))
+                .cursor(Cursor::Pointer)
+                .bg(move || {
+                    if section_state.get().flip {
+                        crate::theme::nsh::accent_soft()
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .hover(move |v| {
+                    if section_state.get().flip {
+                        v.bg(crate::theme::nsh::accent_soft)
+                    } else {
+                        v.bg(crate::theme::nsh::secondary)
+                    }
+                })
+                .child(
+                    text("Flip")
+                        .text_size(px(t.text_micro))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            if section_state.get().flip {
+                                crate::theme::nsh::accent_ink()
+                            } else {
+                                crate::theme::nsh::dim()
+                            }
+                        }),
+                ),
+        ),
     );
     let close_parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.focus:section:close",
@@ -1249,7 +1350,7 @@ fn section_popover_card(w: Window, section: crate::session::SectionPlane) -> Vie
         .child(vdiv())
         .child(slider)
         .child(
-            text(format!("{:+.1}", section.offset))
+            text(move || format!("{:+.1}", section_state.get().offset))
                 .font_family("monospace")
                 .tabular_nums()
                 .w(px(38.))
@@ -1257,31 +1358,24 @@ fn section_popover_card(w: Window, section: crate::session::SectionPlane) -> Vie
                 .text_color(crate::theme::nsh::foreground),
         )
         .child(vdiv())
-        .child(popover_micro_button(
-            w,
-            "focus:section:flip",
-            "Flip",
-            "view.section",
-            json!({"flip": !section.flip}),
-            section.flip,
-        ))
+        .child(flip_btn)
         .child(close_btn);
     pane(w, "focus:section_popover", bar)
 }
 
-fn explode_popover_card(w: Window, factor: f64) -> View {
+fn explode_popover_card(w: Window) -> View {
     let t = w.colors();
+    let slider_state = computed(move || {
+        w.changed.get();
+        let factor = w.read(|s| f64::from(s.session().view().explode()));
+        (factor, 0.0, 100.0, 1.0)
+    });
     let vdiv = || view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border);
     let slider = swiss_slider(
         w,
-        SliderSpec {
-            name: "focus:explode:slider",
-            label: "Explode factor",
-            value: factor,
-            min: 0.0,
-            max: 100.0,
-            step: 1.0,
-        },
+        "focus:explode:slider",
+        "Explode factor",
+        slider_state,
         move |val| w.run("view.explode", json!({"factor": val})),
     );
     let close_parts = use_button_parts(ButtonPartsConfig::new(
@@ -1325,7 +1419,7 @@ fn explode_popover_card(w: Window, factor: f64) -> View {
         )
         .child(slider)
         .child(
-            text(format!("{factor:.0}%"))
+            text(move || format!("{:.0}%", slider_state.get().0))
                 .font_family("monospace")
                 .tabular_nums()
                 .w(px(30.))
@@ -1339,8 +1433,40 @@ fn explode_popover_card(w: Window, factor: f64) -> View {
             "Reset",
             "view.explode",
             json!({"factor": 0.0}),
-            false,
+            || false,
         ))
         .child(close_btn);
     pane(w, "focus:explode_popover", bar)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::section_slider_bounds;
+    use crate::shell_nsh::state::Workbench;
+    use serde_json::json;
+
+    #[test]
+    fn section_slider_bounds_tracks_off_origin_geometry() {
+        let mut wb = Workbench::new();
+        let id = wb
+            .call(
+                "doc.create_body",
+                json!({"width": 20.0, "height": 20.0, "above": 9.0, "below": 1.0}),
+            )
+            .expect("create body")
+            .result["id"]
+            .as_str()
+            .expect("id")
+            .to_owned();
+        wb.call("doc.place", json!({"id": id, "x": 110.0}))
+            .expect("move body to x=110");
+        wb.call("view.section", json!({"enabled": true, "axis": "x"}))
+            .expect("enable x section");
+        let sec = wb.session().view().section();
+        let (min, max, _step) = section_slider_bounds(wb.session(), sec);
+        assert!(
+            min <= 100.0 && max >= 120.0,
+            "section slider bounds must cover off-origin geometry X=100..120, got [{min}, {max}]"
+        );
+    }
 }
