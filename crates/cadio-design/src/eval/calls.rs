@@ -417,6 +417,171 @@ impl EvalCtx<'_> {
                     .map_err(|err| self.source.err(span, err.to_string()))?;
                 Ok(Value::ImportedProfile(Box::new(profile)))
             }
+            "Profile::round_tube" | "cadio_design::Profile::round_tube" => {
+                check_arity(&fn_name, &args, 2, span, self.source)?;
+                let od = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let wall = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
+                if !(od.value.is_finite()
+                    && od.value > 0.0
+                    && wall.value.is_finite()
+                    && wall.value > 0.0
+                    && 2.0 * wall.value < od.value)
+                {
+                    return Err(self.source.err(
+                        span,
+                        format!(
+                            "Profile::round_tube requires 0 < 2*wall < od, got od={}, wall={}",
+                            od.value, wall.value
+                        ),
+                    ));
+                }
+                let outer = TrackedScalar {
+                    value: od.value * 0.5,
+                    origin: self.formula_or_loop("od * 0.5".to_owned(), line),
+                    model_expr: od.model_expr.as_deref().map(|e| format!("(({e}) * 0.5)")),
+                    refs_param: od.refs_param,
+                };
+                let inner = TrackedScalar {
+                    value: od.value * 0.5 - wall.value,
+                    origin: self.formula_or_loop("od * 0.5 - wall".to_owned(), line),
+                    model_expr: match (od.model_expr.as_deref(), wall.model_expr.as_deref()) {
+                        (Some(o), Some(w)) => Some(format!("((({o}) * 0.5) - ({w}))")),
+                        _ => None,
+                    },
+                    refs_param: od.refs_param || wall.refs_param,
+                };
+                Ok(Value::AnnulusProfile { outer, inner })
+            }
+            "Profile::square_tube" | "cadio_design::Profile::square_tube" => {
+                check_arity(&fn_name, &args, 3, span, self.source)?;
+                let size = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let wall = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
+                let r = expect_into_mm(&args[2], c.args[2].span(), self.source)?;
+                if !(size.value > 0.0
+                    && wall.value > 0.0
+                    && 2.0 * wall.value < size.value
+                    && r.value >= 0.0
+                    && 2.0 * r.value < size.value)
+                {
+                    return Err(self
+                        .source
+                        .err(span, "invalid Profile::square_tube dimensions"));
+                }
+                if r.refs_param && (r.value <= 1e-9 || r.value <= wall.value + 1e-9) {
+                    return Err(self.source.err(
+                        span,
+                        "tracked #[param] corner_radius on Profile::square_tube requires corner_radius > wall so outer and inner fillet topology stays fixed across parameter updates (use a literal corner_radius or corner_radius > wall)",
+                    ));
+                }
+                let profile = crate::outline::Profile::square_tube(size.value, wall.value, r.value);
+                let fields = self.rect_tube_bindings(&size, &size, &wall, &r, line);
+                Ok(Value::OutlineProfile(TrackedOutlineProfile {
+                    profile,
+                    fields,
+                }))
+            }
+            "Profile::rect_tube" | "cadio_design::Profile::rect_tube" => {
+                check_arity(&fn_name, &args, 4, span, self.source)?;
+                let w = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let h = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
+                let wall = expect_into_mm(&args[2], c.args[2].span(), self.source)?;
+                let r = expect_into_mm(&args[3], c.args[3].span(), self.source)?;
+                if !(w.value > 0.0
+                    && h.value > 0.0
+                    && wall.value > 0.0
+                    && 2.0 * wall.value < w.value
+                    && 2.0 * wall.value < h.value
+                    && r.value >= 0.0
+                    && 2.0 * r.value < w.value
+                    && 2.0 * r.value < h.value)
+                {
+                    return Err(self
+                        .source
+                        .err(span, "invalid Profile::rect_tube dimensions"));
+                }
+                if r.refs_param && (r.value <= 1e-9 || r.value <= wall.value + 1e-9) {
+                    return Err(self.source.err(
+                        span,
+                        "tracked #[param] corner_radius on Profile::rect_tube requires corner_radius > wall so outer and inner fillet topology stays fixed across parameter updates (use a literal corner_radius or corner_radius > wall)",
+                    ));
+                }
+                let profile =
+                    crate::outline::Profile::rect_tube(w.value, h.value, wall.value, r.value);
+                let fields = self.rect_tube_bindings(&w, &h, &wall, &r, line);
+                Ok(Value::OutlineProfile(TrackedOutlineProfile {
+                    profile,
+                    fields,
+                }))
+            }
+            "Profile::angle_iron" | "cadio_design::Profile::angle_iron" => {
+                check_arity(&fn_name, &args, 3, span, self.source)?;
+                let a = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let b = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
+                let t = expect_into_mm(&args[2], c.args[2].span(), self.source)?;
+                if !(a.value > 0.0
+                    && b.value > 0.0
+                    && t.value > 0.0
+                    && t.value < a.value
+                    && t.value < b.value)
+                {
+                    return Err(self
+                        .source
+                        .err(span, "invalid Profile::angle_iron dimensions"));
+                }
+                let profile = crate::outline::Profile::angle_iron(a.value, b.value, t.value);
+                let fields = self.angle_iron_bindings(&a, &b, &t, line);
+                Ok(Value::OutlineProfile(TrackedOutlineProfile {
+                    profile,
+                    fields,
+                }))
+            }
+            "Profile::c_channel" | "cadio_design::Profile::c_channel" => {
+                check_arity(&fn_name, &args, 4, span, self.source)?;
+                let h = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let w = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
+                let tw = expect_into_mm(&args[2], c.args[2].span(), self.source)?;
+                let tf = expect_into_mm(&args[3], c.args[3].span(), self.source)?;
+                if !(h.value > 0.0
+                    && w.value > 0.0
+                    && tw.value > 0.0
+                    && tw.value < w.value
+                    && tf.value > 0.0
+                    && 2.0 * tf.value < h.value)
+                {
+                    return Err(self
+                        .source
+                        .err(span, "invalid Profile::c_channel dimensions"));
+                }
+                let profile =
+                    crate::outline::Profile::c_channel(h.value, w.value, tw.value, tf.value);
+                let fields = self.c_channel_bindings(&h, &w, &tw, &tf, line);
+                Ok(Value::OutlineProfile(TrackedOutlineProfile {
+                    profile,
+                    fields,
+                }))
+            }
+            "Profile::i_beam" | "cadio_design::Profile::i_beam" => {
+                check_arity(&fn_name, &args, 4, span, self.source)?;
+                let h = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
+                let w = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
+                let tw = expect_into_mm(&args[2], c.args[2].span(), self.source)?;
+                let tf = expect_into_mm(&args[3], c.args[3].span(), self.source)?;
+                if !(h.value > 0.0
+                    && w.value > 0.0
+                    && tw.value > 0.0
+                    && tw.value < w.value
+                    && tf.value > 0.0
+                    && 2.0 * tf.value < h.value)
+                {
+                    return Err(self.source.err(span, "invalid Profile::i_beam dimensions"));
+                }
+                let profile = crate::outline::Profile::i_beam(h.value, w.value, tw.value, tf.value);
+                let fields = self.i_beam_bindings(&h, &w, &tw, &tf, line);
+                Ok(Value::OutlineProfile(TrackedOutlineProfile {
+                    profile,
+                    fields,
+                }))
+            }
             "body_command" | "cadio_design::body_command" => {
                 check_arity(&fn_name, &args, 4, span, self.source)?;
                 let w = expect_scalar(&args[0], c.args[0].span(), self.source)?;
@@ -813,5 +978,273 @@ impl EvalCtx<'_> {
             model_expr,
             refs_param: a.refs_param || b_refs,
         })))
+    }
+
+    fn ts_mul_const(&self, a: &TrackedScalar, factor: f64, line: usize) -> TrackedScalar {
+        let model_expr = a
+            .model_expr
+            .as_deref()
+            .map(|e| format!("(({e}) * {factor})"));
+        TrackedScalar {
+            value: clean_zero(a.value * factor),
+            origin: self.formula_or_loop(format!("scalar * {factor}"), line),
+            model_expr,
+            refs_param: a.refs_param,
+        }
+    }
+
+    fn ts_neg(&self, a: &TrackedScalar, line: usize) -> TrackedScalar {
+        let model_expr = a.model_expr.as_deref().map(|e| format!("-({e})"));
+        TrackedScalar {
+            value: clean_zero(-a.value),
+            origin: self.formula_or_loop("-scalar".to_owned(), line),
+            model_expr,
+            refs_param: a.refs_param,
+        }
+    }
+
+    fn ts_add(&self, a: &TrackedScalar, b: &TrackedScalar, line: usize) -> TrackedScalar {
+        let model_expr = match (a.model_expr.as_deref(), b.model_expr.as_deref()) {
+            (Some(la), Some(rb)) => Some(format!("(({la}) + ({rb}))")),
+            _ => None,
+        };
+        TrackedScalar {
+            value: clean_zero(a.value + b.value),
+            origin: self.formula_or_loop("a + b".to_owned(), line),
+            model_expr,
+            refs_param: a.refs_param || b.refs_param,
+        }
+    }
+
+    fn ts_sub(&self, a: &TrackedScalar, b: &TrackedScalar, line: usize) -> TrackedScalar {
+        let model_expr = match (a.model_expr.as_deref(), b.model_expr.as_deref()) {
+            (Some(la), Some(rb)) => Some(format!("(({la}) - ({rb}))")),
+            _ => None,
+        };
+        TrackedScalar {
+            value: clean_zero(a.value - b.value),
+            origin: self.formula_or_loop("a - b".to_owned(), line),
+            model_expr,
+            refs_param: a.refs_param || b.refs_param,
+        }
+    }
+
+    fn push_point_bindings(
+        out: &mut Vec<(String, TrackedScalar)>,
+        prefix: &str,
+        pts: &[(TrackedScalar, TrackedScalar)],
+    ) {
+        for (i, (x, y)) in pts.iter().enumerate() {
+            if x.refs_param {
+                out.push((format!("{prefix}[{i}][0]"), x.clone()));
+            }
+            if y.refs_param {
+                out.push((format!("{prefix}[{i}][1]"), y.clone()));
+            }
+        }
+    }
+
+    fn rect_tube_bindings(
+        &self,
+        w: &TrackedScalar,
+        h: &TrackedScalar,
+        wall: &TrackedScalar,
+        r: &TrackedScalar,
+        line: usize,
+    ) -> Vec<(String, TrackedScalar)> {
+        if !(w.refs_param || h.refs_param || wall.refs_param || r.refs_param) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let hx = self.ts_mul_const(w, 0.5, line);
+        let hy = self.ts_mul_const(h, 0.5, line);
+        let neg_hx = self.ts_neg(&hx, line);
+        let neg_hy = self.ts_neg(&hy, line);
+
+        if r.value <= 1e-9 {
+            let outer = vec![
+                (neg_hx.clone(), neg_hy.clone()),
+                (hx.clone(), neg_hy.clone()),
+                (hx.clone(), hy.clone()),
+                (neg_hx.clone(), hy.clone()),
+            ];
+            Self::push_point_bindings(&mut out, "source.params.points", &outer);
+        } else {
+            let cx = self.ts_sub(&hx, r, line);
+            let cy = self.ts_sub(&hy, r, line);
+            let neg_cx = self.ts_neg(&cx, line);
+            let neg_cy = self.ts_neg(&cy, line);
+            let outer = vec![
+                (neg_cx.clone(), neg_hy.clone()),
+                (cx.clone(), neg_hy.clone()),
+                (hx.clone(), neg_cy.clone()),
+                (hx.clone(), cy.clone()),
+                (cx.clone(), hy.clone()),
+                (neg_cx.clone(), hy.clone()),
+                (neg_hx.clone(), cy.clone()),
+                (neg_hx.clone(), neg_cy.clone()),
+            ];
+            Self::push_point_bindings(&mut out, "source.params.points", &outer);
+            let k = self.ts_mul_const(r, std::f64::consts::FRAC_1_SQRT_2, line);
+            let cx_p_k = self.ts_add(&cx, &k, line);
+            let cy_p_k = self.ts_add(&cy, &k, line);
+            let neg_cx_m_k = self.ts_neg(&cx_p_k, line);
+            let neg_cy_m_k = self.ts_neg(&cy_p_k, line);
+            let arcs = [
+                (cx_p_k.clone(), neg_cy_m_k.clone()),
+                (cx_p_k, cy_p_k.clone()),
+                (neg_cx_m_k.clone(), cy_p_k),
+                (neg_cx_m_k, neg_cy_m_k),
+            ];
+            for (i, (ax, ay)) in arcs.iter().enumerate() {
+                if ax.refs_param {
+                    out.push((format!("source.params.arcs[{i}].through[0]"), ax.clone()));
+                }
+                if ay.refs_param {
+                    out.push((format!("source.params.arcs[{i}].through[1]"), ay.clone()));
+                }
+            }
+        }
+
+        let ihx = self.ts_sub(&hx, wall, line);
+        let ihy = self.ts_sub(&hy, wall, line);
+        let neg_ihx = self.ts_neg(&ihx, line);
+        let neg_ihy = self.ts_neg(&ihy, line);
+        let ri_val = (r.value - wall.value).max(0.0);
+        if ri_val <= 1e-9 {
+            let hole = vec![
+                (neg_ihx.clone(), neg_ihy.clone()),
+                (neg_ihx, ihy.clone()),
+                (ihx.clone(), ihy),
+                (ihx, neg_ihy),
+            ];
+            Self::push_point_bindings(&mut out, "source.params.holes[0]", &hole);
+        } else {
+            let ri = self.ts_sub(r, wall, line);
+            let icx = self.ts_sub(&ihx, &ri, line);
+            let icy = self.ts_sub(&ihy, &ri, line);
+            let neg_icx = self.ts_neg(&icx, line);
+            let neg_icy = self.ts_neg(&icy, line);
+            let segs_per_corner = 8usize;
+            let pi = std::f64::consts::PI;
+            let corners = [
+                ((neg_icx.clone(), neg_icy.clone()), -0.5 * pi, -pi),
+                ((neg_icx, icy.clone()), pi, 0.5 * pi),
+                ((icx.clone(), icy), 0.5 * pi, 0.0),
+                ((icx, neg_icy), 0.0, -0.5 * pi),
+            ];
+            let mut hole = Vec::with_capacity(4 * (segs_per_corner + 1));
+            for ((ox, oy), a0, a1) in corners {
+                for i in 0..=segs_per_corner {
+                    let t = i as f64 / segs_per_corner as f64;
+                    let a = a0 + (a1 - a0) * t;
+                    let rx = self.ts_mul_const(&ri, a.cos(), line);
+                    let ry = self.ts_mul_const(&ri, a.sin(), line);
+                    hole.push((self.ts_add(&ox, &rx, line), self.ts_add(&oy, &ry, line)));
+                }
+            }
+            Self::push_point_bindings(&mut out, "source.params.holes[0]", &hole);
+        }
+        out
+    }
+
+    fn angle_iron_bindings(
+        &self,
+        a: &TrackedScalar,
+        b: &TrackedScalar,
+        t: &TrackedScalar,
+        line: usize,
+    ) -> Vec<(String, TrackedScalar)> {
+        if !(a.refs_param || b.refs_param || t.refs_param) {
+            return Vec::new();
+        }
+        let x1 = self.ts_mul_const(a, 0.5, line);
+        let x0 = self.ts_neg(&x1, line);
+        let y1 = self.ts_mul_const(b, 0.5, line);
+        let y0 = self.ts_neg(&y1, line);
+        let x0_t = self.ts_add(&x0, t, line);
+        let y0_t = self.ts_add(&y0, t, line);
+        let pts = vec![
+            (x0.clone(), y0.clone()),
+            (x1.clone(), y0),
+            (x1, y0_t.clone()),
+            (x0_t.clone(), y0_t),
+            (x0_t, y1.clone()),
+            (x0, y1),
+        ];
+        let mut out = Vec::new();
+        Self::push_point_bindings(&mut out, "source.params.points", &pts);
+        out
+    }
+
+    fn c_channel_bindings(
+        &self,
+        h: &TrackedScalar,
+        w: &TrackedScalar,
+        tw: &TrackedScalar,
+        tf: &TrackedScalar,
+        line: usize,
+    ) -> Vec<(String, TrackedScalar)> {
+        if !(h.refs_param || w.refs_param || tw.refs_param || tf.refs_param) {
+            return Vec::new();
+        }
+        let x1 = self.ts_mul_const(w, 0.5, line);
+        let x0 = self.ts_neg(&x1, line);
+        let y1 = self.ts_mul_const(h, 0.5, line);
+        let y0 = self.ts_neg(&y1, line);
+        let x0_tw = self.ts_add(&x0, tw, line);
+        let y0_tf = self.ts_add(&y0, tf, line);
+        let y1_tf = self.ts_sub(&y1, tf, line);
+        let pts = vec![
+            (x0.clone(), y0.clone()),
+            (x1.clone(), y0),
+            (x1.clone(), y0_tf.clone()),
+            (x0_tw.clone(), y0_tf),
+            (x0_tw, y1_tf.clone()),
+            (x1.clone(), y1_tf),
+            (x1, y1.clone()),
+            (x0, y1),
+        ];
+        let mut out = Vec::new();
+        Self::push_point_bindings(&mut out, "source.params.points", &pts);
+        out
+    }
+
+    fn i_beam_bindings(
+        &self,
+        h: &TrackedScalar,
+        w: &TrackedScalar,
+        tw: &TrackedScalar,
+        tf: &TrackedScalar,
+        line: usize,
+    ) -> Vec<(String, TrackedScalar)> {
+        if !(h.refs_param || w.refs_param || tw.refs_param || tf.refs_param) {
+            return Vec::new();
+        }
+        let x1 = self.ts_mul_const(w, 0.5, line);
+        let x0 = self.ts_neg(&x1, line);
+        let xw1 = self.ts_mul_const(tw, 0.5, line);
+        let xw0 = self.ts_neg(&xw1, line);
+        let y1 = self.ts_mul_const(h, 0.5, line);
+        let y0 = self.ts_neg(&y1, line);
+        let y0_tf = self.ts_add(&y0, tf, line);
+        let y1_tf = self.ts_sub(&y1, tf, line);
+        let pts = vec![
+            (x0.clone(), y0.clone()),
+            (x1.clone(), y0),
+            (x1.clone(), y0_tf.clone()),
+            (xw1.clone(), y0_tf.clone()),
+            (xw1, y1_tf.clone()),
+            (x1.clone(), y1_tf.clone()),
+            (x1, y1.clone()),
+            (x0.clone(), y1),
+            (x0.clone(), y1_tf.clone()),
+            (xw0.clone(), y1_tf),
+            (xw0, y0_tf.clone()),
+            (x0, y0_tf),
+        ];
+        let mut out = Vec::new();
+        Self::push_point_bindings(&mut out, "source.params.points", &pts);
+        out
     }
 }

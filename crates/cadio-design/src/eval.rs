@@ -641,6 +641,12 @@ struct TrackedPlacement {
 mod inputs;
 mod placement;
 #[derive(Clone, Debug)]
+struct TrackedOutlineProfile {
+    profile: crate::outline::Profile<crate::outline::Closed>,
+    fields: Vec<(String, TrackedScalar)>,
+}
+
+#[derive(Clone, Debug)]
 enum Value {
     Unit,
     Bool(bool),
@@ -663,6 +669,7 @@ enum Value {
         inner: TrackedScalar,
     },
     ImportedProfile(Box<crate::outline::Profile<crate::outline::Closed>>),
+    OutlineProfile(TrackedOutlineProfile),
     BodyRef(String),
     PartBuilderRef(usize),
     AssemblyBuilderRef(usize),

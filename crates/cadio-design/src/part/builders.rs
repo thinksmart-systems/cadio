@@ -840,6 +840,31 @@ impl Part {
                 Some(circle_sweep_source_recipe(outer_radius)),
                 Some(inner_radius),
             ),
+            SweepProfileInput::Outline {
+                points,
+                arcs,
+                holes,
+            } => {
+                let params = CreateProfileParams {
+                    points,
+                    arcs,
+                    dimensions: Vec::new(),
+                    projections: Vec::new(),
+                    holes,
+                    width: 0.0,
+                    height: 0.0,
+                    below: 0.5,
+                    above: 0.5,
+                    plane: Some("xy".to_owned()),
+                    at: 0.0,
+                    name: None,
+                };
+                let recipe = SweepSourceRecipe {
+                    command: CREATE_PROFILE.to_owned(),
+                    params: serde_json::to_value(params).unwrap_or(Value::Null),
+                };
+                (None, Some(recipe), None)
+            }
         };
         let (path, spine_curve) = match spine.into_sweep_path() {
             SweepSpineInput::Curve(curve) => (None, Some(Box::new(curve))),
