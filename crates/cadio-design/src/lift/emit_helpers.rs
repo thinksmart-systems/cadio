@@ -152,6 +152,7 @@ pub(super) fn push_sweep_curve_expr(
         SweepCurve::Circle {
             centre,
             normal,
+            x_axis,
             radius,
             start,
             span,
@@ -174,7 +175,20 @@ pub(super) fn push_sweep_curve_expr(
                 record_index,
                 bindings,
             );
-            w.push_str("], radius: ");
+            if let Some(x_axis) = x_axis {
+                w.push_str("], x_axis: Some([");
+                push_vec3_fields(
+                    w,
+                    x_axis,
+                    &format!("{prefix}.x_axis"),
+                    record,
+                    record_index,
+                    bindings,
+                );
+                w.push_str("]), radius: ");
+            } else {
+                w.push_str("], x_axis: None, radius: ");
+            }
             let r_key = format!("{prefix}.radius");
             w.push_field(*radius, record, record_index, &r_key, &r_key, bindings);
             w.push_str(", start: ");

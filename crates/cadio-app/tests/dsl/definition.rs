@@ -700,3 +700,91 @@ pub fn product() -> Result<Assembly, String> {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn eval_cli_strict_connectivity_catches_gapped_mate_and_floating_arc() {
+    let tmp = std::env::temp_dir().join(format!(
+        "cadio_eval_gapped_mate_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // Base and link_rod are kinematically mated with a 0.4 mm physical air gap (no declared fit),
+    // plus a floating swept arc detached in mid-air.
+    let source = r#"
+use cadio_design::{Assembly, MateKind, Part, Placement, Profile, SweepCurve, TopologyAnchor, mm};
+
+pub fn bushing() -> Part {
+    Part::new("bushing").box_("b", 10.0, 10.0, 5.0, 5.0)
+}
+
+pub fn link_rod() -> Part {
+    Part::new("link_rod").box_("r", 10.0, 10.0, 5.0, 5.0)
+}
+
+pub fn floating_arc() -> Part {
+    Part::new("floating_arc").sweep(
+        "arc",
+        Profile::circle(mm(2.0)),
+        SweepCurve::Circle {
+            centre: [0.0, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            radius: 30.0,
+            start: 0.0,
+            span: 0.5,
+        },
+    )
+}
+
+pub fn product() -> Result<Assembly, String> {
+    Assembly::new("gapped_asm")
+        .place("bushing", Placement::origin(), 1)?
+        .place("link_rod", Placement::at(mm(10.4), mm(0.0), mm(0.0)), 1)?
+        .place("floating_arc", Placement::at(mm(0.0), mm(0.0), mm(60.0)), 1)?
+        .mate(
+            "rod_pin",
+            TopologyAnchor::new("gapped_asm/bushing#1", [5.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], "face"),
+            TopologyAnchor::new("gapped_asm/link_rod#1", [-5.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], "face"),
+            MateKind::Fastened {
+                offset: [0.0, 0.0, 0.4],
+                angles: [0.0, 0.0, 0.0],
+            },
+        )
+}
+"#;
+
+    let src_path = tmp.join("gapped_mate.rs");
+    let report_path = tmp.join("gapped_mate_report.json");
+    std::fs::write(&src_path, source).unwrap();
+
+    let exit = cadio_app::eval_cli::run(vec![
+        src_path.display().to_string(),
+        "--strict-connectivity".to_owned(),
+        "--report-json".to_owned(),
+        report_path.display().to_string(),
+    ]);
+    assert_ne!(exit, std::process::ExitCode::SUCCESS);
+
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&report_path).unwrap()).unwrap();
+    assert_eq!(report["component_count"], json!(3));
+    assert_eq!(report["floating_count"], json!(3));
+    assert_eq!(report["mated_with_air_gap_count"], json!(1));
+    assert_eq!(
+        report["mated_with_air_gap"],
+        json!([["gapped_asm/bushing#1", "gapped_asm/link_rod#1"]])
+    );
+    let floating = report["floating_bodies"]
+        .as_array()
+        .expect("floating_bodies");
+    assert!(
+        floating.iter().any(|v| v == "gapped_asm/floating_arc#1"),
+        "expected floating_arc to be reported: {report}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

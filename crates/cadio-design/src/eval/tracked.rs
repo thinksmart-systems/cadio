@@ -262,6 +262,7 @@ pub(super) enum TrackedSweepCurve {
     Circle {
         centre: [TrackedScalar; 3],
         normal: [TrackedScalar; 3],
+        x_axis: Option<[TrackedScalar; 3]>,
         radius: TrackedScalar,
         start: TrackedScalar,
         span: TrackedScalar,
@@ -293,12 +294,16 @@ impl TrackedSweepCurve {
             TrackedSweepCurve::Circle {
                 centre,
                 normal,
+                x_axis,
                 radius,
                 start,
                 span,
             } => SweepCurve::Circle {
                 centre: [centre[0].value, centre[1].value, centre[2].value],
                 normal: [normal[0].value, normal[1].value, normal[2].value],
+                x_axis: x_axis
+                    .as_ref()
+                    .map(|x| [x[0].value, x[1].value, x[2].value]),
                 radius: radius.value,
                 start: start.value,
                 span: span.value,
@@ -351,12 +356,16 @@ impl TrackedSweepCurve {
             TrackedSweepCurve::Circle {
                 centre,
                 normal,
+                x_axis,
                 radius,
                 start,
                 span,
             } => {
                 push_vec3_fields(&format!("{prefix}.centre"), centre, active_loop, out);
                 push_vec3_fields(&format!("{prefix}.normal"), normal, active_loop, out);
+                if let Some(x_axis) = x_axis {
+                    push_vec3_fields(&format!("{prefix}.x_axis"), x_axis, active_loop, out);
+                }
                 push_scalar_field(&format!("{prefix}.radius"), radius, active_loop, out);
                 push_scalar_field(&format!("{prefix}.start"), start, active_loop, out);
                 push_scalar_field(&format!("{prefix}.span"), span, active_loop, out);

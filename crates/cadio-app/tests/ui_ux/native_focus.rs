@@ -781,3 +781,103 @@ fn focus_progressive_full_feature_micro_bar_parts_history_and_starter_rail() {
     a.call("ui.escape", json!({})).unwrap();
     assert!(!a.has("focus:history_card"));
 }
+
+#[test]
+fn focus_sketch_on_face_entry_toolbar_and_exit_with_zero_pro_chrome() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    let id = a
+        .call(
+            "doc.create_body",
+            json!({"width": 30.0, "height": 20.0, "above": 5.0, "below": 1.0}),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Select planar face in Focus Mode and press `S` to enter Sketch on Face.
+    a.call("select.face", json!({"entity": id, "index": 0}))
+        .unwrap();
+    a.frame();
+    assert!(
+        a.handle("focus:rail:sketch").width > 0.0,
+        "Face Adaptive Rail must expose Sketch [S] for a selected planar face"
+    );
+
+    assert!(a.keyboard_chord("s"));
+    a.frame();
+    let sketch = a.call("observe.sketch", json!({})).unwrap();
+    assert!(
+        sketch["tool"].is_string(),
+        "pressing `S` with a planar face selected must enter Sketch mode: {sketch}"
+    );
+    assert!(
+        a.state.borrow().focus_mode(),
+        "Sketch on Face must stay in Focus Mode"
+    );
+
+    // Compact floating 0px Swiss Sketch toolbar must render with zero Pro chrome.
+    for handle in [
+        "focus:sketch_bar",
+        "focus:sketch:rect",
+        "focus:sketch:circle",
+        "focus:sketch:line",
+        "focus:sketch:constraint",
+        "focus:sketch:cancel",
+        "focus:sketch:finish",
+    ] {
+        assert!(
+            a.handle(handle).width > 0.0,
+            "Focus Sketch toolbar control `{handle}` must be visible"
+        );
+    }
+    assert!(
+        !a.has("sketch:bar"),
+        "Pro sketch bar must remain hidden in Focus Mode"
+    );
+    assert!(
+        !a.has("viewport:nav"),
+        "Pro bottom nav strip must remain hidden in Focus Mode"
+    );
+    assert!(
+        !a.has("browser"),
+        "Pro browser dock must remain hidden in Focus Mode"
+    );
+
+    // Switch tools and toggle Constraint via toolbar clicks.
+    a.click("focus:sketch:rect");
+    assert_eq!(a.call("observe.sketch", json!({})).unwrap()["tool"], "rect");
+    a.click("focus:sketch:circle");
+    assert_eq!(
+        a.call("observe.sketch", json!({})).unwrap()["tool"],
+        "circle"
+    );
+    let auto_before = a.call("observe.sketch", json!({})).unwrap()["auto_constrain"].as_bool();
+    a.click("focus:sketch:constraint");
+    assert_ne!(
+        a.call("observe.sketch", json!({})).unwrap()["auto_constrain"].as_bool(),
+        auto_before
+    );
+
+    // Finish Sketch on empty draft exits cleanly back to Focus Mode.
+    a.click("focus:sketch:finish");
+    a.frame();
+    assert!(
+        a.call("observe.sketch", json!({})).unwrap()["tool"].is_null(),
+        "Finish Sketch must exit Sketch mode cleanly"
+    );
+    assert!(a.state.borrow().focus_mode());
+    assert!(!a.has("focus:sketch_bar"));
+
+    // One-click entry via the Face Adaptive Rail `Sketch` button and `Esc` exit.
+    a.call("select.face", json!({"entity": id, "index": 0}))
+        .unwrap();
+    a.frame();
+    a.click("focus:rail:sketch");
+    a.frame();
+    assert!(a.call("observe.sketch", json!({})).unwrap()["tool"].is_string());
+    assert!(a.handle("focus:sketch_bar").width > 0.0);
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+    assert!(a.call("observe.sketch", json!({})).unwrap()["tool"].is_null());
+}

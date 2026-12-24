@@ -29,24 +29,24 @@ fn the_radial_engine_transfers_every_occurrence_after_reopen() {
     let steps = &result["steps"];
     let bom = &steps[1]["result"];
     let features = &steps[2]["result"]["features"];
-    // 21 driven joint bindings (crank_drive + 10 valves + 10 pushrods) + 9 parameterized anchor bindings
-    assert_eq!(steps[0]["result"]["bindings"], 30);
+    // 31 driven joint bindings (crank_drive + 10 valves + 10 rockers + 10 pushrods) + 13 parameterized anchor bindings
+    assert_eq!(steps[0]["result"]["bindings"], 44);
     assert_eq!(bom, &steps[5]["result"]);
     assert!(
         features == &steps[6]["result"]["features"],
         "features changed on reopen"
     );
-    assert_eq!(steps[7]["result"]["definitions"], 84);
-    assert_eq!(steps[7]["result"]["instances"], 506);
+    assert_eq!(steps[7]["result"]["definitions"], 87);
+    assert_eq!(steps[7]["result"]["instances"], 522);
     let parts: Vec<_> = features
         .as_array()
         .unwrap()
         .iter()
         .filter(|f| f["hidden"] == false && f["suppressed"] == false)
         .collect();
-    assert_eq!(parts.len(), 506);
+    assert_eq!(parts.len(), 522);
     let rows = bom.as_array().unwrap();
-    assert_eq!(rows.len(), 84);
+    assert_eq!(rows.len(), 87);
     let mut remaining = parts.clone();
     for row in rows {
         let (group, rest): (Vec<_>, Vec<_>) = remaining

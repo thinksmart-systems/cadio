@@ -762,6 +762,10 @@ pub struct LintResult {
     pub floating_bodies: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mated_with_air_gap: Vec<[String; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mated_unverified: Vec<[String; 2]>,
 }
 
 fn compile_session_facts(session: &Session, id: Option<&str>) -> Result<FactsResult, CommandError> {
@@ -897,17 +901,21 @@ pub(crate) fn evaluate_connectivity_fast(
         .iter()
         .map(|(id, body)| (id.clone(), body.as_ref()))
         .collect();
-    let extra_edges = session_connectivity_edges(session, &placed)?;
+    let fit_edges = session_fit_edges(session, &placed)?;
+    let mate_edges = session_mate_edges(session);
     let default_contact_tol = cadio_kernel::contact::ContactTolerances::default().contact_tol;
-    Ok(cadio_kernel::contact::assembly_connectivity_fast(
-        &refs,
-        &extra_edges,
-        tolerance,
-        default_contact_tol,
-    ))
+    Ok(
+        cadio_kernel::contact::assembly_connectivity_fast_with_mates(
+            &refs,
+            &fit_edges,
+            &mate_edges,
+            tolerance,
+            default_contact_tol,
+        ),
+    )
 }
 
-fn session_connectivity_edges(
+fn session_fit_edges(
     session: &Session,
     placed: &[crate::session::links::PlacedBody<'_>],
 ) -> Result<Vec<(String, String)>, String> {
@@ -932,12 +940,16 @@ fn session_connectivity_edges(
             }
         }
     }
-    for mate in session.mates() {
-        if mate.parent.entity != mate.child.entity {
-            edges.push((mate.parent.entity.clone(), mate.child.entity.clone()));
-        }
-    }
     Ok(edges)
+}
+
+fn session_mate_edges(session: &Session) -> Vec<(String, String)> {
+    session
+        .mates()
+        .iter()
+        .filter(|mate| mate.parent.entity != mate.child.entity)
+        .map(|mate| (mate.parent.entity.clone(), mate.child.entity.clone()))
+        .collect()
 }
 
 fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, CommandError> {
@@ -1123,12 +1135,13 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
     );
 
     let body_ids: Vec<String> = refs.iter().map(|(id, _)| id.clone()).collect();
-    let connectivity_extra_edges =
-        session_connectivity_edges(session, &placed).map_err(CommandError::Refused)?;
-    let connectivity = cadio_kernel::contact::assembly_connectivity(
+    let fit_edges = session_fit_edges(session, &placed).map_err(CommandError::Refused)?;
+    let mate_edges = session_mate_edges(session);
+    let connectivity = cadio_kernel::contact::assembly_connectivity_with_mates(
         &body_ids,
         &graph,
-        &connectivity_extra_edges,
+        &fit_edges,
+        &mate_edges,
         params.connectivity_tol,
     );
 
@@ -1249,34 +1262,58 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
             value: None,
         });
     }
-    if params.check_connectivity == Some(true) && connectivity.component_count > 1 {
-        for id in &connectivity.floating_bodies {
+    if params.check_connectivity == Some(true) {
+        if connectivity.component_count > 1 {
+            for id in &connectivity.floating_bodies {
+                findings.push(LintFinding {
+                    code: "floating_body".to_owned(),
+                    severity: "error".to_owned(),
+                    message: format!(
+                        "body `{id}` is floating (not physically touching or fitted to any other body)"
+                    ),
+                    bodies: vec![id.clone()],
+                    value: None,
+                });
+            }
+            for comp in connectivity
+                .components
+                .iter()
+                .skip(1)
+                .filter(|c| c.len() > 1)
+            {
+                findings.push(LintFinding {
+                    code: "disconnected_component".to_owned(),
+                    severity: "error".to_owned(),
+                    message: format!(
+                        "disconnected sub-assembly of {} bodies ({}) is not physically connected to the main assembly",
+                        comp.len(),
+                        comp.join(", ")
+                    ),
+                    bodies: comp.clone(),
+                    value: Some(comp.len() as f64),
+                });
+            }
+        }
+        for [a, b] in &connectivity.mated_with_air_gap {
             findings.push(LintFinding {
-                code: "floating_body".to_owned(),
+                code: "mated_with_air_gap".to_owned(),
                 severity: "error".to_owned(),
                 message: format!(
-                    "body `{id}` is floating (not touching, fitted, or mated to any other body)"
+                    "mated bodies `{a}` and `{b}` have a physical air gap exceeding contact tolerance"
                 ),
-                bodies: vec![id.clone()],
+                bodies: vec![a.clone(), b.clone()],
                 value: None,
             });
         }
-        for comp in connectivity
-            .components
-            .iter()
-            .skip(1)
-            .filter(|c| c.len() > 1)
-        {
+        for [a, b] in &connectivity.mated_unverified {
             findings.push(LintFinding {
-                code: "disconnected_component".to_owned(),
+                code: "mated_unverified".to_owned(),
                 severity: "error".to_owned(),
                 message: format!(
-                    "disconnected sub-assembly of {} bodies ({}) is not connected to the main assembly",
-                    comp.len(),
-                    comp.join(", ")
+                    "cannot verify physical contact between mated bodies `{a}` and `{b}`"
                 ),
-                bodies: comp.clone(),
-                value: Some(comp.len() as f64),
+                bodies: vec![a.clone(), b.clone()],
+                value: None,
             });
         }
     }
@@ -1301,6 +1338,16 @@ fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, Co
         },
         components: if include_connectivity {
             connectivity.components
+        } else {
+            Vec::new()
+        },
+        mated_with_air_gap: if include_connectivity {
+            connectivity.mated_with_air_gap
+        } else {
+            Vec::new()
+        },
+        mated_unverified: if include_connectivity {
+            connectivity.mated_unverified
         } else {
             Vec::new()
         },

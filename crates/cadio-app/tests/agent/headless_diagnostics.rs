@@ -1012,3 +1012,63 @@ fn observe_lint_check_connectivity_detects_floating_bodies_and_disconnected_suba
     );
     let _ = b1;
 }
+
+#[test]
+fn observe_lint_check_connectivity_flags_mated_pair_with_air_gap() {
+    let registry = Registry::new(builtin());
+    let mut session = Session::new();
+
+    let b1 = call_headless(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    )["id"]
+        .as_str()
+        .expect("b1")
+        .to_owned();
+    let b2 = call_headless(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    )["id"]
+        .as_str()
+        .expect("b2")
+        .to_owned();
+    // Fasten b2 with a 0.4 mm physical air gap from b1 along +Z.
+    call_headless(
+        &registry,
+        &mut session,
+        "doc.mate",
+        json!({
+            "id": "gapped_fasten",
+            "parent": { "entity": b1, "origin": [0.0, 0.0, 5.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0] },
+            "child": { "entity": b2, "origin": [0.0, 0.0, -5.0], "normal": [0.0, 0.0, 1.0], "ref_axis": [1.0, 0.0, 0.0] },
+            "kind": { "kind": "fastened", "offset": [0.0, 0.0, 0.4], "angles": [0.0, 0.0, 0.0] }
+        }),
+    );
+
+    let report = call_headless(
+        &registry,
+        &mut session,
+        "observe.lint",
+        json!({ "check_connectivity": true }),
+    );
+    assert_eq!(report["clean"], json!(false), "{report}");
+    assert_eq!(report["component_count"], json!(2), "{report}");
+    let mut expected_pair = vec![b1.clone(), b2.clone()];
+    expected_pair.sort();
+    assert_eq!(
+        report["mated_with_air_gap"],
+        json!([expected_pair]),
+        "{report}"
+    );
+    let findings = report["findings"].as_array().expect("findings");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["code"] == "mated_with_air_gap" && f["bodies"] == json!(expected_pair)),
+        "expected mated_with_air_gap finding: {report}"
+    );
+}

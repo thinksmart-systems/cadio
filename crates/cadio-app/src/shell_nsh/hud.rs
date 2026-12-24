@@ -36,6 +36,13 @@ pub(super) fn compass(w: Window) -> View {
             z_up.get();
             compass_body(w, focus_mode.get())
         }))
+        .child(dynamic(move || {
+            if focus_mode.get() {
+                super::focus::sketch_toolbar(w)
+            } else {
+                view().pointer_events(nsh_core::PointerEvents::None)
+            }
+        }))
 }
 
 const HUD_RADIUS: f32 = 6.;

@@ -92,6 +92,12 @@ impl CurveDef {
     /// One definition for the model, the display and the mass properties: an arc's
     /// start angle is meaningless without the basis it is measured in, and two of them
     /// would put the same arc in two places.
+    ///
+    /// Note that for `normal = (0, 0, 1)`, this returns `u = (0, 1, 0)` (`+Y`) and
+    /// `v = (-1, 0, 0)` (`-X`), rotated +90° CCW relative to standard `+X` polar angles
+    /// (`Placement::polar`). Callers defining circular sweep arcs in `+X`-referenced
+    /// polar coordinates should pass `x_axis: Some([1.0, 0.0, 0.0])` on
+    /// `SweepCurve::Circle` (or use `SweepCurve::arc_xy`).
     pub fn basis(normal: Vector3) -> (Vector3, Vector3) {
         let normal = normal.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
         let helper = if normal.x.abs() < 0.9 {

@@ -424,14 +424,14 @@ fn showcase_radial_5_aircraft_engine_evaluates_cleanly_with_declarative_kinemati
     );
 
     let evaluated = eval_rust_dsl(source).expect("eval radial_5_aircraft_engine.rs");
-    assert_eq!(evaluated.parts.len(), 84, "expected 84 part definitions");
+    assert_eq!(evaluated.parts.len(), 87, "expected 87 part definitions");
     let occ_count = evaluated
         .document
         .program
         .iter()
         .filter(|r| r.command == cadio_model::commands::OCCURRENCE)
         .count();
-    assert_eq!(occ_count, 506, "expected 506 total occurrences");
+    assert_eq!(occ_count, 522, "expected 522 total occurrences");
     let driven_bindings: Vec<_> = evaluated
         .document
         .bindings
@@ -440,8 +440,8 @@ fn showcase_radial_5_aircraft_engine_evaluates_cleanly_with_declarative_kinemati
         .collect();
     assert_eq!(
         driven_bindings.len(),
-        21,
-        "expected 21 live driven bindings (crank_drive + 10 valves + 10 pushrods), got {driven_bindings:?}"
+        31,
+        "expected 31 live driven bindings (crank_drive + 10 valves + 10 rockers + 10 pushrods), got {driven_bindings:?}"
     );
 
     // Verify closed-loop kinematics across 5 crank angles.

@@ -30,6 +30,7 @@ mod drawing;
 pub mod ely;
 mod focus;
 mod focus_panels;
+mod focus_sketch;
 mod gizmo;
 pub use controls::workbench;
 mod hud;
