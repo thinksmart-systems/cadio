@@ -587,7 +587,8 @@ impl Session {
                 bytes
             }
             "svg" => {
-                let text = cadio_exchange::svg_resolved_sheet(&resolved.sheet)
+                let welds = self.placed_weld_symbols_for_resolved_sheet(name, &resolved.sheet);
+                let text = cadio_exchange::svg_resolved_sheet_with_welds(&resolved.sheet, &welds)
                     .map_err(|error| CommandError::Refused(error.to_string()))?;
                 let bytes = text.len();
                 std::fs::write(target, text).map_err(|error| {
@@ -596,8 +597,10 @@ impl Session {
                 bytes
             }
             "pdf" => {
-                let document = cadio_exchange::pdf_resolved_sheet_bytes(&resolved.sheet)
-                    .map_err(|error| CommandError::Refused(error.to_string()))?;
+                let welds = self.placed_weld_symbols_for_resolved_sheet(name, &resolved.sheet);
+                let document =
+                    cadio_exchange::pdf_resolved_sheet_bytes_with_welds(&resolved.sheet, &welds)
+                        .map_err(|error| CommandError::Refused(error.to_string()))?;
                 let bytes = document.len();
                 std::fs::write(target, document).map_err(|error| {
                     CommandError::Refused(format!("{}: {error}", target.display()))
@@ -622,6 +625,251 @@ impl Session {
             size_mm: resolved.sheet.size_mm,
         })
     }
+
+    fn export_scene_for_welds(
+        &self,
+        exported_id: Option<&str>,
+    ) -> Vec<(String, std::borrow::Cow<'_, Body>)> {
+        match exported_id {
+            Some(target) => self
+                .computed_features()
+                .iter()
+                .filter(|feature| !feature.suppressed && feature.id == target)
+                .filter_map(|feature| {
+                    let placed = super::links::placed_body(self, feature, |f| f.placement)?;
+                    Some((feature.id.clone(), placed.placement.apply_body(placed.body)))
+                })
+                .collect(),
+            None => self.drawing_scene(),
+        }
+    }
+
+    /// Project the session's semantic [`cadio_model::WeldCallout`]s into placed 2D weld symbols
+    /// for a single [`cadio_kernel::hlr::DrawingProjection`], filtered to `exported_id` when given.
+    pub fn placed_weld_symbols_for_projection(
+        &self,
+        proj: &cadio_kernel::hlr::DrawingProjection,
+        exported_id: Option<&str>,
+    ) -> Vec<cadio_exchange::PlacedWeldSymbol> {
+        let callouts = self.weld_callouts();
+        if callouts.is_empty() {
+            return Vec::new();
+        }
+        let exported_scene = self.export_scene_for_welds(exported_id);
+        let exported_ids: std::collections::BTreeSet<&str> =
+            exported_scene.iter().map(|(id, _)| id.as_str()).collect();
+        let span = proj.bounds_size()[0].max(proj.bounds_size()[1]).max(20.0);
+        let dx = (span * 0.14).clamp(8.0, 24.0);
+        callouts
+            .iter()
+            .filter(|callout| {
+                !callout.target_bodies.is_empty()
+                    && callout
+                        .target_bodies
+                        .iter()
+                        .all(|t| exported_ids.contains(t.as_str()))
+            })
+            .enumerate()
+            .filter_map(|(idx, callout)| {
+                let anchor_3d = weld_callout_anchor_3d(callout, &exported_scene)?;
+                let anchor = cadio_kernel::hlr::project_point_to_view(anchor_3d, proj.view);
+                let ref_origin = [
+                    anchor[0] + dx,
+                    proj.bounds_max[1] + 8.0 + (idx as f64) * 14.0,
+                ];
+                Some(cadio_exchange::PlacedWeldSymbol {
+                    callout: callout.clone(),
+                    anchor,
+                    ref_origin,
+                    extend_right: true,
+                })
+            })
+            .collect()
+    }
+
+    /// Project the session's semantic [`cadio_model::WeldCallout`]s onto a resolved sheet in
+    /// sheet millimetres using the primary view's exact [`cadio_kernel::hlr::ProjectionView`]
+    /// and sheet placement transform.
+    pub fn placed_weld_symbols_for_resolved_sheet(
+        &self,
+        sheet_name: &str,
+        resolved: &cadio_kernel::hlr::ResolvedSheet,
+    ) -> Vec<cadio_exchange::PlacedWeldSymbol> {
+        let callouts = self.weld_callouts();
+        if callouts.is_empty() {
+            return Vec::new();
+        }
+        let Some(primary_view) = resolved.views.first() else {
+            return Vec::new();
+        };
+        let Some(sheet_spec) = self.document.drawing_sheets.get(sheet_name) else {
+            return Vec::new();
+        };
+        let Some(view_spec) = sheet_spec.views.get(&primary_view.name) else {
+            return Vec::new();
+        };
+        let proj_view = view_projection(view_spec);
+        let view_scale = view_spec.placement().scale;
+
+        let scene = self.drawing_scene();
+        let exported_ids: std::collections::BTreeSet<&str> =
+            scene.iter().map(|(id, _)| id.as_str()).collect();
+        let c_lo = resolved_view_curves_min(primary_view);
+        let v_lo = scene_view_bounds_min(&scene, proj_view).unwrap_or([0.0, 0.0]);
+        let (_, v_hi_mm) = primary_view.bounds_mm;
+        let [sheet_w, sheet_h] = resolved.size_mm;
+
+        let margin_x = 12.0;
+        let symbol_w = 48.0;
+        let max_ref_x = (sheet_w - margin_x - symbol_w).max(margin_x);
+        let min_y = 16.0;
+        let max_y = (sheet_h - 12.0).max(min_y + 14.0);
+        let row_step = 14.0;
+        let col_step = 52.0;
+
+        let col_0 = (v_hi_mm[0] + 8.0).clamp(margin_x, max_ref_x);
+        let mut columns = vec![col_0];
+        let mut rx = col_0 + col_step;
+        while rx <= max_ref_x + 1e-6 {
+            columns.push(rx.min(max_ref_x));
+            rx += col_step;
+        }
+        let mut lx = col_0 - col_step;
+        while lx >= margin_x - 1e-6 {
+            columns.push(lx.max(margin_x));
+            lx -= col_step;
+        }
+
+        let mut col_idx = 0usize;
+        let mut cur_y = (v_hi_mm[1] + 6.0).clamp(min_y, max_y);
+
+        callouts
+            .iter()
+            .filter(|callout| {
+                !callout.target_bodies.is_empty()
+                    && callout
+                        .target_bodies
+                        .iter()
+                        .all(|t| exported_ids.contains(t.as_str()))
+            })
+            .filter_map(|callout| {
+                let anchor_3d = weld_callout_anchor_3d(callout, &scene)?;
+                let anchor_view = cadio_kernel::hlr::project_point_to_view(anchor_3d, proj_view);
+                let anchor = [
+                    c_lo[0] + (anchor_view[0] - v_lo[0]) * view_scale,
+                    c_lo[1] + (anchor_view[1] - v_lo[1]) * view_scale,
+                ];
+                let ref_x = columns[col_idx % columns.len()];
+                let ref_origin = [ref_x, cur_y];
+                if cur_y - row_step >= min_y {
+                    cur_y -= row_step;
+                } else {
+                    cur_y = max_y;
+                    col_idx += 1;
+                }
+                Some(cadio_exchange::PlacedWeldSymbol {
+                    callout: callout.clone(),
+                    anchor,
+                    ref_origin,
+                    extend_right: true,
+                })
+            })
+            .collect()
+    }
+}
+
+fn resolved_view_curves_min(view: &cadio_kernel::hlr::ResolvedView) -> [f64; 2] {
+    use cadio_kernel::hlr::ProjectedCurve2D;
+    let mut min = [f64::INFINITY; 2];
+    for rc in &view.curves {
+        match rc.curve {
+            ProjectedCurve2D::Line { start, end } => {
+                min[0] = min[0].min(start[0]).min(end[0]);
+                min[1] = min[1].min(start[1]).min(end[1]);
+            }
+            ProjectedCurve2D::Circle { center, radius }
+            | ProjectedCurve2D::Arc { center, radius, .. } => {
+                min[0] = min[0].min(center[0] - radius);
+                min[1] = min[1].min(center[1] - radius);
+            }
+        }
+    }
+    if min.iter().all(|v| v.is_finite()) {
+        min
+    } else {
+        view.bounds_mm.0
+    }
+}
+
+fn scene_view_bounds_min(
+    scene: &[(String, std::borrow::Cow<'_, Body>)],
+    proj_view: cadio_kernel::hlr::ProjectionView,
+) -> Option<[f64; 2]> {
+    let mut min = [f64::INFINITY; 2];
+    let mut any = false;
+    for (_, body) in scene {
+        for v in &body.vertices {
+            let p = cadio_kernel::hlr::project_point_to_view(
+                [v.point.x, v.point.y, v.point.z],
+                proj_view,
+            );
+            min[0] = min[0].min(p[0]);
+            min[1] = min[1].min(p[1]);
+            any = true;
+        }
+    }
+    if any && min.iter().all(|v| v.is_finite()) {
+        Some(min)
+    } else {
+        None
+    }
+}
+
+fn body_bounds_3d(body: &Body) -> Option<([f64; 3], [f64; 3])> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for v in &body.vertices {
+        let p = [v.point.x, v.point.y, v.point.z];
+        for i in 0..3 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
+    }
+    if lo.iter().all(|v| v.is_finite()) && hi.iter().all(|v| v.is_finite()) {
+        Some((lo, hi))
+    } else {
+        None
+    }
+}
+
+fn weld_callout_anchor_3d(
+    callout: &cadio_model::WeldCallout,
+    scene: &[(String, std::borrow::Cow<'_, Body>)],
+) -> Option<[f64; 3]> {
+    let mut target_boxes = Vec::new();
+    for target in &callout.target_bodies {
+        let (_, body) = scene.iter().find(|(id, _)| id == target)?;
+        target_boxes.push(body_bounds_3d(body)?);
+    }
+    if target_boxes.len() >= 2 {
+        let (a_lo, a_hi) = target_boxes[0];
+        let (b_lo, b_hi) = target_boxes[1];
+        // Midpoint of the overlap (or closest gap) between the first two mating bodies.
+        let mut mid = [0.0; 3];
+        for i in 0..3 {
+            let overlap_lo = a_lo[i].max(b_lo[i]);
+            let overlap_hi = a_hi[i].min(b_hi[i]);
+            mid[i] = 0.5 * (overlap_lo + overlap_hi);
+        }
+        return Some(mid);
+    }
+    target_boxes.first().map(|(lo, hi)| {
+        [
+            0.5 * (lo[0] + hi[0]),
+            0.5 * (lo[1] + hi[1]),
+            0.5 * (lo[2] + hi[2]),
+        ]
+    })
 }
 
 /// What writing a production sheet out reported.

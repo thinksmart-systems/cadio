@@ -10,6 +10,7 @@ use cadio_model::{Segment, Turn, Unit};
 
 use crate::dxf::is_full_circle;
 use crate::threemf::escape_xml;
+use crate::weld_symbol::{render_weld_symbol_svg, weld_symbol_bounds};
 
 use super::{DatumSymbol, FeatureControlFrame, ViewGdtAnnotations};
 
@@ -179,6 +180,11 @@ pub(super) fn view_content_bounds_mm(
             datum.tag_pos[1] * scale + 4.0,
         );
     }
+    for ws in &gdt_ref.weld_symbols {
+        let (lo, hi) = weld_symbol_bounds(ws, scale, 1.0);
+        include(lo[0], lo[1]);
+        include(hi[0], hi[1]);
+    }
 
     // Reserve breathing room around annotated view content.
     BoxMm {
@@ -210,6 +216,7 @@ pub(super) fn place_svg_view(
     buckets: &mut SvgLayerBuckets,
     dim_elems: &mut Vec<String>,
     gdt_elems: &mut Vec<String>,
+    weld_elems: &mut Vec<String>,
     view_labels: &mut Vec<String>,
 ) {
     let [cx, cy, cw, ch] = cell;
@@ -271,6 +278,11 @@ pub(super) fn place_svg_view(
         let anchor = map_pt(datum.anchor[0], datum.anchor[1]);
         let tag_pt = map_pt(datum.tag_pos[0], datum.tag_pos[1]);
         render_datum_svg(datum, anchor, tag_pt, gdt_elems);
+    }
+    for ws in &gdt_ref.weld_symbols {
+        let anchor = map_pt(ws.anchor[0], ws.anchor[1]);
+        let ref_origin = map_pt(ws.ref_origin[0], ws.ref_origin[1]);
+        render_weld_symbol_svg(ws, anchor, ref_origin, 1.0, weld_elems);
     }
 
     view_labels.push(format!(
@@ -868,7 +880,7 @@ pub(super) fn render_profile_segment_svg(
     }
 }
 
-pub(super) fn fmt_num(v: f64) -> String {
+pub(crate) fn fmt_num(v: f64) -> String {
     let clean = if v.abs() < 1e-12 { 0.0 } else { v };
     format!("{clean:.9}")
         .trim_end_matches('0')

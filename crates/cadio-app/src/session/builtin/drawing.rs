@@ -600,13 +600,25 @@ fn run_export_svg(
     let unit = ctx.session.unit();
     match &output {
         HlrOutput::Single(proj) => {
-            cadio_exchange::write_svg_projection(proj, unit, std::path::Path::new(&path))
-                .map_err(|error| CommandError::Refused(error.to_string()))?;
+            let welds = ctx
+                .session
+                .placed_weld_symbols_for_projection(proj, params.id.as_deref());
+            cadio_exchange::write_svg_projection_with_welds(
+                proj,
+                &welds,
+                unit,
+                std::path::Path::new(&path),
+            )
+            .map_err(|error| CommandError::Refused(error.to_string()))?;
         }
         HlrOutput::Sheet(sheet) => {
-            cadio_exchange::write_svg_sheet(
+            let welds = ctx
+                .session
+                .placed_weld_symbols_for_projection(&sheet.front, params.id.as_deref());
+            cadio_exchange::write_svg_sheet_with_welds(
                 sheet,
                 ctx.session.name(),
+                &welds,
                 unit,
                 std::path::Path::new(&path),
             )
@@ -751,10 +763,19 @@ fn run_export_pdf(
         false,
     )?;
     let unit = ctx.session.unit();
-    let bytes = cadio_exchange::pdf_drawing_bytes(&drawing, unit)
+    let mut overlay = cadio_exchange::pdf::DrawingGdtOverlay::default();
+    overlay.front.weld_symbols = ctx
+        .session
+        .placed_weld_symbols_for_projection(&drawing.sheet.front, params.id.as_deref());
+    let bytes = cadio_exchange::pdf_drawing_annotated_bytes(&drawing, &overlay, unit)
         .map_err(|error| CommandError::Refused(error.to_string()))?;
-    cadio_exchange::write_pdf_drawing(&drawing, unit, std::path::Path::new(&path))
-        .map_err(|error| CommandError::Refused(error.to_string()))?;
+    cadio_exchange::write_pdf_drawing_annotated(
+        &drawing,
+        &overlay,
+        unit,
+        std::path::Path::new(&path),
+    )
+    .map_err(|error| CommandError::Refused(error.to_string()))?;
 
     let mut segments = drawing.sheet.front.segments.len()
         + drawing.sheet.top.segments.len()
@@ -830,8 +851,18 @@ fn run_observe_hlr_projection(
     let (view, output) = compute_hlr(ctx, params.id.as_deref(), params.view, params.sheet, true)?;
     let unit = ctx.session.unit();
     let svg = match &output {
-        HlrOutput::Single(proj) => cadio_exchange::svg_projection(proj, unit),
-        HlrOutput::Sheet(sheet) => cadio_exchange::svg_sheet(sheet, ctx.session.name(), unit),
+        HlrOutput::Single(proj) => {
+            let welds = ctx
+                .session
+                .placed_weld_symbols_for_projection(proj, params.id.as_deref());
+            cadio_exchange::svg_projection_with_welds(proj, &welds, unit)
+        }
+        HlrOutput::Sheet(sheet) => {
+            let welds = ctx
+                .session
+                .placed_weld_symbols_for_projection(&sheet.front, params.id.as_deref());
+            cadio_exchange::svg_sheet_with_welds(sheet, ctx.session.name(), &welds, unit)
+        }
     };
     let summary = hlr_summary(&output);
     Ok(HlrProjectionResult {

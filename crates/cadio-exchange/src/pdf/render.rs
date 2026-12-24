@@ -11,9 +11,10 @@ use cadio_model::Unit;
 
 use super::{
     DatumSymbol, DrawingGdtOverlay, FeatureControlFrame, GdtCharacteristic, NaturalLayout,
-    PAGE_MARGIN_PT, TITLE_BLOCK_H_PT, TITLE_BLOCK_W_PT, ViewExtent, ViewGdtAnnotations,
+    PAGE_MARGIN_PT, PT_PER_MM, TITLE_BLOCK_H_PT, TITLE_BLOCK_W_PT, ViewExtent, ViewGdtAnnotations,
     encode_pdf_winansi, fmt_pt,
 };
+use crate::weld_symbol::emit_weld_symbol_pdf;
 
 #[derive(Default)]
 struct PdfLayerOps {
@@ -163,6 +164,7 @@ pub(super) fn render_content_stream(
                 ext,
                 [cx, cy, cw, ch],
                 unit_to_pt * eff_fit,
+                PT_PER_MM * eff_fit,
                 &mut ops,
             );
         }
@@ -248,6 +250,7 @@ pub(super) fn render_content_stream(
                 ext,
                 [cx, cy, cw, ch],
                 unit_to_pt * fit,
+                PT_PER_MM * fit,
                 &mut ops,
             );
         }
@@ -325,6 +328,7 @@ fn place_pdf_view(
     ext: ViewExtent,
     cell: [f64; 4],
     pt_scale: f64,
+    weld_unit_scale: f64,
     ops: &mut PdfLayerOps,
 ) {
     let [cx, cy, cw, ch] = cell;
@@ -394,6 +398,11 @@ fn place_pdf_view(
         let anchor = map_pt(datum.anchor[0], datum.anchor[1]);
         let tag_pt = map_pt(datum.tag_pos[0], datum.tag_pos[1]);
         emit_datum_pdf(&mut ops.dimensions, datum, anchor, tag_pt);
+    }
+    for ws in &gdt_ref.weld_symbols {
+        let anchor = map_pt(ws.anchor[0], ws.anchor[1]);
+        let ref_origin = map_pt(ws.ref_origin[0], ws.ref_origin[1]);
+        emit_weld_symbol_pdf(&mut ops.dimensions, ws, anchor, ref_origin, weld_unit_scale);
     }
 
     let _ = writeln!(
