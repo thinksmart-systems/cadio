@@ -846,6 +846,22 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: false,
         },
         ContractSpec {
+            id: "ui.print_preview",
+            seed: ExtrudedBox,
+            undo: NaUiOrStaging,
+            valid_params: |_| json!({ "enabled": true, "progress": 0.5, "build_axis": "z", "limit_deg": 45.0 }),
+            invalid_params: |_| json!({ "progress": 1.5 }),
+            expect_result_keys: &[
+                "enabled",
+                "progress",
+                "build_axis",
+                "limit_deg",
+                "offending_faces",
+            ],
+            result_check: Some(|r| r["enabled"] == json!(true) && r["build_axis"] == json!("z")),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
             id: "ui.gizmo_drag",
             seed: Empty,
             undo: NaUiOrStaging,
