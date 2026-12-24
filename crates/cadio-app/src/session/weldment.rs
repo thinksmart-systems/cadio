@@ -160,6 +160,7 @@ impl Session {
         let tol = Tolerance::default();
         let member_id = self.resolve_feature_alias(&params.member).to_owned();
         let member_idx = self.find_active_feature_index(&member_id)?;
+        ensure_direct_weldment_feature(&self.document.features[member_idx], &member_id)?;
         let member_placement = self.document.features[member_idx].placement;
         let member_body_local = self.document.features[member_idx]
             .body
@@ -383,6 +384,7 @@ impl Session {
         let member_id = self.resolve_feature_alias(&params.member).to_owned();
         let target_id = self.resolve_feature_alias(&params.target);
         let member_idx = self.find_active_feature_index(&member_id)?;
+        ensure_direct_weldment_feature(&self.document.features[member_idx], &member_id)?;
         let target_idx = self.find_active_feature_index(target_id)?;
 
         let member_placement = self.document.features[member_idx].placement;
@@ -711,6 +713,24 @@ fn extract_member_params(feature: &Feature) -> Option<WeldMemberParams> {
         return None;
     }
     serde_json::from_value(recipe.params.clone()).ok()
+}
+
+fn ensure_direct_weldment_feature(feature: &Feature, id: &str) -> Result<(), String> {
+    if feature.occurrence().is_some() {
+        return Err(format!(
+            "`{id}` is a part seen in a position, not the part: trim or cope the definition"
+        ));
+    }
+    if feature
+        .recipe
+        .as_ref()
+        .is_some_and(|r| r.command == cadio_model::commands::MIRROR)
+    {
+        return Err(format!(
+            "`{id}` is a mirrored feature, not an independent member: trim or cope the source feature"
+        ));
+    }
+    Ok(())
 }
 
 fn placed_member_params(placement: &Placement, params: &WeldMemberParams) -> WeldMemberParams {

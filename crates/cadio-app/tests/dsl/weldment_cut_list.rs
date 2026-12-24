@@ -1316,3 +1316,58 @@ fn placed_rotated_rect_tube_preserves_cross_section_orientation_on_trim() {
         item.length_mm
     );
 }
+
+#[test]
+fn trim_and_cope_reject_occurrence_targets() {
+    let w = Weldment::build("occ_reject", |w| {
+        let chs = Profile::round_tube(20.0.mm(), 2.0.mm());
+        w.member("post", &chs, [0.0, 0.0, -100.0], [0.0, 0.0, 100.0]);
+        w.member("rail", &chs, [0.0, 0.0, 0.0], [200.0, 0.0, 0.0]);
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+    let occ = registry
+        .call(
+            "doc.occurrence",
+            json!({ "definition": "occ_reject/rail", "x": 0.0, "y": 100.0, "z": 0.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("place occurrence");
+    let occ_id = occ.result["id"].as_str().expect("occ id").to_owned();
+
+    let trim_err = registry
+        .call(
+            "doc.trim_member",
+            json!({
+                "member": occ_id,
+                "target": "occ_reject/post",
+                "kind": "miter",
+                "plane_origin": [100.0, 100.0, 0.0],
+                "plane_normal": [-1.0, -1.0, 0.0]
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("trim_member on an occurrence must be refused");
+    assert!(
+        matches!(trim_err, cadio_app::session::CommandError::Refused(_)),
+        "expected Refused, got {trim_err:?}"
+    );
+
+    let cope_err = registry
+        .call(
+            "doc.cope_member",
+            json!({
+                "member": occ_id,
+                "target": "occ_reject/post"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("cope_member on an occurrence must be refused");
+    assert!(
+        matches!(cope_err, cadio_app::session::CommandError::Refused(_)),
+        "expected Refused, got {cope_err:?}"
+    );
+}
