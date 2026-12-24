@@ -620,7 +620,7 @@ impl Session {
 
         // Include weldment plates (gussets, end caps, base plates) in BOM independently of linear stock.
         let (occ_counts, referenced_defs) = self.leaf_occurrence_counts();
-        type PlateGroupKey = (String, String, Option<String>);
+        type PlateGroupKey = (String, String, i64, Option<String>);
         let mut plate_groups: BTreeMap<PlateGroupKey, (usize, f64, f64)> = BTreeMap::new();
         for feature in self.computed_features().iter().filter(|f| !f.suppressed) {
             let Some(params) = extract_member_params(feature) else {
@@ -648,11 +648,16 @@ impl Session {
                 &params.arcs,
                 &params.holes,
             );
+            let dx = params.end[0] - params.start[0];
+            let dy = params.end[1] - params.start[1];
+            let dz = params.end[2] - params.start[2];
+            let thick_mm = (dx * dx + dy * dy + dz * dz).sqrt() * scale;
+            let thick_tenths = (thick_mm * 10.0).round() as i64;
             let material = self.entity_materials().get(&feature.id).cloned();
             let vol = cadio_kernel::mass::volume(body).max(0.0) * mult as f64;
             let mass_g = (vol * vol_scale) * material_density_g_per_mm3(material.as_deref());
             plate_groups
-                .entry((spec, shape_sig, material))
+                .entry((spec, shape_sig, thick_tenths, material))
                 .and_modify(|(qty, total_vol, total_mass)| {
                     *qty += mult;
                     *total_vol += vol;
@@ -661,8 +666,11 @@ impl Session {
                 .or_insert((mult, vol, mass_g));
         }
 
-        for ((spec, shape_sig, material), (qty, total_vol, total_mass)) in plate_groups {
-            let mut definition = format!("{spec} [{shape_sig}]");
+        for ((spec, shape_sig, thick_tenths, material), (qty, total_vol, total_mass)) in
+            plate_groups
+        {
+            let mut definition =
+                format!("{spec} T={:.1}mm [{shape_sig}]", thick_tenths as f64 / 10.0);
             if let Some(mat) = material.as_deref() {
                 definition.push_str(&format!(" [{mat}]"));
             }

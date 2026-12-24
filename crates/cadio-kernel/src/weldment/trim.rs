@@ -1083,6 +1083,49 @@ pub fn infer_profile_spec(params: &WeldMemberParams) -> String {
             );
         }
     }
+    if spec.starts_with("GUSSET ") && params.points.len() == 3 {
+        let pts = &params.points;
+        let leg1 = (pts[1][0] - pts[0][0]).hypot(pts[1][1] - pts[0][1]);
+        let leg2 = (pts[2][0] - pts[0][0]).hypot(pts[2][1] - pts[0][1]);
+        let t = [
+            params.end[0] - params.start[0],
+            params.end[1] - params.start[1],
+            params.end[2] - params.start[2],
+        ];
+        let thick = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+        if leg1 > 0.0 && leg2 > 0.0 && thick > 0.0 {
+            return format!(
+                "GUSSET {}x{}x{}",
+                fmt_profile_dim(leg1),
+                fmt_profile_dim(leg2),
+                fmt_profile_dim(thick)
+            );
+        }
+    }
+    if (spec.starts_with("PLATE ") || spec.starts_with("END_CAP ")) && params.points.len() == 4 {
+        let prefix = if spec.starts_with("END_CAP ") {
+            "END_CAP"
+        } else {
+            "PLATE"
+        };
+        let pts = &params.points;
+        let w = (pts[1][0] - pts[0][0]).hypot(pts[1][1] - pts[0][1]);
+        let h = (pts[2][0] - pts[1][0]).hypot(pts[2][1] - pts[1][1]);
+        let t = [
+            params.end[0] - params.start[0],
+            params.end[1] - params.start[1],
+            params.end[2] - params.start[2],
+        ];
+        let thick = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+        if w > 0.0 && h > 0.0 && thick > 0.0 {
+            return format!(
+                "{prefix} {}x{}x{}",
+                fmt_profile_dim(w),
+                fmt_profile_dim(h),
+                fmt_profile_dim(thick)
+            );
+        }
+    }
     params.profile_spec.clone()
 }
 

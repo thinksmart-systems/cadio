@@ -45,6 +45,12 @@ pub enum EndTreatment {
         /// Reference origin on the mating primary axis/center (for lateral offset grouping).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_origin: Option<[f64; 3]>,
+        /// Major radius in millimetres when coping against a toroidal primary member.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_torus_major_radius_mm: Option<f64>,
+        /// Unit symmetry axis (bend normal) of the toroidal primary member, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_torus_normal: Option<[f64; 3]>,
     },
 }
 

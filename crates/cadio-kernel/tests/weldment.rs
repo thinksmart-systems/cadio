@@ -720,3 +720,88 @@ fn steep_88_degree_miter_is_classified_as_miter_not_square() {
         other => panic!("expected Miter end treatment for 88° cut, got {other:?}"),
     }
 }
+
+#[test]
+fn cope_canonical_key_distinguishes_straight_and_torus_curvatures() {
+    use cadio_kernel::weldment::canonicalize_cut_treatments;
+    use cadio_model::commands::WeldMemberParams;
+
+    let spine = Vector3::new(0.0, 0.0, 1.0);
+    let u = Vector3::new(1.0, 0.0, 0.0);
+    let v = Vector3::new(0.0, 1.0, 0.0);
+    let params = WeldMemberParams {
+        profile_spec: "CHS 20x2".to_owned(),
+        start: [0.0, 0.0, 0.0],
+        end: [0.0, 0.0, 100.0],
+        extend_start_mm: 0.0,
+        extend_end_mm: 0.0,
+        roll_deg: 0.0,
+        x_axis: None,
+        circle_radius: Some(10.0),
+        inner_radius: Some(8.0),
+        points: Vec::new(),
+        arcs: Vec::new(),
+        holes: Vec::new(),
+        is_plate: false,
+        name: None,
+    };
+
+    let straight = EndTreatment::Cope {
+        target_radius_mm: 20.0,
+        intersection_angle_deg: 90.0,
+        axis: [1.0, 0.0, 0.0],
+        target_origin: Some([0.0, 0.0, 0.0]),
+        target_torus_major_radius_mm: None,
+        target_torus_normal: None,
+    };
+    let torus_r100 = EndTreatment::Cope {
+        target_radius_mm: 20.0,
+        intersection_angle_deg: 90.0,
+        axis: [1.0, 0.0, 0.0],
+        target_origin: Some([0.0, 0.0, 0.0]),
+        target_torus_major_radius_mm: Some(100.0),
+        target_torus_normal: Some([0.0, 0.0, 1.0]),
+    };
+    let torus_r200 = EndTreatment::Cope {
+        target_radius_mm: 20.0,
+        intersection_angle_deg: 90.0,
+        axis: [1.0, 0.0, 0.0],
+        target_origin: Some([0.0, 0.0, 0.0]),
+        target_torus_major_radius_mm: Some(200.0),
+        target_torus_normal: Some([0.0, 0.0, 1.0]),
+    };
+
+    let (k_straight, _) = canonicalize_cut_treatments(
+        &params,
+        &straight,
+        &EndTreatment::Square,
+        false,
+        false,
+        u,
+        v,
+        spine,
+    );
+    let (k_r100, _) = canonicalize_cut_treatments(
+        &params,
+        &torus_r100,
+        &EndTreatment::Square,
+        false,
+        false,
+        u,
+        v,
+        spine,
+    );
+    let (k_r200, _) = canonicalize_cut_treatments(
+        &params,
+        &torus_r200,
+        &EndTreatment::Square,
+        false,
+        false,
+        u,
+        v,
+        spine,
+    );
+
+    assert_ne!(k_straight, k_r100);
+    assert_ne!(k_r100, k_r200);
+}

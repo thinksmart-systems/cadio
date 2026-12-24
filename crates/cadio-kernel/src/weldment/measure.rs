@@ -252,6 +252,8 @@ fn classify_curved_cope(
                     clean_zero(origin.y),
                     clean_zero(origin.z),
                 ]),
+                target_torus_major_radius_mm: None,
+                target_torus_normal: None,
             }
         }
         SurfaceDef::Torus {
@@ -261,6 +263,7 @@ fn classify_curved_cope(
             minor_radius,
         } => {
             let tor_axis = axis.normalized().unwrap_or(outward_dir);
+            let canonical_tor_axis = canonicalize_axis(tor_axis);
             // Derive the torus tube's local centerline tangent at the joint:
             // project radial vector from torus centre to the joint into the equatorial plane,
             // then cross with the torus symmetry axis.
@@ -291,6 +294,12 @@ fn classify_curved_cope(
                     clean_zero(tube_center.y),
                     clean_zero(tube_center.z),
                 ]),
+                target_torus_major_radius_mm: Some(*major_radius),
+                target_torus_normal: Some([
+                    clean_zero(canonical_tor_axis.x),
+                    clean_zero(canonical_tor_axis.y),
+                    clean_zero(canonical_tor_axis.z),
+                ]),
             }
         }
         SurfaceDef::Sphere { centre, radius } => EndTreatment::Cope {
@@ -306,6 +315,8 @@ fn classify_curved_cope(
                 clean_zero(centre.y),
                 clean_zero(centre.z),
             ]),
+            target_torus_major_radius_mm: None,
+            target_torus_normal: None,
         },
         _ => EndTreatment::Cope {
             target_radius_mm: 0.0,
@@ -316,6 +327,8 @@ fn classify_curved_cope(
                 clean_zero(outward_dir.z),
             ],
             target_origin: None,
+            target_torus_major_radius_mm: None,
+            target_torus_normal: None,
         },
     }
 }
@@ -502,6 +515,8 @@ fn format_end_treatment_signed(
             intersection_angle_deg,
             axis,
             target_origin,
+            target_torus_major_radius_mm,
+            target_torus_normal,
         } => {
             let a = Vector3::new(axis[0], axis[1], axis[2]);
             let mut au = round_hundredths_clean(a.dot(u_axis) * su);
@@ -534,15 +549,47 @@ fn format_end_treatment_signed(
             } else {
                 (0.0, 0.0)
             };
+            let torus_suffix = if let Some(rmaj) = target_torus_major_radius_mm {
+                if let Some(tn) = target_torus_normal {
+                    let tvec = Vector3::new(tn[0], tn[1], tn[2]);
+                    let mut tu = round_hundredths_clean(tvec.dot(u_axis) * su);
+                    let mut tv = round_hundredths_clean(tvec.dot(v_axis) * sv);
+                    let mut ts = round_hundredths_clean(tvec.dot(spine_axis) * ss);
+                    let tflip = if tu.abs() > 1e-9 {
+                        tu < 0.0
+                    } else if tv.abs() > 1e-9 {
+                        tv < 0.0
+                    } else {
+                        ts < 0.0
+                    };
+                    if tflip {
+                        tu = round_hundredths_clean(-tu);
+                        tv = round_hundredths_clean(-tv);
+                        ts = round_hundredths_clean(-ts);
+                    }
+                    format!(
+                        ", torR{:.1}mm, torN=[{:.2},{:.2},{:.2}]",
+                        round_tenths(*rmaj),
+                        tu,
+                        tv,
+                        ts
+                    )
+                } else {
+                    format!(", torR{:.1}mm", round_tenths(*rmaj))
+                }
+            } else {
+                String::new()
+            };
             format!(
-                "cope(R{:.1}mm, {:.1}deg, [{:.2},{:.2},{:.2}], off=[{:.1},{:.1}])",
+                "cope(R{:.1}mm, {:.1}deg, [{:.2},{:.2},{:.2}], off=[{:.1},{:.1}]{})",
                 round_tenths(*target_radius_mm),
                 round_tenths(*intersection_angle_deg),
                 au,
                 av,
                 as_,
                 off_u,
-                off_v
+                off_v,
+                torus_suffix
             )
         }
     }

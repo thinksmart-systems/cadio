@@ -1182,3 +1182,79 @@ fn weldment_bom_rows_preserve_material_and_gusset_shape_in_definition() {
         "gussets with different angles must have distinct BomRow::definition keys: {gussets:?}"
     );
 }
+
+#[test]
+fn plates_with_updated_thickness_param_split_into_separate_bom_rows() {
+    let source = r#"
+use cadio_design::prelude::*;
+
+#[param(range = 2.0..50.0)]
+const T1: f64 = 6.0;
+#[param(range = 2.0..50.0)]
+const T2: f64 = 6.0;
+
+pub fn build() -> Weldment {
+    Weldment::build("plate_thick_split", |w| {
+        w.base_plate(
+            "p1",
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            80.0.mm(),
+            80.0.mm(),
+            T1.mm(),
+        );
+        w.base_plate(
+            "p2",
+            [200.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            80.0.mm(),
+            80.0.mm(),
+            T2.mm(),
+        );
+    })
+}
+"#;
+    let mut doc = cadio_design::eval_rust_dsl(source)
+        .expect("eval plate_thick_split")
+        .document;
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let mut session = program::replay(&registry, &doc).expect("replay initial plates");
+    let ui = UiSnapshot::default();
+    let bom_before: Vec<BomRow> = serde_json::from_value(
+        registry
+            .call("observe.bom", json!({}), &mut session, &ui)
+            .expect("observe.bom before")
+            .result,
+    )
+    .expect("decode bom before");
+    assert_eq!(
+        bom_before.len(),
+        1,
+        "identical 6mm plates merge: {bom_before:?}"
+    );
+    assert_eq!(bom_before[0].quantity, 2);
+
+    doc.parameters.insert("T2".to_owned(), "10".to_owned());
+    doc.resolve_bindings().expect("resolve T2=10");
+    let mut session_after = program::replay(&registry, &doc).expect("replay updated plates");
+
+    let bom_after: Vec<BomRow> = serde_json::from_value(
+        registry
+            .call("observe.bom", json!({}), &mut session_after, &ui)
+            .expect("observe.bom after")
+            .result,
+    )
+    .expect("decode bom after");
+    assert_eq!(
+        bom_after.len(),
+        2,
+        "plates with 6mm vs 10mm thickness must split into separate BOM rows: {bom_after:?}"
+    );
+    assert_ne!(bom_after[0].definition, bom_after[1].definition);
+    assert!(
+        bom_after
+            .iter()
+            .any(|r| r.profile.as_deref() == Some("PLATE 80x80x10")),
+        "updated plate must report resolved 80x80x10 profile: {bom_after:?}"
+    );
+}
