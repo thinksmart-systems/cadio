@@ -401,67 +401,66 @@ pub fn max_pocket_aspect_ratio(
     let mut violations = Vec::new();
     let mut covered_floors: BTreeSet<EntityId> = BTreeSet::new();
 
-    if let Ok(features) = recognize_features(body, tolerance) {
-        // 1. Circular holes parallel to `tool_axis`.
-        for hole in &features.holes {
-            if hole.axis_dir.dot(tool_axis).abs() < cos_parallel {
-                continue;
-            }
-            if let Some(radius) = hole.radius()
-                && radius > linear_tol
-            {
-                let diameter = 2.0 * radius;
-                let ratio = hole.depth / diameter;
-                if ratio > max_ratio + 1e-6 {
-                    violations.push(PocketAspectViolation {
-                        faces: hole.all_faces.clone(),
-                        depth: hole.depth,
-                        min_width_or_diameter: diameter,
-                        aspect_ratio: ratio,
-                        max_ratio,
-                    });
-                }
-            }
-            for f in &hole.floor_faces {
-                covered_floors.insert(*f);
+    let features = recognize_features(body, tolerance)?;
+    // 1. Circular holes parallel to `tool_axis`.
+    for hole in &features.holes {
+        if hole.axis_dir.dot(tool_axis).abs() < cos_parallel {
+            continue;
+        }
+        if let Some(radius) = hole.radius()
+            && radius > linear_tol
+        {
+            let diameter = 2.0 * radius;
+            let ratio = hole.depth / diameter;
+            if ratio > max_ratio + 1e-6 {
+                violations.push(PocketAspectViolation {
+                    faces: hole.all_faces.clone(),
+                    depth: hole.depth,
+                    min_width_or_diameter: diameter,
+                    aspect_ratio: ratio,
+                    max_ratio,
+                });
             }
         }
+        for f in &hole.floor_faces {
+            covered_floors.insert(*f);
+        }
+    }
 
-        // 2. Planar pockets whose floor aligns with `tool_axis`.
-        for pocket in &features.pockets {
-            let aligned = pocket.floor_faces.iter().any(|fid| {
-                face_by_id.get(fid).is_some_and(|f| {
-                    body.surface(f.surface).is_some_and(|s| {
-                        matches!(s, SurfaceDef::Plane { normal, .. }
-                            if normal.normalized().is_some_and(|n| n.dot(tool_axis).abs() >= cos_parallel))
-                    })
+    // 2. Planar pockets whose floor aligns with `tool_axis`.
+    for pocket in &features.pockets {
+        let aligned = pocket.floor_faces.iter().any(|fid| {
+            face_by_id.get(fid).is_some_and(|f| {
+                body.surface(f.surface).is_some_and(|s| {
+                    matches!(s, SurfaceDef::Plane { normal, .. }
+                        if normal.normalized().is_some_and(|n| n.dot(tool_axis).abs() >= cos_parallel))
                 })
-            });
-            if !aligned {
-                continue;
-            }
-            for f in &pocket.floor_faces {
-                covered_floors.insert(*f);
-            }
-            if let Some(width) = pocket_min_width(
-                body,
-                &pocket.wall_faces,
-                &pocket.floor_faces,
-                &face_by_id,
-                tool_axis,
-                ang_tol,
-            ) && width > linear_tol
-            {
-                let ratio = pocket.depth / width;
-                if ratio > max_ratio + 1e-6 {
-                    violations.push(PocketAspectViolation {
-                        faces: pocket.all_faces.clone(),
-                        depth: pocket.depth,
-                        min_width_or_diameter: width,
-                        aspect_ratio: ratio,
-                        max_ratio,
-                    });
-                }
+            })
+        });
+        if !aligned {
+            continue;
+        }
+        for f in &pocket.floor_faces {
+            covered_floors.insert(*f);
+        }
+        if let Some(width) = pocket_min_width(
+            body,
+            &pocket.wall_faces,
+            &pocket.floor_faces,
+            &face_by_id,
+            tool_axis,
+            ang_tol,
+        ) && width > linear_tol
+        {
+            let ratio = pocket.depth / width;
+            if ratio > max_ratio + 1e-6 {
+                violations.push(PocketAspectViolation {
+                    faces: pocket.all_faces.clone(),
+                    depth: pocket.depth,
+                    min_width_or_diameter: width,
+                    aspect_ratio: ratio,
+                    max_ratio,
+                });
             }
         }
     }

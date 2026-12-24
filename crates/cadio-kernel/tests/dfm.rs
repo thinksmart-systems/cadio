@@ -9,8 +9,8 @@ use cadio_kernel::dfm::{
 use cadio_kernel::extrude::extrude_on;
 use cadio_kernel::solid_boolean::combine_bodies;
 use cadio_model::{
-    Body, Face, Plane, Point2, Point3, Profile, Segment, Sense, SurfaceDef, Tolerance, Turn,
-    Vector3,
+    Body, BodyKind, Face, Plane, Point2, Point3, Profile, Segment, Sense, SurfaceDef, Tolerance,
+    Turn, Vector3,
 };
 
 fn tol() -> Tolerance {
@@ -404,4 +404,17 @@ fn cnc_max_pocket_aspect_ratio_deep_narrow_slot_fails() {
     assert!(!report.fillet_violations.is_empty());
     assert!(report.undercut_violations.is_empty());
     assert!(!report.pocket_aspect_violations.is_empty());
+}
+
+#[test]
+fn cnc_max_pocket_aspect_ratio_refuses_sheet_body() {
+    let mut sheet = extrude_z(&rect_profile(0.0, 0.0, 20.0, 20.0), 10.0);
+    sheet.kind = BodyKind::Sheet;
+    let err = max_pocket_aspect_ratio(&sheet, 3.0, Vector3::new(0.0, 0.0, 1.0), tol())
+        .expect_err("sheet body must be refused rather than silently returning empty violations");
+    assert!(
+        err.to_string().to_lowercase().contains("solid")
+            || matches!(err, cadio_kernel::KernelError::Unsupported { .. }),
+        "expected refusal error for sheet body, got {err:?}"
+    );
 }
