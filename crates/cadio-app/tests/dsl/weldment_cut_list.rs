@@ -1005,3 +1005,61 @@ fn one_sided_miter_with_trim_both_false_preserves_target_length_on_replay() {
         untouched.length_mm
     );
 }
+
+#[test]
+fn centered_and_laterally_offset_copes_stay_separate_cut_list_rows() {
+    let w = Weldment::build("cope_offset_check", |w| {
+        let main_tube = Profile::round_tube(40.0.mm(), 3.0.mm());
+        let branch = Profile::round_tube(20.0.mm(), 2.0.mm());
+
+        let post_centered = w.member(
+            "post_centered",
+            &main_tube,
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 200.0],
+        );
+        let br_centered = w.member(
+            "br_centered",
+            &branch,
+            [0.0, 0.0, 100.0],
+            [150.0, 0.0, 100.0],
+        );
+        w.trim(&br_centered, &post_centered, JointKind::Cope);
+
+        let post_offset = w.member(
+            "post_offset",
+            &main_tube,
+            [0.0, 205.0, 0.0],
+            [0.0, 205.0, 200.0],
+        );
+        let br_offset = w.member(
+            "br_offset",
+            &branch,
+            [0.0, 200.0, 100.0],
+            [150.0, 200.0, 100.0],
+        );
+        w.trim(&br_offset, &post_offset, JointKind::Cope);
+    });
+
+    let (registry, mut session, ui) = replay_weldment(&w);
+    let cut: CutListResult = serde_json::from_value(
+        registry
+            .call("observe.cut_list", json!({}), &mut session, &ui)
+            .expect("observe.cut_list")
+            .result,
+    )
+    .expect("decode CutListResult");
+
+    let branches: Vec<_> = cut
+        .items
+        .iter()
+        .filter(|i| i.profile == "CHS 20x2")
+        .collect();
+    assert_eq!(
+        branches.len(),
+        2,
+        "centered vs laterally-offset copes must NOT merge: {branches:?}"
+    );
+    assert_eq!(branches[0].quantity, 1);
+    assert_eq!(branches[1].quantity, 1);
+}

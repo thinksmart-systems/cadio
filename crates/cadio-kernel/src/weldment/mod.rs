@@ -42,6 +42,9 @@ pub enum EndTreatment {
         intersection_angle_deg: f64,
         /// Canonical unit direction of the primary member's axis.
         axis: [f64; 3],
+        /// Reference origin on the mating primary axis/center (for lateral offset grouping).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_origin: Option<[f64; 3]>,
     },
 }
 

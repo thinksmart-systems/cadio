@@ -226,7 +226,11 @@ fn classify_curved_cope(
     outward_dir: Vector3,
 ) -> EndTreatment {
     match surface {
-        SurfaceDef::Cylinder { axis, radius, .. } => {
+        SurfaceDef::Cylinder {
+            origin,
+            axis,
+            radius,
+        } => {
             let cyl_axis = axis.normalized().unwrap_or(outward_dir);
             let canonical = canonicalize_axis(cyl_axis);
             let angle_deg = spine_axis
@@ -243,13 +247,18 @@ fn classify_curved_cope(
                     clean_zero(canonical.y),
                     clean_zero(canonical.z),
                 ],
+                target_origin: Some([
+                    clean_zero(origin.x),
+                    clean_zero(origin.y),
+                    clean_zero(origin.z),
+                ]),
             }
         }
         SurfaceDef::Torus {
             centre,
             axis,
+            major_radius,
             minor_radius,
-            ..
         } => {
             let tor_axis = axis.normalized().unwrap_or(outward_dir);
             // Derive the torus tube's local centerline tangent at the joint:
@@ -265,6 +274,10 @@ fn classify_curved_cope(
                 .clamp(0.0, 1.0)
                 .acos()
                 .to_degrees();
+            let tube_center = radial
+                .normalized()
+                .map(|r_dir| Vector3::from(*centre) + r_dir * *major_radius)
+                .unwrap_or_else(|| Vector3::from(*centre));
             EndTreatment::Cope {
                 target_radius_mm: *minor_radius,
                 intersection_angle_deg: angle_deg,
@@ -273,9 +286,14 @@ fn classify_curved_cope(
                     clean_zero(canonical.y),
                     clean_zero(canonical.z),
                 ],
+                target_origin: Some([
+                    clean_zero(tube_center.x),
+                    clean_zero(tube_center.y),
+                    clean_zero(tube_center.z),
+                ]),
             }
         }
-        SurfaceDef::Sphere { radius, .. } => EndTreatment::Cope {
+        SurfaceDef::Sphere { centre, radius } => EndTreatment::Cope {
             target_radius_mm: *radius,
             intersection_angle_deg: 90.0,
             axis: [
@@ -283,6 +301,11 @@ fn classify_curved_cope(
                 clean_zero(outward_dir.y),
                 clean_zero(outward_dir.z),
             ],
+            target_origin: Some([
+                clean_zero(centre.x),
+                clean_zero(centre.y),
+                clean_zero(centre.z),
+            ]),
         },
         _ => EndTreatment::Cope {
             target_radius_mm: 0.0,
@@ -292,6 +315,7 @@ fn classify_curved_cope(
                 clean_zero(outward_dir.y),
                 clean_zero(outward_dir.z),
             ],
+            target_origin: None,
         },
     }
 }
@@ -402,6 +426,7 @@ pub fn canonicalize_cut_treatments(
         (1.0, -1.0, true),
     ];
 
+    let member_origin = Vector3::new(params.start[0], params.start[1], params.start[2]);
     SYMMETRIES
         .into_iter()
         .filter(|&(su, sv, _)| profile_preserves_transform(params, su, sv))
@@ -413,11 +438,20 @@ pub fn canonicalize_cut_treatments(
                 (start, butt_start, end, butt_end)
             };
             let s_fmt = format_end_treatment_signed(
-                first, first_butt, u_axis, v_axis, spine_axis, su, sv, ss,
+                first,
+                first_butt,
+                member_origin,
+                u_axis,
+                v_axis,
+                spine_axis,
+                su,
+                sv,
+                ss,
             );
             let e_fmt = format_end_treatment_signed(
                 second,
                 second_butt,
+                member_origin,
                 u_axis,
                 v_axis,
                 spine_axis,
@@ -435,6 +469,7 @@ pub fn canonicalize_cut_treatments(
 fn format_end_treatment_signed(
     treatment: &EndTreatment,
     is_butt_hint: bool,
+    member_origin: Vector3,
     u_axis: Vector3,
     v_axis: Vector3,
     spine_axis: Vector3,
@@ -466,6 +501,7 @@ fn format_end_treatment_signed(
             target_radius_mm,
             intersection_angle_deg,
             axis,
+            target_origin,
         } => {
             let a = Vector3::new(axis[0], axis[1], axis[2]);
             let mut au = round_hundredths_clean(a.dot(u_axis) * su);
@@ -483,13 +519,30 @@ fn format_end_treatment_signed(
                 av = round_hundredths_clean(-av);
                 as_ = round_hundredths_clean(-as_);
             }
+            let (off_u, off_v) = if let Some(orig) = target_origin {
+                let d = Vector3::new(orig[0], orig[1], orig[2]) - member_origin;
+                let w = spine_axis.cross(a);
+                let perp = if let Some(w_unit) = w.normalized() {
+                    w_unit * d.dot(w_unit)
+                } else {
+                    d - spine_axis * d.dot(spine_axis)
+                };
+                (
+                    round_tenths_clean(perp.dot(u_axis) * su),
+                    round_tenths_clean(perp.dot(v_axis) * sv),
+                )
+            } else {
+                (0.0, 0.0)
+            };
             format!(
-                "cope(R{:.1}mm, {:.1}deg, [{:.2},{:.2},{:.2}])",
+                "cope(R{:.1}mm, {:.1}deg, [{:.2},{:.2},{:.2}], off=[{:.1},{:.1}])",
                 round_tenths(*target_radius_mm),
                 round_tenths(*intersection_angle_deg),
                 au,
                 av,
-                as_
+                as_,
+                off_u,
+                off_v
             )
         }
     }
@@ -502,4 +555,9 @@ fn round_hundredths_clean(v: f64) -> f64 {
 
 fn round_tenths(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
+}
+
+fn round_tenths_clean(v: f64) -> f64 {
+    let r = round_tenths(v);
+    if r.abs() < 1e-9 { 0.0 } else { r }
 }

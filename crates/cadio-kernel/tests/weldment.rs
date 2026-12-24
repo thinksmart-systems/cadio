@@ -519,6 +519,7 @@ fn cope_round_tube_to_hollow_torus_is_watertight_and_connected() {
             target_radius_mm,
             intersection_angle_deg,
             axis,
+            ..
         } => {
             assert!(
                 (target_radius_mm - 15.0).abs() < 0.2,
@@ -568,6 +569,7 @@ fn cope_vertical_z_branch_to_xy_torus_measures_90_deg_against_local_tangent() {
             target_radius_mm,
             intersection_angle_deg,
             axis,
+            ..
         } => {
             assert!(
                 (target_radius_mm - 15.0).abs() < 0.2,
