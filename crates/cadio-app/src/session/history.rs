@@ -51,6 +51,10 @@ impl Session {
             && let Some(src) = self.document.authored_rust_source.clone()
             && let Ok(rewritten) = cadio_design::rewrite_param_literal(&src, param, value)
             && let Ok(evaluated) = cadio_design::eval_rust_dsl(&rewritten)
+            && super::focus_params::program_matches_preview(
+                &self.program,
+                &evaluated.document.program,
+            )
         {
             self.document.authored_rust_source = Some(rewritten);
             self.document.ast_bindings = Some(evaluated.bindings);

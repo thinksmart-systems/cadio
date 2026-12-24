@@ -214,7 +214,39 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
                 }
             }
             if let Some((_, view_name)) = best {
-                let _ = w.run("view.named", json!({"name": view_name}));
+                match view_name {
+                    "front" | "right" | "top" => {
+                        let _ = w.run("view.named", json!({"name": view_name}));
+                    }
+                    "left" => {
+                        w.viewport_event(|s| {
+                            s.session_mut()
+                                .view_mut()
+                                .camera_mut()
+                                .set_orbit(-std::f32::consts::FRAC_PI_2, 0.0);
+                            Ok(())
+                        });
+                    }
+                    "back" => {
+                        w.viewport_event(|s| {
+                            s.session_mut()
+                                .view_mut()
+                                .camera_mut()
+                                .set_orbit(std::f32::consts::PI, 0.0);
+                            Ok(())
+                        });
+                    }
+                    "bottom" => {
+                        w.viewport_event(|s| {
+                            s.session_mut()
+                                .view_mut()
+                                .camera_mut()
+                                .set_orbit(0.0, -std::f32::consts::FRAC_PI_2 + 1.0e-3);
+                            Ok(())
+                        });
+                    }
+                    _ => {}
+                }
             }
         })
         .child(
