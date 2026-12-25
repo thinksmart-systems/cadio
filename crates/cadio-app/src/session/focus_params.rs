@@ -147,7 +147,10 @@ impl Session {
         let next_doc = &evaluated.document;
         if self.rollback != self.document.features.len()
             || next_doc.units != self.unit()
+            || next_doc.name != self.name()
             || self.document.active_configuration.is_some()
+            || next_doc.active_configuration.is_some()
+            || !next_doc.configurations.is_empty()
             || next_doc.bindings != self.document.bindings
             || next_doc.entity_materials != self.document.entity_materials
             || !next_doc.links.is_empty()
@@ -213,9 +216,40 @@ impl Session {
     }
 }
 
+/// Returns `true` when an occurrence record delta changes only local/parent placements
+/// without altering definition, quantity, unit, grounding, or assembly hierarchy structure.
+pub(super) fn occurrence_params_fast_updatable(
+    old: &cadio_model::commands::OccurrenceParams,
+    new: &cadio_model::commands::OccurrenceParams,
+) -> bool {
+    old.definition == new.definition
+        && old.quantity == new.quantity
+        && old.unit == new.unit
+        && old.grounded == new.grounded
+        && new.unit.is_none()
+        && assembly_path_structure_matches(&old.assembly_path, &new.assembly_path)
+        && new.validate_path().is_ok()
+}
+
+/// Clone occurrence record params for `Feature.recipe`, replacing any raw feature alias in
+/// `definition` with its resolved canonical feature ID so BOM/report/STEP lookups stay valid.
+pub(super) fn occurrence_recipe_params(
+    raw_params: &serde_json::Value,
+    resolved_definition: &str,
+) -> serde_json::Value {
+    let mut params = raw_params.clone();
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert(
+            "definition".to_owned(),
+            serde_json::Value::String(resolved_definition.to_owned()),
+        );
+    }
+    params
+}
+
 /// Returns `true` when two occurrence assembly paths share the same hierarchy and quantities,
 /// differing at most in parent frame placements.
-pub(super) fn assembly_path_structure_matches(
+fn assembly_path_structure_matches(
     old: &[cadio_model::AssemblyFrame],
     new: &[cadio_model::AssemblyFrame],
 ) -> bool {

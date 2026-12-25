@@ -877,17 +877,7 @@ impl Session {
                     ) else {
                         return Ok(false);
                     };
-                    if old_p.definition != new_p.definition
-                        || old_p.quantity != new_p.quantity
-                        || old_p.unit != new_p.unit
-                        || old_p.grounded != new_p.grounded
-                        || !super::focus_params::assembly_path_structure_matches(
-                            &old_p.assembly_path,
-                            &new_p.assembly_path,
-                        )
-                        || new_p.validate_path().is_err()
-                        || new_p.unit.is_some()
-                    {
+                    if !super::focus_params::occurrence_params_fast_updatable(&old_p, &new_p) {
                         return Ok(false);
                     }
                     let world = new_p.world_placement();
@@ -932,7 +922,11 @@ impl Session {
                     if later_touches_occ {
                         return Ok(false);
                     }
-                    occurrence_updates.push((feat_id, world, new.params.clone()));
+                    let recipe_params = super::focus_params::occurrence_recipe_params(
+                        &new.params,
+                        self.resolve_feature_alias(&new_p.definition),
+                    );
+                    occurrence_updates.push((feat_id, world, recipe_params));
                 }
                 _ => return Ok(false),
             }

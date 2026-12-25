@@ -486,6 +486,103 @@ pub fn rig() -> Assembly {
 }
 
 #[test]
+fn focus_fast_commit_preserves_resolved_definition_for_chained_inplace_part_edits() {
+    use std::sync::Arc;
+
+    // A Part with chained in-place edits (`box_` -> `fillet("f1")` -> `chamfer("f2")`) emits
+    // `doc.occurrence` with alias `definition = "arm/f2"` which resolves to `"arm/body"`.
+    // Fast-path `commit_focus_parameter` must keep the resolved definition in `feature.recipe`
+    // so `observe.report` and `observe.bom` continue to succeed without `missing product definition`.
+    let source = r#"use cadio_design::prelude::*;
+
+#[param(range = 0.0..360.0)]
+const crank_deg: f64 = 15.0;
+
+pub fn base() -> Part {
+    Part::new("base").cylinder("body", 10.0.mm(), 8.0.mm())
+}
+
+pub fn arm() -> Part {
+    Part::new("arm")
+        .box_("body", 20.0.mm(), 8.0.mm(), 3.0.mm(), 3.0.mm())
+        .fillet("f1", "body", 1.0.mm())
+        .chamfer("f2", "f1", [0], 0.5.mm())
+}
+
+pub fn rig() -> Assembly {
+    Assembly::build("rig", |asm| {
+        let b = asm.place(base, Placement::origin()).grounded();
+        let a = asm.place(arm, Placement::at_z(8.0.mm()));
+        asm.revolute("crank", b.origin(), a.origin())
+            .driven(crank_deg);
+    })
+}
+"#;
+
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    a.call("doc.apply_rust_dsl", json!({ "source": source }))
+        .expect("apply_rust_dsl");
+    let report_before = a
+        .call("observe.report", json!({}))
+        .expect("observe.report before");
+    let bom_before = a
+        .call("observe.bom", json!({}))
+        .expect("observe.bom before");
+    let body_ptrs_before: Vec<Option<usize>> = a
+        .state
+        .borrow()
+        .session()
+        .features()
+        .iter()
+        .map(|f| f.body.as_ref().map(|b| Arc::as_ptr(b) as usize))
+        .collect();
+
+    {
+        let registry = cadio_app::session::Registry::new(cadio_app::session::builtin::builtin());
+        a.state
+            .borrow_mut()
+            .session_mut()
+            .commit_focus_parameter(&registry, "crank_deg", 15.0, 90.0, false)
+            .expect("fast commit on chained in-place edit part");
+    }
+
+    let body_ptrs_after: Vec<Option<usize>> = a
+        .state
+        .borrow()
+        .session()
+        .features()
+        .iter()
+        .map(|f| f.body.as_ref().map(|b| Arc::as_ptr(b) as usize))
+        .collect();
+    assert_eq!(
+        body_ptrs_before, body_ptrs_after,
+        "fast commit must not rebuild B-Rep bodies"
+    );
+    let arm_occ = a
+        .state
+        .borrow()
+        .session()
+        .document_feature("rig/arm#1")
+        .expect("arm occurrence")
+        .clone();
+    assert!((arm_occ.placement.spin - 90.0).abs() < 1e-4);
+    assert_eq!(
+        arm_occ.occurrence().expect("occurrence recipe").definition,
+        "arm/body",
+        "occurrence recipe must retain resolved definition `arm/body`, not raw alias `arm/f2`"
+    );
+
+    let report_after = a
+        .call("observe.report", json!({}))
+        .expect("observe.report after fast commit must not fail with missing product definition");
+    let bom_after = a
+        .call("observe.bom", json!({}))
+        .expect("observe.bom after fast commit");
+    assert_eq!(report_before, report_after);
+    assert_eq!(bom_before, bom_after);
+}
+
+#[test]
 fn focus_mode_suppresses_agent_dock_and_replays_structural_integer_params() {
     let source = r#"use cadio_design::prelude::*;
 
