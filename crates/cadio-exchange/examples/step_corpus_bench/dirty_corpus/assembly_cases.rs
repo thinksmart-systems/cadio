@@ -41,12 +41,7 @@ pub(super) fn gen_cat09_rational_nurbs(
             cat,
             &format!("rational_nurbs_cap_{:02}", idx + 1),
             to_step_mm(&body)?,
-            DirtyExpectation::RecoverableSolid {
-                expected_vol: Some(2000.0),
-                vol_tol_rel: 1e-2,
-                expect_pre_open: false,
-                expect_pre_inverted: false,
-            },
+            DirtyExpectation::solid(2000.0, 1e-2),
         )?;
     }
     // 03..04: Trimmed B-spline cap & bored B-spline cap fixtures
@@ -58,12 +53,7 @@ pub(super) fn gen_cat09_rational_nurbs(
         cat,
         "trimmed_bspline_cap",
         trimmed_cap,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(2000.0),
-            vol_tol_rel: 1e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(2000.0, 1e-2),
     )?;
     let bored_cap =
         include_str!("../../../../../fixtures/exchange/bored-bspline-cap.step").to_owned();
@@ -73,12 +63,7 @@ pub(super) fn gen_cat09_rational_nurbs(
         cat,
         "bored_bspline_cap",
         bored_cap,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(2000.0 - 90.0 * PI),
-            vol_tol_rel: 1e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(2000.0 - 90.0 * PI, 1e-2),
     )?;
     // 05..06: Toroidal surfaces
     for (idx, (maj, min)) in [(8.0, 2.0), (11.0, 3.0)].into_iter().enumerate() {
@@ -89,12 +74,7 @@ pub(super) fn gen_cat09_rational_nurbs(
             cat,
             &format!("toroidal_solid_{:02}", idx + 1),
             to_step_mm(&t)?,
-            DirtyExpectation::RecoverableSolid {
-                expected_vol: Some(2.0 * PI * PI * maj * min * min),
-                vol_tol_rel: 2e-2,
-                expect_pre_open: false,
-                expect_pre_inverted: false,
-            },
+            DirtyExpectation::solid(2.0 * PI * PI * maj * min * min, 2e-2),
         )?;
     }
     // 07: Revolution solid (revolved stepped shaft)
@@ -119,12 +99,7 @@ pub(super) fn gen_cat09_rational_nurbs(
         cat,
         "revolution_stepped_shaft",
         to_step_mm(&shaft)?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(PI * (36.0 * 4.0 + 9.0 * 6.0)),
-            vol_tol_rel: 2e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(PI * (36.0 * 4.0 + 9.0 * 6.0), 2e-2),
     )?;
     // 08..09: Linear extrusion & trimmed window B-spline
     let window_cap =
@@ -135,12 +110,7 @@ pub(super) fn gen_cat09_rational_nurbs(
         cat,
         "trimmed_bspline_window",
         window_cap,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(2000.0),
-            vol_tol_rel: 1e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(2000.0, 1e-2),
     )?;
     let mitered = include_str!("../../../../../fixtures/exchange/mitered-sector.step").to_owned();
     emit_case(
@@ -149,12 +119,7 @@ pub(super) fn gen_cat09_rational_nurbs(
         cat,
         "mitered_revolution_sector",
         mitered,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(9.0 + 15.0 * PI / 2.0),
-            vol_tol_rel: 2e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(9.0 + 15.0 * PI / 2.0, 2e-2),
     )?;
     // Negative 10: RATIONAL_B_SPLINE_SURFACE weight count mismatch
     let neg_rat_weights = format!(
@@ -251,6 +216,10 @@ pub(super) fn gen_cat10_nested_assemblies(
         DirtyExpectation::RecoverableAssembly {
             expected_instances: 2,
             expected_total_vol: 3000.0,
+            expected_placements: vec![
+                ("base_plate".into(), [0.0, 0.0, 0.0]),
+                ("boss_block".into(), [30.0, 5.0, 0.0]),
+            ],
         },
     )?;
 
@@ -319,6 +288,10 @@ pub(super) fn gen_cat10_nested_assemblies(
         DirtyExpectation::RecoverableAssembly {
             expected_instances: 2,
             expected_total_vol: 1000.0 + 250.0 * PI,
+            expected_placements: vec![
+                ("cube_a".into(), [10.0, 0.0, 0.0]),
+                ("pin_cyl".into(), [10.0, 20.0, 15.0]),
+            ],
         },
     )?;
 
@@ -358,11 +331,13 @@ pub(super) fn gen_cat10_nested_assemblies(
             DirtyExpectation::RecoverableAssembly {
                 expected_instances: count,
                 expected_total_vol: expected_vol,
+                expected_placements: Vec::new(),
             },
         )?;
     }
 
-    // 07: Mixed-unit assembly (mm root + INCH child part in separate GLOBAL_UNIT_ASSIGNED_CONTEXT)
+    // 07: Mixed-unit assembly (mm root + INCH child part in separate GLOBAL_UNIT_ASSIGNED_CONTEXT,
+    // with non-zero ITEM_DEFINED_TRANSFORMATION offsets in both parent mm and child INCH frames)
     emit_case(
         out_dir,
         cases,
@@ -372,10 +347,15 @@ pub(super) fn gen_cat10_nested_assemblies(
         DirtyExpectation::RecoverableAssembly {
             expected_instances: 2,
             expected_total_vol: 1000.0 + 25.4_f64.powi(3),
+            expected_placements: vec![
+                ("mm_part".into(), [0.0, 0.0, 0.0]),
+                ("conv_part".into(), [40.0 + 25.4, 0.0, 0.0]),
+            ],
         },
     )?;
 
-    // 08: Mixed-unit assembly (mm root + CENTI child part in separate GLOBAL_UNIT_ASSIGNED_CONTEXT)
+    // 08: Mixed-unit assembly (mm root + CENTI child part in separate GLOBAL_UNIT_ASSIGNED_CONTEXT,
+    // with non-zero ITEM_DEFINED_TRANSFORMATION offsets in both parent mm and child CM frames)
     emit_case(
         out_dir,
         cases,
@@ -385,6 +365,10 @@ pub(super) fn gen_cat10_nested_assemblies(
         DirtyExpectation::RecoverableAssembly {
             expected_instances: 2,
             expected_total_vol: 1000.0 + 10.0_f64.powi(3),
+            expected_placements: vec![
+                ("mm_part".into(), [0.0, 0.0, 0.0]),
+                ("conv_part".into(), [40.0 + 10.0, 0.0, 0.0]),
+            ],
         },
     )?;
 
@@ -400,6 +384,7 @@ pub(super) fn gen_cat10_nested_assemblies(
         DirtyExpectation::RecoverableAssembly {
             expected_instances: 2,
             expected_total_vol: 4000.0,
+            expected_placements: Vec::new(),
         },
     )?;
 
@@ -608,10 +593,12 @@ fn build_mixed_unit_assembly_step(factor_mm: f64, unit_name: &str, _scale: f64) 
          #16=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#15,#11,#12))REPRESENTATION_CONTEXT('conv_ctx','3D'));\n\
          #20=CARTESIAN_POINT('',(0.,0.,0.));\n\
          #21=CARTESIAN_POINT('',(40.,0.,0.));\n\
+         #26=CARTESIAN_POINT('',(-1.,0.,0.));\n\
          #22=DIRECTION('',(0.,0.,1.));\n\
          #23=DIRECTION('',(1.,0.,0.));\n\
          #24=AXIS2_PLACEMENT_3D('',#20,#22,#23);\n\
          #25=AXIS2_PLACEMENT_3D('',#21,#22,#23);\n\
+         #27=AXIS2_PLACEMENT_3D('',#26,#22,#23);\n\
          #30=PRODUCT('asm_root','asm_root','',(#2));\n\
          #31=PRODUCT_DEFINITION_FORMATION('','',#30);\n\
          #32=PRODUCT_DEFINITION('d_root','',#31,#3);\n\
@@ -639,7 +626,7 @@ fn build_mixed_unit_assembly_step(factor_mm: f64, unit_name: &str, _scale: f64) 
          #64=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#63,#61);\n\
          #70=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u_conv','u_conv','',#32,#52,$);\n\
          #71=PRODUCT_DEFINITION_SHAPE('','',#70);\n\
-         #72=ITEM_DEFINED_TRANSFORMATION('','',#24,#25);\n\
+         #72=ITEM_DEFINED_TRANSFORMATION('','',#27,#25);\n\
          #73=(REPRESENTATION_RELATIONSHIP('','',#54,#34)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#72)SHAPE_REPRESENTATION_RELATIONSHIP());\n\
          #74=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#73,#71);\n\
          ENDSEC;\nEND-ISO-10303-21;\n"

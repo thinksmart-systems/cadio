@@ -90,22 +90,41 @@ pub(crate) enum DirtyExpectation {
         vol_tol_rel: f64,
         expect_pre_open: bool,
         expect_pre_inverted: bool,
+        expect_pre_sliver: bool,
+        expect_pre_missing_pcurves: bool,
+        expect_pre_degenerate: bool,
     },
     /// Imports with an explicit `SURFACE_CURVE` PCurve fallback warning in `StepImportReport`,
     /// then heals to a valid, watertight solid with restored PCurves and round-trips through STEP.
     RecoverableSurfaceCurveFallback { expected_vol: f64 },
     /// Imports as a valid `BodyKind::Wire` containing at least `min_edges` edges.
     RecoverableWire { min_edges: usize },
-    /// Imports via `read_assembly_with_report` with exact occurrence count and total volume.
+    /// Imports via `read_assembly_with_report` with exact occurrence count, total volume, and
+    /// optional per-instance world translation expectations (`(name, [x, y, z])` in mm).
     RecoverableAssembly {
         expected_instances: usize,
         expected_total_vol: f64,
+        expected_placements: Vec<(String, [f64; 3])>,
     },
     /// Intentionally malformed / out-of-subset STEP that must refuse cleanly without panicking.
     UnrecoverableRefusal,
     /// Intentionally macroscopic open / missing-face shell that must never panic and must
     /// honestly report remaining `open_edges > 0` after healing without dropping valid faces.
     UnrecoverableOpenShell { min_surviving_faces: usize },
+}
+
+impl DirtyExpectation {
+    pub(crate) fn solid(expected_vol: f64, vol_tol_rel: f64) -> Self {
+        Self::RecoverableSolid {
+            expected_vol: Some(expected_vol),
+            vol_tol_rel,
+            expect_pre_open: false,
+            expect_pre_inverted: false,
+            expect_pre_sliver: false,
+            expect_pre_missing_pcurves: false,
+            expect_pre_degenerate: false,
+        }
+    }
 }
 
 /// One generated dirty-STEP case on disk.

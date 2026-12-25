@@ -26,6 +26,9 @@ pub(super) fn gen_cat01_sliver_micro(
                 vol_tol_rel: 1e-2,
                 expect_pre_open: true,
                 expect_pre_inverted: false,
+                expect_pre_sliver: true,
+                expect_pre_missing_pcurves: false,
+                expect_pre_degenerate: false,
             },
         )?;
     }
@@ -50,6 +53,9 @@ pub(super) fn gen_cat01_sliver_micro(
                 vol_tol_rel: 1e-2,
                 expect_pre_open: false,
                 expect_pre_inverted: false,
+                expect_pre_sliver: false,
+                expect_pre_missing_pcurves: false,
+                expect_pre_degenerate: true,
             },
         )?;
     }
@@ -72,6 +78,9 @@ pub(super) fn gen_cat01_sliver_micro(
                 vol_tol_rel: 1e-2,
                 expect_pre_open: true,
                 expect_pre_inverted: false,
+                expect_pre_sliver: true,
+                expect_pre_missing_pcurves: false,
+                expect_pre_degenerate: false,
             },
         )?;
     }
@@ -149,6 +158,9 @@ pub(super) fn gen_cat02_open_gaps(
                 vol_tol_rel: 2e-2,
                 expect_pre_open: true,
                 expect_pre_inverted: false,
+                expect_pre_sliver: false,
+                expect_pre_missing_pcurves: false,
+                expect_pre_degenerate: false,
             },
         )?;
     }
@@ -170,6 +182,9 @@ pub(super) fn gen_cat02_open_gaps(
                 vol_tol_rel: 2e-2,
                 expect_pre_open: true,
                 expect_pre_inverted: false,
+                expect_pre_sliver: false,
+                expect_pre_missing_pcurves: false,
+                expect_pre_degenerate: false,
             },
         )?;
     }
@@ -191,6 +206,9 @@ pub(super) fn gen_cat02_open_gaps(
                 vol_tol_rel: 2e-2,
                 expect_pre_open: true,
                 expect_pre_inverted: false,
+                expect_pre_sliver: false,
+                expect_pre_missing_pcurves: false,
+                expect_pre_degenerate: false,
             },
         )?;
     }
@@ -253,6 +271,9 @@ pub(super) fn gen_cat03_inverted_orient(
                 vol_tol_rel: 1e-2,
                 expect_pre_open: false,
                 expect_pre_inverted: true,
+                expect_pre_sliver: false,
+                expect_pre_missing_pcurves: false,
+                expect_pre_degenerate: false,
             },
         )?;
     }
@@ -269,6 +290,9 @@ pub(super) fn gen_cat03_inverted_orient(
             vol_tol_rel: 1e-2,
             expect_pre_open: false,
             expect_pre_inverted: true,
+            expect_pre_sliver: false,
+            expect_pre_missing_pcurves: false,
+            expect_pre_degenerate: false,
         },
     )?;
     // 05: Entire cylinder turned inside-out
@@ -286,6 +310,9 @@ pub(super) fn gen_cat03_inverted_orient(
             vol_tol_rel: 1e-2,
             expect_pre_open: false,
             expect_pre_inverted: true,
+            expect_pre_sliver: false,
+            expect_pre_missing_pcurves: false,
+            expect_pre_degenerate: false,
         },
     )?;
     // 06..07: FACE_OUTER_BOUND orientation flipped .F.
@@ -301,6 +328,9 @@ pub(super) fn gen_cat03_inverted_orient(
             vol_tol_rel: 1e-2,
             expect_pre_open: false,
             expect_pre_inverted: true,
+            expect_pre_sliver: false,
+            expect_pre_missing_pcurves: false,
+            expect_pre_degenerate: false,
         },
     )?;
     let tri = regular_polygon_body(3, 8.0, 10.0);
@@ -317,6 +347,9 @@ pub(super) fn gen_cat03_inverted_orient(
             vol_tol_rel: 1e-2,
             expect_pre_open: false,
             expect_pre_inverted: true,
+            expect_pre_sliver: false,
+            expect_pre_missing_pcurves: false,
+            expect_pre_degenerate: false,
         },
     )?;
     // 08..09: Mixed flipped faces + detached small gap
@@ -335,6 +368,9 @@ pub(super) fn gen_cat03_inverted_orient(
             vol_tol_rel: 2e-2,
             expect_pre_open: true,
             expect_pre_inverted: true,
+            expect_pre_sliver: false,
+            expect_pre_missing_pcurves: false,
+            expect_pre_degenerate: false,
         },
     )?;
     let hex = regular_polygon_body(6, 7.0, 10.0);
@@ -351,6 +387,9 @@ pub(super) fn gen_cat03_inverted_orient(
             vol_tol_rel: 1e-2,
             expect_pre_open: false,
             expect_pre_inverted: true,
+            expect_pre_sliver: false,
+            expect_pre_missing_pcurves: false,
+            expect_pre_degenerate: false,
         },
     )?;
     // Negative 10: inverted 5-face open shell
@@ -400,6 +439,9 @@ pub(super) fn gen_cat04_pcurves(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> R
             vol_tol_rel: 1e-2,
             expect_pre_open: false,
             expect_pre_inverted: false,
+            expect_pre_sliver: false,
+            expect_pre_missing_pcurves: true,
+            expect_pre_degenerate: false,
         },
     )?;
     let c1 = strip_all_pcurves(cyl_body(6.0, 14.0));
@@ -414,6 +456,9 @@ pub(super) fn gen_cat04_pcurves(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> R
             vol_tol_rel: 1e-2,
             expect_pre_open: false,
             expect_pre_inverted: false,
+            expect_pre_sliver: false,
+            expect_pre_missing_pcurves: true,
+            expect_pre_degenerate: false,
         },
     )?;
     let bored = strip_all_pcurves(
@@ -439,6 +484,9 @@ pub(super) fn gen_cat04_pcurves(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> R
             vol_tol_rel: 1e-2,
             expect_pre_open: false,
             expect_pre_inverted: false,
+            expect_pre_sliver: false,
+            expect_pre_missing_pcurves: true,
+            expect_pre_degenerate: false,
         },
     )?;
     // 04..06: Divergent SURFACE_CURVE PCurves asserting explicit StepImportReport fallback warning
@@ -489,12 +537,7 @@ pub(super) fn gen_cat04_pcurves(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> R
         cat,
         "synced_pcurves_frustum",
         to_step_mm(&cone_pc)?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(cone_v),
-            vol_tol_rel: 1e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(cone_v, 1e-2),
     )?;
     let mut sph_pc = sphere_body(7.0);
     cadio_kernel::pcurve::fill_pcurves(&mut sph_pc);
@@ -504,12 +547,7 @@ pub(super) fn gen_cat04_pcurves(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> R
         cat,
         "synced_pcurves_sphere",
         to_step_mm(&sph_pc)?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(4.0 / 3.0 * PI * 343.0),
-            vol_tol_rel: 2e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(4.0 / 3.0 * PI * 343.0, 2e-2),
     )?;
     let mut tor_pc = torus_body(10.0, 3.0);
     cadio_kernel::pcurve::fill_pcurves(&mut tor_pc);
@@ -519,12 +557,7 @@ pub(super) fn gen_cat04_pcurves(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> R
         cat,
         "synced_pcurves_torus",
         to_step_mm(&tor_pc)?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(2.0 * PI * PI * 10.0 * 9.0),
-            vol_tol_rel: 2e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(2.0 * PI * PI * 10.0 * 9.0, 2e-2),
     )?;
     // Negative 10: cyclic SURFACE_CURVE alias chain
     let neg_cyclic_sc = format!(
@@ -592,12 +625,7 @@ pub(super) fn gen_cat05_degenerate_poles(
             cat,
             &format!("sphere_pole_{:02}", idx + 1),
             to_step_mm(&s)?,
-            DirtyExpectation::RecoverableSolid {
-                expected_vol: Some(4.0 / 3.0 * PI * r.powi(3)),
-                vol_tol_rel: 2e-2,
-                expect_pre_open: false,
-                expect_pre_inverted: false,
-            },
+            DirtyExpectation::solid(4.0 / 3.0 * PI * r.powi(3), 2e-2),
         )?;
     }
     for (idx, (rb, h)) in [(4.0, 10.0), (6.0, 12.0)].into_iter().enumerate() {
@@ -608,12 +636,7 @@ pub(super) fn gen_cat05_degenerate_poles(
             cat,
             &format!("cone_apex_pole_{:02}", idx + 1),
             to_step_mm(&c)?,
-            DirtyExpectation::RecoverableSolid {
-                expected_vol: Some(PI * rb * rb * h / 3.0),
-                vol_tol_rel: 2e-2,
-                expect_pre_open: false,
-                expect_pre_inverted: false,
-            },
+            DirtyExpectation::solid(PI * rb * rb * h / 3.0, 2e-2),
         )?;
     }
     for (idx, (rb, rt, h)) in [(6.0, 2.0, 8.0), (5.0, 1.0, 10.0)].into_iter().enumerate() {
@@ -625,12 +648,7 @@ pub(super) fn gen_cat05_degenerate_poles(
             cat,
             &format!("cone_frustum_{:02}", idx + 1),
             to_step_mm(&f)?,
-            DirtyExpectation::RecoverableSolid {
-                expected_vol: Some(expected_v),
-                vol_tol_rel: 2e-2,
-                expect_pre_open: false,
-                expect_pre_inverted: false,
-            },
+            DirtyExpectation::solid(expected_v, 2e-2),
         )?;
     }
     // 08: Revolved bi-cone (double apex poles!)
@@ -652,12 +670,7 @@ pub(super) fn gen_cat05_degenerate_poles(
         cat,
         "double_apex_bicone",
         to_step_mm(&bicone)?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(PI * 25.0 * 10.0 / 3.0),
-            vol_tol_rel: 2e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(PI * 25.0 * 10.0 / 3.0, 2e-2),
     )?;
     // 09: Torus
     let tor = torus_body(9.0, 2.5);
@@ -667,12 +680,7 @@ pub(super) fn gen_cat05_degenerate_poles(
         cat,
         "torus_closed",
         to_step_mm(&tor)?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(2.0 * PI * PI * 9.0 * 6.25),
-            vol_tol_rel: 2e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(2.0 * PI * PI * 9.0 * 6.25, 2e-2),
     )?;
     // Negative 10: zero-radius sphere
     let neg_zero_sphere = format!(

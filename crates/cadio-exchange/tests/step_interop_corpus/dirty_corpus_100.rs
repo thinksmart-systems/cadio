@@ -62,9 +62,53 @@ struct CategoryScore {
     panics: usize,
 }
 
-fn evaluate_dirty_case(case: &DirtyCase, tmp_dir: &Path) -> Result<(), String> {
+fn verify_occt_solid_readback(
+    path: &Path,
+    cadio_vol: f64,
+    label: &str,
+    vol_tol_rel: f64,
+) -> Result<(), String> {
+    let Some(reader) = std::env::var_os("CADIO_STEP_READER") else {
+        return Ok(());
+    };
+    let out = std::process::Command::new(&reader)
+        .arg(path)
+        .arg("--measure-solids")
+        .output()
+        .map_err(|e| format!("{label}: failed to invoke CADIO_STEP_READER: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(format!(
+            "{label}: OCCT rejected STEP re-export {}:\nstdout: {stdout}\nstderr: {stderr}",
+            path.display()
+        ));
+    }
+    let solid_vols: Vec<f64> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("SOLID "))
+        .filter_map(|rest| rest.split_whitespace().nth(12))
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect();
+    if solid_vols.is_empty() {
+        return Err(format!(
+            "{label}: OCCT returned no SOLID volume lines for {}:\nstdout: {stdout}",
+            path.display()
+        ));
+    }
+    let occt_vol: f64 = solid_vols.iter().sum();
+    let rel = (occt_vol - cadio_vol).abs() / cadio_vol.abs().max(1.0);
+    if rel > vol_tol_rel {
+        return Err(format!(
+            "{label}: OCCT volume {occt_vol:.6} vs Cadio {cadio_vol:.6} (rel {rel:.6} > {vol_tol_rel})"
+        ));
+    }
+    Ok(())
+}
+
+fn evaluate_dirty_case(case: &DirtyCase, tmp_dir: &Path, run_occt: bool) -> Result<(), String> {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        evaluate_dirty_case_inner(case, tmp_dir)
+        evaluate_dirty_case_inner(case, tmp_dir, run_occt)
     }));
     match outcome {
         Ok(res) => res,
@@ -72,7 +116,11 @@ fn evaluate_dirty_case(case: &DirtyCase, tmp_dir: &Path) -> Result<(), String> {
     }
 }
 
-fn evaluate_dirty_case_inner(case: &DirtyCase, tmp_dir: &Path) -> Result<(), String> {
+fn evaluate_dirty_case_inner(
+    case: &DirtyCase,
+    tmp_dir: &Path,
+    run_occt: bool,
+) -> Result<(), String> {
     let heal_opts = HealOptions::industrial();
     match &case.expectation {
         DirtyExpectation::RecoverableSolid {
@@ -80,6 +128,9 @@ fn evaluate_dirty_case_inner(case: &DirtyCase, tmp_dir: &Path) -> Result<(), Str
             vol_tol_rel,
             expect_pre_open,
             expect_pre_inverted,
+            expect_pre_sliver,
+            expect_pre_missing_pcurves,
+            expect_pre_degenerate,
         } => {
             let (body, _report) = read_step_with_report(&case.path)
                 .map_err(|e| format!("{}: import failed: {e}", case.id))?;
@@ -97,7 +148,31 @@ fn evaluate_dirty_case_inner(case: &DirtyCase, tmp_dir: &Path) -> Result<(), Str
                     case.id, hrep.pre_check
                 ));
             }
-            if hrep.post_check.open_edges != 0 || hrep.post_check.inverted_faces != 0 {
+            if *expect_pre_sliver && hrep.pre_check.sliver_faces == 0 {
+                return Err(format!(
+                    "{}: expected pre_check.sliver_faces > 0, got {:?}",
+                    case.id, hrep.pre_check
+                ));
+            }
+            if *expect_pre_missing_pcurves && hrep.pre_check.missing_pcurves == 0 {
+                return Err(format!(
+                    "{}: expected pre_check.missing_pcurves > 0, got {:?}",
+                    case.id, hrep.pre_check
+                ));
+            }
+            if *expect_pre_degenerate && hrep.pre_check.degenerate_edges == 0 {
+                return Err(format!(
+                    "{}: expected pre_check.degenerate_edges > 0, got {:?}",
+                    case.id, hrep.pre_check
+                ));
+            }
+            if hrep.post_check.open_edges != 0
+                || hrep.post_check.inverted_faces != 0
+                || hrep.post_check.sliver_faces != 0
+                || hrep.post_check.degenerate_edges != 0
+                || hrep.post_check.missing_pcurves != 0
+                || hrep.post_check.divergent_pcurves != 0
+            {
                 return Err(format!(
                     "{}: residual defects after heal: {:?}",
                     case.id, hrep.post_check
@@ -115,15 +190,18 @@ fn evaluate_dirty_case_inner(case: &DirtyCase, tmp_dir: &Path) -> Result<(), Str
                 let rel = (vol - exp).abs() / exp.abs().max(1.0);
                 if rel > *vol_tol_rel {
                     return Err(format!(
-                        "{}: volume {vol:.4} vs expected {exp:.4} (rel {rel:.5} > {vol_tol_rel})",
+                        "{}: volume {vol:.4} vs expected {exp:.4} (rel {rel:.7} > {vol_tol_rel})",
                         case.id
                     ));
                 }
             }
-            // Round-trip healed body through STEP write -> read.
+            // Round-trip healed body through STEP write -> read (and independent OCCT check on pass 1).
             let rt_path = tmp_dir.join(format!("{}_rt.step", case.id.replace('/', "_")));
             write_step(&rt_path, &healed, Unit::Millimetre)
                 .map_err(|e| format!("{}: write_step failed: {e}", case.id))?;
+            if run_occt {
+                verify_occt_solid_readback(&rt_path, vol, &case.id, 1e-3)?;
+            }
             let (back, _) = read_step(&rt_path)
                 .map_err(|e| format!("{}: round-trip read_step failed: {e}", case.id))?;
             validate(&back)
@@ -151,9 +229,15 @@ fn evaluate_dirty_case_inner(case: &DirtyCase, tmp_dir: &Path) -> Result<(), Str
             }
             let (healed, hrep) = heal_body(&body, heal_opts)
                 .map_err(|e| format!("{}: heal failed: {e}", case.id))?;
-            if hrep.post_check.divergent_pcurves != 0 || hrep.post_check.missing_pcurves != 0 {
+            if hrep.post_check.open_edges != 0
+                || hrep.post_check.inverted_faces != 0
+                || hrep.post_check.sliver_faces != 0
+                || hrep.post_check.degenerate_edges != 0
+                || hrep.post_check.divergent_pcurves != 0
+                || hrep.post_check.missing_pcurves != 0
+            {
                 return Err(format!(
-                    "{}: pcurves not repaired cleanly: {:?}",
+                    "{}: residual defects after SURFACE_CURVE fallback heal: {:?}",
                     case.id, hrep.post_check
                 ));
             }
@@ -172,6 +256,16 @@ fn evaluate_dirty_case_inner(case: &DirtyCase, tmp_dir: &Path) -> Result<(), Str
                     case.id
                 ));
             }
+            let rt_path = tmp_dir.join(format!("{}_rt.step", case.id.replace('/', "_")));
+            write_step(&rt_path, &healed, Unit::Millimetre)
+                .map_err(|e| format!("{}: write_step failed: {e}", case.id))?;
+            if run_occt {
+                verify_occt_solid_readback(&rt_path, vol, &case.id, 1e-3)?;
+            }
+            let (back, _) = read_step(&rt_path)
+                .map_err(|e| format!("{}: round-trip read_step failed: {e}", case.id))?;
+            validate(&back)
+                .map_err(|e| format!("{}: round-trip validate failed: {}", case.id, e.check()))?;
             Ok(())
         }
         DirtyExpectation::RecoverableWire { min_edges } => {
@@ -194,6 +288,7 @@ fn evaluate_dirty_case_inner(case: &DirtyCase, tmp_dir: &Path) -> Result<(), Str
         DirtyExpectation::RecoverableAssembly {
             expected_instances,
             expected_total_vol,
+            expected_placements,
         } => {
             let (asm, _report) = read_assembly_with_report(&case.path)
                 .map_err(|e| format!("{}: assembly import failed: {e}", case.id))?;
@@ -221,6 +316,24 @@ fn evaluate_dirty_case_inner(case: &DirtyCase, tmp_dir: &Path) -> Result<(), Str
                     "{}: assembly total volume {total_vol:.4} vs expected {expected_total_vol:.4}",
                     case.id
                 ));
+            }
+            for (exp_name, [ex, ey, ez]) in expected_placements {
+                let Some(inst) = asm.instances.iter().find(|i| i.name == *exp_name) else {
+                    return Err(format!(
+                        "{}: missing expected instance `{exp_name}` (got {:?})",
+                        case.id,
+                        asm.instances.iter().map(|i| &i.name).collect::<Vec<_>>()
+                    ));
+                };
+                let dx = (inst.placement.x - ex).abs();
+                let dy = (inst.placement.y - ey).abs();
+                let dz = (inst.placement.z - ez).abs();
+                if dx > 1e-6 || dy > 1e-6 || dz > 1e-6 {
+                    return Err(format!(
+                        "{}: instance `{exp_name}` placement ({:.6}, {:.6}, {:.6}) != expected ({ex:.6}, {ey:.6}, {ez:.6})",
+                        case.id, inst.placement.x, inst.placement.y, inst.placement.z
+                    ));
+                }
             }
             Ok(())
         }
@@ -265,6 +378,7 @@ fn evaluate_dirty_case_inner(case: &DirtyCase, tmp_dir: &Path) -> Result<(), Str
 fn run_scorecard_pass(
     cases: &[DirtyCase],
     tmp_dir: &Path,
+    run_occt: bool,
 ) -> BTreeMap<DirtyCategory, CategoryScore> {
     let mut scores: BTreeMap<DirtyCategory, CategoryScore> = BTreeMap::new();
     let mut failures = Vec::new();
@@ -282,7 +396,7 @@ fn run_scorecard_pass(
             | DirtyExpectation::UnrecoverableOpenShell { .. } => entry.negative += 1,
             _ => entry.recoverable += 1,
         }
-        match evaluate_dirty_case(case, tmp_dir) {
+        match evaluate_dirty_case(case, tmp_dir, run_occt) {
             Ok(()) => entry.passed += 1,
             Err(msg) => {
                 if msg.starts_with("PANIC") {
@@ -321,8 +435,8 @@ fn dirty_step_corpus_110_cases_all_ten_categories_pass_deterministically() {
         );
     }
 
-    let run1 = run_scorecard_pass(&cases, rt_dir.path());
-    let run2 = run_scorecard_pass(&cases, rt_dir.path());
+    let run1 = run_scorecard_pass(&cases, rt_dir.path(), true);
+    let run2 = run_scorecard_pass(&cases, rt_dir.path(), false);
     assert_eq!(
         run1, run2,
         "dirty-STEP corpus scorecard must be deterministic"
@@ -498,4 +612,151 @@ fn step_import_fillet_reexport_bored_bspline_cap_and_single_solid() {
     let s_straight = fillet_edges(&single, &[straight_top], 1.0, single.tolerance)
         .expect("fillet reversed straight top edge on single_solid.step");
     validate(&s_straight.body).expect("straight-filleted single_solid validates");
+}
+
+#[test]
+fn trimmed_curve_surface_generators_extrusion_and_revolution() {
+    let tmp = TempDir::new("trimmed-gen-surfaces");
+    let frac_pi_2 = std::f64::consts::FRAC_PI_2;
+    let slant_len = (3.0_f64 * 3.0 + 10.0 * 10.0).sqrt();
+    let dx = -3.0 / slant_len;
+    let dz = 10.0 / slant_len;
+
+    // Quarter-frustum solid (theta in [0, pi/2], r(z=0)=6, r(z=10)=3, exact V = 52.5 * pi)
+    // whose outer wall is a SURFACE_OF_REVOLUTION generated by a TRIMMED_CURVE on a LINE.
+    let rev_step = format!(
+        "ISO-10303-21;\nHEADER;\n\
+         FILE_DESCRIPTION(('TRIMMED_CURVE SURFACE_OF_REVOLUTION quarter frustum'),'2;1');\n\
+         FILE_NAME('trimmed_rev_gen.step','2026-12-26T00:00:00',('Cadio'),('Cadio'),'cadio','test','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n\
+         #3=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2))REPRESENTATION_CONTEXT('ctx','3D'));\n\
+         #10=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #11=CARTESIAN_POINT('',(6.,0.,0.));\n\
+         #12=CARTESIAN_POINT('',(0.,6.,0.));\n\
+         #13=CARTESIAN_POINT('',(0.,0.,10.));\n\
+         #14=CARTESIAN_POINT('',(3.,0.,10.));\n\
+         #15=CARTESIAN_POINT('',(0.,3.,10.));\n\
+         #20=VERTEX_POINT('',#10);\n\
+         #21=VERTEX_POINT('',#11);\n\
+         #22=VERTEX_POINT('',#12);\n\
+         #23=VERTEX_POINT('',#13);\n\
+         #24=VERTEX_POINT('',#14);\n\
+         #25=VERTEX_POINT('',#15);\n\
+         #30=DIRECTION('',(1.,0.,0.));\n\
+         #31=DIRECTION('',(0.,1.,0.));\n\
+         #32=DIRECTION('',(0.,0.,1.));\n\
+         #33=DIRECTION('',(-1.,0.,0.));\n\
+         #34=DIRECTION('',(0.,-1.,0.));\n\
+         #35=DIRECTION('',(0.,0.,-1.));\n\
+         #36=DIRECTION('',({dx},0.,{dz}));\n\
+         #37=DIRECTION('',(0.,{dx},{dz}));\n\
+         #40=VECTOR('',#30,6.);\n\
+         #41=VECTOR('',#34,6.);\n\
+         #42=VECTOR('',#30,3.);\n\
+         #43=VECTOR('',#34,3.);\n\
+         #44=VECTOR('',#32,10.);\n\
+         #45=VECTOR('',#36,1.);\n\
+         #46=VECTOR('',#37,{slant_len});\n\
+         #50=AXIS2_PLACEMENT_3D('',#10,#32,#30);\n\
+         #51=AXIS2_PLACEMENT_3D('',#13,#32,#30);\n\
+         #52=AXIS2_PLACEMENT_3D('',#10,#35,#30);\n\
+         #53=AXIS2_PLACEMENT_3D('',#10,#34,#30);\n\
+         #54=AXIS2_PLACEMENT_3D('',#10,#33,#31);\n\
+         #55=AXIS1_PLACEMENT('',#10,#32);\n\
+         #60=CIRCLE('',#50,6.);\n\
+         #61=CIRCLE('',#51,3.);\n\
+         #62=TRIMMED_CURVE('',#60,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({frac_pi_2})),.T.,.PARAMETER.);\n\
+         #63=TRIMMED_CURVE('',#61,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({frac_pi_2})),.T.,.PARAMETER.);\n\
+         #64=LINE('',#10,#40);\n\
+         #65=LINE('',#12,#41);\n\
+         #66=LINE('',#13,#42);\n\
+         #67=LINE('',#15,#43);\n\
+         #68=LINE('',#10,#44);\n\
+         #69=LINE('',#11,#45);\n\
+         #70=TRIMMED_CURVE('',#69,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({slant_len})),.T.,.PARAMETER.);\n\
+         #71=LINE('',#12,#46);\n\
+         #72=EDGE_CURVE('',#20,#21,#64,.T.);\n\
+         #73=EDGE_CURVE('',#21,#22,#62,.T.);\n\
+         #74=EDGE_CURVE('',#22,#20,#65,.T.);\n\
+         #75=EDGE_CURVE('',#23,#24,#66,.T.);\n\
+         #76=EDGE_CURVE('',#24,#25,#63,.T.);\n\
+         #77=EDGE_CURVE('',#25,#23,#67,.T.);\n\
+         #78=EDGE_CURVE('',#20,#23,#68,.T.);\n\
+         #79=EDGE_CURVE('',#21,#24,#70,.T.);\n\
+         #80=EDGE_CURVE('',#22,#25,#71,.T.);\n\
+         #81=PLANE('',#52);\n\
+         #82=PLANE('',#51);\n\
+         #83=PLANE('',#53);\n\
+         #84=PLANE('',#54);\n\
+         #85=SURFACE_OF_REVOLUTION('',#70,#55);\n\
+         #100=ORIENTED_EDGE('',*,*,#74,.F.);\n\
+         #101=ORIENTED_EDGE('',*,*,#73,.F.);\n\
+         #102=ORIENTED_EDGE('',*,*,#72,.F.);\n\
+         #103=EDGE_LOOP('',(#100,#101,#102));\n\
+         #104=FACE_OUTER_BOUND('',#103,.T.);\n\
+         #105=ADVANCED_FACE('',(#104),#81,.T.);\n\
+         #110=ORIENTED_EDGE('',*,*,#75,.T.);\n\
+         #111=ORIENTED_EDGE('',*,*,#76,.T.);\n\
+         #112=ORIENTED_EDGE('',*,*,#77,.T.);\n\
+         #113=EDGE_LOOP('',(#110,#111,#112));\n\
+         #114=FACE_OUTER_BOUND('',#113,.T.);\n\
+         #115=ADVANCED_FACE('',(#114),#82,.T.);\n\
+         #120=ORIENTED_EDGE('',*,*,#72,.T.);\n\
+         #121=ORIENTED_EDGE('',*,*,#79,.T.);\n\
+         #122=ORIENTED_EDGE('',*,*,#75,.F.);\n\
+         #123=ORIENTED_EDGE('',*,*,#78,.F.);\n\
+         #124=EDGE_LOOP('',(#120,#121,#122,#123));\n\
+         #125=FACE_OUTER_BOUND('',#124,.T.);\n\
+         #126=ADVANCED_FACE('',(#125),#83,.T.);\n\
+         #130=ORIENTED_EDGE('',*,*,#74,.T.);\n\
+         #131=ORIENTED_EDGE('',*,*,#78,.T.);\n\
+         #132=ORIENTED_EDGE('',*,*,#77,.F.);\n\
+         #133=ORIENTED_EDGE('',*,*,#80,.F.);\n\
+         #134=EDGE_LOOP('',(#130,#131,#132,#133));\n\
+         #135=FACE_OUTER_BOUND('',#134,.T.);\n\
+         #136=ADVANCED_FACE('',(#135),#84,.T.);\n\
+         #140=ORIENTED_EDGE('',*,*,#73,.T.);\n\
+         #141=ORIENTED_EDGE('',*,*,#80,.T.);\n\
+         #142=ORIENTED_EDGE('',*,*,#76,.F.);\n\
+         #143=ORIENTED_EDGE('',*,*,#79,.F.);\n\
+         #144=EDGE_LOOP('',(#140,#141,#142,#143));\n\
+         #145=FACE_OUTER_BOUND('',#144,.T.);\n\
+         #146=ADVANCED_FACE('',(#145),#85,.T.);\n\
+         #150=CLOSED_SHELL('',(#105,#115,#126,#136,#146));\n\
+         #151=MANIFOLD_SOLID_BREP('trimmed_rev_frustum',#150);\n\
+         ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    let rev_path = tmp.path().join("trimmed_rev_frustum.step");
+    fs::write(&rev_path, rev_step).expect("write trimmed_rev_frustum.step");
+    let (body, _) = read_step_with_report(&rev_path).expect("import TRIMMED_CURVE revolution");
+    let (healed, hrep) = heal_body(&body, HealOptions::industrial()).expect("heal revolution");
+    assert_eq!(
+        hrep.post_check.total(),
+        0,
+        "post_check: {:?}",
+        hrep.post_check
+    );
+    validate(&healed).expect("validate revolution");
+    let mesh = tessellate(&healed, healed.tolerance).expect("tessellate revolution");
+    assert!(is_closed(&mesh), "revolution solid must be watertight");
+    let expected_vol = 52.5 * PI;
+    let vol = mass::volume(&healed);
+    let rel = (vol - expected_vol).abs() / expected_vol;
+    assert!(
+        rel <= 1e-4,
+        "TRIMMED_CURVE SURFACE_OF_REVOLUTION volume {vol:.6} vs expected {expected_vol:.6} (rel {rel:.6})"
+    );
+    assert!(
+        healed
+            .surfaces
+            .iter()
+            .any(|s| matches!(s, SurfaceDef::Revolution { .. })),
+        "imported body must retain SurfaceDef::Revolution from TRIMMED_CURVE generator"
+    );
+    let rt_path = tmp.path().join("trimmed_rev_frustum_rt.step");
+    write_step(&rt_path, &healed, Unit::Millimetre).expect("re-export revolution");
+    verify_occt_solid_readback(&rt_path, vol, "trimmed_rev_frustum", 1e-3)
+        .expect("OCCT check on TRIMMED_CURVE SURFACE_OF_REVOLUTION");
 }

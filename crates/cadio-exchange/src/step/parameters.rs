@@ -174,3 +174,95 @@ pub(super) fn torus_band(
         cadio_model::Domain::new(lo, hi, 0., TAU)
     })
 }
+
+/// Infer the parameter domain of a trimmed `Torus` band or partial-turn `Revolution` face from
+/// its boundary loops so mass integrals and tessellation cover only the trimmed patch.
+pub(super) fn face_domain(
+    body: &Body,
+    surface: SurfaceRef,
+    loops: &[Loop],
+    forward: bool,
+) -> Option<cadio_model::Domain> {
+    if let Some(domain) = torus_band(body, surface, loops, forward) {
+        return Some(domain);
+    }
+    revolution_domain(body, surface, loops)
+}
+
+fn revolution_domain(
+    body: &Body,
+    surface: SurfaceRef,
+    loops: &[Loop],
+) -> Option<cadio_model::Domain> {
+    use cadio_kernel::surface_eval::SurfaceEval;
+    use std::f64::consts::{PI, TAU};
+
+    let surf = body.surface(surface)?;
+    let SurfaceDef::Revolution {
+        axis_origin,
+        axis_dir,
+        ..
+    } = surf
+    else {
+        return None;
+    };
+    let [outer] = loops else { return None };
+    let axis = axis_dir.normalized()?;
+
+    let mut prev_u: Option<f64> = None;
+    let mut u_min = f64::INFINITY;
+    let mut u_max = f64::NEG_INFINITY;
+    let mut v_min = f64::INFINITY;
+    let mut v_max = f64::NEG_INFINITY;
+
+    for coedge in &outer.coedges {
+        let edge = body.edge(coedge.edge)?;
+        let curve = body.curve(edge.curve)?;
+        for step in 0..=8 {
+            let s = step as f64 / 8.0;
+            let t = match coedge.sense {
+                Sense::Forward => s,
+                Sense::Reversed => 1.0 - s,
+            };
+            let pt = curve.point_at(t);
+            let proj = surf.closest_point(pt, None, edge.tolerance.linear().max(1e-6))?;
+            let (mut u, v) = (proj.u, proj.v);
+            v_min = v_min.min(v);
+            v_max = v_max.max(v);
+            let rel = pt - *axis_origin;
+            let radial = (rel - axis * rel.dot(axis)).length();
+            if radial > 1e-9 {
+                if let Some(prev) = prev_u {
+                    while u - prev > PI {
+                        u -= TAU;
+                    }
+                    while prev - u > PI {
+                        u += TAU;
+                    }
+                }
+                prev_u = Some(u);
+                u_min = u_min.min(u);
+                u_max = u_max.max(u);
+            }
+        }
+    }
+    if !(u_min.is_finite() && u_max.is_finite() && v_min.is_finite() && v_max.is_finite()) {
+        return None;
+    }
+    let u_span = u_max - u_min;
+    let v_span = v_max - v_min;
+    if u_span <= 1e-6 || u_span >= TAU - 1e-4 || v_span <= 1e-6 {
+        return None;
+    }
+    let shift = if u_min < -1e-9 || u_min >= TAU {
+        -(u_min / TAU).floor() * TAU
+    } else {
+        0.0
+    };
+    Some(cadio_model::Domain::new(
+        u_min + shift,
+        u_max + shift,
+        v_min.clamp(0.0, 1.0),
+        v_max.clamp(0.0, 1.0),
+    ))
+}

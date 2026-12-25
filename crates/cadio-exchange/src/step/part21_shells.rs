@@ -939,7 +939,7 @@ impl Part21 {
                     cone_apex_splits.push((faces.len(), v_apex_id));
                 }
                 faces.push(Face {
-                    domain: parameters::torus_band(&body, surface, &loops, same_sense),
+                    domain: parameters::face_domain(&body, surface, &loops, same_sense),
                     id,
                     surface,
                     sense: if same_sense {

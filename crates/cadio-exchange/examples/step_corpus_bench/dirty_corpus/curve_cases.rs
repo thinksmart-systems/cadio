@@ -31,12 +31,7 @@ pub(super) fn gen_cat06_periodic_seams(
             cat,
             &format!("rotated_cyl_seam_{:02}", idx + 1),
             rotated,
-            DirtyExpectation::RecoverableSolid {
-                expected_vol: Some(PI * r * r * h),
-                vol_tol_rel: 2e-2,
-                expect_pre_open: false,
-                expect_pre_inverted: false,
-            },
+            DirtyExpectation::solid(PI * r * r * h, 2e-2),
         )?;
     }
     // 04..05: Frustum cones with rotated seams
@@ -50,12 +45,7 @@ pub(super) fn gen_cat06_periodic_seams(
             cat,
             &format!("periodic_cone_seam_{:02}", idx + 1),
             raw,
-            DirtyExpectation::RecoverableSolid {
-                expected_vol: Some(expected_v),
-                vol_tol_rel: 2e-2,
-                expect_pre_open: false,
-                expect_pre_inverted: false,
-            },
+            DirtyExpectation::solid(expected_v, 2e-2),
         )?;
     }
     // 06..07: Tori with periodic U & V seams
@@ -67,12 +57,7 @@ pub(super) fn gen_cat06_periodic_seams(
             cat,
             &format!("periodic_torus_seam_{:02}", idx + 1),
             to_step_mm(&t)?,
-            DirtyExpectation::RecoverableSolid {
-                expected_vol: Some(2.0 * PI * PI * maj * min * min),
-                vol_tol_rel: 2e-2,
-                expect_pre_open: false,
-                expect_pre_inverted: false,
-            },
+            DirtyExpectation::solid(2.0 * PI * PI * maj * min * min, 2e-2),
         )?;
     }
     // 08: Self-authored D-lug (`single_solid.step` family with rotated circle ref_dirs & reversed senses)
@@ -84,12 +69,7 @@ pub(super) fn gen_cat06_periodic_seams(
         cat,
         "curved_lug_rotated_arc_seams",
         single_solid,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(2400.0 + 180.0 * PI),
-            vol_tol_rel: 1e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(2400.0 + 180.0 * PI, 1e-2),
     )?;
     // 09: Bored cylindrical sleeve (inner & outer periodic seams!)
     let sleeve = revolve(
@@ -111,12 +91,7 @@ pub(super) fn gen_cat06_periodic_seams(
         cat,
         "dual_periodic_cylinder_sleeve",
         to_step_mm(&sleeve)?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(PI * (64.0 - 16.0) * 12.0),
-            vol_tol_rel: 2e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(PI * (64.0 - 16.0) * 12.0, 2e-2),
     )?;
     // Negative 10: Open cylinder missing top cap (unclosed periodic rim)
     let open_cyl_step = drop_last_face_from_step_shell(&to_step_mm(&cyl_body(5.0, 10.0))?);
@@ -172,12 +147,7 @@ pub(super) fn gen_cat07_units(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> Res
             1.0,
             "#9001=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));",
         )?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(2000.0),
-            vol_tol_rel: 1e-4,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(2000.0, 1e-6),
     )?;
     // 02: SI CENTI
     emit_case(
@@ -192,12 +162,7 @@ pub(super) fn gen_cat07_units(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> Res
             10.0,
             "#9001=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));",
         )?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(2000.0),
-            vol_tol_rel: 1e-4,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(2000.0, 1e-6),
     )?;
     // 03: SI DECI
     emit_case(
@@ -212,12 +177,7 @@ pub(super) fn gen_cat07_units(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> Res
             100.0,
             "#9001=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.DECI.,.METRE.));",
         )?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(2000.0),
-            vol_tol_rel: 1e-4,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(2000.0, 1e-6),
     )?;
     // 04: SI METRE
     emit_case(
@@ -232,12 +192,7 @@ pub(super) fn gen_cat07_units(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> Res
             1000.0,
             "#9001=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));",
         )?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(2000.0),
-            vol_tol_rel: 1e-4,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(2000.0, 1e-6),
     )?;
     // 05: INCH (25.4 mm)
     let inch_vol = 25.4 * 12.7 * 12.7;
@@ -255,12 +210,7 @@ pub(super) fn gen_cat07_units(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> Res
              #9002=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001);\n\
              #9003=(CONVERSION_BASED_UNIT('INCH',#9002)LENGTH_UNIT()NAMED_UNIT(*));",
         )?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(inch_vol),
-            vol_tol_rel: 1e-4,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(inch_vol, 1e-6),
     )?;
     // 06: FOOT direct (304.8 mm)
     let foot_vol = 30.48 * 15.24 * 15.24;
@@ -278,12 +228,7 @@ pub(super) fn gen_cat07_units(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> Res
              #9002=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(304.8),#9001);\n\
              #9003=(CONVERSION_BASED_UNIT('FOOT',#9002)LENGTH_UNIT()NAMED_UNIT(*));",
         )?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(foot_vol),
-            vol_tol_rel: 1e-4,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(foot_vol, 1e-6),
     )?;
     // 07: FOOT chained (12 * INCH -> 25.4 * MM)
     emit_case(
@@ -302,12 +247,7 @@ pub(super) fn gen_cat07_units(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> Res
              #9004=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(12.0),#9003);\n\
              #9005=(CONVERSION_BASED_UNIT('FOOT',#9004)LENGTH_UNIT()NAMED_UNIT(*));",
         )?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(foot_vol),
-            vol_tol_rel: 1e-4,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(foot_vol, 1e-6),
     )?;
     // 08: MIL chained (0.001 * INCH -> 25.4 * MM = 0.0254 mm)
     emit_case(
@@ -326,12 +266,7 @@ pub(super) fn gen_cat07_units(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> Res
              #9004=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.001),#9003);\n\
              #9005=(CONVERSION_BASED_UNIT('MIL',#9004)LENGTH_UNIT()NAMED_UNIT(*));",
         )?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(inch_vol),
-            vol_tol_rel: 1e-4,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(inch_vol, 1e-6),
     )?;
     // 09: Standalone CONVERSION_BASED_UNIT('DEGREE') alongside INCH length unit
     emit_case(
@@ -351,12 +286,7 @@ pub(super) fn gen_cat07_units(out_dir: &Path, cases: &mut Vec<DirtyCase>) -> Res
              #9005=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#9004);\n\
              #9006=CONVERSION_BASED_UNIT('DEGREE',#9005);",
         )?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(inch_vol),
-            vol_tol_rel: 1e-4,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(inch_vol, 1e-6),
     )?;
     // Negative 10: Zero conversion factor
     emit_case(
@@ -543,12 +473,7 @@ pub(super) fn gen_cat08_basis_curves(
         cat,
         "solid_with_trimmed_curve_edge",
         trimmed_edge_box,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(2000.0),
-            vol_tol_rel: 1e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(2000.0, 1e-2),
     )?;
     // 07: SURFACE_OF_REVOLUTION ring solid
     let rev_cyl = revolve(
@@ -571,12 +496,7 @@ pub(super) fn gen_cat08_basis_curves(
         cat,
         "revolved_ring_solid",
         to_step_mm(&rev_cyl)?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(rev_vol),
-            vol_tol_rel: 2e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(rev_vol, 2e-2),
     )?;
     // 08: SURFACE_OF_LINEAR_EXTRUSION solid (elliptical prism)
     let ell_pts: Vec<Point2> = (0..32)
@@ -599,25 +519,97 @@ pub(super) fn gen_cat08_basis_curves(
         cat,
         "extruded_curved_profile_solid",
         to_step_mm(&ell_prism)?,
-        DirtyExpectation::RecoverableSolid {
-            expected_vol: Some(ell_v),
-            vol_tol_rel: 2e-2,
-            expect_pre_open: false,
-            expect_pre_inverted: false,
-        },
+        DirtyExpectation::solid(ell_v, 2e-2),
     )?;
-    // 09: Solid with TRIMMED_CURVE generator on SURFACE_OF_LINEAR_EXTRUSION in wireframe + surface
-    let trim_gen_wire = format!(
+    // 09: Closed quarter-cylinder solid whose curved face is a SURFACE_OF_LINEAR_EXTRUSION
+    // generated by a TRIMMED_CURVE on a CIRCLE ([0, pi/2], r = 5, h = 10; exact V = 62.5 * pi).
+    let trim_gen_solid = format!(
         "{}#10=CARTESIAN_POINT('',(0.,0.,0.));\n\
-         #11=CARTESIAN_POINT('',(0.,0.,10.));\n\
-         #12=DIRECTION('',(0.,0.,1.));\n\
-         #13=DIRECTION('',(1.,0.,0.));\n\
-         #14=AXIS2_PLACEMENT_3D('',#10,#12,#13);\n\
-         #15=CIRCLE('',#14,5.);\n\
-         #16=TRIMMED_CURVE('',#15,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({FRAC_PI_2})),.T.,.PARAMETER.);\n\
-         #17=VECTOR('',#12,10.);\n\
-         #18=SURFACE_OF_LINEAR_EXTRUSION('',#16,#17);\n\
-         #19=GEOMETRIC_CURVE_SET('',(#16));\n\
+         #11=CARTESIAN_POINT('',(5.,0.,0.));\n\
+         #12=CARTESIAN_POINT('',(0.,5.,0.));\n\
+         #13=CARTESIAN_POINT('',(0.,0.,10.));\n\
+         #14=CARTESIAN_POINT('',(5.,0.,10.));\n\
+         #15=CARTESIAN_POINT('',(0.,5.,10.));\n\
+         #20=VERTEX_POINT('',#10);\n\
+         #21=VERTEX_POINT('',#11);\n\
+         #22=VERTEX_POINT('',#12);\n\
+         #23=VERTEX_POINT('',#13);\n\
+         #24=VERTEX_POINT('',#14);\n\
+         #25=VERTEX_POINT('',#15);\n\
+         #30=DIRECTION('',(1.,0.,0.));\n\
+         #31=DIRECTION('',(0.,1.,0.));\n\
+         #32=DIRECTION('',(0.,0.,1.));\n\
+         #33=DIRECTION('',(-1.,0.,0.));\n\
+         #34=DIRECTION('',(0.,-1.,0.));\n\
+         #35=DIRECTION('',(0.,0.,-1.));\n\
+         #36=VECTOR('',#30,5.);\n\
+         #37=VECTOR('',#34,5.);\n\
+         #38=VECTOR('',#32,10.);\n\
+         #40=AXIS2_PLACEMENT_3D('',#10,#32,#30);\n\
+         #41=AXIS2_PLACEMENT_3D('',#13,#32,#30);\n\
+         #42=AXIS2_PLACEMENT_3D('',#10,#35,#30);\n\
+         #43=AXIS2_PLACEMENT_3D('',#10,#34,#30);\n\
+         #44=AXIS2_PLACEMENT_3D('',#10,#33,#31);\n\
+         #50=CIRCLE('',#40,5.);\n\
+         #51=CIRCLE('',#41,5.);\n\
+         #52=TRIMMED_CURVE('',#50,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({FRAC_PI_2})),.T.,.PARAMETER.);\n\
+         #53=TRIMMED_CURVE('',#51,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({FRAC_PI_2})),.T.,.PARAMETER.);\n\
+         #54=LINE('',#10,#36);\n\
+         #55=LINE('',#12,#37);\n\
+         #56=LINE('',#13,#36);\n\
+         #57=LINE('',#15,#37);\n\
+         #58=LINE('',#10,#38);\n\
+         #59=LINE('',#11,#38);\n\
+         #60=LINE('',#12,#38);\n\
+         #70=EDGE_CURVE('',#20,#21,#54,.T.);\n\
+         #71=EDGE_CURVE('',#21,#22,#52,.T.);\n\
+         #72=EDGE_CURVE('',#22,#20,#55,.T.);\n\
+         #73=EDGE_CURVE('',#23,#24,#56,.T.);\n\
+         #74=EDGE_CURVE('',#24,#25,#53,.T.);\n\
+         #75=EDGE_CURVE('',#25,#23,#57,.T.);\n\
+         #76=EDGE_CURVE('',#20,#23,#58,.T.);\n\
+         #77=EDGE_CURVE('',#21,#24,#59,.T.);\n\
+         #78=EDGE_CURVE('',#22,#25,#60,.T.);\n\
+         #80=PLANE('',#42);\n\
+         #81=PLANE('',#41);\n\
+         #82=PLANE('',#43);\n\
+         #83=PLANE('',#44);\n\
+         #84=SURFACE_OF_LINEAR_EXTRUSION('',#52,#38);\n\
+         #100=ORIENTED_EDGE('',*,*,#72,.F.);\n\
+         #101=ORIENTED_EDGE('',*,*,#71,.F.);\n\
+         #102=ORIENTED_EDGE('',*,*,#70,.F.);\n\
+         #103=EDGE_LOOP('',(#100,#101,#102));\n\
+         #104=FACE_OUTER_BOUND('',#103,.T.);\n\
+         #105=ADVANCED_FACE('',(#104),#80,.T.);\n\
+         #110=ORIENTED_EDGE('',*,*,#73,.T.);\n\
+         #111=ORIENTED_EDGE('',*,*,#74,.T.);\n\
+         #112=ORIENTED_EDGE('',*,*,#75,.T.);\n\
+         #113=EDGE_LOOP('',(#110,#111,#112));\n\
+         #114=FACE_OUTER_BOUND('',#113,.T.);\n\
+         #115=ADVANCED_FACE('',(#114),#81,.T.);\n\
+         #120=ORIENTED_EDGE('',*,*,#70,.T.);\n\
+         #121=ORIENTED_EDGE('',*,*,#77,.T.);\n\
+         #122=ORIENTED_EDGE('',*,*,#73,.F.);\n\
+         #123=ORIENTED_EDGE('',*,*,#76,.F.);\n\
+         #124=EDGE_LOOP('',(#120,#121,#122,#123));\n\
+         #125=FACE_OUTER_BOUND('',#124,.T.);\n\
+         #126=ADVANCED_FACE('',(#125),#82,.T.);\n\
+         #130=ORIENTED_EDGE('',*,*,#72,.T.);\n\
+         #131=ORIENTED_EDGE('',*,*,#76,.T.);\n\
+         #132=ORIENTED_EDGE('',*,*,#75,.F.);\n\
+         #133=ORIENTED_EDGE('',*,*,#78,.F.);\n\
+         #134=EDGE_LOOP('',(#130,#131,#132,#133));\n\
+         #135=FACE_OUTER_BOUND('',#134,.T.);\n\
+         #136=ADVANCED_FACE('',(#135),#83,.T.);\n\
+         #140=ORIENTED_EDGE('',*,*,#71,.T.);\n\
+         #141=ORIENTED_EDGE('',*,*,#78,.T.);\n\
+         #142=ORIENTED_EDGE('',*,*,#74,.F.);\n\
+         #143=ORIENTED_EDGE('',*,*,#77,.F.);\n\
+         #144=EDGE_LOOP('',(#140,#141,#142,#143));\n\
+         #145=FACE_OUTER_BOUND('',#144,.T.);\n\
+         #146=ADVANCED_FACE('',(#145),#84,.T.);\n\
+         #150=CLOSED_SHELL('',(#105,#115,#126,#136,#146));\n\
+         #151=MANIFOLD_SOLID_BREP('trimmed_extrusion_wedge',#150);\n\
          ENDSEC;\nEND-ISO-10303-21;\n",
         step_header_mm("trimmed_extrusion_gen")
     );
@@ -626,8 +618,8 @@ pub(super) fn gen_cat08_basis_curves(
         cases,
         cat,
         "trimmed_curve_extrusion_generator",
-        trim_gen_wire,
-        DirtyExpectation::RecoverableWire { min_edges: 1 },
+        trim_gen_solid,
+        DirtyExpectation::solid(62.5 * PI, 1e-4),
     )?;
     // Negative 10: Disconnected COMPOSITE_CURVE with 5.0 mm gap (must refuse!)
     let neg_comp_gap = format!(
