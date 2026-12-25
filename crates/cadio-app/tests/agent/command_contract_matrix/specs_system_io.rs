@@ -976,6 +976,37 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: true,
         },
         ContractSpec {
+            id: "doc.export_flat_pattern_dxf",
+            seed: WithSheetMetal,
+            undo: FileIoOrLifecycle,
+            valid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "path": c.tmp.path("flat_pattern.dxf").display().to_string()
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "id": "missing",
+                    "path": c.tmp.path("bad_flat_pattern.dxf").display().to_string()
+                })
+            },
+            expect_result_keys: &[
+                "id",
+                "path",
+                "flat_width_mm",
+                "flat_height_mm",
+                "bend_count",
+                "relief_count",
+                "layers",
+                "bytes",
+            ],
+            result_check: Some(|r| {
+                r["bend_count"] == json!(1) && r["bytes"].as_u64().unwrap_or(0) > 100
+            }),
+            needs_allow_paths: true,
+        },
+        ContractSpec {
             id: "doc.export_svg",
             seed: ExtrudedBox,
             undo: FileIoOrLifecycle,

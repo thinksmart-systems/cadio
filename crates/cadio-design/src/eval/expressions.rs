@@ -785,6 +785,39 @@ impl EvalCtx<'_> {
             "WeldKind::Seam" | "cadio_design::WeldKind::Seam" | "cadio_model::WeldKind::Seam" => {
                 return Ok(Value::WeldKind(cadio_model::WeldKind::Seam));
             }
+            "ReliefKind::Rectangular"
+            | "CornerReliefKind::Rectangular"
+            | "cadio_design::ReliefKind::Rectangular"
+            | "cadio_design::CornerReliefKind::Rectangular"
+            | "cadio_model::CornerReliefKind::Rectangular" => {
+                return Ok(Value::ReliefKind(
+                    cadio_model::CornerReliefKind::Rectangular,
+                ));
+            }
+            "ReliefKind::Obround"
+            | "CornerReliefKind::Obround"
+            | "cadio_design::ReliefKind::Obround"
+            | "cadio_design::CornerReliefKind::Obround"
+            | "cadio_model::CornerReliefKind::Obround" => {
+                return Ok(Value::ReliefKind(cadio_model::CornerReliefKind::Obround));
+            }
+            "ReliefKind::Tear"
+            | "CornerReliefKind::Tear"
+            | "cadio_design::ReliefKind::Tear"
+            | "cadio_design::CornerReliefKind::Tear"
+            | "cadio_model::CornerReliefKind::Tear" => {
+                return Ok(Value::ReliefKind(cadio_model::CornerReliefKind::Tear));
+            }
+            "BendDirection::Up"
+            | "cadio_design::BendDirection::Up"
+            | "cadio_model::BendDirection::Up" => {
+                return Ok(Value::BendDirection(cadio_model::BendDirection::Up));
+            }
+            "BendDirection::Down"
+            | "cadio_design::BendDirection::Down"
+            | "cadio_model::BendDirection::Down" => {
+                return Ok(Value::BendDirection(cadio_model::BendDirection::Down));
+            }
             _ => {}
         }
         if let Some(ident) = p.path.get_ident() {

@@ -344,6 +344,43 @@ impl Part {
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
+    pub(crate) fn push_raw_feature(
+        mut self,
+        id: &str,
+        command: &str,
+        params: Value,
+        target: Option<String>,
+        at: SourceLocation,
+    ) -> Result<Self, FeatureError> {
+        let identity = FeatureId::new(self.name.clone(), id).map_err(|reason| {
+            FeatureError::Duplicate(Box::new(Duplicate {
+                part: self.name.clone(),
+                feature: id.to_owned(),
+                first: None,
+                second: Some(at.clone()),
+                reason,
+            }))
+        })?;
+        if let Some(first) = self.features.iter().find(|feature| feature.id == identity) {
+            return Err(FeatureError::Duplicate(Box::new(Duplicate {
+                part: self.name.clone(),
+                feature: id.to_owned(),
+                first: Some(first.at.clone()),
+                second: Some(at),
+                reason: String::from("an id is unique within its part"),
+            })));
+        }
+        self.features.push(Feature {
+            id: identity,
+            command: command.to_owned(),
+            params,
+            at,
+            target,
+            beside: None,
+        });
+        Ok(self)
+    }
+
     pub(crate) fn has_datum_plane(&self, name: &str) -> bool {
         self.features.iter().any(|feature| {
             feature.command == DATUM_PLANE

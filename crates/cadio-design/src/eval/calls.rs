@@ -55,6 +55,16 @@ impl EvalCtx<'_> {
                     tracked_anchors: BTreeMap::new(),
                 }))
             }
+            "SheetMetal::base_flange"
+            | "cadio_design::SheetMetal::base_flange"
+            | "cadio_design::sheet_metal::SheetMetal::base_flange" => {
+                self.eval_sheet_metal_base_flange(&args, &c.args, line, span)
+            }
+            "SheetMetal::base_polygon"
+            | "cadio_design::SheetMetal::base_polygon"
+            | "cadio_design::sheet_metal::SheetMetal::base_polygon" => {
+                self.eval_sheet_metal_base_polygon(&args, &c.args, line, span)
+            }
             "faces" | "cadio_design::faces" | "cadio_design::selector::faces" => {
                 check_arity(&fn_name, &args, 0, span, self.source)?;
                 Ok(Value::FaceQuery(TrackedFaceQuery::new(faces())))

@@ -310,6 +310,7 @@ fn the_scoped_commands_are_the_reviewed_ones() {
         "doc.export_3mf",
         "doc.export_drawing_sheet",
         "doc.export_dxf",
+        "doc.export_flat_pattern_dxf",
         "doc.export_svg",
         "doc.export_pdf",
         "doc.export_gltf",

@@ -8,7 +8,7 @@ than quietly rotting.
 ## What you are talking to
 
 A running window, or a session of the bridge's own. Either way the verbs are the same registry, and
-`tools/list` is that registry — **286 tools**, each with the parameter schema it was declared with. A
+`tools/list` is that registry — **291 tools**, each with the parameter schema it was declared with. A
 refusal comes back as a value with its `kind` and the sentence a person would read, and the document
 does not move.
 

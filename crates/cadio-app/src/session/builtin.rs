@@ -17,6 +17,7 @@ mod patch;
 mod primitives;
 mod review;
 mod review_sheet;
+mod sheet_metal;
 mod sketch;
 mod sketch_edit;
 mod sketch_pointer;
@@ -167,6 +168,7 @@ pub fn builtin() -> Vec<Command> {
     modeling::operations(&mut commands);
     custom_features::custom_features(&mut commands);
     weldment::commands(&mut commands);
+    sheet_metal::commands(&mut commands);
     document::history(&mut commands);
     commands
 }

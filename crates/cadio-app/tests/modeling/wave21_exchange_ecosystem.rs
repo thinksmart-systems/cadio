@@ -132,6 +132,7 @@ fn wave21_scoped_commands_schemas_and_channel_path_policy() {
         "doc.export_3mf",
         "doc.export_drawing_sheet",
         "doc.export_dxf",
+        "doc.export_flat_pattern_dxf",
         "doc.export_svg",
         "doc.export_pdf",
         "doc.export_gltf",
