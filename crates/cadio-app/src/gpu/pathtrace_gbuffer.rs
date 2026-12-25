@@ -24,11 +24,16 @@ pub(super) struct PtUniforms {
     pub prev_cam_forward: [f32; 4],
 }
 
+use super::pathtrace_instancing::GpuInstance;
+
 /// Raster target bundle and pipeline for the primary G-buffer.
 pub(super) struct PrimaryGBuffer {
     pipeline: wgpu::RenderPipeline,
     pipeline_geom: wgpu::RenderPipeline,
+    pipeline_instanced: wgpu::RenderPipeline,
+    pipeline_geom_instanced: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
+    bgl_instanced: wgpu::BindGroupLayout,
     _pos: wgpu::Texture,
     pos_view: wgpu::TextureView,
     _norm_mat: wgpu::Texture,
@@ -80,9 +85,59 @@ impl PrimaryGBuffer {
                 },
             ],
         });
+        let bgl_instanced = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cadio rt gbuffer instanced bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cadio rt gbuffer layout"),
             bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let layout_instanced = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cadio rt gbuffer instanced layout"),
+            bind_group_layouts: &[Some(&bgl_instanced)],
             immediate_size: 0,
         });
         let target = || wgpu::ColorTargetState {
@@ -91,19 +146,23 @@ impl PrimaryGBuffer {
             write_mask: wgpu::ColorWrites::ALL,
         };
         let make_pipeline =
-            |label: &str, entry: &str, targets: &[Option<wgpu::ColorTargetState>]| {
+            |label: &str,
+             pipe_layout: &wgpu::PipelineLayout,
+             vs_entry: &str,
+             fs_entry: &str,
+             targets: &[Option<wgpu::ColorTargetState>]| {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some(label),
-                    layout: Some(&layout),
+                    layout: Some(pipe_layout),
                     vertex: wgpu::VertexState {
                         module: &shader,
-                        entry_point: Some("vs_main"),
+                        entry_point: Some(vs_entry),
                         buffers: &[],
                         compilation_options: Default::default(),
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &shader,
-                        entry_point: Some(entry),
+                        entry_point: Some(fs_entry),
                         compilation_options: Default::default(),
                         targets,
                     }),
@@ -126,11 +185,29 @@ impl PrimaryGBuffer {
             };
         let pipeline = make_pipeline(
             "cadio rt gbuffer pipeline",
+            &layout,
+            "vs_main",
             "fs_main",
             &[Some(target()), Some(target())],
         );
         let pipeline_geom = make_pipeline(
             "cadio rt gbuffer geom pipeline",
+            &layout,
+            "vs_main",
+            "fs_geom",
+            &[Some(target())],
+        );
+        let pipeline_instanced = make_pipeline(
+            "cadio rt gbuffer instanced pipeline",
+            &layout_instanced,
+            "vs_main_instanced",
+            "fs_main",
+            &[Some(target()), Some(target())],
+        );
+        let pipeline_geom_instanced = make_pipeline(
+            "cadio rt gbuffer geom instanced pipeline",
+            &layout_instanced,
+            "vs_main_instanced",
             "fs_geom",
             &[Some(target())],
         );
@@ -172,7 +249,10 @@ impl PrimaryGBuffer {
         Self {
             pipeline,
             pipeline_geom,
+            pipeline_instanced,
+            pipeline_geom_instanced,
             bgl,
+            bgl_instanced,
             _pos: pos,
             pos_view,
             _norm_mat: norm_mat,
@@ -288,6 +368,122 @@ impl PrimaryGBuffer {
                 pass.set_pipeline(&self.pipeline_geom);
                 pass.set_bind_group(0, &bind_group, &[]);
                 pass.draw(0..triangle_count * 3, 0..1);
+            }
+        }
+    }
+
+    /// Rasterize two-level instanced definitions (`tri_geom`/`tri_shade` + `instances`) into the
+    /// primary G-buffer targets without flattening world-space geometry on the CPU.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_instanced(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pt_uniforms: &wgpu::Buffer,
+        tri_geom: &wgpu::Buffer,
+        tri_shade: &wgpu::Buffer,
+        instances_buf: &wgpu::Buffer,
+        cpu_instances: &[GpuInstance],
+    ) {
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cadio rt gbuffer instanced bg"),
+            layout: &self.bgl_instanced,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: pt_uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: tri_geom.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: tri_shade.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: instances_buf.as_entire_binding(),
+                },
+            ],
+        });
+        let clear = wgpu::Operations {
+            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            store: wgpu::StoreOp::Store,
+        };
+        let clear_depth = wgpu::Operations {
+            load: wgpu::LoadOp::Clear(1.0),
+            store: wgpu::StoreOp::Store,
+        };
+        // Batch consecutive instances sharing the same triangle count to minimize draw calls.
+        let draw_batches = |pass: &mut wgpu::RenderPass<'_>| {
+            let mut idx = 0usize;
+            while idx < cpu_instances.len() {
+                let tri_count = cpu_instances[idx].tri_count;
+                let mut end = idx + 1;
+                while end < cpu_instances.len() && cpu_instances[end].tri_count == tri_count {
+                    end += 1;
+                }
+                if tri_count > 0 {
+                    pass.draw(0..tri_count * 3, idx as u32..end as u32);
+                }
+                idx = end;
+            }
+        };
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cadio rt gbuffer instanced pos+norm"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &self.pos_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: clear,
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &self.norm_mat_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: clear,
+                    }),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(clear_depth),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if !cpu_instances.is_empty() {
+                pass.set_pipeline(&self.pipeline_instanced);
+                pass.set_bind_group(0, &bind_group, &[]);
+                draw_batches(&mut pass);
+            }
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cadio rt gbuffer instanced geom"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.geom_n_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: clear,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(clear_depth),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if !cpu_instances.is_empty() {
+                pass.set_pipeline(&self.pipeline_geom_instanced);
+                pass.set_bind_group(0, &bind_group, &[]);
+                draw_batches(&mut pass);
             }
         }
     }

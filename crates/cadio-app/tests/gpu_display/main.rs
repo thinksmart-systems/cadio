@@ -28,6 +28,7 @@ mod orbit_perf;
 mod ring_orientation;
 mod stress_heatmap;
 mod studio_rt;
+mod studio_rt_wave3;
 mod surface_display_matrix;
 mod transmission;
 mod viewport_craft;

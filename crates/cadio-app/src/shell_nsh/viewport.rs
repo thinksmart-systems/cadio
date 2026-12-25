@@ -39,11 +39,14 @@ use diagnostics::{
     source_tint,
 };
 pub(super) use diagnostics::{displayed_scene, displayed_scene_shared};
+use diagnostics::displayed_scene_with_rt;
 
 struct Geometry {
     key: u64,
     reference: bool,
     scene: Arc<Vec<Arc<SceneEntity>>>,
+    rt_scene: Arc<gpu::pathtrace_instancing::RtScene>,
+    rt_structure_sig: u64,
     ids: Vec<EntityId>,
     id_strings: Vec<String>,
 }
@@ -72,6 +75,7 @@ struct Snapshot {
     paint_revision: u64,
     epoch: u64,
     rt_scene_rev: u64,
+    rt_material_rev: u64,
     geometry: Arc<Geometry>,
     view: CameraView,
     highlights: Vec<gpu::Highlight>,
@@ -113,7 +117,8 @@ impl Snapshot {
             })
             .map(|s| s.geometry.clone())
             .unwrap_or_else(|| {
-                let scene = displayed_scene_shared(wb);
+                let (scene, rt_scene) = displayed_scene_with_rt(wb);
+                let rt_structure_sig = rt_scene.structure_signature();
                 let ids: Vec<EntityId> = scene
                     .iter()
                     .filter(|e| gpu::drawn(e))
@@ -124,6 +129,8 @@ impl Snapshot {
                     key,
                     reference,
                     scene,
+                    rt_scene,
+                    rt_structure_sig,
                     ids,
                     id_strings,
                 })
@@ -250,16 +257,22 @@ impl Snapshot {
         };
         let unit_scale_mm = session.unit().millimetres_per_unit() as f32;
         let render_mode = v.render_mode();
+        let rt_material_changed = old.is_some_and(|s| {
+            s.display != v.display()
+                || s.material != v.material()
+                || s.material_override != material_override
+                || materials_changed
+                || packs_changed
+                || s.dark != dark
+                || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits()
+        });
+        let rt_material_rev = old.map_or(1, |s| {
+            s.rt_material_rev
+                .wrapping_add(u64::from(rt_material_changed))
+        });
         let rt_scene_rev = old.map_or(1, |s| {
             s.rt_scene_rev.wrapping_add(u64::from(
-                !Arc::ptr_eq(&s.geometry, &geometry)
-                    || s.display != v.display()
-                    || s.material != v.material()
-                    || s.material_override != material_override
-                    || materials_changed
-                    || packs_changed
-                    || s.dark != dark
-                    || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits(),
+                !Arc::ptr_eq(&s.geometry, &geometry) || rt_material_changed,
             ))
         });
         let stress_heatmap = v.active_stress_heatmap(session.revision()).cloned();
@@ -300,6 +313,7 @@ impl Snapshot {
             stress_heatmap,
             epoch,
             rt_scene_rev,
+            rt_material_rev,
             geometry,
             view,
             highlights,

@@ -14,14 +14,22 @@
 //!   idle (resetting on camera or scene changes and falling back to interactive rasterization
 //!   during active drags), and supports deterministic headless `spp` convergence for `view.capture`.
 
-use super::bvh::{BvhScene, GpuTriGeom, GpuTriShade};
+use super::bvh::BvhScene;
 use super::pathtrace_gbuffer::{PrimaryGBuffer, PtUniforms};
-use super::pathtrace_present::{Rgba8Readback, RtPresenter, RtTargets, read_rgba32f_texture};
+use super::pathtrace_instancing::{
+    HwInstancingStats, InstancedSceneData, InstancedUpdateKind, RtScene,
+};
+use super::pathtrace_present::{
+    CameraSignature, DenoiseUniforms, GpuBvhBuffers, Rgba8Readback, RtPresenter, RtTargets,
+    SvgfStyleSignature, TonemapUniforms, build_pt_uniforms, encode_atrous_denoise_passes,
+    encode_tonemap_pass, read_rgba32f_texture,
+};
+use super::pathtrace_restir::{RestirDiPipeline, create_fallback_direct_view};
 use super::pathtrace_svgf::{
     CameraProjectionBasis, SvgfPipeline, storage_ro_entry, storage_tex_entry,
     unfilterable_tex_entry, uniform_entry,
 };
-use super::{pathtrace_hw, pathtrace_oidn, pathtrace_unet, shared_device, srgb_byte_to_linear};
+use super::{pathtrace_hw, pathtrace_oidn, pathtrace_unet, shared_device};
 use crate::session::{Capture, CaptureStyle};
 use std::sync::Arc;
 use wgpu::util::DeviceExt as _;
@@ -79,107 +87,15 @@ pub enum ProgressiveStep {
     Accumulated { sample_count: u32 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SvgfStyleSignature {
-    ortho: bool,
-    z_up: bool,
-    clip_plane: [u32; 4],
-    ground_shadow: bool,
-    dark_theme: Option<bool>,
-    background: [u8; 3],
+struct PendingSwSource {
+    rt_scene: Arc<RtScene>,
+    camera: cadio_viewer::CameraState,
+    viewport: cadio_viewer::Viewport,
+    style: CaptureStyle,
 }
 
-impl SvgfStyleSignature {
-    fn from_state(
-        camera: &cadio_viewer::CameraState,
-        background: [u8; 3],
-        style: &CaptureStyle,
-    ) -> Self {
-        Self {
-            ortho: camera.projection() == cadio_viewer::Projection::Orthographic,
-            z_up: camera.z_up(),
-            clip_plane: style.section_plane.map(f32::to_bits),
-            ground_shadow: style.ground_shadow,
-            dark_theme: style.dark_theme,
-            background,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CameraSignature {
-    target: [u32; 3],
-    distance: u32,
-    yaw: u32,
-    pitch: u32,
-    ortho: bool,
-    z_up: bool,
-    clip_plane: [u32; 4],
-    ground_shadow: bool,
-    dark_theme: Option<bool>,
-    background: [u8; 3],
-}
-
-impl CameraSignature {
-    fn from_state(
-        camera: &cadio_viewer::CameraState,
-        background: [u8; 3],
-        style: &CaptureStyle,
-    ) -> Self {
-        let t = camera.target();
-        Self {
-            target: [t.x.to_bits(), t.y.to_bits(), t.z.to_bits()],
-            distance: camera.distance().to_bits(),
-            yaw: camera.yaw().to_bits(),
-            pitch: camera.pitch().to_bits(),
-            ortho: camera.projection() == cadio_viewer::Projection::Orthographic,
-            z_up: camera.z_up(),
-            clip_plane: style.section_plane.map(f32::to_bits),
-            ground_shadow: style.ground_shadow,
-            dark_theme: style.dark_theme,
-            background,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-struct DenoiseUniforms {
-    width: u32,
-    height: u32,
-    step_size: i32,
-    demodulate_input: u32,
-    sigma_color: f32,
-    sigma_normal: f32,
-    sigma_depth: f32,
-    remodulate_output: u32,
-}
-
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-struct TonemapUniforms {
-    width: u32,
-    height: u32,
-    _pad0: u32,
-    _pad1: u32,
-    exposure: f32,
-    _pad2: f32,
-    _pad3: f32,
-    _pad4: f32,
-}
-
-struct GpuBvhBuffers {
-    nodes: wgpu::Buffer,
-    tri_geom: wgpu::Buffer,
-    tri_shade: wgpu::Buffer,
-    materials: wgpu::Buffer,
-    bounds_min: [f32; 3],
-    bounds_max: [f32; 3],
-    triangle_count: u32,
-    has_transmissive: bool,
-}
-
-/// Progressive Studio RT GPU path tracer with A-Trous denoiser and ACES tonemapping.
+/// Progressive Studio RT GPU path tracer with two-level TLAS/BLAS instancing, ReSTIR DI,
+/// SVGF temporal denoising, A-Trous filtering, and ACES tonemapping.
 pub struct StudioPathTracer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -197,11 +113,18 @@ pub struct StudioPathTracer {
     targets: RtTargets,
     gbuffer: PrimaryGBuffer,
     svgf: SvgfPipeline,
+    restir: Option<RestirDiPipeline>,
+    _fallback_direct_tex: wgpu::Texture,
+    fallback_direct_view: wgpu::TextureView,
     gbuffer_dirty: bool,
     use_gbuffer: bool,
     interactive_svgf: bool,
+    restir_di: bool,
     bvh: Option<GpuBvhBuffers>,
     hw_scene: Option<pathtrace_hw::HardwareScene>,
+    pending_sw_source: Option<PendingSwSource>,
+    cumulative_blas_builds: u64,
+    cumulative_tlas_updates: u64,
     width: u32,
     height: u32,
     accum_index: usize,
@@ -355,6 +278,13 @@ impl StudioPathTracer {
         let targets = RtTargets::new(&device, width, height);
         let gbuffer = PrimaryGBuffer::new(&device, width, height);
         let svgf = SvgfPipeline::new(&device, width, height);
+        let restir = if trace_hw.is_some() {
+            RestirDiPipeline::new(&device, width, height)
+        } else {
+            None
+        };
+        let (fallback_direct_tex, fallback_direct_view) =
+            create_fallback_direct_view(&device, &queue);
 
         Self {
             device,
@@ -373,11 +303,18 @@ impl StudioPathTracer {
             targets,
             gbuffer,
             svgf,
+            restir,
+            _fallback_direct_tex: fallback_direct_tex,
+            fallback_direct_view,
             gbuffer_dirty: true,
             use_gbuffer: true,
             interactive_svgf: true,
+            restir_di: true,
             bvh: None,
             hw_scene: None,
+            pending_sw_source: None,
+            cumulative_blas_builds: 0,
+            cumulative_tlas_updates: 0,
             width,
             height,
             accum_index: 0,
@@ -403,6 +340,9 @@ impl StudioPathTracer {
         self.targets = RtTargets::new(&self.device, width, height);
         self.gbuffer = PrimaryGBuffer::new(&self.device, width, height);
         self.svgf.resize(&self.device, width, height);
+        if let Some(restir) = self.restir.as_mut() {
+            restir.resize(&self.device, width, height);
+        }
         self.readback.clear();
         self.gbuffer_dirty = true;
         self.reset_accumulation();
@@ -413,8 +353,50 @@ impl StudioPathTracer {
         self.interactive_svgf = enabled;
         if !enabled {
             self.svgf.invalidate_history();
+            if let Some(restir) = self.restir.as_mut() {
+                restir.invalidate_history();
+            }
             self.last_svgf_style = None;
         }
+    }
+
+    /// Enable or disable ReSTIR DI direct-lighting reservoir resampling on hardware ray-query passes.
+    pub fn set_restir_di(&mut self, enabled: bool) {
+        if self.restir_di != enabled {
+            self.restir_di = enabled;
+            if let Some(restir) = self.restir.as_mut() {
+                restir.invalidate_history();
+            }
+        }
+    }
+
+    /// Whether ReSTIR DI is enabled and its hardware ray-query pipeline is compiled.
+    pub fn restir_di_enabled(&self) -> bool {
+        self.restir_di && self.restir.is_some()
+    }
+
+    /// Whether the hardware ReSTIR DI compute pipeline compiled cleanly on this device.
+    pub fn restir_pipeline_ready(&self) -> bool {
+        self.restir.is_some()
+    }
+
+    /// Telemetry for the active two-level TLAS/BLAS hardware scene (unique BLASes, instances,
+    /// rebuild counts, and VRAM footprint). Returns `None` on software BVH or empty scenes.
+    pub fn hw_instancing_stats(&self) -> Option<HwInstancingStats> {
+        self.hw_scene
+            .as_ref()
+            .map(pathtrace_hw::HardwareScene::stats)
+    }
+
+    /// Read back the linear HDR `Rgba32Float` accumulation texture (for GPU variance/energy tests).
+    pub fn read_hdr_accum(&self) -> Option<Vec<f32>> {
+        read_rgba32f_texture(
+            &self.device,
+            &self.queue,
+            &self.targets.accum[self.accum_index],
+            self.width,
+            self.height,
+        )
     }
 
     /// Whether interactive SVGF is enabled and backed by a non-CPU hardware ray-query device.
@@ -448,6 +430,9 @@ impl StudioPathTracer {
         self.sample_count = 0;
         self.accum_index = 0;
         self.svgf.invalidate_history();
+        if let Some(restir) = self.restir.as_mut() {
+            restir.invalidate_history();
+        }
         self.last_svgf_style = None;
     }
 
@@ -465,9 +450,29 @@ impl StudioPathTracer {
         let plane = style.section_plane;
         let clip_active = plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2] > 1.0e-8;
         self.trace_hw.is_some()
-            && self.hw_scene.is_some()
-            && self.bvh.as_ref().is_some_and(|bvh| bvh.triangle_count > 0)
+            && self
+                .hw_scene
+                .as_ref()
+                .is_some_and(|hw| hw.unique_triangle_count() > 0)
             && !clip_active
+    }
+
+    fn has_scene(&self) -> bool {
+        self.hw_scene.is_some() || self.bvh.is_some()
+    }
+
+    fn ensure_software_bvh(&mut self) -> bool {
+        if self.bvh.is_some() {
+            return true;
+        }
+        let Some(src) = self.pending_sw_source.as_ref() else {
+            return false;
+        };
+        let data =
+            InstancedSceneData::from_rt_scene(&src.rt_scene, &src.camera, src.viewport, &src.style);
+        let cpu_bvh = data.to_software_bvh();
+        self.upload_sw_bvh(&cpu_bvh);
+        true
     }
 
     fn select_backend(&mut self, style: &CaptureStyle) -> bool {
@@ -485,12 +490,119 @@ impl StudioPathTracer {
         &self.targets.output_view
     }
 
-    /// Whether the uploaded GPU BVH is stale for `scene_generation` (or not yet built).
+    /// Whether the uploaded GPU scene is stale for `scene_generation` (or not yet built).
     pub fn needs_scene_update(&self, scene_generation: u64) -> bool {
-        self.last_scene_generation != Some(scene_generation) || self.bvh.is_none()
+        self.last_scene_generation != Some(scene_generation) || !self.has_scene()
     }
 
-    /// Upload scene BVH buffers when `scene_generation` changes (or on first build).
+    /// Upload or fast-update a two-level per-definition instanced [`RtScene`].
+    ///
+    /// On hardware ray-query devices, when only occurrence transforms changed (`crank_deg` slider,
+    /// `commit_focus_parameter`, Motion playback), skips tessellation, BLAS builds, and CPU BVH
+    /// builds — rebuilding only the TLAS and updating per-instance `cur_to_prev` motion transforms
+    /// while preserving SVGF and ReSTIR temporal history.
+    pub fn update_scene_instanced(
+        &mut self,
+        rt_scene: Arc<RtScene>,
+        camera: &cadio_viewer::CameraState,
+        viewport: cadio_viewer::Viewport,
+        style: &CaptureStyle,
+        scene_generation: u64,
+    ) -> InstancedUpdateKind {
+        if !self.needs_scene_update(scene_generation) {
+            return if self.has_scene() {
+                InstancedUpdateKind::TlasOnly {
+                    moving_instances: 0,
+                }
+            } else {
+                InstancedUpdateKind::Empty
+            };
+        }
+
+        if self.trace_hw.is_some() {
+            if let Some(hw_scene) = self.hw_scene.as_mut()
+                && let Some(moving) =
+                    hw_scene.try_update_tlas_only(&self.device, &self.queue, &rt_scene, style)
+            {
+                self.cumulative_tlas_updates = hw_scene.tlas_update_count();
+                self.bvh = None;
+                self.pending_sw_source = Some(PendingSwSource {
+                    rt_scene,
+                    camera: *camera,
+                    viewport,
+                    style: style.clone(),
+                });
+                self.gbuffer_dirty = true;
+                self.last_scene_generation = Some(scene_generation);
+                self.sample_count = 0;
+                self.accum_index = 0;
+                let _ = self.select_backend(style);
+                return InstancedUpdateKind::TlasOnly {
+                    moving_instances: moving,
+                };
+            }
+
+            let data = InstancedSceneData::from_rt_scene(&rt_scene, camera, viewport, style);
+            if data.instances.is_empty() || data.unique_triangle_count == 0 {
+                let empty_bvh = BvhScene::from_triangles(Vec::new(), data.materials);
+                self.hw_scene = None;
+                self.pending_sw_source = None;
+                self.upload_sw_bvh(&empty_bvh);
+                let _ = self.select_backend(style);
+                self.last_scene_generation = Some(scene_generation);
+                self.reset_accumulation();
+                return InstancedUpdateKind::Empty;
+            }
+            if let Some(hw) = pathtrace_hw::HardwareScene::build(
+                &self.device,
+                &self.queue,
+                &data,
+                self.cumulative_blas_builds,
+                self.cumulative_tlas_updates,
+            ) {
+                self.cumulative_blas_builds = hw.blas_build_count();
+                self.cumulative_tlas_updates = hw.tlas_update_count();
+                self.hw_scene = Some(hw);
+                self.bvh = None;
+                self.pending_sw_source = Some(PendingSwSource {
+                    rt_scene,
+                    camera: *camera,
+                    viewport,
+                    style: style.clone(),
+                });
+                self.gbuffer_dirty = true;
+                let _ = self.select_backend(style);
+                self.last_scene_generation = Some(scene_generation);
+                self.reset_accumulation();
+                return InstancedUpdateKind::FullBuild;
+            }
+            // Hardware acceleration build rejected by driver: fall back to software Compute BVH.
+            let cpu_bvh = data.to_software_bvh();
+            self.hw_scene = None;
+            self.pending_sw_source = None;
+            self.upload_sw_bvh(&cpu_bvh);
+            let _ = self.select_backend(style);
+            self.last_scene_generation = Some(scene_generation);
+            self.reset_accumulation();
+            return InstancedUpdateKind::FullBuild;
+        }
+
+        let data = InstancedSceneData::from_rt_scene(&rt_scene, camera, viewport, style);
+        let cpu_bvh = data.to_software_bvh();
+        self.hw_scene = None;
+        self.pending_sw_source = None;
+        self.upload_sw_bvh(&cpu_bvh);
+        let _ = self.select_backend(style);
+        self.last_scene_generation = Some(scene_generation);
+        self.reset_accumulation();
+        if cpu_bvh.triangle_count == 0 {
+            InstancedUpdateKind::Empty
+        } else {
+            InstancedUpdateKind::FullBuild
+        }
+    }
+
+    /// Upload scene buffers when `scene_generation` changes (or on first build).
     pub fn update_scene(
         &mut self,
         scene: &[cadio_viewer::SceneEntity],
@@ -502,14 +614,26 @@ impl StudioPathTracer {
         if !self.needs_scene_update(scene_generation) {
             return;
         }
+        if self.trace_hw.is_some() {
+            let _ = self.update_scene_instanced(
+                Arc::new(RtScene::from_flat(scene)),
+                camera,
+                viewport,
+                style,
+                scene_generation,
+            );
+            return;
+        }
         let cpu_bvh = BvhScene::from_scene(scene, camera, viewport, style);
-        self.upload_bvh(&cpu_bvh);
+        self.hw_scene = None;
+        self.pending_sw_source = None;
+        self.upload_sw_bvh(&cpu_bvh);
         let _ = self.select_backend(style);
         self.last_scene_generation = Some(scene_generation);
         self.reset_accumulation();
     }
 
-    /// Upload scene BVH buffers directly from shared `Arc<SceneEntity>` references without cloning.
+    /// Upload scene buffers directly from shared `Arc<SceneEntity>` references without cloning.
     pub fn update_scene_shared(
         &mut self,
         scene: &[Arc<cadio_viewer::SceneEntity>],
@@ -521,67 +645,27 @@ impl StudioPathTracer {
         if !self.needs_scene_update(scene_generation) {
             return;
         }
+        if self.trace_hw.is_some() {
+            let _ = self.update_scene_instanced(
+                Arc::new(RtScene::from_flat_shared(scene)),
+                camera,
+                viewport,
+                style,
+                scene_generation,
+            );
+            return;
+        }
         let cpu_bvh = BvhScene::from_scene_shared(scene, camera, viewport, style);
-        self.upload_bvh(&cpu_bvh);
+        self.hw_scene = None;
+        self.pending_sw_source = None;
+        self.upload_sw_bvh(&cpu_bvh);
         let _ = self.select_backend(style);
         self.last_scene_generation = Some(scene_generation);
         self.reset_accumulation();
     }
 
-    fn upload_bvh(&mut self, cpu_bvh: &BvhScene) {
-        let mut geom_data: Vec<GpuTriGeom> = Vec::with_capacity(cpu_bvh.triangles.len());
-        let mut shade_data: Vec<GpuTriShade> = Vec::with_capacity(cpu_bvh.triangles.len());
-        for tri in &cpu_bvh.triangles {
-            let (g, s) = tri.split();
-            geom_data.push(g);
-            shade_data.push(s);
-        }
-        let wide_nodes = cpu_bvh.pack_bvh2();
-        let nodes = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cadio rt bvh2 nodes"),
-                contents: bytemuck::cast_slice(&wide_nodes),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-        let tri_geom = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cadio rt tri geom"),
-                contents: bytemuck::cast_slice(&geom_data),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-        let tri_shade = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cadio rt tri shade"),
-                contents: bytemuck::cast_slice(&shade_data),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-        let materials = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cadio rt materials"),
-                contents: bytemuck::cast_slice(&cpu_bvh.materials),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-        let hw_scene = if self.trace_hw.is_some() {
-            pathtrace_hw::build_hardware_scene(&self.device, &self.queue, cpu_bvh)
-        } else {
-            None
-        };
-        let has_transmissive = cpu_bvh.has_transmissive_materials();
-        self.bvh = Some(GpuBvhBuffers {
-            nodes,
-            tri_geom,
-            tri_shade,
-            materials,
-            bounds_min: cpu_bvh.bounds_min,
-            bounds_max: cpu_bvh.bounds_max,
-            triangle_count: cpu_bvh.triangle_count,
-            has_transmissive,
-        });
-        self.hw_scene = hw_scene;
+    fn upload_sw_bvh(&mut self, cpu_bvh: &BvhScene) {
+        self.bvh = Some(GpuBvhBuffers::upload(&self.device, cpu_bvh));
         self.gbuffer_dirty = true;
     }
 
@@ -620,6 +704,9 @@ impl StudioPathTracer {
         }
 
         self.svgf.invalidate_history();
+        if let Some(restir) = self.restir.as_mut() {
+            restir.invalidate_history();
+        }
         self.last_svgf_style = None;
 
         let sig = CameraSignature::from_state(camera, background, style);
@@ -630,26 +717,44 @@ impl StudioPathTracer {
             self.last_camera = Some(sig);
         }
 
-        if self.bvh.is_none() {
+        if !self.has_scene() {
             return ProgressiveStep::InteractiveFallback;
         }
 
+        let use_hw = self.select_backend(style);
+        if !use_hw && !self.ensure_software_bvh() {
+            return ProgressiveStep::InteractiveFallback;
+        }
         let batch = batch_spp.clamp(1, OFFLINE_MAX_BATCH_SPP);
-        let Some((uniforms, _)) =
-            self.build_uniforms(camera, background, style, self.sample_count, batch, false)
-        else {
+        let use_restir = use_hw && batch == 1 && self.restir_di && self.restir.is_some();
+        let Some((uniforms, _)) = self.build_uniforms(
+            camera,
+            background,
+            style,
+            self.sample_count,
+            batch,
+            false,
+            use_hw,
+            use_restir,
+        ) else {
             return ProgressiveStep::InteractiveFallback;
         };
         self.queue
             .write_buffer(&self.pt_uniforms, 0, bytemuck::bytes_of(&uniforms));
 
-        let use_hw = self.select_backend(style);
         LAST_RT_BACKEND.store(
             if use_hw { 2 } else { 1 },
             std::sync::atomic::Ordering::Relaxed,
         );
-        self.encode_gbuffer_if_dirty(encoder);
-        self.encode_trace_pass(encoder, use_hw);
+        let hw_motion = use_hw
+            && self
+                .hw_scene
+                .as_ref()
+                .is_some_and(|hw| hw.has_nonzero_motion());
+        if !use_restir && !hw_motion {
+            self.encode_gbuffer_if_dirty(encoder, use_hw);
+        }
+        self.encode_trace_pass(encoder, use_hw, use_restir, self.sample_count, false);
         self.sample_count = self.sample_count.saturating_add(batch);
         self.encode_denoise_and_tonemap(encoder);
 
@@ -658,8 +763,9 @@ impl StudioPathTracer {
         }
     }
 
-    /// Encode one interactive Studio RT frame with screen-space motion vectors, SVGF temporal
-    /// reprojection, 3x3 spatial variance bootstrapping, variance-guided A-Trous, and tonemapping.
+    /// Encode one interactive Studio RT frame with per-instance motion vectors, ReSTIR DI
+    /// direct-lighting reservoir resampling, SVGF temporal reprojection, 3x3 spatial variance
+    /// bootstrapping, variance-guided A-Trous, and tonemapping.
     pub fn encode_interactive_svgf_batch(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -668,12 +774,15 @@ impl StudioPathTracer {
         style: &CaptureStyle,
         batch_spp: u32,
     ) -> ProgressiveStep {
-        if self.bvh.is_none() {
+        if !self.has_scene() {
             return ProgressiveStep::InteractiveFallback;
         }
         let style_sig = SvgfStyleSignature::from_state(camera, background, style);
         if self.last_svgf_style != Some(style_sig) {
             self.svgf.invalidate_history();
+            if let Some(restir) = self.restir.as_mut() {
+                restir.invalidate_history();
+            }
             self.last_svgf_style = Some(style_sig);
         }
         let cam_sig = CameraSignature::from_state(camera, background, style);
@@ -683,23 +792,34 @@ impl StudioPathTracer {
         }
         self.sample_count = 0;
 
+        let use_hw = self.select_backend(style);
+        if !use_hw && !self.ensure_software_bvh() {
+            return ProgressiveStep::InteractiveFallback;
+        }
         let batch = batch_spp.clamp(1, 4);
         let frame_seed = self.svgf.next_interactive_seed();
-        let Some((uniforms, cur_basis)) =
-            self.build_uniforms(camera, background, style, frame_seed, batch, true)
-        else {
+        let use_restir = use_hw && batch == 1 && self.restir_di && self.restir.is_some();
+        let Some((uniforms, cur_basis)) = self.build_uniforms(
+            camera, background, style, frame_seed, batch, true, use_hw, use_restir,
+        ) else {
             return ProgressiveStep::InteractiveFallback;
         };
         self.queue
             .write_buffer(&self.pt_uniforms, 0, bytemuck::bytes_of(&uniforms));
 
-        let use_hw = self.select_backend(style);
         LAST_RT_BACKEND.store(
             if use_hw { 2 } else { 1 },
             std::sync::atomic::Ordering::Relaxed,
         );
-        self.encode_gbuffer_if_dirty(encoder);
-        self.encode_trace_pass(encoder, use_hw);
+        let hw_motion = use_hw
+            && self
+                .hw_scene
+                .as_ref()
+                .is_some_and(|hw| hw.has_nonzero_motion());
+        if !use_restir && !hw_motion {
+            self.encode_gbuffer_if_dirty(encoder, use_hw);
+        }
+        self.encode_trace_pass(encoder, use_hw, use_restir, frame_seed, true);
         let cur_idx = self.accum_index;
         self.svgf.encode_svgf(
             &self.device,
@@ -855,12 +975,33 @@ impl StudioPathTracer {
         style: &CaptureStyle,
         spp: u32,
     ) -> Option<Vec<u8>> {
+        self.render_spp_instanced(
+            Arc::new(RtScene::from_flat(scene)),
+            camera,
+            background,
+            style,
+            spp,
+        )
+    }
+
+    /// Deterministically render `spp` samples from a two-level instanced [`RtScene`].
+    pub fn render_spp_instanced(
+        &mut self,
+        rt_scene: Arc<RtScene>,
+        camera: &cadio_viewer::CameraState,
+        background: [u8; 3],
+        style: &CaptureStyle,
+        spp: u32,
+    ) -> Option<Vec<u8>> {
         let spp = spp.clamp(1, 512);
         let viewport = cadio_viewer::Viewport::new(self.width as f32, self.height as f32);
-        let cpu_bvh = BvhScene::from_scene(scene, camera, viewport, style);
-        self.upload_bvh(&cpu_bvh);
+        self.last_scene_generation = None;
+        let _ = self.update_scene_instanced(rt_scene, camera, viewport, style, 0);
         self.reset_accumulation();
         let use_hw = self.select_backend(style);
+        if !use_hw && !self.ensure_software_bvh() {
+            return None;
+        }
         LAST_RT_BACKEND.store(
             if use_hw { 2 } else { 1 },
             std::sync::atomic::Ordering::Relaxed,
@@ -871,8 +1012,11 @@ impl StudioPathTracer {
         let mut rendered: u32 = 0;
         while rendered < spp {
             let batch = (spp - rendered).min(max_batch);
-            let (uniforms, _) =
-                self.build_uniforms(camera, background, style, rendered, batch, false)?;
+            let use_restir =
+                use_hw && spp == 1 && batch == 1 && self.restir_di && self.restir.is_some();
+            let (uniforms, _) = self.build_uniforms(
+                camera, background, style, rendered, batch, false, use_hw, use_restir,
+            )?;
             self.queue
                 .write_buffer(&self.pt_uniforms, 0, bytemuck::bytes_of(&uniforms));
             let mut encoder = self
@@ -880,8 +1024,10 @@ impl StudioPathTracer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("cadio rt sample batch"),
                 });
-            self.encode_gbuffer_if_dirty(&mut encoder);
-            self.encode_trace_pass(&mut encoder, use_hw);
+            if !use_restir {
+                self.encode_gbuffer_if_dirty(&mut encoder, use_hw);
+            }
+            self.encode_trace_pass(&mut encoder, use_hw, use_restir, rendered, false);
             self.queue.submit(Some(encoder.finish()));
             rendered += batch;
             self.sample_count = rendered;
@@ -952,6 +1098,7 @@ impl StudioPathTracer {
             .then_some(rgba)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_uniforms(
         &self,
         camera: &cadio_viewer::CameraState,
@@ -960,136 +1107,97 @@ impl StudioPathTracer {
         sample_index: u32,
         samples_per_dispatch: u32,
         fresh_frame: bool,
+        use_hw: bool,
+        use_restir: bool,
     ) -> Option<(PtUniforms, CameraProjectionBasis)> {
-        let viewport = cadio_viewer::Viewport::new(self.width as f32, self.height as f32);
-        let center_ray = camera.ray(
-            cadio_viewer::Point2::new(viewport.width * 0.5, viewport.height * 0.5),
-            viewport,
-        )?;
-        let right_ray = camera.ray(
-            cadio_viewer::Point2::new(viewport.width, viewport.height * 0.5),
-            viewport,
-        )?;
-        let top_ray = camera.ray(
-            cadio_viewer::Point2::new(viewport.width * 0.5, 0.0),
-            viewport,
-        )?;
-
-        let eye = center_ray.0;
-        let forward = center_ray.1.normalize()?;
+        let (bounds_min, bounds_max, tri_count, has_transmissive) = if use_hw {
+            match &self.hw_scene {
+                Some(hw) => (
+                    hw.bounds_min(),
+                    hw.bounds_max(),
+                    hw.unique_triangle_count(),
+                    hw.has_transmissive(),
+                ),
+                None => ([0.0; 3], [0.0; 3], 0, false),
+            }
+        } else {
+            match &self.bvh {
+                Some(bvh) => (
+                    bvh.bounds_min,
+                    bvh.bounds_max,
+                    bvh.triangle_count,
+                    bvh.has_transmissive,
+                ),
+                None => ([0.0; 3], [0.0; 3], 0, false),
+            }
+        };
         let is_ortho = camera.projection() == cadio_viewer::Projection::Orthographic;
-
-        let (right, up, fwd_w, right_w) = if is_ortho {
-            let r_off = right_ray.0 - eye;
-            let u_off = top_ray.0 - eye;
-            let half_w = r_off.length().max(1.0e-5);
-            let half_h = u_off.length().max(1.0e-5);
-            (r_off.normalize()?, u_off.normalize()?, half_h, half_w)
-        } else {
-            let r_raw = right_ray.1 - forward * right_ray.1.dot(forward);
-            let u_raw = top_ray.1 - forward * top_ray.1.dot(forward);
-            let tan_half_fov = (cadio_viewer::FIELD_OF_VIEW_Y * 0.5).tan();
-            let aspect = viewport.width / viewport.height;
-            (r_raw.normalize()?, u_raw.normalize()?, tan_half_fov, aspect)
-        };
-
-        let bg_lin = [
-            srgb_byte_to_linear(background[0]),
-            srgb_byte_to_linear(background[1]),
-            srgb_byte_to_linear(background[2]),
-        ];
-        let dark_theme = style.dark_theme.unwrap_or_else(|| {
-            ((u16::from(background[0]) + u16::from(background[1]) + u16::from(background[2])) / 3)
-                < 128
-        });
-
-        let (bounds_min, bounds_max, tri_count, has_transmissive) = match &self.bvh {
-            Some(bvh) => (
-                bvh.bounds_min,
-                bvh.bounds_max,
-                bvh.triangle_count,
-                bvh.has_transmissive,
-            ),
-            None => ([0.0; 3], [0.0; 3], 0, false),
-        };
-        let center = [
-            (bounds_min[0] + bounds_max[0]) * 0.5,
-            (bounds_min[1] + bounds_max[1]) * 0.5,
-            (bounds_min[2] + bounds_max[2]) * 0.5,
-        ];
-        let dx = bounds_max[0] - bounds_min[0];
-        let dy = bounds_max[1] - bounds_min[1];
-        let dz = bounds_max[2] - bounds_min[2];
-        let scene_radius = ((dx * dx + dy * dy + dz * dz).sqrt() * 0.5).max(0.5);
-        let ground_eps = (scene_radius * 0.002).clamp(1.0e-4, 0.05);
-        let ground_height = if camera.z_up() {
-            bounds_min[2] - ground_eps
-        } else {
-            bounds_min[1] - ground_eps
-        };
-
-        let cur_basis = CameraProjectionBasis::from_basis(
-            [eye.x, eye.y, eye.z],
-            [forward.x, forward.y, forward.z],
-            [right.x, right.y, right.z],
-            [up.x, up.y, up.z],
-            fwd_w,
-            right_w,
-            is_ortho,
+        let prev_cam = self.svgf.prev_camera_uniforms(is_ortho);
+        let hw_motion = use_hw
+            && self
+                .hw_scene
+                .as_ref()
+                .is_some_and(|hw| hw.has_nonzero_motion());
+        build_pt_uniforms(
             self.width,
             self.height,
-        );
-        let (prev_view_proj, prev_cam_eye, prev_cam_forward) =
-            self.svgf.prev_camera_uniforms(is_ortho);
-
-        Some((
-            PtUniforms {
-                cam_eye: [eye.x, eye.y, eye.z, if is_ortho { 1.0 } else { 0.0 }],
-                cam_forward: [forward.x, forward.y, forward.z, fwd_w],
-                cam_right: [right.x, right.y, right.z, right_w],
-                cam_up: [up.x, up.y, up.z, if camera.z_up() { 1.0 } else { 0.0 }],
-                background: [
-                    bg_lin[0],
-                    bg_lin[1],
-                    bg_lin[2],
-                    if dark_theme { 1.0 } else { 0.0 },
-                ],
-                ground_info: [
-                    ground_height,
-                    if style.ground_shadow { 1.0 } else { 0.0 },
-                    scene_radius,
-                    DEFAULT_EXPOSURE,
-                ],
-                scene_center: [center[0], center[1], center[2], 0.0],
-                clip_plane: style.section_plane,
-                dims: [self.width, self.height, sample_index, tri_count],
-                batch_info: [
-                    samples_per_dispatch,
-                    u32::from(self.use_gbuffer),
-                    u32::from(has_transmissive),
-                    u32::from(fresh_frame),
-                ],
-                prev_view_proj,
-                prev_cam_eye,
-                prev_cam_forward,
-            },
-            cur_basis,
-        ))
+            camera,
+            background,
+            style,
+            bounds_min,
+            bounds_max,
+            tri_count,
+            has_transmissive,
+            sample_index,
+            samples_per_dispatch,
+            self.use_gbuffer && !hw_motion,
+            fresh_frame,
+            use_restir,
+            DEFAULT_EXPOSURE,
+            prev_cam,
+        )
     }
 
-    fn encode_trace_pass(&mut self, encoder: &mut wgpu::CommandEncoder, use_hw: bool) {
-        let Some(ref bvh) = self.bvh else {
-            return;
+    fn encode_trace_pass(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        use_hw: bool,
+        use_restir: bool,
+        frame_seed: u32,
+        allow_restir_temporal: bool,
+    ) {
+        if use_hw && let Some(hw_scene) = self.hw_scene.as_mut() {
+            hw_scene.prepare_motion_for_trace(&self.queue);
+        }
+
+        let restir_view = if use_hw && use_restir {
+            if let (Some(restir), Some(hw_scene)) = (self.restir.as_mut(), self.hw_scene.as_ref()) {
+                Some(restir.encode(
+                    &self.device,
+                    &self.queue,
+                    encoder,
+                    &self.pt_uniforms,
+                    hw_scene,
+                    self.svgf.motion_view(),
+                    frame_seed,
+                    allow_restir_temporal,
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
         };
+
         let read_idx = self.accum_index;
         let write_idx = 1 - self.accum_index;
 
-        let mut entries = Vec::with_capacity(10);
+        let mut entries = Vec::with_capacity(16);
         entries.push(wgpu::BindGroupEntry {
             binding: 0,
             resource: self.pt_uniforms.as_entire_binding(),
         });
-        let (layout, pipeline) = if use_hw {
+        let (layout, pipeline, materials_buf, tri_shade_buf) = if use_hw {
             let (Some(hw_trace), Some(hw_scene)) = (&self.trace_hw, &self.hw_scene) else {
                 return;
             };
@@ -1097,21 +1205,44 @@ impl StudioPathTracer {
                 binding: 1,
                 resource: wgpu::BindingResource::AccelerationStructure(hw_scene.tlas()),
             });
-            (&hw_trace.bgl, &hw_trace.pipeline)
+            entries.push(wgpu::BindGroupEntry {
+                binding: 2,
+                resource: hw_scene.instances_buf().as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::TextureView(
+                    restir_view.unwrap_or(&self.fallback_direct_view),
+                ),
+            });
+            (
+                &hw_trace.bgl,
+                &hw_trace.pipeline,
+                hw_scene.materials(),
+                hw_scene.tri_shade(),
+            )
         } else {
+            let Some(ref bvh) = self.bvh else {
+                return;
+            };
             entries.push(wgpu::BindGroupEntry {
                 binding: 1,
                 resource: bvh.nodes.as_entire_binding(),
             });
-            (&self.trace_bgl, &self.trace_pipeline)
+            entries.push(wgpu::BindGroupEntry {
+                binding: 2,
+                resource: bvh.tri_geom.as_entire_binding(),
+            });
+            (
+                &self.trace_bgl,
+                &self.trace_pipeline,
+                &bvh.materials,
+                &bvh.tri_shade,
+            )
         };
         entries.push(wgpu::BindGroupEntry {
-            binding: 2,
-            resource: bvh.tri_geom.as_entire_binding(),
-        });
-        entries.push(wgpu::BindGroupEntry {
             binding: 3,
-            resource: bvh.materials.as_entire_binding(),
+            resource: materials_buf.as_entire_binding(),
         });
         let texture_entries = [
             (4u32, &self.targets.accum_views[read_idx]),
@@ -1141,7 +1272,7 @@ impl StudioPathTracer {
         });
         entries.push(wgpu::BindGroupEntry {
             binding: 18,
-            resource: bvh.tri_shade.as_entire_binding(),
+            resource: tri_shade_buf.as_entire_binding(),
         });
         entries.push(wgpu::BindGroupEntry {
             binding: 19,
@@ -1173,21 +1304,36 @@ impl StudioPathTracer {
         self.accum_index = write_idx;
     }
 
-    fn encode_gbuffer_if_dirty(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    fn encode_gbuffer_if_dirty(&mut self, encoder: &mut wgpu::CommandEncoder, use_hw: bool) {
         if !self.gbuffer_dirty || !self.use_gbuffer {
             return;
         }
-        let Some(ref bvh) = self.bvh else {
-            return;
-        };
-        self.gbuffer.render(
-            &self.device,
-            encoder,
-            &self.pt_uniforms,
-            &bvh.tri_geom,
-            &bvh.tri_shade,
-            bvh.triangle_count,
-        );
+        if use_hw {
+            let Some(ref hw) = self.hw_scene else {
+                return;
+            };
+            self.gbuffer.render_instanced(
+                &self.device,
+                encoder,
+                &self.pt_uniforms,
+                hw.tri_geom(),
+                hw.tri_shade(),
+                hw.instances_buf(),
+                hw.cpu_instances(),
+            );
+        } else {
+            let Some(ref bvh) = self.bvh else {
+                return;
+            };
+            self.gbuffer.render(
+                &self.device,
+                encoder,
+                &self.pt_uniforms,
+                &bvh.tri_geom,
+                &bvh.tri_shade,
+                bvh.triangle_count,
+            );
+        }
         self.gbuffer_dirty = false;
     }
 
@@ -1218,142 +1364,34 @@ impl StudioPathTracer {
     }
 
     fn encode_atrous_denoise(&self, encoder: &mut wgpu::CommandEncoder) {
-        let wg_x = self.width.div_ceil(WORKGROUP_SIZE);
-        let wg_y = self.height.div_ceil(WORKGROUP_SIZE);
-        let spp = self.sample_count.max(1);
-
-        // Adaptive 3-pass edge-preserving A-Trous denoiser (steps 1, 2, 4), working in
-        // albedo-demodulated radiance space so albedo detail is preserved. sigma_color widens at
-        // low spp to filter Monte Carlo specular variance, while the smooth-normal and depth
-        // edge stoppers keep geometric silhouettes razor sharp even through 128 spp micro-noise.
-        let sigma_color = (0.34 / (1.0 + (spp as f32).sqrt() * 0.10)).clamp(0.14, 0.28);
-        let configs = [
-            (1i32, sigma_color, 0.10f32, 0.025f32, 1u32, 0u32),
-            (2i32, sigma_color * 0.88, 0.10f32, 0.025f32, 0u32, 0u32),
-            (4i32, sigma_color * 0.76, 0.10f32, 0.025f32, 0u32, 1u32),
-        ];
-        for (i, &(step, sig_col, sigma_normal, sigma_depth, demod, remod)) in
-            configs.iter().enumerate()
-        {
-            let dn = DenoiseUniforms {
-                width: self.width,
-                height: self.height,
-                step_size: step,
-                demodulate_input: demod,
-                sigma_color: sig_col,
-                sigma_normal,
-                sigma_depth,
-                remodulate_output: remod,
-            };
-            self.queue
-                .write_buffer(&self.denoise_uniforms[i], 0, bytemuck::bytes_of(&dn));
-        }
-        let src_views = [
-            &self.targets.accum_views[self.accum_index],
-            &self.targets.denoise_views[0],
-            &self.targets.denoise_views[1],
-        ];
-        let dst_views = [
-            &self.targets.denoise_views[0],
-            &self.targets.denoise_views[1],
-            &self.targets.denoise_views[0],
-        ];
-        for i in 0..3 {
-            self.encode_atrous_pass(encoder, src_views[i], dst_views[i], i, wg_x, wg_y);
-        }
+        encode_atrous_denoise_passes(
+            &self.device,
+            &self.queue,
+            encoder,
+            &self.atrous_bgl,
+            &self.atrous_pipeline,
+            &self.denoise_uniforms,
+            &self.targets,
+            self.accum_index,
+            self.width,
+            self.height,
+            self.sample_count,
+        );
     }
 
     fn encode_tonemap(&self, encoder: &mut wgpu::CommandEncoder) {
-        let wg_x = self.width.div_ceil(WORKGROUP_SIZE);
-        let wg_y = self.height.div_ceil(WORKGROUP_SIZE);
-        let tm = TonemapUniforms {
-            width: self.width,
-            height: self.height,
-            _pad0: 0,
-            _pad1: 0,
-            exposure: DEFAULT_EXPOSURE,
-            _pad2: 0.0,
-            _pad3: 0.0,
-            _pad4: 0.0,
-        };
-        self.queue
-            .write_buffer(&self.tonemap_uniforms, 0, bytemuck::bytes_of(&tm));
-
-        // ACES Filmic tonemap: denoise output -> output (rgba8unorm)
-        let hdr_view: &wgpu::TextureView = &self.targets.denoise_views[0];
-        let tm_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cadio rt tonemap bg"),
-            layout: &self.tonemap_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 20,
-                    resource: self.tonemap_uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 21,
-                    resource: wgpu::BindingResource::TextureView(hdr_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 22,
-                    resource: wgpu::BindingResource::TextureView(&self.targets.output_view),
-                },
-            ],
-        });
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("cadio rt tonemap pass"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&self.tonemap_pipeline);
-        pass.set_bind_group(0, &tm_bg, &[]);
-        pass.dispatch_workgroups(wg_x, wg_y, 1);
-    }
-
-    fn encode_atrous_pass(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        src_view: &wgpu::TextureView,
-        dst_view: &wgpu::TextureView,
-        uniform_idx: usize,
-        wg_x: u32,
-        wg_y: u32,
-    ) {
-        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cadio rt atrous bg"),
-            layout: &self.atrous_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: self.denoise_uniforms[uniform_idx].as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 11,
-                    resource: wgpu::BindingResource::TextureView(src_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 12,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.targets.guide_views[self.accum_index],
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 13,
-                    resource: wgpu::BindingResource::TextureView(dst_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 14,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.targets.albedo_views[self.accum_index],
-                    ),
-                },
-            ],
-        });
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("cadio rt atrous pass"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&self.atrous_pipeline);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.dispatch_workgroups(wg_x, wg_y, 1);
+        encode_tonemap_pass(
+            &self.device,
+            &self.queue,
+            encoder,
+            &self.tonemap_bgl,
+            &self.tonemap_pipeline,
+            &self.tonemap_uniforms,
+            &self.targets,
+            self.width,
+            self.height,
+            DEFAULT_EXPOSURE,
+        );
     }
 }
 

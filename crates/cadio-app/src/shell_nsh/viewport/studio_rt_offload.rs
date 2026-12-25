@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cadio_viewer::{CameraState, RenderMode, SceneEntity, Viewport};
+use cadio_viewer::{CameraState, RenderMode, Viewport};
 use nsh_gpu::GpuWaker;
 
 use super::{
@@ -28,6 +28,7 @@ use crate::{
     gpu::{
         self,
         pathtrace::{ProgressiveStep, StudioPathTracer},
+        pathtrace_instancing::{InstancedUpdateKind, RtScene},
         pathtrace_present::RtPresenter,
     },
     session::{CaptureStyle, DisplayStyle, LoadedPbrPack, MaterialPreset},
@@ -43,7 +44,7 @@ pub(super) struct OffloadJob {
     pub generation: u64,
     pub scene_epoch: u64,
     pub rt_scene_rev: u64,
-    pub scene: Arc<Vec<Arc<SceneEntity>>>,
+    pub rt_scene: Arc<RtScene>,
     pub camera: CameraState,
     pub width: u32,
     pub height: u32,
@@ -465,19 +466,38 @@ fn worker_loop(
         tr.resize(job.width, job.height);
 
         let mut scene_ms = 0.0f64;
+        let mut scene_kind = "cached";
         if tr.needs_scene_update(job.rt_scene_rev) {
             let t0 = Instant::now();
             let rt_vp = Viewport::new(job.width as f32, job.height as f32);
             let full_style = job.full_style();
-            tr.update_scene_shared(
-                &job.scene,
+            let update_kind = tr.update_scene_instanced(
+                Arc::clone(&job.rt_scene),
                 &job.camera,
                 rt_vp,
                 &full_style,
                 job.rt_scene_rev,
             );
             scene_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            pending_reset = false;
+            scene_kind = match update_kind {
+                InstancedUpdateKind::TlasOnly { .. } => "tlas_only",
+                InstancedUpdateKind::FullBuild => "full_build",
+                InstancedUpdateKind::Empty => "empty",
+            };
+            if trace_rt && let Some(stats) = tr.hw_instancing_stats() {
+                eprintln!(
+                    "CADIO_RT_TRACE scene_update kind={scene_kind} time={scene_ms:.2}ms blas={} inst={} blas_builds={} tlas_updates={} uniq_tris={} flat_tris={}",
+                    stats.unique_blas_count,
+                    stats.instance_count,
+                    stats.blas_build_count,
+                    stats.tlas_update_count,
+                    stats.unique_triangle_count,
+                    stats.total_instanced_triangle_count,
+                );
+            }
+            if !matches!(update_kind, InstancedUpdateKind::TlasOnly { .. }) || !job.interactive {
+                pending_reset = false;
+            }
         } else if pending_reset || !job.interactive {
             tr.reset_accumulation();
             pending_reset = false;
@@ -517,11 +537,12 @@ fn worker_loop(
             if trace_rt {
                 let backend = tr.backend_name();
                 eprintln!(
-                    "CADIO_RT_TRACE offload interactive {}x{} (phys {}x{}) backend={backend} hist={history_frames} init={init_ms:.1}ms scene={scene_ms:.1}ms frame={:.1}ms ({:.1}fps)",
+                    "CADIO_RT_TRACE offload interactive {}x{} (phys {}x{}) backend={backend} restir={} hist={history_frames} init={init_ms:.1}ms scene={scene_ms:.2}ms({scene_kind}) frame={:.1}ms ({:.1}fps)",
                     job.width,
                     job.height,
                     job.phys_width,
                     job.phys_height,
+                    tr.restir_di_enabled(),
                     elapsed_us as f64 / 1000.0,
                     1_000_000.0 / (elapsed_us.max(1) as f64),
                 );

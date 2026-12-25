@@ -103,13 +103,16 @@ pub struct GpuTriShade {
     pub n1: [f32; 3],
     pub body_id: u32,
     pub n2: [f32; 3],
-    pub _pad2: u32,
+    /// Packed 16×16-bit octahedral geometric normal `normalize(cross(e1, e2))` so HW RT & ReSTIR
+    /// passes can evaluate flat geometric normals without binding `tri_geom`.
+    pub geom_n_oct: u32,
 }
 
 impl GpuTri {
     /// Split into hot intersection geometry and cold shading attributes.
     #[inline]
     pub fn split(&self) -> (GpuTriGeom, GpuTriShade) {
+        let geom_n = normalize(cross(self.e1, self.e2));
         (
             GpuTriGeom {
                 v0: self.v0,
@@ -125,7 +128,7 @@ impl GpuTri {
                 n1: self.n1,
                 body_id: self.body_id,
                 n2: self.n2,
-                _pad2: 0,
+                geom_n_oct: super::pathtrace_instancing::oct_encode_normal(geom_n),
             },
         )
     }
@@ -754,7 +757,7 @@ impl BvhScene {
     }
 }
 
-fn resolve_material_slot(
+pub(super) fn resolve_material_slot(
     name: &str,
     style: &crate::session::CaptureStyle,
     materials: &mut Vec<GpuMaterial>,
@@ -796,7 +799,7 @@ fn resolve_material_slot(
     slot
 }
 
-fn make_gpu_tri(
+pub(super) fn make_gpu_tri(
     v0: [f32; 3],
     v1: [f32; 3],
     v2: [f32; 3],
