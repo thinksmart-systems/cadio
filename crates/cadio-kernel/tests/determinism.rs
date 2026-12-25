@@ -315,11 +315,87 @@ fn filleted_box() -> Body {
     fillet_vertical_edges(&body, &edges, 2.0).expect("the four edges fillet")
 }
 
+fn solid_boolean_union() -> Body {
+    let a = boxed();
+    let b = extrude_on(
+        &Profile::rectangle(10.0, 10.0),
+        Plane::new(
+            Point3::new(5.0, 3.0, 2.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("second box");
+    cadio_kernel::solid_boolean::combine_bodies(
+        &a,
+        &b,
+        BooleanOperation::Union,
+        Tolerance::default(),
+    )
+    .expect("solid union")
+}
+
+fn combine_cylinder_boss() -> Body {
+    let plate = extrude(
+        &Profile::rectangle(20.0, 20.0),
+        Limit::offset(2.0),
+        Limit::offset(2.0),
+        Tolerance::default(),
+    )
+    .expect("plate");
+    let boss = extrude_on(
+        &Profile::circle(4.0),
+        Plane::new(
+            Point3::new(0.0, 0.0, 2.5),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(2.5),
+        Limit::offset(2.5),
+        Tolerance::default(),
+    )
+    .expect("boss cylinder");
+    cadio_kernel::boolean::combine_cylinder(
+        &plate,
+        &boss,
+        BooleanOperation::Union,
+        Tolerance::default(),
+    )
+    .expect("boss on plate")
+}
+
+fn oblique_cut_plate() -> Body {
+    let plate = extrude(
+        &Profile::rectangle(20.0, 20.0),
+        Limit::offset(2.0),
+        Limit::offset(2.0),
+        Tolerance::default(),
+    )
+    .expect("plate");
+    let (dx, dz) = 45.0_f64.to_radians().sin_cos();
+    let drill = extrude_on(
+        &Profile::circle(2.0),
+        Plane::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(dx, 0.0, dz),
+            Vector3::new(0.0, 1.0, 0.0),
+        ),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("oblique drill");
+    cut(&plate, &drill).expect("oblique cut")
+}
+
 type BuildCase = (&'static str, fn() -> Body);
 
 #[test]
 fn the_same_input_builds_the_same_topology_in_the_same_order() {
-    let cases: [BuildCase; 14] = [
+    let cases: [BuildCase; 17] = [
         ("box", boxed),
         ("cylinder", cylinder),
         ("slot", slot),
@@ -340,6 +416,9 @@ fn the_same_input_builds_the_same_topology_in_the_same_order() {
         ("rod through box", a_rod_through_a_box),
         ("cylinder through a plate", a_cylinder_through_a_plate),
         ("fillet", filleted_box),
+        ("solid boolean union", solid_boolean_union),
+        ("combine cylinder boss", combine_cylinder_boss),
+        ("oblique cut plate", oblique_cut_plate),
     ];
 
     for (name, build) in cases {

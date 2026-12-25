@@ -1,5 +1,7 @@
-//! Solid operand checks and topology-preserving face simplification.
-//! All solid combinations use the same cellular decomposition.
+//! Solid operand admission, unified [`crate::fuse`] facade, and topology-preserving face simplification.
+//!
+//! Every solid Boolean routes exclusively through [`crate::fuse::general_fuse`] with zero
+//! secondary geometry assemblers or fallback paths.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,13 +25,7 @@ use crate::spatial::{Aabb3, Bvh, orient2d};
 /// Separate seams can enclose holes. A pinched or ambiguous boundary
 /// keeps the faces separate.
 pub fn merge_faces(body: &Body, tolerance: Tolerance) -> Body {
-    let mut body = merged(
-        body.clone(),
-        tolerance,
-        &mut cadio_model::TopologyJournal::default(),
-    );
-    crate::pcurve::fill_pcurves(&mut body);
-    body
+    merge_faces_journalled(body, tolerance).0
 }
 
 /// The same merge, with the journal of what it did to identities.
@@ -53,13 +49,7 @@ fn merged(
 ) -> Body {
     // A body with no two faces on one surface meeting along an edge has nothing to join, and most
     // bodies are that: finding that out costs one walk over the coedges, not a mesh.
-    if mergeable(
-        &body,
-        tolerance.linear(),
-        &std::collections::BTreeSet::new(),
-    )
-    .is_none()
-    {
+    if mergeable(&body, tolerance.linear(), &BTreeSet::new()).is_none() {
         return body;
     }
     // A join is a topological edit that removes one seam, so it keeps the body a closed surface
@@ -95,18 +85,7 @@ fn merged(
     }
     // The vertices a merge leaves behind are dropped: no edge names them any more, so they say
     // nothing about the body. An identity that is gone is part of the history too.
-    let with_vertices = body.clone();
-    prune_vertices(&mut body);
-    let kept: BTreeSet<VertexId> = body
-        .vertices
-        .iter()
-        .map(cadio_model::Vertex::vertex_id)
-        .collect();
-    for vertex in &with_vertices.vertices {
-        if !kept.contains(&vertex.vertex_id()) {
-            journal.deleted(vertex.id);
-        }
-    }
+    prune_vertices(&mut body, journal);
     body
 }
 
@@ -363,46 +342,41 @@ fn on_segment(from: Point2, to: Point2, point: Point2) -> bool {
 }
 
 /// The vertices no edge names any more, which a merge leaves behind.
-fn prune_vertices(body: &mut Body) {
+fn prune_vertices(body: &mut Body, journal: &mut cadio_model::TopologyJournal) {
     let used: BTreeSet<VertexId> = body
         .edges
         .iter()
         .flat_map(cadio_model::Edge::vertex_ids)
         .collect();
-    body.vertices
-        .retain(|vertex| used.contains(&vertex.vertex_id()));
+    body.vertices.retain(|vertex| {
+        let keep = used.contains(&vertex.vertex_id());
+        if !keep {
+            journal.deleted(vertex.id);
+        }
+        keep
+    });
 }
 
 /// Whether two surfaces are one surface, within a tolerance.
 fn same_surface(one: &SurfaceDef, other: &SurfaceDef, linear: f64) -> bool {
     let parallel = |a: Vector3, b: Vector3| {
-        let dot = a.x * b.x + a.y * b.y + a.z * b.z;
-        let lengths =
-            (a.x * a.x + a.y * a.y + a.z * a.z).sqrt() * (b.x * b.x + b.y * b.y + b.z * b.z).sqrt();
-        lengths > 0.0 && (dot.abs() / lengths - 1.0).abs() <= 1e-9
+        let lengths = a.length() * b.length();
+        lengths > 0.0 && (a.dot(b).abs() / lengths - 1.0).abs() <= 1e-9
     };
     let axis_apart = |point: Point3, from: Point3, along: Vector3| {
-        let len = (along.x * along.x + along.y * along.y + along.z * along.z).sqrt();
-        if len <= 0.0 {
+        let Some(unit) = along.normalized() else {
             return f64::INFINITY;
-        }
-        let unit = Vector3::new(along.x / len, along.y / len, along.z / len);
-        let d = Vector3::new(point.x - from.x, point.y - from.y, point.z - from.z);
-        let t = d.x * unit.x + d.y * unit.y + d.z * unit.z;
-        let off = Vector3::new(
-            point.x - (from.x + unit.x * t),
-            point.y - (from.y + unit.y * t),
-            point.z - (from.z + unit.z * t),
-        );
-        (off.x * off.x + off.y * off.y + off.z * off.z).sqrt()
+        };
+        let d = point - from;
+        let off = d - unit * d.dot(unit);
+        off.length()
     };
     let plane_apart = |point: Point3, from: Point3, normal: Vector3| {
-        let len = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+        let len = normal.length();
         if len <= 0.0 {
             return f64::INFINITY;
         }
-        let d = Vector3::new(point.x - from.x, point.y - from.y, point.z - from.z);
-        ((d.x * normal.x + d.y * normal.y + d.z * normal.z) / len).abs()
+        ((point - from).dot(normal) / len).abs()
     };
     match (one, other) {
         (
@@ -438,16 +412,12 @@ fn same_surface(one: &SurfaceDef, other: &SurfaceDef, linear: f64) -> bool {
     }
 }
 
-/// Combine two closed solids through the cellular pipeline.
-/// Empty, degenerate, or non-solid (`Sheet`/`Wire`) operands and empty intersections are
-/// refused with typed [`KernelError`].
-pub fn combine_bodies(
-    a: &Body,
-    b: &Body,
+/// Enforce solid-only operands before invoking [`crate::fuse`] from solid Boolean facades.
+pub(crate) fn require_solids(
+    bodies: &[&Body],
     operation: BooleanOperation,
-    tolerance: Tolerance,
-) -> Result<Body, KernelError> {
-    for body in [a, b] {
+) -> Result<(), KernelError> {
+    for body in bodies {
         if body.kind != cadio_model::BodyKind::Solid {
             return Err(KernelError::unsupported(
                 Capability::Boolean(operation),
@@ -458,6 +428,20 @@ pub fn combine_bodies(
             ));
         }
     }
+    Ok(())
+}
+
+/// Combine two closed solids through the single unified cellular [`crate::fuse`] pipeline.
+///
+/// Empty, degenerate, or non-solid (`Sheet`/`Wire`/`NonManifold`) operands and empty
+/// intersections are refused immediately with typed [`KernelError`] and zero fallback assemblers.
+pub fn combine_bodies(
+    a: &Body,
+    b: &Body,
+    operation: BooleanOperation,
+    tolerance: Tolerance,
+) -> Result<Body, KernelError> {
+    require_solids(&[a, b], operation)?;
     crate::fuse::general_fuse(a, b, operation, tolerance).map(|result| result.body)
 }
 

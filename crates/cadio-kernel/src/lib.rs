@@ -73,7 +73,6 @@ pub mod trim;
 pub mod validate;
 pub mod wall;
 pub mod weldment;
-pub mod zone;
 
 pub use bezier2d::{
     FlattenedCurve2d, SampledLoop2d, flatten_cubic_bezier_2d, flatten_quadratic_bezier_2d,

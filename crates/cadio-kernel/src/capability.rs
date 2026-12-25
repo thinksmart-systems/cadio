@@ -5,9 +5,11 @@
 //! `openspec/changes/deliver-precise-kernel/design.md`.
 //!
 //! Beyond the top-level [`Capability`] matrix, landed M1.5–M5 kernel modules provide:
-//! - Unified curved & planar B-Rep booleans (`fuse::general_fuse` via `solid_boolean::combine_bodies`
-//!   and `boolean::{cut, combine_cylinder}`), supporting `Plane`, `Cylinder`, `Cone`, `Sphere`,
-//!   `Torus`, `Revolution`, and rational `Nurbs` surfaces.
+//! - Single-pipeline unified B-Rep cellular booleans (`fuse::general_fuse` / `fuse::fuse_region`
+//!   as the sole solid assembler, reached via `solid_boolean::combine_bodies` and
+//!   `boolean::{cut, cut_through_hole, union_through_rod, combine_cylinder}` with zero legacy
+//!   fallback assemblers), supporting `Plane`, `Cylinder`, `Cone`, `Sphere`, `Torus`,
+//!   `Revolution`, and rational `Nurbs` surfaces.
 //! - PCurve generation & 3D/2D synchronization (`pcurve`, `heal::sync_3d_2d`), B-Rep healing
 //!   (`heal`), and topology/geometry validation (`validate`).
 //! - Local feature & direct operators (`shell`, `draft`, `fillet*`, `blend`, `direct`,
@@ -221,8 +223,6 @@ impl Capability {
                 Support::Supported(Evidence::InvariantOnly)
             }
             Capability::Boolean(BooleanOperation::Intersection) => {
-                // Two outlines on one plane, by a profile boolean: exact, and narrower than
-                // an intersection of two arbitrary solids.
                 Support::Supported(Evidence::InvariantOnly)
             }
         }
@@ -304,25 +304,29 @@ impl Capability {
                  with the body's tolerance"
             }
             Capability::Boolean(BooleanOperation::Removal) => {
-                "unified B-Rep cellular boolean (`fuse::general_fuse` via `combine_bodies` and \
-                 `boolean::{cut, combine_cylinder}`) across planar, cylindrical, conical, \
-                 spherical, toroidal, revolution, and rational NURBS solids, plus exact \
-                 planar-cell and planar-plate cylindrical fast-paths; non-solid (`Sheet`/`Wire`), \
-                 unclosed/degenerate bodies, and empty removals are refused with typed `KernelError`"
+                "unified B-Rep cellular boolean (`fuse::general_fuse` / `fuse::fuse_region` as the \
+                 sole solid assembler, reached via `solid_boolean::combine_bodies` and \
+                 `boolean::{cut, cut_through_hole, combine_cylinder}` with zero fallback \
+                 assemblers) across planar, cylindrical, conical, spherical, toroidal, revolution, \
+                 and rational NURBS solids; non-solid (`Sheet`/`Wire`), unclosed/degenerate \
+                 bodies, plate-drilling admission violations, and empty removals are refused with \
+                 typed `KernelError`"
             }
             Capability::Boolean(BooleanOperation::Union) => {
-                "unified B-Rep cellular boolean (`fuse::general_fuse` via `combine_bodies` and \
-                 `boolean::combine_cylinder`) across planar, cylindrical, conical, spherical, \
-                 toroidal, revolution, and rational NURBS solids, plus exact planar-cell and \
-                 planar-plate cylindrical fast-paths; non-solid (`Sheet`/`Wire`) and \
-                 unclosed/degenerate bodies are refused with typed `KernelError`"
+                "unified B-Rep cellular boolean (`fuse::general_fuse` as the sole solid assembler, \
+                 reached via `solid_boolean::combine_bodies` and \
+                 `boolean::{union_through_rod, combine_cylinder}` with zero fallback assemblers) \
+                 across planar, cylindrical, conical, spherical, toroidal, revolution, and \
+                 rational NURBS solids; non-solid (`Sheet`/`Wire`) and unclosed/degenerate bodies \
+                 are refused with typed `KernelError`"
             }
             Capability::Boolean(BooleanOperation::Intersection) => {
-                "unified B-Rep cellular boolean (`fuse::general_fuse` via `combine_bodies` and \
-                 `boolean::combine_cylinder`) across planar, cylindrical, conical, spherical, \
-                 toroidal, revolution, and rational NURBS solids, plus exact planar-cell and \
-                 profile-boolean fast-paths; non-solid (`Sheet`/`Wire`), unclosed/degenerate \
-                 bodies, and empty intersections are refused with typed `KernelError`"
+                "unified B-Rep cellular boolean (`fuse::general_fuse` as the sole solid assembler, \
+                 reached via `solid_boolean::combine_bodies` with zero fallback assemblers; 2D \
+                 outline booleans remain separate in `profiles`) across planar, cylindrical, \
+                 conical, spherical, toroidal, revolution, and rational NURBS solids; non-solid \
+                 (`Sheet`/`Wire`), unclosed/degenerate bodies, and empty intersections are \
+                 refused with typed `KernelError`"
             }
             Capability::ExtrudeThinWall => {
                 "a closed simple loop of lines and arcs (or a profile with holes) with a positive \
