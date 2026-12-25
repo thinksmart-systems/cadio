@@ -1,8 +1,9 @@
 //! Engineering display preparation, rendering, navigation, and inspection.
 //!
-//! The Viewer consumes `cadio-model` and uses `cadio-kernel` for engineering
-//! computation; hosts compose file opening separately. This bootstrap provides
-//! no renderer, platform host, tool implementation, or file-format parser.
+//! The Viewer has zero workspace dependencies and provides host-neutral display
+//! types and algorithms; `cadio-app` composes Model, Kernel, Exchange, Design,
+//! and Viewer together. This crate provides no platform windowing, GPU host,
+//! tool implementation, or file-format parser.
 //!
 //! Implemented so far is the host-neutral presentation slice: an orbit camera
 //! with projection ([`CameraState`]), the canonical views it can take

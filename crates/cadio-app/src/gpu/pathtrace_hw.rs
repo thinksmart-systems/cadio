@@ -77,8 +77,10 @@ impl HwTrace {
             cache: None,
         });
         if let Some(error) = pollster::block_on(scope.pop()) {
-            eprintln!(
-                "cadio-gpu: hardware ray query pipeline validation failed, falling back to software BVH: {error}"
+            tracing::warn!(
+                target: "cadio::gpu",
+                %error,
+                "hardware ray query pipeline validation failed, falling back to software BVH"
             );
             return None;
         }
@@ -168,8 +170,10 @@ pub fn build_hardware_scene(
     encoder.build_acceleration_structures(std::iter::once(&entry), std::iter::once(&tlas));
     queue.submit(Some(encoder.finish()));
     if let Some(error) = pollster::block_on(scope.pop()) {
-        eprintln!(
-            "cadio-gpu: hardware acceleration-structure build failed, falling back to software BVH: {error}"
+        tracing::warn!(
+            target: "cadio::gpu",
+            %error,
+            "hardware acceleration-structure build failed, falling back to software BVH"
         );
         return None;
     }

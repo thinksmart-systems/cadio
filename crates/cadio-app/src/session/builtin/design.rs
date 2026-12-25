@@ -356,7 +356,7 @@ fn write_statement(
         .map_err(|error| CommandError::Refused(format!("{}: {error}", path.display())))?;
     let appended = cadio_design::append_feature(&source, part, id, command)
         .map_err(|error| CommandError::Refused(error.to_string()))?;
-    std::fs::write(path, &appended)
+    crate::session::program::atomic_write(path, appended.as_bytes())
         .map_err(|error| CommandError::Refused(format!("{}: {error}", path.display())))?;
     if let Some(root) = path.parent().and_then(crate::session::design::find_project) {
         // The project was opened with a cache or without one; a reload keeps what it was opened
@@ -678,7 +678,7 @@ pub(super) fn projects(commands: &mut Vec<Command>) {
                     ),
                 }
                 .map_err(|error| CommandError::Refused(error.to_string()))?;
-                std::fs::write(path, &edited).map_err(|error| {
+                crate::session::program::atomic_write(path, edited.as_bytes()).map_err(|error| {
                     CommandError::Refused(format!("{}: {error}", path.display()))
                 })?;
                 // The edit answers with the project reloaded, so a window shows the new
@@ -821,13 +821,13 @@ pub(super) fn projects(commands: &mut Vec<Command>) {
                         manifest_edit = Some((manifest, listed));
                     }
                 }
-                std::fs::write(path, &renamed).map_err(|error| {
-                    CommandError::Refused(format!("{}: {error}", path.display()))
-                })?;
+                crate::session::program::atomic_write(path, renamed.as_bytes()).map_err(
+                    |error| CommandError::Refused(format!("{}: {error}", path.display())),
+                )?;
                 if let Some((manifest, listed)) = manifest_edit {
-                    std::fs::write(&manifest, listed).map_err(|error| {
-                        CommandError::Refused(format!("{}: {error}", manifest.display()))
-                    })?;
+                    crate::session::program::atomic_write(&manifest, listed.as_bytes()).map_err(
+                        |error| CommandError::Refused(format!("{}: {error}", manifest.display())),
+                    )?;
                 }
                 if let Some(root) = path.parent().and_then(crate::session::design::find_project) {
                     let cache = ctx

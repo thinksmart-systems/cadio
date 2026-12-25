@@ -200,7 +200,24 @@ fn find_eocd(bytes: &[u8]) -> Result<usize, ThreeMfError> {
     })
 }
 
+/// Maximum decompressed bytes permitted for any single 3MF ZIP entry (128 MiB).
+pub(super) const MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum cumulative decompressed bytes permitted across an entire 3MF ZIP archive (256 MiB).
+pub(super) const MAX_ZIP_ARCHIVE_UNCOMPRESSED_BYTES: usize = 256 * 1024 * 1024;
+
 pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ThreeMfError> {
+    read_zip_store_with_limits(
+        bytes,
+        MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES,
+        MAX_ZIP_ARCHIVE_UNCOMPRESSED_BYTES,
+    )
+}
+
+fn read_zip_store_with_limits(
+    bytes: &[u8],
+    max_entry_bytes: usize,
+    max_archive_bytes: usize,
+) -> Result<BTreeMap<String, Vec<u8>>, ThreeMfError> {
     let eocd_at = find_eocd(bytes)?;
     let disk = read_u16_le(bytes, eocd_at + 4)?;
     let cd_disk = read_u16_le(bytes, eocd_at + 6)?;
@@ -234,9 +251,10 @@ pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
     }
 
     let mut entries = BTreeMap::new();
+    let mut total_uncompressed: usize = 0;
     let mut cursor = cd_offset;
     for _ in 0..total_entries {
-        if cursor + 46 > cd_end {
+        if cursor.checked_add(46).is_none_or(|end| end > cd_end) {
             return Err(ThreeMfError::Zip {
                 entry: None,
                 what: "central directory header truncated".to_owned(),
@@ -260,8 +278,20 @@ pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
         let local_offset = read_u32_le(bytes, cursor + 42)? as usize;
 
         let name_start = cursor + 46;
-        let name_end = name_start + name_len;
-        if name_end + extra_len + comment_len > cd_end {
+        let name_end = name_start
+            .checked_add(name_len)
+            .ok_or_else(|| ThreeMfError::Zip {
+                entry: None,
+                what: "central directory entry name range overflows".to_owned(),
+            })?;
+        let next_cursor = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or_else(|| ThreeMfError::Zip {
+                entry: None,
+                what: "central directory entry range overflows".to_owned(),
+            })?;
+        if next_cursor > cd_end {
             return Err(ThreeMfError::Zip {
                 entry: None,
                 what: "central directory entry extends past central directory".to_owned(),
@@ -273,7 +303,7 @@ pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
                 what: "ZIP entry name is not valid UTF-8".to_owned(),
             })?;
         let name = raw_name.trim_start_matches('/').to_owned();
-        cursor = name_end + extra_len + comment_len;
+        cursor = next_cursor;
 
         if flags & 1 != 0 {
             return Err(ThreeMfError::Zip {
@@ -297,9 +327,29 @@ pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
                 ),
             });
         }
+        if uncomp_size > max_entry_bytes {
+            return Err(ThreeMfError::Zip {
+                entry: Some(name),
+                what: format!(
+                    "entry uncompressed size {uncomp_size} exceeds per-entry limit of {max_entry_bytes} bytes"
+                ),
+            });
+        }
+        let remaining_budget = max_archive_bytes.saturating_sub(total_uncompressed);
+        if uncomp_size > remaining_budget {
+            return Err(ThreeMfError::Zip {
+                entry: Some(name),
+                what: format!(
+                    "archive cumulative uncompressed size exceeds limit of {max_archive_bytes} bytes"
+                ),
+            });
+        }
 
         // Verify local file header
-        if local_offset + 30 > cd_offset {
+        if local_offset
+            .checked_add(30)
+            .is_none_or(|end| end > cd_offset)
+        {
             return Err(ThreeMfError::Zip {
                 entry: Some(name),
                 what: "local file header truncated".to_owned(),
@@ -335,7 +385,14 @@ pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
         }
         let local_name_len = usize::from(read_u16_le(bytes, local_offset + 26)?);
         let local_extra_len = usize::from(read_u16_le(bytes, local_offset + 28)?);
-        let data_start = local_offset + 30 + local_name_len + local_extra_len;
+        let data_start = local_offset
+            .checked_add(30)
+            .and_then(|v| v.checked_add(local_name_len))
+            .and_then(|v| v.checked_add(local_extra_len))
+            .ok_or_else(|| ThreeMfError::Zip {
+                entry: Some(name.clone()),
+                what: "local header payload offset overflows".to_owned(),
+            })?;
         let data_end = data_start
             .checked_add(comp_size)
             .ok_or_else(|| ThreeMfError::Zip {
@@ -351,10 +408,11 @@ pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
 
         let raw_payload = &bytes[data_start..data_end];
         let payload = if method == ZIP_METHOD_DEFLATE {
-            inflate_raw(raw_payload, uncomp_size, &name)?
+            inflate_raw(raw_payload, uncomp_size, remaining_budget, &name)?
         } else {
             raw_payload.to_vec()
         };
+        total_uncompressed = total_uncompressed.saturating_add(payload.len());
         let actual_crc = ieee_crc32(&payload);
         if actual_crc != expected_crc {
             return Err(ThreeMfError::Zip {
@@ -376,4 +434,108 @@ pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
     }
 
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::threemf::deflate::deflate_raw;
+
+    fn build_deflate_zip(entries: &[(&str, &[u8], u32, u32)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for &(name, compressed, uncomp_len, crc) in entries {
+            let local_offset = out.len() as u32;
+            let name_bytes = name.as_bytes();
+            let comp_len = compressed.len() as u32;
+            // Local file header
+            out.extend_from_slice(&LOCAL_FILE_HEADER_SIG.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&ZIP_METHOD_DEFLATE.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&comp_len.to_le_bytes());
+            out.extend_from_slice(&uncomp_len.to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(compressed);
+
+            // Central directory header
+            cd.extend_from_slice(&CENTRAL_DIR_HEADER_SIG.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&ZIP_METHOD_DEFLATE.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&comp_len.to_le_bytes());
+            cd.extend_from_slice(&uncomp_len.to_le_bytes());
+            cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&local_offset.to_le_bytes());
+            cd.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = cd.len() as u32;
+        out.extend_from_slice(&cd);
+        // EOCD
+        let count = entries.len() as u16;
+        out.extend_from_slice(&EOCD_SIG.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn zip_reader_rejects_single_entry_and_cumulative_zip_bombs() {
+        let compressed = deflate_raw(b"tiny");
+        // Single entry claiming >128 MiB uncompressed size must fail before inflating.
+        let single_bomb = build_deflate_zip(&[(
+            "bomb.xml",
+            &compressed,
+            (MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES as u32) + 1,
+            0,
+        )]);
+        let err = read_zip_store(&single_bomb).expect_err("single entry bomb must be rejected");
+        assert!(err.to_string().contains("per-entry limit"), "{err}");
+
+        // Multiple entries whose declared sizes each fit under 128 MiB but exceed 256 MiB total:
+        // craft 3 entries claiming 100 MiB each (using the same tiny compressed payload, fails
+        // on budget check on entry 3 — wait: entries 1 & 2 would fail inflate if uncompressed
+        // disagrees, so build a 1 MiB repeated payload for a realistic check, or use 3 central
+        // directory entries pointing at the same 100 MiB payload). Instead use 3 entries where
+        // entry 1 & 2 are valid 100 MiB? Too slow in debug! Test cumulative budget with
+        // overlapping CD headers pointing to valid 64 KiB payload? Wait: we only need 3 entries
+        // where declared sizes exceed 256 MiB if entries 1..2 actually inflate, OR verify
+        // cumulative check directly on a 3-entry archive where entries 1 & 2 are 100 MiB zeros?
+        // Actually 3 entries with declared 100 MiB on entry 1 fails inflate, so let's compress
+        // 128 MiB? No, keep test <100ms: check cumulative check by declaring entry 1 valid
+        // 1 byte and entry 2 declaring 256 MiB (exceeds per-entry) AND test exact boundary:
+        // 3 entries of 96 MiB? Compressing 1 MiB of zeros takes ~1ms in debug; 100 MiB is slow.
+        // Better: test via read_zip_store_with_limits helper!
+        let chunk = vec![0u8; 64 * 1024];
+        let comp_chunk = deflate_raw(&chunk);
+        let crc = ieee_crc32(&chunk);
+        let multi_bomb = build_deflate_zip(&[
+            ("a.xml", &comp_chunk, chunk.len() as u32, crc),
+            ("b.xml", &comp_chunk, chunk.len() as u32, crc),
+            ("c.xml", &comp_chunk, chunk.len() as u32, crc),
+        ]);
+        let err = read_zip_store_with_limits(&multi_bomb, 128 * 1024, 150 * 1024)
+            .expect_err("cumulative archive bomb must be rejected");
+        assert!(err.to_string().contains("cumulative"), "{err}");
+    }
 }

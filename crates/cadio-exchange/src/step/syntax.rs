@@ -324,20 +324,37 @@ pub(super) fn references_of(text: &str) -> Result<Vec<u64>, String> {
     nested_values(text, reference_of)
 }
 
-/// How many knots a multiplicity list expands to, which is also its control-point count.
-pub(super) fn expanded_len(multiplicities: &[usize]) -> usize {
-    multiplicities.iter().sum()
+/// Upper bound on expanded STEP NURBS knot vector length to prevent OOM from crafted files.
+pub(super) const MAX_EXPANDED_KNOTS: usize = 65_536;
+
+/// How many knots a multiplicity list expands to, returning `None` on arithmetic overflow.
+pub(super) fn expanded_len(multiplicities: &[usize]) -> Option<usize> {
+    multiplicities
+        .iter()
+        .try_fold(0usize, |acc, &m| acc.checked_add(m))
 }
 
-/// A knot vector from the unique knots and their multiplicities.
-pub(super) fn expand_knots(multiplicities: &[usize], knots: &[f64]) -> Vec<f64> {
-    let mut out = Vec::with_capacity(expanded_len(multiplicities));
+/// Expand unique knots by their multiplicities after verifying the length matches `expected_len`
+/// and stays within [`MAX_EXPANDED_KNOTS`].
+pub(super) fn try_expand_knots(
+    multiplicities: &[usize],
+    knots: &[f64],
+    expected_len: usize,
+) -> Option<Vec<f64>> {
+    if multiplicities.len() != knots.len() || expected_len > MAX_EXPANDED_KNOTS {
+        return None;
+    }
+    let total = expanded_len(multiplicities)?;
+    if total != expected_len {
+        return None;
+    }
+    let mut out = Vec::with_capacity(total);
     for (count, knot) in multiplicities.iter().zip(knots) {
         for _ in 0..*count {
             out.push(*knot);
         }
     }
-    out
+    Some(out)
 }
 
 pub(super) fn integer_of(text: &str) -> Result<usize, String> {
@@ -905,9 +922,23 @@ pub(super) fn resolve_surface_inner(
                 .collect::<Result<_, _>>()?;
             // A knot vector has control points plus degree plus one entries, so the
             // control counts come from the knot counts, not from them directly.
-            let knot_count_u = expanded_len(&multiplicities_u);
-            let knot_count_v = expanded_len(&multiplicities_v);
-            if knot_count_u < degree_u + 2 || knot_count_v < degree_v + 2 {
+            let Some(knot_count_u) = expanded_len(&multiplicities_u) else {
+                return Err(StepError::Unsupported(
+                    "B_SPLINE_SURFACE_WITH_KNOTS: u knot multiplicity sum overflows".to_owned(),
+                ));
+            };
+            let Some(knot_count_v) = expanded_len(&multiplicities_v) else {
+                return Err(StepError::Unsupported(
+                    "B_SPLINE_SURFACE_WITH_KNOTS: v knot multiplicity sum overflows".to_owned(),
+                ));
+            };
+            let min_knots_u = degree_u.checked_add(2);
+            let min_knots_v = degree_v.checked_add(2);
+            if min_knots_u.is_none_or(|min| knot_count_u < min)
+                || min_knots_v.is_none_or(|min| knot_count_v < min)
+                || knot_count_u > MAX_EXPANDED_KNOTS
+                || knot_count_v > MAX_EXPANDED_KNOTS
+            {
                 return Err(StepError::Unsupported(format!(
                     "B_SPLINE_SURFACE_WITH_KNOTS: {knot_count_u} by {knot_count_v} knots \
                              cannot carry a surface of degree {degree_u} by {degree_v}"
@@ -915,7 +946,8 @@ pub(super) fn resolve_surface_inner(
             }
             let control_count_u = knot_count_u - degree_u - 1;
             let control_count_v = knot_count_v - degree_v - 1;
-            if points.len() != control_count_u * control_count_v || control_count_u == 0 {
+            let expected_points = control_count_u.checked_mul(control_count_v);
+            if expected_points != Some(points.len()) || control_count_u == 0 {
                 return Err(StepError::Unsupported(format!(
                     "B_SPLINE_SURFACE_WITH_KNOTS: {} control points do not fill a {} by \
                              {} net",
@@ -924,6 +956,20 @@ pub(super) fn resolve_surface_inner(
                     control_count_v
                 )));
             }
+            let Some(expanded_u) = try_expand_knots(&multiplicities_u, &knots_u, knot_count_u)
+            else {
+                return Err(StepError::Unsupported(
+                    "B_SPLINE_SURFACE_WITH_KNOTS: u knot multiplicities do not match u knots"
+                        .to_owned(),
+                ));
+            };
+            let Some(expanded_v) = try_expand_knots(&multiplicities_v, &knots_v, knot_count_v)
+            else {
+                return Err(StepError::Unsupported(
+                    "B_SPLINE_SURFACE_WITH_KNOTS: v knot multiplicities do not match v knots"
+                        .to_owned(),
+                ));
+            };
             let flat_weights = match weights {
                 Some(w) => {
                     if w.len() != points.len() {
@@ -951,8 +997,8 @@ pub(super) fn resolve_surface_inner(
                 degree_v,
                 rows,
                 weight_rows,
-                expand_knots(&multiplicities_u, &knots_u),
-                expand_knots(&multiplicities_v, &knots_v),
+                expanded_u,
+                expanded_v,
             )
             .map_err(|error| {
                 StepError::Unsupported(format!("B_SPLINE_SURFACE_WITH_KNOTS: {error}"))
@@ -1281,5 +1327,79 @@ mod tests {
         assert!(references_of("((#8)(#2))").is_err());
         let deep = format!("{}#8{}", "(".repeat(16384), ")".repeat(16384));
         assert_eq!(references_of(&deep), Ok(vec![8]));
+    }
+
+    #[test]
+    fn spline_knot_expansion_rejects_overflow_and_giant_multiplicities() {
+        use super::{MAX_EXPANDED_KNOTS, expanded_len, try_expand_knots};
+
+        assert_eq!(expanded_len(&[usize::MAX, 1]), None);
+        assert_eq!(try_expand_knots(&[usize::MAX, 1], &[0.0, 1.0], 4), None);
+        assert_eq!(
+            try_expand_knots(&[MAX_EXPANDED_KNOTS + 1], &[0.0], MAX_EXPANDED_KNOTS + 1),
+            None
+        );
+        // Mismatched knot/multiplicity slice lengths rejected cleanly.
+        assert_eq!(try_expand_knots(&[2, 2], &[0.0], 4), None);
+        // Valid knot vector expands accurately.
+        assert_eq!(
+            try_expand_knots(&[2, 2], &[0.0, 1.0], 4),
+            Some(vec![0.0, 0.0, 1.0, 1.0])
+        );
+
+        // Full STEP parser rejects crafted B_SPLINE_CURVE_WITH_KNOTS with huge multiplicity
+        // without panicking or OOM-aborting.
+        let crafted_curve = "\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('bomb.step','','','','','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=CARTESIAN_POINT('',(0.,0.,0.));
+#3=CARTESIAN_POINT('',(10.,0.,0.));
+#4=B_SPLINE_CURVE_WITH_KNOTS('',1,(#2,#3),.UNSPECIFIED.,.F.,.F.,(999999999999,2),(0.,1.),.UNSPECIFIED.);
+#5=VERTEX_POINT('',#2);
+#6=VERTEX_POINT('',#3);
+#7=EDGE_CURVE('',#5,#6,#4,.T.);
+#8=ORIENTED_EDGE('',*,*,#7,.T.);
+#9=EDGE_LOOP('',(#8));
+#10=FACE_OUTER_BOUND('',#9,.T.);
+#11=DIRECTION('',(0.,0.,1.));
+#12=DIRECTION('',(1.,0.,0.));
+#13=AXIS2_PLACEMENT_3D('',#2,#11,#12);
+#14=PLANE('',#13);
+#15=ADVANCED_FACE('',(#10),#14,.T.);
+#16=CLOSED_SHELL('',(#15));
+#17=MANIFOLD_SOLID_BREP('',#16);
+ENDSEC;
+END-ISO-10303-21;
+";
+        assert!(crate::step::parse_step_with_report(crafted_curve).is_err());
+
+        // Full STEP parser rejects crafted B_SPLINE_SURFACE_WITH_KNOTS with huge multiplicity.
+        let crafted_surface = "\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('bomb_surf.step','','','','','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=CARTESIAN_POINT('',(0.,0.,0.));
+#3=CARTESIAN_POINT('',(10.,0.,0.));
+#4=CARTESIAN_POINT('',(0.,10.,0.));
+#5=CARTESIAN_POINT('',(10.,10.,0.));
+#6=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#2,#3),(#4,#5)),.UNSPECIFIED.,.F.,.F.,.F.,(999999999999,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);
+#7=ADVANCED_FACE('',(),#6,.T.);
+#8=CLOSED_SHELL('',(#7));
+#9=MANIFOLD_SOLID_BREP('',#8);
+ENDSEC;
+END-ISO-10303-21;
+";
+        assert!(crate::step::parse_step_with_report(crafted_surface).is_err());
     }
 }

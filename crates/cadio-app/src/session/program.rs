@@ -390,13 +390,91 @@ pub fn autosave(session: &Session) -> std::io::Result<String> {
     autosave_at(&data_dir(), session)
 }
 
+/// Atomically write `bytes` to `path` via a unique sibling temp file, `sync_all()`, and `rename`.
+///
+/// If writing or syncing fails, the previous file at `path` remains intact and the temporary file
+/// is removed on a best-effort basis.
+pub fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_with_mode(path, bytes, None)
+}
+
+/// Atomically write `bytes` to `path` with `0o600` permissions on Unix before renaming into place.
+pub fn atomic_write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_with_mode(path, bytes, Some(0o600))
+}
+
+fn atomic_write_with_mode(
+    path: &std::path::Path,
+    bytes: &[u8],
+    unix_mode: Option<u32>,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let stem = path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed("cadio"));
+    let pid = std::process::id();
+
+    let mut tmp_path = None;
+    let mut tmp_file = None;
+    for _ in 0..64 {
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{stem}.tmp.{pid}.{seq}"));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(mode) = unix_mode {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(mode);
+        }
+        #[cfg(not(unix))]
+        let _ = unix_mode;
+        match opts.open(&candidate) {
+            Ok(file) => {
+                tmp_path = Some(candidate);
+                tmp_file = Some(file);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    let (Some(tmp_path), Some(mut file)) = (tmp_path, tmp_file) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not allocate unique temporary file for atomic write",
+        ));
+    };
+
+    let write_res = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
 /// Recovery writing, with the directory given: a test needs its own place.
 pub fn autosave_at(dir: &std::path::Path, session: &Session) -> std::io::Result<String> {
     let path = autosave_path_in(dir);
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&path, save(session).to_text())?;
+    atomic_write(
+        std::path::Path::new(&path),
+        save(session).to_text().as_bytes(),
+    )?;
     Ok(path)
 }
 
@@ -517,12 +595,12 @@ pub fn remember_at_time(dir: &std::path::Path, path: &str, opened_at: u64) {
         .map(|text| text.lines().count())
         .unwrap_or_default();
     if lines > 256 {
-        let text = recent_at(dir)
-            .iter()
-            .map(|entry| format!("{}\t{}", entry.opened_at, entry.path))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let _ = std::fs::write(&file, text);
+        let mut text = String::new();
+        for entry in recent_at(dir) {
+            use std::fmt::Write as _;
+            let _ = writeln!(text, "{}\t{}", entry.opened_at, entry.path);
+        }
+        let _ = atomic_write(&file, text.as_bytes());
     }
 }
 
@@ -1236,5 +1314,70 @@ mod tests {
                 .contains("unknown child occurrence `does_not_exist`"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn recent_compaction_on_257th_open_keeps_trailing_newline_and_preserves_258th_entry() {
+        let dir = std::env::temp_dir().join(format!("cadio-recent-compact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // Trigger compaction on the 257th write.
+        for i in 1..=257u64 {
+            let path = format!("/tmp/part-{:02}.cadio", i % 10);
+            remember_at_time(&dir, &path, 1_000 + i);
+        }
+        let compacted = std::fs::read_to_string(dir.join("recent.txt")).expect("read recent.txt");
+        assert!(
+            compacted.ends_with('\n'),
+            "compacted recent.txt must end with trailing newline"
+        );
+        let before_258 = recent_at(&dir);
+        let last_compacted = before_258
+            .last()
+            .expect("compacted entries exist")
+            .path
+            .clone();
+
+        // 258th open must append cleanly on a new line without corrupting either entry.
+        remember_at_time(&dir, "/tmp/fresh-258.cadio", 5_000);
+        let after_258 = recent_at(&dir);
+        assert_eq!(
+            after_258.first().map(|e| e.path.as_str()),
+            Some("/tmp/fresh-258.cadio")
+        );
+        assert!(
+            after_258.iter().any(|e| e.path == last_compacted),
+            "last compacted entry `{last_compacted}` must survive 258th append"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_replaces_without_leftover_temps_and_preserves_autosave() {
+        let dir = std::env::temp_dir().join(format!("cadio-atomic-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let target = dir.join("doc.cadio");
+        atomic_write(&target, b"version-1").expect("first write");
+        assert_eq!(std::fs::read(&target).expect("read v1"), b"version-1");
+        atomic_write(&target, b"version-2").expect("second write");
+        assert_eq!(std::fs::read(&target).expect("read v2"), b"version-2");
+
+        // No stray temporary sibling files left behind.
+        let entries: Vec<String> = std::fs::read_dir(&dir)
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["doc.cadio".to_owned()]);
+
+        let session = Session::new();
+        let saved = autosave_at(&dir, &session).expect("autosave");
+        assert!(std::path::Path::new(&saved).is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

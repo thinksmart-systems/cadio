@@ -85,11 +85,12 @@ impl Drop for Guard {
         entry.0 += micros;
         entry.1 += 1;
         if entry.1.is_multiple_of(batch()) {
-            eprintln!(
-                "TRACE {} mean {:.0} us over the last {} calls",
-                self.label,
-                entry.0 / batch() as f64,
-                batch()
+            tracing::debug!(
+                target: "cadio::trace",
+                label = self.label,
+                mean_us = entry.0 / batch() as f64,
+                calls = batch(),
+                "TRACE call timing"
             );
             entry.0 = 0.0;
         }
@@ -113,10 +114,11 @@ pub fn frame_gap() {
         state.1 += previous.elapsed().as_secs_f64() * 1000.0;
         state.2 += 1;
         if state.2.is_multiple_of(batch()) {
-            eprintln!(
-                "TRACE frame gap mean {:.1} ms over the last {} frames",
-                state.1 / batch() as f64,
-                batch()
+            tracing::debug!(
+                target: "cadio::trace",
+                mean_ms = state.1 / batch() as f64,
+                frames = batch(),
+                "TRACE frame gap"
             );
             state.1 = 0.0;
         }

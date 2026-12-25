@@ -12,13 +12,17 @@ use std::{fs, io::Write, path::Path, process::ExitCode};
 
 pub fn run(args: &[String]) -> ExitCode {
     let [base, ours, theirs, path] = args else {
-        eprintln!("usage: cadio merge-driver <base> <ours> <theirs> <document-path>");
+        let _ = writeln!(
+            std::io::stderr(),
+            "usage: cadio merge-driver <base> <ours> <theirs> <document-path>"
+        );
         return ExitCode::from(2);
     };
     match reconcile(base, ours, theirs, path) {
         Ok(()) => ExitCode::SUCCESS,
         Err(conflict) => {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "{}",
                 serde_json::json!({"document":path,"conflict":conflict})
             );
@@ -52,13 +56,5 @@ fn reconcile(base: &str, ours: &str, theirs: &str, path: &str) -> Result<(), Con
 }
 
 fn replace(destination: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = destination.with_extension(format!("cadio-merge-{}", std::process::id()));
-    let mut file = fs::File::create_new(&tmp)?;
-    let result = file
-        .write_all(text.as_bytes())
-        .and_then(|_| fs::rename(&tmp, destination));
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
+    crate::session::program::atomic_write(destination, text.as_bytes())
 }

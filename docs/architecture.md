@@ -43,9 +43,7 @@ cadio-exchange --> cadio-kernel --> cadio-model
        |                                ^
        +--------------------------------+
 
-cadio-viewer   --> cadio-kernel
-       |
-       +------------------------> cadio-model
+cadio-viewer   (zero workspace dependencies; host-neutral camera/frame/pick/software render)
 
 cadio-design   --> cadio-exchange
        |
@@ -54,7 +52,7 @@ cadio-design   --> cadio-exchange
        +------------------------> cadio-model
 ```
 
-`cadio-model` has no workspace dependencies. Kernel cannot depend on Exchange, Viewer
+`cadio-model` and `cadio-viewer` have no workspace dependencies. Kernel cannot depend on Exchange, Viewer
 or the design front end. Exchange and Viewer do not depend on each other. The design
 front end composes Model, Kernel and Exchange — its export reaches the writers — and
 no core crate depends on it. The desktop shell (`cadio-app`) composes all five. Any

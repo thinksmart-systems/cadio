@@ -36,8 +36,11 @@ pub fn sdk_dir() -> PathBuf {
 }
 
 pub fn update(args: impl Iterator<Item = String>) -> i32 {
+    use std::io::Write as _;
+
     let Some(resources) = resources() else {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "This executable was built from source. Update the source checkout or use the native application installer."
         );
         return 1;
@@ -58,7 +61,10 @@ pub fn update(args: impl Iterator<Item = String>) -> i32 {
     {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
-            eprintln!("could not start the Cadio updater: {error}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "could not start the Cadio updater: {error}"
+            );
             1
         }
     }

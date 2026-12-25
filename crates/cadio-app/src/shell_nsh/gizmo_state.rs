@@ -450,7 +450,7 @@ impl Workbench {
         if self.viewport_gizmo_active()
             && let Err(err) = self.end_viewport_gizmo()
         {
-            eprintln!("viewport gizmo leave: {err}");
+            tracing::warn!(target: "cadio::gizmo", %err, "viewport gizmo leave failed");
         }
         changed
     }

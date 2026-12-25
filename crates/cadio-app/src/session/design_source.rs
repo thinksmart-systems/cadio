@@ -218,7 +218,8 @@ impl Session {
             .ok_or_else(|| "no source edit is waiting to be taken back".to_owned())?;
         let mut first = None;
         for (path, text) in files {
-            std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+            super::program::atomic_write(&path, text.as_bytes())
+                .map_err(|error| format!("{}: {error}", path.display()))?;
             first.get_or_insert(path);
         }
         first.ok_or_else(|| "design source action produced no files".to_owned())

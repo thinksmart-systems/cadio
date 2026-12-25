@@ -148,12 +148,15 @@ pub fn run_configurations(
     source: &str,
     manifest: &Manifest,
 ) -> Result<crate::Exit, String> {
+    use std::io::Write as _;
+
     if manifest.configurations.is_empty() {
         return Err("the project has no configurations".into());
     }
     match verb {
         "emit" => {
-            print!(
+            let _ = write!(
+                std::io::stdout(),
                 "{}",
                 configured_project(source, manifest)?.document.to_text()
             );
@@ -162,22 +165,25 @@ pub fn run_configurations(
         "check" | "export" => {
             let outcomes =
                 evaluate_configurations(source, manifest, &[]).map_err(|err| err.to_string())?;
-            println!("{}", Context::from_manifest(manifest).header());
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{}", Context::from_manifest(manifest).header());
             let mut exit = crate::Exit::Passed;
             for row in &outcomes {
                 if !row.passed {
                     exit = crate::Exit::Findings;
                 }
-                println!(
+                let _ = writeln!(
+                    out,
                     "{}",
                     Finding::new("sku", "configuration", "", &row.name, row.outcome).line()
                 );
                 for original in &row.findings {
                     let mut finding = original.clone();
                     finding.value = format!("[{}] {}", row.name, finding.value);
-                    println!("{}", finding.line());
+                    let _ = writeln!(out, "{}", finding.line());
                 }
             }
+            drop(out);
             if verb == "export" && exit == crate::Exit::Passed {
                 let dir = manifest
                     .exports
@@ -187,8 +193,9 @@ pub fn run_configurations(
                     .ok_or("set [export].dir to deliver configurations")?;
                 let exports = export_evaluated(outcomes, manifest, &[], Path::new(dir))
                     .map_err(|e| e.to_string())?;
+                let mut err = std::io::stderr().lock();
                 for file in exports.into_iter().flat_map(|sku| sku.files) {
-                    eprintln!("wrote {}", file.display());
+                    let _ = writeln!(err, "wrote {}", file.display());
                 }
             }
             Ok(exit)

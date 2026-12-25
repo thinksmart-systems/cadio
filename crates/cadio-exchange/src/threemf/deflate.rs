@@ -423,21 +423,31 @@ fn dynamic_tables(reader: &mut BitReader<'_>) -> Result<(HuffTable, HuffTable), 
     ))
 }
 
-/// Decompress a raw RFC 1951 DEFLATE bitstream into `expected_len` bytes.
+/// Decompress a raw RFC 1951 DEFLATE bitstream into `expected_len` bytes, bounded by `max_bytes`.
 pub(super) fn inflate_raw(
     input: &[u8],
     expected_len: usize,
+    max_bytes: usize,
     entry: &str,
 ) -> Result<Vec<u8>, ThreeMfError> {
-    inflate_inner(input, expected_len).map_err(|what| ThreeMfError::Zip {
+    if expected_len > max_bytes {
+        return Err(ThreeMfError::Zip {
+            entry: Some(entry.to_owned()),
+            what: format!(
+                "DEFLATE declared size {expected_len} exceeds remaining budget {max_bytes} bytes"
+            ),
+        });
+    }
+    inflate_inner(input, expected_len, max_bytes).map_err(|what| ThreeMfError::Zip {
         entry: Some(entry.to_owned()),
         what,
     })
 }
 
-fn inflate_inner(input: &[u8], expected_len: usize) -> Result<Vec<u8>, String> {
+fn inflate_inner(input: &[u8], expected_len: usize, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let limit = expected_len.min(max_bytes);
     let mut reader = BitReader::new(input);
-    let mut out = Vec::with_capacity(expected_len.min(16 * 1024 * 1024));
+    let mut out = Vec::with_capacity(limit.min(16 * 1024 * 1024));
 
     loop {
         let bfinal = reader.read_bits(1)?;
@@ -450,7 +460,7 @@ fn inflate_inner(input: &[u8], expected_len: usize) -> Result<Vec<u8>, String> {
                 if (len ^ 0xFFFF) != nlen {
                     return Err("corrupt stored DEFLATE block length".to_owned());
                 }
-                if out.len() + len > expected_len {
+                if out.len().checked_add(len).is_none_or(|n| n > limit) {
                     return Err("DEFLATE output exceeds declared uncompressed size".to_owned());
                 }
                 for _ in 0..len {
@@ -466,7 +476,7 @@ fn inflate_inner(input: &[u8], expected_len: usize) -> Result<Vec<u8>, String> {
                 loop {
                     let sym = litlen.decode(&mut reader)?;
                     if sym < 256 {
-                        if out.len() >= expected_len {
+                        if out.len() >= limit {
                             return Err(
                                 "DEFLATE output exceeds declared uncompressed size".to_owned()
                             );
@@ -490,7 +500,7 @@ fn inflate_inner(input: &[u8], expected_len: usize) -> Result<Vec<u8>, String> {
                         if distance == 0 || distance > out.len() {
                             return Err("DEFLATE back-reference precedes output start".to_owned());
                         }
-                        if out.len() + length > expected_len {
+                        if out.len().checked_add(length).is_none_or(|n| n > limit) {
                             return Err(
                                 "DEFLATE output exceeds declared uncompressed size".to_owned()
                             );
@@ -543,21 +553,41 @@ mod tests {
             raw.len(),
             compressed.len()
         );
-        let restored = inflate_raw(&compressed, raw.len(), "test.xml").expect("inflate");
+        let restored = inflate_raw(&compressed, raw.len(), raw.len(), "test.xml").expect("inflate");
         assert_eq!(restored, raw);
     }
 
     #[test]
     fn deflate_inflate_handles_empty_and_long_runs() {
         let empty = deflate_raw(b"");
-        assert_eq!(inflate_raw(&empty, 0, "empty").expect("empty"), b"");
+        assert_eq!(inflate_raw(&empty, 0, 1024, "empty").expect("empty"), b"");
 
         let repeated = vec![b'A'; 40_000];
         let comp = deflate_raw(&repeated);
         assert!(comp.len() < 1000, "long run should compress tightly");
         assert_eq!(
-            inflate_raw(&comp, repeated.len(), "run").expect("run"),
+            inflate_raw(&comp, repeated.len(), repeated.len(), "run").expect("run"),
             repeated
         );
+    }
+
+    #[test]
+    fn deflate_inflate_rejects_budget_exceeded_and_malformed_streams() {
+        let bomb = vec![0u8; 64 * 1024];
+        let comp = deflate_raw(&bomb);
+        // Declared size exceeds remaining budget.
+        let err = inflate_raw(&comp, bomb.len(), 1024, "bomb.xml")
+            .expect_err("must reject declared size exceeding budget");
+        assert!(err.to_string().contains("remaining budget"), "{err}");
+
+        // Stream expands past declared size.
+        let err = inflate_raw(&comp, 1024, 1024, "bomb.xml")
+            .expect_err("must reject stream expanding past limit");
+        assert!(err.to_string().contains("exceeds"), "{err}");
+
+        // Reserved block type (btype = 3) rejected cleanly without panic.
+        let err = inflate_raw(&[0b0000_0111], 16, 16, "bad.xml")
+            .expect_err("reserved block type must fail");
+        assert!(err.to_string().contains("reserved"), "{err}");
     }
 }

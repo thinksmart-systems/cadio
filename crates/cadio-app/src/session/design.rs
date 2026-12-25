@@ -222,30 +222,111 @@ pub fn shared_build_dir() -> Option<std::path::PathBuf> {
 /// this closes. A lock left behind by a builder that was killed costs one wait, not a stuck window.
 pub struct BuilderLock {
     path: std::path::PathBuf,
+    #[cfg(unix)]
+    identity: Option<(u64, u64)>,
+}
+
+const BUILDER_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+const BUILDER_LOCK_UNREADABLE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+const MAX_STALE_LOCK_REMOVALS: usize = 8;
+
+fn lock_holder_is_dead(path: &Path) -> bool {
+    let content = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(_) => return false,
+    };
+    if let Some(pid) = content.trim().parse::<u32>().ok().filter(|&p| p > 0) {
+        return !is_pid_alive(pid);
+    }
+    // A brand-new lock file may briefly be empty before its owner flushes its PID.
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|mtime| mtime.elapsed().ok())
+        .is_some_and(|age| age >= BUILDER_LOCK_UNREADABLE_GRACE)
+}
+
+#[cfg(target_os = "linux")]
+fn is_pid_alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn is_pid_alive(pid: u32) -> bool {
+    match Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .output()
+    {
+        Ok(output) if output.status.success() => true,
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            // Only treat ESRCH ("No such process") as dead; EPERM means alive under another UID.
+            !stderr.contains("No such process")
+        }
+        Err(_) => true,
+    }
+}
+
+#[cfg(not(unix))]
+fn is_pid_alive(_pid: u32) -> bool {
+    true
 }
 
 impl BuilderLock {
     /// The right to build in `target`, or `None` when the directory cannot be prepared — a builder
     /// that cannot lock still builds, it just cannot promise the artifact is still its own.
     pub fn take(target: &Path) -> Option<Self> {
+        use std::io::Write as _;
+
         let beside = target.parent()?;
         std::fs::create_dir_all(beside).ok()?;
         let path = beside.join(".cadio-builder.lock");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let deadline = std::time::Instant::now() + BUILDER_LOCK_TIMEOUT;
+        let mut stale_removals = 0usize;
+        let mut last_probe = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap_or_else(std::time::Instant::now);
+
         loop {
             let opened = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&path);
             match opened {
-                Ok(_) => return Some(Self { path }),
-                Err(_) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+                Ok(mut file) => {
+                    let _ = writeln!(file, "{}", std::process::id());
+                    let _ = file.sync_all();
+                    #[cfg(unix)]
+                    let identity = {
+                        use std::os::unix::fs::MetadataExt as _;
+                        file.metadata().ok().map(|m| (m.dev(), m.ino()))
+                    };
+                    return Some(Self {
+                        path,
+                        #[cfg(unix)]
+                        identity,
+                    });
                 }
-                // Nobody gave it up within ten minutes: the builder that held it is gone, and one
-                // build nobody else is waiting on is worth more than a window that never opens.
+                Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => {
+                    // Fail immediately on permission/read-only/I/O errors instead of stalling or spinning.
+                    return None;
+                }
                 Err(_) => {
-                    let _ = std::fs::remove_file(&path);
+                    let timed_out = std::time::Instant::now() >= deadline;
+                    let should_probe =
+                        timed_out || last_probe.elapsed() >= std::time::Duration::from_millis(100);
+                    if should_probe {
+                        last_probe = std::time::Instant::now();
+                        if timed_out || lock_holder_is_dead(&path) {
+                            if stale_removals >= MAX_STALE_LOCK_REMOVALS {
+                                return None;
+                            }
+                            stale_removals += 1;
+                            let _ = std::fs::remove_file(&path);
+                            continue;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
             }
         }
@@ -254,6 +335,16 @@ impl BuilderLock {
 
 impl Drop for BuilderLock {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(expected) = self.identity {
+            use std::os::unix::fs::MetadataExt as _;
+            if std::fs::symlink_metadata(&self.path)
+                .ok()
+                .is_none_or(|meta| (meta.dev(), meta.ino()) != expected)
+            {
+                return;
+            }
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -517,4 +608,63 @@ pub fn find_project(start: &Path) -> Option<PathBuf> {
         here = dir.parent();
     }
     None
+}
+
+#[cfg(test)]
+mod builder_lock_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn builder_lock_fails_immediately_on_non_already_exists_and_recovers_dead_pid() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let base = std::env::temp_dir().join(format!("cadio-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ro_dir = base.join("readonly");
+        std::fs::create_dir_all(&ro_dir).expect("mkdir ro");
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+
+        let started = std::time::Instant::now();
+        let locked = BuilderLock::take(&ro_dir.join("target"));
+        let elapsed = started.elapsed();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o700)).expect("restore");
+        assert!(
+            locked.is_none(),
+            "read-only directory must return None rather than acquiring lock"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "non-AlreadyExists error must fail immediately, took {elapsed:?}"
+        );
+
+        // Stale lock left by a dead process recovers promptly.
+        let rw_dir = base.join("writable");
+        std::fs::create_dir_all(&rw_dir).expect("mkdir rw");
+        let stale_lock = rw_dir.join(".cadio-builder.lock");
+        // Spawn and immediately reap a short-lived child so we get a guaranteed-dead PID.
+        let mut child = Command::new("/usr/bin/true")
+            .spawn()
+            .or_else(|_| Command::new("/bin/true").spawn())
+            .expect("spawn true");
+        let dead_pid = child.id();
+        let _ = child.wait();
+        std::fs::write(&stale_lock, format!("{dead_pid}\n")).expect("write stale lock");
+
+        let started = std::time::Instant::now();
+        let recovered = BuilderLock::take(&rw_dir.join("target")).expect("recover stale lock");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "stale dead-PID lock must recover promptly"
+        );
+        let holder = std::fs::read_to_string(&stale_lock).expect("read new lock");
+        assert_eq!(holder.trim(), std::process::id().to_string());
+        drop(recovered);
+        assert!(
+            !stale_lock.exists(),
+            "dropping BuilderLock must remove its lock file"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

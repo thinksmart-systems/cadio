@@ -512,15 +512,11 @@ pub(super) fn files(commands: &mut Vec<Command>) {
                 } else {
                     crate::session::program::save(ctx.session).to_text()
                 };
-                if let Some(parent) = std::path::Path::new(&path).parent() {
-                    std::fs::create_dir_all(parent).map_err(|error| {
-                        CommandError::Refused(format!(
-                            "cannot create {}: {error}",
-                            parent.display()
-                        ))
-                    })?;
-                }
-                std::fs::write(&path, contents).map_err(|error| {
+                crate::session::program::atomic_write(
+                    std::path::Path::new(&path),
+                    contents.as_bytes(),
+                )
+                .map_err(|error| {
                     CommandError::Refused(format!("cannot write {path}: {error}"))
                 })?;
                 ctx.session.mark_saved(path.clone());
