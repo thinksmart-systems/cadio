@@ -323,6 +323,7 @@ fn the_scoped_commands_are_the_reviewed_ones() {
         "design.append",
         "design.edit",
         "design.rename",
+        "observe.review_sheet",
         "view.material",
     ]
     .into_iter()

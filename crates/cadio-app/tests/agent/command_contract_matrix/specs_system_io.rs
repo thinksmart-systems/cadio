@@ -233,6 +233,40 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: false,
         },
         ContractSpec {
+            id: "observe.review_sheet",
+            seed: TwoBoxesThrough,
+            undo: ReadOnly,
+            valid_params: |_| {
+                json!({
+                    "width": 64,
+                    "height": 64,
+                    "section": { "axis": "z", "offset": 0.0 }
+                })
+            },
+            invalid_params: |_| json!({ "section": { "axis": "w", "offset": 0.0 } }),
+            expect_result_keys: &[
+                "sheet",
+                "section",
+                "backend",
+                "revision",
+                "body_count",
+                "clash_count",
+                "rule_failures",
+                "refusals",
+                "clean",
+            ],
+            result_check: Some(|r| {
+                r["sheet"]["mime"] == json!("image/png")
+                    && r["sheet"]["width"] == json!(64)
+                    && r["sheet"]["height"] == json!(64)
+                    && r["sheet"]["views"] == json!(["iso", "top", "front", "right"])
+                    && r["section"]["axis"] == json!("z")
+                    && r["body_count"] == json!(2)
+                    && r["clash_count"].as_u64().is_some_and(|c| c >= 1)
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
             id: "observe.configurations",
             seed: WithParamsAndConfigs,
             undo: ReadOnly,

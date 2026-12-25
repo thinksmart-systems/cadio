@@ -610,6 +610,7 @@ pub(super) fn reports(commands: &mut Vec<Command>) {
         )
         .off_tile(),
     ]);
+    super::review_sheet::register(commands);
 }
 
 /// Parameters for `observe.facts`.
@@ -687,7 +688,7 @@ pub struct FactsResult {
 }
 
 /// Parameters for `observe.lint`.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LintParams {
     /// Optional minimum wall thickness threshold; emits a finding when any body wall is thinner.
@@ -978,7 +979,10 @@ fn session_mate_edges(session: &Session) -> Vec<(String, String)> {
         .collect()
 }
 
-fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, CommandError> {
+pub(super) fn lint_session(
+    session: &Session,
+    params: &LintParams,
+) -> Result<LintResult, CommandError> {
     if let Some(mw) = params.min_wall
         && (!mw.is_finite() || mw <= 0.0)
     {
