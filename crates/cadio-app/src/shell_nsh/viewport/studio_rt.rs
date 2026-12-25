@@ -42,6 +42,11 @@ pub(super) fn trace_rt_enabled() -> bool {
     std::env::var_os("CADIO_RT_TRACE").is_some()
 }
 
+/// Whether a section clipping plane is active (matches `StudioPathTracer::use_hardware`).
+fn section_plane_active(plane: [f32; 4]) -> bool {
+    plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2] > 1.0e-8
+}
+
 /// Content-addressed key for every input that affects Studio RT output.
 ///
 /// Deliberately excludes raster-only overlay state (`highlights`, `gizmos`, `paint_revision`) so
@@ -151,23 +156,24 @@ impl StudioRtViewport {
         geometry: &Geometry,
         camera: &CameraState,
         vp: Viewport,
-        paint_key: (u64, u32, u32, u32),
-        last_paint: &mut Option<(u64, u32, u32, u32)>,
         target: &wgpu::TextureView,
         format: wgpu::TextureFormat,
     ) -> bool {
         let (phys_w, phys_h) = (frame.width(), frame.height());
         let scale = frame.scale();
+        let clip_active = section_plane_active(snapshot.view.plane);
         if matches!(self.backend, RtBackend::Uninitialized) {
-            if should_use_hw_offload(frame.device())
+            if self.waker.is_some()
+                && should_use_hw_offload(frame.device())
                 && let Some(worker) = HwOffloadWorker::spawn(frame.device())
             {
                 self.backend = RtBackend::HwOffload(Box::new(worker));
             } else {
-                let hw_direct = frame
-                    .device()
-                    .features()
-                    .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+                let hw_direct = !clip_active
+                    && frame
+                        .device()
+                        .features()
+                        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
                 let (w, h) = interactive_rt_dimensions(phys_w, phys_h, scale, hw_direct);
                 let tracer = gpu::pathtrace::StudioPathTracer::on_device(
                     frame.device().clone(),
@@ -179,13 +185,14 @@ impl StudioRtViewport {
             }
         }
 
-        // If the offload worker unexpectedly exited (e.g. shared device unavailable), fall back
-        // transparently to same-device Studio RT on the next render.
+        // If the offload worker unexpectedly exited (e.g. shared device unavailable or readback
+        // failure), fall back transparently to same-device Studio RT on this render.
         if matches!(&self.backend, RtBackend::HwOffload(worker) if !worker.is_alive()) {
-            let hw_direct = frame
-                .device()
-                .features()
-                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+            let hw_direct = !clip_active
+                && frame
+                    .device()
+                    .features()
+                    .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
             let (w, h) = interactive_rt_dimensions(phys_w, phys_h, scale, hw_direct);
             let tracer = gpu::pathtrace::StudioPathTracer::on_device(
                 frame.device().clone(),
@@ -200,12 +207,12 @@ impl StudioRtViewport {
 
         let _ = vp;
         match &mut self.backend {
-            RtBackend::HwOffload(_) => self.render_offload(
-                frame, snapshot, geometry, camera, paint_key, last_paint, target, format,
-            ),
-            RtBackend::Direct(_) => self.render_direct(
-                frame, snapshot, geometry, camera, paint_key, last_paint, target, format,
-            ),
+            RtBackend::HwOffload(_) => {
+                self.render_offload(frame, snapshot, geometry, camera, target, format)
+            }
+            RtBackend::Direct(_) => {
+                self.render_direct(frame, snapshot, geometry, camera, target, format)
+            }
             RtBackend::Uninitialized => false,
         }
     }
@@ -217,8 +224,6 @@ impl StudioRtViewport {
         snapshot: &Snapshot,
         geometry: &Geometry,
         camera: &CameraState,
-        paint_key: (u64, u32, u32, u32),
-        last_paint: &mut Option<(u64, u32, u32, u32)>,
         target: &wgpu::TextureView,
         format: wgpu::TextureFormat,
     ) -> bool {
@@ -226,7 +231,8 @@ impl StudioRtViewport {
             return false;
         };
         let (phys_w, phys_h) = (frame.width(), frame.height());
-        let (width, height) = interactive_rt_dimensions(phys_w, phys_h, frame.scale(), true);
+        let hw_active = !section_plane_active(snapshot.view.plane);
+        let (width, height) = interactive_rt_dimensions(phys_w, phys_h, frame.scale(), hw_active);
         let rt_key = RtViewKey::from_inputs(
             snapshot.rt_scene_rev,
             width,
@@ -284,7 +290,6 @@ impl StudioRtViewport {
         if self.presented_gen == job_gen && worker.current_generation() == job_gen {
             let device = frame.device().clone();
             if worker.encode_present(&device, frame.encoder(), target, format) {
-                *last_paint = Some(paint_key);
                 return true;
             }
         }
@@ -298,8 +303,6 @@ impl StudioRtViewport {
         snapshot: &Snapshot,
         geometry: &Geometry,
         camera: &CameraState,
-        paint_key: (u64, u32, u32, u32),
-        last_paint: &mut Option<(u64, u32, u32, u32)>,
         target: &wgpu::TextureView,
         format: wgpu::TextureFormat,
     ) -> bool {
@@ -309,10 +312,11 @@ impl StudioRtViewport {
         let trace_rt = trace_rt_enabled();
         let t_frame = trace_rt.then(Instant::now);
         let (phys_w, phys_h) = (frame.width(), frame.height());
-        let hw_direct = frame
-            .device()
-            .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let hw_direct = !section_plane_active(snapshot.view.plane)
+            && frame
+                .device()
+                .features()
+                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let (width, height) = interactive_rt_dimensions(phys_w, phys_h, frame.scale(), hw_direct);
         let rt_vp = Viewport::new(width as f32, height as f32);
         let rt_key = RtViewKey::from_inputs(
@@ -399,6 +403,7 @@ impl StudioRtViewport {
             self.active_gen.fetch_add(1, Ordering::AcqRel);
             self.in_flight.store(false, Ordering::Release);
             self.in_flight_since = None;
+            tracer.reset_accumulation();
         }
 
         let current_spp = if paint_changed {
@@ -422,7 +427,6 @@ impl StudioRtViewport {
 
         tracer.encode_present(frame.encoder(), target, format);
         self.active_rt_key = Some(rt_key);
-        *last_paint = Some(paint_key);
 
         let has_waker = self.waker.is_some();
         frame.emit(
@@ -467,10 +471,10 @@ impl StudioRtViewport {
                         (elapsed_us as f64 / 1000.0) / f64::from(batch_spp.max(1)),
                     );
                 }
-                last_gpu_us.store(elapsed_us.max(1), Ordering::Relaxed);
-                last_batch_spp.store(batch_spp.max(1), Ordering::Relaxed);
-                in_flight.store(false, Ordering::Release);
                 if active_gen.load(Ordering::Acquire) == generation {
+                    last_gpu_us.store(elapsed_us.max(1), Ordering::Relaxed);
+                    last_batch_spp.store(batch_spp.max(1), Ordering::Relaxed);
+                    in_flight.store(false, Ordering::Release);
                     waker.wake();
                 }
             });
@@ -647,5 +651,8 @@ mod tests {
             base,
             RtViewKey::from_inputs(10, 1866, 1072, &orbited, [0.0; 4], 1.0)
         );
+        assert!(!section_plane_active([0.0; 4]));
+        assert!(!section_plane_active([0.0, 0.0, 0.0, 5.0]));
+        assert!(section_plane_active([0.0, 0.0, 1.0, 0.0]));
     }
 }

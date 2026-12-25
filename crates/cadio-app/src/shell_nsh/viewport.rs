@@ -255,7 +255,8 @@ impl Snapshot {
                     || s.material_override != material_override
                     || materials_changed
                     || packs_changed
-                    || s.dark != dark,
+                    || s.dark != dark
+                    || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits(),
             ))
         });
         let paint_revision = old.map_or(1, |s| {
@@ -394,17 +395,9 @@ impl ModelRenderer {
             && snapshot.ghost_preview.is_empty();
         let mut presented_rt = false;
         if rt_eligible {
-            presented_rt = self.studio_rt.render(
-                frame,
-                &snapshot,
-                geometry,
-                camera,
-                vp,
-                paint_key,
-                &mut self.last_paint,
-                &target,
-                format,
-            );
+            presented_rt = self
+                .studio_rt
+                .render(frame, &snapshot, geometry, camera, vp, &target, format);
         } else {
             self.studio_rt.reset();
         }

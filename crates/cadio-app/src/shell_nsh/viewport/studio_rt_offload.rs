@@ -250,7 +250,7 @@ impl HwOffloadWorker {
         let handle = std::thread::Builder::new()
             .name("cadio-studio-rt".into())
             .spawn(move || {
-                worker_loop(worker_shared, worker_gen);
+                worker_loop(worker_shared, worker_gen, Arc::clone(&worker_alive));
                 worker_alive.store(false, Ordering::Release);
             })
             .ok()?;
@@ -373,7 +373,24 @@ impl Drop for HwOffloadWorker {
     }
 }
 
-fn worker_loop(shared: Arc<(Mutex<OffloadMailbox>, Condvar)>, active_gen: Arc<AtomicU64>) {
+/// Mark the offload worker dead *before* waking the render thread so the next render immediately
+/// observes `!worker.is_alive()` and falls back to same-device Studio RT without stalling.
+fn mark_failed_and_wake(alive: &AtomicBool, wake: impl FnOnce()) {
+    alive.store(false, Ordering::Release);
+    wake();
+}
+
+/// Decide whether a `ProgressiveStep::InteractiveFallback` result represents an uncancelled worker
+/// failure (e.g. readback timeout or shared GPU device loss) that should trigger Direct fallback.
+fn should_abort_offload_on_fallback(active_gen: &AtomicU64, job_generation: u64) -> bool {
+    active_gen.load(Ordering::Acquire) == job_generation
+}
+
+fn worker_loop(
+    shared: Arc<(Mutex<OffloadMailbox>, Condvar)>,
+    active_gen: Arc<AtomicU64>,
+    alive: Arc<AtomicBool>,
+) {
     let mut tracer: Option<StudioPathTracer> = None;
     let mut last_gpu_us: u64 = 0;
     let mut last_batch_spp: u32 = 1;
@@ -406,6 +423,11 @@ fn worker_loop(shared: Arc<(Mutex<OffloadMailbox>, Condvar)>, active_gen: Arc<At
             init_ms = t0.elapsed().as_secs_f64() * 1000.0;
         }
         let Some(tr) = tracer.as_mut() else {
+            mark_failed_and_wake(&alive, || {
+                if let Some(waker) = job.waker.as_ref() {
+                    waker.wake();
+                }
+            });
             return;
         };
 
@@ -472,6 +494,15 @@ fn worker_loop(shared: Arc<(Mutex<OffloadMailbox>, Condvar)>, active_gen: Arc<At
                 let (lock, _) = &*shared;
                 let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
                 mailbox.recycle_buffer(rgba);
+                drop(mailbox);
+                if should_abort_offload_on_fallback(&active_gen, job.generation) {
+                    mark_failed_and_wake(&alive, || {
+                        if let Some(waker) = job.waker.as_ref() {
+                            waker.wake();
+                        }
+                    });
+                    return;
+                }
                 break;
             };
 
@@ -591,6 +622,24 @@ mod tests {
                 .recycled_rgba
                 .as_ref()
                 .is_some_and(|b| b.capacity() >= 64)
+        );
+    }
+
+    #[test]
+    fn worker_failure_marks_dead_before_waking_and_ignores_cancelled_generations() {
+        let active_gen = AtomicU64::new(5);
+        assert!(should_abort_offload_on_fallback(&active_gen, 5));
+        assert!(!should_abort_offload_on_fallback(&active_gen, 4));
+
+        let alive = AtomicBool::new(true);
+        let mut observed_alive_on_wake = true;
+        mark_failed_and_wake(&alive, || {
+            observed_alive_on_wake = alive.load(Ordering::Acquire);
+        });
+        assert!(!alive.load(Ordering::Acquire));
+        assert!(
+            !observed_alive_on_wake,
+            "alive must be cleared before waking the render thread so fallback triggers immediately"
         );
     }
 }

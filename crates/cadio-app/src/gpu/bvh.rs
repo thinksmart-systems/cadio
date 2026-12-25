@@ -995,8 +995,8 @@ fn subdivide_slice(
         && right_slice.len() >= PARALLEL_SPLIT_THRESHOLD
     {
         let next_budget = par_budget - 1;
-        let (left_sub, right_sub) = std::thread::scope(|scope| {
-            let right_handle = scope.spawn(move || {
+        let (left_sub, right_sub_opt) = std::thread::scope(|scope| {
+            let right_handle = scope.spawn(|| {
                 let mut sub = Vec::with_capacity(right_slice.len().saturating_mul(2).max(1));
                 sub.push(GpuBvhNode {
                     aabb_min: [0.0; 3],
@@ -1029,11 +1029,21 @@ fn subdivide_slice(
                 next_budget,
                 &mut left_sub,
             );
-            let right_sub = right_handle.join().unwrap_or_default();
-            (left_sub, right_sub)
+            (left_sub, right_handle.join().ok())
         });
         stitch_subtree(nodes, left_child_idx, left_sub);
-        stitch_subtree(nodes, right_child_idx, right_sub);
+        if let Some(right_sub) = right_sub_opt {
+            stitch_subtree(nodes, right_child_idx, right_sub);
+        } else {
+            subdivide_slice(
+                right_child_idx,
+                global_first + mid_rel,
+                right_slice,
+                depth + 1,
+                0,
+                nodes,
+            );
+        }
         return;
     }
 
