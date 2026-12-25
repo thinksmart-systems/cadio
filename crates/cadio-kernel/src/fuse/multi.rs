@@ -276,11 +276,16 @@ pub(super) fn face_aabb_quick(body: &Body, face: &Face) -> Option<Aabb3> {
 
 /// Boolean combination of multiple bodies under `operation`.
 ///
-/// Uses an AABB overlap graph to partition into connected components:
-/// - `Union`: balanced pairwise reduction tree per component with `no_volumic_simplif: true` on
-///   intermediates and `options.simplify_faces` on the final pass.
-/// - `Intersection`: ascending-volume sequential reduction with early empty exit on disjointness.
-/// - `Removal`: sequential subtraction of overlapping bodies from `bodies[0]`.
+/// Uses an AABB overlap graph to partition into connected components and dispatches overlapping
+/// multi-body groups (`N >= 3`) through simultaneous N-body cellular decomposition
+/// (`super::nbody::general_fuse_nbody`):
+/// - `Union`: disjoint components pass through or merge directly; overlapping groups of `N >= 3`
+///   solids partition simultaneously in one cellular pass (invariant to operand permutation).
+/// - `Intersection`: fails early on empty global AABB overlap; intersecting `N >= 3` solids
+///   partition simultaneously in one cellular pass.
+/// - `Removal`: subtracts overlapping tools from `bodies[0]` — routing mutually overlapping tools
+///   through simultaneous N-body cellular partitioning (`bodies[0] \ union(tools)`) and applying
+///   deterministic sequential subtraction when all cutting tools are pairwise disjoint.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn general_fuse_many(
     bodies: &[&Body],
@@ -455,6 +460,36 @@ pub fn general_fuse_many(
                     tolerance,
                 );
             }
+            let tools_mutually_overlap = overlapping.iter().enumerate().any(|(i, &ti)| {
+                overlapping[i + 1..]
+                    .iter()
+                    .any(|&tj| aabbs[ti].intersects(&aabbs[tj]))
+            });
+            if !tools_mutually_overlap {
+                let mut acc = bodies[0].clone();
+                let mut journal = TopologyJournal::default();
+                for (step_idx, &idx) in overlapping.iter().enumerate() {
+                    let is_final = step_idx + 1 == overlapping.len();
+                    let step_opts = if is_final {
+                        options
+                    } else {
+                        FuseOptions {
+                            no_volumic_simplif: true,
+                            ..options
+                        }
+                    };
+                    let res = general_fuse_with_options(
+                        &acc,
+                        bodies[idx],
+                        BooleanOperation::Removal,
+                        step_opts,
+                        tolerance,
+                    )?;
+                    compose_journal(&mut journal, &res.journal);
+                    acc = res.body;
+                }
+                return Ok(FuseResult { body: acc, journal });
+            }
             let mut active: Vec<&Body> = Vec::with_capacity(overlapping.len() + 1);
             active.push(bodies[0]);
             for idx in overlapping {
@@ -463,6 +498,130 @@ pub fn general_fuse_many(
             super::nbody::general_fuse_nbody(&active, BooleanOperation::Removal, options, tolerance)
         }
     }
+}
+
+pub(super) fn compose_journal(dst: &mut TopologyJournal, src: &TopologyJournal) {
+    if dst.changes().is_empty() {
+        for change in src.changes() {
+            match change {
+                cadio_model::TopologyChange::Created { id } => dst.created(*id),
+                cadio_model::TopologyChange::Split { from, into } => dst.split(*from, into.clone()),
+                cadio_model::TopologyChange::Merged { from, into } => {
+                    dst.merged(from.clone(), *into)
+                }
+                cadio_model::TopologyChange::Deleted { id } => dst.deleted(*id),
+            }
+        }
+        return;
+    }
+
+    let mut src_map: BTreeMap<EntityId, BTreeSet<EntityId>> = BTreeMap::new();
+    let mut src_created: Vec<EntityId> = Vec::new();
+    for change in src.changes() {
+        match change {
+            cadio_model::TopologyChange::Created { id } => src_created.push(*id),
+            cadio_model::TopologyChange::Split { from, into } => {
+                src_map.insert(*from, into.iter().copied().collect());
+            }
+            cadio_model::TopologyChange::Deleted { id } => {
+                src_map.insert(*id, BTreeSet::new());
+            }
+            cadio_model::TopologyChange::Merged { from, into } => {
+                for &id in from {
+                    for targets in src_map.values_mut() {
+                        if targets.remove(&id) {
+                            targets.insert(*into);
+                        }
+                    }
+                    if id != *into {
+                        src_map.insert(id, BTreeSet::from([*into]));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut dst_targets: BTreeSet<EntityId> = BTreeSet::new();
+    let mut dst_origins: BTreeSet<EntityId> = BTreeSet::new();
+    let mut composed = TopologyJournal::default();
+
+    for change in dst.changes() {
+        match change {
+            cadio_model::TopologyChange::Created { id } => {
+                if !src_map.contains_key(id) {
+                    composed.created(*id);
+                }
+            }
+            cadio_model::TopologyChange::Split { from, into } => {
+                dst_origins.insert(*from);
+                dst_targets.extend(into.iter().copied());
+            }
+            cadio_model::TopologyChange::Merged { from, into } => {
+                dst_origins.extend(from.iter().copied());
+                dst_targets.insert(*into);
+            }
+            cadio_model::TopologyChange::Deleted { id } => {
+                dst_origins.insert(*id);
+            }
+        }
+    }
+    for id in src_created {
+        composed.created(id);
+    }
+
+    for change in dst.changes() {
+        match change {
+            cadio_model::TopologyChange::Created { .. } => {}
+            cadio_model::TopologyChange::Deleted { id } => composed.deleted(*id),
+            cadio_model::TopologyChange::Split { from, into } => {
+                let mut next = BTreeSet::new();
+                for &mid in into {
+                    match src_map.get(&mid) {
+                        Some(children) => next.extend(children.iter().copied()),
+                        None => {
+                            next.insert(mid);
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    composed.deleted(*from);
+                } else {
+                    composed.split(*from, next.into_iter().collect());
+                }
+            }
+            cadio_model::TopologyChange::Merged { from, into } => match src_map.get(into) {
+                Some(children) if children.is_empty() => {
+                    for &id in from {
+                        composed.deleted(id);
+                    }
+                }
+                Some(children) if children.len() == 1 => {
+                    if let Some(&target) = children.iter().next() {
+                        composed.merged(from.clone(), target);
+                    }
+                }
+                Some(children) => {
+                    let targets: Vec<EntityId> = children.iter().copied().collect();
+                    for &id in from {
+                        composed.split(id, targets.clone());
+                    }
+                }
+                None => composed.merged(from.clone(), *into),
+            },
+        }
+    }
+
+    for (from, children) in &src_map {
+        if dst_targets.contains(from) || dst_origins.contains(from) {
+            continue;
+        }
+        if children.is_empty() {
+            composed.deleted(*from);
+        } else {
+            composed.split(*from, children.iter().copied().collect());
+        }
+    }
+    *dst = composed;
 }
 
 pub(super) fn body_aabb(body: &Body) -> Aabb3 {

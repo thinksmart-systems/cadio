@@ -52,20 +52,28 @@ pub(super) fn terms(
             pcurve_densely_agrees(surface, curve, trim, edge_tol)
         })
     });
-    integrate(
-        body,
-        face,
-        surface,
-        (!all_pcurves_synced).then(|| TrimProjection::new(surface)),
-        face_tol,
-    )
-    .map(Some)
-    .ok_or_else(|| {
-        KernelError::unsupported(
-            Capability::MassProperties,
-            "a spatial trim could not be projected or integrated on its spline patch within tolerance",
-        )
-    })
+    let direct = if analytic || all_pcurves_synced {
+        integrate(body, face, surface, None, face_tol)
+    } else {
+        None
+    };
+    direct
+        .or_else(|| {
+            integrate(
+                body,
+                face,
+                surface,
+                Some(TrimProjection::new(surface)),
+                face_tol,
+            )
+        })
+        .map(Some)
+        .ok_or_else(|| {
+            KernelError::unsupported(
+                Capability::MassProperties,
+                "a spatial trim could not be projected or integrated on its spline patch within tolerance",
+            )
+        })
 }
 
 fn pcurve_densely_agrees(

@@ -12,10 +12,9 @@ use cadio_kernel::ssi::{SsiError, SsiOutcome, intersect_surfaces};
 use cadio_kernel::surface_eval::SurfaceEval;
 use cadio_kernel::tessellate::{is_closed, mesh_volume, tessellate};
 use cadio_kernel::validate::validate;
-use cadio_kernel::{Limit, extrude_on};
 use cadio_model::{
     Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop,
-    NurbsCurve, NurbsSurface, PCurve, Plane, Point3, Profile, Sense, Shell, SurfaceDef, SurfaceRef,
+    NurbsCurve, NurbsSurface, PCurve, Point2, Point3, Sense, Shell, SurfaceDef, SurfaceRef,
     Tolerance, Vector3, Vertex,
 };
 
@@ -611,25 +610,28 @@ fn rational_nurbs_two_sphere_lens_union_intersection_and_removal() {
     let inter = general_fuse(&ball_a, &ball_b, BooleanOperation::Intersection, tol)
         .expect("NURBS two-sphere intersection");
     let v_inter = assert_valid_watertight_nurbs_solid(&inter.body, tol, "NURBS lens intersection");
+    let inter_rel = (v_inter - exact_lens).abs() / exact_lens;
     assert!(
-        (v_inter - exact_lens).abs() <= 1e-4,
-        "NURBS lens volume {v_inter:.6} vs {exact_lens:.6}"
+        inter_rel <= 1e-4,
+        "NURBS lens volume {v_inter:.6} vs {exact_lens:.6} (rel err {inter_rel:.2e})"
     );
 
     let uni = general_fuse(&ball_a, &ball_b, BooleanOperation::Union, tol)
         .expect("NURBS two-sphere union");
     let v_uni = assert_valid_watertight_nurbs_solid(&uni.body, tol, "NURBS spheres union");
+    let uni_rel = (v_uni - exact_union).abs() / exact_union;
     assert!(
-        (v_uni - exact_union).abs() <= 1e-3,
-        "NURBS spheres union volume {v_uni:.6} vs {exact_union:.6}"
+        uni_rel <= 1e-4,
+        "NURBS spheres union volume {v_uni:.6} vs {exact_union:.6} (rel err {uni_rel:.2e})"
     );
 
     let rem = general_fuse(&ball_a, &ball_b, BooleanOperation::Removal, tol)
         .expect("NURBS two-sphere removal");
     let v_rem = assert_valid_watertight_nurbs_solid(&rem.body, tol, "NURBS spheres removal");
+    let rem_rel = (v_rem - exact_removal).abs() / exact_removal;
     assert!(
-        (v_rem - exact_removal).abs() <= 1e-3,
-        "NURBS spheres removal volume {v_rem:.6} vs {exact_removal:.6}"
+        rem_rel <= 1e-4,
+        "NURBS spheres removal volume {v_rem:.6} vs {exact_removal:.6} (rel err {rem_rel:.2e})"
     );
 }
 
@@ -672,16 +674,16 @@ fn sculpted_nurbs_wave_blocks_union_intersection_and_removal() {
     // Inclusion-exclusion volume conservation across all three NURBS-NURBS Booleans!
     let ie_err = ((v_uni + v_inter) - (va + vb)).abs() / (va + vb);
     assert!(
-        ie_err <= 2e-3,
-        "V(A∪B)+V(A∩B) = {:.4} vs V(A)+V(B) = {:.4} (rel err {:.2e})",
+        ie_err <= 1e-4,
+        "V(A∪B)+V(A∩B) = {:.6} vs V(A)+V(B) = {:.6} (rel err {:.2e})",
         v_uni + v_inter,
         va + vb,
         ie_err
     );
     let diff_err = ((v_rem + v_inter) - va).abs() / va;
     assert!(
-        diff_err <= 2e-3,
-        "V(A\\B)+V(A∩B) = {:.4} vs V(A) = {:.4} (rel err {:.2e})",
+        diff_err <= 1e-4,
+        "V(A\\B)+V(A∩B) = {:.6} vs V(A) = {:.6} (rel err {:.2e})",
         v_rem + v_inter,
         va,
         diff_err
@@ -713,50 +715,59 @@ fn closed_internal_hole_loop_cut_into_sculpted_nurbs_face() {
     });
     let slab = sculpted_nurbs_block(0.0, 20.0, 0.0, 20.0, 0.0, top_patch, tol);
 
-    // Vertical cylinder punching completely through the interior of the sculpted NURBS top face.
-    let bore = extrude_on(
-        &Profile::circle(3.0),
-        Plane::new(
-            Point3::new(10.0, 10.0, 5.0),
-            Vector3::new(0.0, 0.0, 1.0),
-            Vector3::new(1.0, 0.0, 0.0),
-        ),
-        Limit::offset(12.0),
-        Limit::offset(12.0),
-        tol,
-    )
-    .expect("bore cylinder");
+    // Curved periodic rational NURBS barrel solid punching completely through the interior of the
+    // sculpted bicubic NURBS top face without touching its outer boundary (true NURBS–NURBS cut).
+    let bore = periodic_nurbs_barrel_solid(10.0, 10.0, 2.8, 0.5, -2.0, 15.0, tol);
 
     let rem = general_fuse(&slab, &bore, BooleanOperation::Removal, tol)
-        .expect("closed internal hole cut into sculpted NURBS slab");
+        .expect("closed internal NURBS-NURBS hole cut into sculpted NURBS slab");
     let v_rem =
-        assert_valid_watertight_nurbs_solid(&rem.body, tol, "NURBS slab with internal hole");
+        assert_valid_watertight_nurbs_solid(&rem.body, tol, "NURBS slab with NURBS internal hole");
 
     let inter = general_fuse(&slab, &bore, BooleanOperation::Intersection, tol)
-        .expect("plug intersection from sculpted NURBS slab");
-    let v_inter = assert_valid_watertight_nurbs_solid(&inter.body, tol, "NURBS plug intersection");
+        .expect("NURBS barrel plug intersection from sculpted NURBS slab");
+    let v_inter =
+        assert_valid_watertight_nurbs_solid(&inter.body, tol, "NURBS barrel plug intersection");
 
     let v_slab = mass::volume(&slab);
     let conservation = ((v_rem + v_inter) - v_slab).abs() / v_slab;
     assert!(
-        conservation <= 2e-3,
-        "hole conservation: {:.4} + {:.4} vs {:.4} (rel err {:.2e})",
+        conservation <= 1e-4,
+        "NURBS-NURBS hole conservation: {:.6} + {:.6} vs {:.6} (rel err {:.2e})",
         v_rem,
         v_inter,
         v_slab,
         conservation
     );
 
-    // Confirm the trimmed sculpted NURBS face explicitly carries an internal hole loop (`internal == true`).
-    let has_internal_nurbs_hole = rem.body.shells.iter().flat_map(|s| &s.faces).any(|f| {
-        matches!(rem.body.surface(f.surface), Some(SurfaceDef::Nurbs(_)))
-            && f.loops
-                .iter()
-                .any(|lp| lp.internal && !lp.coedges.is_empty())
+    // Confirm the trimmed sculpted NURBS face explicitly carries an internal hole loop
+    // (`Loop::internal == true`) with synchronized `PCurve::Nurbs2` spline coedges, AND that the
+    // trimmed periodic NURBS barrel bore wall is present on the output solid.
+    let nurbs_faces: Vec<&Face> = rem
+        .body
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .filter(|f| matches!(rem.body.surface(f.surface), Some(SurfaceDef::Nurbs(_))))
+        .collect();
+    assert!(
+        nurbs_faces.len() >= 2,
+        "output solid must carry both the sculpted NURBS top face and the trimmed NURBS barrel bore wall, got {}",
+        nurbs_faces.len()
+    );
+    let has_internal_nurbs_hole_pcurve = nurbs_faces.iter().any(|f| {
+        f.loops.iter().any(|lp| {
+            lp.internal
+                && !lp.coedges.is_empty()
+                && lp
+                    .coedges
+                    .iter()
+                    .all(|ce| matches!(ce.pcurve, Some(PCurve::Nurbs2(_))))
+        })
     });
     assert!(
-        has_internal_nurbs_hole,
-        "trimmed NURBS top face must carry an explicit Loop::internal = true hole loop"
+        has_internal_nurbs_hole_pcurve,
+        "trimmed sculpted NURBS top face must carry an explicit Loop::internal = true hole loop with PCurve::Nurbs2"
     );
 }
 
@@ -861,7 +872,14 @@ fn nurbs_negative_controls_folded_patch_singular_overlap_and_invalid_domain() {
     );
 }
 
-fn periodic_nurbs_barrel_patch(radius: f64, bulge: f64, z0: f64, z1: f64) -> NurbsSurface {
+fn periodic_nurbs_barrel_patch_at(
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    bulge: f64,
+    z0: f64,
+    z1: f64,
+) -> NurbsSurface {
     let w_mid = SQRT_2 / 2.0;
     let azimuth: [(f64, f64, f64); 9] = [
         (1.0, 0.0, 1.0),
@@ -882,7 +900,7 @@ fn periodic_nurbs_barrel_patch(radius: f64, bulge: f64, z0: f64, z1: f64) -> Nur
         .map(|&(c, s, _)| {
             profile
                 .iter()
-                .map(|&(r, z)| Point3::new(r * c, r * s, z))
+                .map(|&(r, z)| Point3::new(cx + r * c, cy + r * s, z))
                 .collect()
         })
         .collect();
@@ -898,6 +916,164 @@ fn periodic_nurbs_barrel_patch(radius: f64, bulge: f64, z0: f64, z1: f64) -> Nur
         vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
     )
     .expect("periodic NURBS barrel patch")
+}
+
+fn periodic_nurbs_barrel_patch(radius: f64, bulge: f64, z0: f64, z1: f64) -> NurbsSurface {
+    periodic_nurbs_barrel_patch_at(0.0, 0.0, radius, bulge, z0, z1)
+}
+
+/// Build a closed, validated solid bounded by a periodic rational NURBS bulging barrel wall
+/// (`SurfaceEval::period().0 == Some(1.0)`) and planar caps at `z = z0` and `z = z1`.
+fn periodic_nurbs_barrel_solid(
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    bulge: f64,
+    z0: f64,
+    z1: f64,
+    tol: Tolerance,
+) -> Body {
+    let patch = periodic_nurbs_barrel_patch_at(cx, cy, radius, bulge, z0, z1);
+    let rim_curve = |v_idx: usize| -> CurveDef {
+        let ctrl: Vec<Point3> = patch.control.iter().map(|row| row[v_idx]).collect();
+        let wts: Vec<f64> = patch.weights.iter().map(|row| row[v_idx]).collect();
+        CurveDef::Nurbs(
+            NurbsCurve::new(2, ctrl, wts, patch.knots_u.clone())
+                .expect("rational NURBS rim circle"),
+        )
+    };
+    let bot_curve = rim_curve(0);
+    let top_curve = rim_curve(2);
+
+    let mut b = Builder::new();
+    let v_bot = b.id();
+    let v_top = b.id();
+    let e_bot = b.id();
+    let e_top = b.id();
+
+    let vertices = vec![
+        Vertex {
+            id: v_bot,
+            point: bot_curve.point_at(0.0),
+            tolerance: tol,
+        },
+        Vertex {
+            id: v_top,
+            point: top_curve.point_at(0.0),
+            tolerance: tol,
+        },
+    ];
+    let curves = vec![bot_curve, top_curve];
+    let edges = vec![
+        Edge {
+            id: e_bot,
+            curve: CurveRef(0),
+            vertices: [v_bot, v_bot],
+            tolerance: tol,
+        },
+        Edge {
+            id: e_top,
+            curve: CurveRef(1),
+            vertices: [v_top, v_top],
+            tolerance: tol,
+        },
+    ];
+    let surfaces = vec![
+        SurfaceDef::Plane {
+            origin: Point3::new(cx, cy, z0),
+            normal: Vector3::new(0.0, 0.0, -1.0),
+        },
+        SurfaceDef::Plane {
+            origin: Point3::new(cx, cy, z1),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+        },
+        SurfaceDef::Nurbs(Box::new(patch)),
+    ];
+    let faces = vec![
+        Face {
+            id: b.id(),
+            surface: SurfaceRef(0),
+            sense: Sense::Forward,
+            loops: vec![Loop {
+                internal: false,
+                split: None,
+                coedges: vec![Coedge {
+                    edge: e_bot,
+                    sense: Sense::Reversed,
+                    pcurve: None,
+                }],
+            }],
+            domain: None,
+            tolerance: tol,
+        },
+        Face {
+            id: b.id(),
+            surface: SurfaceRef(1),
+            sense: Sense::Forward,
+            loops: vec![Loop {
+                internal: false,
+                split: None,
+                coedges: vec![Coedge {
+                    edge: e_top,
+                    sense: Sense::Forward,
+                    pcurve: None,
+                }],
+            }],
+            domain: None,
+            tolerance: tol,
+        },
+        Face {
+            id: b.id(),
+            surface: SurfaceRef(2),
+            sense: Sense::Forward,
+            loops: vec![
+                Loop {
+                    internal: false,
+                    split: None,
+                    coedges: vec![Coedge {
+                        edge: e_bot,
+                        sense: Sense::Forward,
+                        pcurve: Some(PCurve::Line2 {
+                            from: Point2::new(0.0, 0.0),
+                            to: Point2::new(1.0, 0.0),
+                        }),
+                    }],
+                },
+                Loop {
+                    internal: false,
+                    split: None,
+                    coedges: vec![Coedge {
+                        edge: e_top,
+                        sense: Sense::Reversed,
+                        pcurve: Some(PCurve::Line2 {
+                            from: Point2::new(0.0, 1.0),
+                            to: Point2::new(1.0, 1.0),
+                        }),
+                    }],
+                },
+            ],
+            domain: Some(Domain::new(0.0, 1.0, 0.0, 1.0)),
+            tolerance: tol,
+        },
+    ];
+    let mut body = Body {
+        id: b.id(),
+        kind: BodyKind::Solid,
+        sweep: None,
+        shells: vec![Shell::new(faces)],
+        surfaces,
+        curves,
+        edges,
+        vertices,
+        tolerance: tol,
+    };
+    pcurve::fill_pcurves(&mut body);
+    assert_eq!(
+        validate(&body),
+        Ok(()),
+        "periodic NURBS barrel solid fixture must validate"
+    );
+    body
 }
 
 #[test]

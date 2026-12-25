@@ -95,13 +95,13 @@ pub(super) fn split_nurbs_face(
     }
     let turned = chart_area < 0.0;
 
-    let mut cuts = nurbs_cut_sources(splits, surface, face, &chart, tolerance)?;
     if seam_u {
         chart.period.0 = None;
     }
     if seam_v {
         chart.period.1 = None;
     }
+    let mut cuts = nurbs_cut_sources(splits, surface, patch, face, &chart, tolerance)?;
 
     imprint_nurbs_curves(&mut cuts, &mut boundary, &chart);
 
@@ -252,13 +252,15 @@ fn nurbs_boundary_sources(
                 .curve(edge.curve)
                 .ok_or(FaceSplitError::Topology("an edge that names no curve"))?
                 .clone();
+            let edge_admit = admit.max(edge.tolerance.linear() * 4.0);
             let mut pcurve = match &coedge.pcurve {
-                Some(pc) if pcurve::agrees(surface, &curve, pc, admit) => pc.clone(),
+                Some(pc) if pcurve::agrees(surface, &curve, pc, edge_admit) => pc.clone(),
                 _ => pcurve::for_coedge(body, face.surface, coedge.edge)
-                    .filter(|pc| pcurve::agrees(surface, &curve, pc, admit))
+                    .filter(|pc| pcurve::agrees(surface, &curve, pc, edge_admit))
                     .or_else(|| {
                         invert_nurbs_boundary_pcurve(surface, patch, &curve, chart, tolerance)
                     })
+                    .or_else(|| coedge.pcurve.clone())
                     .ok_or(FaceSplitError::MissingPCurve { edge: coedge.edge })?,
             };
             let forward = coedge.sense == Sense::Forward;
@@ -634,16 +636,47 @@ fn clone_source(src: &Source) -> Source {
     }
 }
 
+fn clamp_pcurve_to_domain(pcurve: &PCurve, u_dom: [f64; 2], v_dom: [f64; 2]) -> PCurve {
+    let clamp =
+        |p: Point2| Point2::new(p.x.clamp(u_dom[0], u_dom[1]), p.y.clamp(v_dom[0], v_dom[1]));
+    match pcurve {
+        PCurve::Line2 { from, to } => PCurve::Line2 {
+            from: clamp(*from),
+            to: clamp(*to),
+        },
+        PCurve::Nurbs2(spline) => PCurve::Nurbs2(NurbsCurve2 {
+            degree: spline.degree,
+            control: spline.control.iter().map(|&p| clamp(p)).collect(),
+            weights: spline.weights.clone(),
+            knots: spline.knots.clone(),
+        }),
+        other => other.clone(),
+    }
+}
+
 fn nurbs_cut_sources(
     splits: &[SplitCurve],
     surface: &SurfaceDef,
+    patch: &NurbsSurface,
     face: &Face,
     chart: &Chart,
     tolerance: Tolerance,
 ) -> Result<Vec<Source>, FaceSplitError> {
     let agree_tol = tolerance.linear().max(face.tolerance.linear());
+    let (u_dom, v_dom) = patch.domain();
+    let clamped_splits: Vec<SplitCurve> = splits
+        .iter()
+        .map(|s| {
+            let pc = clamp_pcurve_to_domain(&s.pcurve, u_dom, v_dom);
+            if pcurve::agrees(surface, &s.curve_3d, &pc, agree_tol) {
+                SplitCurve::new(s.curve_3d.clone(), pc, s.closed)
+            } else {
+                s.clone()
+            }
+        })
+        .collect();
     let base = window::cut_sources(
-        splits,
+        &clamped_splits,
         surface,
         chart,
         tolerance.with_linear(agree_tol).unwrap_or(tolerance),
@@ -652,11 +685,7 @@ fn nurbs_cut_sources(
     for mut src in base {
         let ends_close_3d =
             src.curve.point_at(0.0).distance(src.curve.point_at(1.0)) <= agree_tol * 10.0;
-        let ends_close_uv =
-            chart.apart(src.pcurve.point_at(0.0), src.pcurve.point_at(1.0)) <= NODE_MERGE;
-        if ends_close_3d && ends_close_uv {
-            src.closed = true;
-        }
+        src.closed = ends_close_3d;
         out.push(src);
     }
     Ok(out)
@@ -1226,19 +1255,32 @@ fn assemble_nurbs_sheet(
     let mut arc_tol: BTreeMap<usize, f64> = BTreeMap::new();
     let mut node_tol: BTreeMap<usize, f64> = BTreeMap::new();
     let base_tol = tolerance.linear();
+    let face_admit = base_tol.max(face.tolerance.linear());
 
     for &index in &arcs_used {
         let arc = &arcs[index];
         let p_from = nodes.points[arc.from].point;
         let p_to = nodes.points[arc.to].point;
         let mut edge_tol = base_tol;
-        // Verify pcurve::agrees strictly and ensure edge_tol covers the dense sync residual.
-        let measured = worst_sync_error(surface, &arc.curve, &arc.pcurve);
-        if measured > edge_tol || !pcurve::agrees(surface, &arc.curve, &arc.pcurve, edge_tol) {
-            if measured <= base_tol * 16.0 {
-                edge_tol = measured * 1.1;
+        // Verify `pcurve::agrees` strictly; widen honestly within `base_tol * 16` when dense
+        // sampling reveals a small residual (e.g. smooth spline mid-span), and respect pre-existing
+        // `face.tolerance` for blend/parting rails that pass `pcurve::agrees`.
+        if !pcurve::agrees(surface, &arc.curve, &arc.pcurve, edge_tol) {
+            let cap = face_admit.max(base_tol * 16.0);
+            if pcurve::agrees(surface, &arc.curve, &arc.pcurve, cap) {
+                let measured = worst_sync_error(surface, &arc.curve, &arc.pcurve);
+                edge_tol = if measured.is_finite() && measured <= cap {
+                    (measured * 1.1).max(base_tol)
+                } else {
+                    cap
+                };
             } else {
                 return Err(FaceSplitError::SplitCurveOffSurface { index });
+            }
+        } else {
+            let measured = worst_sync_error(surface, &arc.curve, &arc.pcurve);
+            if measured.is_finite() && measured > edge_tol && measured <= base_tol * 16.0 {
+                edge_tol = measured * 1.1;
             }
         }
         arc_tol.insert(index, edge_tol);

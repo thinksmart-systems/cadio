@@ -34,6 +34,10 @@ pub(super) fn trimmed_patch_cached(
     // region, so there is nothing to mesh and nothing to refuse. **One** ring is a face trimmed to
     // part of its patch, and its interior in the parameter domain is that part.
     // The loops, in the surface's parameter domain.
+    let (us, vs) = surface.domain();
+    let period = us[1] - us[0];
+    let closed = crate::nurbs_intersect::closes_along(surface, true) && period > 1e-12;
+    let seam_eps = (period * 1e-5).max(1e-7);
     let mut projection = None;
     let mut parameter: Vec<Vec<Point3>> = Vec::with_capacity(rings.len());
     for ring in rings.iter() {
@@ -59,7 +63,7 @@ pub(super) fn trimmed_patch_cached(
                     admitted *= 10.0;
                 }
             });
-            let (u, v) = match warm {
+            let (mut u, v) = match warm {
                 Some(uv) => uv,
                 None => {
                     let mut admitted = base_tol;
@@ -92,8 +96,43 @@ pub(super) fn trimmed_patch_cached(
                     }
                 }
             };
+            // On a u-periodic NURBS patch, seam points satisfy `S(u0, v) == S(u1, v)`. Keep a
+            // newly inverted seam sample on the same side of the seam as its predecessor so
+            // long meridian edges never jump diagonally across the parameter box.
+            if closed
+                && let Some((pu, _)) = prev_uv
+                && ((u - us[0]).abs() <= seam_eps || (u - us[1]).abs() <= seam_eps)
+            {
+                u = if (us[1] - pu).abs() < (us[0] - pu).abs() {
+                    us[1]
+                } else {
+                    us[0]
+                };
+            }
             prev_uv = Some((u, v));
             loop_.push(Point3::new(u, v, 0.0));
+        }
+        if closed
+            && loop_.len() >= 2
+            && ((loop_[0].x - us[0]).abs() <= seam_eps || (loop_[0].x - us[1]).abs() <= seam_eps)
+            && let Some(anchor) = loop_
+                .iter()
+                .skip(1)
+                .find(|p| (p.x - us[0]).abs() > seam_eps && (p.x - us[1]).abs() > seam_eps)
+                .copied()
+        {
+            let target = if (us[1] - anchor.x).abs() < (us[0] - anchor.x).abs() {
+                us[1]
+            } else {
+                us[0]
+            };
+            for pt in &mut loop_ {
+                if (pt.x - us[0]).abs() <= seam_eps || (pt.x - us[1]).abs() <= seam_eps {
+                    pt.x = target;
+                } else {
+                    break;
+                }
+            }
         }
         parameter.push(loop_);
     }
@@ -104,9 +143,6 @@ pub(super) fn trimmed_patch_cached(
     {
         return Ok(triangles);
     }
-    let (us, vs) = surface.domain();
-    let period = us[1] - us[0];
-    let closed = crate::nurbs_intersect::closes_along(surface, true) && period > 1e-12;
     if closed
         && rings.len() == 2
         && let Some(carrier) = body.surface(face.surface)
