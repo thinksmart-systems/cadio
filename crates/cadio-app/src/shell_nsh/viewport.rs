@@ -30,6 +30,8 @@ mod diagnostics;
 mod direct_callout;
 pub(in crate::shell_nsh) mod direct_gizmo;
 pub(in crate::shell_nsh) mod joint_gizmo;
+mod studio_rt;
+mod studio_rt_offload;
 pub(in crate::shell_nsh) mod tag_input;
 use diagnostics::{
     Diagnostics, FrameBudgetRecorder, MeshLodKey, geometry_caption, patch_tint, software_model,
@@ -253,7 +255,8 @@ impl Snapshot {
                     || s.material_override != material_override
                     || materials_changed
                     || packs_changed
-                    || s.dark != dark,
+                    || s.dark != dark
+                    || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits(),
             ))
         });
         let paint_revision = old.map_or(1, |s| {
@@ -328,7 +331,7 @@ struct CachedMesh {
 struct ModelRenderer {
     shared: SharedFrame,
     renderer: Option<gpu::Renderer>,
-    path_tracer: Option<gpu::pathtrace::StudioPathTracer>,
+    studio_rt: studio_rt::StudioRtViewport,
     mesh: Option<CachedMesh>,
     last_paint: Option<(u64, u32, u32, u32)>,
     last_materials_rev: Option<u64>,
@@ -337,6 +340,10 @@ struct ModelRenderer {
 }
 
 impl GpuRenderer for ModelRenderer {
+    fn prepare(&mut self, cx: &nsh_gpu::GpuContext<'_>) {
+        self.studio_rt.prepare(cx);
+    }
+
     fn render(&mut self, frame: &mut GpuFrame<'_>) {
         let budget_start = self.frame_budget.begin_frame();
         self.render_inner(frame);
@@ -388,55 +395,11 @@ impl ModelRenderer {
             && snapshot.ghost_preview.is_empty();
         let mut presented_rt = false;
         if rt_eligible {
-            let tracer = self.path_tracer.get_or_insert_with(|| {
-                gpu::pathtrace::StudioPathTracer::on_device(
-                    frame.device().clone(),
-                    frame.queue().clone(),
-                    width,
-                    height,
-                )
-            });
-            tracer.resize(width, height);
-            let rt_style = crate::session::CaptureStyle {
-                display: snapshot.display,
-                material: snapshot.material,
-                material_override: snapshot.material_override.clone(),
-                entity_materials: (*snapshot.entity_materials).clone(),
-                pbr_packs: (*snapshot.pbr_packs).clone(),
-                unit_scale_mm: snapshot.unit_scale_mm,
-                section_plane: snapshot.view.plane,
-                ground_shadow: snapshot.view.plane == [0.; 4],
-                dark_theme: Some(snapshot.dark),
-                render_mode: RenderMode::StudioRt,
-                spp: MAX_PROGRESSIVE_RT_SPP,
-            };
-            let bg_tok = crate::theme::tokens(snapshot.dark).viewport;
-            let byte = |x: f32| (255. * x).round() as u8;
-            let bg = [byte(bg_tok.r), byte(bg_tok.g), byte(bg_tok.b)];
-            tracer.update_scene(
-                &geometry.flat_scene(),
-                camera,
-                vp,
-                &rt_style,
-                snapshot.rt_scene_rev,
-            );
-            if self.last_paint == Some(paint_key) && tracer.sample_count() >= MAX_PROGRESSIVE_RT_SPP
-            {
-                tracer.encode_present(frame.encoder(), &target, format);
-                presented_rt = true;
-            } else if let gpu::pathtrace::ProgressiveStep::Accumulated { sample_count } =
-                tracer.encode_progressive_step(frame.encoder(), camera, bg, &rt_style, false)
-            {
-                tracer.encode_present(frame.encoder(), &target, format);
-                self.last_paint = Some(paint_key);
-                presented_rt = true;
-                frame.emit(
-                    "rt_progress",
-                    json!({"spp": sample_count, "target": MAX_PROGRESSIVE_RT_SPP}),
-                );
-            }
-        } else if let Some(tracer) = self.path_tracer.as_mut() {
-            tracer.reset_accumulation();
+            presented_rt = self
+                .studio_rt
+                .render(frame, &snapshot, geometry, camera, vp, &target, format);
+        } else {
+            self.studio_rt.reset();
         }
         if !presented_rt {
             let lod = MeshLodKey::from(camera, vp);
@@ -658,8 +621,9 @@ impl Interaction {
             let target = event.data["target"]
                 .as_u64()
                 .unwrap_or(u64::from(MAX_PROGRESSIVE_RT_SPP)) as u32;
+            let auto_wake = event.data["auto_wake"].as_bool().unwrap_or(false);
             self.rt_spp.set(Some((spp, target)));
-            if spp < target {
+            if spp < target && !auto_wake {
                 let state = self.state.clone();
                 let frame = self.frame.clone();
                 let wake = self.wake;
@@ -813,7 +777,7 @@ pub(super) fn viewport(
         move || ModelRenderer {
             shared: frame.clone(),
             renderer: None,
-            path_tracer: None,
+            studio_rt: studio_rt::StudioRtViewport::new(),
             mesh: None,
             last_paint: None,
             last_materials_rev: None,

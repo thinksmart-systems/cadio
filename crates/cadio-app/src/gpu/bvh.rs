@@ -3,23 +3,51 @@
 //! Flattens visible [`cadio_viewer::SceneEntity`] geometry (faces with smooth vertex normals and
 //! curved cylinder/cone bands) into contiguous `bytemuck::Pod` storage buffers:
 //! - [`GpuBvhNode`] (32 bytes, 16-byte aligned)
-//! - [`GpuTri`] (96 bytes, 16-byte aligned)
+//! - [`GpuTriGeom`] (48 bytes, hot intersection geometry)
+//! - [`GpuTriShade`] (48 bytes, cold shading normals + material index)
 //! - [`GpuMaterial`] (64 bytes, 16-byte aligned)
 
 use super::geometry::{cross, dot, normalize, push_band, push_entity_faces, sub};
 use super::{MaterialPreset, Vertex, drawn, pack};
+use std::sync::Arc;
 
 /// Number of histogram bins evaluated per axis during binned SAH splitting.
-const SAH_BINS: usize = 12;
+const SAH_BINS: usize = 16;
 /// Maximum triangles kept in a BVH leaf before attempting an SAH split.
 const MAX_LEAF_TRIS: usize = 4;
-/// Maximum BVH recursion depth (safely below the 64-entry GPU traversal stack).
-const MAX_BVH_DEPTH: usize = 48;
+/// Maximum BVH recursion depth (safely below the 32-entry GPU internal-node traversal stack).
+const MAX_BVH_DEPTH: usize = 30;
 /// Traversal cost relative to a single triangle intersection in SAH evaluation.
-const TRAVERSAL_COST: f32 = 1.0;
+const TRAVERSAL_COST: f32 = 1.25;
 const INTERSECTION_COST: f32 = 1.0;
+/// Minimum subtree size to spawn a scoped worker thread during top-level BVH construction.
+const PARALLEL_SPLIT_THRESHOLD: usize = 4_096;
+/// Maximum top-level fork depth for deterministic parallel BVH building (up to 2^3 = 8 workers).
+const PARALLEL_MAX_DEPTH: usize = 3;
 
-/// GPU-packed BVH node (32 bytes, matching `struct GpuBvhNode` in `pathtrace.wgsl`).
+/// Sentinel child index for an empty slot in [`GpuBvhNode2`] (used only when a scene has a single
+/// root leaf with no sibling).
+pub const BVH2_EMPTY: u32 = u32::MAX;
+
+/// Cache-line-aligned (64-byte) Aila-Laine BVH2 internal node storing both child AABBs and leaf
+/// metadata directly inside the parent.
+///
+/// Eliminates leaf nodes from the GPU node buffer, reduces traversal from 3 separate 32-byte node
+/// loads per step to 1 cache-line load, and intersects leaves immediately without stack traffic.
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct GpuBvhNode2 {
+    pub left_min: [f32; 3],
+    pub left_idx: u32,
+    pub left_max: [f32; 3],
+    pub left_count: u32,
+    pub right_min: [f32; 3],
+    pub right_idx: u32,
+    pub right_max: [f32; 3],
+    pub right_count: u32,
+}
+
+/// GPU-packed BVH node (32 bytes, internal CPU representation).
 ///
 /// When `tri_count > 0`, this is a leaf node covering `triangles[left_or_first .. left_or_first + tri_count]`.
 /// When `tri_count == 0`, this is an internal node whose left child is at `left_or_first` and
@@ -49,6 +77,58 @@ pub struct GpuTri {
     pub _pad4: u32,
     pub n2: [f32; 3],
     pub _pad5: u32,
+}
+
+/// Hot GPU intersection geometry split from shading attributes (48 bytes, 16-byte aligned).
+///
+/// Keeping intersection data at half the stride of [`GpuTri`] doubles cache density during
+/// software BVH traversal and any-hit shadow tests while staying within 4 storage buffers.
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct GpuTriGeom {
+    pub v0: [f32; 3],
+    pub _pad0: u32,
+    pub e1: [f32; 3],
+    pub _pad1: u32,
+    pub e2: [f32; 3],
+    pub _pad2: u32,
+}
+
+/// Cold GPU shading attributes loaded only once for the winning closest hit (48 bytes).
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct GpuTriShade {
+    pub n0: [f32; 3],
+    pub material_index: u32,
+    pub n1: [f32; 3],
+    pub _pad1: u32,
+    pub n2: [f32; 3],
+    pub _pad2: u32,
+}
+
+impl GpuTri {
+    /// Split into hot intersection geometry and cold shading attributes.
+    #[inline]
+    pub fn split(&self) -> (GpuTriGeom, GpuTriShade) {
+        (
+            GpuTriGeom {
+                v0: self.v0,
+                _pad0: 0,
+                e1: self.e1,
+                _pad1: 0,
+                e2: self.e2,
+                _pad2: 0,
+            },
+            GpuTriShade {
+                n0: self.n0,
+                material_index: self.material_index,
+                n1: self.n1,
+                _pad1: 0,
+                n2: self.n2,
+                _pad2: 0,
+            },
+        )
+    }
 }
 
 /// Procedural triplanar micro-surface kind packed into [`GpuMaterial::surface_kind`].
@@ -194,7 +274,7 @@ impl Aabb {
 
 #[derive(Clone, Copy)]
 struct BuildTri {
-    tri: GpuTri,
+    tri_index: u32,
     bounds: Aabb,
     centroid: [f32; 3],
 }
@@ -222,6 +302,30 @@ impl BvhScene {
         viewport: cadio_viewer::Viewport,
         style: &crate::session::CaptureStyle,
     ) -> Self {
+        Self::from_scene_iter(scene.iter().filter(|e| drawn(e)), camera, viewport, style)
+    }
+
+    /// Build a binned SAH-BVH directly from shared `Arc<SceneEntity>` entries without cloning.
+    pub fn from_scene_shared(
+        scene: &[Arc<cadio_viewer::SceneEntity>],
+        camera: &cadio_viewer::CameraState,
+        viewport: cadio_viewer::Viewport,
+        style: &crate::session::CaptureStyle,
+    ) -> Self {
+        Self::from_scene_iter(
+            scene.iter().map(Arc::as_ref).filter(|e| drawn(e)),
+            camera,
+            viewport,
+            style,
+        )
+    }
+
+    fn from_scene_iter<'a>(
+        drawn_entities: impl Iterator<Item = &'a cadio_viewer::SceneEntity>,
+        camera: &cadio_viewer::CameraState,
+        viewport: cadio_viewer::Viewport,
+        style: &crate::session::CaptureStyle,
+    ) -> Self {
         let mut materials = Vec::new();
         let mut material_slots: std::collections::BTreeMap<String, u32> =
             std::collections::BTreeMap::new();
@@ -236,13 +340,15 @@ impl BvhScene {
         let mut raw_tris = Vec::new();
         let mut entity_vertices: Vec<Vertex> = Vec::new();
 
-        for (visible, entity) in scene.iter().filter(|e| drawn(e)).enumerate() {
+        for (visible, entity) in drawn_entities.enumerate() {
             let visible = visible as u32;
             entity_vertices.clear();
             push_entity_faces(&mut entity_vertices, entity, visible);
             for (piece, band) in entity.bands.iter().enumerate() {
                 let owner = entity.band_owners.get(piece).copied().unwrap_or(piece);
-                let segments = band.segments(camera, viewport);
+                // Smooth-shaded GPU radial normals keep sub-pixel silhouette accuracy without
+                // forcing 360 flat-shaded chords per tiny bolt or cooling fin.
+                let segments = band.gpu_segments(camera, viewport);
                 push_band(&mut entity_vertices, band, pack(visible, owner), segments);
             }
             if !entity.closed {
@@ -263,8 +369,8 @@ impl BvhScene {
                 }
             }
 
-            let entity_key = entity.id.to_string();
-            let mat_idx = match style.entity_materials.get(&entity_key) {
+            let entity_key = entity.id.as_str();
+            let mat_idx = match style.entity_materials.get(entity_key) {
                 Some(name) => {
                     resolve_material_slot(name, style, &mut materials, &mut material_slots)
                 }
@@ -289,6 +395,88 @@ impl BvhScene {
         Self::from_triangles(raw_tris, materials)
     }
 
+    /// Pack the binary SAH-BVH into cache-line-aligned 64-byte [`GpuBvhNode2`] internal nodes
+    /// storing both child AABBs and leaf ranges directly in each parent.
+    pub fn pack_bvh2(&self) -> Vec<GpuBvhNode2> {
+        let empty_node = GpuBvhNode2 {
+            left_min: [0.0; 3],
+            left_idx: BVH2_EMPTY,
+            left_max: [0.0; 3],
+            left_count: 0,
+            right_min: [0.0; 3],
+            right_idx: BVH2_EMPTY,
+            right_max: [0.0; 3],
+            right_count: 0,
+        };
+        if self.triangle_count == 0 || self.nodes.is_empty() {
+            return vec![empty_node];
+        }
+        let root = self.nodes[0];
+        if root.tri_count > 0 {
+            return vec![GpuBvhNode2 {
+                left_min: root.aabb_min,
+                left_idx: root.left_or_first,
+                left_max: root.aabb_max,
+                left_count: root.tri_count,
+                ..empty_node
+            }];
+        }
+
+        let mut wide_map = vec![BVH2_EMPTY; self.nodes.len()];
+        let mut internal_indices = Vec::with_capacity(self.nodes.len() / 2 + 1);
+        for (idx, node) in self.nodes.iter().enumerate() {
+            if node.tri_count == 0 {
+                wide_map[idx] = internal_indices.len() as u32;
+                internal_indices.push(idx);
+            }
+        }
+
+        let mut wide = Vec::with_capacity(internal_indices.len());
+        for orig_idx in internal_indices {
+            let node = self.nodes[orig_idx];
+            let l_orig = node.left_or_first as usize;
+            let r_orig = l_orig + 1;
+            let pack_child = |child_idx: usize| -> ([f32; 3], u32, [f32; 3], u32) {
+                let Some(child) = self.nodes.get(child_idx) else {
+                    return ([0.0; 3], BVH2_EMPTY, [0.0; 3], 0);
+                };
+                if child.tri_count > 0 {
+                    (
+                        child.aabb_min,
+                        child.left_or_first,
+                        child.aabb_max,
+                        child.tri_count,
+                    )
+                } else {
+                    (child.aabb_min, wide_map[child_idx], child.aabb_max, 0)
+                }
+            };
+            let (left_min, left_idx, left_max, left_count) = pack_child(l_orig);
+            let (right_min, right_idx, right_max, right_count) = pack_child(r_orig);
+            wide.push(GpuBvhNode2 {
+                left_min,
+                left_idx,
+                left_max,
+                left_count,
+                right_min,
+                right_idx,
+                right_max,
+                right_count,
+            });
+        }
+        wide
+    }
+
+    /// Whether any material in this scene transmits light (`transmission * (1 - metallic) > 0.01`).
+    ///
+    /// When `false`, shadow rays can terminate immediately on the very first opaque intersection
+    /// without sorting hits or loading shading/material buffers.
+    pub fn has_transmissive_materials(&self) -> bool {
+        self.materials
+            .iter()
+            .any(|m| m.transmission * (1.0 - m.metallic) > 0.01)
+    }
+
     /// Build a binned SAH-BVH directly from pre-flattened triangles and materials.
     pub fn from_triangles(triangles: Vec<GpuTri>, mut materials: Vec<GpuMaterial>) -> Self {
         if materials.is_empty() {
@@ -297,7 +485,7 @@ impl BvhScene {
 
         let mut build_tris: Vec<BuildTri> = Vec::with_capacity(triangles.len());
         let mut scene_bounds = Aabb::empty();
-        for tri in triangles {
+        for (idx, tri) in triangles.iter().enumerate() {
             let v0 = tri.v0;
             let v1 = [v0[0] + tri.e1[0], v0[1] + tri.e1[1], v0[2] + tri.e1[2]];
             let v2 = [v0[0] + tri.e2[0], v0[1] + tri.e2[1], v0[2] + tri.e2[2]];
@@ -312,7 +500,7 @@ impl BvhScene {
                 (v0[2] + v1[2] + v2[2]) * (1.0 / 3.0),
             ];
             build_tris.push(BuildTri {
-                tri,
+                tri_index: idx as u32,
                 bounds,
                 centroid,
             });
@@ -348,16 +536,11 @@ impl BvhScene {
             };
         }
 
-        let mut nodes = Vec::with_capacity(build_tris.len() * 2);
-        nodes.push(GpuBvhNode {
-            aabb_min: scene_bounds.min,
-            left_or_first: 0,
-            aabb_max: scene_bounds.max,
-            tri_count: triangle_count,
-        });
-        subdivide(0, 0, build_tris.len(), 0, &mut build_tris, &mut nodes);
-
-        let ordered_triangles = build_tris.into_iter().map(|bt| bt.tri).collect();
+        let nodes = build_bvh_nodes(&mut build_tris, PARALLEL_MAX_DEPTH);
+        let ordered_triangles = build_tris
+            .iter()
+            .map(|bt| triangles[bt.tri_index as usize])
+            .collect();
         Self {
             nodes,
             triangles: ordered_triangles,
@@ -365,6 +548,95 @@ impl BvhScene {
             bounds_min: scene_bounds.min,
             bounds_max: scene_bounds.max,
             triangle_count,
+        }
+    }
+
+    /// Test whether a ray hits *any* triangle in `[t_min, t_max]` (early-exit occlusion query).
+    pub fn intersect_occluded(
+        &self,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        t_min: f32,
+        t_max: f32,
+    ) -> bool {
+        if self.triangle_count == 0 || self.nodes.is_empty() {
+            return false;
+        }
+        let inv_dir = [safe_inv(dir[0]), safe_inv(dir[1]), safe_inv(dir[2])];
+        if ray_aabb_hit(
+            origin,
+            inv_dir,
+            self.nodes[0].aabb_min,
+            self.nodes[0].aabb_max,
+            t_min,
+            t_max,
+        )
+        .is_none()
+        {
+            return false;
+        }
+
+        let mut stack = [0u32; 64];
+        let mut stack_ptr = 0usize;
+        let mut cur_idx = 0usize;
+        loop {
+            let node = self.nodes[cur_idx];
+            if node.tri_count > 0 {
+                let first = node.left_or_first as usize;
+                let end = (first + node.tri_count as usize).min(self.triangles.len());
+                for tri in &self.triangles[first..end] {
+                    if intersect_triangle(origin, dir, tri, t_min, t_max).is_some() {
+                        return true;
+                    }
+                }
+            } else {
+                let left_idx = node.left_or_first as usize;
+                let right_idx = left_idx + 1;
+                if right_idx < self.nodes.len() {
+                    let hit_left = ray_aabb_hit(
+                        origin,
+                        inv_dir,
+                        self.nodes[left_idx].aabb_min,
+                        self.nodes[left_idx].aabb_max,
+                        t_min,
+                        t_max,
+                    )
+                    .is_some();
+                    let hit_right = ray_aabb_hit(
+                        origin,
+                        inv_dir,
+                        self.nodes[right_idx].aabb_min,
+                        self.nodes[right_idx].aabb_max,
+                        t_min,
+                        t_max,
+                    )
+                    .is_some();
+                    match (hit_left, hit_right) {
+                        (true, true) => {
+                            if stack_ptr < stack.len() {
+                                stack[stack_ptr] = right_idx as u32;
+                                stack_ptr += 1;
+                            }
+                            cur_idx = left_idx;
+                            continue;
+                        }
+                        (true, false) => {
+                            cur_idx = left_idx;
+                            continue;
+                        }
+                        (false, true) => {
+                            cur_idx = right_idx;
+                            continue;
+                        }
+                        (false, false) => {}
+                    }
+                }
+            }
+            if stack_ptr == 0 {
+                return false;
+            }
+            stack_ptr -= 1;
+            cur_idx = stack[stack_ptr] as usize;
         }
     }
 
@@ -569,32 +841,49 @@ fn make_gpu_tri(
     })
 }
 
-fn subdivide(
-    node_idx: usize,
-    first: usize,
-    count: usize,
-    depth: usize,
-    tris: &mut [BuildTri],
-    nodes: &mut Vec<GpuBvhNode>,
-) {
+fn build_bvh_nodes(tris: &mut [BuildTri], par_budget: usize) -> Vec<GpuBvhNode> {
+    let mut nodes = Vec::with_capacity(tris.len().saturating_mul(2).max(1));
+    nodes.push(GpuBvhNode {
+        aabb_min: [0.0; 3],
+        left_or_first: 0,
+        aabb_max: [0.0; 3],
+        tri_count: 0,
+    });
+    subdivide_slice(0, 0, tris, 0, par_budget, &mut nodes);
+    nodes
+}
+
+fn stitch_subtree(nodes: &mut Vec<GpuBvhNode>, slot_idx: usize, mut subtree: Vec<GpuBvhNode>) {
+    if subtree.is_empty() {
+        return;
+    }
+    let tail_start = nodes.len();
+    let shift = tail_start.saturating_sub(1) as u32;
+    for node in &mut subtree {
+        if node.tri_count == 0 {
+            node.left_or_first = node.left_or_first.saturating_add(shift);
+        }
+    }
+    nodes[slot_idx] = subtree[0];
+    nodes.extend_from_slice(&subtree[1..]);
+}
+
+fn find_sah_split(slice: &mut [BuildTri], depth: usize) -> (Aabb, Option<usize>) {
+    let count = slice.len();
     let mut node_bounds = Aabb::empty();
     let mut centroid_bounds = Aabb::empty();
-    for bt in &tris[first..first + count] {
+    for bt in slice.iter() {
         node_bounds.grow_aabb(&bt.bounds);
         centroid_bounds.grow_point(bt.centroid);
     }
-    nodes[node_idx].aabb_min = node_bounds.min;
-    nodes[node_idx].aabb_max = node_bounds.max;
-    nodes[node_idx].left_or_first = first as u32;
-    nodes[node_idx].tri_count = count as u32;
 
     if count <= MAX_LEAF_TRIS || depth >= MAX_BVH_DEPTH {
-        return;
+        return (node_bounds, None);
     }
 
     let parent_area = node_bounds.surface_area();
     if parent_area <= 1.0e-16 {
-        return;
+        return (node_bounds, None);
     }
 
     let leaf_cost = INTERSECTION_COST * (count as f32);
@@ -612,7 +901,7 @@ fn subdivide(
 
         let mut bins = [SahBin::empty(); SAH_BINS];
         let scale = (SAH_BINS as f32) / extent;
-        for bt in &tris[first..first + count] {
+        for bt in slice.iter() {
             let b = (((bt.centroid[axis] - c_min) * scale) as usize).min(SAH_BINS - 1);
             bins[b].count += 1;
             bins[b].bounds.grow_aabb(&bt.bounds);
@@ -651,16 +940,36 @@ fn subdivide(
     }
 
     let Some(axis) = best_axis else {
-        return;
+        return (node_bounds, None);
     };
 
-    let slice = &mut tris[first..first + count];
     let mut mid_rel = partition_in_place(slice, |bt| bt.centroid[axis] < best_split_pos);
     if mid_rel == 0 || mid_rel == count {
         // Fallback to median split if numerical precision grouped all centroids on one side.
         slice.sort_by(|a, b| a.centroid[axis].total_cmp(&b.centroid[axis]));
         mid_rel = count / 2;
     }
+    (node_bounds, Some(mid_rel))
+}
+
+fn subdivide_slice(
+    node_idx: usize,
+    global_first: usize,
+    slice: &mut [BuildTri],
+    depth: usize,
+    par_budget: usize,
+    nodes: &mut Vec<GpuBvhNode>,
+) {
+    let count = slice.len();
+    let (node_bounds, split) = find_sah_split(slice, depth);
+    nodes[node_idx].aabb_min = node_bounds.min;
+    nodes[node_idx].aabb_max = node_bounds.max;
+    nodes[node_idx].left_or_first = global_first as u32;
+    nodes[node_idx].tri_count = count as u32;
+
+    let Some(mid_rel) = split else {
+        return;
+    };
 
     let left_child_idx = nodes.len();
     let right_child_idx = left_child_idx + 1;
@@ -680,13 +989,78 @@ fn subdivide(
     nodes[node_idx].left_or_first = left_child_idx as u32;
     nodes[node_idx].tri_count = 0;
 
-    subdivide(left_child_idx, first, mid_rel, depth + 1, tris, nodes);
-    subdivide(
-        right_child_idx,
-        first + mid_rel,
-        count - mid_rel,
+    let (left_slice, right_slice) = slice.split_at_mut(mid_rel);
+    if par_budget > 0
+        && left_slice.len() >= PARALLEL_SPLIT_THRESHOLD
+        && right_slice.len() >= PARALLEL_SPLIT_THRESHOLD
+    {
+        let next_budget = par_budget - 1;
+        let (left_sub, right_sub_opt) = std::thread::scope(|scope| {
+            let right_handle = scope.spawn(|| {
+                let mut sub = Vec::with_capacity(right_slice.len().saturating_mul(2).max(1));
+                sub.push(GpuBvhNode {
+                    aabb_min: [0.0; 3],
+                    left_or_first: 0,
+                    aabb_max: [0.0; 3],
+                    tri_count: 0,
+                });
+                subdivide_slice(
+                    0,
+                    global_first + mid_rel,
+                    right_slice,
+                    depth + 1,
+                    next_budget,
+                    &mut sub,
+                );
+                sub
+            });
+            let mut left_sub = Vec::with_capacity(left_slice.len().saturating_mul(2).max(1));
+            left_sub.push(GpuBvhNode {
+                aabb_min: [0.0; 3],
+                left_or_first: 0,
+                aabb_max: [0.0; 3],
+                tri_count: 0,
+            });
+            subdivide_slice(
+                0,
+                global_first,
+                left_slice,
+                depth + 1,
+                next_budget,
+                &mut left_sub,
+            );
+            (left_sub, right_handle.join().ok())
+        });
+        stitch_subtree(nodes, left_child_idx, left_sub);
+        if let Some(right_sub) = right_sub_opt {
+            stitch_subtree(nodes, right_child_idx, right_sub);
+        } else {
+            subdivide_slice(
+                right_child_idx,
+                global_first + mid_rel,
+                right_slice,
+                depth + 1,
+                0,
+                nodes,
+            );
+        }
+        return;
+    }
+
+    subdivide_slice(
+        left_child_idx,
+        global_first,
+        left_slice,
         depth + 1,
-        tris,
+        0,
+        nodes,
+    );
+    subdivide_slice(
+        right_child_idx,
+        global_first + mid_rel,
+        right_slice,
+        depth + 1,
+        0,
         nodes,
     );
 }
@@ -773,150 +1147,5 @@ fn intersect_triangle(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn unit_cube_triangles() -> Vec<GpuTri> {
-        let verts = [
-            [-1.0, -1.0, -1.0],
-            [1.0, -1.0, -1.0],
-            [1.0, 1.0, -1.0],
-            [-1.0, 1.0, -1.0],
-            [-1.0, -1.0, 1.0],
-            [1.0, -1.0, 1.0],
-            [1.0, 1.0, 1.0],
-            [-1.0, 1.0, 1.0],
-        ];
-        let faces = [
-            ([4, 5, 6, 7], [0.0, 0.0, 1.0]),
-            ([1, 0, 3, 2], [0.0, 0.0, -1.0]),
-            ([5, 1, 2, 6], [1.0, 0.0, 0.0]),
-            ([0, 4, 7, 3], [-1.0, 0.0, 0.0]),
-            ([7, 6, 2, 3], [0.0, 1.0, 0.0]),
-            ([0, 1, 5, 4], [0.0, -1.0, 0.0]),
-        ];
-        let mut tris = Vec::new();
-        for (q, n) in faces {
-            if let Some(t0) = make_gpu_tri(verts[q[0]], verts[q[1]], verts[q[2]], n, n, n, 0) {
-                tris.push(t0);
-            }
-            if let Some(t1) = make_gpu_tri(verts[q[0]], verts[q[2]], verts[q[3]], n, n, n, 0) {
-                tris.push(t1);
-            }
-        }
-        tris
-    }
-
-    #[test]
-    fn gpu_struct_sizes_match_wgsl_alignment() {
-        assert_eq!(std::mem::size_of::<GpuBvhNode>(), 32);
-        assert_eq!(std::mem::size_of::<GpuTri>(), 96);
-        assert_eq!(std::mem::size_of::<GpuMaterial>(), 64);
-    }
-
-    #[test]
-    fn gpu_material_surface_kind_packs_micro_surface_presets() {
-        assert_eq!(
-            GpuMaterial::from_preset(MaterialPreset::AnodizedRed).surface_kind,
-            SURFACE_SMOOTH
-        );
-        assert_eq!(
-            GpuMaterial::from_preset(MaterialPreset::BrushedAluminum).surface_kind,
-            SURFACE_BRUSHED_METAL
-        );
-        assert_eq!(
-            GpuMaterial::from_preset(MaterialPreset::CarbonFiber).surface_kind,
-            SURFACE_CARBON_FIBER
-        );
-        assert_eq!(
-            GpuMaterial::from_preset(MaterialPreset::CastIron).surface_kind,
-            SURFACE_CAST_IRON
-        );
-        assert_eq!(
-            GpuMaterial::from_preset(MaterialPreset::ChromeSteel).surface_kind,
-            SURFACE_MACHINED_STEEL
-        );
-        assert_eq!(
-            GpuMaterial::from_preset(MaterialPreset::KnurledSteel).surface_kind,
-            SURFACE_MACHINED_STEEL
-        );
-    }
-
-    #[test]
-    fn sah_bvh_matches_brute_force_ray_intersections() {
-        // Build a grid of 64 cubes (768 triangles) to exercise multi-level SAH splits.
-        let mut tris = Vec::new();
-        let base = unit_cube_triangles();
-        for gx in 0..4 {
-            for gy in 0..4 {
-                for gz in 0..4 {
-                    let offset = [gx as f32 * 3.0, gy as f32 * 3.0, gz as f32 * 3.0];
-                    for mut tri in base.iter().copied() {
-                        tri.v0[0] += offset[0];
-                        tri.v0[1] += offset[1];
-                        tri.v0[2] += offset[2];
-                        tris.push(tri);
-                    }
-                }
-            }
-        }
-
-        let bvh = BvhScene::from_triangles(tris.clone(), vec![]);
-        assert_eq!(bvh.triangle_count, 768);
-        assert!(
-            bvh.nodes.len() > 1,
-            "SAH-BVH should subdivide 768 triangles"
-        );
-
-        // Cast 128 deterministic rays across the grid and verify BVH matches brute-force hit distance.
-        for i in 0..128 {
-            let fi = i as f32;
-            let origin = [
-                -5.0,
-                (fi * 0.37).sin() * 6.0 + 4.5,
-                (fi * 0.53).cos() * 6.0 + 4.5,
-            ];
-            let target = [
-                4.5,
-                (fi * 0.19).cos() * 5.0 + 4.5,
-                (fi * 0.29).sin() * 5.0 + 4.5,
-            ];
-            let dir = normalize(sub(target, origin));
-
-            let bvh_hit = bvh.intersect_ray(origin, dir, 1.0e-4, 1.0e6);
-
-            let mut brute_t = f32::INFINITY;
-            for tri in &tris {
-                if let Some((t, _, _)) = intersect_triangle(origin, dir, tri, 1.0e-4, brute_t) {
-                    brute_t = t;
-                }
-            }
-            let brute_hit = brute_t.is_finite().then_some(brute_t);
-
-            match (bvh_hit, brute_hit) {
-                (Some(hit), Some(bt)) => {
-                    assert!(
-                        (hit.t - bt).abs() < 1.0e-4,
-                        "ray {i}: BVH t={} != brute t={bt}",
-                        hit.t
-                    );
-                }
-                (None, None) => {}
-                (a, b) => panic!("ray {i}: mismatch BVH={a:?} vs brute={b:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn empty_bvh_returns_no_hit_and_non_empty_gpu_buffers() {
-        let bvh = BvhScene::from_triangles(vec![], vec![]);
-        assert_eq!(bvh.triangle_count, 0);
-        assert!(!bvh.nodes.is_empty());
-        assert!(!bvh.triangles.is_empty());
-        assert!(!bvh.materials.is_empty());
-        assert!(
-            bvh.intersect_ray([0.0, 0.0, 5.0], [0.0, 0.0, -1.0], 1.0e-4, 1.0e6)
-                .is_none()
-        );
-    }
-}
+#[path = "bvh_tests.rs"]
+mod tests;

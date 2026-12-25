@@ -1,0 +1,645 @@
+//! Cross-device hardware ray-query worker for desktop Studio RT.
+//!
+//! `nsh-engine` strips `wgpu::Features::all_experimental_mask()` when opening its swapchain
+//! presentation device, so `frame.device()` never carries `EXPERIMENTAL_RAY_QUERY`. When Cadio's
+//! shared GPU device (`gpu::shared_device()`) supports hardware ray queries (e.g., Apple Silicon
+//! Metal `MTLAccelerationStructure`), this worker runs [`gpu::pathtrace::StudioPathTracer`] on
+//! that device off the NSH render thread, continuously pipelines progressive batches, and uploads
+//! each tonemapped `Rgba8Unorm` frame to a presentation texture on `frame.device()`.
+
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread::JoinHandle,
+    time::Instant,
+};
+
+use cadio_viewer::{CameraState, RenderMode, SceneEntity, Viewport};
+use nsh_gpu::GpuWaker;
+
+use super::{
+    MAX_PROGRESSIVE_RT_SPP,
+    studio_rt::{adaptive_batch_spp, trace_rt_enabled},
+};
+use crate::{
+    gpu::{
+        self,
+        pathtrace::{ProgressiveStep, StudioPathTracer},
+        pathtrace_present::RtPresenter,
+    },
+    session::{CaptureStyle, DisplayStyle, LoadedPbrPack, MaterialPreset},
+};
+
+/// Target GPU batch duration (200 ms) for off-thread hardware ray-query accumulation: delivers
+/// ~5 progressive visual refinements per second while amortizing A-Trous denoising and readback
+/// across 2-8 spp per batch and keeping UI/drag cancellation instantaneous (`< 1 ms`).
+const OFFLOAD_TARGET_BATCH_US: u64 = 200_000;
+
+/// Immutable progressive render request handed from the NSH render thread to the HW RT worker.
+pub(super) struct OffloadJob {
+    pub generation: u64,
+    pub rt_scene_rev: u64,
+    pub scene: Arc<Vec<Arc<SceneEntity>>>,
+    pub camera: CameraState,
+    pub width: u32,
+    pub height: u32,
+    pub phys_width: u32,
+    pub phys_height: u32,
+    pub bg: [u8; 3],
+    pub display: DisplayStyle,
+    pub material: MaterialPreset,
+    pub material_override: Option<String>,
+    pub entity_materials: Arc<BTreeMap<String, String>>,
+    pub pbr_packs: Arc<BTreeMap<String, LoadedPbrPack>>,
+    pub unit_scale_mm: f32,
+    pub section_plane: [f32; 4],
+    pub dark: bool,
+    pub target_spp: u32,
+    pub waker: Option<GpuWaker>,
+}
+
+impl OffloadJob {
+    fn full_style(&self) -> CaptureStyle {
+        CaptureStyle {
+            display: self.display,
+            material: self.material,
+            material_override: self.material_override.clone(),
+            entity_materials: (*self.entity_materials).clone(),
+            pbr_packs: (*self.pbr_packs).clone(),
+            unit_scale_mm: self.unit_scale_mm,
+            section_plane: self.section_plane,
+            ground_shadow: self.section_plane == [0.; 4],
+            dark_theme: Some(self.dark),
+            render_mode: RenderMode::StudioRt,
+            spp: self.target_spp,
+        }
+    }
+
+    fn frame_style(&self) -> CaptureStyle {
+        CaptureStyle {
+            display: self.display,
+            material: self.material,
+            material_override: None,
+            entity_materials: BTreeMap::new(),
+            pbr_packs: BTreeMap::new(),
+            unit_scale_mm: self.unit_scale_mm,
+            section_plane: self.section_plane,
+            ground_shadow: self.section_plane == [0.; 4],
+            dark_theme: Some(self.dark),
+            render_mode: RenderMode::StudioRt,
+            spp: self.target_spp,
+        }
+    }
+}
+
+/// Completed tonemapped RGBA8 frame ready to upload onto `frame.device()`.
+pub(super) struct CompletedRtFrame {
+    pub generation: u64,
+    pub width: u32,
+    pub height: u32,
+    pub spp: u32,
+    pub rgba: Vec<u8>,
+}
+
+struct OffloadMailbox {
+    desired_job: Option<OffloadJob>,
+    ready_frame: Option<CompletedRtFrame>,
+    recycled_rgba: Option<Vec<u8>>,
+    shutdown: bool,
+}
+
+impl OffloadMailbox {
+    fn new() -> Self {
+        Self {
+            desired_job: None,
+            ready_frame: None,
+            recycled_rgba: None,
+            shutdown: false,
+        }
+    }
+
+    fn recycle_buffer(&mut self, mut buf: Vec<u8>) {
+        buf.clear();
+        let keep = self
+            .recycled_rgba
+            .as_ref()
+            .is_none_or(|existing| buf.capacity() >= existing.capacity());
+        if keep {
+            self.recycled_rgba = Some(buf);
+        }
+    }
+
+    fn take_buffer(&mut self, min_bytes: usize) -> Vec<u8> {
+        let mut buf = self.recycled_rgba.take().unwrap_or_default();
+        buf.clear();
+        if buf.capacity() < min_bytes {
+            buf.reserve(min_bytes - buf.len());
+        }
+        buf
+    }
+
+    fn publish_frame(&mut self, frame: CompletedRtFrame, current_gen: u64) -> bool {
+        if frame.generation != current_gen || self.shutdown {
+            self.recycle_buffer(frame.rgba);
+            return false;
+        }
+        if let Some(stale) = self.ready_frame.replace(frame) {
+            self.recycle_buffer(stale.rgba);
+        }
+        true
+    }
+}
+
+/// Uploaded `Rgba8Unorm` presentation texture owned by the NSH swapchain device (`frame.device()`).
+pub(super) struct UploadedRtTexture {
+    width: u32,
+    height: u32,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+impl UploadedRtTexture {
+    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        let width = width.max(1);
+        let height = height.max(1);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cadio rt offload present"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Self {
+            width,
+            height,
+            texture,
+            view,
+        }
+    }
+
+    pub(super) fn upload(
+        slot: &mut Option<Self>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) {
+        let needs_new = !matches!(slot, Some(tex) if tex.width == width && tex.height == height);
+        if needs_new {
+            *slot = Some(Self::new(device, width, height));
+        }
+        if let Some(tex) = slot.as_ref() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
+    pub(super) fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+}
+
+/// Persistent lazy worker executing Studio RT on `gpu::shared_device()` (hardware ray query).
+pub(super) struct HwOffloadWorker {
+    shared: Arc<(Mutex<OffloadMailbox>, Condvar)>,
+    active_gen: Arc<AtomicU64>,
+    alive: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+    presenter: RtPresenter,
+    uploaded: Option<UploadedRtTexture>,
+}
+
+impl HwOffloadWorker {
+    pub(super) fn spawn(present_device: &wgpu::Device) -> Option<Self> {
+        let shared = Arc::new((Mutex::new(OffloadMailbox::new()), Condvar::new()));
+        let active_gen = Arc::new(AtomicU64::new(1));
+        let alive = Arc::new(AtomicBool::new(true));
+
+        let worker_shared = Arc::clone(&shared);
+        let worker_gen = Arc::clone(&active_gen);
+        let worker_alive = Arc::clone(&alive);
+        let handle = std::thread::Builder::new()
+            .name("cadio-studio-rt".into())
+            .spawn(move || {
+                worker_loop(worker_shared, worker_gen, Arc::clone(&worker_alive));
+                worker_alive.store(false, Ordering::Release);
+            })
+            .ok()?;
+
+        Some(Self {
+            shared,
+            active_gen,
+            alive,
+            handle: Some(handle),
+            presenter: RtPresenter::new(present_device),
+            uploaded: None,
+        })
+    }
+
+    pub(super) fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
+    pub(super) fn current_generation(&self) -> u64 {
+        self.active_gen.load(Ordering::Acquire)
+    }
+
+    /// Submit a new render job, invalidating any earlier in-flight generation.
+    pub(super) fn submit(&self, mut job: OffloadJob) -> u64 {
+        let next_gen = self.active_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        job.generation = next_gen;
+        let (lock, cvar) = &*self.shared;
+        let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(stale) = mailbox.ready_frame.take() {
+            mailbox.recycle_buffer(stale.rgba);
+        }
+        mailbox.desired_job = Some(job);
+        cvar.notify_one();
+        next_gen
+    }
+
+    /// Cancel any active job (e.g. interactive drag or switching back to Interactive mode).
+    pub(super) fn cancel(&self) {
+        self.active_gen.fetch_add(1, Ordering::AcqRel);
+        let (lock, cvar) = &*self.shared;
+        let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        mailbox.desired_job = None;
+        if let Some(stale) = mailbox.ready_frame.take() {
+            mailbox.recycle_buffer(stale.rgba);
+        }
+        cvar.notify_one();
+    }
+
+    /// Take the latest completed frame if it matches `generation`.
+    pub(super) fn take_ready(&self, generation: u64) -> Option<CompletedRtFrame> {
+        let (lock, _) = &*self.shared;
+        let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let matches = mailbox
+            .ready_frame
+            .as_ref()
+            .is_some_and(|f| f.generation == generation);
+        if matches {
+            mailbox.ready_frame.take()
+        } else {
+            None
+        }
+    }
+
+    /// Return a consumed RGBA buffer back to the worker pool to avoid per-frame allocations.
+    pub(super) fn recycle(&self, rgba: Vec<u8>) {
+        let (lock, _) = &*self.shared;
+        let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        mailbox.recycle_buffer(rgba);
+    }
+
+    /// Upload a completed frame into the swapchain device's presentation texture.
+    pub(super) fn upload_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &CompletedRtFrame,
+    ) {
+        UploadedRtTexture::upload(
+            &mut self.uploaded,
+            device,
+            queue,
+            frame.width,
+            frame.height,
+            &frame.rgba,
+        );
+    }
+
+    /// Blit the latest uploaded Studio RT texture onto `target`. Returns `false` if nothing has
+    /// been uploaded yet.
+    pub(super) fn encode_present(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+    ) -> bool {
+        let Some(uploaded) = self.uploaded.as_ref() else {
+            return false;
+        };
+        self.presenter
+            .encode_present(device, encoder, uploaded.view(), target, format);
+        true
+    }
+}
+
+impl Drop for HwOffloadWorker {
+    fn drop(&mut self) {
+        self.active_gen.fetch_add(1, Ordering::AcqRel);
+        {
+            let (lock, cvar) = &*self.shared;
+            let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+            mailbox.shutdown = true;
+            mailbox.desired_job = None;
+            mailbox.ready_frame = None;
+            cvar.notify_all();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Mark the offload worker dead *before* waking the render thread so the next render immediately
+/// observes `!worker.is_alive()` and falls back to same-device Studio RT without stalling.
+fn mark_failed_and_wake(alive: &AtomicBool, wake: impl FnOnce()) {
+    alive.store(false, Ordering::Release);
+    wake();
+}
+
+/// Decide whether a `ProgressiveStep::InteractiveFallback` result represents an uncancelled worker
+/// failure (e.g. readback timeout or shared GPU device loss) that should trigger Direct fallback.
+fn should_abort_offload_on_fallback(active_gen: &AtomicU64, job_generation: u64) -> bool {
+    active_gen.load(Ordering::Acquire) == job_generation
+}
+
+fn worker_loop(
+    shared: Arc<(Mutex<OffloadMailbox>, Condvar)>,
+    active_gen: Arc<AtomicU64>,
+    alive: Arc<AtomicBool>,
+) {
+    let mut tracer: Option<StudioPathTracer> = None;
+    let mut last_gpu_us: u64 = 0;
+    let mut last_batch_spp: u32 = 1;
+
+    loop {
+        let job = {
+            let (lock, cvar) = &*shared;
+            let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if mailbox.shutdown {
+                    return;
+                }
+                if let Some(job) = mailbox.desired_job.take() {
+                    break job;
+                }
+                mailbox = cvar.wait(mailbox).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+
+        if active_gen.load(Ordering::Acquire) != job.generation {
+            continue;
+        }
+
+        let trace_rt = trace_rt_enabled();
+        let job_started = Instant::now();
+        let mut init_ms = 0.0f64;
+        if tracer.is_none() {
+            let t0 = Instant::now();
+            tracer = StudioPathTracer::new(job.width, job.height);
+            init_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        }
+        let Some(tr) = tracer.as_mut() else {
+            mark_failed_and_wake(&alive, || {
+                if let Some(waker) = job.waker.as_ref() {
+                    waker.wake();
+                }
+            });
+            return;
+        };
+
+        tr.resize(job.width, job.height);
+
+        let mut scene_ms = 0.0f64;
+        if tr.needs_scene_update(job.rt_scene_rev) {
+            let t0 = Instant::now();
+            let rt_vp = Viewport::new(job.width as f32, job.height as f32);
+            let full_style = job.full_style();
+            tr.update_scene_shared(
+                &job.scene,
+                &job.camera,
+                rt_vp,
+                &full_style,
+                job.rt_scene_rev,
+            );
+            scene_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        } else {
+            tr.reset_accumulation();
+        }
+
+        if active_gen.load(Ordering::Acquire) != job.generation {
+            continue;
+        }
+
+        let frame_style = job.frame_style();
+        let target_spp = job.target_spp.clamp(1, MAX_PROGRESSIVE_RT_SPP);
+        let pixel_bytes = (job.width as usize) * (job.height as usize) * 4;
+        let mut current_spp: u32 = 0;
+
+        while current_spp < target_spp {
+            if active_gen.load(Ordering::Acquire) != job.generation {
+                break;
+            }
+            let batch_spp = adaptive_batch_spp(
+                current_spp,
+                target_spp,
+                last_gpu_us,
+                last_batch_spp,
+                OFFLOAD_TARGET_BATCH_US,
+            );
+
+            let mut rgba = {
+                let (lock, _) = &*shared;
+                let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if mailbox.shutdown {
+                    return;
+                }
+                mailbox.take_buffer(pixel_bytes)
+            };
+
+            let t_batch = Instant::now();
+            let step = tr.step_progressive_batch_rgba(
+                &job.camera,
+                job.bg,
+                &frame_style,
+                false,
+                batch_spp,
+                &mut rgba,
+            );
+            let elapsed_us = u64::try_from(t_batch.elapsed().as_micros()).unwrap_or(u64::MAX);
+            let ProgressiveStep::Accumulated { sample_count } = step else {
+                let (lock, _) = &*shared;
+                let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+                mailbox.recycle_buffer(rgba);
+                drop(mailbox);
+                if should_abort_offload_on_fallback(&active_gen, job.generation) {
+                    mark_failed_and_wake(&alive, || {
+                        if let Some(waker) = job.waker.as_ref() {
+                            waker.wake();
+                        }
+                    });
+                    return;
+                }
+                break;
+            };
+
+            last_gpu_us = elapsed_us.max(1);
+            last_batch_spp = batch_spp.max(1);
+            current_spp = sample_count;
+
+            if trace_rt {
+                let backend = tr.backend_name();
+                eprintln!(
+                    "CADIO_RT_TRACE offload t={:.2}s {}x{} (phys {}x{}) backend={backend} spp={sample_count}/{target_spp} batch={batch_spp} init={init_ms:.1}ms scene={scene_ms:.1}ms gpu={:.1}ms ({:.1}ms/spp)",
+                    job_started.elapsed().as_secs_f64(),
+                    job.width,
+                    job.height,
+                    job.phys_width,
+                    job.phys_height,
+                    elapsed_us as f64 / 1000.0,
+                    (elapsed_us as f64 / 1000.0) / f64::from(batch_spp.max(1)),
+                );
+                init_ms = 0.0;
+                scene_ms = 0.0;
+            }
+
+            let cur_gen = active_gen.load(Ordering::Acquire);
+            let published = {
+                let (lock, _) = &*shared;
+                let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+                mailbox.publish_frame(
+                    CompletedRtFrame {
+                        generation: job.generation,
+                        width: job.width,
+                        height: job.height,
+                        spp: sample_count,
+                        rgba,
+                    },
+                    cur_gen,
+                )
+            };
+            if !published {
+                break;
+            }
+            if let Some(waker) = job.waker.as_ref() {
+                waker.wake();
+            }
+        }
+    }
+}
+
+/// Whether desktop Studio RT should prefer cross-device hardware ray-query offload over running
+/// directly on `frame_device`.
+pub(super) fn should_use_hw_offload(frame_device: &wgpu::Device) -> bool {
+    if frame_device
+        .features()
+        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+    {
+        return false;
+    }
+    if std::env::var("CADIO_RT_FORCE_SW").as_deref() == Ok("1") {
+        return false;
+    }
+    gpu::pathtrace::shared_device_has_hw_ray_query()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mailbox_drops_stale_generations_and_recycles_buffers() {
+        let mut mailbox = OffloadMailbox::new();
+
+        // Publishing a frame whose generation no longer matches is rejected and recycled.
+        let stale = CompletedRtFrame {
+            generation: 1,
+            width: 4,
+            height: 4,
+            spp: 2,
+            rgba: vec![255u8; 64],
+        };
+        assert!(!mailbox.publish_frame(stale, 2));
+        assert!(mailbox.ready_frame.is_none());
+        assert!(
+            mailbox
+                .recycled_rgba
+                .as_ref()
+                .is_some_and(|b| b.capacity() >= 64)
+        );
+
+        // Publishing two frames for the active generation keeps the newest and recycles the older.
+        let mut buf1 = mailbox.take_buffer(64);
+        buf1.resize(64, 10);
+        assert!(mailbox.publish_frame(
+            CompletedRtFrame {
+                generation: 2,
+                width: 4,
+                height: 4,
+                spp: 3,
+                rgba: buf1,
+            },
+            2
+        ));
+        let mut buf2 = Vec::with_capacity(64);
+        buf2.resize(64, 20);
+        assert!(mailbox.publish_frame(
+            CompletedRtFrame {
+                generation: 2,
+                width: 4,
+                height: 4,
+                spp: 7,
+                rgba: buf2,
+            },
+            2
+        ));
+        assert_eq!(mailbox.ready_frame.as_ref().map(|f| f.spp), Some(7));
+        assert!(
+            mailbox
+                .recycled_rgba
+                .as_ref()
+                .is_some_and(|b| b.capacity() >= 64)
+        );
+    }
+
+    #[test]
+    fn worker_failure_marks_dead_before_waking_and_ignores_cancelled_generations() {
+        let active_gen = AtomicU64::new(5);
+        assert!(should_abort_offload_on_fallback(&active_gen, 5));
+        assert!(!should_abort_offload_on_fallback(&active_gen, 4));
+
+        let alive = AtomicBool::new(true);
+        let mut observed_alive_on_wake = true;
+        mark_failed_and_wake(&alive, || {
+            observed_alive_on_wake = alive.load(Ordering::Acquire);
+        });
+        assert!(!alive.load(Ordering::Acquire));
+        assert!(
+            !observed_alive_on_wake,
+            "alive must be cleared before waking the render thread so fallback triggers immediately"
+        );
+    }
+}

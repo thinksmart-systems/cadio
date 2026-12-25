@@ -65,6 +65,16 @@ impl PrimaryGBuffer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -183,13 +193,14 @@ impl PrimaryGBuffer {
         &self.geom_n_view
     }
 
-    /// Rasterize `triangles` into the G-buffer targets, clearing misses to zero.
+    /// Rasterize `tri_geom`/`tri_shade` into the G-buffer targets, clearing misses to zero.
     pub fn render(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         pt_uniforms: &wgpu::Buffer,
-        triangles: &wgpu::Buffer,
+        tri_geom: &wgpu::Buffer,
+        tri_shade: &wgpu::Buffer,
         triangle_count: u32,
     ) {
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -202,7 +213,11 @@ impl PrimaryGBuffer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: triangles.as_entire_binding(),
+                    resource: tri_geom.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: tri_shade.as_entire_binding(),
                 },
             ],
         });

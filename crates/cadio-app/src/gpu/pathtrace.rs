@@ -14,10 +14,16 @@
 //!   idle (resetting on camera or scene changes and falling back to interactive rasterization
 //!   during active drags), and supports deterministic headless `spp` convergence for `view.capture`.
 
-use super::bvh::BvhScene;
+use super::bvh::{BvhScene, GpuTriGeom, GpuTriShade};
 use super::pathtrace_gbuffer::{PrimaryGBuffer, PtUniforms};
+use super::pathtrace_present::RtPresenter;
 use super::{pathtrace_hw, pathtrace_oidn, pathtrace_unet, shared_device, srgb_byte_to_linear};
 use crate::session::{Capture, CaptureStyle};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
 use wgpu::util::DeviceExt as _;
 
 const WORKGROUP_SIZE: u32 = 8;
@@ -42,41 +48,24 @@ pub fn last_rt_backend_name() -> Option<&'static str> {
     }
 }
 
+/// Whether Cadio's shared process GPU device supports hardware ray queries.
+///
+/// Desktop shells like `nsh-engine` strip `wgpu::Features::all_experimental_mask()` when opening
+/// their presentation device; inspecting `shared_device()` lets progressive Studio RT run on the
+/// hardware ray-query device when available and copy the tonemapped RGBA8 frame into the viewport.
+pub fn shared_device_has_hw_ray_query() -> bool {
+    shared_device().is_some_and(|(device, _)| {
+        device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+    })
+}
+
 fn offline_batch_spp(width: u32, height: u32) -> u32 {
     let pixels = u64::from(width.max(1)) * u64::from(height.max(1));
     let budget = (OFFLINE_RAY_BUDGET_PER_SUBMIT / pixels) as u32;
     budget.clamp(1, OFFLINE_MAX_BATCH_SPP)
 }
-
-const RT_BLIT_WGSL: &str = r#"
-@group(0) @binding(0) var rt_tex: texture_2d<f32>;
-
-@vertex
-fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let xy = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
-    return vec4<f32>(xy[i], 0.0, 1.0);
-}
-
-fn srgb_to_linear(v: f32) -> f32 {
-    let c = clamp(v, 0.0, 1.0);
-    return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
-}
-
-@fragment
-fn fs_direct(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let dims = vec2<i32>(textureDimensions(rt_tex));
-    let coord = clamp(vec2<i32>(pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-    return vec4<f32>(textureLoad(rt_tex, coord, 0).rgb, 1.0);
-}
-
-@fragment
-fn fs_to_linear(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let dims = vec2<i32>(textureDimensions(rt_tex));
-    let coord = clamp(vec2<i32>(pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-    let c = textureLoad(rt_tex, coord, 0).rgb;
-    return vec4<f32>(srgb_to_linear(c.r), srgb_to_linear(c.g), srgb_to_linear(c.b), 1.0);
-}
-"#;
 
 /// Outcome of a single progressive Studio RT viewport frame tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,11 +138,13 @@ struct TonemapUniforms {
 
 struct GpuBvhBuffers {
     nodes: wgpu::Buffer,
-    triangles: wgpu::Buffer,
+    tri_geom: wgpu::Buffer,
+    tri_shade: wgpu::Buffer,
     materials: wgpu::Buffer,
     bounds_min: [f32; 3],
     bounds_max: [f32; 3],
     triangle_count: u32,
+    has_transmissive: bool,
 }
 
 struct RtTargets {
@@ -238,8 +229,7 @@ pub struct StudioPathTracer {
     trace_bgl: wgpu::BindGroupLayout,
     atrous_bgl: wgpu::BindGroupLayout,
     tonemap_bgl: wgpu::BindGroupLayout,
-    blit_bgl: wgpu::BindGroupLayout,
-    blit_pipelines: std::cell::RefCell<Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>>,
+    presenter: RtPresenter,
     trace_pipeline: wgpu::ComputePipeline,
     trace_hw: Option<pathtrace_hw::HwTrace>,
     atrous_pipeline: wgpu::ComputePipeline,
@@ -261,6 +251,7 @@ pub struct StudioPathTracer {
     last_camera: Option<CameraSignature>,
     last_scene_generation: Option<u64>,
     unet: Option<pathtrace_unet::GpuUnetDenoiser>,
+    readback_buf: Option<(u32, u32, u32, wgpu::Buffer)>,
 }
 
 impl StudioPathTracer {
@@ -301,6 +292,7 @@ impl StudioPathTracer {
                 unfilterable_tex_entry(15),
                 unfilterable_tex_entry(16),
                 unfilterable_tex_entry(17),
+                storage_ro_entry(18),
             ],
         });
 
@@ -324,19 +316,7 @@ impl StudioPathTracer {
             ],
         });
 
-        let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cadio rt blit bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
-        });
+        let presenter = RtPresenter::new(&device);
 
         let make_pipeline = |label: &str, bgl: &wgpu::BindGroupLayout, entry: &str| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -420,8 +400,7 @@ impl StudioPathTracer {
             trace_bgl,
             atrous_bgl,
             tonemap_bgl,
-            blit_bgl,
-            blit_pipelines: std::cell::RefCell::new(Vec::new()),
+            presenter,
             trace_pipeline,
             trace_hw,
             atrous_pipeline,
@@ -443,6 +422,7 @@ impl StudioPathTracer {
             last_camera: None,
             last_scene_generation: None,
             unet: None,
+            readback_buf: None,
         }
     }
 
@@ -457,6 +437,7 @@ impl StudioPathTracer {
         self.height = height;
         self.targets = RtTargets::new(&self.device, width, height);
         self.gbuffer = PrimaryGBuffer::new(&self.device, width, height);
+        self.readback_buf = None;
         self.gbuffer_dirty = true;
         self.reset_accumulation();
     }
@@ -514,6 +495,11 @@ impl StudioPathTracer {
         &self.targets.output_view
     }
 
+    /// Whether the uploaded GPU BVH is stale for `scene_generation` (or not yet built).
+    pub fn needs_scene_update(&self, scene_generation: u64) -> bool {
+        self.last_scene_generation != Some(scene_generation) || self.bvh.is_none()
+    }
+
     /// Upload scene BVH buffers when `scene_generation` changes (or on first build).
     pub fn update_scene(
         &mut self,
@@ -523,7 +509,7 @@ impl StudioPathTracer {
         style: &CaptureStyle,
         scene_generation: u64,
     ) {
-        if self.last_scene_generation == Some(scene_generation) && self.bvh.is_some() {
+        if !self.needs_scene_update(scene_generation) {
             return;
         }
         let cpu_bvh = BvhScene::from_scene(scene, camera, viewport, style);
@@ -533,19 +519,53 @@ impl StudioPathTracer {
         self.reset_accumulation();
     }
 
+    /// Upload scene BVH buffers directly from shared `Arc<SceneEntity>` references without cloning.
+    pub fn update_scene_shared(
+        &mut self,
+        scene: &[Arc<cadio_viewer::SceneEntity>],
+        camera: &cadio_viewer::CameraState,
+        viewport: cadio_viewer::Viewport,
+        style: &CaptureStyle,
+        scene_generation: u64,
+    ) {
+        if !self.needs_scene_update(scene_generation) {
+            return;
+        }
+        let cpu_bvh = BvhScene::from_scene_shared(scene, camera, viewport, style);
+        self.upload_bvh(&cpu_bvh);
+        let _ = self.select_backend(style);
+        self.last_scene_generation = Some(scene_generation);
+        self.reset_accumulation();
+    }
+
     fn upload_bvh(&mut self, cpu_bvh: &BvhScene) {
+        let mut geom_data: Vec<GpuTriGeom> = Vec::with_capacity(cpu_bvh.triangles.len());
+        let mut shade_data: Vec<GpuTriShade> = Vec::with_capacity(cpu_bvh.triangles.len());
+        for tri in &cpu_bvh.triangles {
+            let (g, s) = tri.split();
+            geom_data.push(g);
+            shade_data.push(s);
+        }
+        let wide_nodes = cpu_bvh.pack_bvh2();
         let nodes = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cadio rt bvh nodes"),
-                contents: bytemuck::cast_slice(&cpu_bvh.nodes),
+                label: Some("cadio rt bvh2 nodes"),
+                contents: bytemuck::cast_slice(&wide_nodes),
                 usage: wgpu::BufferUsages::STORAGE,
             });
-        let triangles = self
+        let tri_geom = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cadio rt triangles"),
-                contents: bytemuck::cast_slice(&cpu_bvh.triangles),
+                label: Some("cadio rt tri geom"),
+                contents: bytemuck::cast_slice(&geom_data),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+        let tri_shade = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cadio rt tri shade"),
+                contents: bytemuck::cast_slice(&shade_data),
                 usage: wgpu::BufferUsages::STORAGE,
             });
         let materials = self
@@ -560,13 +580,16 @@ impl StudioPathTracer {
         } else {
             None
         };
+        let has_transmissive = cpu_bvh.has_transmissive_materials();
         self.bvh = Some(GpuBvhBuffers {
             nodes,
-            triangles,
+            tri_geom,
+            tri_shade,
             materials,
             bounds_min: cpu_bvh.bounds_min,
             bounds_max: cpu_bvh.bounds_max,
             triangle_count: cpu_bvh.triangle_count,
+            has_transmissive,
         });
         self.hw_scene = hw_scene;
         self.gbuffer_dirty = true;
@@ -581,6 +604,20 @@ impl StudioPathTracer {
         background: [u8; 3],
         style: &CaptureStyle,
         is_interacting: bool,
+    ) -> ProgressiveStep {
+        self.encode_progressive_batch(encoder, camera, background, style, is_interacting, 1)
+    }
+
+    /// Encode `batch_spp` progressive Studio RT samples into `encoder` in a single trace dispatch
+    /// followed by one A-Trous denoise + tonemap pass, amortizing post-processing across samples.
+    pub fn encode_progressive_batch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        camera: &cadio_viewer::CameraState,
+        background: [u8; 3],
+        style: &CaptureStyle,
+        is_interacting: bool,
+        batch_spp: u32,
     ) -> ProgressiveStep {
         if is_interacting {
             self.reset_accumulation();
@@ -599,7 +636,9 @@ impl StudioPathTracer {
             return ProgressiveStep::InteractiveFallback;
         }
 
-        let Some(uniforms) = self.build_uniforms(camera, background, style, self.sample_count, 1)
+        let batch = batch_spp.clamp(1, OFFLINE_MAX_BATCH_SPP);
+        let Some(uniforms) =
+            self.build_uniforms(camera, background, style, self.sample_count, batch)
         else {
             return ProgressiveStep::InteractiveFallback;
         };
@@ -613,7 +652,7 @@ impl StudioPathTracer {
         );
         self.encode_gbuffer_if_dirty(encoder);
         self.encode_trace_pass(encoder, use_hw);
-        self.sample_count = self.sample_count.saturating_add(1);
+        self.sample_count = self.sample_count.saturating_add(batch);
         self.encode_denoise_and_tonemap(encoder);
 
         ProgressiveStep::Accumulated {
@@ -643,6 +682,119 @@ impl StudioPathTracer {
         step
     }
 
+    /// Advance progressive Studio RT accumulation by `batch_spp` samples, copy the tonemapped
+    /// `Rgba8Unorm` frame through a reusable staging buffer, and write tightly packed RGBA8 bytes
+    /// into `dst_rgba`. Intended for background cross-device hardware ray-query workers.
+    pub fn step_progressive_batch_rgba(
+        &mut self,
+        camera: &cadio_viewer::CameraState,
+        background: [u8; 3],
+        style: &CaptureStyle,
+        is_interacting: bool,
+        batch_spp: u32,
+        dst_rgba: &mut Vec<u8>,
+    ) -> ProgressiveStep {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("cadio rt progressive batch + readback"),
+            });
+        let step = self.encode_progressive_batch(
+            &mut encoder,
+            camera,
+            background,
+            style,
+            is_interacting,
+            batch_spp,
+        );
+        let ProgressiveStep::Accumulated { sample_count } = step else {
+            return step;
+        };
+
+        let width = self.width;
+        let height = self.height;
+        let unpadded = width * 4;
+        let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let needs_alloc = !matches!(
+            self.readback_buf,
+            Some((w, h, bpr, _)) if w == width && h == height && bpr == bytes_per_row
+        );
+        if needs_alloc {
+            let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cadio rt progressive readback"),
+                size: u64::from(bytes_per_row) * u64::from(height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            self.readback_buf = Some((width, height, bytes_per_row, buf));
+        }
+        let Some((_, _, bpr, readback)) = self.readback_buf.as_ref() else {
+            return ProgressiveStep::InteractiveFallback;
+        };
+        let bpr = *bpr;
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.targets.output,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bpr),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let submission = self.queue.submit(Some(encoder.finish()));
+
+        let mapped_ok = Arc::new(AtomicBool::new(false));
+        let mapped_flag = Arc::clone(&mapped_ok);
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            if res.is_ok() {
+                mapped_flag.store(true, Ordering::Release);
+            }
+        });
+        let polled = self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(Duration::from_secs(10)),
+        });
+        if polled.is_err() || !mapped_ok.load(Ordering::Acquire) {
+            // Drop the buffer on timeout/error so the next batch allocates cleanly without a
+            // double-map validation error.
+            self.readback_buf = None;
+            return ProgressiveStep::InteractiveFallback;
+        }
+
+        let total_bytes = (unpadded as usize) * (height as usize);
+        dst_rgba.clear();
+        dst_rgba.reserve(total_bytes);
+        if let Ok(mapped) = slice.get_mapped_range() {
+            if bpr == unpadded {
+                dst_rgba.extend_from_slice(&mapped[..total_bytes]);
+            } else {
+                for row in 0..height as usize {
+                    let start = row * (bpr as usize);
+                    dst_rgba.extend_from_slice(&mapped[start..start + unpadded as usize]);
+                }
+            }
+        }
+        readback.unmap();
+        if dst_rgba.len() != total_bytes {
+            return ProgressiveStep::InteractiveFallback;
+        }
+        ProgressiveStep::Accumulated { sample_count }
+    }
+
     /// Blit the tonemapped Studio RT output texture onto a desktop viewport swapchain target.
     pub fn encode_present(
         &self,
@@ -650,85 +802,13 @@ impl StudioPathTracer {
         target: &wgpu::TextureView,
         format: wgpu::TextureFormat,
     ) {
-        let mut pipelines = self.blit_pipelines.borrow_mut();
-        let pipeline = match pipelines.iter().position(|(f, _)| *f == format) {
-            Some(idx) => &pipelines[idx].1,
-            None => {
-                let shader = self
-                    .device
-                    .create_shader_module(wgpu::ShaderModuleDescriptor {
-                        label: Some("cadio rt blit shader"),
-                        source: wgpu::ShaderSource::Wgsl(RT_BLIT_WGSL.into()),
-                    });
-                let layout = self
-                    .device
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("cadio rt blit layout"),
-                        bind_group_layouts: &[Some(&self.blit_bgl)],
-                        immediate_size: 0,
-                    });
-                let fs_entry = if format.is_srgb() {
-                    "fs_to_linear"
-                } else {
-                    "fs_direct"
-                };
-                let pipeline =
-                    self.device
-                        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                            label: Some("cadio rt blit pipeline"),
-                            layout: Some(&layout),
-                            vertex: wgpu::VertexState {
-                                module: &shader,
-                                entry_point: Some("vs_main"),
-                                buffers: &[],
-                                compilation_options: Default::default(),
-                            },
-                            fragment: Some(wgpu::FragmentState {
-                                module: &shader,
-                                entry_point: Some(fs_entry),
-                                compilation_options: Default::default(),
-                                targets: &[Some(wgpu::ColorTargetState {
-                                    format,
-                                    blend: None,
-                                    write_mask: wgpu::ColorWrites::ALL,
-                                })],
-                            }),
-                            primitive: Default::default(),
-                            depth_stencil: None,
-                            multisample: Default::default(),
-                            cache: None,
-                            multiview_mask: None,
-                        });
-                pipelines.push((format, pipeline));
-                &pipelines[pipelines.len() - 1].1
-            }
-        };
-
-        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cadio rt blit bg"),
-            layout: &self.blit_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&self.targets.output_view),
-            }],
-        });
-
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("cadio rt present"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.draw(0..3, 0..1);
+        self.presenter.encode_present(
+            &self.device,
+            encoder,
+            &self.targets.output_view,
+            target,
+            format,
+        );
     }
 
     /// Deterministically render `spp` samples for headless `view.capture` and read back RGBA8 bytes.
@@ -915,9 +995,14 @@ impl StudioPathTracer {
                 < 128
         });
 
-        let (bounds_min, bounds_max, tri_count) = match &self.bvh {
-            Some(bvh) => (bvh.bounds_min, bvh.bounds_max, bvh.triangle_count),
-            None => ([0.0; 3], [0.0; 3], 0),
+        let (bounds_min, bounds_max, tri_count, has_transmissive) = match &self.bvh {
+            Some(bvh) => (
+                bvh.bounds_min,
+                bvh.bounds_max,
+                bvh.triangle_count,
+                bvh.has_transmissive,
+            ),
+            None => ([0.0; 3], [0.0; 3], 0, false),
         };
         let center = [
             (bounds_min[0] + bounds_max[0]) * 0.5,
@@ -955,7 +1040,12 @@ impl StudioPathTracer {
             scene_center: [center[0], center[1], center[2], 0.0],
             clip_plane: style.section_plane,
             dims: [self.width, self.height, sample_index, tri_count],
-            batch_info: [samples_per_dispatch, u32::from(self.use_gbuffer), 0, 0],
+            batch_info: [
+                samples_per_dispatch,
+                u32::from(self.use_gbuffer),
+                u32::from(has_transmissive),
+                0,
+            ],
         })
     }
 
@@ -989,7 +1079,7 @@ impl StudioPathTracer {
         };
         entries.push(wgpu::BindGroupEntry {
             binding: 2,
-            resource: bvh.triangles.as_entire_binding(),
+            resource: bvh.tri_geom.as_entire_binding(),
         });
         entries.push(wgpu::BindGroupEntry {
             binding: 3,
@@ -1020,6 +1110,10 @@ impl StudioPathTracer {
         entries.push(wgpu::BindGroupEntry {
             binding: 17,
             resource: wgpu::BindingResource::TextureView(self.gbuffer.geom_n_view()),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 18,
+            resource: bvh.tri_shade.as_entire_binding(),
         });
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(if use_hw {
@@ -1058,7 +1152,8 @@ impl StudioPathTracer {
             &self.device,
             encoder,
             &self.pt_uniforms,
-            &bvh.triangles,
+            &bvh.tri_geom,
+            &bvh.tri_shade,
             bvh.triangle_count,
         );
         self.gbuffer_dirty = false;

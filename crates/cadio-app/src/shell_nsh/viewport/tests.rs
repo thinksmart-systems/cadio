@@ -79,3 +79,33 @@ fn only_geometry_changes_replace_the_scene_and_only_view_changes_invalidate_pick
     assert!(!Arc::ptr_eq(&undone.geometry, &orbited.geometry));
     assert_ne!(undone.epoch, orbited.epoch);
 }
+
+#[test]
+fn rt_scene_rev_tracks_unit_scale_changes_and_ignores_hover_or_selection_overlays() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({"width":12.,"height":10.,"above":2.,"below":1.}),
+    )
+    .unwrap();
+    let size = [800., 600.];
+    let base = Snapshot::new(&wb, size, None);
+
+    // Selecting a face updates raster highlights (`paint_revision`) but must not bump `rt_scene_rev`.
+    wb.call("select.face", json!({"entity":"f1","index":0}))
+        .unwrap();
+    let selected = Snapshot::new(&wb, size, Some(&base));
+    assert_ne!(selected.paint_revision, base.paint_revision);
+    assert_eq!(selected.rt_scene_rev, base.rt_scene_rev);
+
+    // Changing document units changes `unit_scale_mm` (used by RT attenuation & PBR scale) and
+    // must bump both `paint_revision` and `rt_scene_rev`.
+    wb.session_mut().set_units(cadio_model::Unit::Inch);
+    let scaled = Snapshot::new(&wb, size, Some(&selected));
+    assert_ne!(
+        scaled.unit_scale_mm.to_bits(),
+        selected.unit_scale_mm.to_bits()
+    );
+    assert_ne!(scaled.paint_revision, selected.paint_revision);
+    assert_ne!(scaled.rt_scene_rev, selected.rt_scene_rev);
+}

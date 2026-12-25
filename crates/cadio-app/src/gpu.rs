@@ -27,6 +27,7 @@ pub mod pathtrace;
 mod pathtrace_gbuffer;
 mod pathtrace_hw;
 pub mod pathtrace_oidn;
+pub(crate) mod pathtrace_present;
 pub mod pathtrace_unet;
 pub mod pbr;
 mod pbr_presets;
@@ -555,6 +556,7 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
             base_limits.max_storage_buffer_binding_size =
                 adapter_limits.max_storage_buffer_binding_size;
             base_limits.max_buffer_size = adapter_limits.max_buffer_size;
+            base_limits.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d;
 
             let request_device = |features: wgpu::Features,
                                   required_limits: wgpu::Limits,
