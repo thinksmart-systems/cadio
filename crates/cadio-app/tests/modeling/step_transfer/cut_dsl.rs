@@ -246,3 +246,95 @@ fn a_blind_cut_can_move_across_a_bore_but_cannot_stop_at_zero_web() {
         assert!((solids[0][12] - expected).abs() < 1e-6);
     }
 }
+
+#[test]
+fn doc_cut_and_doc_boolean_agree_on_blind_pocket_in_pristine_plate() {
+    let dir = TempDirGuard::new("blind-pocket-unification");
+    let pocket = 16.0 * std::f64::consts::PI;
+    let expected = 2000.0 - pocket;
+    let expected_center_z = -(pocket * 3.0) / expected;
+
+    // 1. Pristine 20x10x10 box (z in [-5, 5]) cut by a blind cylinder (R=2, z in [1, 11] -> depth 4).
+    let mut cut_driver = Driver::new();
+    for (cmd, params) in [
+        (
+            "doc.create_body",
+            json!({"width": 20, "height": 10, "below": 5, "above": 5}),
+        ),
+        ("doc.create_cylinder", json!({"radius": 2, "height": 10})),
+        ("doc.place", json!({"id": "f2", "x": 0, "y": 0, "z": 6})),
+        ("doc.cut", json!({"target": "f1", "tool": "f2"})),
+    ] {
+        cut_driver.call(cmd, params).unwrap();
+    }
+    let cut_vol = cut_driver
+        .session()
+        .document_feature("f3")
+        .unwrap()
+        .volume()
+        .unwrap();
+    assert!(
+        (cut_vol - expected).abs() < 1e-6,
+        "doc.cut blind pocket volume {cut_vol} vs {expected}"
+    );
+
+    // 2. Exact same geometry via doc.boolean(operation="difference").
+    let mut bool_driver = Driver::new();
+    for (cmd, params) in [
+        (
+            "doc.create_body",
+            json!({"width": 20, "height": 10, "below": 5, "above": 5}),
+        ),
+        ("doc.create_cylinder", json!({"radius": 2, "height": 10})),
+        ("doc.place", json!({"id": "f2", "x": 0, "y": 0, "z": 6})),
+        (
+            "doc.boolean",
+            json!({"a": "f1", "b": "f2", "operation": "difference"}),
+        ),
+    ] {
+        bool_driver.call(cmd, params).unwrap();
+    }
+    let bool_vol = bool_driver
+        .session()
+        .document_feature("f3")
+        .unwrap()
+        .volume()
+        .unwrap();
+    assert!(
+        (cut_vol - bool_vol).abs() < 1e-9,
+        "doc.cut ({cut_vol}) must match doc.boolean(difference) ({bool_vol})"
+    );
+
+    // 3. Save, reopen, and export STEP from doc.cut blind pocket.
+    let saved = dir.path("blind_pocket.cadio");
+    let step = dir.path("blind_pocket.step");
+    cut_driver.call("doc.save", json!({"path": saved})).unwrap();
+    let mut reopened = Driver::new();
+    reopened.call("doc.open", json!({"path": saved})).unwrap();
+    reopened
+        .call("doc.export_step", json!({"id": "f3", "path": step}))
+        .unwrap();
+    let (body, _) = cadio_exchange::read_step(&step).unwrap();
+    cadio_kernel::validate::validate(&body).unwrap();
+    assert_eq!(body.face_count(), 8);
+    assert!((cadio_kernel::mass::volume(&body) - expected).abs() < 1e-8);
+    let center = cadio_kernel::mass::centroid(&body).unwrap();
+    assert!(center.x.abs() < 1e-8 && center.y.abs() < 1e-8);
+    // Non-prismatic curved pockets use triangulated boundary tetrahedra in `mass::centroid`
+    // (~2e-6 chord error on R=2), while `check_transfer` checks the exact analytical centroid.
+    assert!(
+        (center.z - expected_center_z).abs() < 1e-4,
+        "blind pocket centroid z {} vs {expected_center_z}",
+        center.z
+    );
+    super::check_transfer(
+        &step,
+        &[
+            "8",
+            &expected.to_string(),
+            "0",
+            "0",
+            &expected_center_z.to_string(),
+        ],
+    );
+}

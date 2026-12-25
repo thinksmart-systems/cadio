@@ -159,7 +159,8 @@ pub fn cut_through_hole_journalled(target: &Body, hole: Hole) -> Result<FuseResu
     combine_rod(target, drill, BooleanOperation::Removal)
 }
 
-/// Remove the tool using cellular fusion. Plate drilling requires a fully penetrating tool.
+/// Remove the tool using cellular fusion. Plate drilling enforces cylindrical tool admission
+/// on axis-aligned plates while supporting both through holes and blind pockets.
 pub fn cut(target: &Body, tool: &Body) -> Result<Body, KernelError> {
     cut_journalled(target, tool).map(|(body, _)| body)
 }
@@ -219,8 +220,9 @@ fn check_drill(
     let section_at =
         |z| cylinder.origin + cylinder.axis * ((z - cylinder.origin.z) / cylinder.axis.z);
     let (bottom, top) = (section_at(z0), section_at(z1));
-    // The tool's own ends, as heights on its axis. Both have to clear the plate: a tool
-    // that stops inside makes a blind pocket, whose floor this closure does not build.
+    // The tool's own ends, as heights on its axis. Coincident cap ends and tools strictly outside
+    // the plate are refused before cellular fusion; blind pockets stop inside the plate and build
+    // their own floor via cellular subtraction.
     let end = |distance: f64| cylinder.origin.z + cylinder.axis.z * distance;
     let (tool_low, tool_high) = {
         let (one, other) = (end(cylinder.from), end(cylinder.to));
@@ -242,14 +244,6 @@ fn check_drill(
     {
         return Err(unsupported(
             "the tool lies entirely outside the plate along its axis, so it removes nothing",
-        ));
-    }
-    if tool_low + end_relief >= z0 - tolerance.linear()
-        || tool_high - end_relief <= z1 + tolerance.linear()
-    {
-        return Err(unsupported(
-            "the tool is not fully penetrating: a blind pocket needs a floor this closure \
-             does not build",
         ));
     }
 

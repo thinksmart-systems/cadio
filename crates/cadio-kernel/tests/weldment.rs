@@ -805,3 +805,76 @@ fn cope_canonical_key_distinguishes_straight_and_torus_curvatures() {
     assert_ne!(k_straight, k_r100);
     assert_ne!(k_r100, k_r200);
 }
+
+#[test]
+fn cope_equal_od_scales_and_angles_pass_watertight_with_zero_interference() {
+    let tol = Tolerance::default();
+    for (od, wall, angle_deg) in [(20.0_f64, 2.0_f64, 90.0_f64), (30.0, 2.5, 45.0)] {
+        let r = od * 0.5;
+        let primary = hollow_round_tube(od, wall, Plane::xy(), od * 2.5, od * 2.5, tol);
+        let dir = Vector3::new(
+            angle_deg.to_radians().sin(),
+            0.0,
+            angle_deg.to_radians().cos(),
+        );
+        let plane = Plane::new(Point3::new(0.0, 0.0, 0.0), dir, Vector3::new(0.0, 1.0, 0.0));
+        let branch = hollow_round_tube(od, wall, plane, 0.01, od * 3.0, tol);
+        let anchor = Point3::new(dir.x * od * 2.5, r - wall * 0.5, dir.z * od * 2.5);
+
+        let coped = cope_member_to_body(&branch, &primary, anchor, tol)
+            .unwrap_or_else(|err| panic!("equal-OD {od}mm@{angle_deg}deg cope failed: {err}"));
+        assert!(
+            validate(&coped).is_ok(),
+            "equal-OD {od}mm@{angle_deg}deg cope must validate: {:?}",
+            validate(&coped)
+        );
+        assert_eq!(coped.shells.len(), 1);
+        assert!(
+            exact_interference(&primary, &coped, tol)
+                .expect("interference")
+                .is_none(),
+            "equal-OD {od}mm@{angle_deg}deg cope must have zero interference"
+        );
+        let gap = bodies_gap(&primary, &coped, tol).expect("gap check");
+        assert!(
+            gap.distance <= 1e-3,
+            "equal-OD {od}mm@{angle_deg}deg cope must touch primary within 1e-3mm, gap={}",
+            gap.distance
+        );
+        let conn = assembly_connectivity_fast(
+            &[
+                ("primary".to_owned(), &primary),
+                ("coped".to_owned(), &coped),
+            ],
+            &[],
+            tol,
+            1e-2,
+        );
+        assert_eq!(conn.component_count, 1);
+    }
+
+    // Unequal-OD coping succeeds directly via native general_fuse without any radial relief.
+    let primary_env = extrude_on(
+        &Profile::circle(20.0),
+        Plane::xy(),
+        Limit::offset(60.0),
+        Limit::offset(60.0),
+        tol,
+    )
+    .expect("primary envelope");
+    let plane_x = Plane::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.0, 1.0, 0.0),
+    );
+    let branch_smaller = hollow_round_tube(24.0, 2.0, plane_x, 0.01, 80.0, tol);
+    let direct = cadio_kernel::fuse::general_fuse(
+        &branch_smaller,
+        &primary_env,
+        cadio_kernel::capability::BooleanOperation::Removal,
+        tol,
+    )
+    .expect("unequal-OD saddle coping succeeds natively without radial relief");
+    assert!(validate(&direct.body).is_ok());
+    assert_eq!(direct.body.shells.len(), 1);
+}

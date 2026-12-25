@@ -164,12 +164,87 @@ mod a_cylinder_through_a_plate {
     }
 
     #[test]
-    fn a_blind_tool_is_refused_by_name() {
-        assert_refused(
-            &plate(),
-            &tool_at(0.0, 0.0, 2.0, 7.0, 1.0),
-            "the tool is not fully penetrating: a blind pocket needs a floor this closure does \
-             not build",
+    fn a_blind_tool_cuts_a_validated_pocket_with_exact_volume() {
+        let (width, height, thickness, radius, depth) = (20.0, 10.0, 10.0, 2.0, 6.0);
+        let expected_vol =
+            width * height * thickness - std::f64::consts::PI * radius * radius * depth;
+        // Removing a blind disc from one cap and adding an identical floor disc leaves planar area
+        // unchanged; only the cylindrical wall 2π·r·depth is added.
+        let expected_area = 2.0 * (width * height + (width + height) * thickness)
+            + std::f64::consts::TAU * radius * depth;
+
+        for (label, tool) in [
+            ("bottom blind pocket", tool_at(0.0, 0.0, radius, 7.0, 1.0)),
+            ("top blind pocket", tool_at(0.0, 0.0, radius, 1.0, 7.0)),
+        ] {
+            let pocket = cut(&plate(), &tool).unwrap_or_else(|e| panic!("{label}: {e}"));
+            validate::validate(&pocket).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            let mesh =
+                cadio_kernel::tessellate::tessellate(&pocket, Tolerance::default()).expect("mesh");
+            assert!(
+                cadio_kernel::tessellate::is_closed(&mesh),
+                "{label} mesh must close"
+            );
+            assert!(
+                (mass::volume(&pocket) - expected_vol).abs() < 1e-9,
+                "{label}: volume {} against {expected_vol}",
+                mass::volume(&pocket)
+            );
+            assert!(
+                (mass::area(&pocket) - expected_area).abs() < 1e-9,
+                "{label}: area {} against {expected_area}",
+                mass::area(&pocket)
+            );
+        }
+
+        // Overlapping same-depth blind pockets from placed cylinders starting on a pristine plate.
+        let placed_cyl = |x: f64| {
+            cadio_kernel::extrude_on(
+                &Profile::circle(radius),
+                Plane::new(
+                    Point3::new(x, 0.0, 0.0),
+                    Vector3::new(0.0, 0.0, 1.0),
+                    Vector3::new(1.0, 0.0, 0.0),
+                ),
+                Limit::offset(1.0),
+                Limit::offset(7.0),
+                Tolerance::default(),
+            )
+            .expect("placed cylindrical tool")
+        };
+        let first = cut(&plate(), &placed_cyl(-1.0)).expect("first pocket");
+        let second = cut(&first, &placed_cyl(1.0)).expect("overlapping pocket");
+        validate::validate(&second).expect("overlapping blind pockets validate");
+        let mesh =
+            cadio_kernel::tessellate::tessellate(&second, Tolerance::default()).expect("mesh");
+        assert!(
+            cadio_kernel::tessellate::is_closed(&mesh),
+            "overlapping pockets mesh must close"
+        );
+        let lens = 8.0 * std::f64::consts::PI / 3.0 - 2.0 * 3.0_f64.sqrt();
+        let expected_overlap =
+            width * height * thickness - (2.0 * std::f64::consts::PI * 4.0 - lens) * depth;
+        assert!(
+            (mass::volume(&second) - expected_overlap).abs() < 1e-7,
+            "overlapping pockets volume {} against {expected_overlap}",
+            mass::volume(&second)
+        );
+
+        // Overlapping stepped-depth blind pockets via `tool_at` (depths 6 and 7).
+        let stepped_first = cut(&plate(), &tool_at(-1.0, 0.0, radius, 1.0, 7.0)).expect("step 1");
+        let stepped_second =
+            cut(&stepped_first, &tool_at(1.0, 0.0, radius, 2.0, 7.0)).expect("step 2");
+        validate::validate(&stepped_second).expect("stepped blind pockets validate");
+        let stepped_mesh =
+            cadio_kernel::tessellate::tessellate(&stepped_second, Tolerance::default())
+                .expect("stepped mesh");
+        assert!(cadio_kernel::tessellate::is_closed(&stepped_mesh));
+        let expected_stepped = width * height * thickness
+            - (std::f64::consts::PI * 4.0 * 6.0 + std::f64::consts::PI * 4.0 * 7.0 - lens * 6.0);
+        assert!(
+            (mass::volume(&stepped_second) - expected_stepped).abs() < 1e-7,
+            "stepped pockets volume {} against {expected_stepped}",
+            mass::volume(&stepped_second)
         );
     }
 
