@@ -952,28 +952,31 @@ pub fn radial5() -> Assembly {
     assert_eq!(a.text_count("radial5.rs"), 0);
 
     // 2. Resting 3D joint leader tag is discoverable & clickable via `ui.sdk_act` without mouse clicks.
-    let snap = a.call("ui.sdk_snapshot", json!({})).unwrap();
+    let snap = a.sdk_call("ui.sdk_snapshot", json!({})).unwrap();
     let snap_text = snap.to_string();
     assert!(
         snap_text.contains("Edit joint value (↻ 30.0° ↔)"),
         "resting joint leader tag must be discoverable in `ui.sdk_snapshot`: {snap_text}"
     );
     let press_out = a
-        .call(
+        .sdk_call(
             "ui.sdk_act",
             json!({"steps": [{"ref": "cadio.joint:leader_tag_open", "action": "press"}]}),
         )
         .expect("sdk_act press on cadio.joint:leader_tag_open must succeed");
     assert_eq!(press_out["ok"], json!(true), "press_out: {press_out}");
     a.frame();
-    let inline_snap = a.call("ui.sdk_snapshot", json!({})).unwrap().to_string();
+    let inline_snap = a
+        .sdk_call("ui.sdk_snapshot", json!({}))
+        .unwrap()
+        .to_string();
     assert!(
         inline_snap.contains("\"label\":\"Joint value\""),
         "pressing leader_tag_open must mount inline `Joint value` number-field: {inline_snap}"
     );
     let undo_before_joint = a.state.borrow().session().undo_depth();
     let set_out = a
-        .call(
+        .sdk_call(
             "ui.sdk_act",
             json!({"steps": [{"ref": "cadio.joint:leader_tag", "action": "setValue", "args": [120.0]}]}),
         )
@@ -1010,7 +1013,7 @@ pub fn radial5() -> Assembly {
     );
 
     let filter_out = a
-        .call(
+        .sdk_call(
             "ui.sdk_act",
             json!({"steps": [{"ref": "cadio.focus:parts:filter", "action": "setQuery", "args": ["half"]}]}),
         )

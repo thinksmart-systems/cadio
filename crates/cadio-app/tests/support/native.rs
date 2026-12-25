@@ -363,35 +363,40 @@ impl Mounted {
         self.commit();
     }
     pub(crate) fn call(&mut self, id: &str, p: Value) -> Result<Value, Value> {
-        let result = if matches!(id, "ui.sdk_snapshot" | "ui.sdk_act") {
-            let req = cadio_app::agent::Request {
-                id: id.to_owned(),
-                params: p,
-                token: String::new(),
-                if_revision: None,
-                allow_paths: Vec::new(),
-            };
-            SDK_EXCHANGE.with(|slot| *slot.borrow_mut() = Some((req, None)));
-            self.core.host_event("test.sdk", &serde_json::Value::Null);
-            let resp = SDK_EXCHANGE
-                .with(|slot| slot.borrow_mut().take().and_then(|(_, out)| out))
-                .expect("test.sdk handler populated response");
-            if resp.ok {
-                Ok(resp.result.unwrap_or(Value::Null))
-            } else {
-                Err(resp.error.unwrap_or(Value::Null))
-            }
-        } else {
-            self.state
-                .borrow_mut()
-                .call(id, p)
-                .map(|o| o.result)
-                .map_err(|e| e.to_json())
-        };
+        let result = self
+            .state
+            .borrow_mut()
+            .call(id, p)
+            .map(|o| o.result)
+            .map_err(|e| e.to_json());
         self.core
             .host_event("test.refresh", &serde_json::Value::Null);
         self.commit();
         result
+    }
+    /// Dispatch `ui.sdk_snapshot` or `ui.sdk_act` via the borrow-safe window agent path
+    /// inside the NSH engine reactive runtime (matching `agent.sock`).
+    pub(crate) fn sdk_call(&mut self, id: &str, p: Value) -> Result<Value, Value> {
+        let req = cadio_app::agent::Request {
+            id: id.to_owned(),
+            params: p,
+            token: String::new(),
+            if_revision: None,
+            allow_paths: Vec::new(),
+        };
+        SDK_EXCHANGE.with(|slot| *slot.borrow_mut() = Some((req, None)));
+        self.core.host_event("test.sdk", &serde_json::Value::Null);
+        let resp = SDK_EXCHANGE
+            .with(|slot| slot.borrow_mut().take().and_then(|(_, out)| out))
+            .expect("test.sdk handler populated response");
+        self.core
+            .host_event("test.refresh", &serde_json::Value::Null);
+        self.commit();
+        if resp.ok {
+            Ok(resp.result.unwrap_or(Value::Null))
+        } else {
+            Err(resp.error.unwrap_or(Value::Null))
+        }
     }
     pub(crate) fn handles(&mut self) -> Vec<HandleInfo> {
         self.commit();
