@@ -866,3 +866,45 @@ Interactive execution, design rebuild and replay SHALL evaluate a body Boolean w
 
 - **WHEN** the requested alignment moves two opposing faces into contact and removes all material from the intersection
 - **THEN** the command refuses without creating a result or consuming either operand
+
+### Requirement: 3MF export preserves watertight geometry, units, and per-body materials
+
+`cadio-exchange` and the command surface (`doc.export_3mf`, `cadio eval --export-3mf`) SHALL export valid OPC/3MF archives containing document units, placed occurrence meshes, and `<basematerials>` entries derived from per-body material assignments. Export SHALL verify watertight manifold closure and positive enclosed volume, and SHALL refuse open or degenerate bodies by name rather than writing invalid meshes.
+
+#### Scenario: Multi-material assembly exports valid 3MF with preserved volume and materials
+
+- **WHEN** `doc.export_3mf` is invoked on a multi-body assembly with `BrushedAluminum` and `Copper` materials
+- **THEN** a valid 3MF ZIP archive is written whose mesh enclosed volume matches the B-Rep mass report within tessellation tolerance and whose `<basematerials>` entries encode each assigned material
+
+#### Scenario: Open sheet body is refused during 3MF export
+
+- **WHEN** `doc.export_3mf` is invoked on a document containing an open non-manifold sheet body
+- **THEN** export fails with a named refusal identifying the non-watertight body and writes no corrupt output file
+
+### Requirement: SVG and DXF readers report exactness vs approximation when importing 2D profiles
+
+`cadio-exchange` SHALL import closed 2D line and circular-arc loops from SVG and DXF files into exact `Profile` values without converting analytic arcs into polylines. Any approximated Bezier or spline segment SHALL be reported explicitly with its chord tolerance in the import report, and open or self-crossing loops SHALL be refused by name.
+
+#### Scenario: Closed DXF outline with arcs imports as an exact Profile
+
+- **WHEN** a DXF file containing a closed `LWPOLYLINE` with line and bulge-arc segments is imported
+- **THEN** the resulting `Profile` preserves exact line and circular-arc segments, reports zero approximations, and extrudes to closed-form volume
+
+#### Scenario: Open or self-crossing SVG path is refused explicitly
+
+- **WHEN** an SVG file containing an unclosed or self-intersecting path is imported as a solid profile
+- **THEN** import refuses the path with a diagnostic naming the defect rather than silently closing or healing it
+
+### Requirement: Weldment cut lists and AWS/ISO weld callouts persist and query deterministically
+
+`cadio-model` and `cadio-app` SHALL persist `WeldCallout` annotations (supporting `AwsA24` and `Iso2553` standards) in `.cadio` documents and expose a deterministic `observe.cut_list` query grouping structural members by profile, cut length, end angles, and material.
+
+#### Scenario: Cut list aggregates identical mitered frame members deterministically
+
+- **WHEN** `observe.cut_list` is invoked on a rectangular frame with two `400 mm` rails and two `300 mm` rails of `25x25x2 mm` square tube mitered at `45°`
+- **THEN** `observe.cut_list` returns two deterministic rows with `quantity: 2` each, exact cut lengths (`400.0`, `300.0`), end angles (`45.0°`, `45.0°`), and total stock length `1400.0 mm`
+
+#### Scenario: Weld callouts round-trip through save/open and render in 2D drawings
+
+- **WHEN** a `WeldCallout` (`AwsA24`, `Fillet`, `size_mm: 3.0`, `all_around: true`) is attached to a weldment joint, saved to `.cadio`, reopened, and exported to a 2D `SVG` drawing
+- **THEN** the reopened document preserves all callout fields identically and the exported `SVG` contains the corresponding fillet weld symbol annotation
