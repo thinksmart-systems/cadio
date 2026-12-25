@@ -31,8 +31,16 @@ pub(in crate::blend) fn shared_edge_face_pair_with_report(
     // Pre-check concave support radius on cylinder/sphere/torus supports so infeasible radii emit
     // clear intent refusals even when delegating to `fillet_edges`.
     let result = fillet_edges(body, shared, radius, tolerance)?;
-    let report =
-        measure_shared_edge_intent(body, &result.body, face_a, face_b, shared, radius, tol);
+    let report = measure_shared_edge_intent(
+        body,
+        &result.body,
+        &result.journal,
+        face_a,
+        face_b,
+        shared,
+        radius,
+        tol,
+    );
     if !report.strict_radius_met {
         return Err(refuse(format!(
             "strict rolling-ball radius {radius} was not met (measured [{:.6}, {:.6}] mm)",

@@ -1000,11 +1000,44 @@ pub(super) fn measure_signed_contact_land(
     min_dist.is_finite().then_some(min_dist)
 }
 
+/// Extract the active UV bounding box of `face` from its loop `PCurve`s, clamped to `surf_dom`.
+fn face_pcurve_uv_bounds(face: &Face, surf_dom: ([f64; 2], [f64; 2])) -> ([f64; 2], [f64; 2]) {
+    let ([su0, su1], [sv0, sv1]) = surf_dom;
+    let mut u_lo = f64::INFINITY;
+    let mut u_hi = f64::NEG_INFINITY;
+    let mut v_lo = f64::INFINITY;
+    let mut v_hi = f64::NEG_INFINITY;
+    for pc in face
+        .loops
+        .iter()
+        .flat_map(|l| &l.coedges)
+        .filter_map(|c| c.pcurve.as_ref())
+    {
+        for k in 0..=8 {
+            let uv = pc.point_at(k as f64 / 8.0);
+            u_lo = u_lo.min(uv.x);
+            u_hi = u_hi.max(uv.x);
+            v_lo = v_lo.min(uv.y);
+            v_hi = v_hi.max(uv.y);
+        }
+    }
+    if u_lo.is_finite() && u_hi > u_lo + 1e-9 && v_lo.is_finite() && v_hi > v_lo + 1e-9 {
+        (
+            [u_lo.clamp(su0, su1), u_hi.clamp(su0, su1)],
+            [v_lo.clamp(sv0, sv1), v_hi.clamp(sv0, sv1)],
+        )
+    } else {
+        surf_dom
+    }
+}
+
 /// Measure [`BlendIntentReport`] directly from a completed shared-edge blend result so strict
 /// radius, G1 tangency, and signed contact-land separation are independently verified.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn measure_shared_edge_intent(
     orig_body: &Body,
     result_body: &Body,
+    journal: &TopologyJournal,
     face_a_id: EntityId,
     face_b_id: EntityId,
     shared_edges: &[EntityId],
@@ -1017,6 +1050,36 @@ pub(super) fn measure_shared_edge_intent(
         .flat_map(|s| &s.faces)
         .map(|f| f.id.value())
         .collect();
+    let orig_surface_count = orig_body.surfaces.len();
+    let orig_fa_surf = find_face(orig_body, face_a_id).map(|f| f.surface);
+    let orig_fb_surf = find_face(orig_body, face_b_id).map(|f| f.surface);
+
+    // Collect trimmed/split support faces from both `TopologyChange::Split` and carrier-surface
+    // reuse (e.g. `split_periodic_cyl_face` minting a second half-wall on an original surface).
+    let mut split_face_ids: BTreeSet<u64> = BTreeSet::new();
+    let mut support_a_ids: BTreeSet<u64> = std::iter::once(face_a_id.value()).collect();
+    let mut support_b_ids: BTreeSet<u64> = std::iter::once(face_b_id.value()).collect();
+    for change in journal.changes() {
+        if let TopologyChange::Split { from, into } = change {
+            for id in into {
+                split_face_ids.insert(id.value());
+                if support_a_ids.contains(&from.value()) {
+                    support_a_ids.insert(id.value());
+                }
+                if support_b_ids.contains(&from.value()) {
+                    support_b_ids.insert(id.value());
+                }
+            }
+        }
+    }
+    for face in result_body.shells.iter().flat_map(|s| &s.faces) {
+        if orig_fa_surf == Some(face.surface) && !orig_face_ids.contains(&face.id.value()) {
+            support_a_ids.insert(face.id.value());
+        }
+        if orig_fb_surf == Some(face.surface) && !orig_face_ids.contains(&face.id.value()) {
+            support_b_ids.insert(face.id.value());
+        }
+    }
 
     let mut r_min = f64::INFINITY;
     let mut r_max = 0.0_f64;
@@ -1025,16 +1088,17 @@ pub(super) fn measure_shared_edge_intent(
     let mut samples = 0usize;
 
     let res_index = result_body.index();
-    let res_fa = find_face(result_body, face_a_id);
-    let res_fb = find_face(result_body, face_b_id);
-    let surf_a = res_fa.and_then(|f| result_body.surface(f.surface));
-    let surf_b = res_fb.and_then(|f| result_body.surface(f.surface));
 
     let mut contact_pts_a = Vec::new();
     let mut contact_pts_b = Vec::new();
 
     for face in result_body.shells.iter().flat_map(|s| &s.faces) {
-        if orig_face_ids.contains(&face.id.value()) {
+        if orig_face_ids.contains(&face.id.value())
+            || split_face_ids.contains(&face.id.value())
+            || support_a_ids.contains(&face.id.value())
+            || support_b_ids.contains(&face.id.value())
+            || face.surface.0 < orig_surface_count
+        {
             continue;
         }
         let Some(surf) = result_body.surface(face.surface) else {
@@ -1052,7 +1116,7 @@ pub(super) fn measure_shared_edge_intent(
                 samples += 1;
             }
             SurfaceDef::Nurbs(n) => {
-                let ([u0, u1], [v0, v1]) = n.domain();
+                let ([u0, u1], [v0, v1]) = face_pcurve_uv_bounds(face, n.domain());
                 for iu in 0..=8 {
                     let u = u0 + (u1 - u0) * (iu as f64 / 8.0);
                     let p0 = surf.eval(u, v0).point;
@@ -1070,9 +1134,22 @@ pub(super) fn measure_shared_edge_intent(
             _ => {}
         }
 
-        // Measure G1 angle along edges shared with face_a and face_b.
+        // Measure G1 angle along edges shared with support_a and support_b faces.
         for c in face.loops.iter().flat_map(|l| &l.coedges) {
             let adj = res_index.faces_of_edge(c.edge);
+            let adj_a = adj
+                .iter()
+                .copied()
+                .find(|id| support_a_ids.contains(&id.value()))
+                .and_then(|id| find_face(result_body, id));
+            let adj_b = adj
+                .iter()
+                .copied()
+                .find(|id| support_b_ids.contains(&id.value()))
+                .and_then(|id| find_face(result_body, id));
+            if adj_a.is_none() && adj_b.is_none() {
+                continue;
+            }
             let Some(edge) = result_body.edge(c.edge) else {
                 continue;
             };
@@ -1087,16 +1164,16 @@ pub(super) fn measure_shared_edge_intent(
                 let Some(nb) = outward_normal_at(surf, face.sense, pb.u, pb.v) else {
                     continue;
                 };
-                if adj.contains(&face_a_id)
-                    && let (Some(fa), Some(sa)) = (res_fa, surf_a)
+                if let Some(fa) = adj_a
+                    && let Some(sa) = result_body.surface(fa.surface)
                     && let Some(pa) = sa.closest_point(pt, fa.domain, tol.linear())
                     && let Some(na) = outward_normal_at(sa, fa.sense, pa.u, pa.v)
                 {
                     contact_pts_a.push(pt);
                     max_g1_a = max_g1_a.max(nb.dot(na).abs().clamp(0.0, 1.0).acos().to_degrees());
                 }
-                if adj.contains(&face_b_id)
-                    && let (Some(fb), Some(sb)) = (res_fb, surf_b)
+                if let Some(fb) = adj_b
+                    && let Some(sb) = result_body.surface(fb.surface)
                     && let Some(p_b) = sb.closest_point(pt, fb.domain, tol.linear())
                     && let Some(n_b) = outward_normal_at(sb, fb.sense, p_b.u, p_b.v)
                 {
