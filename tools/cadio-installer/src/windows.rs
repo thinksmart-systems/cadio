@@ -11,7 +11,7 @@ use std::os::windows::fs::{FileTypeExt, MetadataExt};
 use tempfile::NamedTempFile;
 
 pub const APP: &str = "Cadio";
-pub const EXE: &str = "bin/cadio.exe";
+pub const EXE: &str = r"bin\cadio.exe";
 pub const HELPER_NAME: &str = "cadio-installer.exe";
 pub const CLI_NAME: &str = "cadio.cmd";
 pub const TRIPLE: &str = "pc-windows-msvc";
@@ -102,7 +102,7 @@ pub fn verify_pe_executable(path: &Path) -> Result<()> {
 }
 
 pub fn identity(bundle: &Path) -> Result<String> {
-    let info = read(&bundle.join("share/cadio/release.json"))?;
+    let info = read(&bundle.join("share").join("cadio").join("release.json"))?;
     ensure!(info["product"] == "cadio", "incorrect product identity");
     verify_pe_executable(&bundle.join(EXE))?;
     Ok(info["version"]
@@ -127,23 +127,35 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<()> {
         );
         let normalized = raw_name.replace('\\', "/");
         let rel = Path::new(&normalized);
+        let mut out = dest.to_path_buf();
+        let mut valid_components = false;
+        let mut first_is_app = false;
+        for (idx, component) in rel.components().enumerate() {
+            match component {
+                std::path::Component::Normal(part) => {
+                    if idx == 0 {
+                        first_is_app = part == APP;
+                    }
+                    valid_components = true;
+                    out.push(part);
+                }
+                std::path::Component::CurDir => continue,
+                std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_) => {
+                    anyhow::bail!("unexpected archive entry");
+                }
+            }
+        }
         ensure!(
-            rel.starts_with(APP)
-                && !rel.components().any(|c| {
-                    matches!(
-                        c,
-                        std::path::Component::ParentDir
-                            | std::path::Component::RootDir
-                            | std::path::Component::Prefix(_)
-                    )
-                })
+            valid_components
+                && first_is_app
                 && matches!(
                     entry.unix_mode().unwrap_or(0) & 0o170000,
                     0 | 0o040000 | 0o100000
                 ),
             "unexpected archive entry"
         );
-        let out = dest.join(rel);
         if entry.is_dir() || normalized.ends_with('/') {
             fs::create_dir_all(&out)?;
             continue;

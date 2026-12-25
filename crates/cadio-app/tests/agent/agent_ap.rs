@@ -332,6 +332,7 @@ fn unix_socket_ap_enforces_root_allow_ceiling_on_ctl_and_plan_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn alan_host_serve_mounts_cadio_ap_and_executes_modeling_loop() {
     let Some(alan_bin) = std::env::var_os("ALAN_BIN")

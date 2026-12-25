@@ -126,7 +126,7 @@ function Extract-InstallerFromZip {
 }
 
 function Invoke-Bootstrap {
-    param([string[]]$RawArgs)
+    param([string[]]$RawArgs = @())
 
     $channel = ''
     $pin = ''
@@ -221,7 +221,8 @@ function Invoke-Bootstrap {
         if (-not (Test-Path -LiteralPath $localHelper -PathType Leaf)) {
             Fail "local bundle lacks native installer: $localHelper"
         }
-        & $localHelper @forward
+        $localArgs = $forward.ToArray()
+        & $localHelper @localArgs
         exit $LASTEXITCODE
     }
 
@@ -342,7 +343,8 @@ function Invoke-Bootstrap {
         foreach ($item in $forward) {
             $installerArgs.Add($item)
         }
-        & $installerPath @installerArgs
+        $installerArgArray = $installerArgs.ToArray()
+        & $installerPath @installerArgArray
         exit $LASTEXITCODE
     } finally {
         if (Test-Path -LiteralPath $tmp) {
