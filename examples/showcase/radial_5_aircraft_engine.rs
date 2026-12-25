@@ -6,12 +6,12 @@
 //!   `link_rod_unit`, `piston_unit`, `tappet_pushrod_unit`, `valve_unit`, and `cylinder_unit`
 //!   sub-assemblies with zero manual initial guesses
 //! - Hollowed cast aluminum cam housing (`nose_case`) with 10 bored tappet passages, toothed
-//!   1:6 compound reduction gear train (`cam_drive_pinion` -> `cam_idler_unit` -> internal
-//!   36-tooth `cam_ring_gear`), concentric counter-rotating dual-track 3-lobe G1-smooth cam drum
-//!   (`-crank_deg / 6.0`), reciprocating roller tappets, fulcrum-pinned rocker arms, and 5 routed
+//!   1:4 compound reduction gear train (`cam_drive_pinion` -> `cam_idler_unit` -> internal
+//!   32-tooth `cam_ring_gear`), concentric counter-rotating dual-track 2-lobe G1-smooth cam drum
+//!   (`-crank_deg / 4.0`), reciprocating roller tappets, fulcrum-pinned rocker arms, and 5 routed
 //!   high-tension NURBS ignition wires with brass ferrules & 90-degree rubber spark plug boots
-//! - Verify zero-clash motion sweep:
-//!   `cadio eval examples/showcase/radial_5_aircraft_engine.rs --check-motion crank_deg=0..360:30 --strict-interference`
+//! - Verify zero-clash 720-degree 4-stroke motion sweep:
+//!   `cadio eval examples/showcase/radial_5_aircraft_engine.rs --check-motion crank_deg=0..720:30 --strict-interference`
 
 use cadio_design::prelude::*;
 
@@ -153,18 +153,18 @@ fn cam_lobe_track(
     h: f64,
     mat: Material,
 ) -> Part {
-    // Concentric 3-lobe G1-smooth circular-arc S-curve cam track (12 exact arcs, 0 polygons).
+    // Concentric 2-lobe G1-smooth circular-arc S-curve cam track (8 exact arcs, 0 polygons).
+    // Counter-rotates at -crank_deg / 4.0 (L = (N - 1) / 2 = 2 lobes for 5-cyl 4-stroke).
     // Base r = 21.23258561 (hypot(10.5, 20.5) - 1.8), peak r = 22.48703358 (+1.4 mm valve lift).
     cam_lobe_track_impl(
         name,
         a0,
-        a0 + 120.0,
-        a0 + 240.0,
-        60.0 + 0.5 * (psi_pos - psi_neg),
+        a0 + 180.0,
+        90.0 + 0.5 * (psi_pos - psi_neg),
         21.23258561,
         22.48703358,
-        cam_flank_points(21.23258561, 22.48703358, 6.0, psi_neg, -1.0),
-        cam_flank_points(21.23258561, 22.48703358, 6.0, psi_pos, 1.0),
+        cam_flank_points(21.23258561, 22.48703358, 11.0, psi_neg, -1.0),
+        cam_flank_points(21.23258561, 22.48703358, 11.0, psi_pos, 1.0),
         bore_r,
         h,
         mat,
@@ -175,7 +175,6 @@ fn cam_lobe_track_impl(
     name: &str,
     a0: f64,
     a1: f64,
-    a2: f64,
     base_mid_off: f64,
     r_base: f64,
     r_peak: f64,
@@ -198,10 +197,6 @@ fn cam_lobe_track_impl(
                     rot2(tnx, tny, a1),
                     rot2(tpx, tpy, a1),
                     rot2(bpx, bpy, a1),
-                    rot2(bnx, bny, a2),
-                    rot2(tnx, tny, a2),
-                    rot2(tpx, tpy, a2),
-                    rot2(bpx, bpy, a2),
                 ])
                 .arc(0, rot2(mnx, mny, a0))
                 .arc(1, polar2(r_peak, a0))
@@ -211,10 +206,6 @@ fn cam_lobe_track_impl(
                 .arc(5, polar2(r_peak, a1))
                 .arc(6, rot2(mpx, mpy, a1))
                 .arc(7, polar2(r_base, a1 + base_mid_off))
-                .arc(8, rot2(mnx, mny, a2))
-                .arc(9, polar2(r_peak, a2))
-                .arc(10, rot2(mpx, mpy, a2))
-                .arc(11, polar2(r_base, a2 + base_mid_off))
                 .extrude_symmetric(h.mm()),
         );
         let bore = p.cylinder("bore", bore_r.mm(), (h + 2.0).mm());
@@ -312,9 +303,9 @@ pub fn nose_case_gear_shell() -> Part {
 }
 
 pub fn nose_case_cam_skirt() -> Part {
-    // Mid tapered cam housing ring (z_world ∈ [22.0, 25.6], seats all 10 brass tappet bosses).
+    // Mid tapered cam housing ring (z_world ∈ [22.0, 25.6], id = 31.4 clears 30.8 OD ring gear).
     Part::new("nose_case_cam_skirt")
-        .revolve("body", 30.2.mm(), 36.014286.mm(), 33.687143.mm(), 3.6.mm())
+        .revolve("body", 31.4.mm(), 36.014286.mm(), 33.687143.mm(), 3.6.mm())
         .material(Material::BrushedAluminum)
 }
 
@@ -470,7 +461,7 @@ pub fn rod_small_end() -> Part {
     tube_part("rod_small_end", 5.8, 3.4, 6.2, Material::KnurledSteel)
 }
 
-// --- 1:6 Compound Cam Reduction Gear Train & Dual-Track 3-Lobe Cam Ring ---
+// --- 1:4 Compound Cam Reduction Gear Train & Dual-Track 2-Lobe Cam Ring ---
 
 pub fn cam_bearing_hub() -> Part {
     Part::build("cam_bearing_hub", |p| {
@@ -500,7 +491,7 @@ pub fn cam_idler_spacer() -> Part {
     tube_part("cam_idler_spacer", 3.2, 1.4, 0.3, Material::PolishedBrass)
 }
 
-fn spur_gear_6_impl(
+fn spur_gear_8_impl(
     name: &str,
     bore_r: f64,
     h: f64,
@@ -517,11 +508,13 @@ fn spur_gear_6_impl(
             Sketch::on(Plane::XY)
                 .closed_loop([
                     polar2(rr, p + 0.0 - dr), polar2(rt, p + 0.0 - dt), polar2(rt, p + 0.0 + dt), polar2(rr, p + 0.0 + dr),
-                    polar2(rr, p + 60.0 - dr), polar2(rt, p + 60.0 - dt), polar2(rt, p + 60.0 + dt), polar2(rr, p + 60.0 + dr),
-                    polar2(rr, p + 120.0 - dr), polar2(rt, p + 120.0 - dt), polar2(rt, p + 120.0 + dt), polar2(rr, p + 120.0 + dr),
+                    polar2(rr, p + 45.0 - dr), polar2(rt, p + 45.0 - dt), polar2(rt, p + 45.0 + dt), polar2(rr, p + 45.0 + dr),
+                    polar2(rr, p + 90.0 - dr), polar2(rt, p + 90.0 - dt), polar2(rt, p + 90.0 + dt), polar2(rr, p + 90.0 + dr),
+                    polar2(rr, p + 135.0 - dr), polar2(rt, p + 135.0 - dt), polar2(rt, p + 135.0 + dt), polar2(rr, p + 135.0 + dr),
                     polar2(rr, p + 180.0 - dr), polar2(rt, p + 180.0 - dt), polar2(rt, p + 180.0 + dt), polar2(rr, p + 180.0 + dr),
-                    polar2(rr, p + 240.0 - dr), polar2(rt, p + 240.0 - dt), polar2(rt, p + 240.0 + dt), polar2(rr, p + 240.0 + dr),
-                    polar2(rr, p + 300.0 - dr), polar2(rt, p + 300.0 - dt), polar2(rt, p + 300.0 + dt), polar2(rr, p + 300.0 + dr),
+                    polar2(rr, p + 225.0 - dr), polar2(rt, p + 225.0 - dt), polar2(rt, p + 225.0 + dt), polar2(rr, p + 225.0 + dr),
+                    polar2(rr, p + 270.0 - dr), polar2(rt, p + 270.0 - dt), polar2(rt, p + 270.0 + dt), polar2(rr, p + 270.0 + dr),
+                    polar2(rr, p + 315.0 - dr), polar2(rt, p + 315.0 - dt), polar2(rt, p + 315.0 + dt), polar2(rr, p + 315.0 + dr),
                 ])
                 .extrude_symmetric(h.mm()),
         );
@@ -532,11 +525,11 @@ fn spur_gear_6_impl(
 }
 
 pub fn cam_idler_pinion() -> Part {
-    // 6-tooth stage-2 drive pinion (m = 1.40 mm, pitch r = 4.20, root 2.95, tip 5.15).
-    spur_gear_6_impl("cam_idler_pinion", 1.4, 2.4, -90.0, 2.95, 5.15, 15.0, 6.2, Material::ChromeSteel)
+    // 8-tooth stage-2 drive pinion (m = 1.75 mm, pitch r = 7.00, root 5.65, tip 8.00).
+    spur_gear_8_impl("cam_idler_pinion", 1.4, 2.4, -90.0, 5.65, 8.00, 13.0, 7.0, Material::ChromeSteel)
 }
 
-fn internal_gear_36_impl(
+fn internal_gear_32_impl(
     name: &str,
     ro: f64,
     d: f64,
@@ -558,42 +551,38 @@ fn internal_gear_36_impl(
                 .arc(2, [-d, -d])
                 .arc(3, [d, -d])
                 .hole([
-                    polar2(rr, p + 350.0 + dr), polar2(rt, p + 350.0 + dt), polar2(rt, p + 350.0 - dt), polar2(rr, p + 350.0 - dr),
-                    polar2(rr, p + 340.0 + dr), polar2(rt, p + 340.0 + dt), polar2(rt, p + 340.0 - dt), polar2(rr, p + 340.0 - dr),
-                    polar2(rr, p + 330.0 + dr), polar2(rt, p + 330.0 + dt), polar2(rt, p + 330.0 - dt), polar2(rr, p + 330.0 - dr),
-                    polar2(rr, p + 320.0 + dr), polar2(rt, p + 320.0 + dt), polar2(rt, p + 320.0 - dt), polar2(rr, p + 320.0 - dr),
-                    polar2(rr, p + 310.0 + dr), polar2(rt, p + 310.0 + dt), polar2(rt, p + 310.0 - dt), polar2(rr, p + 310.0 - dr),
-                    polar2(rr, p + 300.0 + dr), polar2(rt, p + 300.0 + dt), polar2(rt, p + 300.0 - dt), polar2(rr, p + 300.0 - dr),
-                    polar2(rr, p + 290.0 + dr), polar2(rt, p + 290.0 + dt), polar2(rt, p + 290.0 - dt), polar2(rr, p + 290.0 - dr),
-                    polar2(rr, p + 280.0 + dr), polar2(rt, p + 280.0 + dt), polar2(rt, p + 280.0 - dt), polar2(rr, p + 280.0 - dr),
-                    polar2(rr, p + 270.0 + dr), polar2(rt, p + 270.0 + dt), polar2(rt, p + 270.0 - dt), polar2(rr, p + 270.0 - dr),
-                    polar2(rr, p + 260.0 + dr), polar2(rt, p + 260.0 + dt), polar2(rt, p + 260.0 - dt), polar2(rr, p + 260.0 - dr),
-                    polar2(rr, p + 250.0 + dr), polar2(rt, p + 250.0 + dt), polar2(rt, p + 250.0 - dt), polar2(rr, p + 250.0 - dr),
-                    polar2(rr, p + 240.0 + dr), polar2(rt, p + 240.0 + dt), polar2(rt, p + 240.0 - dt), polar2(rr, p + 240.0 - dr),
-                    polar2(rr, p + 230.0 + dr), polar2(rt, p + 230.0 + dt), polar2(rt, p + 230.0 - dt), polar2(rr, p + 230.0 - dr),
-                    polar2(rr, p + 220.0 + dr), polar2(rt, p + 220.0 + dt), polar2(rt, p + 220.0 - dt), polar2(rr, p + 220.0 - dr),
-                    polar2(rr, p + 210.0 + dr), polar2(rt, p + 210.0 + dt), polar2(rt, p + 210.0 - dt), polar2(rr, p + 210.0 - dr),
-                    polar2(rr, p + 200.0 + dr), polar2(rt, p + 200.0 + dt), polar2(rt, p + 200.0 - dt), polar2(rr, p + 200.0 - dr),
-                    polar2(rr, p + 190.0 + dr), polar2(rt, p + 190.0 + dt), polar2(rt, p + 190.0 - dt), polar2(rr, p + 190.0 - dr),
-                    polar2(rr, p + 180.0 + dr), polar2(rt, p + 180.0 + dt), polar2(rt, p + 180.0 - dt), polar2(rr, p + 180.0 - dr),
-                    polar2(rr, p + 170.0 + dr), polar2(rt, p + 170.0 + dt), polar2(rt, p + 170.0 - dt), polar2(rr, p + 170.0 - dr),
-                    polar2(rr, p + 160.0 + dr), polar2(rt, p + 160.0 + dt), polar2(rt, p + 160.0 - dt), polar2(rr, p + 160.0 - dr),
-                    polar2(rr, p + 150.0 + dr), polar2(rt, p + 150.0 + dt), polar2(rt, p + 150.0 - dt), polar2(rr, p + 150.0 - dr),
-                    polar2(rr, p + 140.0 + dr), polar2(rt, p + 140.0 + dt), polar2(rt, p + 140.0 - dt), polar2(rr, p + 140.0 - dr),
-                    polar2(rr, p + 130.0 + dr), polar2(rt, p + 130.0 + dt), polar2(rt, p + 130.0 - dt), polar2(rr, p + 130.0 - dr),
-                    polar2(rr, p + 120.0 + dr), polar2(rt, p + 120.0 + dt), polar2(rt, p + 120.0 - dt), polar2(rr, p + 120.0 - dr),
-                    polar2(rr, p + 110.0 + dr), polar2(rt, p + 110.0 + dt), polar2(rt, p + 110.0 - dt), polar2(rr, p + 110.0 - dr),
-                    polar2(rr, p + 100.0 + dr), polar2(rt, p + 100.0 + dt), polar2(rt, p + 100.0 - dt), polar2(rr, p + 100.0 - dr),
-                    polar2(rr, p + 90.0 + dr), polar2(rt, p + 90.0 + dt), polar2(rt, p + 90.0 - dt), polar2(rr, p + 90.0 - dr),
-                    polar2(rr, p + 80.0 + dr), polar2(rt, p + 80.0 + dt), polar2(rt, p + 80.0 - dt), polar2(rr, p + 80.0 - dr),
-                    polar2(rr, p + 70.0 + dr), polar2(rt, p + 70.0 + dt), polar2(rt, p + 70.0 - dt), polar2(rr, p + 70.0 - dr),
-                    polar2(rr, p + 60.0 + dr), polar2(rt, p + 60.0 + dt), polar2(rt, p + 60.0 - dt), polar2(rr, p + 60.0 - dr),
-                    polar2(rr, p + 50.0 + dr), polar2(rt, p + 50.0 + dt), polar2(rt, p + 50.0 - dt), polar2(rr, p + 50.0 - dr),
-                    polar2(rr, p + 40.0 + dr), polar2(rt, p + 40.0 + dt), polar2(rt, p + 40.0 - dt), polar2(rr, p + 40.0 - dr),
-                    polar2(rr, p + 30.0 + dr), polar2(rt, p + 30.0 + dt), polar2(rt, p + 30.0 - dt), polar2(rr, p + 30.0 - dr),
-                    polar2(rr, p + 20.0 + dr), polar2(rt, p + 20.0 + dt), polar2(rt, p + 20.0 - dt), polar2(rr, p + 20.0 - dr),
-                    polar2(rr, p + 10.0 + dr), polar2(rt, p + 10.0 + dt), polar2(rt, p + 10.0 - dt), polar2(rr, p + 10.0 - dr),
-                    polar2(rr, p + 0.0 + dr), polar2(rt, p + 0.0 + dt), polar2(rt, p + 0.0 - dt), polar2(rr, p + 0.0 - dr),
+                    polar2(rr, p + 348.75 + dr), polar2(rt, p + 348.75 + dt), polar2(rt, p + 348.75 - dt), polar2(rr, p + 348.75 - dr),
+                    polar2(rr, p + 337.50 + dr), polar2(rt, p + 337.50 + dt), polar2(rt, p + 337.50 - dt), polar2(rr, p + 337.50 - dr),
+                    polar2(rr, p + 326.25 + dr), polar2(rt, p + 326.25 + dt), polar2(rt, p + 326.25 - dt), polar2(rr, p + 326.25 - dr),
+                    polar2(rr, p + 315.00 + dr), polar2(rt, p + 315.00 + dt), polar2(rt, p + 315.00 - dt), polar2(rr, p + 315.00 - dr),
+                    polar2(rr, p + 303.75 + dr), polar2(rt, p + 303.75 + dt), polar2(rt, p + 303.75 - dt), polar2(rr, p + 303.75 - dr),
+                    polar2(rr, p + 292.50 + dr), polar2(rt, p + 292.50 + dt), polar2(rt, p + 292.50 - dt), polar2(rr, p + 292.50 - dr),
+                    polar2(rr, p + 281.25 + dr), polar2(rt, p + 281.25 + dt), polar2(rt, p + 281.25 - dt), polar2(rr, p + 281.25 - dr),
+                    polar2(rr, p + 270.00 + dr), polar2(rt, p + 270.00 + dt), polar2(rt, p + 270.00 - dt), polar2(rr, p + 270.00 - dr),
+                    polar2(rr, p + 258.75 + dr), polar2(rt, p + 258.75 + dt), polar2(rt, p + 258.75 - dt), polar2(rr, p + 258.75 - dr),
+                    polar2(rr, p + 247.50 + dr), polar2(rt, p + 247.50 + dt), polar2(rt, p + 247.50 - dt), polar2(rr, p + 247.50 - dr),
+                    polar2(rr, p + 236.25 + dr), polar2(rt, p + 236.25 + dt), polar2(rt, p + 236.25 - dt), polar2(rr, p + 236.25 - dr),
+                    polar2(rr, p + 225.00 + dr), polar2(rt, p + 225.00 + dt), polar2(rt, p + 225.00 - dt), polar2(rr, p + 225.00 - dr),
+                    polar2(rr, p + 213.75 + dr), polar2(rt, p + 213.75 + dt), polar2(rt, p + 213.75 - dt), polar2(rr, p + 213.75 - dr),
+                    polar2(rr, p + 202.50 + dr), polar2(rt, p + 202.50 + dt), polar2(rt, p + 202.50 - dt), polar2(rr, p + 202.50 - dr),
+                    polar2(rr, p + 191.25 + dr), polar2(rt, p + 191.25 + dt), polar2(rt, p + 191.25 - dt), polar2(rr, p + 191.25 - dr),
+                    polar2(rr, p + 180.00 + dr), polar2(rt, p + 180.00 + dt), polar2(rt, p + 180.00 - dt), polar2(rr, p + 180.00 - dr),
+                    polar2(rr, p + 168.75 + dr), polar2(rt, p + 168.75 + dt), polar2(rt, p + 168.75 - dt), polar2(rr, p + 168.75 - dr),
+                    polar2(rr, p + 157.50 + dr), polar2(rt, p + 157.50 + dt), polar2(rt, p + 157.50 - dt), polar2(rr, p + 157.50 - dr),
+                    polar2(rr, p + 146.25 + dr), polar2(rt, p + 146.25 + dt), polar2(rt, p + 146.25 - dt), polar2(rr, p + 146.25 - dr),
+                    polar2(rr, p + 135.00 + dr), polar2(rt, p + 135.00 + dt), polar2(rt, p + 135.00 - dt), polar2(rr, p + 135.00 - dr),
+                    polar2(rr, p + 123.75 + dr), polar2(rt, p + 123.75 + dt), polar2(rt, p + 123.75 - dt), polar2(rr, p + 123.75 - dr),
+                    polar2(rr, p + 112.50 + dr), polar2(rt, p + 112.50 + dt), polar2(rt, p + 112.50 - dt), polar2(rr, p + 112.50 - dr),
+                    polar2(rr, p + 101.25 + dr), polar2(rt, p + 101.25 + dt), polar2(rt, p + 101.25 - dt), polar2(rr, p + 101.25 - dr),
+                    polar2(rr, p + 90.00 + dr), polar2(rt, p + 90.00 + dt), polar2(rt, p + 90.00 - dt), polar2(rr, p + 90.00 - dr),
+                    polar2(rr, p + 78.75 + dr), polar2(rt, p + 78.75 + dt), polar2(rt, p + 78.75 - dt), polar2(rr, p + 78.75 - dr),
+                    polar2(rr, p + 67.50 + dr), polar2(rt, p + 67.50 + dt), polar2(rt, p + 67.50 - dt), polar2(rr, p + 67.50 - dr),
+                    polar2(rr, p + 56.25 + dr), polar2(rt, p + 56.25 + dt), polar2(rt, p + 56.25 - dt), polar2(rr, p + 56.25 - dr),
+                    polar2(rr, p + 45.00 + dr), polar2(rt, p + 45.00 + dt), polar2(rt, p + 45.00 - dt), polar2(rr, p + 45.00 - dr),
+                    polar2(rr, p + 33.75 + dr), polar2(rt, p + 33.75 + dt), polar2(rt, p + 33.75 - dt), polar2(rr, p + 33.75 - dr),
+                    polar2(rr, p + 22.50 + dr), polar2(rt, p + 22.50 + dt), polar2(rt, p + 22.50 - dt), polar2(rr, p + 22.50 - dr),
+                    polar2(rr, p + 11.25 + dr), polar2(rt, p + 11.25 + dt), polar2(rt, p + 11.25 - dt), polar2(rr, p + 11.25 - dr),
+                    polar2(rr, p + 0.00 + dr), polar2(rt, p + 0.00 + dt), polar2(rt, p + 0.00 - dt), polar2(rr, p + 0.00 - dr),
                 ])
                 .extrude_symmetric(h.mm()),
         )
@@ -601,28 +590,28 @@ fn internal_gear_36_impl(
 }
 
 pub fn cam_ring_gear() -> Part {
-    // Unified 36-tooth internal brass ring gear (OD 28.4, m = 1.40 mm, pitch r = 25.20,
-    // inner tip r = 24.25, outer root r = 26.45, phase = -85 deg -> space at -90 deg).
-    internal_gear_36_impl(
+    // Unified 32-tooth internal brass ring gear (OD 30.8, m = 1.75 mm, pitch r = 28.00,
+    // inner tip r = 27.00, outer root r = 29.35, phase = -84.375 deg -> space at -90 deg).
+    internal_gear_32_impl(
         "cam_ring_gear",
-        28.4,
-        28.4 * 0.7071067811865476,
-        24.25,
-        26.45,
-        1.35,
-        1.80,
-        -85.0,
+        30.8,
+        30.8 * 0.7071067811865476,
+        27.00,
+        29.35,
+        2.00,
+        2.75,
+        -84.375,
         2.9,
         Material::PolishedBrass,
     )
 }
 
 pub fn cam_ring_web() -> Part {
-    tube_part("cam_ring_web", 28.4, 15.0, 0.7, Material::ChromeSteel)
+    tube_part("cam_ring_web", 30.8, 15.0, 0.7, Material::ChromeSteel)
 }
 
 pub fn cam_lobe_exhaust() -> Part {
-    cam_lobe_track("cam_lobe_exhaust", 40.61548432, 21.0, 18.0, 15.0, 2.6, Material::CastIron)
+    cam_lobe_track("cam_lobe_exhaust", 3.11548432, 26.0, 21.5, 15.0, 2.6, Material::CastIron)
 }
 
 pub fn cam_track_spacer() -> Part {
@@ -630,7 +619,7 @@ pub fn cam_track_spacer() -> Part {
 }
 
 pub fn cam_lobe_intake() -> Part {
-    cam_lobe_track("cam_lobe_intake", 19.38451568, 18.0, 21.0, 15.0, 2.4, Material::CastIron)
+    cam_lobe_track("cam_lobe_intake", 176.88451568, 21.5, 26.0, 15.0, 2.4, Material::CastIron)
 }
 
 pub fn tappet_roller() -> Part {
@@ -665,10 +654,11 @@ pub fn ignition_ferrule() -> Part {
 
 pub fn spark_plug_boot() -> Part {
     // 90-degree molded rubber aviation spark plug boot seated flush on spark_plug_tip (y = 119.4)
-    // with a flat +Z cable entry socket at (0.0, 121.1, 9.5) in cylinder coordinates.
+    // with a flat +Z cable entry socket at (0.0, 121.3, 9.5) in cylinder coordinates.
+    // Cap height (3.8 mm) strictly brackets elbow diameter (3.2 mm) to avoid tangent cap grazing.
     Part::build("spark_plug_boot", |p| {
-        let cap = p.cylinder("cap", 2.2.mm(), 3.4.mm());
-        let elbow_raw = p.cylinder("elbow_raw", 1.7.mm(), 3.0.mm());
+        let cap = p.cylinder("cap", 2.2.mm(), 3.8.mm());
+        let elbow_raw = p.cylinder("elbow_raw", 1.6.mm(), 3.0.mm());
         let elbow = p.place_feature(
             "elbow",
             elbow_raw,
@@ -680,13 +670,13 @@ pub fn spark_plug_boot() -> Part {
 }
 
 pub fn ignition_wire_swept() -> Part {
-    // Insulated high-tension ignition cable routed cleanly from the distributor ferrule
-    // (0.0, 36.250401, 36.0) up the front center between pushrod tubes into the 90-degree
-    // spark plug boot socket (0.0, 121.1, 9.5).
+    // Tubular high-tension ignition insulation jacket (2.5 mm OD, 0.9 mm conductor bore) routed
+    // cleanly from the distributor ferrule (0.0, 36.250401, 36.0) up the front center between
+    // pushrod tubes into the 90-degree spark plug boot socket (0.0, 121.3, 9.5).
     Part::new("ignition_wire_swept")
         .sweep(
             "lead",
-            Profile::circle(1.25.mm()),
+            Profile::annulus(1.25.mm(), 0.45.mm()),
             SweepCurve::nurbs(
                 2,
                 vec![
@@ -694,9 +684,9 @@ pub fn ignition_wire_swept() -> Part {
                     [0.0, 45.0, 36.0],
                     [0.0, 74.0, 34.0],
                     [0.0, 108.0, 33.0],
-                    [0.0, 121.1, 26.0],
-                    [0.0, 121.1, 15.0],
-                    [0.0, 121.1, 9.5],
+                    [0.0, 121.3, 26.0],
+                    [0.0, 121.3, 15.0],
+                    [0.0, 121.3, 9.5],
                 ],
             ),
         )
@@ -1235,7 +1225,7 @@ fn cylinder_unit() -> Assembly {
         u.place(spark_plug_hex, Placement::at(0.0.mm(), 107.4.mm(), 6.5.mm()).tilted(-90.0.deg()));
         u.place(spark_plug_ceramic, Placement::at(0.0.mm(), 113.3.mm(), 6.5.mm()).tilted(-90.0.deg()));
         u.place(spark_plug_tip, Placement::at(0.0.mm(), 118.2.mm(), 6.5.mm()).tilted(-90.0.deg()));
-        u.place(spark_plug_boot, Placement::at(0.0.mm(), 121.1.mm(), 6.5.mm()).tilted(-90.0.deg()));
+        u.place(spark_plug_boot, Placement::at(0.0.mm(), 121.3.mm(), 6.5.mm()).tilted(-90.0.deg()));
         u.place(ignition_boot, Placement::at(0.0.mm(), 32.550401.mm(), 36.0.mm()).tilted(-90.0.deg()));
         u.place(ignition_ferrule, Placement::at(0.0.mm(), 35.550401.mm(), 36.0.mm()).tilted(-90.0.deg()));
         u.add(ignition_wire_swept);
@@ -1363,7 +1353,7 @@ pub fn assembly() -> Assembly {
                 .rolled(180.0.deg()),
         );
 
-        // 2. Driven crankshaft, 1:6 cam reduction train & master connecting rod sub-assemblies
+        // 2. Driven crankshaft, 1:4 cam reduction train & master connecting rod sub-assemblies
         let crank = asm.place_assembly("crankshaft", crankshaft_unit(), Placement::origin());
         asm.revolute("crank_drive", case.anchor("main_axis"), crank.anchor("main_axis"))
             .driven(crank_deg);
@@ -1378,7 +1368,7 @@ pub fn assembly() -> Assembly {
 
         let cam_ring = asm.place_assembly("cam_ring", cam_ring_unit(), Placement::origin());
         asm.revolute("cam_ring_drive", cam_hub.anchor("cam_axis"), cam_ring.anchor("cam_axis"))
-            .driven((-crank_deg / 6.0).deg());
+            .driven((-crank_deg / 4.0).deg());
 
         let master = asm.place_assembly("master_rod", master_rod_unit(), Placement::origin());
         asm.revolute("master_big_end", crank.anchor("crankpin"), master.anchor("big_end")).free();
@@ -1401,8 +1391,9 @@ pub fn assembly() -> Assembly {
                 asm.revolute(format!("link_{i}_small"), link.anchor("small_end"), piston.anchor("wrist_pin")).free();
             }
 
-            // 4-stroke firing order 1-3-5-2-4 intake & exhaust valves, pivoting rockers & pushrods
-            let in_phase = 225.0 + (((i * 3) % 5) as f64) * 72.0;
+            // 4-stroke firing order 0-3-1-4-2 (every 144° CCW crank) intake & exhaust valves,
+            // pivoting rockers & pushrods (EX peak +270° & IN peak +450° after each cyl's firing TDC).
+            let in_phase = 225.0 + (((i * 2) % 5) as f64) * 72.0;
             let ex_phase = in_phase - 90.0;
             let in_lift = valve_lift(in_phase);
             let ex_lift = valve_lift(ex_phase);
