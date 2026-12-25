@@ -623,6 +623,7 @@ fn reviewed_scoped_commands() -> std::collections::BTreeSet<String> {
         "design.append",
         "design.edit",
         "design.rename",
+        "observe.review_sheet",
         "view.material",
     ]
     .into_iter()
