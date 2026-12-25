@@ -59,6 +59,7 @@ pub(super) enum AlanBarPhase {
 }
 
 /// Incremental status event streamed from the background `AlanRuntime` worker to the UI thread.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AlanBarUpdate {
     Connected,
