@@ -7,10 +7,10 @@
 - [ ] Add headless `gpu_display` and `ui_ux` tests covering positive face pin resolution, source-line join, and empty-space negative control.
 
 ## 2. Bidirectional `#[param(range)]` Live Sliders
-- [ ] Carry optional `range: Option<(f64, f64)>` metadata from `#[param(range = lo..hi)]` in `cadio-design` into `Session` parameter inspection.
-- [ ] Render ranged parameters as interactive sliders in `shell_nsh/` Inspector / Parameters panel using `try_set_motion_parameter` + `viewport_event` during drag.
-- [ ] Commit single undo step + `rewrite_ast_binding` write-back on slider release; surface explicit read-only state for `FormulaLocked` / `LoopLocked` bindings.
-- [ ] Add end-to-end test verifying slider drag -> `.rs` source write-back -> re-eval round-trip preserves exact parameter value and formatting.
+- [x] Carry optional `range: Option<(f64, f64)>` metadata from `#[param(range = lo..hi)]` in `cadio-design` into `Session` parameter inspection (`#358`, `crates/cadio-design/src/eval/assembly_methods.rs`).
+- [x] Render ranged parameters as interactive sliders in `shell_nsh/` Focus Parameters drawer using `try_set_motion_parameter` + fast-path preview during drag (`#358`, `#383`).
+- [x] Commit single undo step + `rewrite_ast_binding` write-back on slider release; surface explicit read-only state for `FormulaLocked` / `LoopLocked` bindings (`#358`, `#383`).
+- [x] Add end-to-end test verifying slider drag -> `.rs` source write-back -> re-eval round-trip preserves exact parameter value and formatting (`crates/cadio-app/tests/ui_ux/native_focus.rs`).
 
 ## 3. Atomic Multi-View Review Sheet (`observe.review_sheet`)
 - [ ] Implement `observe.review_sheet` in `cadio-app` (`session/builtin/observe.rs` + `mcp_facade.rs` + CLI) producing a 2×2 `(Iso, Top, Front, Right)` PNG + optional section + JSON rule/clash summary.

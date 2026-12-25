@@ -122,7 +122,7 @@ it. Each is owned by the rung that needs it.
 | Size budget for a report before it must be read in sections rather than whole | P1 | Unmeasured; decide against a real part |
 | Who owns the command vocabulary the registry and the design front end share | P6a | **Decided**: `cadio-model` owns the record names, parameter types, validation and refusal words; the registry and `cadio-design` both reference them |
 | Where a design check runs: the project's builder binary, or inside the kernel's host | P6a | The project's builder binary emits the program and the check; the shell invokes it as a subprocess (`docs/adr/0022`) |
-| GPU identity-buffer picking | after P3 | Deferred: CPU picking was measured adequate at 100k edges (ADR 0002); revisit at assembly scale |
+| GPU identity-buffer picking | after P3 | **Shipped for face picking** (`docs/architecture.md`); remaining assembly-scale occurrence-level ID picking & Pin-to-Agent annotations are tracked in `deliver-interactive-coediting-loop` |
 
 ## The kernel ladder, and where each rung stands
 
@@ -134,7 +134,7 @@ the one above it, and skipping one turns the rungs below into approximations.
 | **K0** Determinism | same input, same topology, same order | **Done as a contract**: proven over fourteen constructions, gated by a test |
 | **K1** Representation | analytic surfaces exact; tolerances per entity and derived from scale; free-form only where geometry is free-form | **Substantial (analytic + NURBS + Class-A)**: planes, cylinders, cones, spheres and tori are exact and carried through STEP; rational B-spline surfaces are represented, evaluated (matching analytic closed forms to 1e-12), and round-tripped through industrial-grade STEP AP214/AP242 import/export; adaptive curvature-driven NURBS tessellation and grid-accelerated trimmed-face ear clipping mesh untrimmed and trimmed faces cleanly, and `nurbs_ops` provides Class-A surface operations (loft, Gordon/Coons, offset, continuity checks), while general free-form B-rep booleans remain incomplete; tolerances are **per entity** — `Vertex`, `Edge` and `Face` each carry their own (`tol(V) ≥ tol(E) ≥ tol(F)`), each initialised from the body's own scale |
 | **K2** Intersection | analytic surface-surface intersection with a stated closure | **Partial**: plane with plane, cylinder and cone; cylinder with cylinder (parallel lines; the closed quartic for equal radii with perpendicular axes that meet; sampled branches for unequal radii or skew perpendicular axes, with an empty or tangential reach decided before a point is made); a cone against a coaxial cylinder and two coaxial cones (circles). Oblique axes, cone pairs without a shared axis and a plane's parabola or hyperbola section are refused by name — the last because it is unbounded and has no clip. Two free-form surfaces are met along a **marched** curve (`nurbs_intersect`), on both surfaces to 1e-9: a paraboloid against a plane, two planes, and **two closed circles** where a radius-4 cylinder passes through a radius-5 sphere — a curve, not yet a general free-form boolean, and two mutually **tangent** cylinders close in two loops once the arcs past each touch are walked |
-| **K3** Boolean | general B-rep boolean: face splitting, classification, stitching | **Expanded (analytic + hybrid cellular)**: `cut(target, tool)` removes a cylindrical tool from a plate **at any angle** — perpendicular rims from `surface_intersection`, oblique rims as ellipses with semi-axes r and r/sin φ — with the closed form to 1e-9 (a 45° hole in a 20 × 20 × 4 plate: volume `1600 − 16π√2`, area to 1e-6); `combine_bodies` unions, subtracts and intersects planar-faced solids (convex or concave) via cell decomposition and ray classification, with `merge_faces` joining coplanar seams; `cellular_partition` adds hybrid solid/sheet/wire cellular partitioning with `SelectiveKeepRule` classification, backed by `CellTracker` (kernel) and `BRepScope` (session) for topological naming lineage across chained operations. Curved intersections ship for two crossing cylinders (bicylinder), a plane cutting a sphere, and a plate met by a cylinder; general free-form B-rep booleans and tangent contacts outside those closures are still refused by name |
+| **K3** Boolean | general B-rep boolean: face splitting, classification, stitching | **Expanded (analytic + hardened cellular)**: `cut(target, tool)` removes a cylindrical tool from a plate **at any angle** — perpendicular rims from `surface_intersection`, oblique rims as ellipses with semi-axes r and r/sin φ — with the closed form to 1e-9 (a 45° hole in a 20 × 20 × 4 plate: volume `1600 − 16π√2`, area to 1e-6); `combine_bodies` unions, subtracts and intersects planar-faced solids (convex or concave) via cell decomposition and ray classification, with `merge_faces` joining coplanar seams; `fuse::general_fuse` and `cellular_partition` add hybrid solid/sheet/wire cellular partitioning with `SelectiveKeepRule` classification, backed by `CellTracker` (kernel) and `BRepScope` (session) for topological naming lineage across chained operations. The 3-wave cellular boolean hardening (`harden-cellular-booleans`, `#385–#387`) adds periodic curved-face chained Booleans, `CurveDef::CylinderSeam` pcurves, eccentric revolved frustum cuts, non-manifold vertex-pinch refusals, seam-aligned externally tangent unions, and blind cut pockets. Legacy 4-path retirement (`#143`), simultaneous N-body cellular partitioning, arbitrary NURBS–NURBS trimming, and unsupported tangent contacts remain open |
 | **K4** Blend | general fillet: equal radius, then variable, then face-to-face | **Expanded (single, four-edge, variable & chordal multi-ribbon)**: `SurfaceDef::Sphere` and spherical caps/seams are exact (`cadio-kernel/src/sphere.rs`, `sphere_cap.rs`). `doc.fillet_four` rounds all four top edges of a box (18 faces, closed-form volume to 1.8e-10 relative); a single-edge variable-radius blend builds the exact rolling-ball canal surface (`fillet_variable`, divergence-theorem volume to 1.8e-13 relative); and `blend` adds multi-ribbon variable-radius and chordal-width fillets (`doc.fillet_variable`, `doc.fillet_chordal`). General arbitrary-topology face-to-face fillets outside these closures remain refused by name |
 | **K5** Sweep | sweep along a path, loft, twist and scale | **Expanded (sweep, revolve & loft)**: straight sweep along profile normal, full-turn revolve, mitred polyline path sweep (`sweep::sweep_along`), and multi-section loft (`loft`, `doc.loft`, plus Class-A `nurbs_ops` surface ops). Twist and scale laws along arbitrary 3D spines remain incomplete |
 | **K6** Repair | healing, non-manifold input, degenerate cases, convergence | **Implemented (Check → Clean pipeline)**: `cadio-kernel/src/heal.rs` provides modular Check → Clean rule passes with `HealRuleStats { checked, fixed, remaining }` and `HealOptions::industrial()` (`pcurve_domain_clamp`, `small_geometry_absorb`, `surface_closure_align`, `manifoldise`, sliver-face collapse, sewing), exercised against a self-authored STEP AP214/AP242 interoperability corpus (`crates/cadio-exchange/tests/step_interop_corpus.rs`, `heal_preset`, `heal_industrial`). Non-recoverable topological defects still report remaining issues explicitly rather than silently fabricating geometry |
@@ -157,8 +157,9 @@ A person can now **draw an outline** in the window: a click per point on a chose
 first point closes the loop, enter extrudes it by the depth in the sketch bar, and a
 self-crossing outline is refused in the words the profile check already had. The written
 form is `profile p1 on: xy points: 0,0 20,0 20,6 … depth: 10mm`, which lowers to the same
-program record (ADR 0016). There is no constraint solver behind it: a drawn outline has no
-dimensions, so an edit changes the points a person clicked.
+program record (ADR 0016). Coupled dimensions and geometric constraints route through the
+2D geometric constraint solver (`SketchSystem2`, see `doc.dimension` and `sketch.solve`
+below), while unconstrained outlines edit the clicked points directly.
 
 A second construction capability arrived after the fillet: a **revolve** turns a profile of
 straight segments a full turn about a world axis, exactly (Pappus for the volume, frustum
@@ -304,9 +305,10 @@ What a person (or agent across **282** registered commands) can do today, in the
   directory when the document has never been saved, and each naming a surface it cannot
   state rather than approximating it;
 - remove one body from another with `doc.cut { target, tool }`, the kernel's first general
-  removal: a cylindrical tool through a plate, seven faces, the closed form to 1e-9, both
-  sources suppressed and one undo step, with tangency, a coincident cap, a blind pocket and
-  an axis that would exit a side wall each refused in words;
+  removal: a cylindrical tool through a plate (seven faces, closed form to 1e-9) or into a
+  blind pocket via cellular removal (`#385`), with both sources suppressed and one undo step,
+  while unsupported tangency, coincident cap configurations outside closure, and an axis that
+  would exit a side wall are refused in words;
 - place a part where it belongs: `doc.occurrence { definition, x, y, z, spin, tilt, roll,
   quantity }` shows the definition's body at that position and count, the tree keeps the
   placement, and the panel offers the position rows and refuses to edit the part's shape
@@ -885,8 +887,7 @@ before the rules, reloads the project, re-runs the check, and leaves one undo be
 it was. What the pane does **not** do yet is offer a statement the closure has no default for (a sweep, a
 loft, a variable-radius blend), or let a person type a quantity rather than step it.
 
-What the stack does not do yet beyond that: a loft, which the kernel's closure does not reach, and
-drawings, which the stack carries as a seam rather than a workbench.
+Multi-section lofts (`doc.loft`), production drawing sheets (`doc.create_drawing_sheet`), DFM linting (`observe.lint`), and initial structural weldments (`Weldment::build` / `observe.cut_list`) have since landed in the wider stack; the typed design-pane quick-add strip intentionally stays scoped to its default single-quantity shortcuts.
 
 A part's body is its features applied in order: the first body-building feature gives a body, a
 boolean combines two of the part's bodies, a fillet rounds a body the part built, and the solid
@@ -922,30 +923,36 @@ the same rule, and a part moved onto another is a `hit`. The gap is surface to s
 bodies' triangles, and it is zero where they overlap, because sharing material is interference's
 question rather than a negative gap.
 
-What it deliberately does not do yet:
+What it deliberately does not do yet (aligned with [product/roadmap.md](product/roadmap.md) and [kernel-roadmap.md](kernel-roadmap.md) at `2026-12-25`):
 
-- **general free-form B-Rep booleans and arbitrary face-to-face blends**: analytic booleans,
-  cylindrical cuts/unions/intersections on plates, hybrid cellular partition (`doc.partition` with
-  `BodyKind::NonManifold`), G1/G2 fillets (`doc.fillet`, `doc.fillet_variable`, `doc.fillet_chordal`,
-  and 4+ edge corner setback) all ship, **while** arbitrary NURBS–NURBS boolean trimming, tangent/coplanar
-  free-form contacts outside `fuse` / `cellular_partition`, and general arbitrary-topology face-to-face
-  blends remain refused by name (for example, secondary edge fillets still refuse `bored-bspline-cap.step`
-  on an empty-loop trim check and `single_solid.step` outside the current closure in `step_corpus_bench`);
-- **industrial STEP edge-case completeness**: STEP import/export now carries analytic surfaces
+- **general free-form B-Rep booleans, N-body partitioning, and arbitrary face-to-face blends**: analytic booleans,
+  cylindrical cuts/unions/intersections on plates, periodic curved-face chained Booleans, blind cut pockets,
+  seam-aligned tangent unions, hybrid cellular partition (`doc.partition` with `BodyKind::NonManifold`), and
+  G1/G2 fillets (`doc.fillet`, `doc.fillet_variable`, `doc.fillet_chordal`, conic continuity, and 4+ edge corner
+  setback) all ship, **while** legacy 4-path boolean retirement (`#143`), simultaneous N-body cellular
+  decomposition, arbitrary NURBS–NURBS boolean trimming, unsupported tangent/coplanar free-form contacts,
+  3D sweep twist/scale laws, and general arbitrary-topology face-to-face blends remain open (for example,
+  secondary edge fillets still refuse `bored-bspline-cap.step` on an empty-loop trim check and
+  `single_solid.step` outside the current closure in `step_corpus_bench`);
+- **industrial STEP edge-case completeness & dirty-STEP corpus**: STEP import/export carries analytic surfaces
   (including `TOROIDAL_SURFACE` and `SURFACE_OF_REVOLUTION`), polynomial and rational NURBS patches
-  (`RATIONAL_B_SPLINE_SURFACE`), `PCurve`s, and modular Check → Clean healing (`HealOptions::industrial()`),
-  **while** remaining specialized entities (some `COMPOSITE_CURVE_SEGMENT` / `TRIMMED_CURVE` basis curves
-  and full AP242 PMI/complex assembly round-tripping) still emit explicit `StepError::Unsupported`
-  diagnostics or warnings;
-- **full P6b LSP and assembly-scale GPU picking**: `cadio-design` (`rules!`, tolerance arithmetic,
-  lift/eval, incremental caching) and `.cadio` persistent `! anchor` rebind replay are shipped,
-  **while** a standalone P6b language server (LSP) has not started and GPU ID-buffer picking remains
-  deferred behind CPU picking at larger assembly scales;
-- **arbitrary non-planar 2D/3D sketch constraints and deep tree folding**: profiles of lines and arcs
-  with holes, 2D profile booleans, full-turn revolves, mitred/guide sweeps, and multi-section lofts
-  are supported (`doc.draft` / `doc.loft` / `doc.shell` / direct face edits), **while** a full interactive
-  arbitrary sketch constraint solver UI, collapsible nested sub-feature trees, and inline text-pane cursor
-  editing beyond existing command controls remain incomplete;
+  (`RATIONAL_B_SPLINE_SURFACE`), `PCurve`s, bored B-spline boolean re-export winding, and modular Check → Clean
+  healing (`HealOptions::industrial()`), **while** remaining specialized entities (some
+  `COMPOSITE_CURVE_SEGMENT` / `TRIMMED_CURVE` basis curves and full AP242 PMI/complex assembly round-tripping)
+  still emit explicit `StepError::Unsupported` diagnostics, and a 100+ external dirty-STEP regression corpus
+  remains open;
+- **co-editing loop, simulation & platform reach**: `cadio lsp`, `Focus | Pro` modes, on-canvas push/pull & edge
+  gizmos, direct viewport joint dragging, `#[param(range)]` sliders, Canvas-Native Agent Bar + 3D Ghost Preview,
+  and GPU identity-buffer face picking all ship, **while** occurrence-scale GPU ID picking + viewport Pin-to-Agent
+  annotations and `observe.review_sheet` (`deliver-interactive-coediting-loop`), single-part early-warning FEA and
+  `wasm32-unknown-unknown` core preview (`deliver-simulation-and-web-preview`), **500–2,000+ mid-scale assembly
+  benchmarks**, and **Windows native desktop + distribution** remain open;
+- **3D sketches, built-in standard parts, sheet metal & full GD&T/PMI**: 2D constrained sketches (`SketchSystem2`),
+  DFM linting, Z-sweep print preview, initial structural weldments, and associative production drawing sheets
+  (including AWS A2.4 / ISO 2553 weld symbols) ship, **while** constrained 3D sketches, a built-in standard-parts
+  library (ISO fasteners, helical threads, gears), Sheet Metal (bend allowances, flat-pattern DXF), Molds/Piping,
+  assembly BOM balloons / break views / full ISO/ASME/GB GD&T/MBD/PMI, and importing existing drawings remain open
+  (DWG remains out of scope in favor of DXF);
 - **choosing a document by clicking through folders**: the pane lists what has already been
   opened, filtered by typing, and offers a typed path for anything else (ADR 0012);
 - **boolean verification**: numerical correctness is gated by closed forms, closure,
