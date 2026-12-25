@@ -72,6 +72,7 @@ pub mod sweep;
 pub mod swept;
 pub mod tessellate;
 pub mod thread;
+pub mod tnp_bench;
 pub mod torus;
 pub mod trim;
 pub mod validate;

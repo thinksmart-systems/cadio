@@ -33,6 +33,7 @@ impl Session {
             deferred_mates_pending: false,
             beside: None,
             brep_scope: brep_scope::BRepScope::default(),
+            rebuild_cache: rebuild_cache::IncrementalRebuildCache::default(),
             location: Default::default(),
             editing: false,
             edit_snapshot: false,
@@ -286,6 +287,7 @@ impl Session {
         self.rollback = 0;
         self.program.clear();
         self.brep_scope.clear();
+        self.rebuild_cache.clear();
         self.path = None;
         self.revision = 0;
         self.dirty = false;

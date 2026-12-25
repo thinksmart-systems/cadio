@@ -24,6 +24,7 @@ mod curvature_comb;
 mod environment;
 mod geometry;
 pub mod ghost_preview;
+pub mod instanced;
 pub mod pathtrace;
 mod pathtrace_gbuffer;
 mod pathtrace_hw;
@@ -47,6 +48,7 @@ mod zebra;
 
 use crate::session::Capture;
 pub use ghost_preview::{GhostDeltaKind, GhostPreviewEntry};
+pub use instanced::{GpuInstanceRecord, InstancedMemoryReport, InstancedMesh};
 pub use pathtrace::render_studio_rt;
 pub use pbr::{MaterialPreset, PbrPackManifest, PbrTexturePack, load_pbr_pack_from_dir};
 use presentation::{Presentation, SCENE_FORMAT, Targets};
