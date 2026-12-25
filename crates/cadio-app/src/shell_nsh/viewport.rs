@@ -34,12 +34,12 @@ mod pin;
 mod studio_rt;
 mod studio_rt_offload;
 pub(in crate::shell_nsh) mod tag_input;
+use diagnostics::displayed_scene_with_rt;
 use diagnostics::{
     Diagnostics, FrameBudgetRecorder, MeshLodKey, geometry_caption, patch_tint, software_model,
     source_tint,
 };
 pub(super) use diagnostics::{displayed_scene, displayed_scene_shared};
-use diagnostics::displayed_scene_with_rt;
 
 struct Geometry {
     key: u64,
