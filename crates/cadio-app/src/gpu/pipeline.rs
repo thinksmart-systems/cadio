@@ -1050,6 +1050,7 @@ impl Renderer {
             &studio,
         );
         let ghost_preview = ghost_preview::create_pipeline(device, &layout, &shader);
+        let stress_heatmap = stress_heatmap::create_pipeline(device, &layout, &shader);
         let targets = Targets::new(device, width, height);
         Self {
             device: device.clone(),
@@ -1065,6 +1066,7 @@ impl Renderer {
             ghost_surface,
             ghost_edges,
             ghost_preview,
+            stress_heatmap,
             edges,
             highlight_faces,
             highlight_lines,
@@ -1092,6 +1094,9 @@ impl Renderer {
             gizmos: std::cell::RefCell::new(GizmoBuffers::default()),
             ghost_preview_buf: std::cell::RefCell::new(
                 ghost_preview::GhostPreviewBuffers::default(),
+            ),
+            stress_heatmap_buf: std::cell::RefCell::new(
+                stress_heatmap::StressHeatmapBuffers::default(),
             ),
             section_cap_buffer,
             pick_cache: std::cell::RefCell::new(None),

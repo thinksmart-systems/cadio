@@ -609,6 +609,15 @@ pub(super) fn reports(commands: &mut Vec<Command>) {
             |ctx, params| lint_session(ctx.session, &params),
         )
         .off_tile(),
+        command::<super::observe_fea::StressEstimateParams, super::observe_fea::StressEstimateResult>(
+            "observe.stress_estimate",
+            "Run early-warning single-part linear-elastic static FEA stress estimation",
+            "Stress estimate",
+            Group::Observe,
+            None,
+            |ctx, params| super::observe_fea::evaluate_stress_estimate(ctx.session, &params),
+        )
+        .off_tile(),
     ]);
     super::review_sheet::register(commands);
 }

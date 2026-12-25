@@ -902,3 +902,19 @@ fn fs_ghost_preview(in: GizmoOut) -> @location(0) vec4<f32> {
     let alpha = clamp(in.colour.a + 0.16 * fresnel, 0.0, 0.85);
     return vec4<f32>(lit, alpha);
 }
+
+@fragment
+fn fs_stress_heatmap(in: GizmoOut) -> @location(0) vec4<f32> {
+    if (clipped(in.world_pos)) {
+        discard;
+    }
+    let v = view_dir(in.world_pos);
+    var n = normalize(in.normal);
+    if (dot(n, v) < 0.0) {
+        n = -n;
+    }
+    let l_key = normalize(uniforms.light.xyz);
+    let diff = dot(n, l_key) * 0.45 + 0.55;
+    let lit = in.colour.rgb * (0.38 + 0.62 * diff);
+    return vec4<f32>(lit, in.colour.a);
+}

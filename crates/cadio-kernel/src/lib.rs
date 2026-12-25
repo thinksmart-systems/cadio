@@ -31,6 +31,7 @@ pub mod error;
 pub mod extrude;
 pub mod face_split;
 pub mod facts;
+pub mod fea;
 pub mod fillet;
 pub mod fillet_four;
 pub mod fillet_four_body;
@@ -88,6 +89,11 @@ pub use cell_tracker::{
 };
 pub use error::KernelError;
 pub use extrude::{extrude, extrude_on};
+pub use fea::{
+    EARLY_WARNING_DISCLAIMER, FaceLoad, FaceLoadKind, FeaConvergence, FeaError, FeaMaterial,
+    FeaMeshConfig, FeaMeshStats, FeaNodeResult, FeaRequest, FeaResult, FeaSurfaceVertex,
+    solve_static_stress,
+};
 pub use intersect::{IntersectError, IntersectionCurve, surface_intersection};
 pub use nurbs_intersect::free_form_intersection;
 pub use profiles::{

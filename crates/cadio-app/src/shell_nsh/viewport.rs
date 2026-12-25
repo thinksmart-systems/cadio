@@ -33,9 +33,10 @@ pub(in crate::shell_nsh) mod joint_gizmo;
 mod studio_rt;
 mod studio_rt_offload;
 pub(in crate::shell_nsh) mod tag_input;
+pub(super) use diagnostics::displayed_scene;
 use diagnostics::{
-    Diagnostics, FrameBudgetRecorder, MeshLodKey, geometry_caption, patch_tint, software_model,
-    source_tint,
+    Diagnostics, FrameBudgetRecorder, MeshLodKey, displayed_scene_shared, geometry_caption,
+    patch_tint, software_model, source_tint,
 };
 
 struct Geometry {
@@ -75,6 +76,7 @@ struct Snapshot {
     highlights: Vec<gpu::Highlight>,
     gizmos: Vec<gpu::GizmoPrimitive>,
     ghost_preview: Vec<gpu::GhostPreviewEntry>,
+    stress_heatmap: Option<Arc<crate::session::StressHeatmapOverlay>>,
     display: DisplayStyle,
     render_mode: RenderMode,
     material: MaterialPreset,
@@ -259,6 +261,15 @@ impl Snapshot {
                     || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits(),
             ))
         });
+        let stress_heatmap = v.active_stress_heatmap(session.revision()).cloned();
+        let stress_heatmap_changed = old.is_some_and(|s| {
+            s.stress_heatmap
+                .as_ref()
+                .map(|h| (h.generation, h.document_revision))
+                != stress_heatmap
+                    .as_ref()
+                    .map(|h| (h.generation, h.document_revision))
+        });
         let paint_revision = old.map_or(1, |s| {
             s.paint_revision.wrapping_add(u64::from(
                 s.view != view
@@ -272,6 +283,7 @@ impl Snapshot {
                     || s.material_override != material_override
                     || materials_changed
                     || packs_changed
+                    || stress_heatmap_changed
                     || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits(),
             ))
         });
@@ -284,6 +296,7 @@ impl Snapshot {
             paint_revision,
             gizmos,
             ghost_preview,
+            stress_heatmap,
             epoch,
             rt_scene_rev,
             geometry,
@@ -392,6 +405,7 @@ impl ModelRenderer {
             && snapshot.display.paints_faces()
             && !snapshot.display.see_through()
             && snapshot.ghost_preview.is_empty()
+            && snapshot.stress_heatmap.is_none()
             && (!interacting
                 || self
                     .studio_rt
@@ -507,6 +521,7 @@ impl ModelRenderer {
                 renderer.set_dark_theme(snapshot.dark);
                 renderer.set_studio_backdrop(snapshot.render_mode == RenderMode::StudioRt);
                 renderer.set_highlights(&snapshot.highlights);
+                renderer.set_stress_heatmap(snapshot.stress_heatmap.as_deref());
                 renderer.set_ghost_preview(&snapshot.ghost_preview, camera, vp);
                 renderer.set_gizmos(&snapshot.gizmos);
                 renderer.encode_display(&cached.mesh, matrix, &target, format, frame.encoder());
@@ -1430,44 +1445,6 @@ pub(super) fn viewport(
                     .text_color(move || color!(colors(), muted)),
                 ),
         )
-}
-
-fn displayed_scene_shared(wb: &Workbench) -> Arc<Vec<Arc<SceneEntity>>> {
-    if wb.review().rollback_preview.is_none()
-        && wb.review().pending.is_none()
-        && wb.source_preview_scene().is_none()
-        && wb.gizmo_preview_scene().is_none()
-        && wb.task_preview_scene().is_none()
-        && wb.sweep_scene().is_none()
-    {
-        return wb.session().scene_shared();
-    }
-    let mut scene = displayed_scene_base(wb).into_owned();
-    if let Some(patch) = &wb.review().pending {
-        patch.project_opaque(&mut scene);
-    }
-    Arc::new(scene.into_iter().map(Arc::new).collect())
-}
-
-fn displayed_scene_base(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
-    if let Some(p) = &wb.review().rollback_preview {
-        return Cow::Borrowed(&p.scene);
-    }
-    wb.source_preview_scene()
-        .or_else(|| wb.gizmo_preview_scene())
-        .or_else(|| wb.task_preview_scene())
-        .or_else(|| wb.sweep_scene())
-        .map(Cow::Borrowed)
-        .unwrap_or_else(|| Cow::Owned(wb.session().scene()))
-}
-
-/// Both presenters must display the same non-mutating preview.
-pub(super) fn displayed_scene(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
-    let mut scene = displayed_scene_base(wb);
-    if let Some(patch) = &wb.review().pending {
-        patch.project(scene.to_mut());
-    }
-    scene
 }
 
 #[cfg(test)]
