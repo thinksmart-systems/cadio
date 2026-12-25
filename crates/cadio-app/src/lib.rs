@@ -26,6 +26,8 @@ pub mod lsp;
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod manipulator;
 pub mod mcp;
+#[cfg(any(not(unix), test))]
+pub(crate) mod mcp_catalog_fallback;
 pub mod mcp_facade;
 pub(crate) mod refusal;
 #[cfg(feature = "nsh-workbench")]

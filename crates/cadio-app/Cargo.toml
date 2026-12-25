@@ -31,7 +31,6 @@ cadio-viewer.workspace = true
 cadio-exchange.workspace = true
 cadio-design.workspace = true
 nsh-ui-agent = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.18.0", features = ["mcp"] }
-nsh-agent-mcp = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.18.0" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
@@ -45,6 +44,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(unix)'.dependencies]
 alan-app-sdk = { git = "https://github.com/thinksmart-systems/alan", rev = "49327adec9757009b652f38cc822b03fed44ba18" }
+nsh-agent-mcp = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.18.0" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
