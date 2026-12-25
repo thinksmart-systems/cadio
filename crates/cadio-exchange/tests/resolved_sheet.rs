@@ -101,6 +101,7 @@ fn production_sheet(body: &Body) -> DrawingSheet {
             DrawingViewSpec::Orthographic {
                 view: StandardView::Front,
                 placement: Placement::new([30.0, 40.0], 1.0),
+                breaks: Vec::new(),
             },
         )
         .with_view(

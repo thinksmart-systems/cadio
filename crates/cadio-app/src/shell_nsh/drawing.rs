@@ -58,12 +58,13 @@ impl DrawingWorkbench {
         {
             return src.clone();
         }
-        let source = if let Some(sheet) = self.view.resolved_sheet(session) {
+        let resolved = self.view.resolved_sheet(session).cloned();
+        let source = if self.view.refusal().is_some() {
+            Ok(None)
+        } else if let Some(sheet) = resolved.as_ref() {
             svg_resolved_sheet(sheet)
                 .map(Some)
                 .map_err(|e| e.to_string())
-        } else if self.view.refusal().is_some() {
-            Ok(None)
         } else {
             let overlay = self.view.gdt_overlay.clone();
             Ok(Some(svg_engineering_drawing_annotated(
@@ -451,7 +452,9 @@ pub(super) fn panel(w: Window) -> View {
                 .or_else(|| s.drawing().error.clone())
         });
         match message {
-            Some(message) => view().child(text(message).text_color(crate::theme::nsh::warning)),
+            Some(message) => view()
+                .test_id("drawing:refusal_banner")
+                .child(text(message).text_color(crate::theme::nsh::warning)),
             None => view(),
         }
     });
@@ -519,5 +522,129 @@ mod tests {
             .unwrap();
         assert_eq!(&*image, std::fs::read_to_string(&path).unwrap());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn drawing_workbench_markup_renders_balloons_breaks_and_hides_stale_balloon_markup() {
+        let mut bench = Workbench::new();
+        let beam = bench
+            .call(
+                "doc.create_body",
+                json!({
+                    "name": "shaft",
+                    "width": 160.0,
+                    "height": 20.0,
+                    "below": 10.0,
+                    "above": 10.0,
+                }),
+            )
+            .unwrap()
+            .result["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let edge_id = bench
+            .session()
+            .features()
+            .iter()
+            .find(|f| f.id == beam)
+            .and_then(|f| f.body.as_ref())
+            .and_then(|body| {
+                body.edges.iter().find_map(|e| {
+                    let cadio_model::CurveDef::Line {
+                        direction, length, ..
+                    } = body.curve(e.curve)?
+                    else {
+                        return None;
+                    };
+                    (((direction.x * *length).abs() - 160.0).abs() <= 1e-3).then_some(e.id.value())
+                })
+            })
+            .expect("160mm edge");
+        bench
+            .call(
+                "doc.create_drawing_sheet",
+                json!({ "name": "shop", "size": "a3" }),
+            )
+            .unwrap();
+        bench
+            .call(
+                "doc.add_drawing_view",
+                json!({
+                    "sheet": "shop",
+                    "view": "front",
+                    "kind": "orthographic",
+                    "direction": "front",
+                    "origin_mm": [140.0, 90.0],
+                }),
+            )
+            .unwrap();
+        bench
+            .call(
+                "doc.add_drawing_annotation",
+                json!({
+                    "sheet": "shop",
+                    "view": "front",
+                    "kind": "linear",
+                    "body": beam,
+                    "entity_id": edge_id,
+                    "start_mm": [-80.0, 10.0],
+                    "end_mm": [80.0, 10.0],
+                    "offset_mm": [0.0, 26.0],
+                }),
+            )
+            .unwrap();
+        bench
+            .call(
+                "doc.add_drawing_break",
+                json!({
+                    "sheet": "shop",
+                    "view": "front",
+                    "orientation": "horizontal",
+                    "start_mm": -40.0,
+                    "end_mm": 40.0,
+                    "gap_mm": 8.0,
+                    "style": "zigzag",
+                }),
+            )
+            .unwrap();
+        bench
+            .call(
+                "doc.add_drawing_balloons",
+                json!({ "sheet": "shop", "view": "front", "occurrences": [&beam] }),
+            )
+            .unwrap();
+        bench
+            .call("ui.drawing_view", json!({ "open": true, "sheet": "shop" }))
+            .unwrap();
+
+        let svg = bench.drawing_markup().expect("live broken sheet markup");
+        assert!(svg.contains("<g id=\"bom-balloons\""));
+        assert!(svg.contains("<g id=\"callout\""));
+        assert!(svg.contains(">160.00<"));
+        assert!(!svg.contains(">88.00<"));
+
+        // Live parameter edit 160 -> 195 updates markup immediately.
+        bench
+            .call(
+                "doc.set_params",
+                json!({
+                    "id": beam,
+                    "params": { "width": 195.0 }
+                }),
+            )
+            .unwrap();
+        let updated = bench.drawing_markup().expect("updated markup");
+        assert!(updated.contains(">195.00<"));
+        assert!(!updated.contains(">123.00<"));
+
+        // Deleting the ballooned body suppresses stale balloon SVG markup cleanly.
+        bench
+            .call("doc.delete_feature", json!({ "id": beam }))
+            .unwrap();
+        assert!(
+            bench.drawing_markup().is_none(),
+            "stale balloon sheet suppresses outdated SVG markup"
+        );
     }
 }

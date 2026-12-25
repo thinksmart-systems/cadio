@@ -416,6 +416,7 @@ pub fn annotation_label(
         }
         AnnotationGeometry::CenterMark { .. } => String::new(),
         AnnotationGeometry::LeaderNote { text, .. } => text.clone(),
+        AnnotationGeometry::BomBalloon { item_number, .. } => item_number.to_string(),
     }
 }
 
@@ -501,6 +502,7 @@ pub struct ResolvedSheet {
 pub(super) struct ViewDraft {
     label: String,
     curves: Vec<ProjectedSegment>,
+    break_curves: Vec<ResolvedCurve>,
     bounds_min: [f64; 2],
     bounds_max: [f64; 2],
     callouts: Vec<CalloutBoundary>,
@@ -563,11 +565,71 @@ pub(super) fn view_projection(
     })
 }
 
+struct PendingBalloon {
+    slot_index: usize,
+    occurrence_id: String,
+    definition_id: String,
+    item_number: u32,
+    radius_mm: f64,
+}
+
+fn resolve_view_balloons(
+    projection: &DrawingProjection,
+    scene: &[(&str, &Body)],
+    bom: Option<&BomLookup>,
+    pending: &[PendingBalloon],
+    annotations: &mut [AnnotationGeometry],
+) -> Result<(), DrawingError> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let scene_ids: BTreeSet<&str> = scene.iter().map(|(name, _)| *name).collect();
+    let mut targets = Vec::with_capacity(pending.len());
+    for entry in pending {
+        if !scene_ids.contains(entry.occurrence_id.as_str()) {
+            return Err(DrawingError::InvalidBalloonTarget {
+                occurrence: entry.occurrence_id.clone(),
+                reason: "occurrence was removed or is no longer visible in the scene".to_owned(),
+            });
+        }
+        let (definition_id, item_number) = match bom {
+            Some(map) => map.get(&entry.occurrence_id).cloned().ok_or_else(|| {
+                DrawingError::InvalidBalloonTarget {
+                    occurrence: entry.occurrence_id.clone(),
+                    reason: "occurrence is no longer present in the bill of materials".to_owned(),
+                }
+            })?,
+            None => (entry.definition_id.clone(), entry.item_number),
+        };
+        targets.push(BomBalloonTarget {
+            occurrence_id: entry.occurrence_id.clone(),
+            definition_id,
+            item_number,
+        });
+    }
+    let radius_mm = pending
+        .iter()
+        .map(|entry| entry.radius_mm)
+        .fold(0.0_f64, f64::max)
+        .max(1.0);
+    let config = BalloonLayoutConfig {
+        radius_mm,
+        min_clearance_mm: (radius_mm * 0.55).max(1.5),
+        rail_offset_mm: (radius_mm * 2.2).max(8.0),
+    };
+    let placed = layout_bom_balloons(projection, &targets, config)?;
+    for (entry, geom) in pending.iter().zip(placed) {
+        annotations[entry.slot_index] = geom;
+    }
+    Ok(())
+}
+
 pub(super) fn draft_view(
     name: &str,
     spec: &DrawingViewSpec,
     sheet: &DrawingSheet,
     scene: &[(&str, &Body)],
+    bom: Option<&BomLookup>,
     tol: Tolerance,
 ) -> Result<ViewDraft, DrawingError> {
     let direction = match spec {
@@ -583,7 +645,7 @@ pub(super) fn draft_view(
         },
         DrawingViewSpec::Detail { .. } => ProjectionView::Front,
     };
-    let projection = match spec {
+    let mut projection = match spec {
         DrawingViewSpec::Detail { .. } => DrawingProjection {
             view: direction,
             bounds_min: [0.0, 0.0],
@@ -601,15 +663,55 @@ pub(super) fn draft_view(
     let mut annotations = Vec::new();
     let mut tolerances = Vec::new();
     let mut datums = Vec::new();
+    let mut pending_balloons = Vec::new();
     for annotation in sheet.annotations_of(name) {
-        annotations.push(remeasure_annotation(scene, direction, annotation)?);
+        if let AnnotationGeometry::BomBalloon {
+            radius_mm,
+            item_number,
+            occurrence_id,
+            definition_id,
+            ..
+        } = &annotation.geometry
+        {
+            pending_balloons.push(PendingBalloon {
+                slot_index: annotations.len(),
+                occurrence_id: occurrence_id.clone(),
+                definition_id: definition_id.clone(),
+                item_number: *item_number,
+                radius_mm: *radius_mm,
+            });
+            annotations.push(annotation.geometry.clone());
+        } else {
+            annotations.push(remeasure_annotation(scene, direction, annotation)?);
+        }
         tolerances.push(annotation.tolerance);
         datums.push(annotation.datums.clone());
     }
 
+    let mut break_curves = Vec::new();
+    if let DrawingViewSpec::Orthographic { breaks, .. } = spec
+        && !breaks.is_empty()
+    {
+        let broken = apply_break_view(name, &projection, breaks)?;
+        projection = broken.projection;
+        break_curves = broken.break_curves;
+        let mapper = &broken.mapper;
+        for (idx, geom) in annotations.iter_mut().enumerate() {
+            if !matches!(geom, AnnotationGeometry::BomBalloon { .. }) {
+                *geom = geom.map_points(|p| mapper.map_point(p), 1.0);
+            }
+            for datum in &mut datums[idx] {
+                datum.anchor_mm = mapper.map_point(datum.anchor_mm);
+            }
+        }
+    }
+
+    resolve_view_balloons(&projection, scene, bom, &pending_balloons, &mut annotations)?;
+
     Ok(ViewDraft {
         label: spec.label(),
-        curves: projection.segments.clone(),
+        curves: projection.segments,
+        break_curves,
         bounds_min: projection.bounds_min,
         bounds_max: projection.bounds_max,
         callouts: Vec::new(),
@@ -628,7 +730,18 @@ pub fn resolve_drawing_sheet(
     title_block: TitleBlock,
     tol: Tolerance,
 ) -> Result<ResolvedSheet, DrawingError> {
-    resolve_sheet(sheet, scene, title_block, tol, false)
+    resolve_sheet(sheet, scene, None, title_block, tol, false)
+}
+
+/// Resolve a formal drawing sheet, synchronizing persisted BOM callout balloons with `bom`.
+pub fn resolve_drawing_sheet_with_bom(
+    sheet: &DrawingSheet,
+    scene: &[(&str, &Body)],
+    bom: &BomLookup,
+    title_block: TitleBlock,
+    tol: Tolerance,
+) -> Result<ResolvedSheet, DrawingError> {
+    resolve_sheet(sheet, scene, Some(bom), title_block, tol, false)
 }
 
 /// Resolve a formal drawing sheet, laying its views out in a deterministic non-overlapping grid.
@@ -641,12 +754,24 @@ pub fn resolve_drawing_sheet_laid_out(
     title_block: TitleBlock,
     tol: Tolerance,
 ) -> Result<ResolvedSheet, DrawingError> {
-    resolve_sheet(sheet, scene, title_block, tol, true)
+    resolve_sheet(sheet, scene, None, title_block, tol, true)
+}
+
+/// Resolve a formal drawing sheet laid out in a grid, synchronizing BOM callout balloons with `bom`.
+pub fn resolve_drawing_sheet_laid_out_with_bom(
+    sheet: &DrawingSheet,
+    scene: &[(&str, &Body)],
+    bom: &BomLookup,
+    title_block: TitleBlock,
+    tol: Tolerance,
+) -> Result<ResolvedSheet, DrawingError> {
+    resolve_sheet(sheet, scene, Some(bom), title_block, tol, true)
 }
 
 pub(super) fn resolve_sheet(
     sheet: &DrawingSheet,
     scene: &[(&str, &Body)],
+    bom: Option<&BomLookup>,
     title_block: TitleBlock,
     tol: Tolerance,
     laid_out: bool,
@@ -658,7 +783,10 @@ pub(super) fn resolve_sheet(
         if spec.detail_parent().is_some() {
             continue;
         }
-        drafts.insert(name.clone(), draft_view(name, spec, sheet, scene, tol)?);
+        drafts.insert(
+            name.clone(),
+            draft_view(name, spec, sheet, scene, bom, tol)?,
+        );
     }
 
     let mut injections: Vec<(String, CalloutBoundary)> = Vec::new();
@@ -692,20 +820,48 @@ pub(super) fn resolve_sheet(
             }
         })?;
         let direction = parent_draft.direction;
+        let detail_projection = detail.to_projection(direction);
         let mut annotations = Vec::new();
         let mut tolerances = Vec::new();
         let mut datums = Vec::new();
+        let mut pending_balloons = Vec::new();
         for annotation in sheet.annotations_of(name) {
-            // A detail's annotations are stated in its parent's coordinates, the same space its crop is.
-            annotations.push(remeasure_annotation(scene, direction, annotation)?);
+            if let AnnotationGeometry::BomBalloon {
+                radius_mm,
+                item_number,
+                occurrence_id,
+                definition_id,
+                ..
+            } = &annotation.geometry
+            {
+                pending_balloons.push(PendingBalloon {
+                    slot_index: annotations.len(),
+                    occurrence_id: occurrence_id.clone(),
+                    definition_id: definition_id.clone(),
+                    item_number: *item_number,
+                    radius_mm: *radius_mm,
+                });
+                annotations.push(annotation.geometry.clone());
+            } else {
+                // A detail's annotations are stated in its parent's coordinates, the same space its crop is.
+                annotations.push(remeasure_annotation(scene, direction, annotation)?);
+            }
             tolerances.push(annotation.tolerance);
             datums.push(annotation.datums.clone());
         }
+        resolve_view_balloons(
+            &detail_projection,
+            scene,
+            bom,
+            &pending_balloons,
+            &mut annotations,
+        )?;
         drafts.insert(
             name.clone(),
             ViewDraft {
                 label: label.clone(),
                 curves: detail.segments,
+                break_curves: Vec::new(),
                 bounds_min: detail.bounds_min,
                 bounds_max: detail.bounds_max,
                 callouts: Vec::new(),
@@ -766,11 +922,17 @@ pub(super) fn place_drafts(
                 placement.origin_mm[1] + (p[1] - draft.bounds_min[1]) * placement.scale,
             ]
         };
-        let mut curves = Vec::with_capacity(draft.curves.len());
+        let mut curves = Vec::with_capacity(draft.curves.len() + draft.break_curves.len());
         for seg in &draft.curves {
             curves.push(ResolvedCurve {
                 curve: map_curve(seg.curve, &map, placement.scale),
                 linetype: linetype_of(seg.kind),
+            });
+        }
+        for br in &draft.break_curves {
+            curves.push(ResolvedCurve {
+                curve: map_curve(br.curve, &map, placement.scale),
+                linetype: br.linetype,
             });
         }
         let mut callouts = Vec::with_capacity(draft.callouts.len());
@@ -799,11 +961,15 @@ pub(super) fn place_drafts(
                     tag_mm: [anchor[0], anchor[1] + 6.0],
                 });
             }
+            let linetype = match &placed {
+                AnnotationGeometry::BomBalloon { .. } => LinetypeSemantic::Callout,
+                _ => LinetypeSemantic::Dimension,
+            };
             annotations.push(ResolvedAnnotation {
                 geometry: placed,
                 tolerance,
                 datums: placed_datums,
-                linetype: LinetypeSemantic::Dimension,
+                linetype,
             });
         }
 

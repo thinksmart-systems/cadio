@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::drawing::{SheetSize, ToleranceSpec};
+use crate::drawing::{BreakOrientation, BreakStyle, SheetSize, ToleranceSpec};
 
 /// The sheet sizes a production drawing states, written as a word.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
@@ -287,4 +287,89 @@ pub struct ExportDrawingSheetParams {
     /// Whether to lay the views out in a deterministic grid instead of honouring their placements.
     #[serde(default)]
     pub laid_out: Option<bool>,
+}
+
+/// Axis shortened by an orthographic break view, written as a word.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakOrientationSpec {
+    /// Shortens horizontal span along X (vertical break lines).
+    #[default]
+    Horizontal,
+    /// Shortens vertical span along Y (horizontal break lines).
+    Vertical,
+}
+
+impl From<BreakOrientationSpec> for BreakOrientation {
+    fn from(spec: BreakOrientationSpec) -> Self {
+        match spec {
+            BreakOrientationSpec::Horizontal => Self::Horizontal,
+            BreakOrientationSpec::Vertical => Self::Vertical,
+        }
+    }
+}
+
+/// Visual break-line stroke style, written as a word.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakStyleSpec {
+    /// ISO 128 long-break polyline with a central triangular jog.
+    #[default]
+    Zigzag,
+    /// Tubular / cylindrical shaft S-curve break strokes.
+    #[serde(alias = "scurve")]
+    SCurve,
+}
+
+impl From<BreakStyleSpec> for BreakStyle {
+    fn from(spec: BreakStyleSpec) -> Self {
+        match spec {
+            BreakStyleSpec::Zigzag => Self::Zigzag,
+            BreakStyleSpec::SCurve => Self::SCurve,
+        }
+    }
+}
+
+/// Attaching an orthographic break interval to a drawing view (`doc.add_drawing_break`).
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AddDrawingBreakParams {
+    /// The sheet the orthographic view is stated on.
+    pub sheet: String,
+    /// The orthographic view to shorten.
+    pub view: String,
+    /// Break orientation (`horizontal` shortens X, `vertical` shortens Y); absent means `horizontal`.
+    #[serde(default)]
+    pub orientation: BreakOrientationSpec,
+    /// Start of the removed span along the break axis, in unshortened view millimetres.
+    pub start_mm: f64,
+    /// End of the removed span along the break axis, in unshortened view millimetres.
+    pub end_mm: f64,
+    /// Residual paper gap between the break boundaries, in view millimetres (`> 0`).
+    #[schemars(range(min = 0.05, max = 500.0))]
+    pub gap_mm: f64,
+    /// Break-line style (`zigzag` or `s_curve`); absent means `zigzag`.
+    #[serde(default)]
+    pub style: BreakStyleSpec,
+}
+
+/// Attaching associative BOM callout balloons to a drawing view (`doc.add_drawing_balloons`).
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AddDrawingBalloonsParams {
+    /// The sheet the view is stated on.
+    pub sheet: String,
+    /// The view to attach BOM callout balloons to.
+    pub view: String,
+    /// Optional list of occurrence/body IDs to balloon. Absent balloons every visible BOM occurrence in the view.
+    #[serde(default)]
+    pub occurrences: Option<Vec<String>>,
+    /// Balloon circle radius in sheet millimetres; absent means `4.5`.
+    #[serde(default)]
+    #[schemars(range(min = 1.0, max = 25.0))]
+    pub radius_mm: Option<f64>,
+    /// Minimum edge-to-edge clearance between adjacent balloons in sheet millimetres; absent means `2.5`.
+    #[serde(default)]
+    #[schemars(range(min = 0.0, max = 50.0))]
+    pub min_clearance_mm: Option<f64>,
 }

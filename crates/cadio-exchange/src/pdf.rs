@@ -7,6 +7,7 @@
 //! dash-dot centerline patterns, 45-degree section hatching, linear/diameter dimensions,
 //! a bordered engineering title block, and exact 20-byte `xref` offsets.
 
+mod drawing_polish;
 mod render;
 mod resolved_sheet;
 

@@ -288,6 +288,43 @@ pub struct ExportDrawingSheetInfo {
     pub size_mm: [f64; 2],
 }
 
+/// Summary returned by `doc.add_drawing_break`.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingBreakInfo {
+    pub sheet: String,
+    pub view: String,
+    pub orientation: String,
+    pub style: String,
+    pub start_mm: f64,
+    pub end_mm: f64,
+    pub gap_mm: f64,
+    pub break_count: usize,
+    pub shortened_width_mm: f64,
+    pub shortened_height_mm: f64,
+}
+
+/// One placed associative BOM callout balloon inside [`DrawingBalloonsInfo`].
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingBalloonItemInfo {
+    pub occurrence_id: String,
+    pub definition_id: String,
+    pub item_number: u32,
+    pub anchor_mm: [f64; 2],
+    pub center_mm: [f64; 2],
+    pub radius_mm: f64,
+}
+
+/// Summary returned by `doc.add_drawing_balloons`.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingBalloonsInfo {
+    pub sheet: String,
+    pub view: String,
+    pub balloons: Vec<DrawingBalloonItemInfo>,
+}
+
 /// Describe one stated drawing sheet.
 fn describe_drawing_sheet(
     name: &str,
@@ -1079,6 +1116,9 @@ pub(super) fn sheets(commands: &mut Vec<Command>) {
                         *radius_mm
                     }
                     cadio_model::drawing::AnnotationGeometry::LeaderNote { .. } => 0.0,
+                    cadio_model::drawing::AnnotationGeometry::BomBalloon {
+                        item_number, ..
+                    } => f64::from(*item_number),
                 };
                 Ok(DrawingAnnotationInfo {
                     sheet: params.sheet.trim().to_owned(),
@@ -1094,6 +1134,57 @@ pub(super) fn sheets(commands: &mut Vec<Command>) {
                         .collect(),
                     body: target.body.clone(),
                     entity_id: target.entity_id.map(cadio_model::EntityId::value),
+                })
+            },
+        )
+        .off_tile()
+        .recorded(),
+        command::<cadio_model::commands::AddDrawingBreakParams, DrawingBreakInfo>(
+            cadio_model::commands::ADD_DRAWING_BREAK,
+            "Attach an orthographic break interval to shorten a drawing view while keeping true B-Rep dimensions",
+            "Break view",
+            Group::Document,
+            None,
+            |ctx, params| {
+                let added = ctx.session.add_drawing_break(&params)?;
+                Ok(DrawingBreakInfo {
+                    sheet: added.sheet,
+                    view: added.view,
+                    orientation: added.orientation,
+                    style: added.style,
+                    start_mm: added.start_mm,
+                    end_mm: added.end_mm,
+                    gap_mm: added.gap_mm,
+                    break_count: added.break_count,
+                    shortened_width_mm: added.shortened_width_mm,
+                    shortened_height_mm: added.shortened_height_mm,
+                })
+            },
+        )
+        .off_tile()
+        .recorded(),
+        command::<cadio_model::commands::AddDrawingBalloonsParams, DrawingBalloonsInfo>(
+            cadio_model::commands::ADD_DRAWING_BALLOONS,
+            "Attach associative BOM callout balloons synchronized with observe.bom to a drawing view",
+            "BOM balloons",
+            Group::Document,
+            None,
+            |ctx, params| {
+                let placed = ctx.session.add_drawing_balloons(&params)?;
+                Ok(DrawingBalloonsInfo {
+                    sheet: params.sheet.trim().to_owned(),
+                    view: params.view.trim().to_owned(),
+                    balloons: placed
+                        .into_iter()
+                        .map(|item| DrawingBalloonItemInfo {
+                            occurrence_id: item.occurrence_id,
+                            definition_id: item.definition_id,
+                            item_number: item.item_number,
+                            anchor_mm: item.anchor_mm,
+                            center_mm: item.center_mm,
+                            radius_mm: item.radius_mm,
+                        })
+                        .collect(),
                 })
             },
         )
