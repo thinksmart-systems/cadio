@@ -521,6 +521,42 @@ pub(super) fn finish(commands: &mut Vec<Command>) {
         .on_selection("id")
         .off_tile()
         .requiring(Requirement::Document),
+        command::<FilletFaceToFaceParams, FeatureInfo>(
+            cadio_model::commands::FILLET_FACE_TO_FACE,
+            "Create a rolling-ball face-to-face fillet between two support faces",
+            "Face Fillet",
+            Group::Modify,
+            None,
+            |ctx, params| {
+                let feature = ctx
+                    .session
+                    .fillet_face_to_face_feature(&params)
+                    .map_err(CommandError::Refused)?;
+                Ok(FeatureInfo::of(&feature))
+            },
+        )
+        .recorded()
+        .on_selection("id")
+        .off_tile()
+        .requiring(Requirement::Document),
+        command::<FilletVertexSetbackParams, FeatureInfo>(
+            cadio_model::commands::FILLET_VERTEX_SETBACK,
+            "Apply a mixed-valence N >= 3 vertex setback corner blend",
+            "Vertex Setback",
+            Group::Modify,
+            None,
+            |ctx, params| {
+                let feature = ctx
+                    .session
+                    .fillet_vertex_setback_feature(&params)
+                    .map_err(CommandError::Refused)?;
+                Ok(FeatureInfo::of(&feature))
+            },
+        )
+        .recorded()
+        .on_selection("id")
+        .off_tile()
+        .requiring(Requirement::Document),
         command::<DraftParams, FeatureInfo>(
             cadio_model::commands::DRAFT,
             "Draft faces relative to a neutral plane and pull direction",

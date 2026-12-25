@@ -155,7 +155,7 @@ impl Part {
                     })?;
                 body_names.push(params.id);
             }
-            FILLET_VARIABLE | FILLET_TRITANGENT => {
+            FILLET_VARIABLE | FILLET_TRITANGENT | FILLET_FACE_TO_FACE | FILLET_VERTEX_SETBACK => {
                 if let Some(id) = feature.params.get("id").and_then(Value::as_str) {
                     body_names.push(id.to_owned());
                 }
@@ -577,7 +577,10 @@ impl Part {
         let options = cadio_kernel::loft::SweepOptions {
             twist_radians,
             end_scale: params.end_scale,
+            twist_law: params.twist_law.clone(),
+            scale_law: params.scale_law.clone(),
         };
+        let has_non_trivial_law = !options.is_trivial();
         let sweep_curve = |curve: &cadio_model::CurveDef| -> Result<Body, crate::rules::Refusal> {
             if let Some(inner_radius) = params.inner_radius {
                 let outer_radius = cadio_kernel::loft::circular_profile_radius(&profile)
@@ -593,7 +596,7 @@ impl Part {
                     outer_radius,
                     inner_radius * scale,
                     curve,
-                    options,
+                    options.clone(),
                     Tolerance::default(),
                 )
                 .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))
@@ -601,7 +604,7 @@ impl Part {
                 cadio_kernel::loft::sweep_along_curve(
                     &profile,
                     curve,
-                    options,
+                    options.clone(),
                     Tolerance::default(),
                 )
                 .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))
@@ -654,11 +657,11 @@ impl Part {
                                 .to_owned(),
                         ));
                     }
-                    if twist_radians != 0.0 || (params.end_scale - 1.0).abs() > 1e-12 {
+                    if has_non_trivial_law {
                         return Err(self.refusal(
                             &feature.command,
                             feature,
-                            "twist and end_scale require a 2-point line or analytic/NURBS spine curve"
+                            "twist, end_scale, and sweep laws require a 2-point line or analytic/NURBS spine curve"
                                 .to_owned(),
                         ));
                     }
@@ -684,11 +687,11 @@ impl Part {
                             .to_owned(),
                     ));
                 }
-                if twist_radians != 0.0 || (params.end_scale - 1.0).abs() > 1e-12 {
+                if has_non_trivial_law {
                     return Err(self.refusal(
                         &feature.command,
                         feature,
-                        "twist and end_scale require a 3D spine curve".to_owned(),
+                        "twist, end_scale, and sweep laws require a 3D spine curve".to_owned(),
                     ));
                 }
                 let pts = parse_sweep_text_path(text, &plane, scale)

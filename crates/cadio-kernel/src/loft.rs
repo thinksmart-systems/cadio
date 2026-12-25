@@ -53,8 +53,11 @@ use crate::error::KernelError;
 
 mod compatible;
 mod guides;
+mod laws;
 mod surface;
 mod topology;
+
+pub use cadio_model::commands::SweepLaw;
 
 use surface::{Panel, annular_cap_surface, cap_surface, panel, panel_with_options, row_centre};
 use topology::{
@@ -63,12 +66,16 @@ use topology::{
 };
 
 /// What a sweep may add to the frame it carries the profile in.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SweepOptions {
     /// How far the profile turns about the spine from its start to its end, in radians.
     pub twist_radians: f64,
     /// How much the profile is scaled at the spine's end; `1.0` keeps its size.
     pub end_scale: f64,
+    /// Optional continuous twist law `theta(s)` in radians over normalized arc length `s in [0, 1]`.
+    pub twist_law: Option<SweepLaw>,
+    /// Optional continuous strictly-positive scale law `sigma(s)` over `s in [0, 1]`.
+    pub scale_law: Option<SweepLaw>,
 }
 
 impl Default for SweepOptions {
@@ -76,7 +83,71 @@ impl Default for SweepOptions {
         Self {
             twist_radians: 0.0,
             end_scale: 1.0,
+            twist_law: None,
+            scale_law: None,
         }
+    }
+}
+
+impl SweepOptions {
+    /// Construct linear twist/scale options (backward-compatible scalar shorthand).
+    pub fn linear(twist_radians: f64, end_scale: f64) -> Self {
+        Self {
+            twist_radians,
+            end_scale,
+            twist_law: None,
+            scale_law: None,
+        }
+    }
+
+    /// Construct sweep options driven by explicit continuous twist and scale laws.
+    pub fn with_laws(twist_law: SweepLaw, scale_law: SweepLaw) -> Self {
+        Self {
+            twist_radians: 0.0,
+            end_scale: 1.0,
+            twist_law: Some(twist_law),
+            scale_law: Some(scale_law),
+        }
+    }
+
+    /// Override the twist law `theta(s)` in radians.
+    pub fn with_twist_law(mut self, law: SweepLaw) -> Self {
+        self.twist_law = Some(law);
+        self
+    }
+
+    /// Override the scale law `sigma(s)`.
+    pub fn with_scale_law(mut self, law: SweepLaw) -> Self {
+        self.scale_law = Some(law);
+        self
+    }
+
+    /// Effective continuous twist law in radians over `[0, 1]`.
+    pub fn effective_twist_law(&self) -> SweepLaw {
+        if let Some(law) = &self.twist_law {
+            law.clone()
+        } else if self.twist_radians == 0.0 {
+            SweepLaw::constant(0.0)
+        } else {
+            SweepLaw::linear(0.0, self.twist_radians)
+        }
+    }
+
+    /// Effective continuous scale law over `[0, 1]`.
+    pub fn effective_scale_law(&self) -> SweepLaw {
+        if let Some(law) = &self.scale_law {
+            law.clone()
+        } else if (self.end_scale - 1.0).abs() <= 1e-12 {
+            SweepLaw::constant(1.0)
+        } else {
+            SweepLaw::linear(1.0, self.end_scale)
+        }
+    }
+
+    /// Whether both twist and scale are identically trivial (`theta == 0`, `sigma == 1`).
+    pub fn is_trivial(&self) -> bool {
+        self.effective_twist_law().is_constant_near(0.0, 1e-12)
+            && self.effective_scale_law().is_constant_near(1.0, 1e-12)
     }
 }
 
@@ -173,18 +244,23 @@ pub fn sweep_along_curve(
     options: SweepOptions,
     tolerance: Tolerance,
 ) -> Result<Body, KernelError> {
-    check_options(options)?;
+    if let Err(problem) = profile.check() {
+        return Err(KernelError::Degenerate {
+            what: problem.words(),
+        });
+    }
+    let closed = spine.is_closed();
     if let CurveDef::Line {
         origin,
         direction,
         length,
     } = *spine
-        && options.twist_radians == 0.0
-        && (options.end_scale - 1.0).abs() <= 1e-12
+        && options.is_trivial()
         && !profile.holes().is_empty()
         && length > tolerance.linear()
         && let Some(dir) = direction.normalized()
     {
+        laws::validate_and_compile_laws(&options, closed)?;
         let (u_axis, _) = CurveDef::basis(dir);
         let mid_v = Vector3::from(origin) + dir * (0.5 * length);
         let mid = Point3::new(mid_v.x, mid_v.y, mid_v.z);
@@ -197,25 +273,8 @@ pub fn sweep_along_curve(
             tolerance,
         );
     }
-    let closed = spine.is_closed();
-    if closed {
-        let turns = options.twist_radians / TAU;
-        if (turns - turns.round()).abs() > 1e-9 {
-            return Err(KernelError::unsupported(
-                Capability::Sweep,
-                "a closed spine closes only if the profile's twist is a whole number of turns, or \
-                 the two ends of the sweep would meet at different angles",
-            ));
-        }
-        if (options.end_scale - 1.0).abs() > 1e-12 {
-            return Err(KernelError::unsupported(
-                Capability::Sweep,
-                "a closed spine closes only at an end scale of one, or the two ends of the sweep \
-                 would meet at different sizes",
-            ));
-        }
-    }
-    let stations = sweep_stations(spine, closed, options)?;
+    let max_r = laws::profile_max_radius(profile);
+    let stations = laws::build_law_stations(spine, closed, &options, max_r)?;
     skin_stations(profile, &stations, closed, tolerance)
 }
 
@@ -255,17 +314,17 @@ pub fn sweep_hollow_tube(
             what: "a hollow swept tube needs an inner radius strictly smaller than its outer radius",
         });
     }
-    check_options(options)?;
+    let closed = spine.is_closed();
     if let CurveDef::Line {
         origin,
         direction,
         length,
     } = *spine
-        && options.twist_radians == 0.0
-        && (options.end_scale - 1.0).abs() <= 1e-12
+        && options.is_trivial()
         && length > tolerance.linear()
         && let Some(dir) = direction.normalized()
     {
+        laws::validate_and_compile_laws(&options, closed)?;
         let (u_axis, _) = CurveDef::basis(dir);
         let mid_v = Vector3::from(origin) + dir * (0.5 * length);
         let mid = Point3::new(mid_v.x, mid_v.y, mid_v.z);
@@ -298,25 +357,7 @@ pub fn sweep_hollow_tube(
             tolerance,
         );
     }
-    let closed = spine.is_closed();
-    if closed {
-        let turns = options.twist_radians / TAU;
-        if (turns - turns.round()).abs() > 1e-9 {
-            return Err(KernelError::unsupported(
-                Capability::Sweep,
-                "a closed spine closes only if the profile's twist is a whole number of turns, or \
-                 the two ends of the sweep would meet at different angles",
-            ));
-        }
-        if (options.end_scale - 1.0).abs() > 1e-12 {
-            return Err(KernelError::unsupported(
-                Capability::Sweep,
-                "a closed spine closes only at an end scale of one, or the two ends of the sweep \
-                 would meet at different sizes",
-            ));
-        }
-    }
-    let stations = sweep_stations(spine, closed, options)?;
+    let stations = laws::build_law_stations(spine, closed, &options, outer_radius)?;
     let outer_net = profile_net(&Profile::circle(outer_radius))?;
     let inner_net = profile_net(&Profile::circle(inner_radius))?;
     let outer_rows: Vec<Vec<Point3>> = stations
@@ -1189,61 +1230,6 @@ fn ring(net: &Net, station: &Station) -> Vec<Point3> {
         .iter()
         .map(|point| station.lift(*point))
         .collect()
-}
-
-fn sweep_stations(
-    spine: &CurveDef,
-    closed: bool,
-    options: SweepOptions,
-) -> Result<Vec<Station>, KernelError> {
-    let count = if closed { 2 * STATIONS - 1 } else { STATIONS };
-    let frames = raw_frames(spine, count)?;
-    let mut span = 0.0f64;
-    for pair in frames.windows(2) {
-        span += pair[0].point.distance(pair[1].point);
-    }
-    if !span.is_finite() || span <= 0.0 {
-        return Err(KernelError::Degenerate {
-            what: "the spine has no length, so there is nothing to carry the profile along",
-        });
-    }
-    // A frame that comes back turned has to be turned back by the amount it drifted, spread along
-    // the spine, or the seam would take the whole correction in one step.
-    let correction = if closed { -closing_angle(&frames) } else { 0.0 };
-    let mut stations = Vec::with_capacity(count);
-    for (index, frame) in frames.iter().enumerate() {
-        let share = index as f64 / (count - 1) as f64;
-        let angle = options.twist_radians * share + correction * share;
-        let (sin, cos) = angle.sin_cos();
-        let x = frame.normal * cos + frame.binormal * sin;
-        let y = frame.tangent.cross(x);
-        stations.push(Station {
-            centre: frame.point,
-            x,
-            y,
-            scale: 1.0 + (options.end_scale - 1.0) * share,
-        });
-    }
-    if closed {
-        // The last station *is* the first: the surface's two ends share one ring, and a ring that
-        // differed in its last bits would be two rings the mesher could not join.
-        stations[count - 1] = stations[0];
-    }
-    Ok(stations)
-}
-
-fn check_options(options: SweepOptions) -> Result<(), KernelError> {
-    if !options.twist_radians.is_finite() {
-        return Err(KernelError::Degenerate {
-            what: "the twist is not a finite angle",
-        });
-    }
-    if !(options.end_scale.is_finite() && options.end_scale > 0.0) {
-        return Err(KernelError::Degenerate {
-            what: "the end scale must be a positive, finite factor",
-        });
-    }
-    Ok(())
 }
 
 /// The sections' frames, in the order they are given, refusing a set a single surface cannot join.

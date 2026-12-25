@@ -1,6 +1,19 @@
-use super::*;
+//! Mixed-valence (`N >= 3`) vertex setback corner blends supporting uniform or per-edge
+//! radii/setbacks and all-convex, all-concave, or mixed convex/concave edge combinations.
 
-pub(super) fn finalize_blend_body(
+mod corner_patch;
+mod mixed_valence;
+
+pub use mixed_valence::VertexEdgeSetback;
+
+use super::*;
+use crate::surface_eval::SurfaceEval;
+use corner_patch::{BoundaryConstraint, BoundarySegment, build_g1_corner_closure};
+use mixed_valence::{
+    build_face_trim_halves, cubic_arc_bezier, extract_vertex_cycle, solve_mixed_valence_arms,
+};
+
+pub(in crate::blend) fn finalize_blend_body(
     mut sink: Sink,
     occupants: Vec<Vec<Face>>,
     deleted_edges: &[EntityId],
@@ -56,14 +69,35 @@ pub(super) fn finalize_blend_body(
     Ok(BlendResult { body: out, journal })
 }
 
-pub(super) fn vertex_setback_blend(
+/// Uniform-radius / uniform-setback `N >= 3` vertex setback blend.
+pub(in crate::blend) fn vertex_setback_blend(
     body: &Body,
     vertex: EntityId,
     radius: f64,
     setback: f64,
     tolerance: Tolerance,
 ) -> Result<BlendResult, KernelError> {
-    use crate::surface_eval::SurfaceEval;
+    let index = body.index();
+    let inc = index.edges_of_vertex(vertex);
+    let specs: Vec<VertexEdgeSetback> = inc
+        .iter()
+        .copied()
+        .map(|edge| VertexEdgeSetback {
+            edge,
+            radius,
+            setback,
+        })
+        .collect();
+    vertex_setback_blend_per_edge(body, vertex, &specs, tolerance)
+}
+
+/// Per-edge radius/setback `N >= 3` mixed-valence vertex setback blend.
+pub(in crate::blend) fn vertex_setback_blend_per_edge(
+    body: &Body,
+    vertex: EntityId,
+    specs: &[VertexEdgeSetback],
+    tolerance: Tolerance,
+) -> Result<BlendResult, KernelError> {
     let index = body.index();
     let v_pt = body
         .vertex(vertex)
@@ -71,304 +105,114 @@ pub(super) fn vertex_setback_blend(
             what: "vertex setback blend names a vertex this body does not have",
         })?
         .point;
-    let inc = index.edges_of_vertex(vertex);
-    let n = inc.len();
-    if n < 3 {
-        return Err(refuse(
-            "vertex setback blend requires at least 3 incident edges at the vertex",
-        ));
-    }
 
-    // Order the N incident edges cyclically around `vertex` so `face_i` lies between `edge_i` and `edge_{(i+1)%N}`.
-    let mut ordered_edges: Vec<EntityId> = Vec::with_capacity(n);
-    let mut ordered_faces: Vec<EntityId> = Vec::with_capacity(n);
-    let mut used_edges: BTreeSet<u64> = BTreeSet::new();
-    let e0 = inc[0];
-    let f0_list = index.faces_of_edge(e0);
-    if f0_list.len() != 2 {
-        return Err(refuse("vertex setback incident edge must bound 2 faces"));
-    }
-    let mut cur_e = e0;
-    let mut cur_f = f0_list[0];
-    for _ in 0..n {
-        used_edges.insert(cur_e.value());
-        ordered_edges.push(cur_e);
-        ordered_faces.push(cur_f);
-        let next_e = inc.iter().copied().find(|&eid| {
-            !used_edges.contains(&eid.value()) && index.faces_of_edge(eid).contains(&cur_f)
-        });
-        let Some(ne) = next_e else {
-            break;
-        };
-        let nf_list = index.faces_of_edge(ne);
-        let Some(&nf) = nf_list.iter().find(|&&fid| fid != cur_f) else {
-            return Err(refuse("vertex setback face walk is non-manifold"));
-        };
-        cur_e = ne;
-        cur_f = nf;
-    }
-    if ordered_edges.len() != n {
-        return Err(refuse(
-            "incident edges at vertex do not form a single cycle",
-        ));
-    }
+    let cycle = extract_vertex_cycle(body, &index, vertex)?;
+    let n = cycle.ordered_edges.len();
 
-    struct ArmData {
-        far_v: EntityId,
-        dir_away: Vector3,
-        q_left: Point3,
-        q_right: Point3,
-        c_stop: Point3,
-        w_stop: f64,
-        b_left: Point3,
-        b_right: Point3,
-        mid_far: Point3,
-        w_far: f64,
-        n_left: Vector3,
-    }
-
-    let mut arms: Vec<ArmData> = Vec::with_capacity(n);
-    for i in 0..n {
-        let eid = ordered_edges[i];
-        let f_left_id = ordered_faces[(i + n - 1) % n];
-        let f_right_id = ordered_faces[i];
-        let edge = body.edge(eid).ok_or(KernelError::Degenerate {
-            what: "missing incident edge",
-        })?;
-        let far_v = if edge.vertices[0] == vertex {
-            edge.vertices[1]
-        } else {
-            edge.vertices[0]
-        };
-        let far_pt = body
-            .vertex(far_v)
-            .ok_or(KernelError::Degenerate {
-                what: "missing far vertex",
-            })?
-            .point;
-        let len = v_pt.distance(far_pt);
-        if setback >= len - tolerance.linear() * 4.0 {
-            return Err(refuse(format!(
-                "vertex setback {setback} exceeds Edge({}) length {len}",
-                eid.value()
-            )));
+    let mut spec_map: BTreeMap<u64, (f64, f64)> = BTreeMap::new();
+    for spec in specs {
+        if spec_map
+            .insert(spec.edge.value(), (spec.radius, spec.setback))
+            .is_some()
+        {
+            return Err(KernelError::Degenerate {
+                what: "duplicate edge entry in per-edge vertex setback specification",
+            });
         }
-        let dir_away = (far_pt - v_pt)
-            .normalized()
-            .ok_or(KernelError::Degenerate {
-                what: "degenerate incident edge",
-            })?;
-        let p_stop = v_pt + dir_away * setback;
-
-        let f_left = find_face(body, f_left_id).ok_or(KernelError::Degenerate {
-            what: "missing left face",
-        })?;
-        let f_right = find_face(body, f_right_id).ok_or(KernelError::Degenerate {
-            what: "missing right face",
-        })?;
-        let s_left = body
-            .surface(f_left.surface)
-            .ok_or(KernelError::Degenerate {
-                what: "missing left surface",
-            })?;
-        let s_right = body
-            .surface(f_right.surface)
-            .ok_or(KernelError::Degenerate {
-                what: "missing right surface",
-            })?;
-
-        let n_left = s_left
-            .closest_point(p_stop, f_left.domain, tolerance.linear())
-            .and_then(|pr| outward_normal_at(s_left, f_left.sense, pr.u, pr.v))
-            .ok_or_else(|| refuse("degenerate normal on left face"))?;
-        let n_right = s_right
-            .closest_point(p_stop, f_right.domain, tolerance.linear())
-            .and_then(|pr| outward_normal_at(s_right, f_right.sense, pr.u, pr.v))
-            .ok_or_else(|| refuse("degenerate normal on right face"))?;
-        let in_left = inward_of(body, f_left, n_left, dir_away, v_pt, far_pt)
-            .ok_or_else(|| refuse("inward direction failed on left face"))?;
-        let convex = in_left.dot(n_right) < 0.0;
-        let sign = if convex { -1.0 } else { 1.0 };
-
-        let solve_at = |pk: Point3| -> Result<(Point3, Point3, Point3), KernelError> {
-            let mut c = solve3([
-                [
-                    n_left.x,
-                    n_left.y,
-                    n_left.z,
-                    n_left.dot(Vector3::from(pk)) + sign * radius,
-                ],
-                [
-                    n_right.x,
-                    n_right.y,
-                    n_right.z,
-                    n_right.dot(Vector3::from(pk)) + sign * radius,
-                ],
-                [
-                    dir_away.x,
-                    dir_away.y,
-                    dir_away.z,
-                    dir_away.dot(Vector3::from(pk)),
-                ],
-            ])
-            .ok_or_else(|| refuse("singular rolling-ball station in vertex setback"))?;
-            let mut ql = pk;
-            let mut qr = pk;
-            for _ in 0..16 {
-                let pl = s_left
-                    .closest_point(c, None, tolerance.linear() * 0.01)
-                    .ok_or_else(|| refuse("closest_point failed on left face"))?;
-                let pr = s_right
-                    .closest_point(c, None, tolerance.linear() * 0.01)
-                    .ok_or_else(|| refuse("closest_point failed on right face"))?;
-                let nl = outward_normal_at(s_left, f_left.sense, pl.u, pl.v).unwrap_or(n_left);
-                let nr = outward_normal_at(s_right, f_right.sense, pr.u, pr.v).unwrap_or(n_right);
-                ql = pl.point;
-                qr = pr.point;
-                let f0 = (c - ql).dot(nl) - sign * radius;
-                let f1 = (c - qr).dot(nr) - sign * radius;
-                let f2 = (c - pk).dot(dir_away);
-                if f0.abs().max(f1.abs()).max(f2.abs()) <= tolerance.linear() * 1e-2 {
-                    break;
-                }
-                if let Some(dc) = solve3([
-                    [nl.x, nl.y, nl.z, -f0],
-                    [nr.x, nr.y, nr.z, -f1],
-                    [dir_away.x, dir_away.y, dir_away.z, -f2],
-                ]) {
-                    c = c + Vector3::from(dc);
-                } else {
-                    break;
-                }
-            }
-            Ok((c, ql, qr))
-        };
-
-        let (c_stop, q_left, q_right) = solve_at(p_stop)?;
-        let (_c_far, q_far_left, q_far_right) = solve_at(far_pt)?;
-
-        // Intersect the rail directions at `far_v` with the non-blended edges bounding `f_left` and `f_right` at `far_v`.
-        let intersect_far_edge = |f_id: EntityId, q_stop: Point3, q_far: Point3| -> Point3 {
-            let far_other_edge = index
-                .edges_of_vertex(far_v)
-                .iter()
-                .copied()
-                .find(|&other_eid| {
-                    other_eid != eid && index.faces_of_edge(other_eid).contains(&f_id)
-                });
-            if let Some(oe_id) = far_other_edge
-                && let Some(oe) = body.edge(oe_id)
-                && let Some(frame) = frame_of(body, f_id)
-            {
-                let ov = if oe.vertices[0] == far_v {
-                    oe.vertices[1]
-                } else {
-                    oe.vertices[0]
-                };
-                if let Some(ov_pt) = body.vertex(ov).map(|v| v.point)
-                    && let Some(oe_dir) = (ov_pt - far_pt).normalized()
-                    && let Some(rail_dir) = (q_far - q_stop).normalized()
-                    && let Some(hit) = cross_in_frame(frame, q_far, rail_dir, far_pt, oe_dir)
-                {
-                    return hit;
-                }
-            }
-            q_far
-        };
-        let b_left = intersect_far_edge(f_left_id, q_left, q_far_left);
-        let b_right = intersect_far_edge(f_right_id, q_right, q_far_right);
-
-        let d0 = (q_left - c_stop).normalized().unwrap_or(n_left);
-        let d2 = (q_right - c_stop).normalized().unwrap_or(n_right);
-        let w_stop = (0.5 * (1.0 + d0.dot(d2))).max(1e-6).sqrt();
-        // `b_left` and `b_right` lie on the base/far face, whose two edges at `far_v` are tangent
-        // to the far-end conic at `b_left` and `b_right` and intersect at `far_pt`.
-        let mid_far = far_pt;
-        let w_far = w_stop;
-
-        arms.push(ArmData {
-            far_v,
-            dir_away,
-            q_left,
-            q_right,
-            c_stop,
-            w_stop,
-            b_left,
-            b_right,
-            mid_far,
-            w_far,
-            n_left,
-        });
+    }
+    if spec_map.len() != n {
+        return Err(refuse(format!(
+            "vertex setback at Vertex({}) expects {} per-edge specs (got {})",
+            vertex.value(),
+            n,
+            spec_map.len()
+        )));
     }
 
-    // Build the 2N-edge closed setback loop + 2N inward tangents and call `fill_n_sided_patch`.
-    let mut loop_curves: Vec<cadio_model::NurbsCurve> = Vec::with_capacity(2 * n);
-    let mut loop_tangents: Vec<Vector3> = Vec::with_capacity(2 * n);
+    let arms = solve_mixed_valence_arms(body, &index, vertex, v_pt, &cycle, &spec_map, tolerance)?;
+
+    // Build the 2N-segment closed setback loop with exact G1 cross-boundary constraints.
+    let mut segments: Vec<BoundarySegment> = Vec::with_capacity(2 * n);
+    let mut arm_stop_beziers: Vec<[Point3; 4]> = Vec::with_capacity(n);
+
     for i in 0..n {
         let arm = &arms[i];
         let next_arm = &arms[(i + 1) % n];
+
         let d0 = (arm.q_left - arm.c_stop).normalized().unwrap_or(arm.n_left);
         let d2 = (arm.q_right - arm.c_stop)
             .normalized()
-            .unwrap_or(arm.n_left);
+            .unwrap_or(arm.n_right);
         let bis = (d0 + d2).normalized().unwrap_or(d0);
         let r_stop = arm.q_left.distance(arm.c_stop).max(tolerance.linear());
         let mid_ctrl = arm.c_stop + bis * (r_stop / arm.w_stop);
-        let k_stop = (2.0 * arm.w_stop) / 3.0;
-        let p1_stop = arm.q_left + (mid_ctrl - arm.q_left) * k_stop;
-        let p2_stop = arm.q_right + (mid_ctrl - arm.q_right) * k_stop;
-        let arc_stop = cadio_model::NurbsCurve::new(
+        let stop_bez = cubic_arc_bezier(arm.q_left, mid_ctrl, arm.q_right, arm.w_stop);
+        arm_stop_beziers.push(stop_bez);
+
+        let arc_curve = cadio_model::NurbsCurve::new(
             3,
-            vec![arm.q_left, p1_stop, p2_stop, arm.q_right],
+            stop_bez.to_vec(),
             vec![1.0; 4],
             vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
         )
         .map_err(|_| KernelError::Degenerate {
             what: "failed to build setback end arc",
         })?;
-        loop_curves.push(arc_stop);
-        loop_tangents.push(arm.dir_away * -1.0);
-
-        // Trim curve on `face_i` from `arm.q_right` to `next_arm.q_left`.
-        let trim_mid = arm.q_right.midpoint(next_arm.q_left);
-        let trim_line = cadio_model::NurbsCurve::new(
-            1,
-            vec![arm.q_right, next_arm.q_left],
-            vec![1.0, 1.0],
-            vec![0.0, 0.0, 1.0, 1.0],
-        )
-        .map_err(|_| KernelError::Degenerate {
-            what: "failed to build setback face trim curve",
-        })?;
-        let f_i = find_face(body, ordered_faces[i]).ok_or(KernelError::Degenerate {
-            what: "missing face_i",
-        })?;
-        let s_i = body.surface(f_i.surface).ok_or(KernelError::Degenerate {
-            what: "missing surface_i",
-        })?;
-        let n_fi = s_i
-            .closest_point(trim_mid, f_i.domain, tolerance.linear())
-            .and_then(|pr| outward_normal_at(s_i, f_i.sense, pr.u, pr.v))
-            .unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-        let raw_in = v_pt - trim_mid;
-        let tan_in = (raw_in - n_fi * raw_in.dot(n_fi))
+        let (lh_arc, rh_arc) = crate::nurbs_ops::split_curve(&arc_curve, 0.5)?;
+        let lh_pts: [Point3; 4] =
+            lh_arc
+                .control
+                .clone()
+                .try_into()
+                .map_err(|_| KernelError::Degenerate {
+                    what: "split arc left half did not yield 4 control points",
+                })?;
+        let rh_pts: [Point3; 4] =
+            rh_arc
+                .control
+                .clone()
+                .try_into()
+                .map_err(|_| KernelError::Degenerate {
+                    what: "split arc right half did not yield 4 control points",
+                })?;
+        let arc_mid = lh_pts[3];
+        let outward_mid = (arm.n_left + arm.n_right)
             .normalized()
-            .unwrap_or(arm.dir_away * -1.0);
-        loop_curves.push(trim_line);
-        loop_tangents.push(tan_in);
+            .unwrap_or(arm.n_left);
+
+        segments.push(BoundarySegment {
+            left_half: lh_pts,
+            right_half: rh_pts,
+            midpoint: arc_mid,
+            constraint: BoundaryConstraint::RibbonArc {
+                inward_dir: arm.dir_away * -1.0,
+                outward_mid,
+            },
+        });
+
+        let (trim_lh, trim_rh, trim_mid, trim_in, n_fi) = build_face_trim_halves(
+            body,
+            vertex,
+            cycle.ordered_faces[i],
+            arm,
+            next_arm,
+            tolerance,
+        )?;
+        segments.push(BoundarySegment {
+            left_half: trim_lh,
+            right_half: trim_rh,
+            midpoint: trim_mid,
+            constraint: BoundaryConstraint::SupportFace {
+                inward_dir: trim_in,
+                face_normal: n_fi,
+            },
+        });
     }
 
-    let corner_patches = crate::nurbs_ops::fill_n_sided_patch(
-        &loop_curves,
-        &loop_tangents,
-        tolerance.linear() * 16.0,
-    )?;
-    let m_loop = loop_curves.len();
-    if corner_patches.len() != m_loop {
-        return Err(refuse("fill_n_sided_patch returned unexpected patch count"));
-    }
+    let closure = build_g1_corner_closure(&segments, tolerance)?;
+    let m_loop = segments.len();
 
-    let incident_set: BTreeSet<u64> = ordered_edges.iter().map(|e| e.value()).collect();
+    let incident_set: BTreeSet<u64> = cycle.ordered_edges.iter().map(|e| e.value()).collect();
     let mut sink = Sink {
         builder: Builder::starting_at(first_free_id(body)).journalled(),
         tolerance,
@@ -388,55 +232,52 @@ pub(super) fn vertex_setback_blend(
         surfaces: body.surfaces.clone(),
     };
 
-    // Create 2N boundary vertices V_j, 2N midpoint vertices M_j, and center P_c.
-    let pc_pt = corner_patches[0].control[0][0];
-    let pc_vid = sink.vertex_at(pc_pt);
+    // Mint 2N boundary vertices V_j, 2N midpoint vertices M_j, center vertex P_c, and 2N spokes.
+    let pc_vid = sink.vertex_at(closure.center);
     let mut v_ring: Vec<EntityId> = Vec::with_capacity(m_loop);
     let mut m_ring: Vec<EntityId> = Vec::with_capacity(m_loop);
     let mut e_left: Vec<EntityId> = Vec::with_capacity(m_loop);
     let mut e_right: Vec<EntityId> = Vec::with_capacity(m_loop);
     let mut e_spoke: Vec<EntityId> = Vec::with_capacity(m_loop);
 
-    for curve in loop_curves.iter().take(m_loop) {
-        let [low, _high] = curve.domain();
-        let v_pt_j = curve.point_at(low);
-        v_ring.push(sink.vertex_at(v_pt_j));
+    let cubic_knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    for seg in &segments {
+        v_ring.push(sink.vertex_at(seg.left_half[0]));
     }
     for j in 0..m_loop {
-        let [low, high] = loop_curves[j].domain();
-        let mid_u = 0.5 * (low + high);
-        let (lh, rh) = crate::nurbs_ops::split_curve(&loop_curves[j], mid_u)?;
-        let m_pt_j = lh.point_at(lh.domain()[1]);
-        let mv = sink.vertex_at(m_pt_j);
+        let mv = sink.vertex_at(segments[j].midpoint);
         m_ring.push(mv);
-        e_left.push(sink.push_edge(CurveDef::Nurbs(lh), [v_ring[j], mv]));
-        e_right.push(sink.push_edge(CurveDef::Nurbs(rh), [mv, v_ring[(j + 1) % m_loop]]));
-
-        let spoke_ctrl = corner_patches[j].control[0].clone();
-        let spoke_curve = cadio_model::NurbsCurve::new(
-            4,
-            spoke_ctrl,
-            vec![1.0; 5],
-            vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        let lh = cadio_model::NurbsCurve::new(
+            3,
+            segments[j].left_half.to_vec(),
+            vec![1.0; 4],
+            cubic_knots.clone(),
         )
         .map_err(|_| KernelError::Degenerate {
-            what: "failed to extract corner spoke curve",
+            what: "failed to construct corner boundary left half",
         })?;
-        e_spoke.push(sink.push_edge(CurveDef::Nurbs(spoke_curve), [pc_vid, mv]));
+        let rh = cadio_model::NurbsCurve::new(
+            3,
+            segments[j].right_half.to_vec(),
+            vec![1.0; 4],
+            cubic_knots.clone(),
+        )
+        .map_err(|_| KernelError::Degenerate {
+            what: "failed to construct corner boundary right half",
+        })?;
+        e_left.push(sink.push_edge(CurveDef::Nurbs(lh), [v_ring[j], mv]));
+        e_right.push(sink.push_edge(CurveDef::Nurbs(rh), [mv, v_ring[(j + 1) % m_loop]]));
+        e_spoke.push(sink.push_edge(
+            CurveDef::Nurbs(closure.spoke_curves[j].clone()),
+            [pc_vid, mv],
+        ));
     }
 
-    // Build the 2N corner patch faces.
-    let n_c_approx = arms
-        .iter()
-        .fold(Vector3::new(0.0, 0.0, 0.0), |acc, a| {
-            acc + a.dir_away * -1.0
-        })
-        .normalized()
-        .unwrap_or(Vector3::new(0.0, 0.0, 1.0));
+    // Build the 2N biquartic corner patch faces.
     let mut new_faces: Vec<Face> = Vec::with_capacity(m_loop + n);
     for j in 0..m_loop {
         let prev = (j + m_loop - 1) % m_loop;
-        let mut patch_nurbs = corner_patches[j].clone();
+        let mut patch_nurbs = closure.patches[j].clone();
         for side in [
             crate::nurbs_ops::SurfaceSide::LowU,
             crate::nurbs_ops::SurfaceSide::HighU,
@@ -449,14 +290,6 @@ pub(super) fn vertex_setback_blend(
         }
         let (pdu, pdv) = patch_nurbs.domain();
         let surf_def = SurfaceDef::Nurbs(Box::new(patch_nurbs));
-        let patch_normal = surf_def
-            .eval(0.5 * (pdu[0] + pdu[1]), 0.5 * (pdv[0] + pdv[1]))
-            .normal;
-        let patch_sense = if patch_normal.dot(n_c_approx) >= 0.0 {
-            Sense::Forward
-        } else {
-            Sense::Reversed
-        };
         let sref = sink.push_surface(surf_def);
         let coedges = vec![
             Coedge {
@@ -495,7 +328,7 @@ pub(super) fn vertex_setback_blend(
         new_faces.push(Face {
             id: sink.builder.id(),
             surface: sref,
-            sense: patch_sense,
+            sense: closure.senses[j],
             loops: vec![Loop {
                 coedges,
                 split: None,
@@ -506,7 +339,7 @@ pub(super) fn vertex_setback_blend(
         });
     }
 
-    // Build the N ribbon faces and rail / far-arc edges.
+    // Build the N ribbon faces, rails, and far-end arcs.
     let mut rail_left_edges: Vec<EntityId> = Vec::with_capacity(n);
     let mut rail_right_edges: Vec<EntityId> = Vec::with_capacity(n);
     let mut arc_far_edges: Vec<EntityId> = Vec::with_capacity(n);
@@ -527,32 +360,14 @@ pub(super) fn vertex_setback_blend(
         rail_left_edges.push(e_rl);
         rail_right_edges.push(e_rr);
 
-        let d0 = (arm.q_left - arm.c_stop).normalized().unwrap_or(arm.n_left);
-        let d2 = (arm.q_right - arm.c_stop)
-            .normalized()
-            .unwrap_or(arm.n_left);
-        let bis_stop = (d0 + d2).normalized().unwrap_or(d0);
-        let r_stop = arm.q_left.distance(arm.c_stop).max(tolerance.linear());
-        let mid_stop = arm.c_stop + bis_stop * (r_stop / arm.w_stop);
-        let k_stop = (2.0 * arm.w_stop) / 3.0;
-        let p1_stop = arm.q_left + (mid_stop - arm.q_left) * k_stop;
-        let p2_stop = arm.q_right + (mid_stop - arm.q_right) * k_stop;
-
-        let mid_far = arm.mid_far;
-        let k_far = (2.0 * arm.w_far) / 3.0;
-        let p1_far = arm.b_left + (mid_far - arm.b_left) * k_far;
-        let p2_far = arm.b_right + (mid_far - arm.b_right) * k_far;
+        let stop_bez = arm_stop_beziers[i];
+        let far_bez = cubic_arc_bezier(arm.b_left, arm.mid_far, arm.b_right, arm.w_far);
 
         let arc_far_curve = CurveDef::Nurbs(
-            cadio_model::NurbsCurve::new(
-                3,
-                vec![arm.b_left, p1_far, p2_far, arm.b_right],
-                vec![1.0; 4],
-                vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
-            )
-            .map_err(|_| KernelError::Degenerate {
-                what: "failed to build ribbon far arc",
-            })?,
+            cadio_model::NurbsCurve::new(3, far_bez.to_vec(), vec![1.0; 4], cubic_knots.clone())
+                .map_err(|_| KernelError::Degenerate {
+                    what: "failed to build ribbon far arc",
+                })?,
         );
         let e_af = sink.push_edge(arc_far_curve, [vl_far, vr_far]);
         arc_far_edges.push(e_af);
@@ -560,13 +375,10 @@ pub(super) fn vertex_setback_blend(
         let mut rib_nurbs = NurbsSurface::new(
             1,
             3,
-            vec![
-                vec![arm.q_left, p1_stop, p2_stop, arm.q_right],
-                vec![arm.b_left, p1_far, p2_far, arm.b_right],
-            ],
+            vec![stop_bez.to_vec(), far_bez.to_vec()],
             vec![vec![1.0; 4], vec![1.0; 4]],
             vec![0.0, 0.0, 1.0, 1.0],
-            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            cubic_knots.clone(),
         )
         .map_err(|_| KernelError::Degenerate {
             what: "failed to build setback ribbon surface",
@@ -585,7 +397,10 @@ pub(super) fn vertex_setback_blend(
         let (rdu, rdv) = rib_nurbs.domain();
         let rib_surf = SurfaceDef::Nurbs(Box::new(rib_nurbs));
         let rib_n_mid = rib_surf.eval(0.5, 0.5).normal;
-        let rib_sense = if rib_n_mid.dot(arm.n_left) >= 0.0 {
+        let desired_n = (arm.n_left + arm.n_right)
+            .normalized()
+            .unwrap_or(arm.n_left);
+        let rib_sense = if rib_n_mid.dot(desired_n) >= 0.0 {
             Sense::Forward
         } else {
             Sense::Reversed
@@ -647,50 +462,72 @@ pub(super) fn vertex_setback_blend(
         });
     }
 
-    // Shorten far edges touching `arm.far_v` on each face `f_i` so they start/end at `b_right[i]` / `b_left[(i+1)%N]`.
-    let mut far_edge_updates: BTreeMap<u64, (EntityId, EntityId)> = BTreeMap::new();
-    for i in 0..n {
-        let next = (i + 1) % n;
-        let f_id = ordered_faces[i];
-        let v_a = arms[i].far_v;
-        let v_b = arms[next].far_v;
-        let b_a = b_right_vids[i];
-        let b_b = b_left_vids[next];
-        if let Some(base_eid) = body
-            .edges
-            .iter()
-            .find(|e| {
-                !incident_set.contains(&e.id.value())
-                    && index.faces_of_edge(e.id).contains(&f_id)
-                    && ((e.vertices[0] == v_a && e.vertices[1] == v_b)
-                        || (e.vertices[0] == v_b && e.vertices[1] == v_a))
-            })
-            .map(|e| e.id)
-        {
-            let Some(e_orig) = body.edge(base_eid) else {
-                continue;
-            };
-            let (new_v0, new_v1) = if e_orig.vertices[0] == v_a {
-                (b_a, b_b)
-            } else {
-                (b_b, b_a)
-            };
-            let p0 = sink.point_of(new_v0).unwrap_or(arms[i].b_right);
-            let p1 = sink.point_of(new_v1).unwrap_or(arms[next].b_left);
-            if let Some(se) = sink.edges.iter_mut().find(|e| e.id == base_eid) {
-                se.vertices = [new_v0, new_v1];
-                let cref = CurveRef(sink.curves.len());
-                sink.curves.push(line_between(p0, p1));
-                se.curve = cref;
+    // Shorten far-end boundary edges touching any `arm.far_v` across ALL incident faces
+    // (works uniformly for triangular pyramid faces, 4-edge box faces, and L-shaped reflex faces!).
+    let mut far_vertex_moves: BTreeMap<u64, [Option<EntityId>; 2]> = BTreeMap::new();
+    let mut register_move = |eid: EntityId, old_v: EntityId, new_v: EntityId| {
+        if let Some(orig) = body.edge(eid) {
+            let entry = far_vertex_moves.entry(eid.value()).or_insert([None, None]);
+            if orig.vertices[0] == old_v {
+                entry[0] = Some(new_v);
             }
-            far_edge_updates.insert(base_eid.value(), (new_v0, new_v1));
+            if orig.vertices[1] == old_v {
+                entry[1] = Some(new_v);
+            }
+        }
+    };
+    for i in 0..n {
+        if let Some(eid) = arms[i].far_edge_left {
+            register_move(eid, arms[i].far_v, b_left_vids[i]);
+        }
+        if let Some(eid) = arms[i].far_edge_right {
+            register_move(eid, arms[i].far_v, b_right_vids[i]);
+        }
+    }
+    for (&eid_u64, &[mv0, mv1]) in &far_vertex_moves {
+        if let Some(pos) = sink.edges.iter().position(|e| e.id.value() == eid_u64) {
+            let v0 = mv0.unwrap_or(sink.edges[pos].vertices[0]);
+            let v1 = mv1.unwrap_or(sink.edges[pos].vertices[1]);
+            let p0 = sink.point_of(v0).ok_or(KernelError::Degenerate {
+                what: "shortened far edge missing start vertex",
+            })?;
+            let p1 = sink.point_of(v1).ok_or(KernelError::Degenerate {
+                what: "shortened far edge missing end vertex",
+            })?;
+            if p0.distance(p1) <= tolerance.linear() * 4.0 {
+                return Err(refuse(format!(
+                    "vertex setback at Vertex({}) collapsed far Edge({eid_u64}) to zero length",
+                    vertex.value()
+                )));
+            }
+            let cref = CurveRef(sink.curves.len());
+            sink.curves.push(line_between(p0, p1));
+            sink.edges[pos].vertices = [v0, v1];
+            sink.edges[pos].curve = cref;
+        }
+    }
+
+    // Refuse if any surviving non-updated edge still terminates at a retired `far_v` (far vertex valence > 3).
+    let retired_far_vs: BTreeSet<u64> = arms.iter().map(|a| a.far_v.value()).collect();
+    for e in &sink.edges {
+        if e.vertices
+            .iter()
+            .any(|v| retired_far_vs.contains(&v.value()))
+        {
+            return Err(refuse(format!(
+                "vertex setback at Vertex({}) encountered an unsupported >3-valent far vertex on Edge({})",
+                vertex.value(),
+                e.id.value()
+            )));
         }
     }
 
     // Rebuild faces in the body:
-    // - `ordered_faces[i]` replaces `edge_i` + `edge_{next}` with `rail_right[i]`, `e_left[2*i+1]`, `e_right[2*i+1]`, `rail_left[next]`
-    // - Other faces touching `far_v` splice `arc_far[i]` between `b_left[i]` and `b_right[i]`.
-    let face_to_idx: BTreeMap<u64, usize> = ordered_faces
+    // - `ordered_faces[i]` replaces `edge_i` + `edge_{next}` with
+    //   `rail_right[i] -> e_left[2*i+1] -> e_right[2*i+1] -> rail_left[next]`
+    // - Non-incident faces touching `far_v` splice `arc_far[i]` between `b_left[i]` and `b_right[i]`.
+    let face_to_idx: BTreeMap<u64, usize> = cycle
+        .ordered_faces
         .iter()
         .enumerate()
         .map(|(i, fid)| (fid.value(), i))
@@ -703,8 +540,8 @@ pub(super) fn vertex_setback_blend(
             if let Some(&i) = face_to_idx.get(&f.id.value()) {
                 corner_shell = s_idx;
                 let next = (i + 1) % n;
-                let e_curr = ordered_edges[i];
-                let e_next = ordered_edges[next];
+                let e_curr = cycle.ordered_edges[i];
+                let e_next = cycle.ordered_edges[next];
                 let mut f_new = f.clone();
                 for l in &mut f_new.loops {
                     let pos_curr = l.coedges.iter().position(|c| c.edge == e_curr);
@@ -835,5 +672,5 @@ pub(super) fn vertex_setback_blend(
         shell.extend(new_faces);
     }
 
-    finalize_blend_body(sink, occupants, &ordered_edges, tolerance)
+    finalize_blend_body(sink, occupants, &cycle.ordered_edges, tolerance)
 }

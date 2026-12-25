@@ -541,6 +541,88 @@ impl Part {
                     cadio_kernel::pcurve::fill_pcurves(&mut body);
                     body
                 }
+                FILLET_FACE_TO_FACE => {
+                    cadio_model::commands::validate_record(FILLET_FACE_TO_FACE, &feature.params)
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    let params: FilletFaceToFaceParams =
+                        serde_json::from_value(feature.params.clone()).map_err(|error| {
+                            self.refusal(
+                                "params",
+                                feature,
+                                format!("`{}`: {error}", feature.id.qualified()),
+                            )
+                        })?;
+                    let target = self.built_body(&built, feature, &params.id)?;
+                    let face_a = resolve_face_selector(target, params.face_a)
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    let face_b = resolve_face_selector(target, params.face_b)
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    let mut body = cadio_kernel::blend::fillet_face_to_face(
+                        target,
+                        face_a,
+                        face_b,
+                        params.radius,
+                        Tolerance::default(),
+                    )
+                    .map(|res| res.body)
+                    .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?;
+                    cadio_kernel::pcurve::fill_pcurves(&mut body);
+                    body
+                }
+                FILLET_VERTEX_SETBACK => {
+                    cadio_model::commands::validate_record(FILLET_VERTEX_SETBACK, &feature.params)
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    let params: FilletVertexSetbackParams =
+                        serde_json::from_value(feature.params.clone()).map_err(|error| {
+                            self.refusal(
+                                "params",
+                                feature,
+                                format!("`{}`: {error}", feature.id.qualified()),
+                            )
+                        })?;
+                    let target = self.built_body(&built, feature, &params.id)?;
+                    let vertex = resolve_vertex_selector(target, params.vertex)
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    let mut body = if params.edge_setbacks.is_empty() {
+                        cadio_kernel::blend::fillet_vertex_setback(
+                            target,
+                            vertex,
+                            params.radius,
+                            params.setback,
+                            Tolerance::default(),
+                        )
+                    } else {
+                        let mut specs = Vec::with_capacity(params.edge_setbacks.len());
+                        for spec in &params.edge_setbacks {
+                            let edge = resolve_single_edge(target, None, Some(spec.edge))
+                                .or_else(|_| {
+                                    usize::try_from(spec.edge)
+                                        .map_err(|_| format!("invalid edge selector {}", spec.edge))
+                                        .and_then(|idx| {
+                                            resolve_single_edge(target, Some(idx), None)
+                                        })
+                                })
+                                .map_err(|reason| {
+                                    self.refusal(&feature.command, feature, reason)
+                                })?;
+                            specs.push(cadio_kernel::blend::VertexEdgeSetback {
+                                edge,
+                                radius: spec.radius,
+                                setback: spec.setback,
+                            });
+                        }
+                        cadio_kernel::blend::fillet_vertex_setback_per_edge(
+                            target,
+                            vertex,
+                            &specs,
+                            Tolerance::default(),
+                        )
+                    }
+                    .map(|res| res.body)
+                    .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?;
+                    cadio_kernel::pcurve::fill_pcurves(&mut body);
+                    body
+                }
                 FILLET_VARIABLE => {
                     cadio_model::commands::validate_record(FILLET_VARIABLE, &feature.params)
                         .map_err(|reason| self.refusal(&feature.command, feature, reason))?;

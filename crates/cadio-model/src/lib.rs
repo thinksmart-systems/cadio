@@ -36,6 +36,7 @@ pub mod index;
 #[cfg(kani)]
 mod kani_proofs;
 
+pub use commands::SweepLaw;
 pub use curve::CurveDef;
 pub use custom_feature::{
     CustomFeatureInstance, CustomFeatureParam, CustomFeatureParamError, CustomFeatureParamKind,

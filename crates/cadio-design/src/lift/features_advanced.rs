@@ -297,6 +297,117 @@ pub(super) fn emit_advanced_feature(
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
             Ok(None)
         }
+        FILLET_FACE_TO_FACE => {
+            let p: FilletFaceToFaceParams = serde_json::from_value(record.params.clone())
+                .map_err(|e| format!("invalid {FILLET_FACE_TO_FACE} params: {e}"))?;
+            let target = strip_part_prefix(part_name, &p.id);
+            let start_line = w.current_line();
+            if p.name.is_none() {
+                w.push_str(&format!(
+                    "        .fillet_face_to_face({}, {}, {}, {}, ",
+                    rust_str(feature_id),
+                    rust_str(target),
+                    p.face_a,
+                    p.face_b,
+                ));
+                w.push_field(p.radius, record, record_index, "radius", "radius", bindings);
+                w.push_line(")");
+            } else {
+                imports.cmd_imports.insert("Command");
+                imports.cmd_imports.insert("FilletFaceToFaceParams");
+                w.push_str(&format!(
+                    "        .feature({}, Command::FilletFaceToFace(FilletFaceToFaceParams {{ id: {}.to_owned(), face_a: {}, face_b: {}, radius: ",
+                    rust_str(feature_id),
+                    rust_str(&p.id),
+                    p.face_a,
+                    p.face_b,
+                ));
+                w.push_field(p.radius, record, record_index, "radius", "radius", bindings);
+                w.push_line(&format!(
+                    ", name: {} }}))",
+                    opt_str_owned(p.name.as_deref())
+                ));
+                w.push_line("        .expect(\"valid unique feature id\")");
+            }
+            let end_line = w.current_line() - 1;
+            w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
+            Ok(None)
+        }
+        FILLET_VERTEX_SETBACK => {
+            let p: FilletVertexSetbackParams = serde_json::from_value(record.params.clone())
+                .map_err(|e| format!("invalid {FILLET_VERTEX_SETBACK} params: {e}"))?;
+            let target = strip_part_prefix(part_name, &p.id);
+            let start_line = w.current_line();
+            if p.name.is_none() && p.edge_setbacks.is_empty() {
+                w.push_str(&format!(
+                    "        .fillet_vertex_setback({}, {}, {}, ",
+                    rust_str(feature_id),
+                    rust_str(target),
+                    p.vertex,
+                ));
+                w.push_field(p.radius, record, record_index, "radius", "radius", bindings);
+                w.push_str(", ");
+                w.push_field(
+                    p.setback,
+                    record,
+                    record_index,
+                    "setback",
+                    "setback",
+                    bindings,
+                );
+                w.push_line(")");
+            } else if p.name.is_none() {
+                imports.vertex_edge_setback_param = true;
+                let items = p
+                    .edge_setbacks
+                    .iter()
+                    .map(format_vertex_edge_setback)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                w.push_line(&format!(
+                    "        .fillet_vertex_setback_per_edge({}, {}, {}, [{items}])",
+                    rust_str(feature_id),
+                    rust_str(target),
+                    p.vertex,
+                ));
+            } else {
+                imports.cmd_imports.insert("Command");
+                imports.cmd_imports.insert("FilletVertexSetbackParams");
+                if !p.edge_setbacks.is_empty() {
+                    imports.vertex_edge_setback_param = true;
+                }
+                let items = p
+                    .edge_setbacks
+                    .iter()
+                    .map(format_vertex_edge_setback)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                w.push_str(&format!(
+                    "        .feature({}, Command::FilletVertexSetback(FilletVertexSetbackParams {{ id: {}.to_owned(), vertex: {}, radius: ",
+                    rust_str(feature_id),
+                    rust_str(&p.id),
+                    p.vertex,
+                ));
+                w.push_field(p.radius, record, record_index, "radius", "radius", bindings);
+                w.push_str(", setback: ");
+                w.push_field(
+                    p.setback,
+                    record,
+                    record_index,
+                    "setback",
+                    "setback",
+                    bindings,
+                );
+                w.push_line(&format!(
+                    ", edge_setbacks: vec![{items}], name: {} }}))",
+                    opt_str_owned(p.name.as_deref())
+                ));
+                w.push_line("        .expect(\"valid unique feature id\")");
+            }
+            let end_line = w.current_line() - 1;
+            w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
+            Ok(None)
+        }
         PARTITION => {
             let p: PartitionParams = serde_json::from_value(record.params.clone())
                 .map_err(|e| format!("invalid {PARTITION} params: {e}"))?;
@@ -348,6 +459,8 @@ pub(super) fn emit_advanced_feature(
                 && matches!(p.path, Some(SweepPath::Text(_) | SweepPath::Points(_)))
                 && p.twist_degrees.is_none()
                 && p.twist_radians.is_none()
+                && p.twist_law.is_none()
+                && p.scale_law.is_none()
                 && (p.end_scale - 1.0).abs() <= f64::EPSILON
                 && p.plane.is_none()
                 && p.unit.is_none()
@@ -358,7 +471,7 @@ pub(super) fn emit_advanced_feature(
                     "`{SWEEP}` legacy `on`/`path` sweep has no typed constructor"
                 ));
             }
-            if p.source.is_some() {
+            if p.source.is_some() && p.profile.is_none() && p.on.is_none() {
                 return Err(format!(
                     "`{SWEEP}` with embedded `source` recipe has no typed constructor"
                 ));
@@ -379,6 +492,8 @@ pub(super) fn emit_advanced_feature(
                 let profile_target = strip_part_prefix(part_name, profile);
                 let has_options = p.twist_degrees.is_some()
                     || p.twist_radians.is_some()
+                    || p.twist_law.is_some()
+                    || p.scale_law.is_some()
                     || (p.end_scale - 1.0).abs() > 1e-12
                     || bindings.has(&record.id, "end_scale");
                 if has_options {
@@ -454,6 +569,14 @@ pub(super) fn emit_advanced_feature(
                             bindings,
                         );
                         w.push_str(")");
+                    }
+                    if let Some(law) = &p.twist_law {
+                        imports.sweep_law = true;
+                        w.push_str(&format!(".twist_law({})", format_sweep_law(law)));
+                    }
+                    if let Some(law) = &p.scale_law {
+                        imports.sweep_law = true;
+                        w.push_str(&format!(".scale_law({})", format_sweep_law(law)));
                     }
                 }
                 w.push_line(")");
@@ -559,8 +682,24 @@ pub(super) fn emit_advanced_feature(
                     "end_scale",
                     bindings,
                 );
+                w.push_str(", twist_law: ");
+                match &p.twist_law {
+                    None => w.push_str("None"),
+                    Some(law) => {
+                        imports.sweep_law = true;
+                        w.push_str(&format!("Some({})", format_sweep_law(law)));
+                    }
+                }
+                w.push_str(", scale_law: ");
+                match &p.scale_law {
+                    None => w.push_str("None"),
+                    Some(law) => {
+                        imports.sweep_law = true;
+                        w.push_str(&format!("Some({})", format_sweep_law(law)));
+                    }
+                }
                 w.push_line(&format!(
-                    ", name: {}, unit: {} }}))",
+                    ", inner_radius: None, name: {}, unit: {} }}))",
                     opt_str_owned(p.name.as_deref()),
                     opt_str_owned(p.unit.as_deref()),
                 ));

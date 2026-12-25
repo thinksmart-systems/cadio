@@ -400,6 +400,25 @@ impl EvalCtx<'_> {
         span: Span,
     ) -> Result<Value, DslEvalError> {
         check_arity(method, args, 1, span, self.source)?;
+        match method {
+            "twist_law" => {
+                opts.twist_law = Some(expect_sweep_law(
+                    &args[0],
+                    arg_exprs[0].span(),
+                    self.source,
+                )?);
+                return Ok(Value::SweepOptions(opts));
+            }
+            "scale_law" => {
+                opts.scale_law = Some(expect_sweep_law(
+                    &args[0],
+                    arg_exprs[0].span(),
+                    self.source,
+                )?);
+                return Ok(Value::SweepOptions(opts));
+            }
+            _ => {}
+        }
         let val = expect_scalar(&args[0], arg_exprs[0].span(), self.source)?;
         match method {
             "twist_degrees" => {

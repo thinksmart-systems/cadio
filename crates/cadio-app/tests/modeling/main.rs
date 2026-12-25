@@ -50,6 +50,7 @@ mod wave25_solvers_and_drawing_ui;
 mod wave27_kernel_wiring;
 mod wave28_kernel_wiring;
 mod wave29_tnp_and_kinematics;
+mod wave2b_blends_and_sweep_laws;
 mod wave30_partition_and_kinematics;
 mod wave31_tnp_reattach;
 mod wave34_signature_anchors;

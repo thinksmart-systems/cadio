@@ -90,6 +90,10 @@ pub const HEAL: &str = "doc.heal";
 pub const EXTRUDE_TO_LIMIT: &str = "doc.extrude_to_limit";
 /// A constant-radius fillet tangent to two side faces while removing an intermediate face.
 pub const FILLET_TRITANGENT: &str = "doc.fillet_tritangent";
+/// A constant-radius rolling-ball fillet between two analytic or free-form faces.
+pub const FILLET_FACE_TO_FACE: &str = "doc.fillet_face_to_face";
+/// A mixed-valence `N >= 3` vertex setback corner blend with uniform or per-edge setbacks.
+pub const FILLET_VERTEX_SETBACK: &str = "doc.fillet_vertex_setback";
 /// Concatenate multiple NURBS surface patches along `u` with `G1` or `G2` continuity.
 pub const CONCATENATE_SURFACES: &str = "doc.concatenate_surfaces";
 /// Fill an N-sided boundary loop with `G1` NURBS Coons/Gregory patches.
@@ -140,6 +144,7 @@ mod direct;
 mod drawing;
 mod features;
 mod sheet_metal;
+pub mod sweep_law;
 mod validation;
 mod weldment;
 
@@ -149,10 +154,10 @@ pub use assembly::{
 };
 pub use direct::{
     ConcatenateSurfacesParams, DefeatureMode, DefeatureParams, DeleteFacesParams,
-    ExtrudeToLimitParams, FillNSidedParams, FilletTritangentParams, HealParams, LimitKind,
-    MoveFacesParams, NurbsCurveSpec, NurbsSurfaceSpec, OffsetFacesParams, PartitionKeepMode,
-    PartitionParams, ReplaceFaceParams, ReplaceSurface, default_min_edge_length,
-    default_sew_tolerance,
+    ExtrudeToLimitParams, FillNSidedParams, FilletFaceToFaceParams, FilletTritangentParams,
+    FilletVertexSetbackParams, HealParams, LimitKind, MoveFacesParams, NurbsCurveSpec,
+    NurbsSurfaceSpec, OffsetFacesParams, PartitionKeepMode, PartitionParams, ReplaceFaceParams,
+    ReplaceSurface, VertexEdgeSetbackParam, default_min_edge_length, default_sew_tolerance,
 };
 pub use drawing::{
     AddDrawingAnnotationParams, AddDrawingBalloonsParams, AddDrawingBreakParams,
@@ -171,6 +176,7 @@ pub use sheet_metal::{
     ExportFlatPatternDxfParams, ObserveSheetMetalParams, SheetBaseFlangeParams,
     SheetCornerReliefParams, SheetEdgeFlangeParams,
 };
+pub use sweep_law::{CubicSplinePieces, SweepLaw};
 pub use validation::{
     PLANES, boolean_word, dimension_kind, plane, validate_assembly, validate_partition,
     validate_record,
@@ -178,9 +184,10 @@ pub use validation::{
 use validation::{
     validate_angle_tolerance, validate_chamfer, validate_concatenate_surfaces, validate_datum_axis,
     validate_datum_plane, validate_defeature, validate_delete_faces, validate_draft,
-    validate_extrude_to_limit, validate_fill_n_sided, validate_fillet_tritangent,
-    validate_fillet_variable, validate_heal, validate_loft, validate_move_faces,
-    validate_offset_faces, validate_replace_face, validate_sweep,
+    validate_extrude_to_limit, validate_fill_n_sided, validate_fillet_face_to_face,
+    validate_fillet_tritangent, validate_fillet_variable, validate_fillet_vertex_setback,
+    validate_heal, validate_loft, validate_move_faces, validate_offset_faces,
+    validate_replace_face, validate_sweep,
 };
 pub use weldment::{
     CopeMemberParams, TrimMemberKind, TrimMemberParams, WeldMemberParams, validate_weld_callout,
@@ -511,6 +518,10 @@ pub enum Command {
     ExtrudeToLimit(ExtrudeToLimitParams),
     /// A constant-radius fillet tangent to two side faces while removing an intermediate face.
     FilletTritangent(FilletTritangentParams),
+    /// A constant-radius rolling-ball fillet between two faces.
+    FilletFaceToFace(FilletFaceToFaceParams),
+    /// A mixed-valence `N >= 3` vertex setback corner blend.
+    FilletVertexSetback(FilletVertexSetbackParams),
     /// Concatenate multiple NURBS surface patches along `u` with `G1` or `G2` continuity.
     ConcatenateSurfaces(ConcatenateSurfacesParams),
     /// Fill an N-sided boundary loop with `G1` NURBS Coons/Gregory patches.
@@ -545,6 +556,8 @@ impl Command {
             Command::Heal(_) => HEAL,
             Command::ExtrudeToLimit(_) => EXTRUDE_TO_LIMIT,
             Command::FilletTritangent(_) => FILLET_TRITANGENT,
+            Command::FilletFaceToFace(_) => FILLET_FACE_TO_FACE,
+            Command::FilletVertexSetback(_) => FILLET_VERTEX_SETBACK,
             Command::ConcatenateSurfaces(_) => CONCATENATE_SURFACES,
             Command::FillNSided(_) => FILL_N_SIDED,
             Command::Partition(_) => PARTITION,
@@ -566,6 +579,8 @@ impl Command {
             Command::Defeature(params) => Some(params.id.clone()),
             Command::Heal(params) => Some(params.id.clone()),
             Command::FilletTritangent(params) => Some(params.id.clone()),
+            Command::FilletFaceToFace(params) => Some(params.id.clone()),
+            Command::FilletVertexSetback(params) => Some(params.id.clone()),
             _ => None,
         }
     }
@@ -595,6 +610,8 @@ impl Command {
             Command::Heal(params) => serde_json::to_value(params),
             Command::ExtrudeToLimit(params) => serde_json::to_value(params),
             Command::FilletTritangent(params) => serde_json::to_value(params),
+            Command::FilletFaceToFace(params) => serde_json::to_value(params),
+            Command::FilletVertexSetback(params) => serde_json::to_value(params),
             Command::ConcatenateSurfaces(params) => serde_json::to_value(params),
             Command::FillNSided(params) => serde_json::to_value(params),
             Command::Partition(params) => serde_json::to_value(params),
@@ -743,6 +760,8 @@ pub fn validate(command: &Command) -> Result<(), String> {
         Command::Heal(params) => validate_heal(params),
         Command::ExtrudeToLimit(params) => validate_extrude_to_limit(params),
         Command::FilletTritangent(params) => validate_fillet_tritangent(params),
+        Command::FilletFaceToFace(params) => validate_fillet_face_to_face(params),
+        Command::FilletVertexSetback(params) => validate_fillet_vertex_setback(params),
         Command::ConcatenateSurfaces(params) => validate_concatenate_surfaces(params),
         Command::FillNSided(params) => validate_fill_n_sided(params),
         Command::Partition(params) => validate_partition(params),

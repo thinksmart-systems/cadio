@@ -242,6 +242,54 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: false,
         },
         ContractSpec {
+            id: "doc.fillet_face_to_face",
+            seed: ExtrudedBox,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "face_a": c.top_face_id,
+                    "face_b": c.pos_x_face_id,
+                    "radius": 1.0
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "face_a": c.neg_y_face_id,
+                    "face_b": c.pos_y_face_id,
+                    "radius": 1.0
+                })
+            },
+            expect_result_keys: &["id", "faces", "volume"],
+            result_check: Some(|r| r["faces"].as_u64().unwrap_or(0) > 6),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.fillet_vertex_setback",
+            seed: ExtrudedBox,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "vertex": 0,
+                    "radius": 1.0,
+                    "setback": 2.0
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "vertex": 0,
+                    "radius": 2.0,
+                    "setback": 1.5
+                })
+            },
+            expect_result_keys: &["id", "faces", "volume"],
+            result_check: Some(|r| r["faces"].as_u64().unwrap_or(0) > 6),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
             id: "doc.draft",
             seed: ExtrudedBox,
             undo: DocUndo,

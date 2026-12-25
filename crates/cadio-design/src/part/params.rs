@@ -2,7 +2,7 @@
 
 use cadio_model::commands::{
     DefeatureMode, DirectionRef, ExplicitPlane, LimitKind, LoftSectionSpec, PlaneRef, ProfileArc,
-    SweepCurve, SweepPath,
+    SweepCurve, SweepLaw, SweepPath,
 };
 use serde_json::{Value, json};
 
@@ -263,13 +263,17 @@ impl SetConstraintsParams {
     }
 }
 
-/// Twist and end-scale options for [`Part::sweep_with`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Twist and cross-section scale options for [`Part::sweep_with`].
+#[derive(Clone, Debug, PartialEq)]
 pub struct SweepOptions {
     /// Total profile twist along the spine, in radians.
     pub twist_radians: f64,
     /// Scale factor at the end of the spine (`1.0` keeps constant size).
     pub end_scale: f64,
+    /// Optional continuous twist law `theta(s)` in radians over normalized spine arc length `s in [0, 1]`.
+    pub twist_law: Option<SweepLaw>,
+    /// Optional continuous strictly-positive scale law `sigma(s)` over `s in [0, 1]`.
+    pub scale_law: Option<SweepLaw>,
 }
 
 impl Default for SweepOptions {
@@ -277,6 +281,8 @@ impl Default for SweepOptions {
         Self {
             twist_radians: 0.0,
             end_scale: 1.0,
+            twist_law: None,
+            scale_law: None,
         }
     }
 }
@@ -302,6 +308,18 @@ impl SweepOptions {
     /// Set the scale factor at the end of the spine (`> 0.0`).
     pub fn end_scale(mut self, scale: f64) -> Self {
         self.end_scale = scale;
+        self
+    }
+
+    /// Set a continuous twist law `theta(s)` in radians over `s in [0, 1]`.
+    pub fn twist_law(mut self, law: SweepLaw) -> Self {
+        self.twist_law = Some(law);
+        self
+    }
+
+    /// Set a continuous strictly-positive cross-section scale law `sigma(s)` over `s in [0, 1]`.
+    pub fn scale_law(mut self, law: SweepLaw) -> Self {
+        self.scale_law = Some(law);
         self
     }
 }

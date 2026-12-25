@@ -16,13 +16,14 @@ use cadio_model::commands::{
     BOOLEAN, BlendContinuityMode, BooleanParams, CHAMFER, CREATE_BODY, CREATE_PROFILE, CUT,
     ChamferParams, CreateBodyParams, CreateProfileParams, CutBodiesParams, DATUM_AXIS, DATUM_PLANE,
     DEFEATURE, DELETE_FACES, DIMENSION, DRAFT, DatumAxisParams, DatumPlaneParams, DefeatureMode,
-    DefeatureParams, DeleteFacesParams, DimensionParams, DirectionRef, FILLET, FILLET_VARIABLE,
-    FIT, FilletParams, FilletRadiusLaw, FilletVariableParams, FitParams, HEAL, HealParams, LOFT,
-    LoftParams, MATE, MIRROR, MOVE_FACES, MateParams, MirrorParams, MoveFacesParams, OCCURRENCE,
-    OFFSET_FACES, OccurrenceParams, OffsetFacesParams, PARTITION, PATTERN_CIRCULAR, PATTERN_LINEAR,
-    PartitionKeepMode, PartitionParams, PatternCircularParams, PatternLinearParams, PlaneRef,
-    REPLACE_FACE, ReplaceFaceParams, ReplaceSurface, SHELL, SWEEP, SweepCurve, SweepParams,
-    SweepPath, boolean_word,
+    DefeatureParams, DeleteFacesParams, DimensionParams, DirectionRef, FILLET, FILLET_FACE_TO_FACE,
+    FILLET_VARIABLE, FILLET_VERTEX_SETBACK, FIT, FilletFaceToFaceParams, FilletParams,
+    FilletRadiusLaw, FilletVariableParams, FilletVertexSetbackParams, FitParams, HEAL, HealParams,
+    LOFT, LoftParams, MATE, MIRROR, MOVE_FACES, MateParams, MirrorParams, MoveFacesParams,
+    OCCURRENCE, OFFSET_FACES, OccurrenceParams, OffsetFacesParams, PARTITION, PATTERN_CIRCULAR,
+    PATTERN_LINEAR, PartitionKeepMode, PartitionParams, PatternCircularParams, PatternLinearParams,
+    PlaneRef, REPLACE_FACE, ReplaceFaceParams, ReplaceSurface, SHELL, SWEEP, SweepCurve, SweepLaw,
+    SweepParams, SweepPath, VertexEdgeSetbackParam, boolean_word,
 };
 use cadio_model::{Document, MateKind, Record, Sense, TopologyAnchor};
 
@@ -135,7 +136,9 @@ struct UsedImports {
     mate: bool,
     loft_section: bool,
     sweep_options: bool,
+    sweep_law: bool,
     sweep_curve: bool,
+    vertex_edge_setback_param: bool,
     plane_ref: bool,
     direction_ref: bool,
     explicit_plane: bool,
@@ -317,8 +320,14 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     if imports.sweep_curve {
         design_imports.push("SweepCurve");
     }
+    if imports.sweep_law {
+        design_imports.push("SweepLaw");
+    }
     if imports.sweep_options {
         design_imports.push("SweepOptions");
+    }
+    if imports.vertex_edge_setback_param {
+        design_imports.push("VertexEdgeSetbackParam");
     }
     if imports.mate {
         design_imports.push("TopologyAnchor");
