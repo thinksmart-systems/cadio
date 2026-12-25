@@ -239,6 +239,31 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
             return relief.validate();
         }
+        CREATE_SKETCH_3D => {
+            let sk: CreateSketch3DParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return sk.validate();
+        }
+        SKETCH3D_ADD_LINE => {
+            let line: Sketch3DAddLineParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return line.validate();
+        }
+        SKETCH3D_ADD_ARC => {
+            let arc: Sketch3DAddArcParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return arc.validate();
+        }
+        SKETCH3D_ADD_SPLINE => {
+            let spline: Sketch3DAddSplineParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return spline.validate();
+        }
+        SKETCH3D_CONSTRAIN => {
+            let c: Sketch3DConstrainParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return c.validate();
+        }
         SHELL => {
             let shell: ShellParams =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
@@ -793,8 +818,13 @@ pub(super) fn validate_sweep(params: &SweepParams) -> Result<(), String> {
             "a sweep names the profile or outline it carries, and this one names none".to_owned(),
         );
     }
-    if params.path.is_none() && params.spine.is_none() {
-        return Err("a sweep needs a `path` or `spine` curve".to_owned());
+    if params.path.is_none() && params.spine.is_none() && params.spine_sketch_3d.is_none() {
+        return Err("a sweep needs a `path`, `spine`, or `spine_sketch_3d`".to_owned());
+    }
+    if let Some(sk_id) = params.spine_sketch_3d.as_deref()
+        && sk_id.trim().is_empty()
+    {
+        return Err("sweep `spine_sketch_3d` reference must not be empty".to_owned());
     }
     if let Some(path) = &params.path {
         match path {

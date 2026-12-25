@@ -527,6 +527,7 @@ impl Part {
         params: &SweepParams,
         profiles: &BTreeMap<String, (Profile, cadio_model::Plane)>,
         datum_planes: &BTreeMap<String, cadio_model::Plane>,
+        sketches_3d: &BTreeMap<String, cadio_model::Sketch3D>,
     ) -> Result<Body, crate::rules::Refusal> {
         let (profile, default_plane) = if let Some(source) = &params.source {
             profile_from_recipe(&source.command, &source.params, datum_planes, &self.name)
@@ -610,6 +611,25 @@ impl Part {
                 .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))
             }
         };
+
+        if let Some(sk_id) = &params.spine_sketch_3d {
+            let sketch = sketches_3d
+                .get(&self.resolve(sk_id))
+                .or_else(|| sketches_3d.get(sk_id))
+                .ok_or_else(|| {
+                    self.refusal(
+                        &feature.command,
+                        feature,
+                        format!("unknown 3D sketch `{sk_id}` referenced by sweep"),
+                    )
+                })?;
+            let spine =
+                cadio_kernel::sketch3d_wire::lower_sketch3d_spine(sketch, Tolerance::default())
+                    .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?;
+            let curve = scale_curve_def(&spine.composite, scale)
+                .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+            return sweep_curve(&curve);
+        }
 
         if let Some(spine) = &params.spine {
             let curve = spine

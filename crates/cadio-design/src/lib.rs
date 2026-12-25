@@ -33,6 +33,7 @@ pub mod rules;
 pub mod selector;
 pub mod sheet_metal;
 pub mod sketch;
+pub mod sketch3d;
 pub mod source;
 pub mod standard;
 pub mod stdlib;
@@ -55,8 +56,8 @@ pub use cadio_model::commands::{
 };
 pub use cadio_model::commands::{SweepLaw, VertexEdgeSetbackParam};
 pub use cadio_model::{
-    AssemblyMate, CamProfile, CamSegment, EdgeSelector, FaceSelector, MateDofKind, MateError,
-    MateKind, SolvedMateTree, SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind,
+    AssemblyMate, Axis3D, CamProfile, CamSegment, EdgeSelector, FaceSelector, MateDofKind,
+    MateError, MateKind, SolvedMateTree, SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind,
     WeldStandard,
 };
 pub use config::{
@@ -105,6 +106,7 @@ pub use sketch::{
     ArcTarget, ConstraintBuilder, ConstraintKind, ExtrudedSketch, IntoMm, Plane, Sketch,
     SketchConstraint,
 };
+pub use sketch3d::{Sketch3D, Sketch3DDesignError, Sketch3DEntityOp, Sketch3DRef};
 pub use source::{
     EditError, SourcePlacement, SourceStatement, append_feature, features, literal_ranges, locate,
     locate_statements, remove_feature, rename_identity, replace_literal, replace_literal_at,
@@ -138,6 +140,7 @@ pub mod prelude {
         SheetMetalError,
     };
     pub use crate::sketch::{IntoMm, Plane, Sketch};
+    pub use crate::sketch3d::{Sketch3D, Sketch3DDesignError, Sketch3DRef};
     pub use crate::unit::{
         Angle, AngleExt, IntoDeg, Length, LengthExt, centimetres, deg, inches, metres, mm, rad,
     };
@@ -145,7 +148,8 @@ pub mod prelude {
     pub use cadio_exchange::ProfileImportReport;
     pub use cadio_model::commands::SweepCurve;
     pub use cadio_model::{
-        CamProfile, CamSegment, MateKind, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,
+        Axis3D, CamProfile, CamSegment, MateKind, TopologyAnchor, WeldCallout, WeldKind,
+        WeldStandard,
     };
 }
 
@@ -229,6 +233,11 @@ pub(crate) fn definition_of_part(part: &Part) -> Option<String> {
                 cadio_model::commands::DIMENSION
                     | cadio_model::commands::DATUM_PLANE
                     | cadio_model::commands::DATUM_AXIS
+                    | cadio_model::commands::CREATE_SKETCH_3D
+                    | cadio_model::commands::SKETCH3D_ADD_LINE
+                    | cadio_model::commands::SKETCH3D_ADD_ARC
+                    | cadio_model::commands::SKETCH3D_ADD_SPLINE
+                    | cadio_model::commands::SKETCH3D_CONSTRAIN
                     | SET_CONSTRAINTS
                     | SET_HIDDEN
             )

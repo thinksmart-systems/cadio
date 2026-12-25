@@ -219,6 +219,26 @@ impl PartBuilder {
         BodyRef::new(id)
     }
 
+    /// Add a constrained 3D sketch (`Sketch3D`) usable as a sweep or tube spine.
+    #[track_caller]
+    pub fn sketch_3d(&mut self, id: &str, sketch: crate::Sketch3D) -> crate::Sketch3DRef {
+        self.update(|p| p.sketch_3d(id, sketch));
+        crate::Sketch3DRef::new(id)
+    }
+
+    /// Sweep a hollow circular tube (`outer_radius`, `inner_radius`) along `spine`.
+    #[track_caller]
+    pub fn sweep_hollow_tube(
+        &mut self,
+        id: &str,
+        outer_radius: impl IntoMm,
+        inner_radius: impl IntoMm,
+        spine: impl IntoSweepPath,
+    ) -> BodyRef {
+        self.update(|p| p.sweep_hollow_tube(id, outer_radius, inner_radius, spine));
+        BodyRef::new(id)
+    }
+
     /// Sweep `profile` along `spine` (`doc.sweep`).
     #[track_caller]
     pub fn sweep(

@@ -40,6 +40,7 @@ mod pbr_table;
 mod pipeline;
 mod presentation;
 mod render;
+mod sketch3d_overlay;
 mod stress_heatmap;
 mod studio;
 mod transmission;
@@ -325,6 +326,7 @@ pub struct Renderer {
     ghost_preview: wgpu::RenderPipeline,
     stress_heatmap: wgpu::RenderPipeline,
     curvature_comb: wgpu::RenderPipeline,
+    sketch3d_overlay: wgpu::RenderPipeline,
     zebra: zebra::ZebraPass,
     edges: wgpu::RenderPipeline,
     highlight_faces: wgpu::RenderPipeline,
@@ -358,6 +360,7 @@ pub struct Renderer {
     ghost_preview_buf: std::cell::RefCell<ghost_preview::GhostPreviewBuffers>,
     stress_heatmap_buf: std::cell::RefCell<stress_heatmap::StressHeatmapBuffers>,
     curvature_comb_buf: std::cell::RefCell<curvature_comb::CurvatureCombBuffers>,
+    sketch3d_overlay_buf: std::cell::RefCell<sketch3d_overlay::Sketch3DOverlayBuffers>,
     section_cap_buffer: wgpu::Buffer,
     pick_cache: std::cell::RefCell<Option<PickCache>>,
     pick_readback: std::cell::RefCell<Option<wgpu::Buffer>>,

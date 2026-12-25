@@ -577,6 +577,9 @@ pub struct SweepParams {
     /// Explicit 3D spine curve (`SweepCurve`), when `path` is omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spine: Option<Box<SweepCurve>>,
+    /// Feature ID of a solved `Sketch3D` providing the 3D sweep spine chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spine_sketch_3d: Option<String>,
     /// Optional plane or datum plane name for interpreting 2D paths or profiles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plane: Option<PlaneRef>,
@@ -616,6 +619,7 @@ impl Default for SweepParams {
             source: None,
             path: None,
             spine: None,
+            spine_sketch_3d: None,
             plane: None,
             twist_degrees: None,
             twist_radians: None,

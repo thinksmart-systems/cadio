@@ -306,6 +306,16 @@ pub(in crate::session) fn build_sweep_standalone(
     datum_axes: &BTreeMap<String, ([f64; 3], [f64; 3])>,
     unavailable_datums: &BTreeMap<String, bool>,
 ) -> Result<Body, String> {
+    build_sweep_standalone_with_spine(params, None, datum_planes, datum_axes, unavailable_datums)
+}
+
+pub(in crate::session) fn build_sweep_standalone_with_spine(
+    params: &SweepParams,
+    resolved_spine: Option<&cadio_model::CurveDef>,
+    datum_planes: &super::DatumPlanes<'_>,
+    datum_axes: &BTreeMap<String, ([f64; 3], [f64; 3])>,
+    unavailable_datums: &BTreeMap<String, bool>,
+) -> Result<Body, String> {
     let source = params
         .source
         .as_ref()
@@ -338,13 +348,14 @@ pub(in crate::session) fn build_sweep_standalone(
         )?,
         None => default_plane,
     };
-    execute_sweep(&profile, &plane, params, scale)
+    execute_sweep(&profile, &plane, params, resolved_spine, scale)
 }
 
 fn execute_sweep(
     profile: &Profile,
     plane: &Plane,
     params: &SweepParams,
+    resolved_spine: Option<&cadio_model::CurveDef>,
     scale: f64,
 ) -> Result<Body, String> {
     let twist_radians = params
@@ -382,11 +393,23 @@ fn execute_sweep(
         }
     };
 
+    if let Some(curve) = resolved_spine {
+        let scaled = scale_curve_def(curve, scale)?;
+        return sweep_curve(&scaled);
+    }
+
     if let Some(spine) = &params.spine {
         let curve = spine
             .to_curve_def()
             .and_then(|c| scale_curve_def(&c, scale))?;
         return sweep_curve(&curve);
+    }
+
+    if params.spine_sketch_3d.is_some() {
+        return Err(
+            "sweep referencing `spine_sketch_3d` requires an active session to resolve the 3D sketch"
+                .to_owned(),
+        );
     }
 
     let path = params
@@ -611,7 +634,18 @@ impl Session {
             Some(plane_ref) => self.resolve_plane_ref(plane_ref, normalized.unit.as_deref())?,
             None => default_plane,
         };
-        let body = execute_sweep(&profile, &plane, &normalized, scale)?;
+        let resolved_spine = normalized
+            .spine_sketch_3d
+            .as_deref()
+            .map(|sketch_id| self.lower_sketch3d_spine_curve(sketch_id))
+            .transpose()?;
+        let body = execute_sweep(
+            &profile,
+            &plane,
+            &normalized,
+            resolved_spine.as_ref(),
+            scale,
+        )?;
 
         let mut persisted = normalized.clone();
         if persisted.source.is_none() {
@@ -622,6 +656,7 @@ impl Session {
             serde_json::to_value(&persisted).map_err(|e| e.to_string())?,
         );
         let is_3d_curve = persisted.spine.is_some()
+            || persisted.spine_sketch_3d.is_some()
             || matches!(
                 persisted.path,
                 Some(SweepPath::Curve(_)) | Some(SweepPath::Points(_))

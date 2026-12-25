@@ -932,6 +932,10 @@ impl EvalCtx<'_> {
                 self.eval_draft_selected(tp, args, arg_exprs, line, span)
             }
             "sweep" | "sweep_with" => self.eval_sweep(tp, method, args, arg_exprs, line, span),
+            "sweep_hollow_tube" => {
+                self.eval_part_sweep_hollow_tube(tp, args, arg_exprs, line, span)
+            }
+            "sketch_3d" => self.eval_part_sketch3d(tp, args, arg_exprs, line, span),
             "loft" | "loft_named" => {
                 let (id, name_opt, sections_idx) = if method == "loft" {
                     check_arity(method, args, 2, span, self.source)?;

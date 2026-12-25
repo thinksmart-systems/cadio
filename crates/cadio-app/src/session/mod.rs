@@ -56,6 +56,7 @@ pub(crate) mod projection;
 pub mod rebuild;
 pub mod rebuild_cache;
 pub mod sheet_metal;
+pub mod sketch3d;
 pub mod sketch_constraints;
 mod stress_overlay;
 mod surface_diagnostics;
@@ -80,6 +81,7 @@ pub use rebuild::{
     RebuildProgress, RebuildScheduler, RebuildSink, replay_document_cancellable,
 };
 use selection::apply_radial_explode;
+pub use sketch3d::*;
 pub use snapshot::*;
 pub use stress_overlay::{StressHeatmapOverlay, StressHeatmapVertex};
 pub use surface_diagnostics::{
@@ -880,6 +882,7 @@ struct Document {
     weld_butt_ends: std::collections::BTreeMap<String, (bool, bool)>,
     /// Persisted sheet metal flange/bend graphs keyed by feature ID (part of undo snapshots).
     sheet_metals: std::collections::BTreeMap<String, cadio_model::SheetMetalModel>,
+    sketches_3d: std::collections::BTreeMap<String, cadio_model::Sketch3D>,
 }
 
 impl Default for Document {
@@ -914,6 +917,7 @@ impl Default for Document {
             weld_callouts: Vec::new(),
             weld_butt_ends: std::collections::BTreeMap::new(),
             sheet_metals: std::collections::BTreeMap::new(),
+            sketches_3d: std::collections::BTreeMap::new(),
         }
     }
 }

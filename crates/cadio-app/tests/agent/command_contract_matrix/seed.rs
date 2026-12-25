@@ -399,6 +399,18 @@ pub fn plate() -> Part {
                 }),
             );
         }
+        SeedKind::WithSketch3D => {
+            let sk = run("doc.create_sketch_3d", json!({ "name": "seed_sketch_3d" }));
+            ctx.body_id = sk["id"].as_str().unwrap().to_owned();
+            run(
+                "sketch3d.add_line",
+                json!({
+                    "id": ctx.body_id,
+                    "start": [0.0, 0.0, 0.0],
+                    "end": [100.0, 0.0, 0.0]
+                }),
+            );
+        }
     }
 
     (session, core, handles)

@@ -303,6 +303,11 @@ impl EvalCtx<'_> {
                 if let Some(slot) = self.active_part_builders.get_mut(builder_idx) {
                     *slot = Some(updated);
                 }
+                if method == "sketch_3d"
+                    && let Some(Value::Str(sk_id)) = args.first()
+                {
+                    return Ok(Value::Sketch3DRef(crate::Sketch3DRef::new(sk_id.clone())));
+                }
                 if let Some(id) = created_id
                     && !matches!(method, "hide" | "set_constraints")
                 {
@@ -633,17 +638,18 @@ impl EvalCtx<'_> {
         } else {
             TrackedSweepOptions::default_at(line, active_loop)
         };
-        let (path_val, spine_val, mut fields) = match &spine_in {
+        let (path_val, spine_val, spine_sketch_3d_val, mut fields) = match &spine_in {
             TrackedSweepSpine::Curve(c) => {
                 let mut f = Vec::new();
                 c.push_fields("spine", active_loop, &mut f);
-                (None, Some(Box::new(c.to_sweep_curve())), f)
+                (None, Some(Box::new(c.to_sweep_curve())), None, f)
             }
             TrackedSweepSpine::Path(p) => {
                 let mut f = Vec::new();
                 p.push_fields("path", active_loop, &mut f);
-                (Some(p.to_sweep_path()), None, f)
+                (Some(p.to_sweep_path()), None, None, f)
             }
+            TrackedSweepSpine::Sketch3D(sk_id) => (None, None, Some(sk_id.clone()), Vec::new()),
         };
         let twist_radians = if opts.twist_radians.value == 0.0 && !opts.has_twist {
             None
@@ -754,6 +760,7 @@ impl EvalCtx<'_> {
             source: source_opt,
             path: path_val,
             spine: spine_val,
+            spine_sketch_3d: spine_sketch_3d_val,
             twist_radians,
             end_scale: opts.end_scale.value,
             twist_law: opts.twist_law.clone(),
@@ -762,66 +769,14 @@ impl EvalCtx<'_> {
             ..Default::default()
         });
         self.validate_cmd(&tp.part, &id, &cmd, span)?;
-        tp.part = match (profile_input, spine_in) {
-            (crate::part::SweepProfileInput::Feature(prof), TrackedSweepSpine::Curve(c)) => tp
-                .part
-                .sweep_with(&id, prof.as_str(), c.to_sweep_curve(), opts.to_options()),
-            (crate::part::SweepProfileInput::Feature(prof), TrackedSweepSpine::Path(p)) => tp
-                .part
-                .sweep_with(&id, prof.as_str(), p.to_sweep_path(), opts.to_options()),
-            (crate::part::SweepProfileInput::Circle { radius }, TrackedSweepSpine::Curve(c)) => {
-                tp.part.sweep_with(
-                    &id,
-                    crate::outline::Profile::circle(radius),
-                    c.to_sweep_curve(),
-                    opts.to_options(),
-                )
-            }
-            (crate::part::SweepProfileInput::Circle { radius }, TrackedSweepSpine::Path(p)) => {
-                tp.part.sweep_with(
-                    &id,
-                    crate::outline::Profile::circle(radius),
-                    p.to_sweep_path(),
-                    opts.to_options(),
-                )
-            }
-            (
-                crate::part::SweepProfileInput::Annulus {
-                    outer_radius,
-                    inner_radius,
-                },
-                TrackedSweepSpine::Curve(c),
-            ) => tp.part.sweep_with(
-                &id,
-                crate::outline::Profile::annulus(outer_radius, inner_radius),
-                c.to_sweep_curve(),
-                opts.to_options(),
-            ),
-            (
-                crate::part::SweepProfileInput::Annulus {
-                    outer_radius,
-                    inner_radius,
-                },
-                TrackedSweepSpine::Path(p),
-            ) => tp.part.sweep_with(
-                &id,
-                crate::outline::Profile::annulus(outer_radius, inner_radius),
-                p.to_sweep_path(),
-                opts.to_options(),
-            ),
-            (
-                outline @ crate::part::SweepProfileInput::Outline { .. },
-                TrackedSweepSpine::Curve(c),
-            ) => tp
-                .part
-                .sweep_with(&id, outline, c.to_sweep_curve(), opts.to_options()),
-            (
-                outline @ crate::part::SweepProfileInput::Outline { .. },
-                TrackedSweepSpine::Path(p),
-            ) => tp
-                .part
-                .sweep_with(&id, outline, p.to_sweep_path(), opts.to_options()),
+        let spine_input = match spine_in {
+            TrackedSweepSpine::Curve(c) => crate::part::SweepSpineInput::Curve(c.to_sweep_curve()),
+            TrackedSweepSpine::Path(p) => crate::part::SweepSpineInput::Path(p.to_sweep_path()),
+            TrackedSweepSpine::Sketch3D(sk_id) => crate::part::SweepSpineInput::Sketch3D(sk_id),
         };
+        tp.part = tp
+            .part
+            .sweep_with(&id, profile_input, spine_input, opts.to_options());
         tp.feature_metas.push(FeatureMeta { line, fields });
         Ok(Value::Part(tp))
     }

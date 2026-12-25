@@ -154,6 +154,21 @@ impl EvalCtx<'_> {
                 self.eval_loft_section_method(*sec, &method, &args, &m.args, span)
             }
             Value::Sketch(sk) => self.eval_sketch_method(sk, &method, &args, &m.args, line, span),
+            Value::Sketch3D(sk) => self.eval_sketch3d_method(*sk, &method, &args, &m.args, span),
+            Value::Sketch3DRef(r) => match method.as_str() {
+                "id" | "as_str" | "to_owned" | "to_string" | "into" => {
+                    check_arity(&method, &args, 0, span, self.source)?;
+                    Ok(Value::Str(r.id().to_owned()))
+                }
+                "clone" => {
+                    check_arity(&method, &args, 0, span, self.source)?;
+                    Ok(Value::Sketch3DRef(r))
+                }
+                _ => Err(self.source.err(
+                    span,
+                    format!("unsupported method `.{method}` on `Sketch3DRef`"),
+                )),
+            },
             Value::ImportedProfile(profile) => {
                 self.eval_imported_profile_method(*profile, &method, &args, &m.args, line, span)
             }

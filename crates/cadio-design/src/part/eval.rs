@@ -45,6 +45,7 @@ impl Part {
         let mut datum_keys: BTreeMap<String, u64> = BTreeMap::new();
         let mut profiles: BTreeMap<String, (Profile, cadio_model::Plane)> = BTreeMap::new();
         let mut profile_keys: BTreeMap<String, u64> = BTreeMap::new();
+        let mut sketches_3d: BTreeMap<String, cadio_model::Sketch3D> = BTreeMap::new();
         let mut sheet_metals: BTreeMap<String, cadio_model::SheetMetalModel> = BTreeMap::new();
         let mut current: Option<Body> = None;
         #[cfg_attr(not(feature = "std-fs"), allow(unused_mut))]
@@ -70,6 +71,26 @@ impl Part {
                 feature.command.as_str(),
                 cadio_model::commands::DIMENSION | SET_HIDDEN
             ) {
+                continue;
+            }
+            if matches!(
+                feature.command.as_str(),
+                cadio_model::commands::CREATE_SKETCH_3D
+                    | cadio_model::commands::SKETCH3D_ADD_LINE
+                    | cadio_model::commands::SKETCH3D_ADD_ARC
+                    | cadio_model::commands::SKETCH3D_ADD_SPLINE
+                    | cadio_model::commands::SKETCH3D_CONSTRAIN
+            ) {
+                let rec_id = feature.id.qualified();
+                crate::sketch3d::apply_sketch3d_command(
+                    &mut sketches_3d,
+                    &datum_planes,
+                    &self.name,
+                    &feature.command,
+                    &rec_id,
+                    &feature.params,
+                )
+                .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
                 continue;
             }
             if feature.command.as_str() == DATUM_PLANE {
@@ -810,7 +831,7 @@ impl Part {
                                 format!("`{}`: {error}", feature.id.qualified()),
                             )
                         })?;
-                    self.eval_sweep(feature, &params, &profiles, &datum_planes)?
+                    self.eval_sweep(feature, &params, &profiles, &datum_planes, &sketches_3d)?
                 }
                 LOFT => {
                     cadio_model::commands::validate_record(LOFT, &feature.params)

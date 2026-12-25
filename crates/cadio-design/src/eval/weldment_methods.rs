@@ -330,6 +330,9 @@ impl EvalCtx<'_> {
                     .insert(qualified_id, FeatureMeta { line, fields });
                 Ok(Value::WeldmentBuilderRef(builder_idx))
             }
+            "frame_from_sketch_3d" => {
+                self.eval_weldment_frame_from_sketch3d(builder_idx, args, arg_exprs, line, span)
+            }
             "material" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let Value::Material(mat_name) = &args[0] else {
@@ -577,7 +580,7 @@ impl EvalCtx<'_> {
     }
 }
 
-fn expect_closed_profile(
+pub(super) fn expect_closed_profile(
     val: &Value,
     span: Span,
     source: &SourceIndex<'_>,

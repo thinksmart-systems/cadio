@@ -61,6 +61,7 @@ pub mod revolve;
 pub mod selector;
 pub mod sheet_metal;
 pub mod shell;
+pub mod sketch3d_wire;
 pub mod sketch_edit;
 pub mod solid_boolean;
 mod solid_boundary;

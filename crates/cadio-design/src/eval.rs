@@ -47,6 +47,7 @@ mod part_methods;
 mod primitive_methods;
 mod selector_methods;
 mod sheet_metal_methods;
+mod sketch3d_methods;
 mod sketch_methods;
 mod standard_methods;
 mod tracked;
@@ -749,6 +750,9 @@ enum Value {
     ArcTarget(TrackedArcTarget),
     Sketch(TrackedSketch),
     ExtrudedSketch(TrackedExtrudedSketch),
+    Sketch3D(Box<crate::Sketch3D>),
+    Sketch3DRef(crate::Sketch3DRef),
+    Axis3D(cadio_model::Axis3D),
     Command(TrackedCommand),
     Rule(Rule),
     Process(Process),

@@ -866,9 +866,10 @@ impl Part {
                 (None, Some(recipe), None)
             }
         };
-        let (path, spine_curve) = match spine.into_sweep_path() {
-            SweepSpineInput::Curve(curve) => (None, Some(Box::new(curve))),
-            SweepSpineInput::Path(path) => (Some(path), None),
+        let (path, spine_curve, spine_sketch_3d) = match spine.into_sweep_path() {
+            SweepSpineInput::Curve(curve) => (None, Some(Box::new(curve)), None),
+            SweepSpineInput::Path(path) => (Some(path), None, None),
+            SweepSpineInput::Sketch3D(sk_id) => (None, None, Some(self.resolve(&sk_id))),
         };
         let twist_radians = if options.twist_radians == 0.0 {
             None
@@ -882,6 +883,7 @@ impl Part {
                 source,
                 path,
                 spine: spine_curve,
+                spine_sketch_3d,
                 twist_radians,
                 end_scale: options.end_scale,
                 twist_law: options.twist_law,
