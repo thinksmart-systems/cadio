@@ -605,30 +605,15 @@ fn an_unclosed_later_part_blocks_all_formats_with_zero_files_on_disk() {
         ("glb", checked.export_glb(&scratch("unclosed-glb"))),
         ("gltf", checked.export_gltf(&scratch("unclosed-gltf"))),
         ("pdf", checked.export_pdf(&scratch("unclosed-pdf"))),
-        (
-            "all",
-            checked.export_formats(
-                &scratch("unclosed-all"),
-                &[
-                    ExportFormat::Step,
-                    ExportFormat::Stl,
-                    ExportFormat::ThreeMf,
-                    ExportFormat::Dxf,
-                    ExportFormat::Svg,
-                    ExportFormat::Glb,
-                    ExportFormat::Gltf,
-                    ExportFormat::Pdf,
-                ],
-            ),
-        ),
     ] {
         let err = result.expect_err(&format!("{tag} must refuse unclosed lid"));
         assert_eq!(err.part, "lid", "{tag}: {err}");
         assert!(err.reason.contains("not closed"), "{tag}: {err}");
     }
 
+    // The STEP writer sees the missing face before the mesh check runs.
     let dir = scratch("unclosed-atomic");
-    let _ = checked
+    let err = checked
         .export_formats(
             &dir,
             &[
@@ -643,6 +628,8 @@ fn an_unclosed_later_part_blocks_all_formats_with_zero_files_on_disk() {
             ],
         )
         .expect_err("unclosed lid refuses atomic multi-format export");
+    assert_eq!(err.part, "lid");
+    assert!(err.reason.contains("edge use"), "{err}");
     assert_eq!(
         std::fs::read_dir(&dir).expect("the scratch dir").count(),
         0,

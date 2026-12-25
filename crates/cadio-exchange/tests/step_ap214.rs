@@ -9,6 +9,8 @@ use cadio_exchange::{
 use cadio_kernel::{Limit, extrude, mass};
 use cadio_model::{CurveDef, NurbsCurve, OccurrencePlacement, Point3, Profile, Tolerance, Unit};
 
+mod support;
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cadio-w21-ap214-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -42,6 +44,7 @@ fn rational_nurbs_curve_round_trips_via_part21_complex_instance() {
         vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
     )
     .expect("rational curve");
+    support::forget_edge_pcurves(&mut box_, edge0.id);
     box_.curves[edge0.curve.0] = CurveDef::Nurbs(rational.clone());
 
     let text = step_text(&box_, Unit::Millimetre).expect("write rational STEP");

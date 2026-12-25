@@ -55,6 +55,20 @@ pub(super) fn check_boxes(file: &Path, expected: &[f64]) {
     }
 }
 
+// The test reverses the stored 3D parameterization without changing the
+// topological walk. Its original face traces now describe the opposite run.
+fn restate_reversed_rims(body: &mut cadio_model::Body) {
+    let err = cadio_exchange::step_text(body, cadio_model::Unit::Millimetre)
+        .expect_err("out-of-sync face traces must block solid export");
+    assert!(err.to_string().contains("3D and 2D disagree"), "{err}");
+    for face in body.shells.iter_mut().flat_map(|shell| &mut shell.faces) {
+        for coedge in face.loops.iter_mut().flat_map(|rim| &mut rim.coedges) {
+            coedge.pcurve = None;
+        }
+    }
+    cadio_kernel::pcurve::fill_pcurves(body);
+}
+
 #[test]
 fn the_box_walk_follows_the_edges_even_when_their_lines_run_backwards() {
     use cadio_kernel::{Limit, extrude};
@@ -71,6 +85,7 @@ fn the_box_walk_follows_the_edges_even_when_their_lines_run_backwards() {
     for curve in &mut body.curves {
         *curve = CurveDef::line(curve.point_at(1.), curve.point_at(0.));
     }
+    restate_reversed_rims(&mut body);
     let tmp = super::super::support::TempDirGuard::new("step-reversed");
     let file = tmp.path("opposed.step");
     cadio_exchange::write_step(&file, &body, Unit::Millimetre).unwrap();
@@ -92,6 +107,7 @@ fn the_slot_keeps_its_caps_when_only_the_arcs_run_backwards() {
             *span = -*span;
         }
     }
+    restate_reversed_rims(&mut body);
     let tmp = super::super::support::TempDirGuard::new("step-arc-direction");
     let file = tmp.path("slot.step");
     cadio_exchange::write_step(&file, &body, Unit::Millimetre).unwrap();
@@ -164,5 +180,56 @@ fn a_reopened_cap_keeps_its_bore_when_material_is_added_or_removed() {
             assert_eq!(solids.len(), 1);
             assert!((solids[0][12] - expected).abs() < 0.002);
         }
+    }
+}
+
+#[test]
+fn a_diagnostic_import_cannot_replace_a_solid_or_enter_an_assembly() {
+    use crate::support::TempDirGuard;
+    use cadio_app::session::driver::Driver;
+    use serde_json::json;
+
+    let tmp = TempDirGuard::new("open-step");
+    let cap = include_str!("../../../../../fixtures/exchange/bored-bspline-cap.step");
+    // Neither fault leaves an open edge. The first uses one rim twice
+    // in the same direction, the second moves a support off its boundary.
+    for (fault, data) in [
+        ("edge use", cap.replace("#133,.F.", "#133,.T.")),
+        (
+            "curve off surface",
+            cap.replace(
+                "#101=CARTESIAN_POINT('',(-10.0,-5.0,",
+                "#101=CARTESIAN_POINT('',(-10.0,-5.2,",
+            ),
+        ),
+    ] {
+        let source = tmp.path("invalid.step");
+        let output = tmp.path("delivery.step");
+        fs::write(&source, data).unwrap();
+        let mut driver = Driver::new();
+        let report = driver
+            .call("doc.import_step", json!({"path":source}))
+            .unwrap()
+            .result;
+        assert_eq!(report["closed"], false);
+        assert_eq!(report["open_edges"], 0);
+        fs::write(&output, b"previous delivery").unwrap();
+        let refuse = |driver: &mut Driver, params| {
+            let err = driver.call("doc.export_step", params).unwrap_err();
+            assert!(err.to_string().contains(fault), "{err}");
+            assert_eq!(fs::read(&output).unwrap(), b"previous delivery");
+        };
+        refuse(&mut driver, json!({"id":"f1","path":output}));
+        driver
+            .call(
+                "doc.create_body",
+                json!({"width":10,"height":10,"above":2,"below":2}),
+            )
+            .unwrap();
+        refuse(&mut driver, json!({"path":output}));
+        driver
+            .call("doc.export_step", json!({"id":"f2","path":output}))
+            .unwrap();
+        super::check_transfer(&output, &["6", "400"]);
     }
 }

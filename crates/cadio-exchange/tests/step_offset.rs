@@ -1,9 +1,7 @@
 #![allow(clippy::expect_used, reason = "test fixtures")]
 use cadio_exchange::step::{read_step_with_report, write_step};
-use cadio_model::{
-    Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Edge, Face, Loop, NurbsSurface, Point3,
-    Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Unit, Vertex,
-};
+use cadio_kernel::{Limit, extrude};
+use cadio_model::{NurbsSurface, Point3, Profile, SurfaceDef, Tolerance, Unit};
 
 #[test]
 fn step_offset_surface_round_trips_with_unit_scaling() {
@@ -11,138 +9,53 @@ fn step_offset_surface_round_trips_with_unit_scaling() {
         1,
         1,
         vec![
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)],
-            vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+            vec![Point3::new(-0.5, -0.5, 0.0), Point3::new(-0.5, 0.5, 0.0)],
+            vec![Point3::new(0.5, -0.5, 0.0), Point3::new(0.5, 0.5, 0.0)],
         ],
         vec![vec![1.0, 1.0], vec![1.0, 1.0]],
         vec![0.0, 0.0, 1.0, 1.0],
         vec![0.0, 0.0, 1.0, 1.0],
     )
     .expect("valid nurbs");
-    let surface = SurfaceDef::offset(SurfaceDef::nurbs(base_nurbs), 0.25);
-
-    let mut b = Builder::new();
-    let p0 = Point3::new(0.0, 0.0, 0.25);
-    let p1 = Point3::new(1.0, 0.0, 0.25);
-    let p2 = Point3::new(1.0, 1.0, 0.25);
-    let p3 = Point3::new(0.0, 1.0, 0.25);
-    let (v0, v1, v2, v3) = (b.id(), b.id(), b.id(), b.id());
-    let (e0, e1, e2, e3) = (b.id(), b.id(), b.id(), b.id());
-    let body = Body {
-        id: b.id(),
-        kind: BodyKind::Sheet,
-        vertices: vec![
-            Vertex {
-                id: v0,
-                point: p0,
-                tolerance: Tolerance::default(),
-            },
-            Vertex {
-                id: v1,
-                point: p1,
-                tolerance: Tolerance::default(),
-            },
-            Vertex {
-                id: v2,
-                point: p2,
-                tolerance: Tolerance::default(),
-            },
-            Vertex {
-                id: v3,
-                point: p3,
-                tolerance: Tolerance::default(),
-            },
-        ],
-        curves: vec![
-            CurveDef::line(p0, p1),
-            CurveDef::line(p1, p2),
-            CurveDef::line(p2, p3),
-            CurveDef::line(p3, p0),
-        ],
-        edges: vec![
-            Edge {
-                id: e0,
-                vertices: [v0, v1],
-                curve: CurveRef(0),
-                tolerance: Tolerance::default(),
-            },
-            Edge {
-                id: e1,
-                vertices: [v1, v2],
-                curve: CurveRef(1),
-                tolerance: Tolerance::default(),
-            },
-            Edge {
-                id: e2,
-                vertices: [v2, v3],
-                curve: CurveRef(2),
-                tolerance: Tolerance::default(),
-            },
-            Edge {
-                id: e3,
-                vertices: [v3, v0],
-                curve: CurveRef(3),
-                tolerance: Tolerance::default(),
-            },
-        ],
-        surfaces: vec![surface],
-        shells: vec![Shell {
-            boundary: None,
-            faces: vec![Face {
-                id: b.id(),
-                surface: SurfaceRef(0),
-                sense: Sense::Forward,
-                loops: vec![Loop {
-                    coedges: vec![
-                        Coedge {
-                            edge: e0,
-                            sense: Sense::Forward,
-                            pcurve: None,
-                        },
-                        Coedge {
-                            edge: e1,
-                            sense: Sense::Forward,
-                            pcurve: None,
-                        },
-                        Coedge {
-                            edge: e2,
-                            sense: Sense::Forward,
-                            pcurve: None,
-                        },
-                        Coedge {
-                            edge: e3,
-                            sense: Sense::Forward,
-                            pcurve: None,
-                        },
-                    ],
-                    split: None,
-                    internal: false,
-                }],
-                domain: None,
-                tolerance: Tolerance::default(),
-            }],
-        }],
-        tolerance: Tolerance::default(),
-        sweep: None,
-    };
+    let mut body = extrude(
+        &Profile::rectangle(1.0, 1.0),
+        Limit::offset(0.25),
+        Limit::offset(0.25),
+        Tolerance::default(),
+    )
+    .expect("box");
+    let top = body
+        .surfaces
+        .iter()
+        .position(|s| matches!(s, SurfaceDef::Plane { normal, .. } if normal.z > 0.9))
+        .expect("top plane");
+    for face in &mut body.shells[0].faces {
+        if face.surface.0 == top {
+            for coedge in &mut face.loops[0].coedges {
+                coedge.pcurve = None;
+            }
+        }
+    }
+    body.surfaces[top] = SurfaceDef::offset(SurfaceDef::nurbs(base_nurbs), 0.25);
 
     let path = std::env::temp_dir().join("cadio_step_offset_roundtrip.step");
     write_step(&path, &body, Unit::Metre).expect("write OFFSET_SURFACE");
     let text = std::fs::read_to_string(&path).expect("read written step");
     assert!(text.contains("OFFSET_SURFACE("));
 
-    let (parsed, _report) = read_step_with_report(&path).expect("read OFFSET_SURFACE");
+    let (parsed, report) = read_step_with_report(&path).expect("read OFFSET_SURFACE");
     let _ = std::fs::remove_file(&path);
-    let face_surface = parsed
-        .surface(parsed.shells[0].faces[0].surface)
-        .expect("face surface");
-    match face_surface {
-        SurfaceDef::Offset { base, distance } => {
-            assert!((distance - 0.25).abs() < 1e-9);
-            assert!(matches!(**base, SurfaceDef::Nurbs(_)));
-        }
-        other => panic!("expected Offset surface, got {other:?}"),
-    }
+    assert!(report.diagnostic.closed, "{:?}", report.diagnostic.warnings);
+    let (base, distance) = parsed.shells[0]
+        .faces
+        .iter()
+        .find_map(|face| match parsed.surface(face.surface)? {
+            SurfaceDef::Offset { base, distance } => Some((base, distance)),
+            _ => None,
+        })
+        .expect("face on OFFSET_SURFACE");
+    assert!((distance - 0.25).abs() < 1e-9);
+    assert!(matches!(**base, SurfaceDef::Nurbs(_)));
 }
 
 #[test]

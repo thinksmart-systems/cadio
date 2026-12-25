@@ -7,7 +7,7 @@ use cadio_kernel::blend::fillet_edges;
 use cadio_kernel::heal::{HealOptions, heal_body};
 use cadio_kernel::validate::validate;
 use cadio_kernel::{Hole, Limit, cut_through_hole, extrude, mass};
-use cadio_model::{BodyKind, Edge, EntityId, Point3, Profile, Sense, SurfaceDef, Tolerance, Unit};
+use cadio_model::{BodyKind, Point3, Profile, Sense, SurfaceDef, Tolerance, Unit};
 
 use crate::TempFile;
 
@@ -456,32 +456,42 @@ END-ISO-10303-21;
 fn corpus_g_dirty_synthetic_step_heal_to_secondary_boolean_cut() {
     // Dirty synthetic STEP: 20x10x10 block with unshared boundary edges (open shell),
     // healed via HealOptions::industrial() -> cut_through_hole -> validate + closed tessellate.
-    let mut dirty = extrude(
+    let block = extrude(
         &Profile::rectangle(20.0, 10.0),
         Limit::offset(5.0),
         Limit::offset(5.0),
         Tolerance::default(),
     )
     .expect("block");
-    // Break edge sharing on face 0 by duplicating its 4 edges so the exported STEP has open seams.
-    let f0_coedges = dirty.shells[0].faces[0].loops[0].coedges.clone();
-    for (idx, c) in f0_coedges.iter().enumerate() {
-        let orig_edge = dirty.edge(c.edge).expect("edge").clone();
-        let new_eid = EntityId::new(1000 + idx as u64);
-        dirty.edges.push(Edge {
-            id: new_eid,
-            curve: orig_edge.curve,
-            vertices: orig_edge.vertices,
-            tolerance: orig_edge.tolerance,
-        });
-        dirty.shells[0].faces[0].loops[0].coedges[idx].edge = new_eid;
+    // Introduce open seams in the input file, after writing the intact block.
+    let mut dirty_step = step_text(&block, Unit::Millimetre).expect("step text");
+    let first_face_edges: Vec<_> = dirty_step
+        .lines()
+        .filter(|line| line.contains("=ORIENTED_EDGE("))
+        .take(4)
+        .map(|line| line.split(',').nth(3).expect("edge").to_owned())
+        .collect();
+    assert_eq!(first_face_edges.len(), 4);
+    for (index, edge) in first_face_edges.iter().enumerate() {
+        let copy = format!("#{}", 1000 + index);
+        let record = dirty_step
+            .lines()
+            .find(|line| line.starts_with(&format!("{edge}=EDGE_CURVE(")))
+            .expect("edge definition");
+        let pair = format!("{record}\n{}", record.replacen(edge, &copy, 1));
+        dirty_step = dirty_step.replacen(record, &pair, 1).replacen(
+            &format!("*,*,{edge},"),
+            &format!("*,*,{copy},"),
+            1,
+        );
     }
-    let dirty_step = step_text(&dirty, Unit::Millimetre).expect("step text");
     let tmp = TempFile::new("dirty_block.step");
     std::fs::write(tmp.path(), dirty_step).expect("write dirty step");
 
     let (imported, report) = read_step_with_report(tmp.path()).expect("read dirty step");
     assert!(!report.diagnostic.closed);
+    assert_eq!(report.diagnostic.open_edges, 8);
+    assert!(step_text(&imported, Unit::Millimetre).is_err());
     let (healed, heal_report) =
         heal_body(&imported, HealOptions::industrial()).expect("heal dirty block");
     assert!(heal_report.sewn_edges > 0, "expected sewn edges");

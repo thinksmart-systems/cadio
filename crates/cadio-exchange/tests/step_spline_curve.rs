@@ -293,23 +293,26 @@ fn a_multi_span_spline_writes_its_knots_as_real_numbers() {
     );
 }
 
+fn vertex_at<'a>(text: &'a str, coordinates: &str) -> &'a str {
+    let reference = |suffix: &str| {
+        text.lines()
+            .find(|l| l.ends_with(suffix))
+            .expect("STEP record")
+            .split_once('=')
+            .expect("entity assignment")
+            .0
+    };
+    let point = reference(&format!("=CARTESIAN_POINT('',({coordinates}));"));
+    reference(&format!("=VERTEX_POINT('',{point});"))
+}
+
 #[test]
 fn adjacent_edges_bound_distinct_intervals_of_one_extended_spline() {
     let text = step_text(&plate(), Unit::Millimetre).unwrap();
     // Replace two consecutive edges on the bottom rim. Both end vertices
     // lie inside the basis curve. The corner is an interior knot.
-    let reference = |suffix: &str| {
-        text.lines()
-            .find(|l| l.ends_with(suffix))
-            .unwrap()
-            .split_once('=')
-            .unwrap()
-            .0
-    };
-    let vertices = ["-10.0,-5.0", "10.0,-5.0", "10.0,5.0"].map(|xy| {
-        let p = reference(&format!("=CARTESIAN_POINT('',({xy},-5.0));"));
-        reference(&format!("=VERTEX_POINT('',{p});"))
-    });
+    let vertices =
+        ["-10.0,-5.0,-5.0", "10.0,-5.0,-5.0", "10.0,5.0,-5.0"].map(|xyz| vertex_at(&text, xyz));
     for (sense, controls) in [
         ("T", "#900001,#900002,#900003"),
         ("F", "#900003,#900002,#900001"),
@@ -371,31 +374,28 @@ fn adjacent_edges_bound_distinct_intervals_of_one_extended_spline() {
 /// another knot. A real overhang still has to be trimmed.
 #[test]
 fn spline_edges_keep_incident_ends_but_trim_distinct_overhangs() {
-    use cadio_model::NurbsCurve;
+    // State the extended basis curve in the input, not in a malformed output body.
+    let text = step_text(&plate(), Unit::Millimetre).expect("writes");
+    let low = vertex_at(&text, "-10.0,-5.0,-5.0");
+    let high = vertex_at(&text, "-10.0,-5.0,5.0");
+    let prefix = format!("=EDGE_CURVE('',{low},{high},");
+    let edge = text
+        .lines()
+        .find(|line| line.contains(&prefix))
+        .expect("vertical");
+    let id = edge.split_once('=').unwrap().0;
     for (tag, extra) in [
         ("roundoff", f64::EPSILON),
         ("overhang", 0.001),
         ("short", -0.02),
     ] {
-        let mut body = plate();
-        let curve = body
-            .curves
-            .iter_mut()
-            .find(|c| (c.point_at(0.).z - c.point_at(1.).z).abs() > 9.)
-            .expect("vertical");
-        let (a, mut b) = (curve.point_at(0.), curve.point_at(1.));
-        b.x += 5e-11;
-        b.z += (b.z - a.z) * extra;
-        *curve = CurveDef::Nurbs(
-            NurbsCurve::new(
-                1,
-                vec![a, a + (b - a) * 0.75, b],
-                vec![1.; 3],
-                vec![0., 0., 0.75, 1., 1.],
-            )
-            .expect("spline"),
-        );
-        let text = step_text(&body, Unit::Millimetre).expect("writes");
+        let z = 5. + 10. * extra;
+        let mid = -5. + 0.75 * (z + 5.);
+        let text = text.replace(edge, &format!("{id}{prefix}#900004,.T.);
+#900001=CARTESIAN_POINT('',(-10.,-5.,-5.));
+#900002=CARTESIAN_POINT('',(-9.9999999999625,-5.,{mid:?}));
+#900003=CARTESIAN_POINT('',(-9.99999999995,-5.,{z:?}));
+#900004=B_SPLINE_CURVE_WITH_KNOTS('',1,(#900001,#900002,#900003),.UNSPECIFIED.,.F.,.F.,(2,1,2),(0.,0.75,1.),.UNSPECIFIED.);"));
         if extra < 0. {
             assert!(try_read(&text, tag).is_err(), "a curve missing its vertex");
             continue;
