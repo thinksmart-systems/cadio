@@ -59,6 +59,7 @@ pub struct CustomToolDefinition {
     pub name: String,
     pub description: String,
     pub input_schema: Value,
+    pub annotations: Option<Value>,
 }
 
 impl CustomToolDefinition {
@@ -71,7 +72,13 @@ impl CustomToolDefinition {
             name: name.into(),
             description: description.into(),
             input_schema,
+            annotations: None,
         }
+    }
+
+    pub fn with_annotations(mut self, annotations: Value) -> Self {
+        self.annotations = Some(annotations);
+        self
     }
 }
 
@@ -273,11 +280,17 @@ impl CatalogMcpServer {
             }),
         ];
         for (def, _) in &self.extensions {
-            tools.push(json!({
+            let mut entry = json!({
                 "name": def.name,
                 "description": def.description,
                 "inputSchema": def.input_schema,
-            }));
+            });
+            if let Some(annotations) = &def.annotations
+                && let Some(obj) = entry.as_object_mut()
+            {
+                obj.insert("annotations".to_owned(), annotations.clone());
+            }
+            tools.push(entry);
         }
         tools
     }
@@ -422,6 +435,7 @@ mod tests {
                 "Evaluate test extension",
                 json!({ "type": "object" }),
             )
+            .with_annotations(json!({ "readOnlyHint": false }))
         }
 
         fn call(&self, _arguments: Value) -> Result<McpToolResult, String> {
