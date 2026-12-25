@@ -34,7 +34,7 @@ impl Install {
             "refusing symlinked installer lock"
         );
         let mut opts = File::options();
-        opts.append(true).create(true);
+        opts.read(true).write(true).create(true);
         #[cfg(unix)]
         opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
         let lock = opts.open(&lock_path)?;
@@ -197,5 +197,37 @@ impl Install {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_lock_acquires_blocks_second_handle_and_reacquires_after_drop() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let lock_path = dir.path().join(".cadio-install.lock");
+        let open_lock = || {
+            let mut opts = File::options();
+            opts.read(true).write(true).create(true);
+            #[cfg(unix)]
+            opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+            opts.open(&lock_path).expect("open lock file")
+        };
+
+        let first = open_lock();
+        first.try_lock().expect("first lock acquisition");
+
+        let second = open_lock();
+        assert!(
+            second.try_lock().is_err(),
+            "concurrent lock attempt must fail while first lock is held"
+        );
+        drop(second);
+        drop(first);
+
+        let third = open_lock();
+        third.try_lock().expect("re-acquire lock after drop");
     }
 }
