@@ -315,6 +315,14 @@ pub fn general_fuse_many(
             journal: TopologyJournal::default(),
         });
     }
+    for (idx, body) in bodies.iter().enumerate() {
+        if body.kind != BodyKind::Solid {
+            return Err(refuse(format!(
+                "simultaneous N-body boolean requires all solid operands, got {} at operand {idx}",
+                body_kind_name(body.kind),
+            )));
+        }
+    }
     let expand = options
         .fuzzy_tolerance
         .unwrap_or(tolerance.linear())
@@ -362,56 +370,27 @@ pub fn general_fuse_many(
         BooleanOperation::Union => {
             let mut comp_results: Vec<FuseResult> = Vec::with_capacity(components.len());
             for comp in components {
-                if comp.len() == 1 {
-                    comp_results.push(FuseResult {
+                match comp.len() {
+                    1 => comp_results.push(FuseResult {
                         body: bodies[comp[0]].clone(),
                         journal: TopologyJournal::default(),
-                    });
-                    continue;
-                }
-                let mut layer: Vec<FuseResult> = comp
-                    .iter()
-                    .map(|&idx| FuseResult {
-                        body: bodies[idx].clone(),
-                        journal: TopologyJournal::default(),
-                    })
-                    .collect();
-                while layer.len() > 1 {
-                    let is_final_round = layer.len() == 2;
-                    let step_opts = if is_final_round {
-                        options
-                    } else {
-                        FuseOptions {
-                            no_volumic_simplif: true,
-                            ..options
-                        }
-                    };
-                    let mut next_layer = Vec::with_capacity(layer.len().div_ceil(2));
-                    let mut iter = layer.into_iter();
-                    while let Some(left) = iter.next() {
-                        if let Some(right) = iter.next() {
-                            let res = general_fuse_with_options(
-                                &left.body,
-                                &right.body,
-                                BooleanOperation::Union,
-                                step_opts,
-                                tolerance,
-                            )?;
-                            let mut journal =
-                                merge_parallel_journals(&left.journal, &right.journal);
-                            compose_journal(&mut journal, &res.journal);
-                            next_layer.push(FuseResult {
-                                body: res.body,
-                                journal,
-                            });
-                        } else {
-                            next_layer.push(left);
-                        }
+                    }),
+                    2 => comp_results.push(general_fuse_with_options(
+                        bodies[comp[0]],
+                        bodies[comp[1]],
+                        BooleanOperation::Union,
+                        options,
+                        tolerance,
+                    )?),
+                    _ => {
+                        let comp_bodies: Vec<&Body> = comp.iter().map(|&idx| bodies[idx]).collect();
+                        comp_results.push(super::nbody::general_fuse_nbody(
+                            &comp_bodies,
+                            BooleanOperation::Union,
+                            options,
+                            tolerance,
+                        )?);
                     }
-                    layer = next_layer;
-                }
-                if let Some(res) = layer.into_iter().next() {
-                    comp_results.push(res);
                 }
             }
             if comp_results.len() == 1 {
@@ -427,38 +406,36 @@ pub fn general_fuse_many(
                         .to_owned(),
                 ));
             }
-            let mut order: Vec<usize> = (0..n).collect();
-            order.sort_by(|&i, &j| aabb_volume(aabbs[i]).total_cmp(&aabb_volume(aabbs[j])));
-            let mut acc = bodies[order[0]].clone();
-            let mut journal = TopologyJournal::default();
-            for (step_idx, &idx) in order[1..].iter().enumerate() {
-                let acc_box = body_aabb(&acc).expanded(expand);
-                if !acc_box.intersects(&aabbs[idx]) {
-                    return Err(refuse(
-                        "the Intersection leaves no boundary: intermediate result is disjoint"
-                            .to_owned(),
-                    ));
-                }
-                let is_final = step_idx + 2 == order.len();
-                let step_opts = if is_final {
-                    options
-                } else {
-                    FuseOptions {
-                        no_volumic_simplif: true,
-                        ..options
-                    }
-                };
-                let res = general_fuse_with_options(
-                    &acc,
-                    bodies[idx],
-                    BooleanOperation::Intersection,
-                    step_opts,
-                    tolerance,
-                )?;
-                compose_journal(&mut journal, &res.journal);
-                acc = res.body;
+            // Global AABB intersection check: refuse early if no common point lies in all N boxes.
+            let mut common_min = aabbs[0].min;
+            let mut common_max = aabbs[0].max;
+            for bb in &aabbs[1..] {
+                common_min = Point3::new(
+                    common_min.x.max(bb.min.x),
+                    common_min.y.max(bb.min.y),
+                    common_min.z.max(bb.min.z),
+                );
+                common_max = Point3::new(
+                    common_max.x.min(bb.max.x),
+                    common_max.y.min(bb.max.y),
+                    common_max.z.min(bb.max.z),
+                );
             }
-            Ok(FuseResult { body: acc, journal })
+            if common_min.x > common_max.x
+                || common_min.y > common_max.y
+                || common_min.z > common_max.z
+            {
+                return Err(refuse(
+                    "the Intersection leaves no boundary: the bodies share no common bounding region"
+                        .to_owned(),
+                ));
+            }
+            super::nbody::general_fuse_nbody(
+                bodies,
+                BooleanOperation::Intersection,
+                options,
+                tolerance,
+            )
         }
         BooleanOperation::Removal => {
             let overlapping: Vec<usize> =
@@ -469,216 +446,91 @@ pub fn general_fuse_many(
                     journal: TopologyJournal::default(),
                 });
             }
-            let mut acc = bodies[0].clone();
-            let mut journal = TopologyJournal::default();
-            for (step_idx, &idx) in overlapping.iter().enumerate() {
-                let is_final = step_idx + 1 == overlapping.len();
-                let step_opts = if is_final {
-                    options
-                } else {
-                    FuseOptions {
-                        no_volumic_simplif: true,
-                        ..options
-                    }
-                };
-                let res = general_fuse_with_options(
-                    &acc,
-                    bodies[idx],
+            if overlapping.len() == 1 {
+                return general_fuse_with_options(
+                    bodies[0],
+                    bodies[overlapping[0]],
                     BooleanOperation::Removal,
-                    step_opts,
+                    options,
                     tolerance,
-                )?;
-                compose_journal(&mut journal, &res.journal);
-                acc = res.body;
+                );
             }
-            Ok(FuseResult { body: acc, journal })
+            let mut active: Vec<&Body> = Vec::with_capacity(overlapping.len() + 1);
+            active.push(bodies[0]);
+            for idx in overlapping {
+                active.push(bodies[idx]);
+            }
+            super::nbody::general_fuse_nbody(&active, BooleanOperation::Removal, options, tolerance)
         }
     }
-}
-
-pub(super) fn merge_parallel_journals(
-    left: &TopologyJournal,
-    right: &TopologyJournal,
-) -> TopologyJournal {
-    let mut merged = TopologyJournal::default();
-    let mut left_origins: BTreeSet<EntityId> = BTreeSet::new();
-    for change in left.changes() {
-        match change {
-            cadio_model::TopologyChange::Created { id } => merged.created(*id),
-            cadio_model::TopologyChange::Split { from, into } => {
-                left_origins.insert(*from);
-                merged.split(*from, into.clone());
-            }
-            cadio_model::TopologyChange::Merged { from, into } => {
-                left_origins.extend(from.iter().copied());
-                merged.merged(from.clone(), *into);
-            }
-            cadio_model::TopologyChange::Deleted { id } => {
-                left_origins.insert(*id);
-                merged.deleted(*id);
-            }
-        }
-    }
-    for change in right.changes() {
-        match change {
-            cadio_model::TopologyChange::Created { id } => merged.created(*id),
-            cadio_model::TopologyChange::Split { from, into } => {
-                if !left_origins.contains(from) {
-                    merged.split(*from, into.clone());
-                }
-            }
-            cadio_model::TopologyChange::Merged { from, into } => {
-                if from.iter().all(|id| !left_origins.contains(id)) {
-                    merged.merged(from.clone(), *into);
-                }
-            }
-            cadio_model::TopologyChange::Deleted { id } => {
-                if !left_origins.contains(id) {
-                    merged.deleted(*id);
-                }
-            }
-        }
-    }
-    merged
-}
-
-pub(super) fn compose_journal(dst: &mut TopologyJournal, src: &TopologyJournal) {
-    if dst.changes().is_empty() {
-        for change in src.changes() {
-            match change {
-                cadio_model::TopologyChange::Created { id } => dst.created(*id),
-                cadio_model::TopologyChange::Split { from, into } => dst.split(*from, into.clone()),
-                cadio_model::TopologyChange::Merged { from, into } => {
-                    dst.merged(from.clone(), *into)
-                }
-                cadio_model::TopologyChange::Deleted { id } => dst.deleted(*id),
-            }
-        }
-        return;
-    }
-
-    let mut src_map: BTreeMap<EntityId, BTreeSet<EntityId>> = BTreeMap::new();
-    let mut src_created: Vec<EntityId> = Vec::new();
-    for change in src.changes() {
-        match change {
-            cadio_model::TopologyChange::Created { id } => src_created.push(*id),
-            cadio_model::TopologyChange::Split { from, into } => {
-                src_map.insert(*from, into.iter().copied().collect());
-            }
-            cadio_model::TopologyChange::Deleted { id } => {
-                src_map.insert(*id, BTreeSet::new());
-            }
-            cadio_model::TopologyChange::Merged { from, into } => {
-                for &id in from {
-                    for targets in src_map.values_mut() {
-                        if targets.remove(&id) {
-                            targets.insert(*into);
-                        }
-                    }
-                    if id != *into {
-                        src_map.insert(id, BTreeSet::from([*into]));
-                    }
-                }
-            }
-        }
-    }
-
-    let mut dst_targets: BTreeSet<EntityId> = BTreeSet::new();
-    let mut dst_origins: BTreeSet<EntityId> = BTreeSet::new();
-    let mut composed = TopologyJournal::default();
-
-    for change in dst.changes() {
-        match change {
-            cadio_model::TopologyChange::Created { id } => {
-                if !src_map.contains_key(id) {
-                    composed.created(*id);
-                }
-            }
-            cadio_model::TopologyChange::Split { from, into } => {
-                dst_origins.insert(*from);
-                dst_targets.extend(into.iter().copied());
-            }
-            cadio_model::TopologyChange::Merged { from, into } => {
-                dst_origins.extend(from.iter().copied());
-                dst_targets.insert(*into);
-            }
-            cadio_model::TopologyChange::Deleted { id } => {
-                dst_origins.insert(*id);
-            }
-        }
-    }
-    for id in src_created {
-        composed.created(id);
-    }
-
-    for change in dst.changes() {
-        match change {
-            cadio_model::TopologyChange::Created { .. } => {}
-            cadio_model::TopologyChange::Deleted { id } => composed.deleted(*id),
-            cadio_model::TopologyChange::Split { from, into } => {
-                let mut next = BTreeSet::new();
-                for &mid in into {
-                    match src_map.get(&mid) {
-                        Some(children) => next.extend(children.iter().copied()),
-                        None => {
-                            next.insert(mid);
-                        }
-                    }
-                }
-                if next.is_empty() {
-                    composed.deleted(*from);
-                } else {
-                    composed.split(*from, next.into_iter().collect());
-                }
-            }
-            cadio_model::TopologyChange::Merged { from, into } => match src_map.get(into) {
-                Some(children) if children.is_empty() => {
-                    for &id in from {
-                        composed.deleted(id);
-                    }
-                }
-                Some(children) if children.len() == 1 => {
-                    if let Some(&target) = children.iter().next() {
-                        composed.merged(from.clone(), target);
-                    }
-                }
-                Some(children) => {
-                    let targets: Vec<EntityId> = children.iter().copied().collect();
-                    for &id in from {
-                        composed.split(id, targets.clone());
-                    }
-                }
-                None => composed.merged(from.clone(), *into),
-            },
-        }
-    }
-
-    for (from, children) in &src_map {
-        if dst_targets.contains(from) || dst_origins.contains(from) {
-            continue;
-        }
-        if children.is_empty() {
-            composed.deleted(*from);
-        } else {
-            composed.split(*from, children.iter().copied().collect());
-        }
-    }
-    *dst = composed;
 }
 
 pub(super) fn body_aabb(body: &Body) -> Aabb3 {
-    let pts: Vec<Point3> = body.vertices.iter().map(|v| v.point).collect();
+    let mut pts: Vec<Point3> = body.vertices.iter().map(|v| v.point).collect();
+    for curve in &body.curves {
+        match curve {
+            CurveDef::Line { .. } => {}
+            CurveDef::Circle {
+                centre,
+                normal,
+                radius,
+                ..
+            } => {
+                if let Some(n) = normal.normalized() {
+                    let rx = radius * (1.0 - n.x * n.x).max(0.0).sqrt();
+                    let ry = radius * (1.0 - n.y * n.y).max(0.0).sqrt();
+                    let rz = radius * (1.0 - n.z * n.z).max(0.0).sqrt();
+                    pts.push(Point3::new(centre.x - rx, centre.y - ry, centre.z - rz));
+                    pts.push(Point3::new(centre.x + rx, centre.y + ry, centre.z + rz));
+                } else {
+                    for k in 0..=16 {
+                        pts.push(curve.point_at(k as f64 / 16.0));
+                    }
+                }
+            }
+            _ => {
+                for k in 0..=16 {
+                    pts.push(curve.point_at(k as f64 / 16.0));
+                }
+            }
+        }
+    }
+    for surface in &body.surfaces {
+        match surface {
+            SurfaceDef::Nurbs(patch) => {
+                for row in &patch.control {
+                    pts.extend(row.iter().copied());
+                }
+            }
+            SurfaceDef::Sphere { centre, radius } => {
+                pts.push(Point3::new(
+                    centre.x - radius,
+                    centre.y - radius,
+                    centre.z - radius,
+                ));
+                pts.push(Point3::new(
+                    centre.x + radius,
+                    centre.y + radius,
+                    centre.z + radius,
+                ));
+            }
+            SurfaceDef::Torus {
+                centre,
+                major_radius,
+                minor_radius,
+                ..
+            } => {
+                let r = major_radius + minor_radius;
+                pts.push(Point3::new(centre.x - r, centre.y - r, centre.z - r));
+                pts.push(Point3::new(centre.x + r, centre.y + r, centre.z + r));
+            }
+            _ => {}
+        }
+    }
     if let Some(aabb) = Aabb3::from_points(pts) {
         return aabb;
     }
     Aabb3::new(Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, 0.0))
-}
-
-pub(super) fn aabb_volume(aabb: Aabb3) -> f64 {
-    let dx = (aabb.max.x - aabb.min.x).max(0.0);
-    let dy = (aabb.max.y - aabb.min.y).max(0.0);
-    let dz = (aabb.max.z - aabb.min.z).max(0.0);
-    dx * dy * dz
 }
 
 pub(super) fn merge_disjoint_results(results: &[FuseResult]) -> FuseResult {

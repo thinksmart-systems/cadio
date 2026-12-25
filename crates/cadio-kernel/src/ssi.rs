@@ -28,6 +28,7 @@ mod fit;
 mod line;
 pub(crate) use line::line_interval;
 mod march;
+mod nurbs_pair;
 mod tangency;
 #[cfg(test)]
 mod tests;
@@ -128,6 +129,12 @@ pub fn intersect_surfaces(
     checked_surface(b)?;
     checked_domain(domain_a)?;
     checked_domain(domain_b)?;
+
+    if let (SurfaceDef::Nurbs(patch_a), SurfaceDef::Nurbs(patch_b)) = (a, b) {
+        return nurbs_pair::intersect_nurbs_pair(
+            a, patch_a, domain_a, b, patch_b, domain_b, tolerance,
+        );
+    }
 
     match classify_surfaces(a, b, tolerance) {
         Some(SurfaceRelation::Disjoint) => Ok(SsiOutcome::Disjoint),
