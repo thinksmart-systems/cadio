@@ -13,22 +13,22 @@ pub(super) fn terms(
     let cadio_model::SurfaceDef::Nurbs(surface) = surface else {
         return Ok(None);
     };
-    let [ring] = face.loops.as_slice() else {
-        return Ok(None);
-    };
-    if ring.coedges.is_empty()
+    if face.loops.is_empty()
+        || face.loops.iter().any(|ring| ring.coedges.is_empty())
         || crate::nurbs_intersect::closes_along(surface.as_ref(), true)
         || crate::nurbs_intersect::closes_along(surface.as_ref(), false)
     {
         return Ok(None);
     }
-    // A straight line in parameter space can bound a curved wall. Only
-    // defer to whole-patch or polar quadrature if the trims cover it.
-    let analytic = ring
-        .coedges
-        .iter()
-        .all(|c| !matches!(c.pcurve, None | Some(PCurve::Nurbs2(_))));
+    // Use each coedge's own verified PCurve directly when it agrees densely with the 3D edge
+    // curve on the surface; fall back to spatial `TrimProjection` only for unstated or loose pcurves.
+    let analytic = face.loops.iter().all(|ring| {
+        ring.coedges
+            .iter()
+            .all(|c| !matches!(c.pcurve, None | Some(PCurve::Nurbs2(_))))
+    });
     if analytic
+        && face.loops.len() == 1
         && !matches!(
             super::patch_region(body, face, surface),
             crate::nurbs::Region::Trimmed
@@ -36,20 +36,74 @@ pub(super) fn terms(
     {
         return Ok(None);
     }
-    integrate(
-        body,
-        face,
-        surface,
-        (!analytic).then(|| TrimProjection::new(surface)),
-        face.tolerance.linear().max(body.tolerance.linear()),
-    )
-    .map(Some)
-    .ok_or_else(|| {
-        KernelError::unsupported(
-            Capability::MassProperties,
-            "a spatial trim could not be projected or integrated on its spline patch within tolerance",
-        )
-    })
+    let face_tol = face.tolerance.linear().max(body.tolerance.linear());
+    let all_pcurves_synced = face.loops.iter().all(|ring| {
+        ring.coedges.iter().all(|c| {
+            let Some(trim) = c.pcurve.as_ref() else {
+                return false;
+            };
+            let Some(edge) = body.edge(c.edge) else {
+                return false;
+            };
+            let Some(curve) = body.curve(edge.curve) else {
+                return false;
+            };
+            let edge_tol = face_tol.max(edge.tolerance.linear());
+            pcurve_densely_agrees(surface, curve, trim, edge_tol)
+        })
+    });
+    let direct = if analytic || all_pcurves_synced {
+        integrate(body, face, surface, None, face_tol)
+    } else {
+        None
+    };
+    direct
+        .or_else(|| {
+            integrate(
+                body,
+                face,
+                surface,
+                Some(TrimProjection::new(surface)),
+                face_tol,
+            )
+        })
+        .map(Some)
+        .ok_or_else(|| {
+            KernelError::unsupported(
+                Capability::MassProperties,
+                "a spatial trim could not be projected or integrated on its spline patch within tolerance",
+            )
+        })
+}
+
+fn pcurve_densely_agrees(
+    surface: &NurbsSurface,
+    curve: &cadio_model::CurveDef,
+    trim: &PCurve,
+    tolerance: f64,
+) -> bool {
+    let check = |t: f64| {
+        let uv = trim.point_at(t);
+        evaluate(surface, uv.x, uv.y).0.distance(curve.point_at(t)) <= tolerance
+    };
+    for step in 0..=32 {
+        if !check(step as f64 / 32.0) {
+            return false;
+        }
+    }
+    if let cadio_model::CurveDef::Nurbs(spline) = curve {
+        let [lo, hi] = spline.domain();
+        let len = hi - lo;
+        if len > 0.0 {
+            for (a, b) in spans(&spline.knots, lo, hi) {
+                let mid = ((0.5 * (a + b)) - lo) / len;
+                if !check(mid) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 fn integrate(
@@ -59,93 +113,116 @@ fn integrate(
     projection: Option<TrimProjection<'_>>,
     tolerance: f64,
 ) -> Option<(f64, f64)> {
-    let mut area = 0.;
-    let mut term = 0.;
-    let mut corners = std::collections::BTreeMap::new();
-    for c in &face.loops.first()?.coedges {
-        let edge = body.edge(c.edge)?;
-        let curve = body.curve(edge.curve)?;
-        let sense = body.edge_curve_sense(edge);
-        let sign = if c.sense == sense { 1. } else { -1. };
-        let trim = if projection.is_none() {
-            let trim = c.pcurve.as_ref()?;
-            let support = body.surface(face.surface)?;
-            if !crate::pcurve::agrees(support, curve, trim, edge.tolerance.linear()) {
-                return None;
-            }
-            Some(trim)
-        } else {
-            None
-        };
-
-        // Close the walk at the shared vertices in stored curve order.
-        // Even a tolerance-sized gap would multiply the full strip width.
-        let mut ends = edge.vertices;
-        if sense == cadio_model::Sense::Reversed {
-            ends.reverse();
-        }
-        let mut corner = |i: usize| {
-            let vertex = body.vertex(ends[i])?;
-            let limit = vertex.tolerance.linear();
-            // A closed curve can start anywhere along its seam.
-            let closed = ends[0] == ends[1];
-            let shared = if closed {
-                curve.point_at(0.)
-            } else {
-                vertex.point
-            };
-            if curve.point_at(i as f64).distance(shared) > limit {
-                return None;
-            }
-            if !closed && let Some(&uv) = corners.get(&vertex.id) {
-                return Some(uv);
-            }
-            let uv = if let Some(projection) = &projection {
-                projection.parameters(shared, limit)?
-            } else {
-                // Refine from the stated branch. A global projection can
-                // jump to another branch near a pole.
-                let seed = trim?.point_at(if closed { 0. } else { i as f64 });
-                let ([u0, u1], [v0, v1]) = surface.domain();
-                let (gap, u, v) = crate::surface_eval::refine_spline(
-                    surface,
-                    shared.into(),
-                    (seed.x, seed.y),
-                    (u0, u1),
-                    (v0, v1),
-                )?;
-                (gap <= limit).then_some((u, v))?
-            };
-            if !closed {
-                corners.insert(vertex.id, uv);
-            }
-            Some(uv)
-        };
-        let endpoints = [corner(0)?, corner(1)?];
-        let (a, t) = boundary_terms(surface, tolerance, |count| {
-            let mut points = if let Some(projection) = &projection {
-                let (gap, points) = projection.sample_curve(curve, count)?;
-                if gap > tolerance {
+    let mut total_area = 0.;
+    let mut total_term = 0.;
+    let states_holes = face.states_holes();
+    for (loop_index, ring) in face.loops.iter().enumerate() {
+        let mut area = 0.;
+        let mut term = 0.;
+        let mut corners = std::collections::BTreeMap::new();
+        for c in &ring.coedges {
+            let edge = body.edge(c.edge)?;
+            let curve = body.curve(edge.curve)?;
+            let sense = body.edge_curve_sense(edge);
+            let sign = if c.sense == sense { 1. } else { -1. };
+            let edge_tol = tolerance.max(edge.tolerance.linear());
+            let trim = if projection.is_none() {
+                let trim = c.pcurve.as_ref()?;
+                let support = body.surface(face.surface)?;
+                if !crate::pcurve::agrees(support, curve, trim, edge_tol) {
                     return None;
                 }
-                points
+                Some(trim)
             } else {
-                let trim = trim?;
-                (0..=count)
-                    .map(|i| {
-                        let p = trim.point_at(f64::from(i) / f64::from(count));
-                        (p.x, p.y)
-                    })
-                    .collect()
+                None
             };
-            *points.first_mut()? = endpoints[0];
-            *points.last_mut()? = endpoints[1];
-            Some(points)
-        })?;
-        area += sign * a;
-        term += sign * t;
+
+            // Close the walk at the shared vertices in stored curve order.
+            // Even a tolerance-sized gap would multiply the full strip width.
+            let mut ends = edge.vertices;
+            if sense == cadio_model::Sense::Reversed {
+                ends.reverse();
+            }
+            let mut corner = |i: usize| {
+                let vertex = body.vertex(ends[i])?;
+                let limit = vertex.tolerance.linear().max(edge_tol);
+                // A closed curve can start anywhere along its seam.
+                let closed = ends[0] == ends[1];
+                let shared = if closed {
+                    curve.point_at(0.)
+                } else {
+                    vertex.point
+                };
+                if curve.point_at(i as f64).distance(shared) > limit {
+                    return None;
+                }
+                if !closed && let Some(&uv) = corners.get(&vertex.id) {
+                    return Some(uv);
+                }
+                let uv = if let Some(projection) = &projection {
+                    projection.parameters(shared, limit)?
+                } else {
+                    // Refine from the stated branch. A global projection can
+                    // jump to another branch near a pole.
+                    let seed = trim?.point_at(if closed { 0. } else { i as f64 });
+                    let ([u0, u1], [v0, v1]) = surface.domain();
+                    let (gap, u, v) = crate::surface_eval::refine_spline(
+                        surface,
+                        shared.into(),
+                        (seed.x, seed.y),
+                        (u0, u1),
+                        (v0, v1),
+                    )?;
+                    (gap <= limit).then_some((u, v))?
+                };
+                if !closed {
+                    corners.insert(vertex.id, uv);
+                }
+                Some(uv)
+            };
+            let endpoints = [corner(0)?, corner(1)?];
+            let (a, t) = boundary_terms(surface, tolerance, |count| {
+                let mut points = if let Some(projection) = &projection {
+                    let (gap, points) = projection.sample_curve(curve, count)?;
+                    if gap > edge_tol {
+                        return None;
+                    }
+                    points
+                } else {
+                    let trim = trim?;
+                    (0..=count)
+                        .map(|i| {
+                            let p = trim.point_at(f64::from(i) / f64::from(count));
+                            (p.x, p.y)
+                        })
+                        .collect()
+                };
+                *points.first_mut()? = endpoints[0];
+                *points.last_mut()? = endpoints[1];
+                Some(points)
+            })?;
+            area += sign * a;
+            term += sign * t;
+        }
+        if area.abs() <= 0. {
+            return None;
+        }
+        let is_hole = if states_holes {
+            ring.internal
+        } else {
+            loop_index > 0
+        };
+        let loop_area = area.abs();
+        let loop_term = term * area.signum();
+        if is_hole {
+            total_area -= loop_area;
+            total_term -= loop_term;
+        } else {
+            total_area += loop_area;
+            total_term += loop_term;
+        }
     }
-    (area.abs() > 0.).then_some((area.abs(), term * area.signum()))
+    (total_area > 0.).then_some((total_area, total_term))
 }
 
 /// On each knot span both the projected chord and the midpoint strip

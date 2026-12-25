@@ -35,6 +35,7 @@ use cadio_model::{
 
 mod cycles;
 mod imprint;
+mod nurbs_trim;
 mod window;
 
 use cycles::{
@@ -186,6 +187,11 @@ pub fn split_face(
     let Some(surface) = body.surface(face.surface) else {
         return Err(FaceSplitError::Topology("a face that names no surface"));
     };
+    if let SurfaceDef::Nurbs(patch) = surface {
+        return nurbs_trim::split_nurbs_face(
+            body, face_id, &face, surface, patch, splits, tolerance,
+        );
+    }
     let mut chart = Chart::new(surface, tolerance, face.domain);
 
     let (mut boundary, mut loops) = boundary_sources(body, &face, surface, &chart, tolerance)?;

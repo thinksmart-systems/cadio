@@ -51,6 +51,7 @@ use crate::tessellate;
 mod assemble;
 mod cells;
 mod multi;
+mod nbody;
 mod post;
 mod prepare;
 mod split;
@@ -65,6 +66,10 @@ use split::*;
 use tangent::*;
 
 pub use multi::general_fuse_many;
+pub use nbody::{
+    NBodyCellProvenance, NBodyPartitionResult, NBodySelection, OperandMask,
+    cellular_partition_nbody,
+};
 
 /// The body a general fuse built, beside the identities it created.
 #[derive(Debug, Clone, PartialEq)]

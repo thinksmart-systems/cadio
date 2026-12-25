@@ -422,6 +422,34 @@ fn surfaces_coincide(a: &cadio_model::SurfaceDef, b: &cadio_model::SurfaceDef, t
                 && ua.dot(ub).abs() >= 1.0 - 1e-4
                 && ca.distance(*cb) <= tol
         }
+        (SurfaceDef::Nurbs(na), SurfaceDef::Nurbs(nb)) => {
+            if na.degree_u != nb.degree_u
+                || na.degree_v != nb.degree_v
+                || na.control.len() != nb.control.len()
+                || na.knots_u.len() != nb.knots_u.len()
+                || na.knots_v.len() != nb.knots_v.len()
+            {
+                return false;
+            }
+            let knots_match = na
+                .knots_u
+                .iter()
+                .zip(&nb.knots_u)
+                .all(|(x, y)| (x - y).abs() <= tol)
+                && na
+                    .knots_v
+                    .iter()
+                    .zip(&nb.knots_v)
+                    .all(|(x, y)| (x - y).abs() <= tol);
+            if !knots_match {
+                return false;
+            }
+            na.control.iter().zip(&nb.control).all(|(ra, rb)| {
+                ra.len() == rb.len() && ra.iter().zip(rb).all(|(pa, pb)| pa.distance(*pb) <= tol)
+            }) && na.weights.iter().zip(&nb.weights).all(|(ra, rb)| {
+                ra.len() == rb.len() && ra.iter().zip(rb).all(|(wa, wb)| (wa - wb).abs() <= tol)
+            })
+        }
         _ => false,
     }
 }
