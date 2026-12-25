@@ -50,12 +50,10 @@ pub fn robot_chassis_weldment() -> Weldment {
         let _cap_left = w.end_cap("cap_left", [0.0, 210.0, 220.0], [0.0, 0.0, 1.0], 30.0.mm(), 30.0.mm(), 4.0.mm());
         let _cap_right = w.end_cap("cap_right", [440.0, 210.0, 220.0], [0.0, 0.0, 1.0], 30.0.mm(), 30.0.mm(), 4.0.mm());
 
-        // 4. Saddle-coped roll-bar crossbars (CHS 20x2) and side bumper stays (CHS 18x2)
-        let crossbar_left = w.member("crossbar_left", &crossbar_tube, [0.0, 210.0, 195.0], [220.0, 210.0, 195.0]);
-        w.trim(&crossbar_left, &post_left, JointKind::Cope);
-
-        let crossbar_right = w.member("crossbar_right", &crossbar_tube, [440.0, 210.0, 195.0], [220.0, 210.0, 195.0]);
-        w.trim(&crossbar_right, &post_right, JointKind::Cope);
+        // 4. Double-coped continuous roll-bar crossbar (CHS 20x2) and side bumper stays (CHS 18x2)
+        let crossbar = w.member("crossbar", &crossbar_tube, [0.0, 210.0, 195.0], [440.0, 210.0, 195.0]);
+        w.trim(&crossbar, &post_left, JointKind::Cope);
+        w.trim(&crossbar, &post_right, JointKind::Cope);
 
         let front_post_left = w.member("front_post_left", &front_post_tube, [0.0, 60.0, 20.0], [0.0, 60.0, 125.0]);
         let front_post_right = w.member("front_post_right", &front_post_tube, [440.0, 60.0, 20.0], [440.0, 60.0, 125.0]);
@@ -110,7 +108,7 @@ pub fn robot_chassis_weldment() -> Weldment {
             length_mm: None,
             all_around: true,
             field_weld: false,
-            target_bodies: vec![crossbar_left.id().to_owned(), post_left.id().to_owned()],
+            target_bodies: vec![crossbar.id().to_owned(), post_left.id().to_owned()],
             anchor_edge: Some("cope_crossbar_l".to_owned()),
         });
         w.weld_callout(WeldCallout {

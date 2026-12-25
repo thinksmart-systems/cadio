@@ -6,34 +6,86 @@ use super::{Chart, chart_of, covers_uv, linear};
 use crate::surface_eval::SurfaceEval;
 
 impl Chart {
+    fn winding_sign(period: f64, rim: &super::Rim) -> Option<f64> {
+        let (a, b) = (rim.uv.first()?, rim.uv.last()?);
+        let du = b.0 - a.0;
+        ((du.abs() - period).abs() <= period * 0.25).then(|| du.signum())
+    }
+
+    fn is_periodic_band(&self) -> bool {
+        let Some(period) = self.period_u else {
+            return false;
+        };
+        self.period_v.is_none()
+            && self
+                .rims
+                .iter()
+                .filter(|r| Self::winding_sign(period, r).is_some())
+                .count()
+                == 2
+    }
+
     /// Two winding boundaries enclose a band on a singly periodic surface.
     /// A sloped ray can run around a tall wall arbitrarily many times before
     /// it leaves. A fixed longitude reaches the outside in one chart and
     /// crosses any local holes on its way there.
     pub(super) fn band_contains(&self, (u, v): (f64, f64)) -> Option<bool> {
         let period = self.period_u?;
-        if self.period_v.is_some() || self.domain.is_some() {
-            return None;
-        }
-        let winds = |rim: &&super::Rim| {
-            rim.uv
-                .first()
-                .zip(rim.uv.last())
-                .is_some_and(|(a, b)| (a.0 - b.0).abs() > period * 0.5)
-        };
-        if self.rims.iter().filter(winds).count() != 2 {
+        if !self.is_periodic_band() {
             return None;
         }
         let mut inside = false;
-        for edge in self.rims.iter().flat_map(|r| r.uv.windows(2)) {
-            let (a, b) = edge[0];
-            let (c, d) = edge[1];
+        let mut toggle = |a: f64, b: f64, c: f64, d: f64| {
             let x = u + (((a + c) * 0.5 - u) / period).round() * period;
             if (a > x) != (c > x) && b + (d - b) * (x - a) / (c - a) > v {
                 inside = !inside;
             }
+        };
+        for rim in &self.rims {
+            let sign = Self::winding_sign(period, rim);
+            let len = rim.uv.len();
+            if len < 2 {
+                continue;
+            }
+            for (idx, edge) in rim.uv.windows(2).enumerate() {
+                let (a, b) = edge[0];
+                let (mut c, d) = edge[1];
+                if let Some(s) = sign
+                    && idx + 2 == len
+                {
+                    c = rim.uv[0].0 + s * period;
+                }
+                toggle(a, b, c, d);
+            }
+            if sign.is_none() && super::rim_closed(&rim.uv) {
+                let (a, b) = rim.uv[len - 1];
+                let (c, d) = rim.uv[0];
+                if a != c || b != d {
+                    toggle(a, b, c, d);
+                }
+            }
         }
         Some(inside)
+    }
+
+    /// On a two-rim singly periodic band, a wrapping rim is redundant with `self.domain` only
+    /// when every sampled point lies on `domain.v0` or `domain.v1`. Curved winding rims (such as
+    /// saddle trims or oblique ellipses) carry non-trivial geometry and must always participate
+    /// in band containment even when a bounding `domain` is stamped.
+    pub(super) fn rim_on_domain_v(&self, rim: &super::Rim) -> bool {
+        let Some(domain) = self.domain else {
+            return false;
+        };
+        if self.period_u.is_none() || super::rim_closed(&rim.uv) || rim.uv.is_empty() {
+            return false;
+        }
+        if !self.is_periodic_band() {
+            return true;
+        }
+        let slack_v = (domain.v1 - domain.v0).abs().max(1.0) * 1e-6;
+        rim.uv
+            .iter()
+            .all(|&(_, v)| (v - domain.v0).abs() <= slack_v || (v - domain.v1).abs() <= slack_v)
     }
 
     /// A thin or concave region can miss every grid sample. Slice across a

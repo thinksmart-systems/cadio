@@ -203,8 +203,16 @@ pub fn split_face(
         .or_else(|| chart_extent(&boundary, &chart).filter(bounded))
         .ok_or(FaceSplitError::MissingDomain { face: face_id })?;
     chart.window = (u_lo, u_hi, v_lo, v_hi);
-    let (seam_u, seam_v) = if !face.loops.iter().any(|rim| rim.internal)
-        && window::open_band(surface, &mut boundary, &mut loops, &mut chart, tolerance).is_some()
+    let (seam_u, seam_v) = if window::open_band(
+        &face,
+        surface,
+        splits,
+        &mut boundary,
+        &mut loops,
+        &mut chart,
+        tolerance,
+    )
+    .is_some()
     {
         (true, false)
     } else {
