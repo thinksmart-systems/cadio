@@ -498,6 +498,52 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: false,
         },
         ContractSpec {
+            id: "view.zebra",
+            seed: ExtrudedBox,
+            undo: NaUiOrStaging,
+            valid_params: |_| {
+                json!({
+                    "enabled": true,
+                    "stripe_count": 16,
+                    "orientation_deg": 15.0,
+                    "axis": "view"
+                })
+            },
+            invalid_params: |_| json!({ "stripe_count": 0 }),
+            expect_result_keys: &["enabled", "stripe_count", "orientation_deg", "axis"],
+            result_check: Some(|r| r["enabled"] == json!(true) && r["stripe_count"] == json!(16)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "view.curvature_comb",
+            seed: BoxAndCylinder,
+            undo: NaUiOrStaging,
+            valid_params: |_| {
+                json!({
+                    "enabled": true,
+                    "metric": "mean",
+                    "scale": 10.0,
+                    "samples": 24
+                })
+            },
+            invalid_params: |_| json!({ "scale": 0.0 }),
+            expect_result_keys: &[
+                "enabled",
+                "metric",
+                "scale",
+                "samples",
+                "iso_curves",
+                "strand_count",
+                "quill_count",
+            ],
+            result_check: Some(|r| {
+                r["enabled"] == json!(true)
+                    && r["metric"] == json!("mean")
+                    && r["non_zero_quill_count"].as_u64().unwrap_or(0) > 0
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
             id: "view.named",
             seed: ExtrudedBox,
             undo: NaUiOrStaging,

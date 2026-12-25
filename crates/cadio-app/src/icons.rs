@@ -127,6 +127,8 @@ const EXPORT_SVG_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1
 const EXPORT_PDF_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2 H9.5 L12.5 5 V13 A1 1 0 0 1 11.5 14 H4.5 A1 1 0 0 1 3.5 13 V3 A1 1 0 0 1 4.5 2 Z"/><rect x="5" y="7" width="6" height="4" rx="0.5"/></svg>"#;
 const PLUS_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><g><line x1="8" y1="3.75" x2="8" y2="12.25"/><line x1="3.75" y1="8" x2="12.25" y2="8"/></g></svg>"#;
 const CLOSE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><g><line x1="4.5" y1="4.5" x2="11.5" y2="11.5"/><line x1="11.5" y1="4.5" x2="4.5" y2="11.5"/></g></svg>"#;
+const ZEBRA_STRIPES_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.75"/><path d="M3.2 5.2 C6 4.2 10 6.2 12.8 5.2"/><path d="M2.4 8 C5.8 6.8 10.2 9.2 13.6 8"/><path d="M3.2 10.8 C6 9.8 10 11.8 12.8 10.8"/></svg>"#;
+const CURVATURE_COMB_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2.25 12.5 Q8 6.5 13.75 12.5"/><path d="M3.25 9.25 Q8 2.25 12.75 9.25"/><line x1="4.5" y1="10.7" x2="3.6" y2="8.8"/><line x1="8" y1="9.5" x2="8" y2="4.2"/><line x1="11.5" y1="10.7" x2="12.4" y2="8.8"/></svg>"#;
 
 // --- Independent 64x64 multi-tone semantic CAD icons (`docs/design/icon-style-guide.md`) ---
 
@@ -522,6 +524,10 @@ pub enum CadioIcon {
     Plus,
     /// `close` (generic): ui.close_tab (×).
     Close,
+    /// `zebra-stripes` (wave2a): view.zebra reflection-stripe surface diagnostic.
+    ZebraStripes,
+    /// `curvature-comb` (wave2a): view.curvature_comb exact differential curvature overlay.
+    CurvatureComb,
 }
 
 impl CadioIcon {
@@ -646,6 +652,8 @@ impl CadioIcon {
         Self::ExportPdf,
         Self::Plus,
         Self::Close,
+        Self::ZebraStripes,
+        Self::CurvatureComb,
     ];
 
     /// Rendering contract (`Monochrome` 16x16 chrome vs `Semantic` 64x64 multi-tone CAD icon).
@@ -857,6 +865,8 @@ impl CadioIcon {
             Self::ExportPdf => EXPORT_PDF_SVG,
             Self::Plus => PLUS_SVG,
             Self::Close => CLOSE_SVG,
+            Self::ZebraStripes => ZEBRA_STRIPES_SVG,
+            Self::CurvatureComb => CURVATURE_COMB_SVG,
         }
     }
 
@@ -982,6 +992,8 @@ impl CadioIcon {
             Self::ExportPdf => "export-pdf",
             Self::Plus => "plus",
             Self::Close => "close",
+            Self::ZebraStripes => "zebra-stripes",
+            Self::CurvatureComb => "curvature-comb",
         }
     }
 }
@@ -1101,6 +1113,8 @@ fn tile_glyph(id: &str, params: &Value) -> CadioIcon {
         ("view.projection", _) => CadioIcon::Projection,
         ("view.normal_to", _) => CadioIcon::NormalTo,
         ("view.section", _) => CadioIcon::SectionPlane,
+        ("view.zebra", _) => CadioIcon::ZebraStripes,
+        ("view.curvature_comb", _) => CadioIcon::CurvatureComb,
         ("view.explode", _) => CadioIcon::ExplodeView,
         ("view.zoom_feature", _) => CadioIcon::ZoomIn,
         ("ui.isolate", _) => CadioIcon::Isolate,

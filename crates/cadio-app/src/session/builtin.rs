@@ -25,6 +25,7 @@ mod step_export;
 mod tools;
 mod topology;
 mod view;
+mod view_diagnostics;
 mod weldment;
 mod workbench;
 
@@ -46,6 +47,7 @@ pub use sketch::*;
 pub use source::*;
 pub use tools::*;
 pub use view::*;
+pub use view_diagnostics::*;
 pub use weldment::*;
 pub use workbench::*;
 
@@ -126,6 +128,7 @@ pub fn builtin() -> Vec<Command> {
     drawing::observe(&mut commands);
     modeling::observe_topology(&mut commands);
     view::navigation(&mut commands);
+    view_diagnostics::surface_diagnostics(&mut commands);
     view::selection(&mut commands);
     primitives::pending(&mut commands);
     observe::reports(&mut commands);

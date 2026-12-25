@@ -24,6 +24,7 @@ pub mod conformance;
 pub mod constraint;
 pub mod contact;
 pub mod csg;
+pub mod curvature_comb;
 pub mod dfm;
 pub mod direct;
 pub mod draft;
@@ -86,6 +87,10 @@ pub use capability::{
 };
 pub use cell_tracker::{
     CellKind, CellSignature, CellTracker, CurveKind, SurfaceKind, signatures_of,
+};
+pub use curvature_comb::{
+    CombSample, CombStrand, CombStrandKind, CurvatureComb, CurvatureCombOptions, CurvatureMetric,
+    sample_body_comb, sample_edge_comb, sample_face_comb,
 };
 pub use error::KernelError;
 pub use extrude::{extrude, extrude_on};
