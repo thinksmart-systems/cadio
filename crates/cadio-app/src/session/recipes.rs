@@ -455,6 +455,7 @@ impl Session {
         let fillet = self.document.features[index].fillet.clone();
         let top = self.document.features[index].top_fillet;
         let four = self.document.features[index].four_edge;
+        let started = std::time::Instant::now();
         let body = self.rounded_body(&mut next_recipe, fillet, top, four, false)?;
 
         let updated = self.commit_body_edit(index, body, None, |feature| {
@@ -468,6 +469,8 @@ impl Session {
         })?;
         self.revision += 1;
         self.dirty = true;
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        self.record_direct_feature_edit(id, elapsed_ms);
         Ok(updated)
     }
 

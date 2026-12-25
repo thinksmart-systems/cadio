@@ -12,6 +12,7 @@ mod sdk_agent;
 pub use sdk_agent::answer_agent_with_sdk;
 pub(super) mod studio;
 mod task;
+pub mod tree_virtual;
 mod typed;
 mod workspace;
 use crate::agent::{AgentState, Policy, Request, Response};

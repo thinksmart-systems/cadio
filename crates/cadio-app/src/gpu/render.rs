@@ -196,7 +196,7 @@ impl Renderer {
         self.studio_shadows(mesh) && self.pbr.borrow().has_textured_material()
     }
 
-    fn sync_pbr(&self) {
+    pub(super) fn sync_pbr(&self) {
         let mut pbr = self.pbr.borrow_mut();
         pbr.sync(&self.device, &self.queue);
         if pbr.take_bind_group_dirty() {
@@ -407,7 +407,7 @@ impl Renderer {
         self.pick_entity(mesh, view_projection, x, y)
     }
 
-    fn readback_texture(
+    pub(super) fn readback_texture(
         &self,
         texture: &wgpu::Texture,
         slot: &std::cell::RefCell<Option<wgpu::Buffer>>,

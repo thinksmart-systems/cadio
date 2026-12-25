@@ -16,6 +16,7 @@ mod custom_features;
 pub mod design;
 mod design_source;
 pub mod display;
+pub mod display_instancing;
 mod document;
 pub mod drawing;
 pub mod drawing_polish;
@@ -53,6 +54,7 @@ mod scene;
 pub mod program;
 pub(crate) mod projection;
 pub mod rebuild;
+pub mod rebuild_cache;
 pub mod sheet_metal;
 pub mod sketch_constraints;
 mod stress_overlay;
@@ -983,6 +985,7 @@ pub struct Session {
     beside: Option<String>,
     /// Persistent per-feature B-Rep topological lineage scope backed by `CellTracker`.
     brep_scope: brep_scope::BRepScope,
+    rebuild_cache: rebuild_cache::IncrementalRebuildCache,
     location: program::ReplayLocation,
 }
 
