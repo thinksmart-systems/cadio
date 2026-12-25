@@ -424,14 +424,14 @@ fn showcase_radial_5_aircraft_engine_evaluates_cleanly_with_declarative_kinemati
     );
 
     let evaluated = eval_rust_dsl(source).expect("eval radial_5_aircraft_engine.rs");
-    assert_eq!(evaluated.parts.len(), 87, "expected 87 part definitions");
+    assert_eq!(evaluated.parts.len(), 109, "expected 109 part definitions");
     let occ_count = evaluated
         .document
         .program
         .iter()
         .filter(|r| r.command == cadio_model::commands::OCCURRENCE)
         .count();
-    assert_eq!(occ_count, 522, "expected 522 total occurrences");
+    assert_eq!(occ_count, 619, "expected 619 total occurrences");
     let driven_bindings: Vec<_> = evaluated
         .document
         .bindings
@@ -440,24 +440,30 @@ fn showcase_radial_5_aircraft_engine_evaluates_cleanly_with_declarative_kinemati
         .collect();
     assert_eq!(
         driven_bindings.len(),
-        31,
-        "expected 31 live driven bindings (crank_drive + 10 valves + 10 rockers + 10 pushrods), got {driven_bindings:?}"
+        33,
+        "expected 33 live driven bindings (crank_drive + cam_idler_drive + cam_ring_drive + 10 valves + 10 rockers + 10 pushrods), got {driven_bindings:?}"
     );
 
-    // Verify closed-loop kinematics across 5 crank angles.
-    let r = 13.0_f64;
-    let l_m = 64.0_f64;
-    for crank_deg in [0.0_f64, 72.0, 144.0, 216.0, 288.0] {
+    // Verify closed-loop kinematics, 1:4 counter-rotating 2-lobe cam ring, 1:1 cam idler, and
+    // physically phase-locked 4-stroke piston-vs-valve timing across all 5 cylinders (0-3-1-4-2).
+    let eval_at = |deg: f64| {
         let mut overrides = BTreeMap::new();
-        overrides.insert("crank_deg".to_owned(), crank_deg);
-        let swept = eval_rust_dsl_with_overrides(source, &overrides)
-            .unwrap_or_else(|e| panic!("radial5 eval failed at {crank_deg}°: {e}"));
-
-        let theta = crank_deg.to_radians();
-        let cx = -r * theta.sin();
-        let cy = r * theta.cos();
+        overrides.insert("crank_deg".to_owned(), deg);
+        eval_rust_dsl_with_overrides(source, &overrides)
+            .unwrap_or_else(|e| panic!("radial5 eval failed at {deg}°: {e}"))
+    };
+    let ang_err = |actual: f64, expected: f64| {
+        ((actual.rem_euclid(360.0) - expected.rem_euclid(360.0) + 180.0).rem_euclid(360.0) - 180.0)
+            .abs()
+    };
+    let (r, l_m) = (13.0_f64, 64.0_f64);
+    for crank_deg in [0.0_f64, 72.0, 144.0, 216.0, 288.0, 450.0, 594.0] {
+        let swept = eval_at(crank_deg);
+        let (cx, cy) = (
+            -r * crank_deg.to_radians().sin(),
+            r * crank_deg.to_radians().cos(),
+        );
         let expected_p0_y = cy + (l_m * l_m - cx * cx).sqrt();
-
         let p0 = find_occurrence(&swept.document, "radial5/piston_skirt#1");
         assert!(
             p0.x.abs() < 1e-4 && (p0.y - expected_p0_y).abs() < 1e-4,
@@ -465,9 +471,54 @@ fn showcase_radial_5_aircraft_engine_evaluates_cleanly_with_declarative_kinemati
             p0.x,
             p0.y
         );
+        assert!((find_occurrence(&swept.document, "radial5/prop_spinner#1").z - 59.4).abs() < 1e-4);
+        assert!(
+            ang_err(
+                find_occurrence(&swept.document, "radial5/cam_lobe_intake#1").spin,
+                -crank_deg / 4.0
+            ) < 1e-4
+        );
+        assert!(
+            ang_err(
+                find_occurrence(&swept.document, "radial5/cam_idler_gear#1").spin,
+                -crank_deg
+            ) < 1e-4
+        );
+    }
 
-        let spinner = find_occurrence(&swept.document, "radial5/prop_spinner#1");
-        assert!((spinner.z - 59.4).abs() < 1e-4);
+    // All 5 cylinders: piston at TDC (>76 mm) with both valves closed at firing TDC; EX peaks
+    // +270° after firing TDC and IN peaks +450° after firing TDC (1.4 mm lift, 0.0 mm opposite).
+    for i in 0..5usize {
+        let firing_tdc = (((i * 2) % 5) as f64) * 144.0;
+        let (ux, uy) = (72.0 * (i as f64)).to_radians().sin_cos();
+        let proj = |doc: &cadio_model::Document, id: &str| {
+            let o = find_occurrence(doc, id);
+            o.x * ux + o.y * uy
+        };
+        let (p_id, in_id, ex_id) = (
+            format!("radial5/piston_skirt#{}", i + 1),
+            format!("radial5/tappet_roller#{}", 2 * i + 1),
+            format!("radial5/tappet_roller#{}", 2 * i + 2),
+        );
+        let at_tdc = eval_at(firing_tdc);
+        assert!(proj(&at_tdc.document, &p_id) > 76.0, "cyl {i} TDC piston");
+        assert!(
+            (proj(&at_tdc.document, &in_id) - 20.5).abs() < 1e-4
+                && (proj(&at_tdc.document, &ex_id) - 20.5).abs() < 1e-4,
+            "cyl {i} firing TDC valves must dwell"
+        );
+        let at_ex = eval_at((firing_tdc + 270.0).rem_euclid(720.0));
+        assert!(
+            (proj(&at_ex.document, &ex_id) - 21.9).abs() < 1e-4
+                && (proj(&at_ex.document, &in_id) - 20.5).abs() < 1e-4,
+            "cyl {i} EX peak"
+        );
+        let at_in = eval_at((firing_tdc + 450.0).rem_euclid(720.0));
+        assert!(
+            (proj(&at_in.document, &in_id) - 21.9).abs() < 1e-4
+                && (proj(&at_in.document, &ex_id) - 20.5).abs() < 1e-4,
+            "cyl {i} IN peak"
+        );
     }
 }
 

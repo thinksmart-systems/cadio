@@ -2,17 +2,20 @@
 //!
 //! Inspired by the Forest Edwards 5-Cylinder Radial Aircraft Engine (~252 mm diameter):
 //! - Declarative closed-loop kinematics (`Assembly::build`, rigid sub-assemblies, `revolute`, `slider`)
-//! - Reusable `crankshaft_unit`, `master_rod_unit`, `link_rod_unit`, `piston_unit`, `valve_unit`,
-//!   and `cylinder_unit` sub-assemblies with zero manual initial guesses
-//! - Solidly seated crankcase bearing bulkheads, radial rear mounting arms & lugs, hollowed
-//!   combustion chamber cylinder heads, continuous crankshaft & rods, and seated NURBS intake
-//!   runners & copper exhaust headers
-//! - Verify zero-clash motion sweep:
-//!   `cadio eval examples/showcase/radial_5_aircraft_engine.rs --check-motion crank_deg=0..360:4 --strict-interference`
+//! - Reusable `crankshaft_unit`, `cam_idler_unit`, `cam_ring_unit`, `master_rod_unit`,
+//!   `link_rod_unit`, `piston_unit`, `tappet_pushrod_unit`, `valve_unit`, and `cylinder_unit`
+//!   sub-assemblies with zero manual initial guesses
+//! - Hollowed cast aluminum cam housing (`nose_case`) with 10 bored tappet passages, toothed
+//!   1:4 compound reduction gear train (`cam_drive_pinion` -> `cam_idler_unit` -> internal
+//!   32-tooth `cam_ring_gear`), concentric counter-rotating dual-track 2-lobe G1-smooth cam drum
+//!   (`-crank_deg / 4.0`), reciprocating roller tappets, fulcrum-pinned rocker arms, and 5 routed
+//!   high-tension NURBS ignition wires with brass ferrules & 90-degree rubber spark plug boots
+//! - Verify zero-clash 720-degree 4-stroke motion sweep:
+//!   `cadio eval examples/showcase/radial_5_aircraft_engine.rs --check-motion crank_deg=0..720:30 --strict-interference`
 
 use cadio_design::prelude::*;
 
-#[param(range = 0.0..360.0)]
+#[param(range = 0.0..720.0)]
 const crank_deg: f64 = 0.0;
 
 const CRANK_THROW: f64 = 13.0;
@@ -21,7 +24,195 @@ const KNUCKLE_RADIUS: f64 = 18.0;
 const LINK_ROD_LEN: f64 = 46.0;
 const VALVE_MAX_LIFT: f64 = 1.4;
 
-// --- Shared Geometry & Cam Helpers ---
+// --- Shared Geometry, Gear & Cam Helpers ---
+
+fn polar2(r: f64, deg: f64) -> [f64; 2] {
+    [r * deg.to_radians().cos(), r * deg.to_radians().sin()]
+}
+
+fn rot2(x: f64, y: f64, deg: f64) -> [f64; 2] {
+    [
+        x * deg.to_radians().cos() - y * deg.to_radians().sin(),
+        x * deg.to_radians().sin() + y * deg.to_radians().cos(),
+    ]
+}
+
+fn spur_gear_12(name: &str, bore_r: f64, h: f64, p: f64, mat: Material) -> Part {
+    // 12-tooth external spur gear (m = 1.75 mm, pitch r = 10.50 mm, root 9.15, tip 11.50).
+    spur_gear_12_impl(name, bore_r, h, p, 9.15, 11.50, 6.4, 3.5, mat)
+}
+
+fn spur_gear_12_impl(
+    name: &str,
+    bore_r: f64,
+    h: f64,
+    p: f64,
+    rr: f64,
+    rt: f64,
+    dr: f64,
+    dt: f64,
+    mat: Material,
+) -> Part {
+    Part::build(name, |b| {
+        let blank = b.sketch(
+            "blank",
+            Sketch::on(Plane::XY)
+                .closed_loop([
+                    polar2(rr, p + 0.0 - dr), polar2(rt, p + 0.0 - dt), polar2(rt, p + 0.0 + dt), polar2(rr, p + 0.0 + dr),
+                    polar2(rr, p + 30.0 - dr), polar2(rt, p + 30.0 - dt), polar2(rt, p + 30.0 + dt), polar2(rr, p + 30.0 + dr),
+                    polar2(rr, p + 60.0 - dr), polar2(rt, p + 60.0 - dt), polar2(rt, p + 60.0 + dt), polar2(rr, p + 60.0 + dr),
+                    polar2(rr, p + 90.0 - dr), polar2(rt, p + 90.0 - dt), polar2(rt, p + 90.0 + dt), polar2(rr, p + 90.0 + dr),
+                    polar2(rr, p + 120.0 - dr), polar2(rt, p + 120.0 - dt), polar2(rt, p + 120.0 + dt), polar2(rr, p + 120.0 + dr),
+                    polar2(rr, p + 150.0 - dr), polar2(rt, p + 150.0 - dt), polar2(rt, p + 150.0 + dt), polar2(rr, p + 150.0 + dr),
+                    polar2(rr, p + 180.0 - dr), polar2(rt, p + 180.0 - dt), polar2(rt, p + 180.0 + dt), polar2(rr, p + 180.0 + dr),
+                    polar2(rr, p + 210.0 - dr), polar2(rt, p + 210.0 - dt), polar2(rt, p + 210.0 + dt), polar2(rr, p + 210.0 + dr),
+                    polar2(rr, p + 240.0 - dr), polar2(rt, p + 240.0 - dt), polar2(rt, p + 240.0 + dt), polar2(rr, p + 240.0 + dr),
+                    polar2(rr, p + 270.0 - dr), polar2(rt, p + 270.0 - dt), polar2(rt, p + 270.0 + dt), polar2(rr, p + 270.0 + dr),
+                    polar2(rr, p + 300.0 - dr), polar2(rt, p + 300.0 - dt), polar2(rt, p + 300.0 + dt), polar2(rr, p + 300.0 + dr),
+                    polar2(rr, p + 330.0 - dr), polar2(rt, p + 330.0 - dt), polar2(rt, p + 330.0 + dt), polar2(rr, p + 330.0 + dr),
+                ])
+                .extrude_symmetric(h.mm()),
+        );
+        let bore = b.cylinder("bore", bore_r.mm(), (h + 2.0).mm());
+        let gear = b.subtract("body", blank, bore);
+        b.material(gear, mat);
+    })
+}
+
+fn cam_flank_rf(r_base: f64, r_peak: f64, r_nose: f64, psi_deg: f64) -> f64 {
+    (r_nose * r_nose - r_base * r_base - (r_peak - r_nose) * (r_peak - r_nose)
+        + 2.0 * (r_peak - r_nose) * r_base * psi_deg.to_radians().cos())
+        / (2.0 * (r_base - r_nose - (r_peak - r_nose) * psi_deg.to_radians().cos()))
+}
+
+fn cam_flank_points(
+    r_base: f64,
+    r_peak: f64,
+    r_nose: f64,
+    psi_deg: f64,
+    sign: f64,
+) -> ((f64, f64), (f64, f64), (f64, f64)) {
+    cam_flank_eval(
+        r_base,
+        r_peak - r_nose,
+        r_nose,
+        cam_flank_rf(r_base, r_peak, r_nose, psi_deg),
+        psi_deg.to_radians().cos(),
+        psi_deg.to_radians().sin(),
+        sign,
+    )
+}
+
+fn cam_flank_eval(
+    r_base: f64,
+    e: f64,
+    r_nose: f64,
+    rf: f64,
+    c: f64,
+    s: f64,
+    sign: f64,
+) -> ((f64, f64), (f64, f64), (f64, f64)) {
+    cam_flank_mid(
+        r_base * c,
+        r_base * s,
+        e + (r_nose / (r_nose + rf)) * ((r_base + rf) * c - e),
+        (r_nose / (r_nose + rf)) * ((r_base + rf) * s),
+        (r_base + rf) * c,
+        (r_base + rf) * s,
+        rf,
+        sign,
+    )
+}
+
+fn cam_flank_mid(
+    bx: f64,
+    by: f64,
+    tx: f64,
+    ty: f64,
+    fx: f64,
+    fy: f64,
+    rf: f64,
+    sign: f64,
+) -> ((f64, f64), (f64, f64), (f64, f64)) {
+    (
+        (bx, sign * by),
+        (tx, sign * ty),
+        (
+            fx + rf * (0.5 * ((by - fy).atan2(bx - fx) + (ty - fy).atan2(tx - fx))).cos(),
+            sign * (fy + rf * (0.5 * ((by - fy).atan2(bx - fx) + (ty - fy).atan2(tx - fx))).sin()),
+        ),
+    )
+}
+
+fn cam_lobe_track(
+    name: &str,
+    a0: f64,
+    psi_pos: f64,
+    psi_neg: f64,
+    bore_r: f64,
+    h: f64,
+    mat: Material,
+) -> Part {
+    // Concentric 2-lobe G1-smooth circular-arc S-curve cam track (8 exact arcs, 0 polygons).
+    // Counter-rotates at -crank_deg / 4.0 (L = (N - 1) / 2 = 2 lobes for 5-cyl 4-stroke).
+    // Base r = 21.23258561 (hypot(10.5, 20.5) - 1.8), peak r = 22.48703358 (+1.4 mm valve lift).
+    cam_lobe_track_impl(
+        name,
+        a0,
+        a0 + 180.0,
+        90.0 + 0.5 * (psi_pos - psi_neg),
+        21.23258561,
+        22.48703358,
+        cam_flank_points(21.23258561, 22.48703358, 11.0, psi_neg, -1.0),
+        cam_flank_points(21.23258561, 22.48703358, 11.0, psi_pos, 1.0),
+        bore_r,
+        h,
+        mat,
+    )
+}
+
+fn cam_lobe_track_impl(
+    name: &str,
+    a0: f64,
+    a1: f64,
+    base_mid_off: f64,
+    r_base: f64,
+    r_peak: f64,
+    ((bnx, bny), (tnx, tny), (mnx, mny)): ((f64, f64), (f64, f64), (f64, f64)),
+    ((bpx, bpy), (tpx, tpy), (mpx, mpy)): ((f64, f64), (f64, f64), (f64, f64)),
+    bore_r: f64,
+    h: f64,
+    mat: Material,
+) -> Part {
+    Part::build(name, |p| {
+        let outer = p.sketch(
+            "outer",
+            Sketch::on(Plane::XY)
+                .closed_loop([
+                    rot2(bnx, bny, a0),
+                    rot2(tnx, tny, a0),
+                    rot2(tpx, tpy, a0),
+                    rot2(bpx, bpy, a0),
+                    rot2(bnx, bny, a1),
+                    rot2(tnx, tny, a1),
+                    rot2(tpx, tpy, a1),
+                    rot2(bpx, bpy, a1),
+                ])
+                .arc(0, rot2(mnx, mny, a0))
+                .arc(1, polar2(r_peak, a0))
+                .arc(2, rot2(mpx, mpy, a0))
+                .arc(3, polar2(r_base, a0 + base_mid_off))
+                .arc(4, rot2(mnx, mny, a1))
+                .arc(5, polar2(r_peak, a1))
+                .arc(6, rot2(mpx, mpy, a1))
+                .arc(7, polar2(r_base, a1 + base_mid_off))
+                .extrude_symmetric(h.mm()),
+        );
+        let bore = p.cylinder("bore", bore_r.mm(), (h + 2.0).mm());
+        let body = p.subtract("body", outer, bore);
+        p.material(body, mat);
+    })
+}
 
 fn tube_part(name: &str, od: f64, id: f64, h: f64, mat: Material) -> Part {
     Part::new(name).tube("body", od.mm(), id.mm(), h.mm()).material(mat)
@@ -89,7 +280,7 @@ pub fn bearing_outer_race() -> Part {
 }
 
 pub fn bearing_inner_race() -> Part {
-    tube_part("bearing_inner_race", 11.6, 8.4, 5.0, Material::ChromeSteel)
+    tube_part("bearing_inner_race", 11.6, 8.0, 5.0, Material::ChromeSteel)
 }
 
 pub fn bearing_roller() -> Part {
@@ -97,8 +288,56 @@ pub fn bearing_roller() -> Part {
 }
 
 pub fn nose_case() -> Part {
+    // Front tapered nose cone (z_world ∈ [31.5, 46.0]) carrying the ignition mount ring,
+    // nose retainer, and internal bronze cam bearing hub.
     Part::new("nose_case")
-        .revolve("nose", 13.5.mm(), 38.6.mm(), 20.5.mm(), 28.0.mm())
+        .revolve("nose", 13.5.mm(), 29.873214.mm(), 20.5.mm(), 14.5.mm())
+        .material(Material::BrushedAluminum)
+}
+
+pub fn nose_case_gear_shell() -> Part {
+    // Rear hollow cam-gear housing drum (z_world ∈ [18.0, 22.0], id = 33.2 clears idler gear).
+    Part::new("nose_case_gear_shell")
+        .revolve("body", 33.2.mm(), 38.6.mm(), 36.014286.mm(), 4.0.mm())
+        .material(Material::BrushedAluminum)
+}
+
+pub fn nose_case_cam_skirt() -> Part {
+    // Mid tapered cam housing ring (z_world ∈ [22.0, 25.6], id = 31.4 clears 30.8 OD ring gear).
+    Part::new("nose_case_cam_skirt")
+        .revolve("body", 31.4.mm(), 36.014286.mm(), 33.687143.mm(), 3.6.mm())
+        .material(Material::BrushedAluminum)
+}
+
+pub fn nose_case_rib_center() -> Part {
+    // 26° tapered cam-housing wall pillar between each cylinder's intake & exhaust tappet ports.
+    Part::new("nose_case_rib_center")
+        .revolve_about(
+            "body",
+            "z",
+            26.0.deg(),
+            27.6.mm(),
+            33.687143.mm(),
+            29.873214.mm(),
+            5.9.mm(),
+            None,
+        )
+        .material(Material::BrushedAluminum)
+}
+
+pub fn nose_case_rib_gap() -> Part {
+    // 16° tapered cam-housing wall pillar between adjacent cylinders' tappet ports.
+    Part::new("nose_case_rib_gap")
+        .revolve_about(
+            "body",
+            "z",
+            16.0.deg(),
+            27.6.mm(),
+            33.687143.mm(),
+            29.873214.mm(),
+            5.9.mm(),
+            None,
+        )
         .material(Material::BrushedAluminum)
 }
 
@@ -195,7 +434,7 @@ pub fn master_rod_flange() -> Part {
 }
 
 pub fn master_rod_bushing() -> Part {
-    tube_part("master_rod_bushing", 8.4, 6.0, 7.2, Material::PolishedBrass)
+    tube_part("master_rod_bushing", 8.4, 5.6, 7.2, Material::PolishedBrass)
 }
 
 pub fn master_rod_shank() -> Part {
@@ -211,7 +450,7 @@ pub fn knuckle_bushing() -> Part {
 }
 
 pub fn link_rod_big_end() -> Part {
-    tube_part("link_rod_big_end", 4.8, 3.45, 4.8, Material::KnurledSteel)
+    tube_part("link_rod_big_end", 4.8, 3.4, 4.8, Material::KnurledSteel)
 }
 
 pub fn link_rod_shank() -> Part {
@@ -219,11 +458,180 @@ pub fn link_rod_shank() -> Part {
 }
 
 pub fn rod_small_end() -> Part {
-    tube_part("rod_small_end", 5.8, 3.8, 6.2, Material::KnurledSteel)
+    tube_part("rod_small_end", 5.8, 3.4, 6.2, Material::KnurledSteel)
+}
+
+// --- 1:4 Compound Cam Reduction Gear Train & Dual-Track 2-Lobe Cam Ring ---
+
+pub fn cam_bearing_hub() -> Part {
+    Part::build("cam_bearing_hub", |p| {
+        p.tube("hub", 15.0.mm(), 11.0.mm(), 6.7.mm());
+        p.material(Material::PolishedBrass);
+        p.anchor("cam_axis", [0.0.mm(), 0.0.mm(), -28.15.mm()], Axis::Z);
+    })
+}
+
+pub fn cam_idler_shaft() -> Part {
+    Part::build("cam_idler_shaft", |p| {
+        p.cylinder("shaft", 1.4.mm(), 7.9.mm());
+        p.material(Material::ChromeSteel);
+        p.anchor("idler_axis", [0.0.mm(), 0.0.mm(), -20.65.mm()], Axis::Z);
+    })
 }
 
 pub fn cam_drive_pinion() -> Part {
-    tube_part("cam_drive_pinion", 12.6, 8.0, 4.0, Material::PolishedBrass)
+    spur_gear_12("cam_drive_pinion", 8.0, 2.8, -90.0, Material::PolishedBrass)
+}
+
+pub fn cam_idler_gear() -> Part {
+    spur_gear_12("cam_idler_gear", 1.4, 2.8, 105.0, Material::PolishedBrass)
+}
+
+pub fn cam_idler_spacer() -> Part {
+    tube_part("cam_idler_spacer", 3.2, 1.4, 0.3, Material::PolishedBrass)
+}
+
+fn spur_gear_8_impl(
+    name: &str,
+    bore_r: f64,
+    h: f64,
+    p: f64,
+    rr: f64,
+    rt: f64,
+    dr: f64,
+    dt: f64,
+    mat: Material,
+) -> Part {
+    Part::build(name, |b| {
+        let blank = b.sketch(
+            "blank",
+            Sketch::on(Plane::XY)
+                .closed_loop([
+                    polar2(rr, p + 0.0 - dr), polar2(rt, p + 0.0 - dt), polar2(rt, p + 0.0 + dt), polar2(rr, p + 0.0 + dr),
+                    polar2(rr, p + 45.0 - dr), polar2(rt, p + 45.0 - dt), polar2(rt, p + 45.0 + dt), polar2(rr, p + 45.0 + dr),
+                    polar2(rr, p + 90.0 - dr), polar2(rt, p + 90.0 - dt), polar2(rt, p + 90.0 + dt), polar2(rr, p + 90.0 + dr),
+                    polar2(rr, p + 135.0 - dr), polar2(rt, p + 135.0 - dt), polar2(rt, p + 135.0 + dt), polar2(rr, p + 135.0 + dr),
+                    polar2(rr, p + 180.0 - dr), polar2(rt, p + 180.0 - dt), polar2(rt, p + 180.0 + dt), polar2(rr, p + 180.0 + dr),
+                    polar2(rr, p + 225.0 - dr), polar2(rt, p + 225.0 - dt), polar2(rt, p + 225.0 + dt), polar2(rr, p + 225.0 + dr),
+                    polar2(rr, p + 270.0 - dr), polar2(rt, p + 270.0 - dt), polar2(rt, p + 270.0 + dt), polar2(rr, p + 270.0 + dr),
+                    polar2(rr, p + 315.0 - dr), polar2(rt, p + 315.0 - dt), polar2(rt, p + 315.0 + dt), polar2(rr, p + 315.0 + dr),
+                ])
+                .extrude_symmetric(h.mm()),
+        );
+        let bore = b.cylinder("bore", bore_r.mm(), (h + 2.0).mm());
+        let gear = b.subtract("body", blank, bore);
+        b.material(gear, mat);
+    })
+}
+
+pub fn cam_idler_pinion() -> Part {
+    // 8-tooth stage-2 drive pinion (m = 1.75 mm, pitch r = 7.00, root 5.65, tip 8.00).
+    spur_gear_8_impl("cam_idler_pinion", 1.4, 2.4, -90.0, 5.65, 8.00, 13.0, 7.0, Material::ChromeSteel)
+}
+
+fn internal_gear_32_impl(
+    name: &str,
+    ro: f64,
+    d: f64,
+    rt: f64,
+    rr: f64,
+    dt: f64,
+    dr: f64,
+    p: f64,
+    h: f64,
+    mat: Material,
+) -> Part {
+    Part::new(name)
+        .sketch(
+            "gear",
+            Sketch::on(Plane::XY)
+                .closed_loop([[ro, 0.0], [0.0, ro], [-ro, 0.0], [0.0, -ro]])
+                .arc(0, [d, d])
+                .arc(1, [-d, d])
+                .arc(2, [-d, -d])
+                .arc(3, [d, -d])
+                .hole([
+                    polar2(rr, p + 348.75 + dr), polar2(rt, p + 348.75 + dt), polar2(rt, p + 348.75 - dt), polar2(rr, p + 348.75 - dr),
+                    polar2(rr, p + 337.50 + dr), polar2(rt, p + 337.50 + dt), polar2(rt, p + 337.50 - dt), polar2(rr, p + 337.50 - dr),
+                    polar2(rr, p + 326.25 + dr), polar2(rt, p + 326.25 + dt), polar2(rt, p + 326.25 - dt), polar2(rr, p + 326.25 - dr),
+                    polar2(rr, p + 315.00 + dr), polar2(rt, p + 315.00 + dt), polar2(rt, p + 315.00 - dt), polar2(rr, p + 315.00 - dr),
+                    polar2(rr, p + 303.75 + dr), polar2(rt, p + 303.75 + dt), polar2(rt, p + 303.75 - dt), polar2(rr, p + 303.75 - dr),
+                    polar2(rr, p + 292.50 + dr), polar2(rt, p + 292.50 + dt), polar2(rt, p + 292.50 - dt), polar2(rr, p + 292.50 - dr),
+                    polar2(rr, p + 281.25 + dr), polar2(rt, p + 281.25 + dt), polar2(rt, p + 281.25 - dt), polar2(rr, p + 281.25 - dr),
+                    polar2(rr, p + 270.00 + dr), polar2(rt, p + 270.00 + dt), polar2(rt, p + 270.00 - dt), polar2(rr, p + 270.00 - dr),
+                    polar2(rr, p + 258.75 + dr), polar2(rt, p + 258.75 + dt), polar2(rt, p + 258.75 - dt), polar2(rr, p + 258.75 - dr),
+                    polar2(rr, p + 247.50 + dr), polar2(rt, p + 247.50 + dt), polar2(rt, p + 247.50 - dt), polar2(rr, p + 247.50 - dr),
+                    polar2(rr, p + 236.25 + dr), polar2(rt, p + 236.25 + dt), polar2(rt, p + 236.25 - dt), polar2(rr, p + 236.25 - dr),
+                    polar2(rr, p + 225.00 + dr), polar2(rt, p + 225.00 + dt), polar2(rt, p + 225.00 - dt), polar2(rr, p + 225.00 - dr),
+                    polar2(rr, p + 213.75 + dr), polar2(rt, p + 213.75 + dt), polar2(rt, p + 213.75 - dt), polar2(rr, p + 213.75 - dr),
+                    polar2(rr, p + 202.50 + dr), polar2(rt, p + 202.50 + dt), polar2(rt, p + 202.50 - dt), polar2(rr, p + 202.50 - dr),
+                    polar2(rr, p + 191.25 + dr), polar2(rt, p + 191.25 + dt), polar2(rt, p + 191.25 - dt), polar2(rr, p + 191.25 - dr),
+                    polar2(rr, p + 180.00 + dr), polar2(rt, p + 180.00 + dt), polar2(rt, p + 180.00 - dt), polar2(rr, p + 180.00 - dr),
+                    polar2(rr, p + 168.75 + dr), polar2(rt, p + 168.75 + dt), polar2(rt, p + 168.75 - dt), polar2(rr, p + 168.75 - dr),
+                    polar2(rr, p + 157.50 + dr), polar2(rt, p + 157.50 + dt), polar2(rt, p + 157.50 - dt), polar2(rr, p + 157.50 - dr),
+                    polar2(rr, p + 146.25 + dr), polar2(rt, p + 146.25 + dt), polar2(rt, p + 146.25 - dt), polar2(rr, p + 146.25 - dr),
+                    polar2(rr, p + 135.00 + dr), polar2(rt, p + 135.00 + dt), polar2(rt, p + 135.00 - dt), polar2(rr, p + 135.00 - dr),
+                    polar2(rr, p + 123.75 + dr), polar2(rt, p + 123.75 + dt), polar2(rt, p + 123.75 - dt), polar2(rr, p + 123.75 - dr),
+                    polar2(rr, p + 112.50 + dr), polar2(rt, p + 112.50 + dt), polar2(rt, p + 112.50 - dt), polar2(rr, p + 112.50 - dr),
+                    polar2(rr, p + 101.25 + dr), polar2(rt, p + 101.25 + dt), polar2(rt, p + 101.25 - dt), polar2(rr, p + 101.25 - dr),
+                    polar2(rr, p + 90.00 + dr), polar2(rt, p + 90.00 + dt), polar2(rt, p + 90.00 - dt), polar2(rr, p + 90.00 - dr),
+                    polar2(rr, p + 78.75 + dr), polar2(rt, p + 78.75 + dt), polar2(rt, p + 78.75 - dt), polar2(rr, p + 78.75 - dr),
+                    polar2(rr, p + 67.50 + dr), polar2(rt, p + 67.50 + dt), polar2(rt, p + 67.50 - dt), polar2(rr, p + 67.50 - dr),
+                    polar2(rr, p + 56.25 + dr), polar2(rt, p + 56.25 + dt), polar2(rt, p + 56.25 - dt), polar2(rr, p + 56.25 - dr),
+                    polar2(rr, p + 45.00 + dr), polar2(rt, p + 45.00 + dt), polar2(rt, p + 45.00 - dt), polar2(rr, p + 45.00 - dr),
+                    polar2(rr, p + 33.75 + dr), polar2(rt, p + 33.75 + dt), polar2(rt, p + 33.75 - dt), polar2(rr, p + 33.75 - dr),
+                    polar2(rr, p + 22.50 + dr), polar2(rt, p + 22.50 + dt), polar2(rt, p + 22.50 - dt), polar2(rr, p + 22.50 - dr),
+                    polar2(rr, p + 11.25 + dr), polar2(rt, p + 11.25 + dt), polar2(rt, p + 11.25 - dt), polar2(rr, p + 11.25 - dr),
+                    polar2(rr, p + 0.00 + dr), polar2(rt, p + 0.00 + dt), polar2(rt, p + 0.00 - dt), polar2(rr, p + 0.00 - dr),
+                ])
+                .extrude_symmetric(h.mm()),
+        )
+        .material(mat)
+}
+
+pub fn cam_ring_gear() -> Part {
+    // Unified 32-tooth internal brass ring gear (OD 30.8, m = 1.75 mm, pitch r = 28.00,
+    // inner tip r = 27.00, outer root r = 29.35, phase = -84.375 deg -> space at -90 deg).
+    internal_gear_32_impl(
+        "cam_ring_gear",
+        30.8,
+        30.8 * 0.7071067811865476,
+        27.00,
+        29.35,
+        2.00,
+        2.75,
+        -84.375,
+        2.9,
+        Material::PolishedBrass,
+    )
+}
+
+pub fn cam_ring_web() -> Part {
+    tube_part("cam_ring_web", 30.8, 15.0, 0.7, Material::ChromeSteel)
+}
+
+pub fn cam_lobe_exhaust() -> Part {
+    cam_lobe_track("cam_lobe_exhaust", 3.11548432, 26.0, 21.5, 15.0, 2.6, Material::CastIron)
+}
+
+pub fn cam_track_spacer() -> Part {
+    tube_part("cam_track_spacer", 19.6, 15.0, 0.8, Material::ChromeSteel)
+}
+
+pub fn cam_lobe_intake() -> Part {
+    cam_lobe_track("cam_lobe_intake", 176.88451568, 21.5, 26.0, 15.0, 2.4, Material::CastIron)
+}
+
+pub fn tappet_roller() -> Part {
+    cyl_part("tappet_roller", 1.8, 2.0, Material::PolishedBrass)
+}
+
+pub fn tappet_foot() -> Part {
+    box_part("tappet_foot", 1.8, 1.2, 1.4, Material::KnurledSteel)
+}
+
+pub fn tappet_stem() -> Part {
+    cyl_part("tappet_stem", 1.85, 12.0, Material::ChromeSteel)
 }
 
 pub fn ignition_mount_ring() -> Part {
@@ -240,6 +648,51 @@ pub fn ignition_boot() -> Part {
     cyl_part("ignition_boot", 2.1, 4.6, Material::RubberGrip)
 }
 
+pub fn ignition_ferrule() -> Part {
+    cyl_part("ignition_ferrule", 1.65, 1.4, Material::PolishedBrass)
+}
+
+pub fn spark_plug_boot() -> Part {
+    // 90-degree molded rubber aviation spark plug boot seated flush on spark_plug_tip (y = 119.4)
+    // with a flat +Z cable entry socket at (0.0, 121.3, 9.5) in cylinder coordinates.
+    // Cap height (3.8 mm) strictly brackets elbow diameter (3.2 mm) to avoid tangent cap grazing.
+    Part::build("spark_plug_boot", |p| {
+        let cap = p.cylinder("cap", 2.2.mm(), 3.8.mm());
+        let elbow_raw = p.cylinder("elbow_raw", 1.6.mm(), 3.0.mm());
+        let elbow = p.place_feature(
+            "elbow",
+            elbow_raw,
+            Placement::at_y(-1.5.mm()).tilted(90.0.deg()),
+        );
+        let body = p.union("body", cap, elbow);
+        p.material(body, Material::RubberGrip);
+    })
+}
+
+pub fn ignition_wire_swept() -> Part {
+    // Tubular high-tension ignition insulation jacket (2.5 mm OD, 0.9 mm conductor bore) routed
+    // cleanly from the distributor ferrule (0.0, 36.250401, 36.0) up the front center between
+    // pushrod tubes into the 90-degree spark plug boot socket (0.0, 121.3, 9.5).
+    Part::new("ignition_wire_swept")
+        .sweep(
+            "lead",
+            Profile::annulus(1.25.mm(), 0.45.mm()),
+            SweepCurve::nurbs(
+                2,
+                vec![
+                    [0.0, 36.250401, 36.0],
+                    [0.0, 45.0, 36.0],
+                    [0.0, 74.0, 34.0],
+                    [0.0, 108.0, 33.0],
+                    [0.0, 121.3, 26.0],
+                    [0.0, 121.3, 15.0],
+                    [0.0, 121.3, 9.5],
+                ],
+            ),
+        )
+        .material(Material::RubberGrip)
+}
+
 // --- Pistons, Rings & Wrist Pins ---
 
 pub fn piston_skirt() -> Part {
@@ -251,7 +704,7 @@ pub fn piston_crown() -> Part {
 }
 
 pub fn piston_ring() -> Part {
-    tube_part("piston_ring", 13.9, 13.4, 1.0, Material::CastIron)
+    tube_part("piston_ring", 14.3, 13.4, 1.0, Material::CastIron)
 }
 
 pub fn wrist_pin() -> Part {
@@ -333,9 +786,9 @@ pub fn cyl_head_dome() -> Part {
         let h2 = p.subtract("h2", h1, in_bore);
         let h3 = p.subtract("h3", h2, ex_bore);
         // Drill intake (+X) and exhaust (-X) valve guide bores through the head roof into the chamber.
-        let in_vg_raw = p.cylinder("in_vg_raw", 1.4.mm(), 6.0.mm());
+        let in_vg_raw = p.cylinder("in_vg_raw", 1.2.mm(), 6.0.mm());
         let in_vg = p.place_feature("in_vg", in_vg_raw, Placement::at(10.5.mm(), 1.5.mm(), 12.5.mm()));
-        let ex_vg_raw = p.cylinder("ex_vg_raw", 1.4.mm(), 6.0.mm());
+        let ex_vg_raw = p.cylinder("ex_vg_raw", 1.2.mm(), 6.0.mm());
         let ex_vg = p.place_feature("ex_vg", ex_vg_raw, Placement::at(-10.5.mm(), 1.5.mm(), 12.5.mm()));
         let h4 = p.subtract("h4", h3, in_vg);
         let hd = p.subtract("hd", h4, ex_vg);
@@ -353,7 +806,7 @@ pub fn head_fin_hi() -> Part {
 
 pub fn rocker_box() -> Part {
     Part::build("rocker_box", |p| {
-        let od = p.box_("od", 18.0.mm(), 11.2.mm(), 5.4.mm(), 5.4.mm());
+        let od = p.box_("od", 18.0.mm(), 11.2.mm(), 5.45.mm(), 5.45.mm());
         let id = p.box_("id", 14.4.mm(), 7.6.mm(), 7.0.mm(), 7.0.mm());
         let shell = p.subtract("shell", od, id);
         let slot_raw = p.box_("slot_raw", 3.0.mm(), 3.6.mm(), 2.0.mm(), 2.0.mm());
@@ -372,7 +825,30 @@ pub fn rocker_bolt() -> Part {
 }
 
 pub fn rocker_arm() -> Part {
-    box_part("rocker_arm", 2.6, 1.7, 15.8, Material::PolishedBrass)
+    Part::build("rocker_arm", |p| {
+        let arm = p.box_("arm", 2.6.mm(), 1.7.mm(), 15.8.mm(), 15.8.mm());
+        let hub_raw = p.cylinder("hub_raw", 1.25.mm(), 2.6.mm());
+        let hub = p.place_feature("hub", hub_raw, Placement::origin().rolled(90.0.deg()));
+        let joined = p.union("joined", arm, hub);
+        let bore_raw = p.cylinder("bore_raw", 0.65.mm(), 4.0.mm());
+        let bore = p.place_feature("bore", bore_raw, Placement::origin().rolled(90.0.deg()));
+        let body = p.subtract("body", joined, bore);
+        p.material(body, Material::PolishedBrass);
+    })
+}
+
+pub fn rocker_pedestal() -> Part {
+    Part::build("rocker_pedestal", |p| {
+        let blk = p.box_("blk", 1.3.mm(), 2.2.mm(), 1.1.mm(), 1.1.mm());
+        let bore_raw = p.cylinder("bore_raw", 0.65.mm(), 3.0.mm());
+        let bore = p.place_feature("bore", bore_raw, Placement::at_y(0.2.mm()).rolled(90.0.deg()));
+        let body = p.subtract("body", blk, bore);
+        p.material(body, Material::BrushedAluminum);
+    })
+}
+
+pub fn rocker_pivot_pin() -> Part {
+    cyl_part("rocker_pivot_pin", 0.65, 5.4, Material::ChromeSteel)
 }
 
 pub fn valve_stem() -> Part {
@@ -392,7 +868,7 @@ pub fn valve_spring_coil() -> Part {
 }
 
 pub fn tappet_boss() -> Part {
-    cyl_part("tappet_boss", 3.4, 4.4, Material::PolishedBrass)
+    tube_part("tappet_boss", 3.4, 1.85, 4.4, Material::PolishedBrass)
 }
 
 pub fn pushrod_head_socket() -> Part {
@@ -400,7 +876,7 @@ pub fn pushrod_head_socket() -> Part {
 }
 
 pub fn rocker_pushrod_bridge() -> Part {
-    box_part("rocker_pushrod_bridge", 14.0, 6.2, 3.0, Material::BrushedAluminum)
+    box_part("rocker_pushrod_bridge", 14.1, 6.2, 3.0, Material::BrushedAluminum)
 }
 
 pub fn pushrod_tube() -> Part {
@@ -408,7 +884,7 @@ pub fn pushrod_tube() -> Part {
 }
 
 pub fn pushrod_inner() -> Part {
-    cyl_part("pushrod_inner", 1.1, 68.0, Material::KnurledSteel)
+    cyl_part("pushrod_inner", 1.1, 71.184465, Material::KnurledSteel)
 }
 
 pub fn spark_plug_hex() -> Part {
@@ -585,10 +1061,40 @@ fn crankshaft_unit() -> Assembly {
         u.place(crank_web, Placement::at_z(8.2.mm()));
         u.place(crank_web, Placement::at_z(-8.2.mm()));
         u.place(crankpin, Placement::at_y(CRANK_THROW.mm()));
-        u.place(cam_drive_pinion, Placement::at_z(22.5.mm()));
+        u.place(cam_drive_pinion, Placement::at_z(20.2.mm()));
         u.pattern_circular(spinner_bolt, Placement::at(16.5.mm(), 0.0.mm(), 52.7.mm()), Axis::Z, 6);
         u.anchor("main_axis", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z);
         u.anchor("crankpin", [0.0.mm(), CRANK_THROW.mm(), 0.0.mm()], Axis::Z);
+    })
+}
+
+fn cam_idler_unit() -> Assembly {
+    Assembly::build("cam_idler_unit", |u| {
+        u.place(cam_idler_gear, Placement::at_z(20.2.mm()));
+        u.place(cam_idler_spacer, Placement::at_z(21.75.mm()));
+        u.place(cam_idler_pinion, Placement::at_z(23.1.mm()));
+        u.anchor("idler_axis", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z);
+    })
+}
+
+fn cam_ring_unit() -> Assembly {
+    Assembly::build("cam_ring_unit", |u| {
+        u.place(cam_ring_web, Placement::at_z(25.15.mm()));
+        u.place(cam_ring_gear, Placement::at_z(23.35.mm()));
+        u.place(cam_lobe_exhaust, Placement::at_z(26.8.mm()));
+        u.place(cam_track_spacer, Placement::at_z(28.5.mm()));
+        u.place(cam_lobe_intake, Placement::at_z(30.1.mm()));
+        u.anchor("cam_axis", [0.0.mm(), 0.0.mm(), 0.0.mm()], Axis::Z);
+    })
+}
+
+fn tappet_pushrod_unit(name: &str, track_dz: f64, foot_z: f64) -> Assembly {
+    Assembly::build(name, |u| {
+        u.place(tappet_stem, Placement::at(0.0.mm(), 29.5.mm(), 28.5.mm()).tilted(-90.0.deg()));
+        u.place(tappet_foot, Placement::at(0.0.mm(), 22.9.mm(), foot_z.mm()));
+        u.place(tappet_roller, Placement::at(0.0.mm(), 20.5.mm(), (28.5 + track_dz).mm()));
+        u.place(pushrod_inner, Placement::at(0.0.mm(), 71.0922325.mm(), 28.5.mm()).tilted(-90.0.deg()));
+        u.anchor("slide", [0.0.mm(), 72.684465.mm(), 28.5.mm()], Axis::Y);
     })
 }
 
@@ -710,13 +1216,19 @@ fn cylinder_unit() -> Assembly {
             u.place(pushrod_tube, Placement::at(x.mm(), 72.6844645.mm(), 28.5.mm()).tilted(-90.0.deg()));
             u.place(pushrod_head_socket, Placement::at(x.mm(), 110.6.mm(), 28.5.mm()).tilted(-90.0.deg()));
             u.place(rocker_pushrod_bridge, Placement::at(x.mm(), 110.6.mm(), 18.05.mm()).tilted(-90.0.deg()).rolled(90.0.deg()));
+            u.place(rocker_pedestal, Placement::at((x - 2.05).mm(), 114.7.mm(), 13.5.mm()));
+            u.place(rocker_pedestal, Placement::at((x + 2.05).mm(), 114.7.mm(), 13.5.mm()));
+            u.place(rocker_pivot_pin, Placement::at(x.mm(), 114.9.mm(), 13.5.mm()).rolled(90.0.deg()));
         }
 
-        // Seated spark plug, ignition boot, swept intake runner & copper exhaust header
+        // Seated spark plug, 90-degree boot, ignition ferrule & routed wire, intake & exhaust
         u.place(spark_plug_hex, Placement::at(0.0.mm(), 107.4.mm(), 6.5.mm()).tilted(-90.0.deg()));
         u.place(spark_plug_ceramic, Placement::at(0.0.mm(), 113.3.mm(), 6.5.mm()).tilted(-90.0.deg()));
         u.place(spark_plug_tip, Placement::at(0.0.mm(), 118.2.mm(), 6.5.mm()).tilted(-90.0.deg()));
+        u.place(spark_plug_boot, Placement::at(0.0.mm(), 121.3.mm(), 6.5.mm()).tilted(-90.0.deg()));
         u.place(ignition_boot, Placement::at(0.0.mm(), 32.550401.mm(), 36.0.mm()).tilted(-90.0.deg()));
+        u.place(ignition_ferrule, Placement::at(0.0.mm(), 35.550401.mm(), 36.0.mm()).tilted(-90.0.deg()));
+        u.add(ignition_wire_swept);
         u.add(intake_runner_swept);
         u.place(intake_port_flange, Placement::at(10.5.mm(), 98.2.mm(), -27.2.mm()));
         u.add(exhaust_header_swept);
@@ -740,6 +1252,8 @@ pub fn assembly() -> Assembly {
     let piston_template = piston_unit();
     let link_template = link_rod_unit();
     let valve_template = valve_unit();
+    let in_tappet_template = tappet_pushrod_unit("in_tappet_unit", 1.6, 28.9);
+    let ex_tappet_template = tappet_pushrod_unit("ex_tappet_unit", -1.6, 28.1);
 
     Assembly::build("radial5", |asm| {
         // 1. Grounded crankcase, bearing bulkheads, flange, roller bearings, nose & rear diffuser
@@ -764,7 +1278,25 @@ pub fn assembly() -> Assembly {
             asm.pattern_circular(bearing_roller, Placement::at(14.0.mm(), 0.0.mm(), bz.mm()), Axis::Z, 10);
         }
 
-        asm.place(nose_case, Placement::at_z(18.0.mm()));
+        asm.place(nose_case_gear_shell, Placement::at_z(18.0.mm()));
+        asm.place(nose_case_cam_skirt, Placement::at_z(22.0.mm()));
+        asm.pattern_circular(
+            nose_case_rib_center,
+            Placement::at_z(25.6.mm()).turned(77.0.deg()),
+            Axis::Z,
+            5,
+        );
+        asm.pattern_circular(
+            nose_case_rib_gap,
+            Placement::at_z(25.6.mm()).turned(46.0.deg()),
+            Axis::Z,
+            5,
+        );
+        asm.place(nose_case, Placement::at_z(31.5.mm()));
+        let cam_hub = asm.place(cam_bearing_hub, Placement::at_z(28.15.mm())).grounded();
+        let idler_shaft = asm
+            .place(cam_idler_shaft, Placement::at(0.0.mm(), -21.0.mm(), 20.65.mm()))
+            .grounded();
         asm.place(nose_retainer, Placement::at_z(47.8.mm()));
         asm.pattern_circular(nose_bolt, Placement::polar(16.5.mm(), 54.0.deg(), 50.6.mm()), Axis::Z, 5);
 
@@ -821,10 +1353,22 @@ pub fn assembly() -> Assembly {
                 .rolled(180.0.deg()),
         );
 
-        // 2. Driven crankshaft & master connecting rod rigid sub-assemblies
+        // 2. Driven crankshaft, 1:4 cam reduction train & master connecting rod sub-assemblies
         let crank = asm.place_assembly("crankshaft", crankshaft_unit(), Placement::origin());
         asm.revolute("crank_drive", case.anchor("main_axis"), crank.anchor("main_axis"))
             .driven(crank_deg);
+
+        let cam_idler = asm.place_assembly("cam_idler", cam_idler_unit(), Placement::origin());
+        asm.revolute(
+            "cam_idler_drive",
+            idler_shaft.anchor("idler_axis"),
+            cam_idler.anchor("idler_axis"),
+        )
+        .driven((-crank_deg).deg());
+
+        let cam_ring = asm.place_assembly("cam_ring", cam_ring_unit(), Placement::origin());
+        asm.revolute("cam_ring_drive", cam_hub.anchor("cam_axis"), cam_ring.anchor("cam_axis"))
+            .driven((-crank_deg / 4.0).deg());
 
         let master = asm.place_assembly("master_rod", master_rod_unit(), Placement::origin());
         asm.revolute("master_big_end", crank.anchor("crankpin"), master.anchor("big_end")).free();
@@ -847,27 +1391,28 @@ pub fn assembly() -> Assembly {
                 asm.revolute(format!("link_{i}_small"), link.anchor("small_end"), piston.anchor("wrist_pin")).free();
             }
 
-            // 4-stroke firing order 1-3-5-2-4 intake & exhaust valves, pivoting rockers & pushrods
-            let in_phase = 225.0 + (((i * 3) % 5) as f64) * 72.0;
+            // 4-stroke firing order 0-3-1-4-2 (every 144° CCW crank) intake & exhaust valves,
+            // pivoting rockers & pushrods (EX peak +270° & IN peak +450° after each cyl's firing TDC).
+            let in_phase = 225.0 + (((i * 2) % 5) as f64) * 72.0;
             let ex_phase = in_phase - 90.0;
             let in_lift = valve_lift(in_phase);
             let ex_lift = valve_lift(ex_phase);
 
             let v_in = asm.place_assembly(format!("valve_in_{i}"), &valve_template, Placement::origin());
             let r_in = asm.add(rocker_arm);
-            let pr_in = asm.add(pushrod_inner);
+            let pr_in = asm.place_assembly(format!("tappet_in_{i}"), &in_tappet_template, Placement::origin());
             asm.slider(format!("cyl_{i}_in_valve"), cyl.anchor("in_valve"), v_in.anchor("guide")).driven(in_lift);
             asm.revolute(format!("cyl_{i}_in_rocker"), cyl.anchor("in_rocker"), r_in.origin_axis(Axis::X))
                 .driven((-(in_lift * 3.82)).deg());
-            asm.slider(format!("cyl_{i}_in_pushrod"), cyl.anchor("in_pushrod"), pr_in.origin()).driven(in_lift);
+            asm.slider(format!("cyl_{i}_in_pushrod"), cyl.anchor("in_pushrod"), pr_in.anchor("slide")).driven(in_lift);
 
             let v_ex = asm.place_assembly(format!("valve_ex_{i}"), &valve_template, Placement::origin());
             let r_ex = asm.add(rocker_arm);
-            let pr_ex = asm.add(pushrod_inner);
+            let pr_ex = asm.place_assembly(format!("tappet_ex_{i}"), &ex_tappet_template, Placement::origin());
             asm.slider(format!("cyl_{i}_ex_valve"), cyl.anchor("ex_valve"), v_ex.anchor("guide")).driven(ex_lift);
             asm.revolute(format!("cyl_{i}_ex_rocker"), cyl.anchor("ex_rocker"), r_ex.origin_axis(Axis::X))
                 .driven((-(ex_lift * 3.82)).deg());
-            asm.slider(format!("cyl_{i}_ex_pushrod"), cyl.anchor("ex_pushrod"), pr_ex.origin()).driven(ex_lift);
+            asm.slider(format!("cyl_{i}_ex_pushrod"), cyl.anchor("ex_pushrod"), pr_ex.anchor("slide")).driven(ex_lift);
         }
     })
 }
