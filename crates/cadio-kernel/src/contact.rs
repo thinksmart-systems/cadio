@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cadio_model::{Body, Face, Tolerance};
@@ -200,32 +201,7 @@ pub fn assembly_connectivity_fast_with_mates(
 
     let tol = contact_tol.max(0.0);
     let indexed: Vec<IndexedBody<'_>> = bodies.iter().map(|(_, b)| IndexedBody::new(b)).collect();
-    let worker_count = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(count);
-
-    if worker_count <= 1 {
-        for body in &indexed {
-            let _ = body.bounds(tolerance);
-        }
-    } else {
-        let cursor = AtomicUsize::new(0);
-        let cursor_ref = &cursor;
-        let indexed_ref = &indexed;
-        std::thread::scope(|s| {
-            for _ in 0..worker_count {
-                s.spawn(move || {
-                    loop {
-                        let k = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                        if k >= count {
-                            break;
-                        }
-                        let _ = indexed_ref[k].bounds(tolerance);
-                    }
-                });
-            }
-        });
-    }
+    warm_indexed_bounds(&indexed, tolerance);
 
     let aabbs: Vec<Option<Aabb3>> = indexed
         .iter()
@@ -306,44 +282,52 @@ pub fn assembly_connectivity_fast_with_mates(
 
     // 1. Explicitly verify all kinematic mate pairs (not backed by a declared fit).
     if !mate_idx_pairs.is_empty() {
-        let mate_workers = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(mate_idx_pairs.len());
-        let mate_results: Vec<(usize, usize, MateContactCheck)> = if mate_workers <= 1 {
-            mate_idx_pairs
-                .iter()
-                .map(|&(i, j)| (i, j, check_physical_contact(i, j)))
-                .collect()
-        } else {
-            let cursor = AtomicUsize::new(0);
-            let cursor_ref = &cursor;
-            let pairs_ref = &mate_idx_pairs;
-            let check_ref = &check_physical_contact;
-            let mut out = Vec::with_capacity(mate_idx_pairs.len());
-            std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(mate_workers);
-                for _ in 0..mate_workers {
-                    handles.push(s.spawn(move || {
-                        let mut local = Vec::new();
-                        loop {
-                            let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                            if idx >= pairs_ref.len() {
-                                break;
+        #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+        let mate_results: Vec<(usize, usize, MateContactCheck)> = {
+            let mate_workers = std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(mate_idx_pairs.len());
+            if mate_workers <= 1 {
+                mate_idx_pairs
+                    .iter()
+                    .map(|&(i, j)| (i, j, check_physical_contact(i, j)))
+                    .collect()
+            } else {
+                let cursor = AtomicUsize::new(0);
+                let cursor_ref = &cursor;
+                let pairs_ref = &mate_idx_pairs;
+                let check_ref = &check_physical_contact;
+                let mut out = Vec::with_capacity(mate_idx_pairs.len());
+                std::thread::scope(|s| {
+                    let mut handles = Vec::with_capacity(mate_workers);
+                    for _ in 0..mate_workers {
+                        handles.push(s.spawn(move || {
+                            let mut local = Vec::new();
+                            loop {
+                                let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                                if idx >= pairs_ref.len() {
+                                    break;
+                                }
+                                let (i, j) = pairs_ref[idx];
+                                local.push((i, j, check_ref(i, j)));
                             }
-                            let (i, j) = pairs_ref[idx];
-                            local.push((i, j, check_ref(i, j)));
-                        }
-                        local
-                    }));
-                }
-                for handle in handles {
-                    if let Ok(local) = handle.join() {
-                        out.extend(local);
+                            local
+                        }));
                     }
-                }
-            });
-            out
+                    for handle in handles {
+                        if let Ok(local) = handle.join() {
+                            out.extend(local);
+                        }
+                    }
+                });
+                out
+            }
         };
+        #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
+        let mate_results: Vec<(usize, usize, MateContactCheck)> = mate_idx_pairs
+            .iter()
+            .map(|&(i, j)| (i, j, check_physical_contact(i, j)))
+            .collect();
         if let Ok(mut guard) = uf.lock() {
             for (i, j, outcome) in mate_results {
                 match outcome {
@@ -392,22 +376,16 @@ pub fn assembly_connectivity_fast_with_mates(
         )
     });
 
-    let cand_workers = std::thread::available_parallelism()
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+    let run_parallel_candidates = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
-        .min(candidate_pairs.len());
-    if cand_workers <= 1 {
-        for &(i, j) in &candidate_pairs {
-            if uf.lock().is_ok_and(|mut g| g.same(i, j)) {
-                continue;
-            }
-            if check_physical_contact(i, j) == MateContactCheck::Touching {
-                if let Ok(mut g) = uf.lock() {
-                    g.union(i, j);
-                }
-                contact_pairs.push((bodies[i].0.clone(), bodies[j].0.clone()));
-            }
-        }
-    } else {
+        .min(candidate_pairs.len())
+        > 1;
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+    if run_parallel_candidates {
+        let cand_workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(candidate_pairs.len());
         let cursor = AtomicUsize::new(0);
         let cursor_ref = &cursor;
         let pairs_ref = &candidate_pairs;
@@ -443,6 +421,30 @@ pub fn assembly_connectivity_fast_with_mates(
                 }
             }
         });
+    } else {
+        for &(i, j) in &candidate_pairs {
+            if uf.lock().is_ok_and(|mut g| g.same(i, j)) {
+                continue;
+            }
+            if check_physical_contact(i, j) == MateContactCheck::Touching {
+                if let Ok(mut g) = uf.lock() {
+                    g.union(i, j);
+                }
+                contact_pairs.push((bodies[i].0.clone(), bodies[j].0.clone()));
+            }
+        }
+    }
+    #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
+    for &(i, j) in &candidate_pairs {
+        if uf.lock().is_ok_and(|mut g| g.same(i, j)) {
+            continue;
+        }
+        if check_physical_contact(i, j) == MateContactCheck::Touching {
+            if let Ok(mut g) = uf.lock() {
+                g.union(i, j);
+            }
+            contact_pairs.push((bodies[i].0.clone(), bodies[j].0.clone()));
+        }
     }
 
     mated_with_air_gap.sort();
@@ -671,33 +673,7 @@ pub fn assembly_contact_graph_filtered(
     }
 
     let indexed: Vec<IndexedBody<'_>> = bodies.iter().map(|(_, b)| IndexedBody::new(b)).collect();
-    let worker_count = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(count);
-
-    // Pre-warm body AABBs and face BVHs in parallel.
-    if worker_count <= 1 {
-        for body in &indexed {
-            let _ = body.bounds(tolerance);
-        }
-    } else {
-        let cursor = AtomicUsize::new(0);
-        let cursor_ref = &cursor;
-        let indexed_ref = &indexed;
-        std::thread::scope(|s| {
-            for _ in 0..worker_count {
-                s.spawn(move || {
-                    loop {
-                        let k = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                        if k >= count {
-                            break;
-                        }
-                        let _ = indexed_ref[k].bounds(tolerance);
-                    }
-                });
-            }
-        });
-    }
+    warm_indexed_bounds(&indexed, tolerance);
 
     let aabbs: Vec<Option<Aabb3>> = indexed
         .iter()
@@ -729,68 +705,89 @@ pub fn assembly_contact_graph_filtered(
         candidate_pairs.dedup();
     }
 
-    // Evaluate all candidate close pairs in parallel, reusing IndexedBody bounds, hulls, and BodyFaces.
-    let cand_workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(candidate_pairs.len());
-    let candidate_edges: Vec<((usize, usize), ContactEdge)> = if cand_workers <= 1 {
-        candidate_pairs
-            .iter()
-            .map(|&(i, j)| {
-                let edge = classify_ordered_pair(
-                    bodies,
-                    &indexed,
-                    &aabbs,
-                    i,
-                    j,
-                    tolerance,
-                    contact_tols,
-                    broad_tol,
-                );
-                ((i, j), edge)
-            })
-            .collect()
-    } else {
-        let cursor = AtomicUsize::new(0);
-        let cursor_ref = &cursor;
-        let pairs_ref = &candidate_pairs;
-        let indexed_ref = &indexed;
-        let aabbs_ref = &aabbs;
-        let mut out = Vec::with_capacity(candidate_pairs.len());
-        std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(cand_workers);
-            for _ in 0..cand_workers {
-                handles.push(s.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                        if idx >= pairs_ref.len() {
-                            break;
+    // Evaluate all candidate close pairs (in parallel when `parallel` is enabled on native hosts),
+    // reusing IndexedBody bounds, hulls, and BodyFaces.
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+    let candidate_edges: Vec<((usize, usize), ContactEdge)> = {
+        let cand_workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(candidate_pairs.len());
+        if cand_workers <= 1 {
+            candidate_pairs
+                .iter()
+                .map(|&(i, j)| {
+                    let edge = classify_ordered_pair(
+                        bodies,
+                        &indexed,
+                        &aabbs,
+                        i,
+                        j,
+                        tolerance,
+                        contact_tols,
+                        broad_tol,
+                    );
+                    ((i, j), edge)
+                })
+                .collect()
+        } else {
+            let cursor = AtomicUsize::new(0);
+            let cursor_ref = &cursor;
+            let pairs_ref = &candidate_pairs;
+            let indexed_ref = &indexed;
+            let aabbs_ref = &aabbs;
+            let mut out = Vec::with_capacity(candidate_pairs.len());
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(cand_workers);
+                for _ in 0..cand_workers {
+                    handles.push(s.spawn(move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= pairs_ref.len() {
+                                break;
+                            }
+                            let (i, j) = pairs_ref[idx];
+                            let edge = classify_ordered_pair(
+                                bodies,
+                                indexed_ref,
+                                aabbs_ref,
+                                i,
+                                j,
+                                tolerance,
+                                contact_tols,
+                                broad_tol,
+                            );
+                            local.push(((i, j), edge));
                         }
-                        let (i, j) = pairs_ref[idx];
-                        let edge = classify_ordered_pair(
-                            bodies,
-                            indexed_ref,
-                            aabbs_ref,
-                            i,
-                            j,
-                            tolerance,
-                            contact_tols,
-                            broad_tol,
-                        );
-                        local.push(((i, j), edge));
-                    }
-                    local
-                }));
-            }
-            for handle in handles {
-                if let Ok(local) = handle.join() {
-                    out.extend(local);
+                        local
+                    }));
                 }
-            }
-        });
-        out
+                for handle in handles {
+                    if let Ok(local) = handle.join() {
+                        out.extend(local);
+                    }
+                }
+            });
+            out
+        }
     };
+    #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
+    let candidate_edges: Vec<((usize, usize), ContactEdge)> = candidate_pairs
+        .iter()
+        .map(|&(i, j)| {
+            let edge = classify_ordered_pair(
+                bodies,
+                &indexed,
+                &aabbs,
+                i,
+                j,
+                tolerance,
+                contact_tols,
+                broad_tol,
+            );
+            ((i, j), edge)
+        })
+        .collect();
 
     let required_set: BTreeSet<(usize, usize)> = required_pairs
         .iter()
@@ -838,6 +835,37 @@ pub fn assembly_contact_graph_filtered(
     ContactGraph {
         body_count: count,
         pairs,
+    }
+}
+
+fn warm_indexed_bounds(indexed: &[IndexedBody<'_>], tolerance: Tolerance) {
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+    {
+        let count = indexed.len();
+        let worker_count = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(count);
+        if worker_count > 1 {
+            let cursor = AtomicUsize::new(0);
+            let cursor_ref = &cursor;
+            std::thread::scope(|s| {
+                for _ in 0..worker_count {
+                    s.spawn(move || {
+                        loop {
+                            let k = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                            if k >= count {
+                                break;
+                            }
+                            let _ = indexed[k].bounds(tolerance);
+                        }
+                    });
+                }
+            });
+            return;
+        }
+    }
+    for body in indexed {
+        let _ = body.bounds(tolerance);
     }
 }
 
@@ -1286,8 +1314,10 @@ mod tests {
             ("grid_00_00".to_owned(), "mated_gapped_part".to_owned()),
         ];
 
+        #[cfg(not(target_arch = "wasm32"))]
         let t0 = std::time::Instant::now();
         let first = assembly_connectivity_fast_with_mates(&refs, &[], &mates, tol, 1e-3);
+        #[cfg(not(target_arch = "wasm32"))]
         let elapsed = t0.elapsed();
         let second = assembly_connectivity_fast_with_mates(&refs, &[], &mates, tol, 1e-3);
 
@@ -1306,6 +1336,7 @@ mod tests {
             first.mated_with_air_gap,
             vec![["grid_00_00".to_owned(), "mated_gapped_part".to_owned()]]
         );
+        #[cfg(not(target_arch = "wasm32"))]
         assert!(
             elapsed < std::time::Duration::from_secs(5),
             "102-body connectivity took too long: {elapsed:?}"

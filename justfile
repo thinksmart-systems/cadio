@@ -39,6 +39,17 @@ doc-check:
 spec-check:
     openspec validate --all --strict --no-interactive
 
+# Check that core modeling crates compile cleanly to wasm32-unknown-unknown without host-OS features
+# and verify pure-core radial-5 kinematic evaluation offline.
+wasm-check:
+    @if ! rustup target list --installed | grep -qx 'wasm32-unknown-unknown'; then \
+        echo "error: wasm32-unknown-unknown target is not installed (install with: rustup target add wasm32-unknown-unknown)" >&2; \
+        exit 1; \
+    fi
+    RUSTFLAGS="-D warnings" {{cargo}} check --offline --locked --target wasm32-unknown-unknown \
+        -p cadio-model -p cadio-kernel -p cadio-design --no-default-features
+    {{cargo}} test --offline --locked --profile ci -p cadio-design --no-default-features --test wasm_core_preview
+
 # Score the offline Blend Lab sections and emit one JSON report.
 kernel-eval:
     #!/usr/bin/env bash

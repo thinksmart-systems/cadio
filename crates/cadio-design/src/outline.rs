@@ -3,13 +3,15 @@
 use std::f64::consts::PI;
 use std::fmt;
 use std::marker::PhantomData;
+#[cfg(feature = "std-fs")]
 use std::path::Path;
 
 use cadio_exchange::{
     DEFAULT_PROFILE_CHORD_TOLERANCE_MM, ProfileImportReport, dxf_to_profiles_with_report,
-    read_dxf_profiles_with_report, read_dxf_str, read_svg_profiles_with_report, read_svg_str,
-    svg_to_profiles_with_report,
+    read_dxf_str, read_svg_str, svg_to_profiles_with_report,
 };
+#[cfg(feature = "std-fs")]
+use cadio_exchange::{read_dxf_profiles_with_report, read_svg_profiles_with_report};
 use cadio_model::commands::{CreateProfileParams, ProfileArc};
 use cadio_model::{Segment, Unit as ModelUnit};
 
@@ -150,6 +152,7 @@ impl Profile<Closed> {
     }
 
     /// Import a closed 2D profile from an SVG 1.1 file (scaled into millimetres).
+    #[cfg(feature = "std-fs")]
     pub fn from_svg(path: impl AsRef<Path>) -> Result<Self, ProfileImportError> {
         let (profiles, report) =
             read_svg_profiles_with_report(path.as_ref(), ModelUnit::Millimetre)
@@ -168,6 +171,7 @@ impl Profile<Closed> {
     }
 
     /// Import a closed 2D profile from an ASCII DXF file (scaled into millimetres).
+    #[cfg(feature = "std-fs")]
     pub fn from_dxf(path: impl AsRef<Path>) -> Result<Self, ProfileImportError> {
         let (profiles, report) =
             read_dxf_profiles_with_report(path.as_ref(), ModelUnit::Millimetre)

@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cadio Core WASM / WebGL2 Preview</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #15181d;
+      --panel: #1d222a;
+      --border: #2e3642;
+      --fg: #e7ecf3;
+      --muted: #93a0b2;
+      --accent: #e0523c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      height: 100vh;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+    }
+    header, footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    footer {
+      border-bottom: none;
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    button, label.file-btn {
+      background: #272e38;
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 5px 10px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover, label.file-btn:hover { border-color: var(--accent); }
+    input[type="range"] { width: 260px; accent-color: var(--accent); }
+    input[type="file"] { display: none; }
+    main { position: relative; overflow: hidden; }
+    canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+    canvas:active { cursor: grabbing; }
+    #status {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      background: rgba(21, 24, 29, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 8px 10px;
+      color: var(--muted);
+      pointer-events: none;
+      line-height: 1.5;
+    }
+    #status strong { color: var(--fg); }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>CADIO</strong> · Pure-Core WASM / WebGL2 Showcase Preview</div>
+    <div class="controls">
+      <label class="file-btn">Load Bundle JSON<input id="fileInput" type="file" accept=".json" /></label>
+      <button id="wireBtn" type="button">Wireframe: Off</button>
+      <button id="resetBtn" type="button">Reset View</button>
+    </div>
+  </header>
+
+  <main>
+    <canvas id="viewport"></canvas>
+    <div id="status">Loading preview bundle…</div>
+  </main>
+
+  <footer>
+    <div class="controls">
+      <button id="playBtn" type="button">Play</button>
+      <label for="slider"><strong id="paramName">crank_deg</strong>: <span id="paramVal">0.0</span>°</label>
+      <input id="slider" type="range" min="0" max="720" step="1" value="0" />
+    </div>
+    <div style="color: var(--muted)">Drag to orbit · Scroll to zoom · Zero CDN dependencies</div>
+  </footer>
+
+  <script type="module">
+    import { mountPreviewViewer } from "./preview.js";
+
+    const canvas = document.getElementById("viewport");
+    const statusEl = document.getElementById("status");
+    const slider = document.getElementById("slider");
+    const paramNameEl = document.getElementById("paramName");
+    const paramValEl = document.getElementById("paramVal");
+    const playBtn = document.getElementById("playBtn");
+    const wireBtn = document.getElementById("wireBtn");
+    const resetBtn = document.getElementById("resetBtn");
+    const fileInput = document.getElementById("fileInput");
+
+    let viewer = null;
+    let playing = false;
+    let wire = false;
+    let rafId = null;
+    let currentBundle = null;
+
+    function fallbackCubeBundle() {
+      const p = [
+        -10,-10, 10,  10,-10, 10,  10, 10, 10,  -10,-10, 10,  10, 10, 10, -10, 10, 10,
+        -10,-10,-10, -10, 10,-10,  10, 10,-10,  -10,-10,-10,  10, 10,-10,  10,-10,-10,
+        -10, 10,-10, -10, 10, 10,  10, 10, 10,  -10, 10,-10,  10, 10, 10,  10, 10,-10,
+        -10,-10,-10,  10,-10,-10,  10,-10, 10,  -10,-10,-10,  10,-10, 10, -10,-10, 10,
+         10,-10,-10,  10, 10,-10,  10, 10, 10,   10,-10,-10,  10, 10, 10,  10,-10, 10,
+        -10,-10,-10, -10,-10, 10, -10, 10, 10,  -10,-10,-10, -10, 10, 10, -10, 10,-10,
+      ];
+      const n = [
+        0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1,
+        0,0,-1, 0,0,-1, 0,0,-1, 0,0,-1, 0,0,-1, 0,0,-1,
+        0,1,0, 0,1,0, 0,1,0, 0,1,0, 0,1,0, 0,1,0,
+        0,-1,0, 0,-1,0, 0,-1,0, 0,-1,0, 0,-1,0, 0,-1,0,
+        1,0,0, 1,0,0, 1,0,0, 1,0,0, 1,0,0, 1,0,0,
+        -1,0,0, -1,0,0, -1,0,0, -1,0,0, -1,0,0, -1,0,0,
+      ];
+      const frames = [];
+      for (let deg = 0; deg <= 720; deg += 15) {
+        frames.push({
+          value: deg,
+          poses: { demo: { placement: { x: 0, y: 0, z: 0, spin: deg, tilt: 0, roll: 0 } } },
+        });
+      }
+      return {
+        model: "fallback_demo (run wasm_preview_bundle to generate radial5_preview.json)",
+        parameter: "crank_deg",
+        bounds: [[-20, -20, -20], [20, 20, 20]],
+        meshes: { cube: { positions: p, normals: n } },
+        instances: [{ id: "demo", definition: "cube", material: "anodized_red" }],
+        frames,
+      };
+    }
+
+    function loadBundle(bundle) {
+      currentBundle = bundle;
+      const values = bundle.frames.map((f) => f.value);
+      slider.min = String(Math.min(...values));
+      slider.max = String(Math.max(...values));
+      slider.step = values.length > 1 ? String(Math.max(1, Math.round(values[1] - values[0]))) : "1";
+      slider.value = String(values[0]);
+      paramNameEl.textContent = bundle.parameter || "crank_deg";
+      paramValEl.textContent = Number(slider.value).toFixed(1);
+
+      viewer = mountPreviewViewer(canvas, bundle, (t) => {
+        const pistonLine = t.piston0
+          ? `<br/>Piston #1: (${t.piston0.x.toFixed(2)}, ${t.piston0.y.toFixed(2)}, ${t.piston0.z.toFixed(2)}) mm`
+          : "";
+        statusEl.innerHTML =
+          `<strong>${bundle.model || "Cadio Preview"}</strong><br/>` +
+          `Parts: ${t.meshCount} · Instances: ${t.instanceCount} · Triangles: ${t.totalPlacedTriangles.toLocaleString()}<br/>` +
+          `Frames: ${t.frameCount} · ${bundle.parameter || "crank_deg"} = ${t.frameValue.toFixed(1)}°` +
+          pistonLine;
+      });
+    }
+
+    slider.addEventListener("input", () => {
+      const v = Number(slider.value);
+      paramValEl.textContent = v.toFixed(1);
+      if (viewer) viewer.setParam(v);
+    });
+
+    playBtn.addEventListener("click", () => {
+      playing = !playing;
+      playBtn.textContent = playing ? "Pause" : "Play";
+      if (playing) {
+        let last = performance.now();
+        const step = (now) => {
+          if (!playing || !currentBundle) return;
+          if (now - last >= 60) {
+            last = now;
+            const max = Number(slider.max);
+            const min = Number(slider.min);
+            const inc = Number(slider.step) || 15;
+            let next = Number(slider.value) + inc;
+            if (next > max) next = min;
+            slider.value = String(next);
+            paramValEl.textContent = next.toFixed(1);
+            if (viewer) viewer.setParam(next);
+          }
+          rafId = requestAnimationFrame(step);
+        };
+        rafId = requestAnimationFrame(step);
+      } else if (rafId) {
+        cancelAnimationFrame(rafId);
+      }
+    });
+
+    wireBtn.addEventListener("click", () => {
+      wire = !wire;
+      wireBtn.textContent = wire ? "Wireframe: On" : "Wireframe: Off";
+      if (viewer) viewer.setWireframe(wire);
+    });
+
+    resetBtn.addEventListener("click", () => { if (viewer) viewer.resetView(); });
+
+    fileInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      loadBundle(JSON.parse(await file.text()));
+    });
+
+    try {
+      const resp = await fetch("./radial5_preview.json");
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      loadBundle(await resp.json());
+    } catch {
+      loadBundle(fallbackCubeBundle());
+    }
+  </script>
+</body>
+</html>

@@ -593,6 +593,7 @@ impl Assembly {
     }
 
     /// The leaves of an assembly tree with each part's local `.placed(...)` transform composed in.
+    #[cfg(feature = "std-fs")]
     pub(crate) fn try_leaves_with_part_placements(
         assemblies: &[Assembly],
         part_placements: &BTreeMap<String, Placement>,
@@ -964,7 +965,7 @@ fn solve_leaves_with_mates(
     Ok(driven_by)
 }
 
-fn seed_ungrounded_components(mates: &[AssemblyMate], grounded: &mut Vec<String>) {
+pub(crate) fn seed_ungrounded_components(mates: &[AssemblyMate], grounded: &mut Vec<String>) {
     let mut in_degree: BTreeMap<&str, usize> = BTreeMap::new();
     let mut undirected: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for m in mates {

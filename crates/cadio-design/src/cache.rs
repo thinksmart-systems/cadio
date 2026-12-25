@@ -11,6 +11,7 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+#[cfg(feature = "std-fs")]
 use std::path::{Path, PathBuf};
 
 use cadio_model::Body;
@@ -37,6 +38,7 @@ impl Build {
 }
 
 /// Where built bodies are kept between runs.
+#[cfg(feature = "std-fs")]
 #[derive(Clone, Debug)]
 pub struct Cache {
     root: PathBuf,
@@ -46,8 +48,10 @@ pub struct Cache {
 }
 
 /// How many bodies a cache keeps unless a caller says otherwise.
+#[cfg(feature = "std-fs")]
 pub const DEFAULT_ENTRIES: usize = 512;
 
+#[cfg(feature = "std-fs")]
 impl Cache {
     /// A cache in a directory of its own, keeping [`DEFAULT_ENTRIES`] bodies.
     pub fn new(root: impl Into<PathBuf>) -> Self {
@@ -212,10 +216,12 @@ pub(crate) fn key(kernel: &str, parents: &[u64], command: &str, params: &serde_j
 }
 
 /// A held key: the lock file is removed when the body has been written.
+#[cfg(feature = "std-fs")]
 pub(crate) struct Guard {
     path: Option<PathBuf>,
 }
 
+#[cfg(feature = "std-fs")]
 impl Drop for Guard {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {

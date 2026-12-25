@@ -7,7 +7,9 @@
 //! never dropped silently: every unlifted record is returned in `unlifted` and annotated inline.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "std-fs")]
 use std::io;
+#[cfg(feature = "std-fs")]
 use std::path::{Path, PathBuf};
 
 use cadio_model::commands::{
@@ -86,6 +88,7 @@ impl LiftedDesign {
 
     /// Scaffolds a standalone `cadio-design` Rust project in `dir`, refusing to overwrite an
     /// existing `Cadio.toml`.
+    #[cfg(feature = "std-fs")]
     pub fn write_project(&self, dir: &Path, crates_root: &Path) -> io::Result<Vec<PathBuf>> {
         let manifest_path = dir.join("Cadio.toml");
         if manifest_path.exists() {
