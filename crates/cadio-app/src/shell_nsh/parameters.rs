@@ -283,17 +283,7 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             let stored_row = stored(r);
             let owner = stored(id.clone());
             let editable = stored_row.with(|row| edit(w, &id, row, current).is_ok());
-            let scrub_draft = signal(None::<f32>);
             let fraction = stored_row.with(|row| row.fraction());
-            let preview_fraction = move || {
-                scrub_draft.get().map_or(fraction, |v| {
-                    stored_row.with(|row| {
-                        let mut probe = row.clone();
-                        probe.value = v;
-                        probe.fraction()
-                    })
-                })
-            };
             let change = move |value| {
                 let result = owner.with(|id| stored_row.with(|row| edit(w, id, row, value)));
                 match result {
@@ -325,6 +315,16 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 )
                 .disabled_fn(move || !editable),
             );
+            let nf_fraction = number_field.clone();
+            let preview_fraction = move || {
+                nf_fraction.scrub_draft().map_or(fraction, |v| {
+                    stored_row.with(|row| {
+                        let mut probe = row.clone();
+                        probe.value = v as f32;
+                        probe.fraction()
+                    })
+                })
+            };
             let mut label = view()
                 .flex()
                 .flex_row()
@@ -357,32 +357,10 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 ));
             }
             if editable {
-                let nf_grant = number_field.clone();
-                let nf_move = number_field.clone();
-                let nf_release = number_field.clone();
-                let nf_cancel = number_field.clone();
-                label = number_field.bind_scrub_area(
+                label = number_field.bind_scrub_responder(
                     label
                         .test_id(&format!("{key}:drag"))
-                        .cursor(Cursor::ColResize)
-                        .claim_touches(TouchClaim::on_start())
-                        .on_responder_grant(move |e: &ResponderEvent| {
-                            nf_grant.begin_scrub(f64::from(e.page.x.0));
-                            scrub_draft.set(Some(current));
-                        })
-                        .on_responder_move(move |e: &ResponderEvent| {
-                            if let Some(next) = nf_move.update_scrub(f64::from(e.page.x.0), false) {
-                                scrub_draft.set(Some(next as f32));
-                            }
-                        })
-                        .on_responder_release(move |_: &ResponderEvent| {
-                            scrub_draft.set(None);
-                            let _ = nf_release.commit_scrub();
-                        })
-                        .on_responder_terminate(move |_: &ResponderEvent| {
-                            scrub_draft.set(None);
-                            let _ = nf_cancel.cancel_scrub();
-                        }),
+                        .cursor(Cursor::ColResize),
                 );
             }
             let mut content = view()
@@ -467,8 +445,9 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                             let _ = submit_parts.set_value(text);
                         }),
                 );
+                let nf_overlay = number_field.clone();
                 content = content.child(view().relative().child(field).child(dynamic(move || {
-                    if let Some(draft) = scrub_draft.get() {
+                    if let Some(draft) = nf_overlay.scrub_draft() {
                         text(format!("{draft:.2}"))
                             .absolute()
                             .top(px(0.))

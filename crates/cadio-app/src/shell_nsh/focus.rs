@@ -4,8 +4,12 @@
 use super::controls::{Window, named, pane};
 use super::state::Workbench;
 use nsh_core::prelude::*;
-use nsh_ui_sdk::{ButtonPartsConfig, RangePartsConfig, use_button_parts, use_number_field_parts};
+use nsh_ui_sdk::{ButtonPartsConfig, RangePartsConfig, use_button_parts, use_slider_parts};
 use serde_json::json;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(in crate::shell_nsh) use super::focus_sketch::sketch_toolbar;
 
@@ -46,27 +50,6 @@ pub(crate) struct FocusParamRow {
 }
 
 impl FocusParamRow {
-    pub(crate) fn fraction(&self, value: f64) -> f32 {
-        let span = self.max - self.min;
-        if !span.is_finite() || span.abs() < 1e-9 {
-            return 0.0;
-        }
-        ((value - self.min) / span).clamp(0.0, 1.0) as f32
-    }
-
-    pub(crate) fn value_for_fraction(&self, fraction: f64) -> f64 {
-        let f = fraction.clamp(0.0, 1.0);
-        let raw = self.min + (self.max - self.min) * f;
-        let snapped = if self.is_integer {
-            raw.round()
-        } else if self.step > 0.0 {
-            self.min + ((raw - self.min) / self.step).round() * self.step
-        } else {
-            raw
-        };
-        snapped.clamp(self.min, self.max)
-    }
-
     pub(crate) fn format_value(&self, value: f64) -> String {
         let clean = if value.abs() < 1e-9 { 0.0 } else { value };
         let number = if self.is_integer {
@@ -112,6 +95,28 @@ fn step_for_range(min: f64, max: f64, is_integer: bool, unit: &str) -> f64 {
     }
 }
 
+fn live_focus_param_value(session: &crate::session::Session, name: &str, fallback: f64) -> f64 {
+    session
+        .evaluated_parameters()
+        .get(name)
+        .copied()
+        .or_else(|| {
+            session
+                .parameters()
+                .get(name)
+                .and_then(|s| s.trim().parse::<f64>().ok())
+        })
+        .or_else(|| {
+            session
+                .declared_params()
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.value)
+        })
+        .filter(|v| v.is_finite())
+        .unwrap_or(fallback)
+}
+
 fn collect_declared_focus_parameters(session: &crate::session::Session) -> Vec<FocusParamRow> {
     let declared = session.declared_params();
     if declared.is_empty() {
@@ -121,18 +126,7 @@ fn collect_declared_focus_parameters(session: &crate::session::Session) -> Vec<F
     let mut ranged = Vec::new();
     let mut unranged = Vec::new();
     for p in declared {
-        let live_val = session
-            .evaluated_parameters()
-            .get(&p.name)
-            .copied()
-            .or_else(|| {
-                session
-                    .parameters()
-                    .get(&p.name)
-                    .and_then(|s| s.trim().parse::<f64>().ok())
-            })
-            .filter(|v| v.is_finite())
-            .unwrap_or(p.value);
+        let live_val = live_focus_param_value(session, &p.name, p.value);
         let (min, max) = p
             .range
             .unwrap_or_else(|| default_param_bounds(&p.unit, live_val));
@@ -427,19 +421,35 @@ pub(super) fn parameters_toggle(w: Window) -> View {
 /// Top-right floating quiet Swiss `Parameters` instrument card in Focus mode
 /// (`252px` wide, whisper-light `1px` border hairline, compact single-row header).
 pub(super) fn parameters_drawer(w: Window) -> View {
-    let snapshot = computed(move || {
+    let header_meta = computed(move || {
         w.changed.get();
         w.read(|s| {
             let session = s.session();
             let max_h = (session.view().viewport().height * 0.65).clamp(240.0, 560.0);
-            (
-                s.active_tab_id(),
-                session.revision(),
-                source_sync_label(session),
-                collect_focus_parameters(session),
-                max_h,
-            )
+            (source_sync_label(session), max_h)
         })
+    });
+    let rows_memo = computed(move || {
+        w.changed.get();
+        w.read(|s| collect_focus_parameters(s.session()))
+    });
+    let row_keys = computed(move || {
+        w.changed.get();
+        let tab = w.read(Workbench::active_tab_id);
+        let keys: Vec<(String, bool, bool, bool, Option<String>)> = rows_memo
+            .get()
+            .into_iter()
+            .map(|r| {
+                (
+                    r.name,
+                    r.is_integer,
+                    r.writable,
+                    r.line.is_some(),
+                    r.lock_badge,
+                )
+            })
+            .collect();
+        (tab, keys)
     });
 
     let t = w.colors();
@@ -501,7 +511,7 @@ pub(super) fn parameters_drawer(w: Window) -> View {
                 .gap(px(6.))
                 .min_w_0()
                 .child(
-                    text(move || snapshot.get().2.unwrap_or_default())
+                    text(move || header_meta.get().0.unwrap_or_default())
                         .truncate()
                         .min_w_0()
                         .font_family("monospace")
@@ -512,12 +522,12 @@ pub(super) fn parameters_drawer(w: Window) -> View {
         );
 
     let drawer_body = scroll()
-        .max_h(move || px((snapshot.get().4 - 40.0).max(160.0)))
+        .max_h(move || px((header_meta.get().1 - 40.0).max(160.0)))
         .min_h(px(0.))
         .child(dynamic(move || {
-            let (_, _, _, rows, _) = snapshot.get();
+            let (_, keys) = row_keys.get();
             let mut list = view().flex().flex_col();
-            if rows.is_empty() {
+            if keys.is_empty() {
                 return list.child(
                     view().px(px(12.)).py(px(10.)).child(
                         text("No declared #[param] parameters in this document.")
@@ -526,9 +536,12 @@ pub(super) fn parameters_drawer(w: Window) -> View {
                     ),
                 );
             }
-            let count = rows.len();
-            for (idx, row) in rows.into_iter().enumerate() {
-                list = list.child(parameter_row(w, row, idx == 0, idx + 1 == count));
+            let initial_rows = rows_memo.get_untracked();
+            let count = keys.len();
+            for (idx, (name, _, _, _, _)) in keys.into_iter().enumerate() {
+                if let Some(row) = initial_rows.iter().find(|r| r.name == name).cloned() {
+                    list = list.child(parameter_row(w, rows_memo, row, idx == 0, idx + 1 == count));
+                }
             }
             list
         }));
@@ -538,7 +551,7 @@ pub(super) fn parameters_drawer(w: Window) -> View {
         .right(px(12.))
         .top(px(10.))
         .w(px(DRAWER_WIDTH))
-        .max_h(move || px(snapshot.get().4))
+        .max_h(move || px(header_meta.get().1))
         .pointer_events(nsh_core::PointerEvents::Auto)
         .child(pane(
             w,
@@ -724,71 +737,128 @@ pub(super) fn task_card(w: Window) -> View {
         ))
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct DragSession {
-    start_value: f64,
-    current_value: f64,
-    used_fast_path: bool,
-    track_left: f32,
-    track_width: f32,
-}
-
-fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -> View {
+fn parameter_row(
+    w: Window,
+    rows_memo: Memo<Vec<FocusParamRow>>,
+    row: FocusParamRow,
+    featured: bool,
+    is_last: bool,
+) -> View {
     let t = w.colors();
-    let stored_row = stored(row.clone());
     let key = format!("focus:param:{}", row.name);
-    let draft = signal(None::<f64>);
-    let drag = signal(None::<DragSession>);
-    let track_bounds = signal((0.0_f32, 220.0_f32));
-
-    let current_value = move || draft.get().unwrap_or(row.value);
-    let fraction = move || stored_row.with(|r| r.fraction(current_value()));
-
-    let commit_name = row.name.clone();
     let initial_val = row.value;
     let writable = row.writable;
-    let range_parts = use_number_field_parts(
+    let is_integer = row.is_integer;
+    let fallback_row = stored(row.clone());
+    let live_row = computed({
+        let name = row.name.clone();
+        move || {
+            rows_memo
+                .get()
+                .into_iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| fallback_row.with(|r| r.clone()))
+        }
+    });
+
+    let used_fast_path = Arc::new(AtomicBool::new(false));
+    let get_name = row.name.clone();
+    let preview_name = row.name.clone();
+    let commit_name = row.name.clone();
+    let cancel_name = row.name.clone();
+    let used_fast_preview = Arc::clone(&used_fast_path);
+    let used_fast_commit = Arc::clone(&used_fast_path);
+    let used_fast_cancel = Arc::clone(&used_fast_path);
+
+    let slider = use_slider_parts(
         RangePartsConfig::new(
             format!("cadio.{key}"),
             row.name.clone(),
-            current_value,
-            move |next| {
-                if !writable {
-                    return Err("parameter is read-only".into());
-                }
-                let clamped = stored_row.with(|r| next.clamp(r.min, r.max));
-                let mut committed = false;
-                let mut err_out = None;
-                w.workbench_event(|wb| {
-                    let start_val = wb
-                        .session()
-                        .evaluated_parameters()
-                        .get(&commit_name)
-                        .copied()
-                        .filter(|v| v.is_finite())
-                        .unwrap_or(initial_val);
-                    if let Err(err) =
-                        wb.commit_focus_parameter(&commit_name, start_val, clamped, false)
-                    {
-                        err_out = Some(err.to_string());
-                        return Err(err);
-                    }
-                    committed = true;
-                    Ok(())
-                });
-                match err_out {
-                    Some(msg) => Err(msg),
-                    None if committed => {
-                        draft.set(Some(clamped));
-                        Ok(())
-                    }
-                    None => Err("parameter edit did not run".into()),
-                }
+            move || {
+                let _ = w.changed.try_get();
+                w.read(|wb| live_focus_param_value(wb.session(), &get_name, initial_val))
             },
+            |_| Ok(()),
         )
         .bounds(row.min, row.max, row.step)
-        .disabled_fn(move || !writable),
-    );
+        .bounds_fn(move || {
+            let r = live_row.get();
+            (r.min, r.max, r.step)
+        })
+        .fine_step_multiplier(if is_integer { 1.0 } else { 0.1 })
+        .disabled_fn(move || !writable)
+        .on_preview(move |next| {
+            if !writable {
+                return Err("parameter is read-only".into());
+            }
+            let mut fast = false;
+            let mut err_out = None;
+            w.viewport_event(|wb| {
+                match wb
+                    .session_mut()
+                    .try_set_focus_parameter_preview(&preview_name, next)
+                {
+                    Ok(applied) => {
+                        if applied {
+                            fast = true;
+                            wb.finish_fast_motion_edit(false);
+                        }
+                        Ok(())
+                    }
+                    Err(msg) => {
+                        err_out = Some(msg.clone());
+                        Err(crate::session::CommandError::Refused(msg))
+                    }
+                }
+            });
+            if let Some(msg) = err_out {
+                return Err(msg);
+            }
+            if fast {
+                used_fast_preview.store(true, Ordering::Release);
+            }
+            Ok(())
+        })
+        .on_commit_change(move |prev, next| {
+            if !writable {
+                return Err("parameter is read-only".into());
+            }
+            let fast = used_fast_commit.swap(false, Ordering::AcqRel);
+            let mut committed = false;
+            let mut err_out = None;
+            w.workbench_event(|wb| {
+                if let Err(err) = wb.commit_focus_parameter(&commit_name, prev, next, fast) {
+                    err_out = Some(err.to_string());
+                    return Err(err);
+                }
+                committed = true;
+                Ok(())
+            });
+            match err_out {
+                Some(msg) => Err(msg),
+                None if committed => Ok(()),
+                None => Err("parameter edit did not run".into()),
+            }
+        })
+        .on_cancel(move |origin| {
+            // `SliderParts::cancel_drag` invokes `on_preview(origin)` before `on_cancel`
+            // whenever a preview diverged; clear the fast-path flag and ensure the viewport
+            // pose is settled at `origin` without leaving stale drag state behind.
+            if used_fast_cancel.swap(false, Ordering::AcqRel) {
+                w.viewport_event(|wb| {
+                    let current = live_focus_param_value(wb.session(), &cancel_name, origin);
+                    if (current - origin).abs() > 1e-9 {
+                        let _ = wb
+                            .session_mut()
+                            .try_set_focus_parameter_preview(&cancel_name, origin);
+                        wb.finish_fast_motion_edit(false);
+                    }
+                    Ok(())
+                });
+            }
+        }),
+    )
+    .with_test_id(format!("{key}:slider"));
 
     let mut header = view()
         .flex()
@@ -811,18 +881,25 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(crate::theme::nsh::dim),
                 )
-                .child(if let Some(line) = row.line {
-                    text(format!("L{line}"))
-                        .font_family("monospace")
-                        .text_size(px(t.text_micro))
-                        .text_color(crate::theme::nsh::muted_foreground)
+                .child(if row.line.is_some() {
+                    text(move || {
+                        live_row
+                            .get()
+                            .line
+                            .map(|l| format!("L{l}"))
+                            .unwrap_or_default()
+                    })
+                    .font_family("monospace")
+                    .text_size(px(t.text_micro))
+                    .text_color(crate::theme::nsh::muted_foreground)
                 } else {
                     text("").hidden()
                 }),
         );
     if !featured {
+        let slider_val = slider.clone();
         header = header.child(
-            text(move || stored_row.with(|r| r.format_value(current_value())))
+            text(move || live_row.get().format_value(slider_val.display_value()))
                 .font_family("monospace")
                 .tabular_nums()
                 .text_size(px(t.text_caption))
@@ -849,8 +926,9 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
         .child(header);
 
     if featured {
+        let slider_val = slider.clone();
         body = body.child(
-            text(move || stored_row.with(|r| r.format_value(current_value())))
+            text(move || live_row.get().format_value(slider_val.display_value()))
                 .font_family("monospace")
                 .tabular_nums()
                 .text_size(px(crate::theme::type_scale::PARAM_HERO))
@@ -894,163 +972,65 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
 
     // Swiss hairline slider track (`2px` hairline rail + foreground fill + crisp `10x10` vermilion thumb, zero black border).
     let thumb_size = 10.0_f32;
-    let track_visual = view()
-        .relative()
-        .w_full()
-        .h(px(18.))
-        .flex()
-        .flex_row()
-        .items_center()
-        .on_layout(move |b: &Bounds<Points>| {
-            if b.size.width.0 > 1.0 {
-                track_bounds.set((b.origin.x.0, b.size.width.0));
-            }
-        })
-        .child(
-            view()
-                .w_full()
-                .h(px(2.))
-                .bg(crate::theme::nsh::border)
-                .relative()
-                .child(
-                    view()
-                        .absolute()
-                        .left(px(0.))
-                        .top(px(0.))
-                        .bottom(px(0.))
-                        .w(move || percentage(fraction()))
-                        .pointer_events(nsh_core::PointerEvents::None)
-                        .bg(move || {
-                            if writable {
-                                crate::theme::nsh::foreground()
-                            } else {
-                                crate::theme::nsh::muted_foreground()
-                            }
-                        }),
-                ),
-        )
-        .child(
-            view()
-                .absolute()
-                .top(px(4.))
-                .left(move || {
-                    let (_, width) = track_bounds.get();
-                    let usable = (width - thumb_size).max(0.0);
-                    px(usable * fraction())
-                })
-                .w(px(thumb_size))
-                .h(px(thumb_size))
-                .pointer_events(nsh_core::PointerEvents::None)
-                .bg(move || {
-                    if writable {
-                        crate::theme::nsh::accent()
-                    } else {
-                        crate::theme::nsh::muted_foreground()
-                    }
-                }),
-        );
-
-    let slider_area = if writable {
-        let name_grant = row.name.clone();
-        let name_move = row.name.clone();
-        let name_release = row.name.clone();
-        let name_cancel = row.name.clone();
-        let interactive = track_visual
+    let slider_fill = slider.clone();
+    let slider_thumb = slider.clone();
+    let thumb = slider.bind_thumb(
+        view()
+            .test_id(&format!("{key}:thumb"))
+            .absolute()
+            .top(px(4.))
+            .left(move || {
+                let width = slider_thumb.track_extent() as f32;
+                let usable = (width - thumb_size).max(0.0);
+                px(usable * slider_thumb.fraction() as f32)
+            })
+            .w(px(thumb_size))
+            .h(px(thumb_size))
+            .style_when(writable, |v| v.cursor(Cursor::Pointer))
+            .bg(move || {
+                if writable {
+                    crate::theme::nsh::accent()
+                } else {
+                    crate::theme::nsh::muted_foreground()
+                }
+            }),
+    );
+    let slider_area = slider.bind_track(
+        view()
             .test_id(&format!("{key}:slider"))
-            .cursor(Cursor::Pointer)
-            .claim_touches(TouchClaim::on_start())
-            .on_responder_grant(move |e: &ResponderEvent| {
-                let (origin_x, width) = track_bounds.get_untracked();
-                let frac = f64::from((e.location.x.0 / width.max(1.0)).clamp(0.0, 1.0));
-                let next = stored_row.with(|r| r.value_for_fraction(frac));
-                let mut used_fast = false;
-                let ok = w.viewport_event(|wb| {
-                    let fast = wb
-                        .session_mut()
-                        .try_set_focus_parameter_preview(&name_grant, next)
-                        .map_err(crate::session::CommandError::Refused)?;
-                    if fast {
-                        used_fast = true;
-                        wb.finish_fast_motion_edit(false);
-                    }
-                    Ok(())
-                });
-                if ok {
-                    draft.set(Some(next));
-                }
-                drag.set(Some(DragSession {
-                    start_value: initial_val,
-                    current_value: next,
-                    used_fast_path: used_fast,
-                    track_left: origin_x,
-                    track_width: width.max(1.0),
-                }));
-            })
-            .on_responder_move(move |e: &ResponderEvent| {
-                let Some(mut session) = drag.get_untracked() else {
-                    return;
-                };
-                let rel_x = e.location.x.0;
-                let frac = f64::from((rel_x / session.track_width).clamp(0.0, 1.0));
-                let next = stored_row.with(|r| r.value_for_fraction(frac));
-                if (next - session.current_value).abs() < 1e-9 {
-                    return;
-                }
-                let mut used_fast = session.used_fast_path;
-                let ok = w.viewport_event(|wb| {
-                    let fast = wb
-                        .session_mut()
-                        .try_set_focus_parameter_preview(&name_move, next)
-                        .map_err(crate::session::CommandError::Refused)?;
-                    if fast {
-                        used_fast = true;
-                        wb.finish_fast_motion_edit(false);
-                    }
-                    Ok(())
-                });
-                if ok {
-                    session.current_value = next;
-                    session.used_fast_path = used_fast;
-                    let _ = session.track_left;
-                    drag.set(Some(session));
-                    draft.set(Some(next));
-                }
-            })
-            .on_responder_release(move |_: &ResponderEvent| {
-                let Some(session) = drag.get_untracked() else {
-                    return;
-                };
-                drag.set(None);
-                draft.set(None);
-                w.workbench_event(|wb| {
-                    wb.commit_focus_parameter(
-                        &name_release,
-                        session.start_value,
-                        session.current_value,
-                        session.used_fast_path,
-                    )
-                });
-            })
-            .on_responder_terminate(move |_: &ResponderEvent| {
-                let Some(session) = drag.get_untracked() else {
-                    return;
-                };
-                drag.set(None);
-                draft.set(None);
-                if session.used_fast_path {
-                    w.viewport_event(|wb| {
-                        let _ = wb
-                            .session_mut()
-                            .try_set_focus_parameter_preview(&name_cancel, session.start_value);
-                        wb.finish_fast_motion_edit(false);
-                        Ok(())
-                    });
-                }
-            });
-        range_parts.bind_scrub_area(interactive)
-    } else {
-        track_visual.test_id(&format!("{key}:slider"))
-    };
+            .relative()
+            .w_full()
+            .h(px(18.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .style_when(writable, |v| v.cursor(Cursor::Pointer))
+            .child(
+                view()
+                    .w_full()
+                    .h(px(2.))
+                    .bg(crate::theme::nsh::border)
+                    .relative()
+                    .pointer_events(nsh_core::PointerEvents::None)
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(0.))
+                            .bottom(px(0.))
+                            .w(move || percentage(slider_fill.fraction() as f32))
+                            .pointer_events(nsh_core::PointerEvents::None)
+                            .bg(move || {
+                                if writable {
+                                    crate::theme::nsh::foreground()
+                                } else {
+                                    crate::theme::nsh::muted_foreground()
+                                }
+                            }),
+                    ),
+            )
+            .child(thumb),
+    );
 
     let bounds_row = view()
         .flex()
@@ -1058,18 +1038,24 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
         .items_center()
         .justify_between()
         .child(
-            text(row.format_value(row.min))
-                .font_family("monospace")
-                .tabular_nums()
-                .text_size(px(t.text_micro))
-                .text_color(crate::theme::nsh::muted_foreground),
+            text(move || {
+                let r = live_row.get();
+                r.format_value(r.min)
+            })
+            .font_family("monospace")
+            .tabular_nums()
+            .text_size(px(t.text_micro))
+            .text_color(crate::theme::nsh::muted_foreground),
         )
         .child(
-            text(row.format_value(row.max))
-                .font_family("monospace")
-                .tabular_nums()
-                .text_size(px(t.text_micro))
-                .text_color(crate::theme::nsh::muted_foreground),
+            text(move || {
+                let r = live_row.get();
+                r.format_value(r.max)
+            })
+            .font_family("monospace")
+            .tabular_nums()
+            .text_size(px(t.text_micro))
+            .text_color(crate::theme::nsh::muted_foreground),
         );
 
     pane(w, key, body.child(slider_area).child(bounds_row))
