@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use nsh_core::{PointerEvents, element::input, prelude::*};
 use nsh_ui_sdk::{
     ButtonPartsConfig, InputPartsConfig, PopoverPartsConfig, RangePartsConfig, use_button_parts,
-    use_input_parts, use_number_field_parts, use_popover_parts,
+    use_input_parts, use_popover_parts, use_slider_parts,
 };
 use serde_json::json;
 
@@ -1127,101 +1127,83 @@ fn swiss_slider(
     state: Memo<(f64, f64, f64, f64)>,
     on_commit: impl Fn(f64) -> Result<(), String> + Clone + Send + Sync + 'static,
 ) -> View {
-    let track_bounds = signal((0.0_f32, 120.0_f32));
-    let draft = signal(None::<f64>);
-    let current = move || {
-        let (value, min, max, _) = state.get();
-        draft.get().unwrap_or(value).clamp(min, max)
-    };
-    let fraction = move || {
-        let (_, min, max, _) = state.get();
-        let span = (max - min).max(1e-6);
-        ((current() - min) / span).clamp(0.0, 1.0) as f32
-    };
-    let snap = move |frac: f64| -> f64 {
-        let (_, min, max, step) = state.get_untracked();
-        let span = (max - min).max(1e-6);
-        let raw = min + span * frac.clamp(0.0, 1.0);
-        if step > 0.0 {
-            (min + ((raw - min) / step).round() * step).clamp(min, max)
-        } else {
-            raw.clamp(min, max)
-        }
-    };
-
     let (_, init_min, init_max, init_step) = state.get_untracked();
-    let parts = use_number_field_parts(
-        RangePartsConfig::new(format!("cadio.{name}"), label, current, on_commit.clone())
-            .bounds(init_min, init_max, init_step),
-    );
-    let thumb_size = 8.0_f32;
-    let on_grant = on_commit.clone();
-    let on_move = on_commit;
-    let track = view()
-        .relative()
-        .w(px(120.))
-        .h(px(18.))
-        .flex()
-        .flex_row()
-        .items_center()
-        .cursor(Cursor::Pointer)
-        .on_layout(move |b: &Bounds<Points>| {
-            if b.size.width.0 > 1.0 {
-                track_bounds.set((b.origin.x.0, b.size.width.0));
-            }
-        })
-        .claim_touches(TouchClaim::on_start())
-        .on_responder_grant(move |e: &ResponderEvent| {
-            let (_, width) = track_bounds.get_untracked();
-            let next = snap(f64::from((e.location.x.0 / width.max(1.0)).clamp(0.0, 1.0)));
-            draft.set(Some(next));
-            let _ = on_grant(next);
-        })
-        .on_responder_move(move |e: &ResponderEvent| {
-            let (origin_x, width) = track_bounds.get_untracked();
-            let frac = f64::from(((e.page.x.0 - origin_x) / width.max(1.0)).clamp(0.0, 1.0));
-            let next = snap(frac);
-            draft.set(Some(next));
-            let _ = on_move(next);
-        })
-        .on_responder_release(move |_: &ResponderEvent| {
-            draft.set(None);
-        })
-        .on_responder_terminate(move |_: &ResponderEvent| {
-            draft.set(None);
-        })
-        .child(
-            view()
-                .w_full()
-                .h(px(2.))
-                .bg(crate::theme::nsh::border)
-                .relative()
-                .child(
-                    view()
-                        .absolute()
-                        .left(px(0.))
-                        .top(px(0.))
-                        .bottom(px(0.))
-                        .w(move || percentage(fraction()))
-                        .pointer_events(PointerEvents::None)
-                        .bg(crate::theme::nsh::foreground),
-                ),
+    let preview_cb = on_commit.clone();
+    let commit_cb = on_commit;
+    let parts = use_slider_parts(
+        RangePartsConfig::new(
+            format!("cadio.{name}"),
+            label,
+            move || {
+                let (value, min, max, _) = state.get();
+                value.clamp(min, max)
+            },
+            |_| Ok(()),
         )
-        .child(
-            view()
-                .absolute()
-                .top(px(5.))
-                .left(move || {
-                    let (_, width) = track_bounds.get();
-                    px((width - thumb_size).max(0.0) * fraction())
-                })
-                .w(px(thumb_size))
-                .h(px(thumb_size))
-                .pointer_events(PointerEvents::None)
-                .bg(crate::theme::nsh::accent),
-        );
+        .bounds(init_min, init_max, init_step)
+        .bounds_fn(move || {
+            let (_, min, max, step) = state.get();
+            (min, max, step)
+        })
+        .on_preview(preview_cb)
+        .on_commit_change(move |_, next| commit_cb(next)),
+    )
+    .with_test_id(format!("{name}:track"));
+    let thumb_size = 8.0_f32;
+    let parts_fill = parts.clone();
+    let parts_thumb = parts.clone();
+    let thumb = parts.bind_thumb(
+        view()
+            .test_id(&format!("{name}:thumb"))
+            .absolute()
+            .top(px(5.))
+            .left(move || {
+                let width = parts_thumb.track_extent() as f32;
+                px((width - thumb_size).max(0.0) * parts_thumb.fraction() as f32)
+            })
+            .w(px(thumb_size))
+            .h(px(thumb_size))
+            .cursor(Cursor::Pointer)
+            .bg(crate::theme::nsh::accent),
+    );
+    let track = parts.bind_track(
+        view()
+            .test_id(&format!("{name}:track"))
+            .relative()
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .cursor(Cursor::Pointer)
+            .child(
+                view()
+                    .w_full()
+                    .h(px(2.))
+                    .bg(crate::theme::nsh::border)
+                    .relative()
+                    .pointer_events(PointerEvents::None)
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(0.))
+                            .bottom(px(0.))
+                            .w(move || percentage(parts_fill.fraction() as f32))
+                            .pointer_events(PointerEvents::None)
+                            .bg(crate::theme::nsh::foreground),
+                    ),
+            )
+            .child(thumb),
+    );
 
-    named(w, name.into(), None, None, parts.bind_input(track))
+    named(
+        w,
+        name.into(),
+        None,
+        None,
+        view().w(px(120.)).h(px(18.)).child(track),
+    )
 }
 
 fn popover_micro_button(

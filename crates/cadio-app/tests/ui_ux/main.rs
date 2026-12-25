@@ -53,6 +53,9 @@ mod native_drawing_links;
 mod native_focus;
 
 #[cfg(feature = "nsh-workbench")]
+mod native_focus_slider;
+
+#[cfg(feature = "nsh-workbench")]
 mod native_agent_bar_ghost;
 
 #[cfg(feature = "nsh-workbench")]
