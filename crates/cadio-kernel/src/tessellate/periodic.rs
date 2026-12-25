@@ -661,30 +661,73 @@ fn open_perforated_band(rings: &mut Vec<Vec<Point3>>, uv: &mut Vec<Vec<Point3>>,
             a
         }
     };
-    let Some((seam, starts)) = uv[*first].iter().enumerate().find_map(|(start, p)| {
+    let hole_clear = |x_lo: f64, x_hi: f64| -> bool {
+        let span = x_hi - x_lo;
+        !holes.iter().any(|&(_, h_lo, h_hi)| {
+            let h_span = h_hi - h_lo;
+            // Overlap test on the circle `S¹` of circumference `period`.
+            let d1 = (x_lo - h_lo).rem_euclid(period);
+            let d2 = (h_lo - x_lo).rem_euclid(period);
+            d1 <= h_span || d2 <= span
+        })
+    };
+    let exact_seam = uv[*first].iter().enumerate().find_map(|(start, p)| {
         let x = p.x;
-        if holes
-            .iter()
-            .any(|&(_, lo, hi)| (x - lo).rem_euclid(period) <= hi - lo)
-        {
+        if !hole_clear(x, x) {
             return None;
         }
         let other = uv[*second].iter().position(|q| angle(q.x, x) == 0.)?;
-        Some((x, [start, other]))
-    }) else {
+        Some(([x, x], [start, other]))
+    });
+    // When the two rims come from dissimilar curves (e.g. a NURBS saddle rim and a circular rim),
+    // no two cached vertices need share an identical longitude. Pick the closest vertex pair across
+    // the two rims whose angular interval stays strictly inside a hole-free gap so every bridge
+    // endpoint remains an existing cached vertex with zero T-junctions.
+    let best_bridge = exact_seam.or_else(|| {
+        let mut best: Option<(f64, [f64; 2], [usize; 2])> = None;
+        for (start, p) in uv[*first].iter().enumerate() {
+            let xa = p.x;
+            if !hole_clear(xa, xa) {
+                continue;
+            }
+            for (other, q) in uv[*second].iter().enumerate() {
+                let mut xb = q.x + ((xa - q.x) / period).round() * period;
+                if (xb - xa).abs() > period * 0.5 {
+                    xb += (xa - xb).signum() * period;
+                }
+                let gap = (xb - xa).abs();
+                if gap >= period * 0.25 {
+                    continue;
+                }
+                let (lo, hi) = (xa.min(xb), xa.max(xb));
+                if !hole_clear(lo, hi) {
+                    continue;
+                }
+                if best.is_none_or(|(best_gap, _, _)| gap < best_gap) {
+                    best = Some((gap, [xa, xb], [start, other]));
+                }
+            }
+        }
+        best.map(|(_, xs, starts)| (xs, starts))
+    });
+    let Some(([xa, xb], starts)) = best_bridge else {
         return;
     };
+    let seam_lo = xa.min(xb);
+    let seam_hi = xa.max(xb);
     let mut outer = Vec::new();
     let mut points = Vec::new();
-    for (side, ((i, turn), start)) in rims.into_iter().zip(starts).enumerate() {
+    for (side, (((i, turn), start), anchor)) in
+        rims.into_iter().zip(starts).zip([xa, xb]).enumerate()
+    {
         let n = uv[i].len();
         let reverse = (turn < 0.) != (side == 1);
         for k in 0..=n {
             let j = (start + if reverse { n - k } else { k }) % n;
             let u = if k == n * (1 - side) {
-                period
+                anchor + period
             } else {
-                angle(uv[i][j].x, seam)
+                anchor + angle(uv[i][j].x, anchor)
             };
             outer.push(Point3::new(u, uv[i][j].y, 0.));
             points.push(rings[i][j]);
@@ -692,16 +735,16 @@ fn open_perforated_band(rings: &mut Vec<Vec<Point3>>, uv: &mut Vec<Vec<Point3>>,
     }
     let mut parameters = vec![outer];
     let mut spatial = vec![points];
-    for (i, _, _) in holes {
+    for (i, h_lo, h_hi) in holes {
         let mut hole = std::mem::take(&mut uv[i]);
+        let h_mid = 0.5 * (h_lo + h_hi);
+        let target_mid = 0.5 * (seam_hi + seam_lo + period);
+        let shift = ((target_mid - h_mid) / period).round() * period;
         for p in &mut hole {
-            p.x = (p.x - seam).rem_euclid(period);
+            p.x += shift;
         }
         parameters.push(hole);
         spatial.push(std::mem::take(&mut rings[i]));
-    }
-    for p in parameters.iter_mut().flatten() {
-        p.x += seam;
     }
     *rings = spatial;
     *uv = parameters;

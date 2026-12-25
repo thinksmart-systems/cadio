@@ -1022,7 +1022,7 @@ fn covers_uv(chart: &Chart, uv: (f64, f64)) -> bool {
 /// states its own parameter box has already answered which band it is, and the rim does not answer
 /// again. Without a box the rim is the only statement there is, and the crossing count reads it.
 fn rim_wraps(rim: &Rim, chart: &Chart) -> bool {
-    !rim_closed(&rim.uv) && chart.period_u.is_some() && chart.domain.is_some()
+    chart.rim_on_domain_v(rim)
 }
 
 /// Whether the trim carries `query` by the even-odd rule, which is what `Loop::internal` states:
