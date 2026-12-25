@@ -19,6 +19,9 @@ pub(super) struct PtUniforms {
     pub clip_plane: [f32; 4],
     pub dims: [u32; 4],
     pub batch_info: [u32; 4],
+    pub prev_view_proj: [[f32; 4]; 4],
+    pub prev_cam_eye: [f32; 4],
+    pub prev_cam_forward: [f32; 4],
 }
 
 /// Raster target bundle and pipeline for the primary G-buffer.

@@ -37,9 +37,31 @@ const MAX_HIDPI_RT_PIXELS_SW: u64 = 1_500_000;
 /// on 2× Retina): delivers ~1.30× logical linear sharpness while converging to 64/64 spp in
 /// ~2.2 seconds on Apple Silicon.
 const MAX_HIDPI_RT_PIXELS_HW: u64 = 2_000_000;
+/// Adaptive interactive orbit pixel budget (~0.65M pixels, e.g. ~1044×622): targets <= 20 ms/frame
+/// (50+ FPS) during live camera orbit/pan/zoom with 1-spp + SVGF temporal reprojection and linear
+/// swapchain upscaling before stepping up smoothly to full settled resolution.
+const MAX_INTERACTIVE_ORBIT_PIXELS_HW: u64 = 650_000;
+/// Consecutive camera-change detection window for programmatic/socket `view.orbit` streams.
+const RAPID_ORBIT_WINDOW: Duration = Duration::from_millis(250);
+/// Idle settle delay (ms) before an auto-detected rapid orbit promotes to settled 64/64 spp.
+const RAPID_ORBIT_AUTO_SETTLE_MS: u64 = 180;
 
 pub(super) fn trace_rt_enabled() -> bool {
     std::env::var_os("CADIO_RT_TRACE").is_some()
+}
+
+fn interactive_raster_forced() -> bool {
+    std::env::var("CADIO_RT_INTERACTIVE_RASTER").as_deref() == Ok("1")
+}
+
+/// Pure policy check deciding whether interactive camera motion stays in Studio RT via SVGF.
+pub(super) fn interactive_orbit_allowed(
+    hw_available: bool,
+    clip_active: bool,
+    software_adapter: bool,
+    force_raster: bool,
+) -> bool {
+    hw_available && !clip_active && !software_adapter && !force_raster
 }
 
 /// Whether a section clipping plane is active (matches `StudioPathTracer::use_hardware`).
@@ -98,11 +120,61 @@ enum RtBackend {
     HwOffload(Box<HwOffloadWorker>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SceneEpochKey {
+    rt_scene_rev: u64,
+    section_plane: [u32; 4],
+    unit_scale_mm: u32,
+    dark: bool,
+}
+
+impl SceneEpochKey {
+    fn from_snapshot(snapshot: &Snapshot) -> Self {
+        Self {
+            rt_scene_rev: snapshot.rt_scene_rev,
+            section_plane: snapshot.view.plane.map(f32::to_bits),
+            unit_scale_mm: snapshot.unit_scale_mm.to_bits(),
+            dark: snapshot.dark,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CameraPoseKey {
+    target: [u32; 3],
+    distance: u32,
+    yaw: u32,
+    pitch: u32,
+    ortho: bool,
+    z_up: bool,
+}
+
+impl CameraPoseKey {
+    fn from_camera(camera: &CameraState) -> Self {
+        let t = camera.target();
+        Self {
+            target: [t.x.to_bits(), t.y.to_bits(), t.z.to_bits()],
+            distance: camera.distance().to_bits(),
+            yaw: camera.yaw().to_bits(),
+            pitch: camera.pitch().to_bits(),
+            ortho: camera.projection() == Projection::Orthographic,
+            z_up: camera.z_up(),
+        }
+    }
+}
+
 /// Viewport-side state driving progressive Studio RT convergence on the NSH render thread.
 pub(super) struct StudioRtViewport {
     backend: RtBackend,
     waker: Option<GpuWaker>,
     active_rt_key: Option<RtViewKey>,
+    scene_epoch_key: Option<SceneEpochKey>,
+    scene_epoch: u64,
+    presented_scene_epoch: u64,
+    last_camera_pose: Option<CameraPoseKey>,
+    last_camera_change: Option<Instant>,
+    rapid_orbit_active: bool,
+    last_explicit_interacting: bool,
     offload_job_gen: u64,
     presented_gen: u64,
     in_flight: Arc<AtomicBool>,
@@ -118,6 +190,13 @@ impl StudioRtViewport {
             backend: RtBackend::Uninitialized,
             waker: None,
             active_rt_key: None,
+            scene_epoch_key: None,
+            scene_epoch: 0,
+            presented_scene_epoch: 0,
+            last_camera_pose: None,
+            last_camera_change: None,
+            rapid_orbit_active: false,
+            last_explicit_interacting: false,
             offload_job_gen: 0,
             presented_gen: 0,
             in_flight: Arc::new(AtomicBool::new(false)),
@@ -132,10 +211,83 @@ impl StudioRtViewport {
         self.waker = Some(cx.waker());
     }
 
+    /// Whether Studio RT can stay active during interactive camera orbit/pan/zoom via SVGF
+    /// without falling back to the rasterizer on this host and snapshot.
+    pub(super) fn supports_interactive_orbit(
+        &self,
+        device: &wgpu::Device,
+        snapshot: &Snapshot,
+    ) -> bool {
+        let hw_available = match &self.backend {
+            RtBackend::HwOffload(worker) => worker.is_alive(),
+            RtBackend::Direct(_) => device
+                .features()
+                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+            RtBackend::Uninitialized => {
+                device
+                    .features()
+                    .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+                    || (self.waker.is_some() && should_use_hw_offload(device))
+            }
+        };
+        interactive_orbit_allowed(
+            hw_available,
+            section_plane_active(snapshot.view.plane),
+            gpu::is_software_adapter(),
+            interactive_raster_forced(),
+        )
+    }
+
+    fn sync_scene_epoch(&mut self, snapshot: &Snapshot) -> u64 {
+        let key = SceneEpochKey::from_snapshot(snapshot);
+        if self.scene_epoch_key != Some(key) {
+            self.scene_epoch = self.scene_epoch.wrapping_add(1).max(1);
+            self.scene_epoch_key = Some(key);
+            self.rapid_orbit_active = false;
+            self.last_camera_change = None;
+        }
+        self.scene_epoch
+    }
+
+    fn update_motion_state(&mut self, camera: &CameraState, explicit_interacting: bool) -> bool {
+        let pose = CameraPoseKey::from_camera(camera);
+        let camera_changed = self.last_camera_pose.is_some_and(|prev| prev != pose);
+        self.last_camera_pose = Some(pose);
+        if explicit_interacting {
+            self.rapid_orbit_active = false;
+            if camera_changed {
+                self.last_camera_change = Some(Instant::now());
+            }
+            return true;
+        }
+        if camera_changed {
+            let now = Instant::now();
+            if self
+                .last_camera_change
+                .is_some_and(|prev| now.duration_since(prev) <= RAPID_ORBIT_WINDOW)
+            {
+                self.rapid_orbit_active = true;
+            }
+            self.last_camera_change = Some(now);
+        } else if self.rapid_orbit_active
+            && self
+                .last_camera_change
+                .is_some_and(|prev| prev.elapsed() >= RAPID_ORBIT_WINDOW)
+        {
+            self.rapid_orbit_active = false;
+        }
+        self.rapid_orbit_active
+    }
+
     /// Reset progressive accumulation and invalidate any in-flight completion wake.
     pub(super) fn reset(&mut self) {
         self.active_rt_key = None;
         self.presented_gen = 0;
+        self.presented_scene_epoch = 0;
+        self.rapid_orbit_active = false;
+        self.last_explicit_interacting = false;
+        self.last_camera_pose = None;
+        self.last_camera_change = None;
         self.active_gen.fetch_add(1, Ordering::AcqRel);
         self.in_flight.store(false, Ordering::Release);
         self.in_flight_since = None;
@@ -158,6 +310,7 @@ impl StudioRtViewport {
         vp: Viewport,
         target: &wgpu::TextureView,
         format: wgpu::TextureFormat,
+        interacting: bool,
     ) -> bool {
         let (phys_w, phys_h) = (frame.width(), frame.height());
         let scale = frame.scale();
@@ -203,16 +356,29 @@ impl StudioRtViewport {
             self.backend = RtBackend::Direct(Box::new(tracer));
             self.active_rt_key = None;
             self.presented_gen = 0;
+            self.presented_scene_epoch = 0;
         }
 
         let _ = vp;
         match &mut self.backend {
-            RtBackend::HwOffload(_) => {
-                self.render_offload(frame, snapshot, geometry, camera, target, format)
-            }
-            RtBackend::Direct(_) => {
-                self.render_direct(frame, snapshot, geometry, camera, target, format)
-            }
+            RtBackend::HwOffload(_) => self.render_offload(
+                frame,
+                snapshot,
+                geometry,
+                camera,
+                target,
+                format,
+                interacting,
+            ),
+            RtBackend::Direct(_) => self.render_direct(
+                frame,
+                snapshot,
+                geometry,
+                camera,
+                target,
+                format,
+                interacting,
+            ),
             RtBackend::Uninitialized => false,
         }
     }
@@ -226,33 +392,56 @@ impl StudioRtViewport {
         camera: &CameraState,
         target: &wgpu::TextureView,
         format: wgpu::TextureFormat,
+        explicit_interacting: bool,
     ) -> bool {
+        let scene_epoch = self.sync_scene_epoch(snapshot);
+        let can_orbit = self.supports_interactive_orbit(frame.device(), snapshot);
+        let in_motion = self.update_motion_state(camera, explicit_interacting);
+        let interactive_orbit = can_orbit && in_motion;
+        let released_drag = self.last_explicit_interacting && !explicit_interacting;
+        self.last_explicit_interacting = explicit_interacting;
+
         let RtBackend::HwOffload(worker) = &mut self.backend else {
             return false;
         };
         let (phys_w, phys_h) = (frame.width(), frame.height());
         let hw_active = !section_plane_active(snapshot.view.plane);
-        let (width, height) = interactive_rt_dimensions(phys_w, phys_h, frame.scale(), hw_active);
+        let (settled_w, settled_h) =
+            interactive_rt_dimensions(phys_w, phys_h, frame.scale(), hw_active);
+        let (width, height) = if interactive_orbit {
+            interactive_orbit_rt_dimensions(phys_w, phys_h)
+        } else {
+            (settled_w, settled_h)
+        };
         let rt_key = RtViewKey::from_inputs(
             snapshot.rt_scene_rev,
-            width,
-            height,
+            settled_w,
+            settled_h,
             camera,
             snapshot.view.plane,
             snapshot.unit_scale_mm,
         );
 
-        if self.active_rt_key != Some(rt_key) {
+        let needs_submit = self.active_rt_key != Some(rt_key) || released_drag;
+        if needs_submit {
             let bg_tok = crate::theme::tokens(snapshot.dark).viewport;
             let byte = |x: f32| (255. * x).round() as u8;
             let bg = [byte(bg_tok.r), byte(bg_tok.g), byte(bg_tok.b)];
+            let auto_settle_ms = if interactive_orbit && !explicit_interacting {
+                RAPID_ORBIT_AUTO_SETTLE_MS
+            } else {
+                0
+            };
             let job = OffloadJob {
                 generation: 0,
+                scene_epoch,
                 rt_scene_rev: snapshot.rt_scene_rev,
                 scene: Arc::clone(&geometry.scene),
                 camera: *camera,
                 width,
                 height,
+                settled_width: settled_w,
+                settled_height: settled_h,
                 phys_width: phys_w,
                 phys_height: phys_h,
                 bg,
@@ -265,29 +454,38 @@ impl StudioRtViewport {
                 section_plane: snapshot.view.plane,
                 dark: snapshot.dark,
                 target_spp: MAX_PROGRESSIVE_RT_SPP,
+                interactive: interactive_orbit,
+                auto_settle_ms,
                 waker: self.waker.clone(),
             };
             self.offload_job_gen = worker.submit(job);
             self.active_rt_key = Some(rt_key);
         }
 
-        let job_gen = self.offload_job_gen;
-        if let Some(ready) = worker.take_ready(job_gen) {
+        if let Some(ready) = worker.take_ready_for_scene(scene_epoch) {
             worker.upload_frame(frame.device(), frame.queue(), &ready);
             let spp = ready.spp;
+            let is_interactive = ready.interactive;
+            let ready_gen = ready.generation;
+            let ready_epoch = ready.scene_epoch;
             worker.recycle(ready.rgba);
-            self.presented_gen = job_gen;
+            self.presented_gen = ready_gen;
+            self.presented_scene_epoch = ready_epoch;
+            if !is_interactive {
+                self.rapid_orbit_active = false;
+            }
             frame.emit(
                 "rt_progress",
                 json!({
                     "spp": spp,
                     "target": MAX_PROGRESSIVE_RT_SPP,
                     "auto_wake": self.waker.is_some(),
+                    "interactive": is_interactive,
                 }),
             );
         }
 
-        if self.presented_gen == job_gen && worker.current_generation() == job_gen {
+        if self.presented_scene_epoch == scene_epoch {
             let device = frame.device().clone();
             if worker.encode_present(&device, frame.encoder(), target, format) {
                 return true;
@@ -305,7 +503,15 @@ impl StudioRtViewport {
         camera: &CameraState,
         target: &wgpu::TextureView,
         format: wgpu::TextureFormat,
+        explicit_interacting: bool,
     ) -> bool {
+        let scene_epoch = self.sync_scene_epoch(snapshot);
+        let can_orbit = self.supports_interactive_orbit(frame.device(), snapshot);
+        let in_motion = self.update_motion_state(camera, explicit_interacting);
+        let interactive_orbit = can_orbit && in_motion;
+        let released_drag = self.last_explicit_interacting && !explicit_interacting;
+        self.last_explicit_interacting = explicit_interacting;
+
         let RtBackend::Direct(tracer) = &mut self.backend else {
             return false;
         };
@@ -317,7 +523,11 @@ impl StudioRtViewport {
                 .device()
                 .features()
                 .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
-        let (width, height) = interactive_rt_dimensions(phys_w, phys_h, frame.scale(), hw_direct);
+        let (width, height) = if interactive_orbit {
+            interactive_orbit_rt_dimensions(phys_w, phys_h)
+        } else {
+            interactive_rt_dimensions(phys_w, phys_h, frame.scale(), hw_direct)
+        };
         let rt_vp = Viewport::new(width as f32, height as f32);
         let rt_key = RtViewKey::from_inputs(
             snapshot.rt_scene_rev,
@@ -327,7 +537,7 @@ impl StudioRtViewport {
             snapshot.view.plane,
             snapshot.unit_scale_mm,
         );
-        let paint_changed = self.active_rt_key != Some(rt_key);
+        let paint_changed = self.active_rt_key != Some(rt_key) || released_drag;
         let size_changed = tracer.sample_count() > 0 && paint_changed;
         tracer.resize(width, height);
 
@@ -381,6 +591,55 @@ impl StudioRtViewport {
             spp: MAX_PROGRESSIVE_RT_SPP,
         };
 
+        if interactive_orbit {
+            if !needs_scene
+                && self.in_flight.load(Ordering::Acquire)
+                && self
+                    .in_flight_since
+                    .is_some_and(|t| t.elapsed() < IN_FLIGHT_WATCHDOG)
+                && self.presented_scene_epoch == scene_epoch
+            {
+                tracer.encode_present(frame.encoder(), target, format);
+                return true;
+            }
+            let gpu::pathtrace::ProgressiveStep::InteractiveSvgf { history_frames } =
+                tracer.encode_interactive_svgf_batch(frame.encoder(), camera, bg, &frame_style, 1)
+            else {
+                return false;
+            };
+            tracer.encode_present(frame.encoder(), target, format);
+            self.active_rt_key = Some(rt_key);
+            self.presented_scene_epoch = scene_epoch;
+            frame.emit(
+                "rt_progress",
+                json!({
+                    "spp": 1,
+                    "target": MAX_PROGRESSIVE_RT_SPP,
+                    "auto_wake": self.waker.is_some(),
+                    "interactive": true,
+                    "history_frames": history_frames,
+                }),
+            );
+            if let Some(waker) = self.waker.clone() {
+                let generation = self.active_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                let submitted_at = Instant::now();
+                self.in_flight.store(true, Ordering::Release);
+                self.in_flight_since = Some(submitted_at);
+                let in_flight = Arc::clone(&self.in_flight);
+                let active_gen = Arc::clone(&self.active_gen);
+                let wake_for_settle = !explicit_interacting;
+                frame.on_gpu_done(move || {
+                    if active_gen.load(Ordering::Acquire) == generation {
+                        in_flight.store(false, Ordering::Release);
+                        if wake_for_settle {
+                            waker.wake();
+                        }
+                    }
+                });
+            }
+            return true;
+        }
+
         if !paint_changed && tracer.sample_count() >= MAX_PROGRESSIVE_RT_SPP {
             tracer.encode_present(frame.encoder(), target, format);
             return true;
@@ -427,6 +686,7 @@ impl StudioRtViewport {
 
         tracer.encode_present(frame.encoder(), target, format);
         self.active_rt_key = Some(rt_key);
+        self.presented_scene_epoch = scene_epoch;
 
         let has_waker = self.waker.is_some();
         frame.emit(
@@ -435,6 +695,7 @@ impl StudioRtViewport {
                 "spp": sample_count,
                 "target": MAX_PROGRESSIVE_RT_SPP,
                 "auto_wake": has_waker,
+                "interactive": false,
             }),
         );
 
@@ -514,6 +775,24 @@ pub(super) fn interactive_rt_dimensions(
     let rt_w = ((f64::from(w) * ratio).round() as u32).clamp(1, w);
     let rt_h = ((f64::from(h) * ratio).round() as u32).clamp(1, h);
     // Keep even dimensions so compute tiles align cleanly with the viewport aspect ratio.
+    ((rt_w & !1).max(2).min(w), (rt_h & !1).max(2).min(h))
+}
+
+/// Compute adaptive interactive-orbit Studio RT dimensions targeting <= 20-30 ms/frame during live
+/// camera manipulation while keeping aspect ratio and even tile-aligned dimensions.
+pub(super) fn interactive_orbit_rt_dimensions(width: u32, height: u32) -> (u32, u32) {
+    let w = width.max(1);
+    let h = height.max(1);
+    if std::env::var("CADIO_RT_FULL_RES").as_deref() == Ok("1") {
+        return (w, h);
+    }
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels <= MAX_INTERACTIVE_ORBIT_PIXELS_HW {
+        return (w, h);
+    }
+    let ratio = (MAX_INTERACTIVE_ORBIT_PIXELS_HW as f64 / pixels as f64).sqrt();
+    let rt_w = ((f64::from(w) * ratio).round() as u32).clamp(1, w);
+    let rt_h = ((f64::from(h) * ratio).round() as u32).clamp(1, h);
     ((rt_w & !1).max(2).min(w), (rt_h & !1).max(2).min(h))
 }
 
@@ -654,5 +933,28 @@ mod tests {
         assert!(!section_plane_active([0.0; 4]));
         assert!(!section_plane_active([0.0, 0.0, 0.0, 5.0]));
         assert!(section_plane_active([0.0, 0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn interactive_orbit_budget_and_fallback_policy_match_wave2_contract() {
+        // Hardware ray-query on real GPU stays in Studio RT; CPU software adapter, section clip,
+        // or explicit `CADIO_RT_INTERACTIVE_RASTER=1` preserve rasterizer fallback.
+        assert!(interactive_orbit_allowed(true, false, false, false));
+        assert!(!interactive_orbit_allowed(false, false, false, false));
+        assert!(!interactive_orbit_allowed(true, true, false, false));
+        assert!(!interactive_orbit_allowed(true, false, true, false));
+        assert!(!interactive_orbit_allowed(true, false, false, true));
+
+        // Interactive orbit resolution stays <= ~0.65M px on Retina and preserves aspect ratio.
+        let (ow, oh) = interactive_orbit_rt_dimensions(2880, 1680);
+        assert!(u64::from(ow) * u64::from(oh) <= MAX_INTERACTIVE_ORBIT_PIXELS_HW + 4_096);
+        assert_eq!(ow % 2, 0);
+        assert_eq!(oh % 2, 0);
+        let orig_aspect = 2880.0 / 1680.0;
+        let scaled_aspect = f64::from(ow) / f64::from(oh);
+        assert!((orig_aspect - scaled_aspect).abs() < 0.01);
+
+        // Small viewports are not upscaled.
+        assert_eq!(interactive_orbit_rt_dimensions(640, 480), (640, 480));
     }
 }

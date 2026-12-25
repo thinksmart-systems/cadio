@@ -389,15 +389,25 @@ impl ModelRenderer {
         let target = frame.target().clone();
         let format = frame.format();
         let rt_eligible = snapshot.render_mode == RenderMode::StudioRt
-            && !interacting
             && snapshot.display.paints_faces()
             && !snapshot.display.see_through()
-            && snapshot.ghost_preview.is_empty();
+            && snapshot.ghost_preview.is_empty()
+            && (!interacting
+                || self
+                    .studio_rt
+                    .supports_interactive_orbit(frame.device(), &snapshot));
         let mut presented_rt = false;
         if rt_eligible {
-            presented_rt = self
-                .studio_rt
-                .render(frame, &snapshot, geometry, camera, vp, &target, format);
+            presented_rt = self.studio_rt.render(
+                frame,
+                &snapshot,
+                geometry,
+                camera,
+                vp,
+                &target,
+                format,
+                interacting,
+            );
         } else {
             self.studio_rt.reset();
         }
@@ -622,8 +632,10 @@ impl Interaction {
                 .as_u64()
                 .unwrap_or(u64::from(MAX_PROGRESSIVE_RT_SPP)) as u32;
             let auto_wake = event.data["auto_wake"].as_bool().unwrap_or(false);
-            self.rt_spp.set(Some((spp, target)));
-            if spp < target && !auto_wake {
+            let interactive = event.data["interactive"].as_bool().unwrap_or(false);
+            self.rt_spp
+                .set(Some((if interactive { 0 } else { spp }, target)));
+            if !interactive && spp < target && !auto_wake {
                 let state = self.state.clone();
                 let frame = self.frame.clone();
                 let wake = self.wake;
@@ -1391,6 +1403,7 @@ pub(super) fn viewport(
                                 == RenderMode::StudioRt;
                             if rt_on {
                                 let rt_label = match rt_spp.get() {
+                                    Some((0, _)) => "Studio RT · Live SVGF".into(),
                                     Some((spp, target)) if spp >= target => {
                                         format!("Studio RT · {spp} spp")
                                     }

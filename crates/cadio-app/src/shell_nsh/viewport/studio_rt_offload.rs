@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use cadio_viewer::{CameraState, RenderMode, SceneEntity, Viewport};
@@ -38,14 +38,17 @@ use crate::{
 /// across 2-8 spp per batch and keeping UI/drag cancellation instantaneous (`< 1 ms`).
 const OFFLOAD_TARGET_BATCH_US: u64 = 200_000;
 
-/// Immutable progressive render request handed from the NSH render thread to the HW RT worker.
+/// Immutable progressive or interactive-SVGF render request handed to the HW RT worker.
 pub(super) struct OffloadJob {
     pub generation: u64,
+    pub scene_epoch: u64,
     pub rt_scene_rev: u64,
     pub scene: Arc<Vec<Arc<SceneEntity>>>,
     pub camera: CameraState,
     pub width: u32,
     pub height: u32,
+    pub settled_width: u32,
+    pub settled_height: u32,
     pub phys_width: u32,
     pub phys_height: u32,
     pub bg: [u8; 3],
@@ -58,6 +61,8 @@ pub(super) struct OffloadJob {
     pub section_plane: [f32; 4],
     pub dark: bool,
     pub target_spp: u32,
+    pub interactive: bool,
+    pub auto_settle_ms: u64,
     pub waker: Option<GpuWaker>,
 }
 
@@ -98,9 +103,11 @@ impl OffloadJob {
 /// Completed tonemapped RGBA8 frame ready to upload onto `frame.device()`.
 pub(super) struct CompletedRtFrame {
     pub generation: u64,
+    pub scene_epoch: u64,
     pub width: u32,
     pub height: u32,
     pub spp: u32,
+    pub interactive: bool,
     pub rgba: Vec<u8>,
 }
 
@@ -108,6 +115,7 @@ struct OffloadMailbox {
     desired_job: Option<OffloadJob>,
     ready_frame: Option<CompletedRtFrame>,
     recycled_rgba: Option<Vec<u8>>,
+    active_scene_epoch: u64,
     shutdown: bool,
 }
 
@@ -117,6 +125,7 @@ impl OffloadMailbox {
             desired_job: None,
             ready_frame: None,
             recycled_rgba: None,
+            active_scene_epoch: 0,
             shutdown: false,
         }
     }
@@ -142,7 +151,22 @@ impl OffloadMailbox {
     }
 
     fn publish_frame(&mut self, frame: CompletedRtFrame, current_gen: u64) -> bool {
-        if frame.generation != current_gen || self.shutdown {
+        if self.shutdown || frame.scene_epoch != self.active_scene_epoch {
+            self.recycle_buffer(frame.rgba);
+            return false;
+        }
+        if !frame.interactive && frame.generation != current_gen {
+            self.recycle_buffer(frame.rgba);
+            return false;
+        }
+        // Interactive SVGF frames stay valid even if a newer pointer pose arrived while the
+        // GPU batch was executing, preventing continuous-drag livelock; reject only if an even
+        // newer generation is already waiting in `ready_frame`.
+        if self
+            .ready_frame
+            .as_ref()
+            .is_some_and(|existing| existing.generation > frame.generation)
+        {
             self.recycle_buffer(frame.rgba);
             return false;
         }
@@ -269,17 +293,16 @@ impl HwOffloadWorker {
         self.alive.load(Ordering::Acquire)
     }
 
-    pub(super) fn current_generation(&self) -> u64 {
-        self.active_gen.load(Ordering::Acquire)
-    }
-
-    /// Submit a new render job, invalidating any earlier in-flight generation.
+    /// Submit a new render job, superseding any queued unstarted pose.
     pub(super) fn submit(&self, mut job: OffloadJob) -> u64 {
         let next_gen = self.active_gen.fetch_add(1, Ordering::AcqRel) + 1;
         job.generation = next_gen;
+        let scene_epoch = job.scene_epoch;
         let (lock, cvar) = &*self.shared;
         let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(stale) = mailbox.ready_frame.take() {
+        let epoch_changed = mailbox.active_scene_epoch != scene_epoch;
+        mailbox.active_scene_epoch = scene_epoch;
+        if epoch_changed && let Some(stale) = mailbox.ready_frame.take() {
             mailbox.recycle_buffer(stale.rgba);
         }
         mailbox.desired_job = Some(job);
@@ -287,11 +310,12 @@ impl HwOffloadWorker {
         next_gen
     }
 
-    /// Cancel any active job (e.g. interactive drag or switching back to Interactive mode).
+    /// Cancel any active job (e.g. switching back to Interactive mode or software fallback).
     pub(super) fn cancel(&self) {
         self.active_gen.fetch_add(1, Ordering::AcqRel);
         let (lock, cvar) = &*self.shared;
         let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        mailbox.active_scene_epoch = 0;
         mailbox.desired_job = None;
         if let Some(stale) = mailbox.ready_frame.take() {
             mailbox.recycle_buffer(stale.rgba);
@@ -299,14 +323,15 @@ impl HwOffloadWorker {
         cvar.notify_one();
     }
 
-    /// Take the latest completed frame if it matches `generation`.
-    pub(super) fn take_ready(&self, generation: u64) -> Option<CompletedRtFrame> {
+    /// Take the latest completed frame belonging to `scene_epoch` (preserving zero-flash RT
+    /// presentation across camera orbits and settle transitions).
+    pub(super) fn take_ready_for_scene(&self, scene_epoch: u64) -> Option<CompletedRtFrame> {
         let (lock, _) = &*self.shared;
         let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
         let matches = mailbox
             .ready_frame
             .as_ref()
-            .is_some_and(|f| f.generation == generation);
+            .is_some_and(|f| f.scene_epoch == scene_epoch);
         if matches {
             mailbox.ready_frame.take()
         } else {
@@ -396,7 +421,7 @@ fn worker_loop(
     let mut last_batch_spp: u32 = 1;
 
     loop {
-        let job = {
+        let mut job = {
             let (lock, cvar) = &*shared;
             let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
@@ -410,7 +435,7 @@ fn worker_loop(
             }
         };
 
-        if active_gen.load(Ordering::Acquire) != job.generation {
+        if !job.interactive && active_gen.load(Ordering::Acquire) != job.generation {
             continue;
         }
 
@@ -446,15 +471,112 @@ fn worker_loop(
                 job.rt_scene_rev,
             );
             scene_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        } else {
+        } else if !job.interactive {
             tr.reset_accumulation();
+        }
+
+        let frame_style = job.frame_style();
+
+        if job.interactive {
+            let pixel_bytes = (job.width as usize) * (job.height as usize) * 4;
+            let mut rgba = {
+                let (lock, _) = &*shared;
+                let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if mailbox.shutdown {
+                    return;
+                }
+                mailbox.take_buffer(pixel_bytes)
+            };
+            let t_svgf = Instant::now();
+            let step =
+                tr.step_interactive_svgf_rgba(&job.camera, job.bg, &frame_style, 1, &mut rgba);
+            let elapsed_us = u64::try_from(t_svgf.elapsed().as_micros()).unwrap_or(u64::MAX);
+            let ProgressiveStep::InteractiveSvgf { history_frames } = step else {
+                let (lock, _) = &*shared;
+                let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+                mailbox.recycle_buffer(rgba);
+                drop(mailbox);
+                if should_abort_offload_on_fallback(&active_gen, job.generation) {
+                    mark_failed_and_wake(&alive, || {
+                        if let Some(waker) = job.waker.as_ref() {
+                            waker.wake();
+                        }
+                    });
+                    return;
+                }
+                continue;
+            };
+            if trace_rt {
+                let backend = tr.backend_name();
+                eprintln!(
+                    "CADIO_RT_TRACE offload interactive {}x{} (phys {}x{}) backend={backend} hist={history_frames} init={init_ms:.1}ms scene={scene_ms:.1}ms frame={:.1}ms ({:.1}fps)",
+                    job.width,
+                    job.height,
+                    job.phys_width,
+                    job.phys_height,
+                    elapsed_us as f64 / 1000.0,
+                    1_000_000.0 / (elapsed_us.max(1) as f64),
+                );
+            }
+            let cur_gen = active_gen.load(Ordering::Acquire);
+            let published = {
+                let (lock, _) = &*shared;
+                let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+                mailbox.publish_frame(
+                    CompletedRtFrame {
+                        generation: job.generation,
+                        scene_epoch: job.scene_epoch,
+                        width: job.width,
+                        height: job.height,
+                        spp: 1,
+                        interactive: true,
+                        rgba,
+                    },
+                    cur_gen,
+                )
+            };
+            if published && let Some(waker) = job.waker.as_ref() {
+                waker.wake();
+            }
+
+            // Rapid programmatic orbits (`view.orbit` streams without pointer drag release) wait
+            // briefly for the next pose; once motion pauses, promote seamlessly to settled 64 spp.
+            if job.auto_settle_ms == 0 || active_gen.load(Ordering::Acquire) != job.generation {
+                continue;
+            }
+            let should_promote = {
+                let (lock, cvar) = &*shared;
+                let mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if mailbox.shutdown
+                    || mailbox.desired_job.is_some()
+                    || active_gen.load(Ordering::Acquire) != job.generation
+                {
+                    false
+                } else {
+                    let (mailbox, _) = cvar
+                        .wait_timeout(mailbox, Duration::from_millis(job.auto_settle_ms))
+                        .unwrap_or_else(|e| e.into_inner());
+                    !mailbox.shutdown
+                        && mailbox.desired_job.is_none()
+                        && active_gen.load(Ordering::Acquire) == job.generation
+                }
+            };
+            if !should_promote {
+                continue;
+            }
+            job.interactive = false;
+            job.width = job.settled_width;
+            job.height = job.settled_height;
+            tr.resize(job.width, job.height);
+            tr.reset_accumulation();
+            init_ms = 0.0;
+            scene_ms = 0.0;
         }
 
         if active_gen.load(Ordering::Acquire) != job.generation {
             continue;
         }
 
-        let frame_style = job.frame_style();
         let target_spp = job.target_spp.clamp(1, MAX_PROGRESSIVE_RT_SPP);
         let pixel_bytes = (job.width as usize) * (job.height as usize) * 4;
         let mut current_spp: u32 = 0;
@@ -533,9 +655,11 @@ fn worker_loop(
                 mailbox.publish_frame(
                     CompletedRtFrame {
                         generation: job.generation,
+                        scene_epoch: job.scene_epoch,
                         width: job.width,
                         height: job.height,
                         spp: sample_count,
+                        interactive: false,
                         rgba,
                     },
                     cur_gen,
@@ -573,13 +697,16 @@ mod tests {
     #[test]
     fn mailbox_drops_stale_generations_and_recycles_buffers() {
         let mut mailbox = OffloadMailbox::new();
+        mailbox.active_scene_epoch = 1;
 
-        // Publishing a frame whose generation no longer matches is rejected and recycled.
+        // Settled frame whose generation no longer matches is rejected and recycled.
         let stale = CompletedRtFrame {
             generation: 1,
+            scene_epoch: 1,
             width: 4,
             height: 4,
             spp: 2,
+            interactive: false,
             rgba: vec![255u8; 64],
         };
         assert!(!mailbox.publish_frame(stale, 2));
@@ -591,30 +718,78 @@ mod tests {
                 .is_some_and(|b| b.capacity() >= 64)
         );
 
-        // Publishing two frames for the active generation keeps the newest and recycles the older.
+        // Interactive SVGF frame on the active scene epoch IS accepted even when `current_gen`
+        // advanced during continuous dragging (preventing drag livelock), while older frames
+        // never overwrite newer ones.
+        let mut live1 = mailbox.take_buffer(64);
+        live1.resize(64, 12);
+        assert!(mailbox.publish_frame(
+            CompletedRtFrame {
+                generation: 2,
+                scene_epoch: 1,
+                width: 4,
+                height: 4,
+                spp: 1,
+                interactive: true,
+                rgba: live1,
+            },
+            3
+        ));
+        assert_eq!(mailbox.ready_frame.as_ref().map(|f| f.generation), Some(2));
+        let stale_older = CompletedRtFrame {
+            generation: 1,
+            scene_epoch: 1,
+            width: 4,
+            height: 4,
+            spp: 1,
+            interactive: true,
+            rgba: vec![9u8; 64],
+        };
+        assert!(!mailbox.publish_frame(stale_older, 3));
+        assert_eq!(mailbox.ready_frame.as_ref().map(|f| f.generation), Some(2));
+
+        // Mismatched scene epoch is always rejected even for interactive frames.
+        assert!(!mailbox.publish_frame(
+            CompletedRtFrame {
+                generation: 4,
+                scene_epoch: 99,
+                width: 4,
+                height: 4,
+                spp: 1,
+                interactive: true,
+                rgba: vec![7u8; 64],
+            },
+            4
+        ));
+
+        // Publishing two settled frames for the active generation keeps the newest and recycles.
         let mut buf1 = mailbox.take_buffer(64);
         buf1.resize(64, 10);
         assert!(mailbox.publish_frame(
             CompletedRtFrame {
-                generation: 2,
+                generation: 5,
+                scene_epoch: 1,
                 width: 4,
                 height: 4,
                 spp: 3,
+                interactive: false,
                 rgba: buf1,
             },
-            2
+            5
         ));
         let mut buf2 = Vec::with_capacity(64);
         buf2.resize(64, 20);
         assert!(mailbox.publish_frame(
             CompletedRtFrame {
-                generation: 2,
+                generation: 5,
+                scene_epoch: 1,
                 width: 4,
                 height: 4,
                 spp: 7,
+                interactive: false,
                 rgba: buf2,
             },
-            2
+            5
         ));
         assert_eq!(mailbox.ready_frame.as_ref().map(|f| f.spp), Some(7));
         assert!(

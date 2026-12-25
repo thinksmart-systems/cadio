@@ -16,14 +16,14 @@
 
 use super::bvh::{BvhScene, GpuTriGeom, GpuTriShade};
 use super::pathtrace_gbuffer::{PrimaryGBuffer, PtUniforms};
-use super::pathtrace_present::RtPresenter;
+use super::pathtrace_present::{Rgba8Readback, RtPresenter, RtTargets, read_rgba32f_texture};
+use super::pathtrace_svgf::{
+    CameraProjectionBasis, SvgfPipeline, storage_ro_entry, storage_tex_entry,
+    unfilterable_tex_entry, uniform_entry,
+};
 use super::{pathtrace_hw, pathtrace_oidn, pathtrace_unet, shared_device, srgb_byte_to_linear};
 use crate::session::{Capture, CaptureStyle};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use std::time::Duration;
+use std::sync::Arc;
 use wgpu::util::DeviceExt as _;
 
 const WORKGROUP_SIZE: u32 = 8;
@@ -70,10 +70,38 @@ fn offline_batch_spp(width: u32, height: u32) -> u32 {
 /// Outcome of a single progressive Studio RT viewport frame tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgressiveStep {
-    /// Camera or scene is actively being manipulated; caller should display interactive rasterizer.
+    /// Camera or scene is actively being manipulated without interactive SVGF; caller should
+    /// display the interactive rasterizer.
     InteractiveFallback,
-    /// One progressive path-traced sample was accumulated, denoised, and tonemapped.
+    /// Interactive camera motion stayed in Studio RT via motion vectors + SVGF reprojection.
+    InteractiveSvgf { history_frames: u32 },
+    /// Progressive unbiased `1/N` samples were accumulated, denoised, and tonemapped.
     Accumulated { sample_count: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SvgfStyleSignature {
+    ortho: bool,
+    z_up: bool,
+    clip_plane: [u32; 4],
+    ground_shadow: bool,
+    background: [u8; 3],
+}
+
+impl SvgfStyleSignature {
+    fn from_state(
+        camera: &cadio_viewer::CameraState,
+        background: [u8; 3],
+        style: &CaptureStyle,
+    ) -> Self {
+        Self {
+            ortho: camera.projection() == cadio_viewer::Projection::Orthographic,
+            z_up: camera.z_up(),
+            clip_plane: style.section_plane.map(f32::to_bits),
+            ground_shadow: style.ground_shadow,
+            background,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,81 +175,6 @@ struct GpuBvhBuffers {
     has_transmissive: bool,
 }
 
-struct RtTargets {
-    _accum: [wgpu::Texture; 2],
-    accum_views: [wgpu::TextureView; 2],
-    _guide: [wgpu::Texture; 2],
-    guide_views: [wgpu::TextureView; 2],
-    _albedo: [wgpu::Texture; 2],
-    albedo_views: [wgpu::TextureView; 2],
-    _denoise: [wgpu::Texture; 2],
-    denoise_views: [wgpu::TextureView; 2],
-    output: wgpu::Texture,
-    output_view: wgpu::TextureView,
-}
-
-impl RtTargets {
-    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
-        let size = wgpu::Extent3d {
-            width: width.max(1),
-            height: height.max(1),
-            depth_or_array_layers: 1,
-        };
-        let hdr_usage = wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::STORAGE_BINDING
-            | wgpu::TextureUsages::COPY_SRC;
-        let make_hdr = |label: &str| {
-            let tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba32Float,
-                usage: hdr_usage,
-                view_formats: &[],
-            });
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            (tex, view)
-        };
-        let (a0, av0) = make_hdr("cadio rt accum 0");
-        let (a1, av1) = make_hdr("cadio rt accum 1");
-        let (g0, gv0) = make_hdr("cadio rt guide 0");
-        let (g1, gv1) = make_hdr("cadio rt guide 1");
-        let (al0, alv0) = make_hdr("cadio rt albedo 0");
-        let (al1, alv1) = make_hdr("cadio rt albedo 1");
-        let (d0, dv0) = make_hdr("cadio rt denoise 0");
-        let (d1, dv1) = make_hdr("cadio rt denoise 1");
-
-        let output = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("cadio rt output"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
-
-        Self {
-            _accum: [a0, a1],
-            accum_views: [av0, av1],
-            _guide: [g0, g1],
-            guide_views: [gv0, gv1],
-            _albedo: [al0, al1],
-            albedo_views: [alv0, alv1],
-            _denoise: [d0, d1],
-            denoise_views: [dv0, dv1],
-            output,
-            output_view,
-        }
-    }
-}
-
 /// Progressive Studio RT GPU path tracer with A-Trous denoiser and ACES tonemapping.
 pub struct StudioPathTracer {
     device: wgpu::Device,
@@ -239,8 +192,10 @@ pub struct StudioPathTracer {
     tonemap_uniforms: wgpu::Buffer,
     targets: RtTargets,
     gbuffer: PrimaryGBuffer,
+    svgf: SvgfPipeline,
     gbuffer_dirty: bool,
     use_gbuffer: bool,
+    interactive_svgf: bool,
     bvh: Option<GpuBvhBuffers>,
     hw_scene: Option<pathtrace_hw::HardwareScene>,
     width: u32,
@@ -249,9 +204,10 @@ pub struct StudioPathTracer {
     sample_count: u32,
     active_backend: &'static str,
     last_camera: Option<CameraSignature>,
+    last_svgf_style: Option<SvgfStyleSignature>,
     last_scene_generation: Option<u64>,
     unet: Option<pathtrace_unet::GpuUnetDenoiser>,
-    readback_buf: Option<(u32, u32, u32, wgpu::Buffer)>,
+    readback: Rgba8Readback,
 }
 
 impl StudioPathTracer {
@@ -293,6 +249,7 @@ impl StudioPathTracer {
                 unfilterable_tex_entry(16),
                 unfilterable_tex_entry(17),
                 storage_ro_entry(18),
+                storage_tex_entry(19, wgpu::TextureFormat::Rgba32Float),
             ],
         });
 
@@ -393,6 +350,7 @@ impl StudioPathTracer {
 
         let targets = RtTargets::new(&device, width, height);
         let gbuffer = PrimaryGBuffer::new(&device, width, height);
+        let svgf = SvgfPipeline::new(&device, width, height);
 
         Self {
             device,
@@ -410,8 +368,10 @@ impl StudioPathTracer {
             tonemap_uniforms,
             targets,
             gbuffer,
+            svgf,
             gbuffer_dirty: true,
             use_gbuffer: true,
+            interactive_svgf: true,
             bvh: None,
             hw_scene: None,
             width,
@@ -420,9 +380,10 @@ impl StudioPathTracer {
             sample_count: 0,
             active_backend,
             last_camera: None,
+            last_svgf_style: None,
             last_scene_generation: None,
             unet: None,
-            readback_buf: None,
+            readback: Rgba8Readback::default(),
         }
     }
 
@@ -437,9 +398,32 @@ impl StudioPathTracer {
         self.height = height;
         self.targets = RtTargets::new(&self.device, width, height);
         self.gbuffer = PrimaryGBuffer::new(&self.device, width, height);
-        self.readback_buf = None;
+        self.svgf.resize(&self.device, width, height);
+        self.readback.clear();
         self.gbuffer_dirty = true;
         self.reset_accumulation();
+    }
+
+    /// Enable or disable zero-raster-fallback interactive SVGF during camera manipulation.
+    pub fn set_interactive_svgf(&mut self, enabled: bool) {
+        self.interactive_svgf = enabled;
+        if !enabled {
+            self.svgf.invalidate_history();
+            self.last_svgf_style = None;
+        }
+    }
+
+    /// Whether interactive SVGF is enabled and backed by a non-CPU hardware ray-query device.
+    pub fn supports_interactive_svgf(&self, style: &CaptureStyle) -> bool {
+        self.interactive_svgf
+            && self.use_hardware(style)
+            && !super::is_software_adapter()
+            && std::env::var("CADIO_RT_INTERACTIVE_RASTER").as_deref() != Ok("1")
+    }
+
+    /// Number of consecutive SVGF temporal history frames integrated at the current resolution.
+    pub fn svgf_history_frames(&self) -> u32 {
+        self.svgf.history_frames()
     }
 
     /// Enable or disable the rasterized primary G-buffer hybrid first-bounce path.
@@ -459,6 +443,8 @@ impl StudioPathTracer {
     pub fn reset_accumulation(&mut self) {
         self.sample_count = 0;
         self.accum_index = 0;
+        self.svgf.invalidate_history();
+        self.last_svgf_style = None;
     }
 
     /// Number of progressive samples accumulated since the last reset.
@@ -620,14 +606,22 @@ impl StudioPathTracer {
         batch_spp: u32,
     ) -> ProgressiveStep {
         if is_interacting {
+            if self.supports_interactive_svgf(style) {
+                return self
+                    .encode_interactive_svgf_batch(encoder, camera, background, style, batch_spp);
+            }
             self.reset_accumulation();
             self.last_camera = None;
             return ProgressiveStep::InteractiveFallback;
         }
 
+        self.svgf.invalidate_history();
+        self.last_svgf_style = None;
+
         let sig = CameraSignature::from_state(camera, background, style);
         if self.last_camera != Some(sig) {
-            self.reset_accumulation();
+            self.sample_count = 0;
+            self.accum_index = 0;
             self.gbuffer_dirty = true;
             self.last_camera = Some(sig);
         }
@@ -637,8 +631,8 @@ impl StudioPathTracer {
         }
 
         let batch = batch_spp.clamp(1, OFFLINE_MAX_BATCH_SPP);
-        let Some(uniforms) =
-            self.build_uniforms(camera, background, style, self.sample_count, batch)
+        let Some((uniforms, _)) =
+            self.build_uniforms(camera, background, style, self.sample_count, batch, false)
         else {
             return ProgressiveStep::InteractiveFallback;
         };
@@ -660,8 +654,70 @@ impl StudioPathTracer {
         }
     }
 
-    /// Advance progressive Studio RT accumulation by 1 sample when idle, or signal interactive
-    /// rasterizer fallback during active camera manipulation.
+    /// Encode one interactive Studio RT frame with screen-space motion vectors, SVGF temporal
+    /// reprojection, 3x3 spatial variance bootstrapping, variance-guided A-Trous, and tonemapping.
+    pub fn encode_interactive_svgf_batch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        camera: &cadio_viewer::CameraState,
+        background: [u8; 3],
+        style: &CaptureStyle,
+        batch_spp: u32,
+    ) -> ProgressiveStep {
+        if self.bvh.is_none() {
+            return ProgressiveStep::InteractiveFallback;
+        }
+        let style_sig = SvgfStyleSignature::from_state(camera, background, style);
+        if self.last_svgf_style != Some(style_sig) {
+            self.svgf.invalidate_history();
+            self.last_svgf_style = Some(style_sig);
+        }
+        let cam_sig = CameraSignature::from_state(camera, background, style);
+        if self.last_camera != Some(cam_sig) {
+            self.gbuffer_dirty = true;
+            self.last_camera = Some(cam_sig);
+        }
+        self.sample_count = 0;
+
+        let batch = batch_spp.clamp(1, 4);
+        let frame_seed = self.svgf.next_interactive_seed();
+        let Some((uniforms, cur_basis)) =
+            self.build_uniforms(camera, background, style, frame_seed, batch, true)
+        else {
+            return ProgressiveStep::InteractiveFallback;
+        };
+        self.queue
+            .write_buffer(&self.pt_uniforms, 0, bytemuck::bytes_of(&uniforms));
+
+        let use_hw = self.select_backend(style);
+        LAST_RT_BACKEND.store(
+            if use_hw { 2 } else { 1 },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.encode_gbuffer_if_dirty(encoder);
+        self.encode_trace_pass(encoder, use_hw);
+        let cur_idx = self.accum_index;
+        self.svgf.encode_svgf(
+            &self.device,
+            &self.queue,
+            encoder,
+            &self.targets.accum_views[cur_idx],
+            &self.targets.guide_views[cur_idx],
+            &self.targets.albedo_views[cur_idx],
+            &self.targets.denoise_views,
+            cur_basis,
+            true,
+        );
+        pathtrace_oidn::record_denoiser_used("atrous_svgf");
+        self.encode_tonemap(encoder);
+
+        ProgressiveStep::InteractiveSvgf {
+            history_frames: self.svgf.history_frames(),
+        }
+    }
+
+    /// Advance progressive Studio RT accumulation by 1 sample when idle, or run interactive SVGF
+    /// on hardware ray-query devices during active camera manipulation.
     pub fn step_progressive(
         &mut self,
         camera: &cadio_viewer::CameraState,
@@ -676,10 +732,36 @@ impl StudioPathTracer {
             });
         let step =
             self.encode_progressive_step(&mut encoder, camera, background, style, is_interacting);
-        if matches!(step, ProgressiveStep::Accumulated { .. }) {
+        if !matches!(step, ProgressiveStep::InteractiveFallback) {
             self.queue.submit(Some(encoder.finish()));
         }
         step
+    }
+
+    /// Execute one interactive SVGF frame and read back tightly packed RGBA8 bytes into `dst_rgba`.
+    pub fn step_interactive_svgf_rgba(
+        &mut self,
+        camera: &cadio_viewer::CameraState,
+        background: [u8; 3],
+        style: &CaptureStyle,
+        batch_spp: u32,
+        dst_rgba: &mut Vec<u8>,
+    ) -> ProgressiveStep {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("cadio rt interactive svgf + readback"),
+            });
+        let step =
+            self.encode_interactive_svgf_batch(&mut encoder, camera, background, style, batch_spp);
+        if matches!(step, ProgressiveStep::InteractiveFallback) {
+            return step;
+        }
+        if self.finish_rgba_readback(encoder, dst_rgba) {
+            step
+        } else {
+            ProgressiveStep::InteractiveFallback
+        }
     }
 
     /// Advance progressive Studio RT accumulation by `batch_spp` samples, copy the tonemapped
@@ -707,92 +789,41 @@ impl StudioPathTracer {
             is_interacting,
             batch_spp,
         );
-        let ProgressiveStep::Accumulated { sample_count } = step else {
+        if matches!(step, ProgressiveStep::InteractiveFallback) {
             return step;
-        };
+        }
+        if self.finish_rgba_readback(encoder, dst_rgba) {
+            step
+        } else {
+            ProgressiveStep::InteractiveFallback
+        }
+    }
 
-        let width = self.width;
-        let height = self.height;
-        let unpadded = width * 4;
-        let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let needs_alloc = !matches!(
-            self.readback_buf,
-            Some((w, h, bpr, _)) if w == width && h == height && bpr == bytes_per_row
-        );
-        if needs_alloc {
-            let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("cadio rt progressive readback"),
-                size: u64::from(bytes_per_row) * u64::from(height),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            self.readback_buf = Some((width, height, bytes_per_row, buf));
-        }
-        let Some((_, _, bpr, readback)) = self.readback_buf.as_ref() else {
-            return ProgressiveStep::InteractiveFallback;
-        };
-        let bpr = *bpr;
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.targets.output,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bpr),
-                    rows_per_image: Some(height),
-                },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        let submission = self.queue.submit(Some(encoder.finish()));
+    fn finish_rgba_readback(
+        &mut self,
+        encoder: wgpu::CommandEncoder,
+        dst_rgba: &mut Vec<u8>,
+    ) -> bool {
+        self.readback.submit_and_read(
+            &self.device,
+            &self.queue,
+            encoder,
+            &self.targets.output,
+            self.width,
+            self.height,
+            dst_rgba,
+        )
+    }
 
-        let mapped_ok = Arc::new(AtomicBool::new(false));
-        let mapped_flag = Arc::clone(&mapped_ok);
-        let slice = readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            if res.is_ok() {
-                mapped_flag.store(true, Ordering::Release);
-            }
-        });
-        let polled = self.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(Duration::from_secs(10)),
-        });
-        if polled.is_err() || !mapped_ok.load(Ordering::Acquire) {
-            // Drop the buffer on timeout/error so the next batch allocates cleanly without a
-            // double-map validation error.
-            self.readback_buf = None;
-            return ProgressiveStep::InteractiveFallback;
-        }
-
-        let total_bytes = (unpadded as usize) * (height as usize);
-        dst_rgba.clear();
-        dst_rgba.reserve(total_bytes);
-        if let Ok(mapped) = slice.get_mapped_range() {
-            if bpr == unpadded {
-                dst_rgba.extend_from_slice(&mapped[..total_bytes]);
-            } else {
-                for row in 0..height as usize {
-                    let start = row * (bpr as usize);
-                    dst_rgba.extend_from_slice(&mapped[start..start + unpadded as usize]);
-                }
-            }
-        }
-        readback.unmap();
-        if dst_rgba.len() != total_bytes {
-            return ProgressiveStep::InteractiveFallback;
-        }
-        ProgressiveStep::Accumulated { sample_count }
+    /// Read back the current frame's `Rgba32Float` motion-vector texture (for GPU diagnostics/tests).
+    pub fn read_motion_vectors(&self) -> Option<Vec<f32>> {
+        read_rgba32f_texture(
+            &self.device,
+            &self.queue,
+            self.svgf.motion_texture(),
+            self.width,
+            self.height,
+        )
     }
 
     /// Blit the tonemapped Studio RT output texture onto a desktop viewport swapchain target.
@@ -836,7 +867,8 @@ impl StudioPathTracer {
         let mut rendered: u32 = 0;
         while rendered < spp {
             let batch = (spp - rendered).min(max_batch);
-            let uniforms = self.build_uniforms(camera, background, style, rendered, batch)?;
+            let (uniforms, _) =
+                self.build_uniforms(camera, background, style, rendered, batch, false)?;
             self.queue
                 .write_buffer(&self.pt_uniforms, 0, bytemuck::bytes_of(&uniforms));
             let mut encoder = self
@@ -855,9 +887,27 @@ impl StudioPathTracer {
         if pathtrace_oidn::oidn_requested()
             && let Some(binary) = pathtrace_oidn::find_oidn_binary()
             && let (Some(color), Some(albedo), Some(guide)) = (
-                self.read_rgba32f_texture(&self.targets._accum[self.accum_index]),
-                self.read_rgba32f_texture(&self.targets._albedo[self.accum_index]),
-                self.read_rgba32f_texture(&self.targets._guide[self.accum_index]),
+                read_rgba32f_texture(
+                    &self.device,
+                    &self.queue,
+                    &self.targets.accum[self.accum_index],
+                    self.width,
+                    self.height,
+                ),
+                read_rgba32f_texture(
+                    &self.device,
+                    &self.queue,
+                    &self.targets.albedo[self.accum_index],
+                    self.width,
+                    self.height,
+                ),
+                read_rgba32f_texture(
+                    &self.device,
+                    &self.queue,
+                    &self.targets.guide[self.accum_index],
+                    self.width,
+                    self.height,
+                ),
             )
             && let Some(rgba) = pathtrace_oidn::denoise_oidn(
                 &binary,
@@ -893,56 +943,9 @@ impl StudioPathTracer {
             }
         }
         self.encode_tonemap(&mut encoder);
-
-        let unpadded = self.width * 4;
-        let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cadio rt readback"),
-            size: u64::from(bytes_per_row) * u64::from(self.height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.targets.output,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(self.height),
-                },
-            },
-            wgpu::Extent3d {
-                width: self.width,
-                height: self.height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit(Some(encoder.finish()));
-
-        let slice = readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-
-        let mut rgba = Vec::with_capacity((unpadded * self.height) as usize);
-        if let Ok(mapped) = slice.get_mapped_range() {
-            if bytes_per_row == unpadded {
-                rgba.extend_from_slice(&mapped[..(unpadded * self.height) as usize]);
-            } else {
-                for row in 0..self.height as usize {
-                    let start = row * (bytes_per_row as usize);
-                    rgba.extend_from_slice(&mapped[start..start + unpadded as usize]);
-                }
-            }
-        }
-        readback.unmap();
-        (rgba.len() == (unpadded * self.height) as usize).then_some(rgba)
+        let mut rgba = Vec::new();
+        self.finish_rgba_readback(encoder, &mut rgba)
+            .then_some(rgba)
     }
 
     fn build_uniforms(
@@ -952,7 +955,8 @@ impl StudioPathTracer {
         style: &CaptureStyle,
         sample_index: u32,
         samples_per_dispatch: u32,
-    ) -> Option<PtUniforms> {
+        fresh_frame: bool,
+    ) -> Option<(PtUniforms, CameraProjectionBasis)> {
         let viewport = cadio_viewer::Viewport::new(self.width as f32, self.height as f32);
         let center_ray = camera.ray(
             cadio_viewer::Point2::new(viewport.width * 0.5, viewport.height * 0.5),
@@ -1020,33 +1024,53 @@ impl StudioPathTracer {
             bounds_min[1] - ground_eps
         };
 
-        Some(PtUniforms {
-            cam_eye: [eye.x, eye.y, eye.z, if is_ortho { 1.0 } else { 0.0 }],
-            cam_forward: [forward.x, forward.y, forward.z, fwd_w],
-            cam_right: [right.x, right.y, right.z, right_w],
-            cam_up: [up.x, up.y, up.z, if camera.z_up() { 1.0 } else { 0.0 }],
-            background: [
-                bg_lin[0],
-                bg_lin[1],
-                bg_lin[2],
-                if dark_theme { 1.0 } else { 0.0 },
-            ],
-            ground_info: [
-                ground_height,
-                if style.ground_shadow { 1.0 } else { 0.0 },
-                scene_radius,
-                DEFAULT_EXPOSURE,
-            ],
-            scene_center: [center[0], center[1], center[2], 0.0],
-            clip_plane: style.section_plane,
-            dims: [self.width, self.height, sample_index, tri_count],
-            batch_info: [
-                samples_per_dispatch,
-                u32::from(self.use_gbuffer),
-                u32::from(has_transmissive),
-                0,
-            ],
-        })
+        let cur_basis = CameraProjectionBasis::from_basis(
+            [eye.x, eye.y, eye.z],
+            [forward.x, forward.y, forward.z],
+            [right.x, right.y, right.z],
+            [up.x, up.y, up.z],
+            fwd_w,
+            right_w,
+            is_ortho,
+            self.width,
+            self.height,
+        );
+        let (prev_view_proj, prev_cam_eye, prev_cam_forward) =
+            self.svgf.prev_camera_uniforms(is_ortho);
+
+        Some((
+            PtUniforms {
+                cam_eye: [eye.x, eye.y, eye.z, if is_ortho { 1.0 } else { 0.0 }],
+                cam_forward: [forward.x, forward.y, forward.z, fwd_w],
+                cam_right: [right.x, right.y, right.z, right_w],
+                cam_up: [up.x, up.y, up.z, if camera.z_up() { 1.0 } else { 0.0 }],
+                background: [
+                    bg_lin[0],
+                    bg_lin[1],
+                    bg_lin[2],
+                    if dark_theme { 1.0 } else { 0.0 },
+                ],
+                ground_info: [
+                    ground_height,
+                    if style.ground_shadow { 1.0 } else { 0.0 },
+                    scene_radius,
+                    DEFAULT_EXPOSURE,
+                ],
+                scene_center: [center[0], center[1], center[2], 0.0],
+                clip_plane: style.section_plane,
+                dims: [self.width, self.height, sample_index, tri_count],
+                batch_info: [
+                    samples_per_dispatch,
+                    u32::from(self.use_gbuffer),
+                    u32::from(has_transmissive),
+                    u32::from(fresh_frame),
+                ],
+                prev_view_proj,
+                prev_cam_eye,
+                prev_cam_forward,
+            },
+            cur_basis,
+        ))
     }
 
     fn encode_trace_pass(&mut self, encoder: &mut wgpu::CommandEncoder, use_hw: bool) {
@@ -1115,6 +1139,10 @@ impl StudioPathTracer {
             binding: 18,
             resource: bvh.tri_shade.as_entire_binding(),
         });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 19,
+            resource: wgpu::BindingResource::TextureView(self.svgf.motion_view()),
+        });
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(if use_hw {
                 "cadio rt trace hw bg"
@@ -1157,62 +1185,6 @@ impl StudioPathTracer {
             bvh.triangle_count,
         );
         self.gbuffer_dirty = false;
-    }
-
-    fn read_rgba32f_texture(&self, texture: &wgpu::Texture) -> Option<Vec<f32>> {
-        let width = self.width;
-        let height = self.height;
-        let unpadded = width.checked_mul(16)?;
-        let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cadio rt hdr readback"),
-            size: u64::from(bytes_per_row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("cadio rt hdr readback"),
-            });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(height),
-                },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit(Some(encoder.finish()));
-        let slice = readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        let mut rgba = Vec::with_capacity((width as usize * height as usize) * 4);
-        if let Ok(mapped) = slice.get_mapped_range() {
-            for row in 0..height as usize {
-                let start = row * bytes_per_row as usize;
-                let row_bytes = &mapped[start..start + unpadded as usize];
-                for chunk in row_bytes.as_chunks::<4>().0 {
-                    rgba.push(f32::from_le_bytes(*chunk));
-                }
-            }
-        }
-        readback.unmap();
-        (rgba.len() == (width as usize * height as usize) * 4).then_some(rgba)
     }
 
     fn encode_unet_denoise(&mut self) -> bool {
@@ -1399,56 +1371,4 @@ pub fn render_studio_rt(
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .ok()?;
     Some(Capture { png, width, height })
-}
-
-fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    }
-}
-
-fn storage_ro_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    }
-}
-
-fn unfilterable_tex_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    }
-}
-
-fn storage_tex_entry(binding: u32, format: wgpu::TextureFormat) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::StorageTexture {
-            access: wgpu::StorageTextureAccess::WriteOnly,
-            format,
-            view_dimension: wgpu::TextureViewDimension::D2,
-        },
-        count: None,
-    }
 }

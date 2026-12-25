@@ -28,6 +28,7 @@ mod pathtrace_gbuffer;
 mod pathtrace_hw;
 pub mod pathtrace_oidn;
 pub(crate) mod pathtrace_present;
+pub mod pathtrace_svgf;
 pub mod pathtrace_unet;
 pub mod pbr;
 mod pbr_presets;

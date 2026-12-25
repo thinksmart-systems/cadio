@@ -72,7 +72,7 @@ pub struct GpuTri {
     pub e2: [f32; 3],
     pub _pad2: u32,
     pub n0: [f32; 3],
-    pub _pad3: u32,
+    pub body_id: u32,
     pub n1: [f32; 3],
     pub _pad4: u32,
     pub n2: [f32; 3],
@@ -101,7 +101,7 @@ pub struct GpuTriShade {
     pub n0: [f32; 3],
     pub material_index: u32,
     pub n1: [f32; 3],
-    pub _pad1: u32,
+    pub body_id: u32,
     pub n2: [f32; 3],
     pub _pad2: u32,
 }
@@ -123,7 +123,7 @@ impl GpuTri {
                 n0: self.n0,
                 material_index: self.material_index,
                 n1: self.n1,
-                _pad1: 0,
+                body_id: self.body_id,
                 n2: self.n2,
                 _pad2: 0,
             },
@@ -377,8 +377,9 @@ impl BvhScene {
                 None => default_mat_idx,
             };
 
+            let body_id = visible.saturating_add(1);
             for chunk in entity_vertices.as_chunks::<3>().0 {
-                if let Some(tri) = make_gpu_tri(
+                if let Some(mut tri) = make_gpu_tri(
                     chunk[0].position,
                     chunk[1].position,
                     chunk[2].position,
@@ -387,6 +388,7 @@ impl BvhScene {
                     chunk[2].normal,
                     mat_idx,
                 ) {
+                    tri.body_id = body_id;
                     raw_tris.push(tri);
                 }
             }
@@ -523,7 +525,7 @@ impl BvhScene {
                     e2: [0.0; 3],
                     _pad2: 0,
                     n0: [0.0, 1.0, 0.0],
-                    _pad3: 0,
+                    body_id: 0,
                     n1: [0.0, 1.0, 0.0],
                     _pad4: 0,
                     n2: [0.0, 1.0, 0.0],
@@ -833,7 +835,7 @@ fn make_gpu_tri(
         e2,
         _pad2: 0,
         n0: fix_normal(n0),
-        _pad3: 0,
+        body_id: 0,
         n1: fix_normal(n1),
         _pad4: 0,
         n2: fix_normal(n2),
