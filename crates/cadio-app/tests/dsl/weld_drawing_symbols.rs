@@ -442,3 +442,117 @@ fn explicitly_exporting_hidden_body_preserves_its_weld_callouts() {
         "explicitly exporting a hidden body must preserve its weld callouts: {svg}"
     );
 }
+
+#[test]
+fn projection_weld_layout_splits_upper_and_lower_bands_without_leader_crossings() {
+    let w = Weldment::build("band_layout_check", |w| {
+        let sq = Profile::square_tube(40.0.mm(), 3.0.mm(), 0.0.mm());
+        let left = w.member("left", &sq, [0.0, 0.0, 0.0], [0.0, 0.0, 220.0]);
+        let right = w.member("right", &sq, [400.0, 0.0, 0.0], [400.0, 0.0, 220.0]);
+        let bottom = w.member("bottom", &sq, [0.0, 0.0, 0.0], [400.0, 0.0, 0.0]);
+        let top = w.member("top", &sq, [0.0, 0.0, 200.0], [400.0, 0.0, 200.0]);
+        let mid_post = w.member("mid_post", &sq, [180.0, 0.0, 0.0], [180.0, 0.0, 80.0]);
+
+        w.weld_callout(WeldCallout {
+            standard: WeldStandard::AwsA24,
+            kind: WeldKind::Fillet,
+            size_mm: 4.0,
+            pitch_mm: None,
+            length_mm: None,
+            all_around: false,
+            field_weld: false,
+            target_bodies: vec![left.id().to_owned(), bottom.id().to_owned()],
+            anchor_edge: Some("lower_left".to_owned()),
+        });
+        w.weld_callout(WeldCallout {
+            standard: WeldStandard::AwsA24,
+            kind: WeldKind::Fillet,
+            size_mm: 4.0,
+            pitch_mm: None,
+            length_mm: None,
+            all_around: false,
+            field_weld: false,
+            target_bodies: vec![mid_post.id().to_owned(), bottom.id().to_owned()],
+            anchor_edge: Some("lower_mid".to_owned()),
+        });
+        w.weld_callout(WeldCallout {
+            standard: WeldStandard::AwsA24,
+            kind: WeldKind::Fillet,
+            size_mm: 4.0,
+            pitch_mm: None,
+            length_mm: None,
+            all_around: false,
+            field_weld: false,
+            target_bodies: vec![right.id().to_owned(), bottom.id().to_owned()],
+            anchor_edge: Some("lower_right".to_owned()),
+        });
+        w.weld_callout(WeldCallout {
+            standard: WeldStandard::AwsA24,
+            kind: WeldKind::Fillet,
+            size_mm: 3.0,
+            pitch_mm: None,
+            length_mm: None,
+            all_around: true,
+            field_weld: false,
+            target_bodies: vec![left.id().to_owned(), top.id().to_owned()],
+            anchor_edge: Some("upper_left".to_owned()),
+        });
+    });
+
+    let (_registry, session, _ui) = replay_weldment(&w);
+    let scene = session.drawing_scene();
+    let scene_refs: Vec<(&str, &cadio_model::Body)> = scene
+        .iter()
+        .map(|(id, body)| (id.as_str(), body.as_ref()))
+        .collect();
+    let proj = cadio_kernel::hlr::project_scene(
+        &scene_refs,
+        cadio_kernel::hlr::ProjectionView::Front,
+        cadio_model::Tolerance::default(),
+    );
+    let placed = session.placed_weld_symbols_for_projection(&proj, None);
+    assert_eq!(placed.len(), 4);
+
+    let find = |tag: &str| {
+        placed
+            .iter()
+            .find(|ws| ws.callout.anchor_edge.as_deref() == Some(tag))
+            .unwrap_or_else(|| panic!("missing weld callout {tag}"))
+    };
+    let lower_left = find("lower_left");
+    let lower_mid = find("lower_mid");
+    let lower_right = find("lower_right");
+    let upper_left = find("upper_left");
+
+    // Upper anchor sits above the view; all lower anchors clear below the auto bottom dimension.
+    assert!(
+        upper_left.ref_origin[1] > proj.bounds_max[1],
+        "upper joint should be placed above view bounds: {upper_left:?}, bounds_max={:?}",
+        proj.bounds_max
+    );
+    let span = proj.bounds_size()[0].max(proj.bounds_size()[1]);
+    let dim_line_y = proj.bounds_min[1] - span * 0.15;
+    for ws in [lower_left, lower_mid, lower_right] {
+        assert!(
+            ws.ref_origin[1] < dim_line_y,
+            "lower joint {:?} should clear below auto bottom dimension y={dim_line_y}, got {:?}",
+            ws.callout.anchor_edge,
+            ws.ref_origin
+        );
+    }
+
+    // With extend_right == true, rightmost lower anchor sits closest to the view edge and
+    // progressively further-left anchors step downward so leaders never cross sibling tails.
+    assert!(
+        lower_right.anchor[0] > lower_mid.anchor[0] && lower_mid.anchor[0] > lower_left.anchor[0],
+        "expected lower anchors ordered left-to-right"
+    );
+    assert!(
+        lower_right.ref_origin[1] > lower_mid.ref_origin[1]
+            && lower_mid.ref_origin[1] > lower_left.ref_origin[1],
+        "rightmost lower joint must occupy highest row to avoid leader-tail crossing: right={:?}, mid={:?}, left={:?}",
+        lower_right.ref_origin,
+        lower_mid.ref_origin,
+        lower_left.ref_origin
+    );
+}

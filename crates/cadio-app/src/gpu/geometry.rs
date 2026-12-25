@@ -156,9 +156,15 @@ pub(super) fn push_polygon(
             // radial from the axis, so the patch shades as the curved surface it is instead of
             // as one flat facet.
             let normal = match axis {
-                Some((origin, direction)) => {
-                    radial_normal(point, origin, direction).unwrap_or(flat)
-                }
+                Some((origin, direction)) => radial_normal(point, origin, direction)
+                    .map(|rn| {
+                        if dot(rn, flat) < 0.0 {
+                            [-rn[0], -rn[1], -rn[2]]
+                        } else {
+                            rn
+                        }
+                    })
+                    .unwrap_or(flat),
                 None => flat,
             };
             vertices.push(Vertex {

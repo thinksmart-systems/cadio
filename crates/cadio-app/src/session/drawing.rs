@@ -659,32 +659,78 @@ impl Session {
         let exported_ids: std::collections::BTreeSet<&str> =
             exported_scene.iter().map(|(id, _)| id.as_str()).collect();
         let span = proj.bounds_size()[0].max(proj.bounds_size()[1]).max(20.0);
-        let dx = (span * 0.14).clamp(8.0, 24.0);
-        callouts
-            .iter()
-            .filter(|callout| {
-                !callout.target_bodies.is_empty()
-                    && callout
-                        .target_bodies
-                        .iter()
-                        .all(|t| exported_ids.contains(t.as_str()))
-            })
-            .enumerate()
-            .filter_map(|(idx, callout)| {
-                let anchor_3d = weld_callout_anchor_3d(callout, &exported_scene)?;
-                let anchor = cadio_kernel::hlr::project_point_to_view(anchor_3d, proj.view);
-                let ref_origin = [
-                    anchor[0] + dx,
-                    proj.bounds_max[1] + 8.0 + (idx as f64) * 14.0,
-                ];
-                Some(cadio_exchange::PlacedWeldSymbol {
+        let sym_scale = (span / 180.0).clamp(1.0, 2.8);
+        let dx = (span * 0.07).clamp(10.0, 32.0);
+        let row_step = 15.0 * sym_scale;
+        let top_clearance = 10.0 * sym_scale;
+        // Auto-generated bottom overall dimension sits at `bounds_min[1] - span * 0.15`
+        // (see `cadio_kernel::hlr::annotate_projection`), so clear past the dimension line
+        // and its text label before stacking lower weld callouts.
+        let bot_clearance = (span * 0.15 + 12.0 * sym_scale).max(24.0);
+        let mid_y = 0.5 * (proj.bounds_min[1] + proj.bounds_max[1]);
+
+        let mut upper: Vec<(usize, &cadio_model::WeldCallout, [f64; 2])> = Vec::new();
+        let mut lower: Vec<(usize, &cadio_model::WeldCallout, [f64; 2])> = Vec::new();
+        for (idx, callout) in callouts.iter().enumerate() {
+            if callout.target_bodies.is_empty()
+                || !callout
+                    .target_bodies
+                    .iter()
+                    .all(|t| exported_ids.contains(t.as_str()))
+            {
+                continue;
+            }
+            let Some(anchor_3d) = weld_callout_anchor_3d(callout, &exported_scene) else {
+                continue;
+            };
+            let anchor = cadio_kernel::hlr::project_point_to_view(anchor_3d, proj.view);
+            if anchor[1] >= mid_y {
+                upper.push((idx, callout, anchor));
+            } else {
+                lower.push((idx, callout, anchor));
+            }
+        }
+
+        // With `extend_right == true`, sorting each band by `anchor[0]` descending places the
+        // rightmost callout closest to the view edge and progressively steps further-left callouts
+        // outward, so leader lines never cross sibling reference lines or tails.
+        upper.sort_by(|a, b| b.2[0].total_cmp(&a.2[0]).then_with(|| a.0.cmp(&b.0)));
+        lower.sort_by(|a, b| b.2[0].total_cmp(&a.2[0]).then_with(|| a.0.cmp(&b.0)));
+
+        let mut placed: Vec<(usize, cadio_exchange::PlacedWeldSymbol)> =
+            Vec::with_capacity(upper.len() + lower.len());
+        for (row, (idx, callout, anchor)) in upper.into_iter().enumerate() {
+            let ref_origin = [
+                anchor[0] + dx,
+                proj.bounds_max[1] + top_clearance + (row as f64) * row_step,
+            ];
+            placed.push((
+                idx,
+                cadio_exchange::PlacedWeldSymbol {
                     callout: callout.clone(),
                     anchor,
                     ref_origin,
                     extend_right: true,
-                })
-            })
-            .collect()
+                },
+            ));
+        }
+        for (row, (idx, callout, anchor)) in lower.into_iter().enumerate() {
+            let ref_origin = [
+                anchor[0] + dx,
+                proj.bounds_min[1] - bot_clearance - (row as f64) * row_step,
+            ];
+            placed.push((
+                idx,
+                cadio_exchange::PlacedWeldSymbol {
+                    callout: callout.clone(),
+                    anchor,
+                    ref_origin,
+                    extend_right: true,
+                },
+            ));
+        }
+        placed.sort_by_key(|(idx, _)| *idx);
+        placed.into_iter().map(|(_, ws)| ws).collect()
     }
 
     /// Project the session's semantic [`cadio_model::WeldCallout`]s onto a resolved sheet in

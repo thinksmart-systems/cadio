@@ -324,3 +324,36 @@ fn open_empty_and_inverted_meshes_are_explicitly_refused() {
         other => panic!("expected InvalidMesh, got {other:?}"),
     }
 }
+
+#[test]
+fn large_3mf_model_uses_deflate_compression_and_round_trips() {
+    let tol = Tolerance::default();
+    let cyl = extrude(
+        &Profile::circle(15.0),
+        Limit::offset(40.0),
+        Limit::offset(40.0),
+        tol,
+    )
+    .expect("cylinder");
+    let objects = [ThreeMfObject {
+        id: "cylinder".to_owned(),
+        body: &cyl,
+        color_srgb: Some([120, 130, 140]),
+        mesh: None,
+    }];
+    let items = [ThreeMfItem {
+        object_index: 0,
+        placement: OccurrencePlacement::at_origin(),
+    }];
+
+    let bytes = write_3mf_bytes(&objects, &items, Unit::Millimetre, tol).expect("write deflated");
+    assert!(
+        bytes.len() < 40_000,
+        "expected DEFLATE-compressed 3MF under 40 KB, got {} bytes",
+        bytes.len()
+    );
+    let parsed = read_3mf_bytes(&bytes).expect("read deflated 3MF back");
+    assert_eq!(parsed.objects.len(), 1);
+    assert!(parsed.objects[0].triangles.len() >= 1000);
+    assert_eq!(parsed.objects[0].color_srgb, Some([120, 130, 140]));
+}

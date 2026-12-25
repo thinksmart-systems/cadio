@@ -4,6 +4,7 @@
 //! `<build><item transform="..."/>` placements inside a standard OPC/ZIP `STORE`
 //! container with IEEE 802.3 CRC-32 verification.
 
+mod deflate;
 mod zip;
 
 use std::collections::BTreeMap;

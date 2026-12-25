@@ -94,33 +94,24 @@ fn display_entity(
                                 band_owners.push(face_index);
                             }
                         }
-                        BandOutcome::NotABand => {
-                            // A curved face is not always a band between two circles: a corner piece
-                            // of a four-edge fillet is bounded by one arc, one straight seam and the
-                            // quartic where two equal-radius cylinders meet. Without this fallback
-                            // those faces were simply absent from the window — an eighteen-face body
-                            // drew twelve of them, and the missing eight were the corners.
-                            push_rings(
-                                body,
-                                face,
-                                &mut faces,
-                                &mut face_axes,
-                                &mut face_normals,
-                                &triangulated,
-                                false,
-                            );
-                        }
-                        BandOutcome::DeferredToTriangulation => {
-                            push_rings(
-                                body,
-                                face,
-                                &mut faces,
-                                &mut face_axes,
-                                &mut face_normals,
-                                &triangulated,
-                                true,
-                            );
-                        }
+                        BandOutcome::NotABand => push_rings(
+                            body,
+                            face,
+                            &mut faces,
+                            &mut face_axes,
+                            &mut face_normals,
+                            &triangulated,
+                            false,
+                        ),
+                        BandOutcome::DeferredToTriangulation => push_rings(
+                            body,
+                            face,
+                            &mut faces,
+                            &mut face_axes,
+                            &mut face_normals,
+                            &triangulated,
+                            true,
+                        ),
                     }
                 }
                 _ => push_rings(
@@ -576,7 +567,25 @@ fn bands_of(body: &Body, face: &cadio_model::Face) -> BandOutcome {
         });
     }
     if bands.is_empty() {
-        BandOutcome::NotABand
+        // A single-loop 3-edge corner patch of a four-edge blend (one <=90 deg circular arc, one
+        // tangent line, and one `CylinderSeam` quartic) renders cleanly as a single ring. Every
+        // other non-band cylinder/cone face — such as saddle-coped round tubes, split inner bores,
+        // or obliquely trimmed cylinders — defers to exact kernel triangulation instead of a
+        // broken fan or XY-projected planar band.
+        let is_blend_corner_patch = face.loops.len() == 1
+            && face.loops[0].coedges.len() == 3
+            && rims.len() == 1
+            && rims[0].total_span <= std::f64::consts::FRAC_PI_2 + 1e-3
+            && face.loops[0].coedges.iter().any(|c| {
+                body.edge(c.edge)
+                    .and_then(|e| body.curve(e.curve))
+                    .is_some_and(|curve| matches!(curve, CurveDef::CylinderSeam { .. }))
+            });
+        if is_blend_corner_patch {
+            BandOutcome::NotABand
+        } else {
+            BandOutcome::DeferredToTriangulation
+        }
     } else {
         BandOutcome::Bands(bands)
     }
@@ -1379,5 +1388,44 @@ mod tests {
             }
         }
         assert!(arcs >= 2, "both rims are drawn: {arcs}");
+    }
+
+    #[test]
+    fn coped_round_tube_defers_saddle_cylinder_walls_to_triangulation() {
+        use cadio_design::prelude::*;
+
+        let w = Weldment::build("coped_display_check", |w| {
+            let post_p = Profile::round_tube(30.0.mm(), 3.0.mm());
+            let branch_p = Profile::round_tube(20.0.mm(), 2.0.mm());
+            let post = w.member("post", &post_p, [0.0, 0.0, -50.0], [0.0, 0.0, 50.0]);
+            let branch = w.member("branch", &branch_p, [0.0, 0.0, 0.0], [80.0, 0.0, 0.0]);
+            w.trim(&branch, &post, JointKind::Cope);
+        });
+        let doc = w.to_document();
+        let registry = crate::session::Registry::new(crate::session::builtin());
+        let session = crate::session::program::replay(&registry, &doc).expect("replay weldment");
+        let branch_feature = session
+            .features()
+            .iter()
+            .find(|f| f.name == "branch")
+            .expect("branch feature");
+        let body = branch_feature.body.as_ref().expect("branch body");
+        let scene = entity(body, "branch", true, crate::session::Placement::default());
+
+        // Every face of the coped hollow tube must emit clean kernel triangles (never a 4-vertex
+        // XY-projected planar band quad or a single broken fan ring for a full-wrap cylindrical wall).
+        assert!(
+            scene.faces.len() >= 60,
+            "coped hollow round tube must triangulate its cylindrical walls, got {} pieces",
+            scene.faces.len()
+        );
+        for (idx, piece) in scene.faces.iter().enumerate() {
+            assert_eq!(
+                piece.len(),
+                3,
+                "coped cylinder piece {idx} should be a kernel triangle, got {} vertices",
+                piece.len()
+            );
+        }
     }
 }
