@@ -729,6 +729,8 @@ pub enum SweepSpineInput {
     Curve(SweepCurve),
     /// Legacy 2D polyline string, 3D waypoints, or boxed curve.
     Path(SweepPath),
+    /// Feature ID of a solved 3D sketch in the same part.
+    Sketch3D(String),
 }
 
 /// Values accepted as a spine/path in [`Part::sweep`] and [`Part::sweep_with`].

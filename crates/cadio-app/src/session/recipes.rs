@@ -38,6 +38,23 @@ impl Session {
             let source = self.operand(&params.id)?;
             return self.evaluate_shell(&source, &params).map(|(body, _)| body);
         }
+        if recipe.command == cadio_model::commands::SWEEP {
+            let params: cadio_model::commands::SweepParams =
+                serde_json::from_value(recipe.params.clone()).map_err(|error| error.to_string())?;
+            if let Some(sketch_id) = params.spine_sketch_3d.as_deref() {
+                let resolved = self.lower_sketch3d_spine_curve(sketch_id)?;
+                let datum_planes = self.datum_planes_map();
+                let datum_axes = self.datum_axes_map();
+                let unavailable = self.unavailable_datums_map();
+                return m4::build_sweep_standalone_with_spine(
+                    &params,
+                    Some(&resolved),
+                    &datum_planes,
+                    &datum_axes,
+                    &unavailable,
+                );
+            }
+        }
         let datum_planes = self.datum_planes_map();
         // The program retains the authored name. The working recipe must use
         // the same datum on later edits, even after rename and name reuse.

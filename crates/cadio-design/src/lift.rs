@@ -128,6 +128,12 @@ impl LiftedDesign {
 #[derive(Default)]
 struct UsedImports {
     sketch: bool,
+    sketch3d: bool,
+    axis3d: bool,
+    profile: bool,
+    weldment: bool,
+    joint_kind: bool,
+    weld_callout: bool,
     plane: bool,
     arc_target: bool,
     placement: bool,
@@ -232,6 +238,17 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
             .get(part_name)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
+        if sketch3d::is_weldment_group(items) {
+            sketch3d::emit_weldment_fn(
+                &mut body,
+                &mut imports,
+                document,
+                part_name,
+                &fn_name,
+                items,
+            );
+            continue;
+        }
         let chosen_ids = chosen_ids_by_part.remove(part_name).unwrap_or_default();
         let let_names = part_params
             .get(part_name.as_str())
@@ -294,6 +311,9 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     if imports.assembly {
         design_imports.push("Assembly");
     }
+    if imports.axis3d {
+        design_imports.push("Axis3D");
+    }
     if imports.cam_profile {
         design_imports.push("CamProfile");
     }
@@ -322,8 +342,26 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     if imports.plane_ref {
         design_imports.push("PlaneRef");
     }
+    if imports.profile {
+        design_imports.push("Profile");
+    }
     if imports.sketch {
         design_imports.push("Sketch");
+    }
+    if imports.sketch3d {
+        design_imports.push("Sketch3D");
+        design_imports.push("Sketch3DRef");
+    }
+    if imports.joint_kind {
+        design_imports.push("JointKind");
+    }
+    if imports.weldment {
+        design_imports.push("Weldment");
+    }
+    if imports.weld_callout {
+        design_imports.push("WeldCallout");
+        design_imports.push("WeldKind");
+        design_imports.push("WeldStandard");
     }
     if imports.sweep_curve {
         design_imports.push("SweepCurve");
@@ -426,6 +464,7 @@ mod outline;
 mod pattern;
 mod project;
 mod selectors;
+mod sketch3d;
 
 use emit_helpers::*;
 use expr::*;
@@ -484,13 +523,17 @@ fn emit_part_body(
         }
     }
 
+    let (grouped_sketch3d, consumed_sketch3d) =
+        sketch3d::group_sketch3d_records(part_name, items, chosen_ids);
+
     let mut last_created_id: Option<String> = None;
     let mut known_datums: BTreeSet<String> = BTreeSet::new();
     let mut deferred_unlifted: Vec<(usize, &Record, String, Vec<String>)> = Vec::new();
     let mut emitted = BTreeSet::new();
 
     for &(record_index, record, _) in items {
-        if consumed_constraints.contains(&record_index) {
+        if consumed_constraints.contains(&record_index) || consumed_sketch3d.contains(&record_index)
+        {
             continue;
         }
         let feature_id = chosen_ids
@@ -500,20 +543,33 @@ fn emit_part_body(
         let entity_ids = collect_entity_ids(record);
         let paired = paired_constraints.get(&record_index);
 
-        match emit_part_feature(
-            w,
-            imports,
-            bindings,
-            part_name,
-            record_index,
-            record,
-            feature_id,
-            &entity_ids,
-            paired,
-            last_created_id.as_deref(),
-            &known_datums,
-            &emitted,
-        ) {
+        let emit_result = if record.command == cadio_model::commands::CREATE_SKETCH_3D {
+            sketch3d::emit_sketch3d_feature(
+                w,
+                imports,
+                record_index,
+                record,
+                feature_id,
+                &entity_ids,
+                grouped_sketch3d.get(&record_index),
+            )
+        } else {
+            emit_part_feature(
+                w,
+                imports,
+                bindings,
+                part_name,
+                record_index,
+                record,
+                feature_id,
+                &entity_ids,
+                paired,
+                last_created_id.as_deref(),
+                &known_datums,
+                &emitted,
+            )
+        };
+        match emit_result {
             Ok(created_target) => {
                 if let Some(previous) = record.resolved.get("beside").and_then(|ids| ids.first()) {
                     let local = strip_part_prefix(part_name, previous);

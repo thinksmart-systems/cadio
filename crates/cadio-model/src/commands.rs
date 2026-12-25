@@ -138,12 +138,25 @@ pub const SKETCH_EXTEND: &str = "sketch.extend";
 pub const SKETCH_FILLET: &str = "sketch.fillet";
 /// Two sketch segments meeting at a corner cut by a bevel.
 pub const SKETCH_CHAMFER: &str = "sketch.chamfer";
+/// Create a new constrained 3D sketch container.
+pub const CREATE_SKETCH_3D: &str = "doc.create_sketch_3d";
+/// Add a 3D straight line segment to a 3D sketch.
+pub const SKETCH3D_ADD_LINE: &str = "sketch3d.add_line";
+/// Add a 3-point 3D circular arc to a 3D sketch.
+pub const SKETCH3D_ADD_ARC: &str = "sketch3d.add_arc";
+/// Add a 3D B-spline curve to a 3D sketch.
+pub const SKETCH3D_ADD_SPLINE: &str = "sketch3d.add_spline";
+/// Add and solve geometric constraints on a 3D sketch.
+pub const SKETCH3D_CONSTRAIN: &str = "sketch3d.constrain";
+/// Read-only inspection of a 3D sketch's solved coordinates, entities, DOF, and constraint status.
+pub const OBSERVE_SKETCH_3D: &str = "observe.sketch_3d";
 
 mod assembly;
 mod direct;
 mod drawing;
 mod features;
 mod sheet_metal;
+mod sketch3d;
 pub mod sweep_law;
 mod validation;
 mod weldment;
@@ -175,6 +188,10 @@ pub use features::{
 pub use sheet_metal::{
     ExportFlatPatternDxfParams, ObserveSheetMetalParams, SheetBaseFlangeParams,
     SheetCornerReliefParams, SheetEdgeFlangeParams,
+};
+pub use sketch3d::{
+    CreateSketch3DParams, ObserveSketch3DParams, Sketch3DAddArcParams, Sketch3DAddLineParams,
+    Sketch3DAddSplineParams, Sketch3DConstrainParams, Sketch3DConstraintSpec,
 };
 pub use sweep_law::{CubicSplinePieces, SweepLaw};
 pub use validation::{

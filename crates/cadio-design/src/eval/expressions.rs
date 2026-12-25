@@ -604,6 +604,15 @@ impl EvalCtx<'_> {
             "Plane::XY" | "cadio_design::Plane::XY" => return Ok(Value::Plane(Plane::XY)),
             "Plane::XZ" | "cadio_design::Plane::XZ" => return Ok(Value::Plane(Plane::XZ)),
             "Plane::YZ" | "cadio_design::Plane::YZ" => return Ok(Value::Plane(Plane::YZ)),
+            "Axis3D::X" | "cadio_design::Axis3D::X" | "cadio_model::Axis3D::X" => {
+                return Ok(Value::Axis3D(cadio_model::Axis3D::X));
+            }
+            "Axis3D::Y" | "cadio_design::Axis3D::Y" | "cadio_model::Axis3D::Y" => {
+                return Ok(Value::Axis3D(cadio_model::Axis3D::Y));
+            }
+            "Axis3D::Z" | "cadio_design::Axis3D::Z" | "cadio_model::Axis3D::Z" => {
+                return Ok(Value::Axis3D(cadio_model::Axis3D::Z));
+            }
             "None" | "Option::None" | "std::option::Option::None" => {
                 return Ok(Value::Option(None));
             }

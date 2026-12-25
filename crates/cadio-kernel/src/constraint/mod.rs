@@ -156,6 +156,8 @@ mod linalg;
 mod qr;
 mod sketch2;
 mod sketch2_rows;
+mod sketch3;
+mod sketch3_rows;
 mod solver;
 pub mod svd;
 #[cfg(test)]
@@ -180,6 +182,7 @@ pub use sketch2::{
     SketchCircleId, SketchConstraint2, SketchConstraint2Kind, SketchLineId, SketchPointId,
     SketchSystem2,
 };
+pub use sketch3::{SketchSystem3, summary_from_report};
 pub use solver::{
     ConstraintState, apply_euclidean_increment, apply_rotation_increment, drag_solve,
     rotation_increment, solve, solve_constraints,

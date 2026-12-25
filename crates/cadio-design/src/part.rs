@@ -329,6 +329,21 @@ impl Part {
     }
 
     #[track_caller]
+    pub(crate) fn push_sketch3d_record(
+        self,
+        id: &str,
+        command: &str,
+        params: Value,
+        target: Option<String>,
+    ) -> Result<Self, FeatureError> {
+        self.push_feature(id, command, params, target)
+    }
+
+    pub(crate) fn resolve_qualified(&self, id: &str) -> String {
+        self.resolve(id)
+    }
+
+    #[track_caller]
     fn push_infallible(
         self,
         id: &str,

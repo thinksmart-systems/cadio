@@ -1052,6 +1052,7 @@ impl Renderer {
         let ghost_preview = ghost_preview::create_pipeline(device, &layout, &shader);
         let stress_heatmap = stress_heatmap::create_pipeline(device, &layout, &shader);
         let curvature_comb = curvature_comb::create_pipeline(device, &layout);
+        let sketch3d_overlay = sketch3d_overlay::create_pipeline(device, &layout);
         let zebra = zebra::ZebraPass::new(device, &bind_group_layout);
         let targets = Targets::new(device, width, height);
         Self {
@@ -1070,6 +1071,7 @@ impl Renderer {
             ghost_preview,
             stress_heatmap,
             curvature_comb,
+            sketch3d_overlay,
             zebra,
             edges,
             highlight_faces,
@@ -1104,6 +1106,9 @@ impl Renderer {
             ),
             curvature_comb_buf: std::cell::RefCell::new(
                 curvature_comb::CurvatureCombBuffers::default(),
+            ),
+            sketch3d_overlay_buf: std::cell::RefCell::new(
+                sketch3d_overlay::Sketch3DOverlayBuffers::default(),
             ),
             section_cap_buffer,
             pick_cache: std::cell::RefCell::new(None),

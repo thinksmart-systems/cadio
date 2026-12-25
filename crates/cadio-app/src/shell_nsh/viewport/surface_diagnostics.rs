@@ -12,13 +12,14 @@ use serde_json::json;
 
 use super::{Shared, command};
 use crate::gpu;
-use crate::session::{CurvatureCombOverlay, Session, ZebraConfig};
+use crate::session::{CurvatureCombOverlay, Session, Sketch3DOverlay, ZebraConfig};
 
 /// Immutable per-frame surface diagnostic snapshot published from the UI thread to `ModelRenderer`.
 #[derive(Clone, Debug)]
 pub(super) struct SurfaceDiagnosticsSnapshot {
     pub(super) zebra: ZebraConfig,
     pub(super) curvature_comb: Option<Arc<CurvatureCombOverlay>>,
+    pub(super) sketch3d_overlay: Option<Arc<Sketch3DOverlay>>,
 }
 
 impl SurfaceDiagnosticsSnapshot {
@@ -26,6 +27,7 @@ impl SurfaceDiagnosticsSnapshot {
         Self {
             zebra: session.view().zebra(),
             curvature_comb: session.resolve_curvature_comb(),
+            sketch3d_overlay: session.resolve_sketch3d_overlay().map(Arc::new),
         }
     }
 
@@ -36,7 +38,18 @@ impl SurfaceDiagnosticsSnapshot {
         let key = |o: &Option<Arc<CurvatureCombOverlay>>| {
             o.as_ref().map(|c| (c.generation, c.document_revision))
         };
+        let sk_key = |o: &Option<Arc<Sketch3DOverlay>>| {
+            o.as_ref().map(|s| {
+                (
+                    s.document_revision,
+                    s.curves.len(),
+                    s.nodes.len(),
+                    s.glyphs.len(),
+                )
+            })
+        };
         key(&self.curvature_comb) != key(&previous.curvature_comb)
+            || sk_key(&self.sketch3d_overlay) != sk_key(&previous.sketch3d_overlay)
     }
 
     /// Studio RT path tracer yields to the real-time rasterizer while surface diagnostics are active.
@@ -44,10 +57,11 @@ impl SurfaceDiagnosticsSnapshot {
         self.zebra.enabled || self.curvature_comb.is_some()
     }
 
-    /// Upload active Zebra config and revision-keyed Curvature Comb buffers to the GPU renderer.
+    /// Upload active Zebra config, Curvature Comb, and 3D Sketch wireframe buffers to the GPU renderer.
     pub(super) fn apply(&self, renderer: &gpu::Renderer) {
         renderer.set_zebra(self.zebra);
         renderer.set_curvature_comb(self.curvature_comb.as_deref());
+        renderer.set_sketch3d_overlay(self.sketch3d_overlay.as_deref());
     }
 }
 

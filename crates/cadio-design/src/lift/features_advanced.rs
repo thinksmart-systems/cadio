@@ -453,6 +453,19 @@ pub(super) fn emit_advanced_feature(
         SWEEP => {
             let p: SweepParams = serde_json::from_value(record.params.clone())
                 .map_err(|e| format!("invalid {SWEEP} params: {e}"))?;
+            if let Some(res) = super::sketch3d::try_emit_sketch3d_or_hollow_sweep(
+                w,
+                imports,
+                bindings,
+                part_name,
+                record_index,
+                record,
+                feature_id,
+                entity_ids,
+                &p,
+            )? {
+                return Ok(res);
+            }
             let is_legacy_on_path = p.profile.is_none()
                 && p.spine.is_none()
                 && p.on.is_some()
@@ -624,7 +637,7 @@ pub(super) fn emit_advanced_feature(
                         w.push_str("))");
                     }
                 }
-                w.push_str(", plane: ");
+                w.push_str(", spine_sketch_3d: None, plane: ");
                 match &p.plane {
                     None => w.push_str("None"),
                     Some(plane_ref) => {

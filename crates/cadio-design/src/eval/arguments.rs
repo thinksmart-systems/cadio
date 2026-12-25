@@ -896,6 +896,7 @@ pub(super) fn expect_sweep_path(
 pub(super) enum TrackedSweepSpine {
     Curve(TrackedSweepCurve),
     Path(TrackedSweepPath),
+    Sketch3D(String),
 }
 
 pub(super) fn expect_sweep_spine_input(
@@ -906,6 +907,7 @@ pub(super) fn expect_sweep_spine_input(
     match val {
         Value::SweepCurve(c) => Ok(TrackedSweepSpine::Curve((**c).clone())),
         Value::SweepPath(p) => Ok(TrackedSweepSpine::Path(p.clone())),
+        Value::Sketch3DRef(r) => Ok(TrackedSweepSpine::Sketch3D(r.id().to_owned())),
         Value::Str(s) => Ok(TrackedSweepSpine::Path(TrackedSweepPath::Text(s.clone()))),
         Value::Array(_) => Ok(TrackedSweepSpine::Path(TrackedSweepPath::Points(
             expect_vec3_list(val, span, source)?,
@@ -1024,6 +1026,9 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::ArcTarget(_) => "ArcTarget",
         Value::Sketch(_) => "Sketch",
         Value::ExtrudedSketch(_) => "ExtrudedSketch",
+        Value::Sketch3D(_) => "Sketch3D",
+        Value::Sketch3DRef(_) => "Sketch3DRef",
+        Value::Axis3D(_) => "Axis3D",
         Value::Command(_) => "Command",
         Value::Rule(_) => "Rule",
         Value::Process(_) => "Process",

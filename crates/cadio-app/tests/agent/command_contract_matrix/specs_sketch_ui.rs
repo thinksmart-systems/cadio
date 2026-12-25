@@ -1181,5 +1181,154 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             result_check: Some(|r| r["active"] == json!(true) && r["step"] == json!(2)),
             needs_allow_paths: false,
         },
+        // ---- Constrained 3D Sketch ----
+        ContractSpec {
+            id: cadio_model::commands::CREATE_SKETCH_3D,
+            seed: Empty,
+            undo: DocUndo,
+            valid_params: |_| json!({ "name": "tube_path" }),
+            invalid_params: |_| json!({ "name": "   " }),
+            expect_result_keys: &["id", "name", "suppressed"],
+            result_check: Some(|r| r["name"] == json!("tube_path")),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: cadio_model::commands::SKETCH3D_ADD_LINE,
+            seed: WithSketch3D,
+            undo: DocUndo,
+            valid_params: |c| json!({ "id": c.body_id, "start_id": 1, "end": [100.0, 40.0, 0.0] }),
+            invalid_params: |c| json!({ "id": c.body_id, "start": [0.0, 0.0, 0.0], "end": [0.0, 0.0, 0.0] }),
+            expect_result_keys: &[
+                "id",
+                "entity_id",
+                "kind",
+                "point_ids",
+                "point_count",
+                "entity_count",
+            ],
+            result_check: Some(|r| r["kind"] == json!("line3d") && r["entity_count"] == json!(2)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: cadio_model::commands::SKETCH3D_ADD_ARC,
+            seed: WithSketch3D,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "start_id": 1,
+                    "mid": [110.0, 10.0, 0.0],
+                    "end": [100.0, 20.0, 0.0]
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "start": [0.0, 0.0, 0.0],
+                    "mid": [5.0, 0.0, 0.0],
+                    "end": [10.0, 0.0, 0.0]
+                })
+            },
+            expect_result_keys: &[
+                "id",
+                "entity_id",
+                "kind",
+                "point_ids",
+                "point_count",
+                "entity_count",
+            ],
+            result_check: Some(|r| r["kind"] == json!("arc3d") && r["entity_count"] == json!(2)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: cadio_model::commands::SKETCH3D_ADD_SPLINE,
+            seed: WithSketch3D,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "start_id": 1,
+                    "points": [[110.0, 10.0, 5.0], [120.0, 20.0, 15.0], [130.0, 20.0, 30.0]],
+                    "degree": 3
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "points": [[0.0, 0.0, 0.0]],
+                    "degree": 3
+                })
+            },
+            expect_result_keys: &[
+                "id",
+                "entity_id",
+                "kind",
+                "point_ids",
+                "point_count",
+                "entity_count",
+            ],
+            result_check: Some(|r| r["kind"] == json!("spline3d") && r["entity_count"] == json!(2)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: cadio_model::commands::SKETCH3D_CONSTRAIN,
+            seed: WithSketch3D,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "constraints": [
+                        { "kind": "fixed", "point": 0, "target": [0.0, 0.0, 0.0] },
+                        { "kind": "along_axis", "line": 0, "axis": { "kind": "x" } },
+                        { "kind": "distance", "a": 0, "b": 1, "value": 100.0 }
+                    ]
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "constraints": [
+                        { "kind": "fixed", "point": 0, "target": [0.0, 0.0, 0.0] },
+                        { "kind": "fixed", "point": 0, "target": [50.0, 0.0, 0.0] }
+                    ]
+                })
+            },
+            expect_result_keys: &[
+                "id",
+                "constraint_count",
+                "status",
+                "dof",
+                "rank",
+                "residual",
+                "iterations",
+            ],
+            result_check: Some(|r| {
+                r["status"] == json!("well_constrained") && r["dof"] == json!(0)
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: cadio_model::commands::OBSERVE_SKETCH_3D,
+            seed: WithSketch3D,
+            undo: ReadOnly,
+            valid_params: |c| json!({ "id": c.body_id }),
+            invalid_params: |_| json!({ "id": "missing_sketch_3d" }),
+            expect_result_keys: &[
+                "id",
+                "name",
+                "points",
+                "entities",
+                "constraint_count",
+                "status",
+                "dof",
+                "rank",
+                "residual",
+                "iterations",
+                "chain_connected",
+                "total_length_mm",
+            ],
+            result_check: Some(|r| r["chain_connected"] == json!(true)),
+            needs_allow_paths: false,
+        },
     ]
 }

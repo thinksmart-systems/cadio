@@ -166,6 +166,30 @@ impl EvalCtx<'_> {
                 check_arity(&fn_name, &args, 0, span, self.source)?;
                 Ok(Value::Sketch(empty_sketch(Plane::YZ, line)))
             }
+            "Sketch3D::new"
+            | "cadio_design::Sketch3D::new"
+            | "cadio_design::sketch3d::Sketch3D::new" => {
+                check_arity(&fn_name, &args, 0, span, self.source)?;
+                Ok(Value::Sketch3D(Box::new(crate::Sketch3D::new())))
+            }
+            "Sketch3DRef::new"
+            | "cadio_design::Sketch3DRef::new"
+            | "cadio_design::sketch3d::Sketch3DRef::new" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let id = expect_str(&args[0], c.args[0].span(), self.source)?;
+                Ok(Value::Sketch3DRef(crate::Sketch3DRef::new(id)))
+            }
+            "Axis3D::direction"
+            | "cadio_design::Axis3D::direction"
+            | "cadio_model::Axis3D::direction" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let dir = expect_vec3(&args[0], c.args[0].span(), self.source)?;
+                Ok(Value::Axis3D(cadio_model::Axis3D::direction([
+                    dir[0].value,
+                    dir[1].value,
+                    dir[2].value,
+                ])))
+            }
             "Placement::origin" | "cadio_design::Placement::origin" => {
                 check_arity(&fn_name, &args, 0, span, self.source)?;
                 Ok(Value::Placement(TrackedPlacement::origin_at(
