@@ -933,21 +933,28 @@ What it deliberately does not do yet (aligned with [product/roadmap.md](product/
   `COMPOSITE_CURVE_SEGMENT` / `TRIMMED_CURVE` basis curves and full AP242 PMI/complex assembly round-tripping)
   still emit explicit `StepError::Unsupported` diagnostics, and a 100+ external dirty-STEP regression corpus
   remains open;
-- **co-editing loop, simulation & platform reach**: `cadio lsp`, `Focus | Pro` modes, on-canvas push/pull & edge
+- **co-editing loop, simulation, scale & platform reach**: `cadio lsp`, `Focus | Pro` modes, on-canvas push/pull & edge
   gizmos, direct viewport joint dragging, `#[param(range)]` sliders, Canvas-Native Agent Bar + 3D Ghost Preview,
   occurrence-level GPU ID picking + viewport Pin-to-Agent annotations (`#395`), `observe.review_sheet` (`#394`),
-  early-warning single-part static FEA + viewport stress heatmap (`#397`), and `wasm32-unknown-unknown` core
-  preview (`#396`) all ship (`2026-12-25-deliver-interactive-coediting-loop`,
-  `2026-12-25-deliver-simulation-and-web-preview`), **while** **500–2,000+ mid-scale assembly benchmarks** and
-  **Windows native desktop + distribution** remain open;
-- **3D sketches, advanced sheet metal, molds/piping & full GD&T/PMI**: 2D constrained sketches (`SketchSystem2`),
-  DFM linting, Z-sweep print preview, initial structural weldments, built-in standard parts (`cadio-design::standard`
-  ISO fasteners, exact `cadio_kernel::thread` helical threads, `cadio_kernel::gear` involute spur/helical gears,
-  bearings, extrusions, `#407`), Sheet Metal MVP (flanges, K-factor / bend deduction, corner reliefs, layered
-  flat-pattern DXF R12, `#403`), real-time `wgpu` Zebra stripes & `SurfaceEval` Curvature Comb diagnostics (`#405`),
-  and associative production drawing sheets (including AWS A2.4 / ISO 2553 weld symbols, associative BOM balloons, and
-  orthographic break views, `#408`) ship (`2026-12-25-deliver-wave2-engineering-workbenches`), **while** constrained
-  3D sketches, advanced Sheet Metal (hems, jogs, lofted bends, forming tools), Molds/Piping, full ISO/ASME/GB
+  early-warning single-part static FEA + viewport stress heatmap (`#397`), `wasm32-unknown-unknown` core
+  preview (`#396`), the verified **500–2,000+ mid-scale assembly tier** (shared `DefinitionId` GPU instancing, LOD,
+  virtualized assembly tree, incremental dirty-dependency rebuild cache, and quantified TNP survival gate, `#414`),
+  and coupled multi-loop `Gear`/`RackAndPinion`/`CamFollower`/`LimitDistance`/`LimitAngle` assembly mates with
+  `flexible: true` sub-assemblies & Jacobian SVD `OverConstraintReport` (`#415`) all ship
+  (`2026-12-25-deliver-interactive-coediting-loop`, `2026-12-25-deliver-simulation-and-web-preview`,
+  `2026-12-26-deliver-wave3-scale-constraints-and-3d-sketch`), **while** **Windows native desktop + distribution**,
+  Stage 3 **10k–100k+ out-of-core assembly streaming**, and dynamic rigid-body physics/friction simulation remain open;
+- **advanced sheet metal, molds/piping, surface-curve 3D sketching & full GD&T/PMI**: 2D constrained sketches
+  (`SketchSystem2`), constrained **3D sketches** (`SketchSystem3` + `sketch3d_wire` sweep/tube/weldment spines +
+  `cadio-design::sketch3d` + 6 typed commands + 3D viewport overlay, `#416`,
+  `2026-12-26-deliver-wave3-scale-constraints-and-3d-sketch`), DFM linting, Z-sweep print preview, initial structural
+  weldments, built-in standard parts (`cadio-design::standard` ISO fasteners, exact `cadio_kernel::thread` helical
+  threads, `cadio_kernel::gear` involute spur/helical gears, bearings, extrusions, `#407`), Sheet Metal MVP (flanges,
+  K-factor / bend deduction, corner reliefs, layered flat-pattern DXF R12, `#403`), real-time `wgpu` Zebra stripes &
+  `SurfaceEval` Curvature Comb diagnostics (`#405`), and associative production drawing sheets (including AWS A2.4 /
+  ISO 2553 weld symbols, associative BOM balloons, and orthographic break views, `#408`) ship
+  (`2026-12-25-deliver-wave2-engineering-workbenches`), **while** 3D curves constrained onto arbitrary trimmed NURBS
+  surfaces, advanced Sheet Metal (hems, jogs, lofted bends, forming tools), Molds/Piping, full ISO/ASME/GB
   GD&T/MBD/PMI, and importing existing drawings remain open (DWG remains out of scope in favor of DXF);
 - **choosing a document by clicking through folders**: the pane lists what has already been
   opened, filtered by typing, and offers a typed path for anything else (ADR 0012);
