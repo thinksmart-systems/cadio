@@ -756,6 +756,8 @@ impl EvalCtx<'_> {
             spine: spine_val,
             twist_radians,
             end_scale: opts.end_scale.value,
+            twist_law: opts.twist_law.clone(),
+            scale_law: opts.scale_law.clone(),
             inner_radius: inner_radius_opt,
             ..Default::default()
         });

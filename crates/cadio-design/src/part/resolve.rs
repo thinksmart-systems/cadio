@@ -371,6 +371,24 @@ pub(super) fn resolve_face_selectors(
     Ok(resolved)
 }
 
+pub(super) fn resolve_vertex_selector(
+    body: &Body,
+    selector: u64,
+) -> Result<cadio_model::EntityId, String> {
+    if let Some(vertex) = body.vertices.iter().find(|v| v.id.value() == selector) {
+        return Ok(vertex.id);
+    }
+    if let Ok(idx) = usize::try_from(selector)
+        && let Some(vertex) = body.vertices.get(idx)
+    {
+        return Ok(vertex.id);
+    }
+    Err(format!(
+        "vertex selector {selector} does not match a vertex id or index ({} vertices)",
+        body.vertices.len()
+    ))
+}
+
 pub(super) fn build_profile_from_outline(
     points: &[[f64; 2]],
     arcs: &[ProfileArc],
@@ -614,9 +632,26 @@ pub(super) fn validate_document_records(records: &[Record]) -> Result<(), String
                 cadio_model::commands::validate_record(MIRROR, &params)
                     .map_err(|err| format!("`{}`: {err}", record.id))?;
             }
-            DATUM_AXIS | CHAMFER | FILLET_VARIABLE | FILLET_TRITANGENT | DRAFT | SWEEP | LOFT
-            | EXTRUDE_TO_LIMIT | FILLET | OFFSET_FACES | MOVE_FACES | REPLACE_FACE
-            | DELETE_FACES | DEFEATURE | HEAL | CONCATENATE_SURFACES | FILL_N_SIDED | PARTITION
+            DATUM_AXIS
+            | CHAMFER
+            | FILLET_VARIABLE
+            | FILLET_TRITANGENT
+            | FILLET_FACE_TO_FACE
+            | FILLET_VERTEX_SETBACK
+            | DRAFT
+            | SWEEP
+            | LOFT
+            | EXTRUDE_TO_LIMIT
+            | FILLET
+            | OFFSET_FACES
+            | MOVE_FACES
+            | REPLACE_FACE
+            | DELETE_FACES
+            | DEFEATURE
+            | HEAL
+            | CONCATENATE_SURFACES
+            | FILL_N_SIDED
+            | PARTITION
             | TORUS => {
                 cadio_model::commands::validate_record(&record.command, &record.params)
                     .map_err(|err| format!("`{}`: {err}", record.id))?;

@@ -64,12 +64,13 @@ pub use cadio_model::commands::{
     ActivateConfigurationParams, BooleanParams, ChamferParams, ConcatenateSurfacesParams,
     CreateBodyParams, CreateProfileParams, DatumAxisParams, DatumPlaneParams, DefeatureParams,
     DeleteFacesParams, DimensionParams, DirectionRef, DraftParams, DragDofParams,
-    ExtrudeToLimitParams, FillNSidedParams, FilletParams, FilletTritangentParams,
-    FilletVariableParams, HealParams, ImportSubassemblyParams, LoftParams, LoftSectionSpec,
-    MirrorParams, MoveFacesParams, OccurrenceParams, OffsetFacesParams, PartitionParams,
-    PatternCircularParams, PatternLinearParams, ProfileArc, ProfileDimension,
-    RemoveConfigurationParams, ReplaceFaceParams, SetConfigurationParams, SweepParams,
-    default_depth, default_height, default_operation, default_width,
+    ExtrudeToLimitParams, FillNSidedParams, FilletFaceToFaceParams, FilletParams,
+    FilletTritangentParams, FilletVariableParams, FilletVertexSetbackParams, HealParams,
+    ImportSubassemblyParams, LoftParams, LoftSectionSpec, MirrorParams, MoveFacesParams,
+    OccurrenceParams, OffsetFacesParams, PartitionParams, PatternCircularParams,
+    PatternLinearParams, ProfileArc, ProfileDimension, RemoveConfigurationParams,
+    ReplaceFaceParams, SetConfigurationParams, SweepParams, default_depth, default_height,
+    default_operation, default_width,
 };
 
 use cadio_viewer::{NamedView, PickFilter, Projection};

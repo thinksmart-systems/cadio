@@ -6,6 +6,7 @@
 //! line is what the source editor reports as the place to change (`crates/cadio-design/src/
 //! source.rs`), because one statement builds one feature per iteration.
 
+mod blend_builders;
 mod build;
 mod builders;
 mod eval;
@@ -40,13 +41,14 @@ use cadio_model::commands::{
     CreateProfileParams, CutBodiesParams, DATUM_AXIS, DATUM_PLANE, DEFEATURE, DELETE_FACES, DRAFT,
     DatumAxisParams, DatumPlaneParams, DefeatureMode, DefeatureParams, DeleteFacesParams,
     DimensionParams, DirectionRef, DraftParams, EXTRUDE_TO_LIMIT, ExtrudeToLimitParams,
-    FILL_N_SIDED, FILLET, FILLET_TRITANGENT, FILLET_VARIABLE, FillNSidedParams, FilletParams,
-    FilletRadiusLaw, FilletTritangentParams, FilletVariableParams, HEAL, HealParams, LOFT,
-    LimitKind, LoftParams, LoftSectionSpec, MIRROR, MOVE_FACES, MirrorParams, MoveFacesParams,
-    NurbsCurveSpec, NurbsSurfaceSpec, OCCURRENCE, OFFSET_FACES, OccurrenceParams,
+    FILL_N_SIDED, FILLET, FILLET_FACE_TO_FACE, FILLET_TRITANGENT, FILLET_VARIABLE,
+    FILLET_VERTEX_SETBACK, FillNSidedParams, FilletFaceToFaceParams, FilletParams, FilletRadiusLaw,
+    FilletTritangentParams, FilletVariableParams, FilletVertexSetbackParams, HEAL, HealParams,
+    LOFT, LimitKind, LoftParams, LoftSectionSpec, MIRROR, MOVE_FACES, MirrorParams,
+    MoveFacesParams, NurbsCurveSpec, NurbsSurfaceSpec, OCCURRENCE, OFFSET_FACES, OccurrenceParams,
     OffsetFacesParams, OverflowMode, PARTITION, PartitionKeepMode, PartitionParams, PlaneRef,
     ProfileArc, REPLACE_FACE, ReplaceFaceParams, SWEEP, ShellParams, SweepParams, SweepPath,
-    SweepSourceRecipe,
+    SweepSourceRecipe, VertexEdgeSetbackParam,
 };
 use cadio_model::{
     Body, CustomFeatureInstance, Document, DocumentId, NurbsCurve, NurbsSurface, Profile, Record,

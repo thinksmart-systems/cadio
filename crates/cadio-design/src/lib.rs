@@ -52,6 +52,7 @@ pub use cadio_exchange::ProfileImportReport;
 pub use cadio_model::commands::{
     DefeatureMode, DirectionRef, ExplicitPlane, PlaneRef, ReplaceSurface, SweepCurve,
 };
+pub use cadio_model::commands::{SweepLaw, VertexEdgeSetbackParam};
 pub use cadio_model::{
     AssemblyMate, EdgeSelector, FaceSelector, MateDofKind, MateError, MateKind, SolvedMateTree,
     SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,

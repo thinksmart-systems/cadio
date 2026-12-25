@@ -2,8 +2,10 @@
 
 use cadio_model::commands::{
     BlendContinuityMode, CHAMFER, CONCATENATE_SURFACES, ChamferParams, ConcatenateSurfacesParams,
-    FILL_N_SIDED, FILLET, FILLET_TRITANGENT, FILLET_VARIABLE, FillNSidedParams, FilletParams,
-    FilletRadiusLaw, FilletTritangentParams, FilletVariableParams, OverflowMode, validate_record,
+    FILL_N_SIDED, FILLET, FILLET_FACE_TO_FACE, FILLET_TRITANGENT, FILLET_VARIABLE,
+    FILLET_VERTEX_SETBACK, FillNSidedParams, FilletFaceToFaceParams, FilletParams, FilletRadiusLaw,
+    FilletTritangentParams, FilletVariableParams, FilletVertexSetbackParams, OverflowMode,
+    validate_record,
 };
 use cadio_model::{Body, EntityId, Tolerance, Vector3};
 
@@ -230,6 +232,109 @@ impl Session {
             cadio_kernel::blend::fillet_edges(&body, &edges, params.radius, Tolerance::default())
         }
         .map_err(|error| blend_refusal(error, &edges))?;
+        let updated = self.apply_body_edit(index, result.body, None, Some(&result.journal))?;
+        for record in rebinds {
+            self.brep_scope.record_rebind(record);
+        }
+        Ok(updated)
+    }
+
+    /// Create a strict rolling-ball face-to-face blend between `face_a` and `face_b` at `radius`
+    /// in one undoable step.
+    pub fn fillet_face_to_face_feature(
+        &mut self,
+        params: &FilletFaceToFaceParams,
+    ) -> Result<Feature, String> {
+        let params_value = serde_json::to_value(params).map_err(|e| e.to_string())?;
+        validate_record(FILLET_FACE_TO_FACE, &params_value)?;
+        let (index, body) = self.feature_body_index(&params.id, "fillet_face_to_face")?;
+        let mut rebinds = Vec::new();
+        let face_a = super::super::m5::resolve_face_selector(
+            &body,
+            params.face_a,
+            &self.brep_scope,
+            &params.id,
+            FILLET_FACE_TO_FACE,
+            &mut rebinds,
+        )?;
+        let face_b = super::super::m5::resolve_face_selector(
+            &body,
+            params.face_b,
+            &self.brep_scope,
+            &params.id,
+            FILLET_FACE_TO_FACE,
+            &mut rebinds,
+        )?;
+        let mut result = cadio_kernel::blend::fillet_face_to_face(
+            &body,
+            face_a,
+            face_b,
+            params.radius,
+            Tolerance::default(),
+        )
+        .map_err(|error| blend_refusal(error, &[face_a, face_b]))?;
+        cadio_kernel::pcurve::fill_pcurves(&mut result.body);
+        let updated = self.apply_body_edit(index, result.body, None, Some(&result.journal))?;
+        for record in rebinds {
+            self.brep_scope.record_rebind(record);
+        }
+        Ok(updated)
+    }
+
+    /// Apply a mixed-valence `N >= 3` vertex setback corner blend in one undoable step.
+    pub fn fillet_vertex_setback_feature(
+        &mut self,
+        params: &FilletVertexSetbackParams,
+    ) -> Result<Feature, String> {
+        let params_value = serde_json::to_value(params).map_err(|e| e.to_string())?;
+        validate_record(FILLET_VERTEX_SETBACK, &params_value)?;
+        let (index, body) = self.feature_body_index(&params.id, "fillet_vertex_setback")?;
+        let mut rebinds = Vec::new();
+        let vertex = super::super::m5::resolve_vertex_selector(
+            &body,
+            params.vertex,
+            &self.brep_scope,
+            &params.id,
+            FILLET_VERTEX_SETBACK,
+            &mut rebinds,
+        )?;
+        let mut result = if params.edge_setbacks.is_empty() {
+            cadio_kernel::blend::fillet_vertex_setback(
+                &body,
+                vertex,
+                params.radius,
+                params.setback,
+                Tolerance::default(),
+            )
+            .map_err(|error| blend_refusal(error, &[vertex]))?
+        } else {
+            let mut specs = Vec::with_capacity(params.edge_setbacks.len());
+            let mut entities = vec![vertex];
+            for item in &params.edge_setbacks {
+                let eid = super::super::m5::resolve_edge_selector(
+                    &body,
+                    item.edge,
+                    &self.brep_scope,
+                    &params.id,
+                    FILLET_VERTEX_SETBACK,
+                    &mut rebinds,
+                )?;
+                entities.push(eid);
+                specs.push(cadio_kernel::blend::VertexEdgeSetback {
+                    edge: eid,
+                    radius: item.radius,
+                    setback: item.setback,
+                });
+            }
+            cadio_kernel::blend::fillet_vertex_setback_per_edge(
+                &body,
+                vertex,
+                &specs,
+                Tolerance::default(),
+            )
+            .map_err(|error| blend_refusal(error, &entities))?
+        };
+        cadio_kernel::pcurve::fill_pcurves(&mut result.body);
         let updated = self.apply_body_edit(index, result.body, None, Some(&result.journal))?;
         for record in rebinds {
             self.brep_scope.record_rebind(record);

@@ -239,15 +239,12 @@ fn an_s_curve_sweep_passes_its_inflection_without_turning_over() {
 #[test]
 fn a_twisted_tapered_bar_weighs_its_slice_integral() {
     let (width, height) = (1.0, 3.0);
-    let options = SweepOptions {
-        twist_radians: 0.5 * PI,
-        end_scale: 0.6,
-    };
+    let options = SweepOptions::linear(0.5 * PI, 0.6);
     let spine = CurveDef::line(point(0.0, 0.0, 0.0), point(0.0, 0.0, height));
     let tolerance = Tolerance::for_scale(height + width);
     let profile = rounded_square(width, 0.15 * width);
-    let body =
-        sweep_along_curve(&profile, &spine, options, tolerance).expect("a twisted, tapered bar");
+    let body = sweep_along_curve(&profile, &spine, options.clone(), tolerance)
+        .expect("a twisted, tapered bar");
     validate(&body).expect("a bar is a closed solid");
     let mesh = tessellate(&body, body.tolerance).expect("a mesh");
     assert!(is_closed(&mesh), "the bar's mesh closes");
@@ -391,7 +388,8 @@ fn the_same_request_builds_the_same_body() {
 
     let options = SweepOptions::default();
     let spine = circular_spine(1.5);
-    let one = sweep_along_curve(&Profile::circle(0.3), &spine, options, tolerance).expect("a ring");
+    let one = sweep_along_curve(&Profile::circle(0.3), &spine, options.clone(), tolerance)
+        .expect("a ring");
     let two = sweep_along_curve(&Profile::circle(0.3), &spine, options, tolerance)
         .expect("the same ring");
     assert_eq!(one, two, "and so does the same sweep");
@@ -448,20 +446,14 @@ fn what_this_closure_cannot_carry_is_refused_by_name() {
     );
 
     // A scale of zero, which would pinch the far end to a point.
-    let pinched = SweepOptions {
-        twist_radians: 0.0,
-        end_scale: 0.0,
-    };
+    let pinched = SweepOptions::linear(0.0, 0.0);
     assert!(
         sweep_along_curve(&Profile::circle(0.4), &spine, pinched, tolerance).is_err(),
         "a scale of zero is refused"
     );
 
     // A closed spine that would meet itself at a different angle.
-    let twisted = SweepOptions {
-        twist_radians: 0.3,
-        end_scale: 1.0,
-    };
+    let twisted = SweepOptions::linear(0.3, 1.0);
     assert!(
         sweep_along_curve(
             &Profile::circle(0.4),
@@ -514,10 +506,7 @@ fn what_this_closure_cannot_carry_is_refused_by_name() {
 fn a_twist_of_a_whole_turn_closes_a_ring_sweep() {
     // The same closed spine, with the profile carried a full turn: the two ends meet again, at a
     // different place on the profile, which is still a solid ring.
-    let options = SweepOptions {
-        twist_radians: TAU,
-        end_scale: 1.0,
-    };
+    let options = SweepOptions::linear(TAU, 1.0);
     let tolerance = Tolerance::for_scale(4.8);
     let body = sweep_along_curve(
         &Profile::slot(1.4, 0.5),
@@ -1146,10 +1135,7 @@ fn a_hollow_straight_and_tapered_and_closed_tube_validate_and_reject_invalid_rad
         4.0,
         2.5,
         &straight,
-        SweepOptions {
-            twist_radians: 0.0,
-            end_scale: 0.75,
-        },
+        SweepOptions::linear(0.0, 0.75),
         tolerance,
     )
     .expect("tapered hollow pipe");

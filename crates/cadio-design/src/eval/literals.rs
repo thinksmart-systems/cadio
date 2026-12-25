@@ -745,23 +745,43 @@ impl EvalCtx<'_> {
                 }))
             }
             "SweepOptions" | "cadio_design::SweepOptions" => {
-                let mut opts =
-                    TrackedSweepOptions::default_at(self.source.line_col(span).0, active_loop);
-                if let Some((val, fspan)) = field_vals.get("twist_radians") {
-                    opts.twist_radians = expect_scalar(val, *fspan, self.source)?;
-                    opts.has_twist = true;
-                } else if !has_default_rest {
-                    return Err(self
-                        .source
-                        .err(span, "SweepOptions missing `twist_radians`"));
-                }
-                if let Some((val, fspan)) = field_vals.get("end_scale") {
-                    opts.end_scale = expect_scalar(val, *fspan, self.source)?;
-                    opts.has_end_scale = true;
-                } else if !has_default_rest {
-                    return Err(self.source.err(span, "SweepOptions missing `end_scale`"));
-                }
-                Ok(Value::SweepOptions(opts))
+                self.eval_sweep_options_struct(&field_vals, span, has_default_rest, active_loop)
+            }
+            "SweepLaw::Constant"
+            | "cadio_model::commands::SweepLaw::Constant"
+            | "cadio_design::SweepLaw::Constant" => {
+                self.eval_sweep_law_struct("Constant", &field_vals, span)
+            }
+            "SweepLaw::Linear"
+            | "cadio_model::commands::SweepLaw::Linear"
+            | "cadio_design::SweepLaw::Linear" => {
+                self.eval_sweep_law_struct("Linear", &field_vals, span)
+            }
+            "SweepLaw::SmoothStep"
+            | "cadio_model::commands::SweepLaw::SmoothStep"
+            | "cadio_design::SweepLaw::SmoothStep" => {
+                self.eval_sweep_law_struct("SmoothStep", &field_vals, span)
+            }
+            "SweepLaw::PiecewiseLinear"
+            | "cadio_model::commands::SweepLaw::PiecewiseLinear"
+            | "cadio_design::SweepLaw::PiecewiseLinear" => {
+                self.eval_sweep_law_struct("PiecewiseLinear", &field_vals, span)
+            }
+            "SweepLaw::CubicSpline"
+            | "cadio_model::commands::SweepLaw::CubicSpline"
+            | "cadio_design::SweepLaw::CubicSpline" => {
+                self.eval_sweep_law_struct("CubicSpline", &field_vals, span)
+            }
+            "VertexEdgeSetbackParam"
+            | "cadio_model::commands::VertexEdgeSetbackParam"
+            | "cadio_design::VertexEdgeSetbackParam" => {
+                self.eval_vertex_edge_setback_param_struct(&field_vals, span)
+            }
+            "FilletFaceToFaceParams" | "cadio_model::commands::FilletFaceToFaceParams" => {
+                self.eval_fillet_face_to_face_params(&field_vals, span, active_loop)
+            }
+            "FilletVertexSetbackParams" | "cadio_model::commands::FilletVertexSetbackParams" => {
+                self.eval_fillet_vertex_setback_params(&field_vals, span, active_loop)
             }
             "SweepCurve::Line"
             | "cadio_model::commands::SweepCurve::Line"
@@ -982,104 +1002,7 @@ impl EvalCtx<'_> {
                 }))
             }
             "SweepParams" | "cadio_model::commands::SweepParams" => {
-                let mut params = SweepParams::default();
-                let mut fields = Vec::new();
-                if let Some((v, fspan)) = field_vals.get("on") {
-                    params.on = expect_opt_str(v, *fspan, self.source)?;
-                }
-                if let Some((v, fspan)) = field_vals.get("profile") {
-                    params.profile = expect_opt_str(v, *fspan, self.source)?;
-                }
-                if let Some((v, fspan)) = field_vals.get("path") {
-                    params.path = match v {
-                        Value::Option(None) => None,
-                        Value::Option(Some(inner)) => {
-                            let tp = expect_sweep_path(inner, *fspan, self.source)?;
-                            tp.push_fields("path", active_loop, &mut fields);
-                            Some(tp.to_sweep_path())
-                        }
-                        _ => {
-                            return Err(self
-                                .source
-                                .err(*fspan, "`path` must be `Option<SweepPath>`"));
-                        }
-                    };
-                }
-                if let Some((v, fspan)) = field_vals.get("spine") {
-                    params.spine = match v {
-                        Value::Option(None) => None,
-                        Value::Option(Some(inner)) => {
-                            let tc = expect_sweep_curve(inner, *fspan, self.source)?;
-                            tc.push_fields("spine", active_loop, &mut fields);
-                            Some(Box::new(tc.to_sweep_curve()))
-                        }
-                        _ => {
-                            return Err(self
-                                .source
-                                .err(*fspan, "`spine` must be `Option<Box<SweepCurve>>`"));
-                        }
-                    };
-                }
-                if let Some((v, fspan)) = field_vals.get("plane") {
-                    params.plane = match v {
-                        Value::Option(None) => None,
-                        Value::Option(Some(inner)) => {
-                            let pr = expect_plane_ref(inner, *fspan, self.source)?;
-                            pr.push_fields("plane", active_loop, &mut fields);
-                            Some(pr.to_plane_ref())
-                        }
-                        _ => {
-                            return Err(self
-                                .source
-                                .err(*fspan, "`plane` must be `Option<PlaneRef>`"));
-                        }
-                    };
-                }
-                if let Some((v, fspan)) = field_vals.get("twist_degrees") {
-                    params.twist_degrees = match v {
-                        Value::Option(None) => None,
-                        Value::Option(Some(inner)) => {
-                            let sc = expect_scalar(inner, *fspan, self.source)?;
-                            push_scalar_field("twist_degrees", &sc, active_loop, &mut fields);
-                            Some(sc.value)
-                        }
-                        _ => {
-                            return Err(self
-                                .source
-                                .err(*fspan, "`twist_degrees` must be `Option<f64>`"));
-                        }
-                    };
-                }
-                if let Some((v, fspan)) = field_vals.get("twist_radians") {
-                    params.twist_radians = match v {
-                        Value::Option(None) => None,
-                        Value::Option(Some(inner)) => {
-                            let sc = expect_scalar(inner, *fspan, self.source)?;
-                            push_scalar_field("twist_radians", &sc, active_loop, &mut fields);
-                            Some(sc.value)
-                        }
-                        _ => {
-                            return Err(self
-                                .source
-                                .err(*fspan, "`twist_radians` must be `Option<f64>`"));
-                        }
-                    };
-                }
-                if let Some((v, fspan)) = field_vals.get("end_scale") {
-                    let sc = expect_scalar(v, *fspan, self.source)?;
-                    params.end_scale = sc.value;
-                    push_scalar_field("end_scale", &sc, active_loop, &mut fields);
-                }
-                if let Some((v, fspan)) = field_vals.get("name") {
-                    params.name = expect_opt_str(v, *fspan, self.source)?;
-                }
-                if let Some((v, fspan)) = field_vals.get("unit") {
-                    params.unit = expect_opt_str(v, *fspan, self.source)?;
-                }
-                Ok(Value::Command(TrackedCommand {
-                    command: Command::Sweep(params),
-                    fields,
-                }))
+                self.eval_sweep_params_struct(&field_vals, active_loop)
             }
             "LoftSectionSpec" | "cadio_model::commands::LoftSectionSpec" => {
                 let feature = match field_vals.get("feature") {

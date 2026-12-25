@@ -596,6 +596,52 @@ pub(super) fn expect_fillet_radius_law(
     }
 }
 
+pub(super) fn expect_sweep_law(
+    val: &Value,
+    span: Span,
+    source: &SourceIndex<'_>,
+) -> Result<SweepLaw, DslEvalError> {
+    match val {
+        Value::SweepLaw(law) => Ok(law.clone()),
+        other => Err(source.err(
+            span,
+            format!("expected `SweepLaw`, found {}", value_kind_name(other)),
+        )),
+    }
+}
+
+pub(super) fn expect_vertex_edge_setback_list(
+    val: &Value,
+    span: Span,
+    source: &SourceIndex<'_>,
+) -> Result<Vec<VertexEdgeSetbackParam>, DslEvalError> {
+    let Value::Array(items) = val else {
+        return Err(source.err(
+            span,
+            format!(
+                "expected array of `VertexEdgeSetbackParam`, found {}",
+                value_kind_name(val)
+            ),
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Value::VertexEdgeSetbackParam(p) => out.push(p.clone()),
+            other => {
+                return Err(source.err(
+                    span,
+                    format!(
+                        "expected `VertexEdgeSetbackParam`, found {}",
+                        value_kind_name(other)
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub(super) fn law_endpoint_radii(law: &FilletRadiusLaw) -> (f64, f64) {
     match law {
         FilletRadiusLaw::Linear { r0, r1 } | FilletRadiusLaw::Smooth { r0, r1 } => (*r0, *r1),
@@ -955,6 +1001,8 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::SweepCurve(_) => "SweepCurve",
         Value::SweepPath(_) => "SweepPath",
         Value::SweepOptions(_) => "SweepOptions",
+        Value::SweepLaw(_) => "SweepLaw",
+        Value::VertexEdgeSetbackParam(_) => "VertexEdgeSetbackParam",
         Value::LoftSection(_) => "LoftSection",
         Value::DefeatureMode(_) => "DefeatureMode",
         Value::PartitionKeepMode(_) => "PartitionKeepMode",

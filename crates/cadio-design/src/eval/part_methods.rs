@@ -822,6 +822,15 @@ impl EvalCtx<'_> {
                 });
                 Ok(Value::Part(tp))
             }
+            "fillet_face_to_face" => {
+                self.eval_fillet_face_to_face_method(tp, args, arg_exprs, line, span)
+            }
+            "fillet_vertex_setback" => {
+                self.eval_fillet_vertex_setback_method(tp, args, arg_exprs, line, span)
+            }
+            "fillet_vertex_setback_per_edge" => {
+                self.eval_fillet_vertex_setback_per_edge_method(tp, args, arg_exprs, line, span)
+            }
             "partition" => {
                 check_arity(method, args, 3, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;

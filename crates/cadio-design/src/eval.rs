@@ -11,10 +11,11 @@ use std::fmt;
 use cadio_model::commands::{
     BlendContinuityMode, BooleanParams, ChamferParams, Command, CreateBodyParams, DatumAxisParams,
     DatumPlaneParams, DefeatureMode, DefeatureParams, DeleteFacesParams, DimensionParams,
-    DirectionRef, DraftParams, ExplicitPlane, FilletParams, FilletRadiusLaw, FilletVariableParams,
-    HealParams, LoftParams, LoftSectionSpec, MATE, MIRROR, MateParams, MirrorParams,
-    MoveFacesParams, OffsetFacesParams, PartitionKeepMode, PartitionParams, PlaneRef, ProfileArc,
-    ReplaceFaceParams, ReplaceSurface, ShellParams, SweepCurve, SweepParams, SweepPath,
+    DirectionRef, DraftParams, ExplicitPlane, FilletFaceToFaceParams, FilletParams,
+    FilletRadiusLaw, FilletVariableParams, FilletVertexSetbackParams, HealParams, LoftParams,
+    LoftSectionSpec, MATE, MIRROR, MateParams, MirrorParams, MoveFacesParams, OffsetFacesParams,
+    PartitionKeepMode, PartitionParams, PlaneRef, ProfileArc, ReplaceFaceParams, ReplaceSurface,
+    ShellParams, SweepCurve, SweepLaw, SweepParams, SweepPath, VertexEdgeSetbackParam,
     default_min_edge_length, default_sew_tolerance,
 };
 use cadio_model::{
@@ -57,11 +58,11 @@ use arguments::{
     expect_opt_vec3, expect_partition_keep_mode, expect_plane, expect_plane_ref, expect_point2,
     expect_point2_list, expect_point3, expect_replace_surface, expect_scalar, expect_sense,
     expect_str, expect_str_list, expect_struct_scalar, expect_surface_kind, expect_sweep_curve,
-    expect_sweep_path, expect_sweep_spine_input, expect_tracked_edge_query,
+    expect_sweep_law, expect_sweep_path, expect_sweep_spine_input, expect_tracked_edge_query,
     expect_tracked_face_query, expect_u32, expect_u64, expect_u64_list, expect_usize,
-    expect_usize_list, expect_vec3, expect_vec3_list, expect_vector3, format_value,
-    join_model_binop, law_endpoint_radii, mark_value_from_loop, path_or_type_name, path_string,
-    strip_mate_prefix, value_kind_name,
+    expect_usize_list, expect_vec3, expect_vec3_list, expect_vector3,
+    expect_vertex_edge_setback_list, format_value, join_model_binop, law_endpoint_radii,
+    mark_value_from_loop, path_or_type_name, path_string, strip_mate_prefix, value_kind_name,
 };
 use assembly_methods::{
     ActiveAssemblyBuilder, TrackedAnchor, TrackedInstanceRef, TrackedPendingJoint,
@@ -701,6 +702,8 @@ enum Value {
     SweepCurve(Box<TrackedSweepCurve>),
     SweepPath(TrackedSweepPath),
     SweepOptions(TrackedSweepOptions),
+    SweepLaw(SweepLaw),
+    VertexEdgeSetbackParam(VertexEdgeSetbackParam),
     LoftSection(Box<TrackedLoftSection>),
     DefeatureMode(DefeatureMode),
     PartitionKeepMode(PartitionKeepMode),

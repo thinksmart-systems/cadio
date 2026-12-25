@@ -712,7 +712,12 @@ const TYPE_DOCS: &[(&str, &str, &str)] = &[
     (
         "SweepOptions",
         "cadio_design::SweepOptions",
-        "Twist and end-scale options for `Part::sweep_with`.",
+        "Twist, end-scale, and continuous `SweepLaw` options for `Part::sweep_with`.",
+    ),
+    (
+        "SweepLaw",
+        "cadio_design::SweepLaw",
+        "Continuous normalized arc-length law (`Constant`, `Linear`, `SmoothStep`, `PiecewiseLinear`, `CubicSpline`) for RMF sweep twist and scale.",
     ),
     (
         "Length",
@@ -862,6 +867,21 @@ const METHOD_DOCS: &[(&str, &str, &str)] = &[
         "fillet_tritangent",
         "Part::fillet_tritangent(self, id, target, face_a, face_b, face_c_remove) -> Part",
         "Construct a tritangent fillet tangent to `face_a` and `face_b` while removing `face_c_remove`.",
+    ),
+    (
+        "fillet_face_to_face",
+        "Part::fillet_face_to_face(self, id, target, face_a, face_b, radius) -> Part",
+        "Construct a strict rolling-ball face-to-face fillet between `face_a` and `face_b` at `radius`.",
+    ),
+    (
+        "fillet_vertex_setback",
+        "Part::fillet_vertex_setback(self, id, target, vertex, radius, setback) -> Part",
+        "Apply a mixed-valence `N >= 3` vertex setback corner blend at `vertex` with uniform `radius` and `setback`.",
+    ),
+    (
+        "fillet_vertex_setback_per_edge",
+        "Part::fillet_vertex_setback_per_edge(self, id, target, vertex, edge_setbacks) -> Part",
+        "Apply a mixed-valence `N >= 3` vertex setback corner blend with explicit per-edge radii and setbacks.",
     ),
     (
         "fillet_variable",

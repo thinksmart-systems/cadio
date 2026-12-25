@@ -884,6 +884,8 @@ impl Part {
                 spine: spine_curve,
                 twist_radians,
                 end_scale: options.end_scale,
+                twist_law: options.twist_law,
+                scale_law: options.scale_law,
                 inner_radius,
                 ..Default::default()
             }),

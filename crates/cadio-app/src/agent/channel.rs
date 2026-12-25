@@ -16,6 +16,10 @@ use super::{Request, Response};
 /// One request is one line; a longer line is refused and the connection closed.
 pub const MAX_LINE: usize = 1 << 20;
 
+/// One server answer is one line; large registry listings (`system.commands`) and PNG captures
+/// exceed the 1 MiB inbound request cap while staying bounded against unbounded reads.
+pub const MAX_RESPONSE_LINE: usize = 8 << 20;
+
 /// The channel as the window or a headless host owns it.
 pub struct Channel {
     socket: PathBuf,
@@ -219,7 +223,7 @@ impl Connection {
     /// The next thing the client said, if anything.
     pub fn next_request(&mut self) -> Option<std::io::Result<Next>> {
         let mut line = Vec::new();
-        match read_line(&mut self.reader, &mut line) {
+        match read_line(&mut self.reader, &mut line, MAX_LINE) {
             Ok(Read::Eof) => Some(Ok(Next::Closed)),
             Ok(Read::TooLong) => Some(Ok(Next::Refused {
                 response: Response::refused(
@@ -280,7 +284,11 @@ enum Read {
     Eof,
 }
 
-fn read_line(reader: &mut BufReader<UnixStream>, into: &mut Vec<u8>) -> std::io::Result<Read> {
+fn read_line(
+    reader: &mut BufReader<UnixStream>,
+    into: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Read> {
     loop {
         let available = reader.fill_buf()?;
         if available.is_empty() {
@@ -295,13 +303,13 @@ fn read_line(reader: &mut BufReader<UnixStream>, into: &mut Vec<u8>) -> std::io:
                 // The cap counts the line, not the buffer: a line that ends under the newline is
                 // still too long, and JSON allows trailing whitespace, so a padded request is a
                 // valid request that must not slip past the limit.
-                let too_long = into.len() + index > MAX_LINE;
+                let too_long = into.len() + index > max_bytes;
                 into.extend_from_slice(&available[..index]);
                 reader.consume(index + 1);
                 return Ok(if too_long { Read::TooLong } else { Read::Line });
             }
             None => {
-                if into.len() + available.len() > MAX_LINE {
+                if into.len() + available.len() > max_bytes {
                     return Ok(Read::TooLong);
                 }
                 into.extend_from_slice(available);
@@ -332,10 +340,13 @@ pub fn call(socket: &Path, request: &Request) -> std::io::Result<Response> {
     stream.flush()?;
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
-    match read_line(&mut reader, &mut line)? {
+    match read_line(&mut reader, &mut line, MAX_RESPONSE_LINE)? {
         Read::Line => serde_json::from_slice(&line)
             .map_err(|error| std::io::Error::other(format!("an answer is JSON: {error}"))),
-        _ => Err(std::io::Error::other(
+        Read::TooLong => Err(std::io::Error::other(format!(
+            "the channel answer exceeded the {MAX_RESPONSE_LINE}-byte response limit"
+        ))),
+        Read::Eof => Err(std::io::Error::other(
             "the channel closed without answering",
         )),
     }

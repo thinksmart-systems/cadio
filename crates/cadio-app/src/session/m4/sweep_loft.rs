@@ -354,6 +354,8 @@ fn execute_sweep(
     let options = cadio_kernel::loft::SweepOptions {
         twist_radians,
         end_scale: params.end_scale,
+        twist_law: params.twist_law.clone(),
+        scale_law: params.scale_law.clone(),
     };
     let sweep_curve = |curve: &cadio_model::CurveDef| -> Result<Body, String> {
         if let Some(inner_radius) = params.inner_radius {
@@ -365,13 +367,18 @@ fn execute_sweep(
                 outer_radius,
                 inner_radius * scale,
                 curve,
-                options,
+                options.clone(),
                 Tolerance::default(),
             )
             .map_err(|error| error.to_string())
         } else {
-            cadio_kernel::loft::sweep_along_curve(profile, curve, options, Tolerance::default())
-                .map_err(|error| error.to_string())
+            cadio_kernel::loft::sweep_along_curve(
+                profile,
+                curve,
+                options.clone(),
+                Tolerance::default(),
+            )
+            .map_err(|error| error.to_string())
         }
     };
 
@@ -414,9 +421,9 @@ fn execute_sweep(
                             .to_owned(),
                     );
                 }
-                if twist_radians != 0.0 || (params.end_scale - 1.0).abs() > 1e-12 {
+                if !options.is_trivial() {
                     return Err(
-                        "twist and end_scale require a 2-point line or analytic/NURBS spine curve"
+                        "twist, scale, and sweep laws require a 2-point line or analytic/NURBS spine curve"
                             .to_owned(),
                     );
                 }
@@ -435,8 +442,8 @@ fn execute_sweep(
                         .to_owned(),
                 );
             }
-            if twist_radians != 0.0 || (params.end_scale - 1.0).abs() > 1e-12 {
-                return Err("twist and end_scale require a 3D spine curve".to_owned());
+            if !options.is_trivial() {
+                return Err("twist, scale, and sweep laws require a 3D spine curve".to_owned());
             }
             let pts: Vec<Point3> = Session::sweep_path(text)?
                 .into_iter()

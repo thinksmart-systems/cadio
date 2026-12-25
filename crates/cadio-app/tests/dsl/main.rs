@@ -18,6 +18,7 @@ mod semantic_selectors;
 mod standard_parts;
 mod wave16_rust_dsl_live;
 mod wave19_rust_dsl_editor;
+mod wave2b_blends_and_sweep_laws;
 mod weld_drawing_symbols;
 mod weldment_cut_list;
 

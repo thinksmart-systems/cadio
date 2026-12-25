@@ -179,6 +179,7 @@ const ENTITY_ID_PARAM_KEYS: &[&str] = &[
     "face_a",
     "face_b",
     "face_c_remove",
+    "vertex",
     "vertex_id",
     "vertex_ids",
     "entity_id",
@@ -238,6 +239,13 @@ fn collect_referenced_entity_ids(
                         }
                     }
                     _ => {}
+                }
+            }
+            if let Some(serde_json::Value::Array(edge_setbacks)) = obj.get("edge_setbacks") {
+                for spec in edge_setbacks {
+                    if let Some(eid) = spec.get("edge").and_then(serde_json::Value::as_u64) {
+                        referenced.insert((feature_id.to_owned(), eid));
+                    }
                 }
             }
         }

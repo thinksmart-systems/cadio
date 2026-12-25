@@ -699,6 +699,10 @@ impl EvalCtx<'_> {
             | "cadio_model::commands::Command::Chamfer"
             | "Command::FilletVariable"
             | "cadio_model::commands::Command::FilletVariable"
+            | "Command::FilletFaceToFace"
+            | "cadio_model::commands::Command::FilletFaceToFace"
+            | "Command::FilletVertexSetback"
+            | "cadio_model::commands::Command::FilletVertexSetback"
             | "Command::Partition"
             | "cadio_model::commands::Command::Partition"
             | "Command::Draft"
@@ -882,6 +886,23 @@ impl EvalCtx<'_> {
                     line,
                     self.active_loop(),
                 )))
+            }
+            "SweepLaw::constant"
+            | "cadio_model::commands::SweepLaw::constant"
+            | "cadio_design::SweepLaw::constant"
+            | "SweepLaw::linear"
+            | "cadio_model::commands::SweepLaw::linear"
+            | "cadio_design::SweepLaw::linear"
+            | "SweepLaw::smooth_step"
+            | "cadio_model::commands::SweepLaw::smooth_step"
+            | "cadio_design::SweepLaw::smooth_step"
+            | "SweepLaw::piecewise_linear"
+            | "cadio_model::commands::SweepLaw::piecewise_linear"
+            | "cadio_design::SweepLaw::piecewise_linear"
+            | "SweepLaw::cubic_spline"
+            | "cadio_model::commands::SweepLaw::cubic_spline"
+            | "cadio_design::SweepLaw::cubic_spline" => {
+                self.eval_sweep_law_call(&fn_name, &args, &c.args, span)
             }
             "Some" | "Option::Some" | "std::option::Option::Some" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;

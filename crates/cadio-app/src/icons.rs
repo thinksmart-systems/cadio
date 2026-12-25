@@ -1174,7 +1174,9 @@ pub(crate) fn ribbon_tile_icon(id: &str, params: &Value) -> CadioIcon {
         ("ui.begin_mirror", _) => CadioIcon::Mirror,
         ("ui.begin_pattern", _) => CadioIcon::Pattern,
         ("doc.extrude_to_limit", _) => CadioIcon::ExtrudeBody,
-        ("doc.fillet_tritangent", _) => CadioIcon::Fillet,
+        ("doc.fillet_tritangent", _)
+        | ("doc.fillet_face_to_face", _)
+        | ("doc.fillet_vertex_setback", _) => CadioIcon::Fillet,
         ("sketch.tool", "line") => CadioIcon::SketchLine,
         ("sketch.tool", "rect") => CadioIcon::SketchRect,
         ("sketch.tool", "center_rect") => CadioIcon::SketchCenterRect,
