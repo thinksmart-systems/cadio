@@ -51,6 +51,7 @@ pub mod share;
 mod shortcuts;
 mod source;
 pub mod state;
+mod stress_heatmap;
 mod updates;
 mod viewport;
 

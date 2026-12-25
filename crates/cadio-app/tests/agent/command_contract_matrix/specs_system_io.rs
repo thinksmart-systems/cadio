@@ -267,6 +267,47 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: false,
         },
         ContractSpec {
+            id: "observe.stress_estimate",
+            seed: ExtrudedBox,
+            undo: ReadOnly,
+            valid_params: |c| {
+                json!({
+                    "body_id": c.body_id,
+                    "fixed_faces": [c.neg_y_face_id],
+                    "loads": [{ "face_id": c.pos_y_face_id, "force_n": [0.0, 100.0, 0.0] }],
+                    "target_elements_per_axis": 2,
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "body_id": c.body_id,
+                    "fixed_faces": [],
+                    "loads": [{ "face_id": c.pos_y_face_id, "force_n": [0.0, 100.0, 0.0] }],
+                })
+            },
+            expect_result_keys: &[
+                "early_warning_only",
+                "disclaimer",
+                "body_id",
+                "peak_von_mises_mpa",
+                "max_displacement_mm",
+                "safety_factor",
+                "convergence",
+                "mesh_stats",
+                "heatmap_applied",
+            ],
+            result_check: Some(|r| {
+                r["early_warning_only"] == json!(true)
+                    && r["peak_von_mises_mpa"]
+                        .as_f64()
+                        .is_some_and(|v| v > 0.0 && v.is_finite())
+                    && r["max_displacement_mm"]
+                        .as_f64()
+                        .is_some_and(|v| v > 0.0 && v.is_finite())
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
             id: "observe.configurations",
             seed: WithParamsAndConfigs,
             undo: ReadOnly,

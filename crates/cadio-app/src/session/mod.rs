@@ -53,6 +53,7 @@ pub mod program;
 pub(crate) mod projection;
 pub mod rebuild;
 pub mod sketch_constraints;
+mod stress_overlay;
 pub mod weldment;
 
 pub use builtin::builtin;
@@ -75,6 +76,7 @@ pub use rebuild::{
 };
 use selection::apply_radial_explode;
 pub use snapshot::*;
+pub use stress_overlay::{StressHeatmapOverlay, StressHeatmapVertex};
 
 /// What the document's content came from. The desktop shell reads this to label
 /// the document honestly: fixture geometry is labelled as such, and a kernel body
@@ -1085,6 +1087,9 @@ pub struct ViewState {
     clash_highlight: bool,
     /// Entity IDs marked as interfering by the latest `observe.clash` evaluation.
     clash_entities: Vec<String>,
+    /// Transient display-only FEA stress heatmap overlay from `observe.stress_estimate`.
+    stress_heatmap: Option<std::sync::Arc<StressHeatmapOverlay>>,
+    next_stress_heatmap_generation: u64,
 }
 
 impl Default for ViewState {
@@ -1109,6 +1114,8 @@ impl Default for ViewState {
             explode: 0.0,
             clash_highlight: false,
             clash_entities: Vec::new(),
+            stress_heatmap: None,
+            next_stress_heatmap_generation: 1,
         }
     }
 }
@@ -1297,6 +1304,7 @@ impl ViewState {
         self.explode = 0.0;
         self.clash_highlight = false;
         self.clash_entities.clear();
+        self.stress_heatmap = None;
     }
 }
 

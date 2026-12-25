@@ -36,6 +36,7 @@ mod pbr_table;
 mod pipeline;
 mod presentation;
 mod render;
+mod stress_heatmap;
 mod studio;
 mod transmission;
 mod upload;
@@ -284,6 +285,7 @@ pub struct Renderer {
     ghost_surface: wgpu::RenderPipeline,
     ghost_edges: wgpu::RenderPipeline,
     ghost_preview: wgpu::RenderPipeline,
+    stress_heatmap: wgpu::RenderPipeline,
     edges: wgpu::RenderPipeline,
     highlight_faces: wgpu::RenderPipeline,
     highlight_lines: wgpu::RenderPipeline,
@@ -314,6 +316,7 @@ pub struct Renderer {
     highlights: std::cell::RefCell<Vec<Highlight>>,
     gizmos: std::cell::RefCell<GizmoBuffers>,
     ghost_preview_buf: std::cell::RefCell<ghost_preview::GhostPreviewBuffers>,
+    stress_heatmap_buf: std::cell::RefCell<stress_heatmap::StressHeatmapBuffers>,
     section_cap_buffer: wgpu::Buffer,
     pick_cache: std::cell::RefCell<Option<PickCache>>,
     pick_readback: std::cell::RefCell<Option<wgpu::Buffer>>,
