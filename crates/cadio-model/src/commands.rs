@@ -104,6 +104,16 @@ pub const TRIM_MEMBER: &str = "doc.trim_member";
 pub const COPE_MEMBER: &str = "doc.cope_member";
 /// Standards-based weld symbol callout (AWS A2.4 / ISO 2553) attached to weldment bodies.
 pub const WELD_CALLOUT: &str = "doc.weld_callout";
+/// Constant-thickness planar sheet metal base flange.
+pub const SHEET_BASE_FLANGE: &str = "doc.sheet_base_flange";
+/// Cylindrical edge bend flange attached to an existing sheet metal feature.
+pub const SHEET_EDGE_FLANGE: &str = "doc.sheet_edge_flange";
+/// Corner bend relief cutout applied to a sheet metal feature.
+pub const SHEET_CORNER_RELIEF: &str = "doc.sheet_corner_relief";
+/// Read-only sheet metal bend table and flat-pattern summary observation.
+pub const OBSERVE_SHEET_METAL: &str = "observe.sheet_metal";
+/// Layered 7-bit ASCII DXF R12 flat-pattern export for a sheet metal feature.
+pub const EXPORT_FLAT_PATTERN_DXF: &str = "doc.export_flat_pattern_dxf";
 
 /// A named production drawing sheet stated on the document.
 pub const CREATE_DRAWING_SHEET: &str = "doc.create_drawing_sheet";
@@ -125,6 +135,7 @@ mod assembly;
 mod direct;
 mod drawing;
 mod features;
+mod sheet_metal;
 mod validation;
 mod weldment;
 
@@ -149,6 +160,10 @@ pub use features::{
     MirrorParams, PatternCircularParams, PatternLinearParams, PlaneRef, RemoveConfigurationParams,
     SetConfigurationParams, SweepCurve, SweepParams, SweepPath, SweepSourceRecipe,
     default_pattern_angle,
+};
+pub use sheet_metal::{
+    ExportFlatPatternDxfParams, ObserveSheetMetalParams, SheetBaseFlangeParams,
+    SheetCornerReliefParams, SheetEdgeFlangeParams,
 };
 pub use validation::{
     PLANES, boolean_word, dimension_kind, plane, validate_assembly, validate_partition,

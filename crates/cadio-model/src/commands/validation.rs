@@ -218,6 +218,21 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
             return validate_weld_callout(&callout);
         }
+        SHEET_BASE_FLANGE => {
+            let base: SheetBaseFlangeParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return base.validate();
+        }
+        SHEET_EDGE_FLANGE => {
+            let edge: SheetEdgeFlangeParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return edge.validate();
+        }
+        SHEET_CORNER_RELIEF => {
+            let relief: SheetCornerReliefParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return relief.validate();
+        }
         SHELL => {
             let shell: ShellParams =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;

@@ -44,6 +44,7 @@ mod methods;
 mod part_methods;
 mod primitive_methods;
 mod selector_methods;
+mod sheet_metal_methods;
 mod sketch_methods;
 mod tracked;
 mod weldment_methods;
@@ -68,6 +69,7 @@ use assembly_methods::{
 use helpers::{UserStructDef, eval_comparison, expect_into_deg, parse_material_path};
 use lowering::{build_evaluated_design, locked_placement_meta};
 use selector_methods::{TrackedEdgeQuery, TrackedFaceQuery};
+use sheet_metal_methods::TrackedSheetMetal;
 use tracked::{
     TrackedArcTarget, TrackedCommand, TrackedConstraint, TrackedDirectionRef,
     TrackedExtrudedSketch, TrackedLoftSection, TrackedModelPlane, TrackedPlaneRef,
@@ -326,6 +328,7 @@ pub(crate) fn evaluate_source(
             if is_pub {
                 match classify_return_type(&item_fn.sig.output, &index)? {
                     FnReturnKind::Part => part_fns.push(item_fn),
+                    FnReturnKind::SheetMetal => part_fns.push(item_fn),
                     FnReturnKind::Weldment => part_fns.push(item_fn),
                     FnReturnKind::Assembly | FnReturnKind::ResultAssembly => {
                         assembly_fns.push(item_fn);
@@ -336,7 +339,9 @@ pub(crate) fn evaluate_source(
                 && let Ok(kind) = classify_return_type(&item_fn.sig.output, &index)
             {
                 match kind {
-                    FnReturnKind::Part | FnReturnKind::Weldment => part_fns.push(item_fn),
+                    FnReturnKind::Part | FnReturnKind::SheetMetal | FnReturnKind::Weldment => {
+                        part_fns.push(item_fn);
+                    }
                     FnReturnKind::Assembly | FnReturnKind::ResultAssembly => {
                         assembly_fns.push(item_fn);
                     }
@@ -726,6 +731,9 @@ enum Value {
     WeldStandard(cadio_model::WeldStandard),
     WeldKind(cadio_model::WeldKind),
     WeldCallout(weldment_methods::TrackedWeldCallout),
+    SheetMetal(TrackedSheetMetal),
+    ReliefKind(cadio_model::CornerReliefKind),
+    BendDirection(cadio_model::BendDirection),
     ConstraintBuilderRef,
     DefaultMarker,
 }
@@ -1042,6 +1050,21 @@ impl<'a> EvalCtx<'a> {
                     .insert(func.sig.ident.to_string(), part.part.name().to_owned());
                 self.parts.push(part);
             }
+            (FnReturnKind::SheetMetal, Value::SheetMetal(tracked)) => {
+                let tp = self.lower_sheet_metal_to_tracked_part(tracked, func.block.span())?;
+                self.part_fn_to_name
+                    .insert(func.sig.ident.to_string(), tp.part.name().to_owned());
+                self.parts.push(tp);
+            }
+            (FnReturnKind::SheetMetal, _) => {
+                return Err(self.source.err(
+                    func.block.span(),
+                    format!(
+                        "function `{}` must evaluate to a `SheetMetal`",
+                        func.sig.ident
+                    ),
+                ));
+            }
             (FnReturnKind::Assembly | FnReturnKind::ResultAssembly, Value::Assembly(asm)) => {
                 self.assemblies.push(asm);
             }
@@ -1305,6 +1328,7 @@ impl<'a> EvalCtx<'a> {
 
 enum FnReturnKind {
     Part,
+    SheetMetal,
     Assembly,
     ResultAssembly,
     Weldment,
@@ -1328,6 +1352,7 @@ fn classify_return_type(
     };
     match last.ident.to_string().as_str() {
         "Part" => Ok(FnReturnKind::Part),
+        "SheetMetal" => Ok(FnReturnKind::SheetMetal),
         "Weldment" => Ok(FnReturnKind::Weldment),
         "Assembly" => Ok(FnReturnKind::Assembly),
         "Result" => {

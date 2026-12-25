@@ -30,6 +30,7 @@ pub mod placement;
 pub mod preview;
 pub mod rules;
 pub mod selector;
+pub mod sheet_metal;
 pub mod sketch;
 pub mod source;
 pub mod stdlib;
@@ -91,6 +92,11 @@ pub use rules::{Context, Exit, Process, Refusal, Rule, Status};
 pub use selector::{
     EdgeQuery, FaceQuery, edges, faces, format_edge_selector, format_face_selector,
 };
+pub use sheet_metal::{
+    BaseFlangeSpec, BendDirection, BendLine, BendSpec, BendTableRow, CornerReliefKind,
+    CornerReliefSpec, FlatPattern, FlatSegment, ReliefContour, ReliefEnd, ReliefKind, SheetMetal,
+    SheetMetalError, SheetMetalModel,
+};
 pub use sketch::{
     ArcTarget, ConstraintBuilder, ConstraintKind, ExtrudedSketch, IntoMm, Plane, Sketch,
     SketchConstraint,
@@ -123,6 +129,10 @@ pub mod prelude {
     pub use crate::placement::Placement;
     pub use crate::rules::{Process, Rule};
     pub use crate::selector::{EdgeQuery, FaceQuery, edges, faces};
+    pub use crate::sheet_metal::{
+        BendDirection, CornerReliefKind, CornerReliefSpec, ReliefEnd, ReliefKind, SheetMetal,
+        SheetMetalError,
+    };
     pub use crate::sketch::{IntoMm, Plane, Sketch};
     pub use crate::unit::{
         Angle, AngleExt, IntoDeg, Length, LengthExt, centimetres, deg, inches, metres, mm, rad,

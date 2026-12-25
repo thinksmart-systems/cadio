@@ -45,6 +45,7 @@ impl Part {
         let mut datum_keys: BTreeMap<String, u64> = BTreeMap::new();
         let mut profiles: BTreeMap<String, (Profile, cadio_model::Plane)> = BTreeMap::new();
         let mut profile_keys: BTreeMap<String, u64> = BTreeMap::new();
+        let mut sheet_metals: BTreeMap<String, cadio_model::SheetMetalModel> = BTreeMap::new();
         let mut current: Option<Body> = None;
         #[cfg_attr(not(feature = "std-fs"), allow(unused_mut))]
         let mut reused = 0usize;
@@ -168,6 +169,93 @@ impl Part {
                 profiles.insert(identity.clone(), section);
                 profile_keys.insert(identity.clone(), key);
             }
+            // Sheet metal parametric models stay synchronized even on disk cache hits so
+            // downstream edge flanges and corner reliefs always see the exact flange tree.
+            let active_sheet_model = match feature.command.as_str() {
+                cadio_model::commands::SHEET_BASE_FLANGE => {
+                    cadio_model::commands::validate_record(
+                        cadio_model::commands::SHEET_BASE_FLANGE,
+                        &feature.params,
+                    )
+                    .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    let params: cadio_model::commands::SheetBaseFlangeParams =
+                        serde_json::from_value(feature.params.clone()).map_err(|error| {
+                            self.refusal(
+                                "params",
+                                feature,
+                                format!("`{}`: {error}", feature.id.qualified()),
+                            )
+                        })?;
+                    let model = params
+                        .to_model()
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    sheet_metals.insert(identity.clone(), model.clone());
+                    Some(model)
+                }
+                cadio_model::commands::SHEET_EDGE_FLANGE => {
+                    cadio_model::commands::validate_record(
+                        cadio_model::commands::SHEET_EDGE_FLANGE,
+                        &feature.params,
+                    )
+                    .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    let params: cadio_model::commands::SheetEdgeFlangeParams =
+                        serde_json::from_value(feature.params.clone()).map_err(|error| {
+                            self.refusal(
+                                "params",
+                                feature,
+                                format!("`{}`: {error}", feature.id.qualified()),
+                            )
+                        })?;
+                    let target_key = self.resolve(&params.id);
+                    let model = sheet_metals.get_mut(&target_key).ok_or_else(|| {
+                        self.refusal(
+                            &feature.command,
+                            feature,
+                            format!(
+                                "`{}` is not a sheet metal feature `{}` built before `{}`",
+                                params.id,
+                                self.name,
+                                feature.id.qualified()
+                            ),
+                        )
+                    })?;
+                    crate::sheet_metal::apply_edge_flange_to_model(model, &params)
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    Some(model.clone())
+                }
+                cadio_model::commands::SHEET_CORNER_RELIEF => {
+                    cadio_model::commands::validate_record(
+                        cadio_model::commands::SHEET_CORNER_RELIEF,
+                        &feature.params,
+                    )
+                    .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    let params: cadio_model::commands::SheetCornerReliefParams =
+                        serde_json::from_value(feature.params.clone()).map_err(|error| {
+                            self.refusal(
+                                "params",
+                                feature,
+                                format!("`{}`: {error}", feature.id.qualified()),
+                            )
+                        })?;
+                    let target_key = self.resolve(&params.id);
+                    let model = sheet_metals.get_mut(&target_key).ok_or_else(|| {
+                        self.refusal(
+                            &feature.command,
+                            feature,
+                            format!(
+                                "`{}` is not a sheet metal feature `{}` built before `{}`",
+                                params.id,
+                                self.name,
+                                feature.id.qualified()
+                            ),
+                        )
+                    })?;
+                    crate::sheet_metal::apply_corner_relief_to_model(model, &params)
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    Some(model.clone())
+                }
+                _ => None,
+            };
             let mut record_built = |built: &mut BTreeMap<String, (Body, u64)>,
                                     lineage: &mut selectors::NativeLineage,
                                     current: &mut Option<Body>,
@@ -947,6 +1035,21 @@ impl Part {
                             })?;
                     cadio_kernel::pcurve::fill_pcurves(&mut body);
                     body
+                }
+                cadio_model::commands::SHEET_BASE_FLANGE
+                | cadio_model::commands::SHEET_EDGE_FLANGE
+                | cadio_model::commands::SHEET_CORNER_RELIEF => {
+                    let model = active_sheet_model.as_ref().ok_or_else(|| {
+                        self.refusal(
+                            &feature.command,
+                            feature,
+                            "missing sheet metal model state".to_owned(),
+                        )
+                    })?;
+                    cadio_kernel::sheet_metal::build_sheet_metal_body(model, Tolerance::default())
+                        .map_err(|error| {
+                            self.refusal(&feature.command, feature, error.to_string())
+                        })?
                 }
                 other => {
                     return Err(self.refusal(

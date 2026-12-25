@@ -202,6 +202,8 @@ impl Record {
                     | commands::TRIM_MEMBER
                     | commands::COPE_MEMBER
                     | commands::WELD_CALLOUT
+                    | commands::SHEET_EDGE_FLANGE
+                    | commands::SHEET_CORNER_RELIEF
             )
     }
 

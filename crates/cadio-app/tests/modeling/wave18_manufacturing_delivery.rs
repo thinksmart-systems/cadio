@@ -199,6 +199,7 @@ fn wave18_export_and_hlr_schemas_and_scoped_commands_policy() {
         "doc.export_3mf",
         "doc.export_drawing_sheet",
         "doc.export_dxf",
+        "doc.export_flat_pattern_dxf",
         "doc.export_svg",
         "doc.export_pdf",
         "doc.export_gltf",

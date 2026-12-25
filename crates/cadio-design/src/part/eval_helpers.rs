@@ -111,6 +111,28 @@ impl Part {
                     })?;
                 body_names.extend(params.bodies);
             }
+            cadio_model::commands::SHEET_EDGE_FLANGE => {
+                let params: cadio_model::commands::SheetEdgeFlangeParams =
+                    serde_json::from_value(feature.params.clone()).map_err(|error| {
+                        self.refusal(
+                            "params",
+                            feature,
+                            format!("`{}`: {error}", feature.id.qualified()),
+                        )
+                    })?;
+                body_names.push(params.id);
+            }
+            cadio_model::commands::SHEET_CORNER_RELIEF => {
+                let params: cadio_model::commands::SheetCornerReliefParams =
+                    serde_json::from_value(feature.params.clone()).map_err(|error| {
+                        self.refusal(
+                            "params",
+                            feature,
+                            format!("`{}`: {error}", feature.id.qualified()),
+                        )
+                    })?;
+                body_names.push(params.id);
+            }
             FILLET => {
                 let params: FilletParams =
                     serde_json::from_value(feature.params.clone()).map_err(|error| {

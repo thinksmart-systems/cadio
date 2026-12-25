@@ -985,5 +985,104 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             result_check: Some(|r| r["items"].is_array() && r["stock_totals"].is_array()),
             needs_allow_paths: false,
         },
+        ContractSpec {
+            id: "doc.sheet_base_flange",
+            seed: Empty,
+            undo: DocUndo,
+            valid_params: |_| {
+                json!({
+                    "width_mm": 100.0,
+                    "height_mm": 50.0,
+                    "thickness_mm": 2.0,
+                    "k_factor": 0.40,
+                    "inside_radius_mm": 3.0
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "width_mm": 100.0,
+                    "height_mm": 50.0,
+                    "thickness_mm": 0.0
+                })
+            },
+            expect_result_keys: &["id", "name", "suppressed", "hidden", "faces", "volume"],
+            result_check: Some(|r| r["faces"] == json!(6)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.sheet_edge_flange",
+            seed: WithSheetMetal,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "bend_id": "b2",
+                    "edge": "neg_x",
+                    "angle_deg": 90.0,
+                    "length_mm": 40.0
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "edge": "pos_x",
+                    "angle_deg": 0.0,
+                    "length_mm": 40.0
+                })
+            },
+            expect_result_keys: &["id", "name", "suppressed", "hidden", "faces", "volume"],
+            result_check: Some(|r| r["faces"].as_u64().is_some_and(|f| f > 6)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.sheet_corner_relief",
+            seed: WithSheetMetal,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "bend_id": "b1",
+                    "kind": "rectangular",
+                    "width_mm": 2.0,
+                    "depth_mm": 4.0
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "bend_id": "missing_bend",
+                    "kind": "rectangular"
+                })
+            },
+            expect_result_keys: &["id", "name", "suppressed", "hidden", "faces", "volume"],
+            result_check: Some(|r| r["faces"].as_u64().is_some_and(|f| f > 6)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "observe.sheet_metal",
+            seed: WithSheetMetal,
+            undo: ReadOnly,
+            valid_params: |c| json!({ "id": c.body_id }),
+            invalid_params: |_| json!({ "id": "missing_sheet" }),
+            expect_result_keys: &[
+                "id",
+                "thickness_mm",
+                "k_factor",
+                "inside_radius_mm",
+                "flange_count",
+                "bend_count",
+                "relief_count",
+                "flat_width_mm",
+                "flat_height_mm",
+                "flat_bounds_min",
+                "flat_bounds_max",
+                "unfolded_area_mm2",
+                "bends",
+            ],
+            result_check: Some(|r| {
+                r["bend_count"] == json!(1) && r["bends"].as_array().is_some_and(|b| b.len() == 1)
+            }),
+            needs_allow_paths: false,
+        },
     ]
 }

@@ -161,6 +161,9 @@ impl EvalCtx<'_> {
                 self.eval_constraint_builder_method(&method, &args, &m.args, span)
             }
             Value::Part(tp) => self.eval_part_method(tp, &method, &args, &m.args, line, span),
+            Value::SheetMetal(sm) => {
+                self.eval_sheet_metal_method(sm, &method, &args, &m.args, line, span)
+            }
             Value::Assembly(ta) => {
                 self.eval_assembly_method(ta, &method, &args, &m.args, line, span)
             }

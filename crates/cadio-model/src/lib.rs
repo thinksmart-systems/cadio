@@ -22,6 +22,7 @@ pub mod orientation;
 pub mod pcurve;
 pub mod plane;
 pub mod selector;
+pub mod sheet_metal;
 pub mod sketch;
 pub mod surface;
 pub mod tolerance;
@@ -68,6 +69,10 @@ pub use occurrence::{
 pub use pcurve::{NurbsCurve2, PCurve};
 pub use plane::Plane;
 pub use selector::{EdgeSelector, FaceSelector, SurfaceKindFilter};
+pub use sheet_metal::{
+    BaseFlangeSpec, BendDirection, BendSpec, BendTableRow, CornerReliefKind, CornerReliefSpec,
+    DEFAULT_INSIDE_RADIUS_MM, DEFAULT_K_FACTOR, ReliefEnd, SheetMetalModel,
+};
 pub use sketch::{Profile, ProfileError, ProjectedEdgeLink, Segment, SketchSpline, Turn};
 pub use surface::SurfaceDef;
 pub use tolerance::Tolerance;

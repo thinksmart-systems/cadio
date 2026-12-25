@@ -52,6 +52,7 @@ mod scene;
 pub mod program;
 pub(crate) mod projection;
 pub mod rebuild;
+pub mod sheet_metal;
 pub mod sketch_constraints;
 mod stress_overlay;
 mod surface_diagnostics;
@@ -874,6 +875,8 @@ struct Document {
     weld_callouts: Vec<cadio_model::WeldCallout>,
     /// Tracks which ends `(start_is_butt, end_is_butt)` of a structural member were butt-trimmed.
     weld_butt_ends: std::collections::BTreeMap<String, (bool, bool)>,
+    /// Persisted sheet metal flange/bend graphs keyed by feature ID (part of undo snapshots).
+    sheet_metals: std::collections::BTreeMap<String, cadio_model::SheetMetalModel>,
 }
 
 impl Default for Document {
@@ -907,6 +910,7 @@ impl Default for Document {
             entity_materials: std::collections::BTreeMap::new(),
             weld_callouts: Vec::new(),
             weld_butt_ends: std::collections::BTreeMap::new(),
+            sheet_metals: std::collections::BTreeMap::new(),
         }
     }
 }

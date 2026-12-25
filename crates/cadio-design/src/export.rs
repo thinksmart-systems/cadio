@@ -14,7 +14,7 @@ use cadio_exchange::{
 };
 #[cfg(feature = "std-fs")]
 use cadio_kernel::Triangle;
-use cadio_model::{Body, Unit};
+use cadio_model::{Body, SheetMetalModel, Unit};
 #[cfg(feature = "std-fs")]
 use cadio_model::{OccurrencePlacement, Tolerance};
 
@@ -44,6 +44,7 @@ impl std::error::Error for ExportError {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checked {
     parts: Vec<(String, Body)>,
+    sheet_metals: BTreeMap<String, SheetMetalModel>,
     #[cfg_attr(not(feature = "std-fs"), allow(dead_code))]
     units: Unit,
     #[cfg_attr(not(feature = "std-fs"), allow(dead_code))]
@@ -74,6 +75,15 @@ impl Checked {
                 .collect();
             return Err(failing);
         }
+        let mut sheet_metals = BTreeMap::new();
+        for part in parts {
+            if bodies.contains_key(part.name())
+                && let Ok(Some(model)) =
+                    crate::sheet_metal::extract_sheet_metal_model_from_part(part)
+            {
+                sheet_metals.insert(part.name().to_owned(), model);
+            }
+        }
         Ok(Self {
             parts: parts
                 .iter()
@@ -83,10 +93,23 @@ impl Checked {
                         .map(|body| (part.name().to_owned(), body.clone()))
                 })
                 .collect(),
+            sheet_metals,
             units,
             project: None,
             configuration: None,
         })
+    }
+
+    /// Explicitly register a validated [`SheetMetalModel`] on this checked design for flat-pattern
+    /// DXF export.
+    pub fn with_sheet_metal(mut self, name: impl Into<String>, model: SheetMetalModel) -> Self {
+        self.sheet_metals.insert(name.into(), model);
+        self
+    }
+
+    /// Names of sheet metal parts registered on this checked design.
+    pub fn sheet_metal_parts(&self) -> impl Iterator<Item = &str> {
+        self.sheet_metals.keys().map(String::as_str)
     }
 
     /// Attach a project name for engineering drawing title blocks.
@@ -186,6 +209,53 @@ impl Checked {
     /// disk.
     pub fn export_pdf(&self, dir: &Path) -> Result<Vec<PathBuf>, ExportError> {
         self.export_formats(dir, &[ExportFormat::Pdf])
+    }
+
+    /// Write one layered 7-bit ASCII DXF R12 (`AC1009`) flat pattern per sheet metal part into
+    /// `dir`.
+    ///
+    /// Every sheet metal part is unfolded and validated in memory (`OUTER_CUT`, `RELIEF_CUT`,
+    /// `BEND_UP`, `BEND_DOWN`, `DIMENSIONS`) before any file is written, so any refusal leaves
+    /// zero partial DXF files on disk.
+    pub fn export_flat_pattern_dxf(&self, dir: &Path) -> Result<Vec<PathBuf>, ExportError> {
+        let files = self.prepare_flat_pattern_dxf(dir)?;
+        write_prepared(files)
+    }
+
+    fn prepare_flat_pattern_dxf(
+        &self,
+        dir: &Path,
+    ) -> Result<Vec<(String, PathBuf, Vec<u8>)>, ExportError> {
+        if self.sheet_metals.is_empty() {
+            return Err(ExportError {
+                part: "<design>".to_owned(),
+                reason:
+                    "design contains no sheet metal parts to unfold for flat-pattern DXF export"
+                        .to_owned(),
+            });
+        }
+        let mut files = Vec::with_capacity(self.sheet_metals.len());
+        for (name, model) in &self.sheet_metals {
+            let flat = cadio_kernel::sheet_metal::unfold_flat_pattern(model).map_err(|error| {
+                ExportError {
+                    part: name.clone(),
+                    reason: error.to_string(),
+                }
+            })?;
+            let text =
+                cadio_exchange::dxf::dxf_flat_pattern_text(&flat, self.units).map_err(|error| {
+                    ExportError {
+                        part: name.clone(),
+                        reason: error.to_string(),
+                    }
+                })?;
+            files.push((
+                name.clone(),
+                dir.join(format!("{name}.dxf")),
+                text.into_bytes(),
+            ));
+        }
+        Ok(files)
     }
 
     /// Write all requested `formats` into `dir` atomically across all parts and formats.

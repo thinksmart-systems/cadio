@@ -225,6 +225,12 @@ impl Session {
                         .map_err(|error| error.to_string())?;
                 return super::weldment::build_weld_member_body(&params);
             }
+            cadio_model::commands::SHEET_BASE_FLANGE => {
+                let params: cadio_model::commands::SheetBaseFlangeParams =
+                    serde_json::from_value(recipe.params.clone())
+                        .map_err(|error| error.to_string())?;
+                return super::sheet_metal::build_sheet_base_flange_body(&params);
+            }
             cadio_model::commands::SWEEP => {
                 let params: cadio_model::commands::SweepParams =
                     serde_json::from_value(recipe.params.clone())
