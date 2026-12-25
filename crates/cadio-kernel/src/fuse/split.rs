@@ -945,7 +945,25 @@ pub(super) fn curve_reversed(curve: &CurveDef) -> Option<CurveDef> {
                 knots: spline.knots.iter().rev().map(|knot| total - knot).collect(),
             }))
         }
-        CurveDef::CylinderSeam { .. } => None,
+        CurveDef::CylinderSeam {
+            first_origin,
+            first_axis,
+            second_origin,
+            second_axis,
+            radius,
+            branch,
+            start,
+            span,
+        } => Some(CurveDef::CylinderSeam {
+            first_origin: *first_origin,
+            first_axis: *first_axis,
+            second_origin: *second_origin,
+            second_axis: *second_axis,
+            radius: *radius,
+            branch: *branch,
+            start: start + span,
+            span: -span,
+        }),
     }
 }
 

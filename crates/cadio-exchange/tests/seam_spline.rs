@@ -78,3 +78,73 @@ fn the_four_top_edge_fillet_round_trips_with_its_volume() {
     );
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn fillet_cross_cut_and_eccentric_revolved_frustum_step_round_trip() {
+    use cadio_kernel::capability::BooleanOperation;
+    use cadio_kernel::fuse::general_fuse;
+    use cadio_kernel::revolve::{plane_for, revolve, ring_profile};
+    use cadio_kernel::{Limit, extrude_on};
+    use cadio_model::{Axis, Plane, Point3, Profile, Tolerance, Vector3};
+
+    let tol = Tolerance::default();
+    let cyl = |cx: f64, cy: f64, z0: f64, z1: f64, r: f64| {
+        extrude_on(
+            &Profile::circle(r),
+            Plane::new(
+                Point3::new(cx, cy, 0.5 * (z0 + z1)),
+                Vector3::new(0.0, 0.0, 1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+            ),
+            Limit::offset(0.5 * (z1 - z0)),
+            Limit::offset(0.5 * (z1 - z0)),
+            tol,
+        )
+        .expect("cylinder")
+    };
+
+    let filleted = fillet_four_body::body(40.0, 40.0, 20.0, 5.0).expect("fillet_four");
+    let fillet_cut = general_fuse(
+        &filleted,
+        &cyl(18.0, 0.0, -20.0, 20.0, 8.0),
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("fillet_cross_cut")
+    .body;
+
+    let frustum = revolve(
+        &ring_profile(5.0, 20.0, 15.0, 40.0),
+        plane_for(Axis::Z),
+        Axis::Z,
+        tol,
+    )
+    .expect("hollow frustum");
+    let frustum_cut = general_fuse(
+        &frustum,
+        &cyl(12.5, 0.0, -10.0, 50.0, 8.0),
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("eccentric frustum cut")
+    .body;
+
+    for (name, body) in [
+        ("fillet_cross_cut.step", &fillet_cut),
+        ("eccentric_frustum_cut.step", &frustum_cut),
+    ] {
+        let before = cadio_kernel::mass::volume(body);
+        let path = scratch(name);
+        write_step(&path, body, Unit::Millimetre)
+            .unwrap_or_else(|e| panic!("{name}: write_step failed: {e}"));
+        let (back, _) =
+            read_step(&path).unwrap_or_else(|e| panic!("{name}: read_step failed: {e}"));
+        validate(&back).unwrap_or_else(|e| panic!("{name}: round-tripped body invalid: {e:?}"));
+        let after = cadio_kernel::mass::volume(&back);
+        assert!(
+            (after - before).abs() <= before * 1e-4,
+            "{name}: volume drift {before} -> {after}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+}

@@ -181,9 +181,10 @@ pub fn curve_on(surface: &SurfaceDef, curve: &CurveDef) -> Option<PCurve> {
         .point_at(0.0)
         .distance(Point3::new(0.0, 0.0, 0.0))
         .max(curve.point_at(1.0).distance(Point3::new(0.0, 0.0, 0.0)));
-    candidates(surface, curve)
+    let tolerance = 1e-9 * (1.0 + scale);
+    candidates(surface, curve, tolerance)
         .into_iter()
-        .find(|candidate| agrees(surface, curve, candidate, 1e-9 * (1.0 + scale)))
+        .find(|candidate| agrees(surface, curve, candidate, tolerance))
 }
 
 /// The pcurve a coedge states, read from its edge's curve and its face's surface.
@@ -290,9 +291,14 @@ fn pair(point: Point2) -> (f64, f64) {
 /// keep their kind there and are stated exactly. Every other surface is tried against the two images its
 /// curves actually take — the run between the ends, and, for an arc, the run its sweep states — and the
 /// verification decides.
-fn candidates(surface: &SurfaceDef, curve: &CurveDef) -> Vec<PCurve> {
+fn candidates(surface: &SurfaceDef, curve: &CurveDef, tolerance: f64) -> Vec<PCurve> {
+    if matches!(curve, CurveDef::CylinderSeam { .. }) {
+        return cylinder_seam_pcurve(surface, curve, tolerance)
+            .into_iter()
+            .collect();
+    }
     if let SurfaceDef::Plane { .. } = surface {
-        return plane_curve(surface, curve).into_iter().collect();
+        return plane_curve(surface, curve, tolerance).into_iter().collect();
     }
     let (period_u, period_v) = periods_of(surface);
     let unwrap = |from: f64, to: f64, period: Option<f64>| match period {
@@ -341,7 +347,7 @@ fn periods_of(surface: &SurfaceDef) -> (Option<f64>, Option<f64>) {
 }
 
 /// A plane's image of a curve: the same kind of curve, in the plane's own coordinates.
-fn plane_curve(surface: &SurfaceDef, curve: &CurveDef) -> Option<PCurve> {
+fn plane_curve(surface: &SurfaceDef, curve: &CurveDef, tolerance: f64) -> Option<PCurve> {
     let SurfaceDef::Plane { origin, normal } = surface else {
         return None;
     };
@@ -414,8 +420,76 @@ fn plane_curve(surface: &SurfaceDef, curve: &CurveDef) -> Option<PCurve> {
             weights: spline.weights.clone(),
             knots: spline.knots.clone(),
         }),
-        CurveDef::CylinderSeam { .. } => return None,
+        CurveDef::CylinderSeam { .. } => return cylinder_seam_pcurve(surface, curve, tolerance),
     })
+}
+
+/// A smooth cubic parameter-plane spline for a [`CurveDef::CylinderSeam`] on any surface whose
+/// analytic evaluator and inverse agree with the 3D seam curve.
+///
+/// The seam's image on either carrying cylinder (or on a diagonal plane when two equal-radius
+/// perpendicular cylinders intersect along a planar ellipse) is smooth and parameterized in lockstep
+/// with `t ∈ [0, 1]`. An unwrapped sample table keeps periodic longitudes continuous across `±π`
+/// branch cuts so arbitrary parameter queries during adaptive cubic refinement stay on one sheet.
+fn cylinder_seam_pcurve(surface: &SurfaceDef, curve: &CurveDef, tolerance: f64) -> Option<PCurve> {
+    let (period_u, period_v) = periods_of(surface);
+    const TABLE_STEPS: usize = 64;
+    let check_tol = tolerance.max(1e-12);
+    let mut table: Vec<(f64, f64)> = Vec::with_capacity(TABLE_STEPS + 1);
+    let mut prev: Option<(f64, f64)> = None;
+    for step in 0..=TABLE_STEPS {
+        let t = step as f64 / TABLE_STEPS as f64;
+        let pt = curve.point_at(t);
+        let (mut u, mut v) = parameters(surface, pt)?;
+        if let Some((pu, pv)) = prev {
+            if let Some(period) = period_u {
+                u = near(pu, u, period);
+            }
+            if let Some(period) = period_v {
+                v = near(pv, v, period);
+            }
+        }
+        let on_surface = point_at(surface, (u, v))?;
+        if on_surface.distance(pt) > check_tol {
+            return None;
+        }
+        prev = Some((u, v));
+        table.push((u, v));
+    }
+    let sample = |t: f64| -> Option<[f64; 2]> {
+        let t_clamped = t.clamp(0.0, 1.0);
+        let scaled = t_clamped * TABLE_STEPS as f64;
+        let idx = (scaled.floor() as usize).min(TABLE_STEPS - 1);
+        let frac = scaled - idx as f64;
+        let (u0, v0) = table[idx];
+        let (u1, v1) = table[idx + 1];
+        let u_hint = u0 + (u1 - u0) * frac;
+        let v_hint = v0 + (v1 - v0) * frac;
+        let (mut u, mut v) = parameters(surface, curve.point_at(t_clamped))?;
+        if let Some(period) = period_u {
+            u = near(u_hint, u, period);
+        }
+        if let Some(period) = period_v {
+            v = near(v_hint, v, period);
+        }
+        Some([u, v])
+    };
+    crate::nurbs::fit::cubic(
+        8,
+        sample,
+        |points, knots| {
+            let weights = vec![1.0; points.len()];
+            let control = points.into_iter().map(|[u, v]| Point2::new(u, v)).collect();
+            NurbsCurve2::new(3, control, weights, knots)
+                .ok()
+                .map(PCurve::Nurbs2)
+        },
+        |trim, t| {
+            let uv = trim.point_at(t);
+            point_at(surface, (uv.x, uv.y))
+                .is_some_and(|on_surf| on_surf.distance(curve.point_at(t)) <= check_tol)
+        },
+    )
 }
 
 /// The generator's own parameter at a point, for a swept surface's first coordinate.

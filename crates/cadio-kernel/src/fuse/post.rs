@@ -33,11 +33,6 @@ pub(super) fn split_coedge(
     builder: &mut Builder,
     tolerance: Tolerance,
 ) -> Vec<CellCoedge> {
-    // A free-form rim is already cut at the crossing its own splitter found; re-cutting it by
-    // sampling would move its ends off the arcs it shares with the face across it.
-    if matches!(coedge.curve, CurveDef::CylinderSeam { .. }) {
-        return vec![coedge];
-    }
     let admit = (tolerance.linear() * 100.0).max(1e-9);
     let mut inserts: Vec<(f64, Point3)> = Vec::new();
     let start = coedge.curve.point_at(0.0);
