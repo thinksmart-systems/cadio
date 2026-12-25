@@ -1,0 +1,19 @@
+schema_version = 1
+kind = "fileserver"
+version = "0.1.0"
+description = "Cadio CAD aP file-server package exposing live or headless B-Rep modeling, inspection, plans, and command catalog at /mnt/cadio."
+
+[fileserver]
+id = "cadio"
+description = "Mounts Cadio at /mnt/cadio: read commands/catalog.json, doc/{revision,tree.json,report.json}, view/capture.png, and journal; write ctl or plan/run with read_write."
+entrypoint = "bin/cadiofs"
+allow_network = false
+network_domains = []
+timeout_secs = 30
+max_message_bytes = 1048576
+
+[fileserver.transport]
+type = "stdio"
+command = "bin/cadiofs"
+args = []
+env = {}

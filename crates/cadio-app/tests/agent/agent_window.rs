@@ -301,3 +301,138 @@ fn sdk_act_enforces_allow_paths_and_refuses_reentrant_workbench_call() {
 
     ui.call("agent.close", json!({})).unwrap();
 }
+
+#[test]
+fn mounted_window_exposes_default_on_nsh_agent_socket_app_json_and_concurrent_ap_socket() {
+    use cadio_app::agent::ApClient;
+    use cadio_app::agent::ap_server::AP_SOCKET_NAME;
+    use cadio_app::shell_nsh::co_use_ipc::{
+        CADIO_APP_ID, CADIO_APP_NAME, NSH_AGENT_SOCKET_NAME, NSH_APP_MANIFEST_NAME,
+    };
+    use nsh_ui_agent::ipc::{IpcClient, IpcRequest};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = TempDirGuard::new("couse");
+    let nsh_sock = temp.0.join(NSH_AGENT_SOCKET_NAME);
+    let manifest_path = temp.0.join(NSH_APP_MANIFEST_NAME);
+    let ap_sock = temp.0.join(AP_SOCKET_NAME);
+
+    {
+        let mut ui = mounted(&temp.0);
+
+        // 1. Both sockets and app.json exist immediately with 0600 permissions.
+        assert!(nsh_sock.exists(), "cadio.sock must bind by default");
+        assert!(
+            manifest_path.exists(),
+            "app.json must be emitted by default"
+        );
+        assert!(ap_sock.exists(), "cadio.ap.sock must bind by default");
+        assert_eq!(
+            std::fs::symlink_metadata(&nsh_sock)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&manifest_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&ap_sock)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // 2. app.json carries dual-compatible fields for Alan desktopfs and nsh-ui-sdk.
+        let manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest["protocol"], json!("nsh-agent/0.3"));
+        assert_eq!(manifest["app"], json!(CADIO_APP_NAME));
+        assert_eq!(manifest["app_id"], json!(CADIO_APP_ID));
+        assert_eq!(manifest["pid"], json!(std::process::id()));
+        assert!(manifest["uid"].as_u64().is_some());
+        assert_eq!(
+            manifest["socketPath"],
+            json!(nsh_sock.display().to_string())
+        );
+        assert_eq!(manifest["socket"], json!(nsh_sock.display().to_string()));
+        assert!(manifest["startedAtMs"].as_u64().unwrap_or(0) > 0);
+
+        // 3. nsh-agent/0.3 ping, snapshot, query, and act work live over cadio.sock.
+        let sock_for_ipc = nsh_sock.clone();
+        let (ping_ok, snap_count, query_ok) = client(&mut ui, move || {
+            let mut ipc = IpcClient::connect(&sock_for_ipc, std::time::Duration::from_secs(5))
+                .expect("connect cadio.sock");
+            let ping = ipc
+                .send(&IpcRequest::new("1", "ping", json!({})))
+                .expect("ping");
+            let snap = ipc
+                .send(&IpcRequest::new("2", "snapshot", json!({ "limit": 0 })))
+                .expect("snapshot");
+            let count = snap
+                .result
+                .as_ref()
+                .and_then(|r| r["components"].as_array())
+                .map_or(0, Vec::len);
+            let query = ipc
+                .send(&IpcRequest::new(
+                    "3",
+                    "query",
+                    json!({ "component": "button" }),
+                ))
+                .expect("query");
+            (ping.ok, count, query.ok)
+        });
+        assert!(ping_ok, "nsh-agent/0.3 ping must succeed");
+        assert!(snap_count > 0, "nsh-agent/0.3 snapshot must list controls");
+        assert!(query_ok, "nsh-agent/0.3 query must succeed");
+
+        // 4. Discoverable cadio.ap.sock exposes /commands/catalog.json and /ctl concurrently.
+        let sock_for_ap = ap_sock.clone();
+        let (catalog_len, ctl_ok, rev_after) = client(&mut ui, move || {
+            let mut ap = ApClient::connect(&sock_for_ap).expect("connect cadio.ap.sock");
+            let catalog_raw = ap
+                .read_path(&["commands", "catalog.json"])
+                .expect("wire")
+                .expect("catalog");
+            let catalog: Vec<serde_json::Value> =
+                serde_json::from_slice(&catalog_raw).expect("catalog json");
+            let ctl_raw = ap
+                .write_and_read(
+                    &["ctl"],
+                    br#"{"id":"doc.create_body","params":{"width":15,"height":10,"below":5,"above":5},"if_revision":0}"#,
+                )
+                .expect("wire")
+                .expect("ctl");
+            let ctl: serde_json::Value = serde_json::from_slice(&ctl_raw).expect("ctl json");
+            let rev = ap
+                .read_path(&["doc", "revision"])
+                .expect("wire")
+                .expect("rev");
+            (catalog.len(), ctl["ok"] == json!(true), rev)
+        });
+        assert!(catalog_len > 100, "catalog.json must expose full registry");
+        assert!(ctl_ok, "live window /ctl must apply mutation");
+        assert_eq!(rev_after, b"1\n");
+    }
+
+    // 5. Dropping the mounted window cleanly removes app.json, cadio.sock, and cadio.ap.sock.
+    assert!(
+        !manifest_path.exists(),
+        "app.json must be removed on unmount"
+    );
+    assert!(!nsh_sock.exists(), "cadio.sock must be removed on unmount");
+    assert!(
+        !ap_sock.exists(),
+        "cadio.ap.sock must be removed on unmount"
+    );
+}

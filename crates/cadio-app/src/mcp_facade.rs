@@ -1402,48 +1402,7 @@ pub fn serve_compact<R: BufRead, W: Write>(
     loop_result
 }
 
-/// Pure-Rust RFC 4648 standard base64 decoder (zero external dependencies, no panics).
-pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
-    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if !bytes.len().is_multiple_of(4) {
-        return Err("base64 length must be a multiple of 4".to_owned());
-    }
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    let (chunks, _) = bytes.as_chunks::<4>();
-    for chunk in chunks {
-        let a = b64_val(chunk[0])?;
-        let b = b64_val(chunk[1])?;
-        let c = if chunk[2] == b'=' {
-            None
-        } else {
-            Some(b64_val(chunk[2])?)
-        };
-        let d = if chunk[3] == b'=' {
-            None
-        } else {
-            Some(b64_val(chunk[3])?)
-        };
-        out.push((a << 2) | (b >> 4));
-        if let Some(cv) = c {
-            out.push((b << 4) | (cv >> 2));
-            if let Some(dv) = d {
-                out.push((cv << 6) | dv);
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn b64_val(b: u8) -> Result<u8, String> {
-    match b {
-        b'A'..=b'Z' => Ok(b - b'A'),
-        b'a'..=b'z' => Ok(b - b'a' + 26),
-        b'0'..=b'9' => Ok(b - b'0' + 52),
-        b'+' => Ok(62),
-        b'/' => Ok(63),
-        other => Err(format!("invalid base64 byte: {other}")),
-    }
-}
+pub(crate) use crate::agent::decode_base64;
 
 fn is_allowed_eval_step_command(id: &str) -> bool {
     if id.starts_with("observe.") {

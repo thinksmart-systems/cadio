@@ -14,6 +14,7 @@ members = ["."]
 libfuzzer-sys = "0.4"
 cadio-design = { path = "../crates/cadio-design" }
 cadio-exchange = { path = "../crates/cadio-exchange" }
+cadio-model = { path = "../crates/cadio-model" }
 
 [[bin]]
 name = "step_parser"
@@ -25,6 +26,20 @@ bench = false
 [[bin]]
 name = "dsl_eval"
 path = "fuzz_targets/dsl_eval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "threemf_zip"
+path = "fuzz_targets/threemf_zip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "document_parse"
+path = "fuzz_targets/document_parse.rs"
 test = false
 doc = false
 bench = false

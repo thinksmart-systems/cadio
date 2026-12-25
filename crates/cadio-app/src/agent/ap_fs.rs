@@ -1,28 +1,33 @@
-//! `CadioApFs`: Cadio's `/mnt/cadio` `aP` FileServer wrapping `Host` / `AgentCore`.
+//! `CadioApFs`: Cadio's unified `/mnt/cadio` `aP` FileServer parameterized over any
+//! [`CadioApBackend`] (shared by headless [`Host`] and the live desktop `Workbench`).
 //!
 //! Fixed synthetic tree:
-//! - `/doc/revision`    (RO) decimal revision + `\n`
-//! - `/doc/tree.json`   (RO) `observe.document` JSON
-//! - `/doc/report.json` (RO) `observe.report` Model Report JSON
-//! - `/view/capture.png`(RO) raw PNG bytes from deterministic `view.capture`
-//! - `/plan/run`        (RW) JSON `Plan` -> `PlanReport` (with `if_revision` & rollback)
-//! - `/ctl`             (RW) JSON `CtlRequest` -> `Response` (single registry command)
-//! - `/journal`         (RO) chronological JSONL audit stream (one `Entry` per line)
+//! - `/commands/catalog.json` (RO) full `CadioCatalogAdapter` command descriptors JSON
+//! - `/doc/revision`          (RO) decimal revision + `\n`
+//! - `/doc/tree.json`         (RO) `observe.document` JSON
+//! - `/doc/report.json`       (RO) `observe.report` Model Report JSON
+//! - `/view/capture.png`      (RO) raw PNG bytes from deterministic `view.capture`
+//! - `/plan/run`              (RW) JSON `Plan` -> `PlanReport` (with `if_revision` & rollback)
+//! - `/ctl`                   (RW) JSON `CtlRequest` -> `Response` (single registry command)
+//! - `/journal`               (RO) chronological JSONL audit stream (one `Entry` per line)
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use nsh_ui_agent::catalog::CommandCatalog as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::mcp_facade::CadioCatalogAdapter;
 use crate::session::plan::Plan;
 
 use super::ap_wire::{
     ApRequest, ApResponse, ErrorCode, Fid, FileKind, MAX_WIRE_FRAME_BYTES, Offset, OpenMode, Qid,
     Stat,
 };
+use super::journal::Entry;
 use super::policy::{intersect_allow_paths, normalize_ceiling};
-use super::{Host, Request, Response};
+use super::{Host, Request, Response, decode_base64};
 
 /// Default viewport capture dimensions for `/view/capture.png`.
 pub const DEFAULT_CAPTURE_WIDTH: u32 = 640;
@@ -33,6 +38,10 @@ pub const DEFAULT_CAPTURE_HEIGHT: u32 = 480;
 pub const MAX_READ_CHUNK_BYTES: usize = MAX_WIRE_FRAME_BYTES / 8;
 
 /// Control payload written to `/mnt/cadio/ctl`.
+///
+/// When `allow_paths` is omitted (`None`), the server's configured `allow_paths` ceiling is
+/// inherited unchanged (staying empty when no ceiling is configured). When `Some(paths)`, the
+/// paths must narrow the server ceiling (fail-closed on widening or relative paths).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CtlRequest {
@@ -42,12 +51,99 @@ pub struct CtlRequest {
     #[serde(default)]
     pub if_revision: Option<u64>,
     #[serde(default)]
-    pub allow_paths: Vec<PathBuf>,
+    pub allow_paths: Option<Vec<PathBuf>>,
+}
+
+/// Execution backend powering [`CadioApFs`], shared between headless [`Host`] sessions and the
+/// live desktop `Workbench`.
+pub trait CadioApBackend {
+    /// Current document revision.
+    fn revision(&self) -> u64;
+
+    /// Current undo stack depth (for live desktop Alan undo tracking).
+    fn undo_depth(&self) -> usize {
+        0
+    }
+
+    /// Monotonic total journal sequence number (advances past ring capacity).
+    fn journal_sequence(&self) -> u64;
+
+    /// Journal entries in chronological order (oldest first).
+    fn journal_chronological(&self) -> Vec<Entry>;
+
+    /// Execute a read-only observation command without writing to the audit journal.
+    fn observe(&mut self, id: &str, params: serde_json::Value) -> Response;
+
+    /// Execute a gated command request (enforcing revision, path policy, and journaling).
+    fn call(&mut self, request: Request) -> Response;
+
+    /// Serialize the authoritative command catalog for `/commands/catalog.json`.
+    fn commands_catalog_json(&self) -> Result<Vec<u8>, ErrorCode>;
+
+    /// Optional dynamic fallback `allow_paths` ceiling when no explicit `root_allow` is set
+    /// (for example, the active saved document's parent folder in the desktop shell).
+    fn fallback_allow_paths(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// Whether reads of document/view nodes are permitted for the current active tab origin.
+    fn origin_read_allowed(&self) -> bool {
+        true
+    }
+
+    /// Optional stale-document refusal response when a live window switched tabs mid-prompt.
+    fn origin_stale_response(&self) -> Option<Response> {
+        None
+    }
+
+    /// Notification invoked after a `/ctl` or `/plan/run` write completes.
+    fn on_write_completed(&mut self, _before_rev: u64, _before_undo: usize, _ok: bool) {}
+}
+
+impl CadioApBackend for Host {
+    fn revision(&self) -> u64 {
+        self.session().revision()
+    }
+
+    fn undo_depth(&self) -> usize {
+        self.session().undo_depth()
+    }
+
+    fn journal_sequence(&self) -> u64 {
+        Host::journal_sequence(self)
+    }
+
+    fn journal_chronological(&self) -> Vec<Entry> {
+        Host::journal_chronological(self)
+    }
+
+    fn observe(&mut self, id: &str, params: serde_json::Value) -> Response {
+        Host::observe(self, id, params)
+    }
+
+    fn call(&mut self, request: Request) -> Response {
+        Host::call(self, request)
+    }
+
+    fn commands_catalog_json(&self) -> Result<Vec<u8>, ErrorCode> {
+        serialize_catalog_json(self.registry())
+    }
+}
+
+/// Serialize a [`crate::session::Registry`] into `/commands/catalog.json` bytes via
+/// [`CadioCatalogAdapter`].
+pub fn serialize_catalog_json(registry: &crate::session::Registry) -> Result<Vec<u8>, ErrorCode> {
+    let adapter = CadioCatalogAdapter::from_registry(registry);
+    let mut bytes = serde_json::to_vec(&adapter.descriptors()).map_err(|_| ErrorCode::Io)?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum NodeId {
     Root,
+    CommandsDir,
+    CommandsCatalog,
     DocDir,
     DocRevision,
     DocTree,
@@ -74,12 +170,16 @@ impl NodeId {
             Self::PlanRun => 8,
             Self::Ctl => 9,
             Self::Journal => 10,
+            Self::CommandsDir => 11,
+            Self::CommandsCatalog => 12,
         }
     }
 
     fn name(self) -> &'static str {
         match self {
             Self::Root => "",
+            Self::CommandsDir => "commands",
+            Self::CommandsCatalog => "catalog.json",
             Self::DocDir => "doc",
             Self::DocRevision => "revision",
             Self::DocTree => "tree.json",
@@ -95,8 +195,11 @@ impl NodeId {
 
     fn kind(self) -> FileKind {
         match self {
-            Self::Root | Self::DocDir | Self::ViewDir | Self::PlanDir => FileKind::Dir,
-            Self::DocRevision
+            Self::Root | Self::CommandsDir | Self::DocDir | Self::ViewDir | Self::PlanDir => {
+                FileKind::Dir
+            }
+            Self::CommandsCatalog
+            | Self::DocRevision
             | Self::DocTree
             | Self::DocReport
             | Self::ViewCapture
@@ -113,12 +216,14 @@ impl NodeId {
     fn children(self) -> Option<&'static [(&'static str, NodeId)]> {
         match self {
             Self::Root => Some(&[
+                ("commands", Self::CommandsDir),
                 ("ctl", Self::Ctl),
                 ("doc", Self::DocDir),
                 ("journal", Self::Journal),
                 ("plan", Self::PlanDir),
                 ("view", Self::ViewDir),
             ]),
+            Self::CommandsDir => Some(&[("catalog.json", Self::CommandsCatalog)]),
             Self::DocDir => Some(&[
                 ("report.json", Self::DocReport),
                 ("revision", Self::DocRevision),
@@ -171,31 +276,51 @@ impl FidState {
     }
 }
 
-/// Cadio's `/mnt/cadio` `aP` FileServer backed by a single-owner `Host`.
-pub struct CadioApFs {
-    host: Host,
+/// Cadio's unified `/mnt/cadio` `aP` FileServer backed by any [`CadioApBackend`].
+pub struct CadioApFs<B: CadioApBackend = Host> {
+    backend: B,
     root_allow: Vec<PathBuf>,
     fids: BTreeMap<Fid, FidState>,
     last_ctl_response: Vec<u8>,
     last_plan_response: Vec<u8>,
+    catalog_cache: Option<Vec<u8>>,
     capture_width: u32,
     capture_height: u32,
     state_generation: u32,
     last_seen_revision: u64,
 }
 
-impl CadioApFs {
-    /// Wrap a Cadio `Host` in an `aP` FileServer.
+impl CadioApFs<Host> {
+    /// Wrap a headless Cadio `Host` in an `aP` FileServer.
     pub fn new(host: Host) -> Self {
-        let initial_revision = host.session().revision();
+        Self::with_backend(host)
+    }
+
+    /// Access the underlying `Host` (for inspection or co-edit simulation in tests).
+    pub fn host(&self) -> &Host {
+        &self.backend
+    }
+
+    /// Mutably access the underlying `Host` (for simulating concurrent human edits in tests).
+    pub fn host_mut(&mut self) -> &mut Host {
+        &mut self.backend
+    }
+}
+
+impl<B: CadioApBackend> CadioApFs<B> {
+    /// Wrap any [`CadioApBackend`] (headless `Host` or live desktop `Workbench`) in an `aP`
+    /// FileServer.
+    pub fn with_backend(backend: B) -> Self {
+        let initial_revision = backend.revision();
         let mut fids = BTreeMap::new();
         fids.insert(Fid::ROOT, FidState::at(NodeId::Root));
         Self {
-            host,
+            backend,
             root_allow: Vec::new(),
             fids,
             last_ctl_response: Vec::new(),
             last_plan_response: Vec::new(),
+            catalog_cache: None,
             capture_width: DEFAULT_CAPTURE_WIDTH,
             capture_height: DEFAULT_CAPTURE_HEIGHT,
             state_generation: 0,
@@ -208,16 +333,6 @@ impl CadioApFs {
     pub fn with_allow_paths(mut self, allow: Vec<PathBuf>) -> Self {
         self.root_allow = normalize_ceiling(&allow);
         self
-    }
-
-    /// Access the underlying `Host` (for inspection or co-edit simulation in tests).
-    pub fn host(&self) -> &Host {
-        &self.host
-    }
-
-    /// Mutably access the underlying `Host` (for simulating concurrent human edits in tests).
-    pub fn host_mut(&mut self) -> &mut Host {
-        &mut self.host
     }
 
     /// Release all non-root fids when a client connection closes.
@@ -240,8 +355,20 @@ impl CadioApFs {
         }
     }
 
+    fn effective_ceiling(&self) -> Vec<PathBuf> {
+        if !self.root_allow.is_empty() {
+            return self.root_allow.clone();
+        }
+        let fallback = self.backend.fallback_allow_paths();
+        if fallback.is_empty() {
+            Vec::new()
+        } else {
+            normalize_ceiling(&fallback)
+        }
+    }
+
     fn sync_external_revision(&mut self) {
-        let current = self.host.session().revision();
+        let current = self.backend.revision();
         if current != self.last_seen_revision {
             self.state_generation = self.state_generation.wrapping_add(1);
             self.last_seen_revision = current;
@@ -250,7 +377,7 @@ impl CadioApFs {
 
     fn bump_state_generation(&mut self) {
         self.state_generation = self.state_generation.wrapping_add(1);
-        self.last_seen_revision = self.host.session().revision();
+        self.last_seen_revision = self.backend.revision();
     }
 
     fn qid(&self, node: NodeId) -> Qid {
@@ -258,7 +385,7 @@ impl CadioApFs {
             NodeId::DocRevision | NodeId::DocTree | NodeId::DocReport | NodeId::ViewCapture => {
                 self.state_generation
             }
-            NodeId::Journal => self.host.journal_sequence() as u32,
+            NodeId::Journal => self.backend.journal_sequence() as u32,
             _ => 0,
         };
         Qid {
@@ -331,10 +458,19 @@ impl CadioApFs {
         };
 
         if needs_commit {
-            let response_bytes = self.commit_write(node, &pending_write)?;
-            let state = self.fids.get_mut(&fid).ok_or(ErrorCode::NotFound)?;
-            state.read_buf = response_bytes;
-            state.committed = true;
+            match self.commit_write(node, &pending_write) {
+                Ok(response_bytes) => {
+                    let state = self.fids.get_mut(&fid).ok_or(ErrorCode::NotFound)?;
+                    state.read_buf = response_bytes;
+                    state.committed = true;
+                }
+                Err(code) => {
+                    if let Some(state) = self.fids.get_mut(&fid) {
+                        state.write_failed = true;
+                    }
+                    return Err(code);
+                }
+            }
         } else if node.is_writable()
             && matches!(mode, Some(OpenMode::ReadWrite))
             && self
@@ -373,7 +509,10 @@ impl CadioApFs {
         ) {
             return Err(ErrorCode::NoAccess);
         }
-        if offset == 0 && state.committed && matches!(state.mode, Some(OpenMode::ReadWrite)) {
+        if offset == 0
+            && (state.committed || state.write_failed)
+            && matches!(state.mode, Some(OpenMode::ReadWrite))
+        {
             state.write_buf.clear();
             state.read_buf.clear();
             state.committed = false;
@@ -402,9 +541,12 @@ impl CadioApFs {
             opened_len
         } else {
             match node {
-                NodeId::Root | NodeId::DocDir | NodeId::ViewDir | NodeId::PlanDir => {
-                    node.dir_listing().map_or(0, |b| b.len() as u64)
-                }
+                NodeId::Root
+                | NodeId::CommandsDir
+                | NodeId::DocDir
+                | NodeId::ViewDir
+                | NodeId::PlanDir => node.dir_listing().map_or(0, |b| b.len() as u64),
+                NodeId::CommandsCatalog => self.catalog_bytes()?.len() as u64,
                 NodeId::DocRevision => self.revision_bytes().len() as u64,
                 NodeId::DocTree => self.observe_json("observe.document")?.len() as u64,
                 NodeId::DocReport => self.observe_json("observe.report")?.len() as u64,
@@ -448,7 +590,15 @@ impl CadioApFs {
         if let Some(listing) = node.dir_listing() {
             return Ok(listing);
         }
+        if matches!(
+            node,
+            NodeId::DocRevision | NodeId::DocTree | NodeId::DocReport | NodeId::ViewCapture
+        ) && !self.backend.origin_read_allowed()
+        {
+            return Err(ErrorCode::NoAccess);
+        }
         match node {
+            NodeId::CommandsCatalog => self.catalog_bytes(),
             NodeId::DocRevision => Ok(self.revision_bytes()),
             NodeId::DocTree => self.observe_json("observe.document"),
             NodeId::DocReport => self.observe_json("observe.report"),
@@ -456,18 +606,31 @@ impl CadioApFs {
             NodeId::Journal => Ok(self.journal_bytes()),
             NodeId::Ctl => Ok(self.last_ctl_response.clone()),
             NodeId::PlanRun => Ok(self.last_plan_response.clone()),
-            NodeId::Root | NodeId::DocDir | NodeId::ViewDir | NodeId::PlanDir => {
+            NodeId::Root
+            | NodeId::CommandsDir
+            | NodeId::DocDir
+            | NodeId::ViewDir
+            | NodeId::PlanDir => {
                 unreachable!("directories handled above")
             }
         }
     }
 
+    fn catalog_bytes(&mut self) -> Result<Vec<u8>, ErrorCode> {
+        if let Some(cached) = &self.catalog_cache {
+            return Ok(cached.clone());
+        }
+        let bytes = self.backend.commands_catalog_json()?;
+        self.catalog_cache = Some(bytes.clone());
+        Ok(bytes)
+    }
+
     fn revision_bytes(&self) -> Vec<u8> {
-        format!("{}\n", self.host.session().revision()).into_bytes()
+        format!("{}\n", self.backend.revision()).into_bytes()
     }
 
     fn observe_json(&mut self, command_id: &str) -> Result<Vec<u8>, ErrorCode> {
-        let response = self.host.observe(command_id, json!({}));
+        let response = self.backend.observe(command_id, json!({}));
         let payload = if response.ok {
             response.result.unwrap_or(serde_json::Value::Null)
         } else {
@@ -479,7 +642,7 @@ impl CadioApFs {
     }
 
     fn capture_png(&mut self) -> Result<Vec<u8>, ErrorCode> {
-        let response = self.host.observe(
+        let response = self.backend.observe(
             "view.capture",
             json!({
                 "width": self.capture_width,
@@ -495,11 +658,11 @@ impl CadioApFs {
             .and_then(|v| v.get("data"))
             .and_then(serde_json::Value::as_str)
             .ok_or(ErrorCode::Io)?;
-        decode_base64(encoded).ok_or(ErrorCode::Io)
+        decode_base64(encoded).map_err(|_| ErrorCode::Io)
     }
 
     fn journal_bytes(&self) -> Vec<u8> {
-        let mut entries = self.host.journal_chronological();
+        let mut entries = self.backend.journal_chronological();
         let mut out = Vec::new();
         for entry in entries.drain(..) {
             if let Ok(line) = serde_json::to_vec(&entry) {
@@ -511,12 +674,29 @@ impl CadioApFs {
     }
 
     fn commit_write(&mut self, node: NodeId, payload: &[u8]) -> Result<Vec<u8>, ErrorCode> {
+        if let Some(refused) = self.backend.origin_stale_response() {
+            let mut bytes = serde_json::to_vec(&refused).map_err(|_| ErrorCode::Io)?;
+            bytes.push(b'\n');
+            match node {
+                NodeId::Ctl => self.last_ctl_response = bytes.clone(),
+                NodeId::PlanRun => self.last_plan_response = bytes.clone(),
+                _ => return Err(ErrorCode::NoAccess),
+            }
+            return Ok(bytes);
+        }
         match node {
             NodeId::Ctl => {
                 let ctl: CtlRequest =
                     serde_json::from_slice(payload).map_err(|_| ErrorCode::BadRequest)?;
-                let response = match intersect_allow_paths(&self.root_allow, &ctl.allow_paths) {
-                    Ok(allow_paths) => self.host.call(Request {
+                let ceiling = self.effective_ceiling();
+                let before_rev = self.backend.revision();
+                let before_undo = self.backend.undo_depth();
+                let effective_allow = match ctl.allow_paths {
+                    None => Ok(ceiling),
+                    Some(requested) => intersect_allow_paths(&ceiling, &requested),
+                };
+                let response = match effective_allow {
+                    Ok(allow_paths) => self.backend.call(Request {
                         id: ctl.id,
                         params: ctl.params,
                         token: String::new(),
@@ -526,6 +706,8 @@ impl CadioApFs {
                     Err(message) => Response::refused("path_refused", message),
                 };
                 if response.ok {
+                    self.backend
+                        .on_write_completed(before_rev, before_undo, true);
                     self.bump_state_generation();
                 }
                 let mut bytes = serde_json::to_vec(&response).map_err(|_| ErrorCode::Io)?;
@@ -534,17 +716,41 @@ impl CadioApFs {
                 Ok(bytes)
             }
             NodeId::PlanRun => {
-                let plan: Plan =
+                let mut plan: Plan =
                     serde_json::from_slice(payload).map_err(|_| ErrorCode::BadRequest)?;
-                let params = serde_json::to_value(&plan).map_err(|_| ErrorCode::BadRequest)?;
-                let response = self.host.call(Request {
-                    id: "plan.run".to_owned(),
-                    params,
-                    token: String::new(),
-                    if_revision: None,
-                    allow_paths: self.root_allow.clone(),
-                });
+                let ceiling = self.effective_ceiling();
+                let before_rev = self.backend.revision();
+                let before_undo = self.backend.undo_depth();
+                let response = if plan.allow_paths.is_empty() {
+                    plan.allow_paths = ceiling.clone();
+                    let params = serde_json::to_value(&plan).map_err(|_| ErrorCode::BadRequest)?;
+                    self.backend.call(Request {
+                        id: "plan.run".to_owned(),
+                        params,
+                        token: String::new(),
+                        if_revision: None,
+                        allow_paths: ceiling,
+                    })
+                } else {
+                    match intersect_allow_paths(&ceiling, &plan.allow_paths) {
+                        Ok(narrowed) => {
+                            plan.allow_paths = narrowed;
+                            let params =
+                                serde_json::to_value(&plan).map_err(|_| ErrorCode::BadRequest)?;
+                            self.backend.call(Request {
+                                id: "plan.run".to_owned(),
+                                params,
+                                token: String::new(),
+                                if_revision: None,
+                                allow_paths: ceiling,
+                            })
+                        }
+                        Err(message) => Response::refused("path_refused", message),
+                    }
+                };
                 if response.ok {
+                    self.backend
+                        .on_write_completed(before_rev, before_undo, true);
                     self.bump_state_generation();
                 }
                 let body = if response.ok {
@@ -573,41 +779,6 @@ fn write_to_buf(buf: &mut Vec<u8>, offset: Offset, data: &[u8]) -> Result<u32, E
     }
     buf[start..end].copy_from_slice(data);
     u32::try_from(data.len()).map_err(|_| ErrorCode::BadRequest)
-}
-
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    fn val(byte: u8) -> Option<u8> {
-        match byte {
-            b'A'..=b'Z' => Some(byte - b'A'),
-            b'a'..=b'z' => Some(byte - b'a' + 26),
-            b'0'..=b'9' => Some(byte - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    let (chunks, remainder) = bytes.as_chunks::<4>();
-    if !remainder.is_empty() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(chunks.len() * 3);
-    for chunk in chunks {
-        let a = val(chunk[0])?;
-        let b = val(chunk[1])?;
-        out.push((a << 2) | (b >> 4));
-        if chunk[2] != b'=' {
-            let c = val(chunk[2])?;
-            out.push((b << 4) | (c >> 2));
-            if chunk[3] != b'=' {
-                let d = val(chunk[3])?;
-                out.push((c << 6) | d);
-            }
-        } else if chunk[3] != b'=' {
-            return None;
-        }
-    }
-    Some(out)
 }
 
 #[cfg(test)]
@@ -695,7 +866,18 @@ mod tests {
         let mut fs = CadioApFs::new(Host::new());
         assert_eq!(
             String::from_utf8(read_file(&mut fs, &[])).expect("utf8"),
-            "ctl\ndoc\njournal\nplan\nview"
+            "commands\nctl\ndoc\njournal\nplan\nview"
+        );
+        assert_eq!(
+            String::from_utf8(read_file(&mut fs, &["commands"])).expect("utf8"),
+            "catalog.json"
+        );
+        let catalog_bytes = read_file(&mut fs, &["commands", "catalog.json"]);
+        let catalog: Vec<serde_json::Value> =
+            serde_json::from_slice(&catalog_bytes).expect("catalog json");
+        assert!(
+            catalog.iter().any(|c| c["id"] == "doc.create_body"),
+            "catalog.json must expose command registry descriptors"
         );
         assert_eq!(
             String::from_utf8(read_file(&mut fs, &["doc"])).expect("utf8"),
@@ -716,6 +898,8 @@ mod tests {
         let mut fs = CadioApFs::new(Host::new());
         let ro_paths: &[&[&str]] = &[
             &[],
+            &["commands"],
+            &["commands", "catalog.json"],
             &["doc"],
             &["doc", "revision"],
             &["doc", "tree.json"],
@@ -1135,5 +1319,134 @@ mod tests {
         fs.handle(ApRequest::Clunk { fid: tree_fid })
             .expect("clunk");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn omitted_allow_paths_inherits_root_allow_ceiling_on_ctl_and_plan_run() {
+        let dir = std::env::temp_dir().join(format!("cadio-ap-inherit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let mut fs = CadioApFs::new(Host::new()).with_allow_paths(vec![dir.clone()]);
+
+        // Omitting allow_paths on /ctl inherits root_allow.
+        let ctl_file = dir.join("ctl-inherit.cadio");
+        let ctl_raw = rw_file(
+            &mut fs,
+            &["ctl"],
+            serde_json::json!({
+                "id": "doc.save",
+                "params": { "path": ctl_file.display().to_string() }
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("ctl save");
+        let ctl_resp: serde_json::Value = serde_json::from_slice(&ctl_raw).expect("json");
+        assert_eq!(ctl_resp["ok"], true, "{ctl_resp}");
+        assert!(ctl_file.exists());
+
+        // Omitting allow_paths on /plan/run inherits root_allow into plan steps.
+        let plan_file = dir.join("plan-inherit.cadio");
+        let plan_raw = rw_file(
+            &mut fs,
+            &["plan", "run"],
+            serde_json::json!({
+                "steps": [{
+                    "id": "doc.save",
+                    "params": { "path": plan_file.display().to_string() }
+                }]
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("plan save");
+        let plan_resp: serde_json::Value = serde_json::from_slice(&plan_raw).expect("json");
+        assert_eq!(plan_resp["ok"], true, "{plan_resp}");
+        assert!(plan_file.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_write_error_sets_write_failed_avoids_clunk_reexecution_and_resets_on_fresh_write() {
+        let mut fs = CadioApFs::new(Host::new());
+        let fid = Fid(40);
+        fs.handle(ApRequest::Walk {
+            fid: Fid::ROOT,
+            newfid: fid,
+            names: vec!["ctl".to_owned()],
+        })
+        .expect("walk");
+        fs.handle(ApRequest::Open {
+            fid,
+            mode: OpenMode::ReadWrite,
+        })
+        .expect("open");
+
+        // Write malformed JSON and trigger commit_write via Read -> Err(BadRequest).
+        fs.handle(ApRequest::Write {
+            fid,
+            offset: 0,
+            data: b"{invalid-json".to_vec(),
+        })
+        .expect("write bad json");
+        assert_eq!(
+            fs.handle(ApRequest::Read {
+                fid,
+                offset: 0,
+                count: 4096,
+            }),
+            Err(ErrorCode::BadRequest)
+        );
+        // Subsequent Clunk must NOT re-execute commit_write or return BadRequest!
+        assert_eq!(fs.handle(ApRequest::Clunk { fid }), Ok(ApResponse::Clunk));
+
+        // Fresh offset == 0 write on a ReadWrite fid after write_failed clears error state and succeeds.
+        let fid2 = Fid(41);
+        fs.handle(ApRequest::Walk {
+            fid: Fid::ROOT,
+            newfid: fid2,
+            names: vec!["ctl".to_owned()],
+        })
+        .expect("walk2");
+        fs.handle(ApRequest::Open {
+            fid: fid2,
+            mode: OpenMode::ReadWrite,
+        })
+        .expect("open2");
+        fs.handle(ApRequest::Write {
+            fid: fid2,
+            offset: 0,
+            data: b"{broken".to_vec(),
+        })
+        .expect("write2");
+        assert_eq!(
+            fs.handle(ApRequest::Read {
+                fid: fid2,
+                offset: 0,
+                count: 4096,
+            }),
+            Err(ErrorCode::BadRequest)
+        );
+        // Retry on the same fid with offset == 0.
+        fs.handle(ApRequest::Write {
+            fid: fid2,
+            offset: 0,
+            data: br#"{"id":"observe.document","params":{}}"#.to_vec(),
+        })
+        .expect("fresh write resets write_failed");
+        let ApResponse::Read { data } = fs
+            .handle(ApRequest::Read {
+                fid: fid2,
+                offset: 0,
+                count: 8192,
+            })
+            .expect("read succeeds after reset")
+        else {
+            unreachable!();
+        };
+        let resp: serde_json::Value = serde_json::from_slice(&data).expect("json");
+        assert_eq!(resp["ok"], true);
+        fs.handle(ApRequest::Clunk { fid: fid2 }).expect("clunk2");
     }
 }
