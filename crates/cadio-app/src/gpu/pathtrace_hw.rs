@@ -60,6 +60,7 @@ impl HwTrace {
                 unfilterable_tex_entry(15),
                 unfilterable_tex_entry(16),
                 unfilterable_tex_entry(17),
+                storage_ro_entry(18),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

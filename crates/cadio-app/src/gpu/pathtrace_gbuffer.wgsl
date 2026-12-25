@@ -17,23 +17,27 @@ struct PtUniforms {
     batch_info: vec4<u32>,
 };
 
-struct GpuTri {
+struct GpuTriGeom {
     v0: vec3<f32>,
-    material_index: u32,
+    _pad0: u32,
     e1: vec3<f32>,
     _pad1: u32,
     e2: vec3<f32>,
     _pad2: u32,
+};
+
+struct GpuTriShade {
     n0: vec3<f32>,
-    _pad3: u32,
+    material_index: u32,
     n1: vec3<f32>,
-    _pad4: u32,
+    _pad1: u32,
     n2: vec3<f32>,
-    _pad5: u32,
+    _pad2: u32,
 };
 
 @group(0) @binding(0) var<uniform> pt: PtUniforms;
-@group(0) @binding(1) var<storage, read> triangles: array<GpuTri>;
+@group(0) @binding(1) var<storage, read> tri_geom: array<GpuTriGeom>;
+@group(0) @binding(2) var<storage, read> tri_shade: array<GpuTriShade>;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -74,22 +78,23 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VsOut {
         out.material_index = 0u;
         return out;
     }
-    let tri = triangles[tri_index];
+    let geom = tri_geom[tri_index];
+    let shade = tri_shade[tri_index];
     let corner = vertex_index % 3u;
-    var world_pos = tri.v0;
-    var smooth_n = tri.n0;
+    var world_pos = geom.v0;
+    var smooth_n = shade.n0;
     if corner == 1u {
-        world_pos = tri.v0 + tri.e1;
-        smooth_n = tri.n1;
+        world_pos = geom.v0 + geom.e1;
+        smooth_n = shade.n1;
     } else if corner == 2u {
-        world_pos = tri.v0 + tri.e2;
-        smooth_n = tri.n2;
+        world_pos = geom.v0 + geom.e2;
+        smooth_n = shade.n2;
     }
     out.clip_pos = camera_clip(world_pos);
     out.world_pos = world_pos;
     out.smooth_n = smooth_n;
-    out.geom_n = normalize(cross(tri.e1, tri.e2));
-    out.material_index = tri.material_index;
+    out.geom_n = normalize(cross(geom.e1, geom.e2));
+    out.material_index = shade.material_index;
     return out;
 }
 

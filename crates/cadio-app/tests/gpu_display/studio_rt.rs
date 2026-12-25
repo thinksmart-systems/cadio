@@ -868,3 +868,182 @@ fn studio_rt_openpbr_transparent_presets_transmit_and_tint_cleanly() {
         "expected Beer-Lambert green/teal absorption on TintedGlass: tinted={tinted_rgb:?}, glass={glass_rgb:?}"
     );
 }
+
+#[test]
+fn studio_rt_progressive_batch_rgba_accumulates_and_resizes_cleanly() {
+    let host = host_with_plate();
+    let scene = host.session().scene();
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 30.0);
+    camera.set_named_view(NamedView::Iso);
+    let viewport = Viewport::new(96.0, 72.0);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+    let bg = [24, 26, 30];
+    let style = CaptureStyle {
+        material: MaterialPreset::BrushedAluminum,
+        render_mode: RenderMode::StudioRt,
+        spp: 8,
+        ground_shadow: true,
+        ..CaptureStyle::default()
+    };
+
+    let mut tracer = StudioPathTracer::new(96, 72).expect("GPU device available");
+    tracer.update_scene(&scene, &camera, viewport, &style, 1);
+
+    let mut rgba = Vec::new();
+    let step1 = tracer.step_progressive_batch_rgba(&camera, bg, &style, false, 1, &mut rgba);
+    assert_eq!(step1, ProgressiveStep::Accumulated { sample_count: 1 });
+    assert_eq!(rgba.len(), 96 * 72 * 4);
+    assert!(rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+
+    // Second batch reuses the staging buffer and advances accumulation cleanly.
+    let step2 = tracer.step_progressive_batch_rgba(&camera, bg, &style, false, 3, &mut rgba);
+    assert_eq!(step2, ProgressiveStep::Accumulated { sample_count: 4 });
+    assert_eq!(rgba.len(), 96 * 72 * 4);
+    let shaded_pixels = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| {
+            (i32::from(px[0]) - i32::from(rgba[0])).abs() > 10
+                || (i32::from(px[1]) - i32::from(rgba[1])).abs() > 10
+                || (i32::from(px[2]) - i32::from(rgba[2])).abs() > 10
+        })
+        .count();
+    assert!(
+        shaded_pixels > 100,
+        "progressive batch RGBA readback should shade visible geometry (got {shaded_pixels} px)"
+    );
+
+    // Resizing invalidates the cached readback buffer and resets accumulation cleanly.
+    tracer.resize(64, 48);
+    let step3 = tracer.step_progressive_batch_rgba(&camera, bg, &style, false, 2, &mut rgba);
+    assert_eq!(step3, ProgressiveStep::Accumulated { sample_count: 2 });
+    assert_eq!(rgba.len(), 64 * 48 * 4);
+    assert!(rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+}
+
+/// Full 522-body `radial_5_aircraft_engine.rs` Studio RT profiling benchmark.
+/// Run with:
+/// `cargo test --release --offline --locked -p cadio-app --test gpu_display radial_5_studio_rt_profile -- --ignored --nocapture`
+#[test]
+#[ignore = "heavy 522-body Studio RT release benchmark"]
+fn radial_5_studio_rt_profile() {
+    use cadio_app::gpu::bvh::{BvhScene, GpuBvhNode, GpuTri};
+    use cadio_app::session::driver::Driver;
+    use std::time::Instant;
+
+    let t_load = Instant::now();
+    let source = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/showcase/radial_5_aircraft_engine.rs"
+    ));
+    let mut driver = Driver::new();
+    driver
+        .call("doc.apply_rust_dsl", json!({ "source": source }))
+        .expect("radial_5_aircraft_engine.rs must evaluate");
+    let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+
+    let scene = driver.session().scene();
+    let drawn_count = scene.iter().filter(|e| cadio_app::gpu::drawn(e)).count();
+    let face_rings: usize = scene
+        .iter()
+        .filter(|e| cadio_app::gpu::drawn(e))
+        .map(|e| e.faces.len())
+        .sum();
+    let band_count: usize = scene
+        .iter()
+        .filter(|e| cadio_app::gpu::drawn(e))
+        .map(|e| e.bands.len())
+        .sum();
+    let style = CaptureStyle {
+        entity_materials: driver.session().entity_materials().clone(),
+        render_mode: RenderMode::StudioRt,
+        spp: 64,
+        ground_shadow: true,
+        dark_theme: Some(true),
+        ..CaptureStyle::default()
+    };
+    let bg = [38u8, 41, 47];
+
+    println!("=== Studio RT Radial-5 Profile ===");
+    println!(
+        "load={load_ms:.1}ms drawn={drawn_count}/{} face_rings={face_rings} bands={band_count} backend={}",
+        scene.len(),
+        cadio_app::gpu::rt_backend_name(),
+    );
+
+    for (label, width, height) in [
+        ("1440x900", 1440u32, 900u32),
+        ("2880x1800", 2880u32, 1800u32),
+    ] {
+        let viewport = Viewport::new(width as f32, height as f32);
+        let bounds = driver.session().scene_bounds().expect("scene bounds");
+        let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 300.0);
+        camera.set_named_view(NamedView::Iso);
+        camera.fit(bounds, viewport);
+
+        let t_bvh = Instant::now();
+        let bvh = BvhScene::from_scene(&scene, &camera, viewport, &style);
+        let bvh_ms = t_bvh.elapsed().as_secs_f64() * 1000.0;
+        let mem_mb = (bvh.nodes.len() * std::mem::size_of::<GpuBvhNode>()
+            + bvh.triangles.len() * std::mem::size_of::<GpuTri>()) as f64
+            / (1024.0 * 1024.0);
+
+        let mut tracer = StudioPathTracer::new(width, height).expect("GPU device available");
+        let t_up = Instant::now();
+        tracer.update_scene(&scene, &camera, viewport, &style, 1);
+        let update_ms = t_up.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "[{label}] bvh_build={bvh_ms:.1}ms update_scene={update_ms:.1}ms tris={} nodes={} mats={} mem={mem_mb:.1}MB tracer_backend={}",
+            bvh.triangle_count,
+            bvh.nodes.len(),
+            bvh.materials.len(),
+            tracer.backend_name(),
+        );
+
+        // Warm up once, then measure 2 spp vs 10 spp so cold pipeline compile doesn't skew ms/spp.
+        let _ = tracer
+            .render_spp(&scene, &camera, bg, &style, 1)
+            .expect("warmup render_spp succeeds");
+        let mut times = Vec::new();
+        for spp in [2u32, 10] {
+            let t0 = Instant::now();
+            let rgba = tracer
+                .render_spp(&scene, &camera, bg, &style, spp)
+                .expect("render_spp succeeds");
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(rgba.len(), (width * height * 4) as usize);
+            times.push((spp, ms));
+            println!("  [{label}] render_spp({spp})={ms:.1}ms");
+        }
+        let ms_per_spp = (times[1].1 - times[0].1) / 8.0;
+        println!("  [{label}] hw_gpu_ms_per_spp={ms_per_spp:.1}ms (delta 10spp-2spp)");
+
+        // Also exercise the software Compute BVH path (used by NSH desktop viewports without
+        // experimental ray-query) using a non-clipping far section plane to force `software_bvh`.
+        let sw_style = CaptureStyle {
+            section_plane: [0.0, 0.0, 1.0, 1.0e5],
+            ..style.clone()
+        };
+        let _ = tracer
+            .render_spp(&scene, &camera, bg, &sw_style, 1)
+            .expect("sw warmup succeeds");
+        let t_sw2 = Instant::now();
+        let _ = tracer
+            .render_spp(&scene, &camera, bg, &sw_style, 2)
+            .expect("sw 2spp succeeds");
+        let sw2_ms = t_sw2.elapsed().as_secs_f64() * 1000.0;
+        let t_sw10 = Instant::now();
+        let _ = tracer
+            .render_spp(&scene, &camera, bg, &sw_style, 10)
+            .expect("sw 10spp succeeds");
+        let sw10_ms = t_sw10.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "  [{label}] sw_bvh({}): render_spp(2)={sw2_ms:.1}ms render_spp(10)={sw10_ms:.1}ms sw_gpu_ms_per_spp={:.1}ms",
+            tracer.backend_name(),
+            (sw10_ms - sw2_ms) / 8.0
+        );
+    }
+}
