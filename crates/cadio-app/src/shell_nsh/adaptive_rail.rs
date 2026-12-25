@@ -14,7 +14,6 @@ use super::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::shell_nsh) enum SelectionKind {
-    Create,
     Face,
     Edge,
     Body,
@@ -131,50 +130,7 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
     let active_task_cmd = wb.task.as_ref().map(|t| t.command.as_str());
     let picks = session.view().selection().picks();
     if picks.is_empty() {
-        let box_params = json!({"command": "doc.create_body"});
-        let cyl_params = json!({"command": "doc.create_cylinder"});
-        let step_params = json!({"command": "doc.import_step"});
-        return Some(RailModel {
-            kind: SelectionKind::Create,
-            actions: vec![
-                RailAction {
-                    key: "sketch",
-                    label: "Sketch",
-                    shortcut: "S",
-                    command: "sketch.begin",
-                    params: json!({}),
-                    active: wb.sketch_open(),
-                    enabled: wb.control_available("sketch.begin", Some(&json!({}))),
-                },
-                RailAction {
-                    key: "box",
-                    label: "Box",
-                    shortcut: "",
-                    command: "ui.task",
-                    params: box_params.clone(),
-                    active: active_task_cmd == Some("doc.create_body"),
-                    enabled: wb.control_available("ui.task", Some(&box_params)),
-                },
-                RailAction {
-                    key: "cylinder",
-                    label: "Cylinder",
-                    shortcut: "",
-                    command: "ui.task",
-                    params: cyl_params.clone(),
-                    active: active_task_cmd == Some("doc.create_cylinder"),
-                    enabled: wb.control_available("ui.task", Some(&cyl_params)),
-                },
-                RailAction {
-                    key: "import_step",
-                    label: "Import STEP",
-                    shortcut: "",
-                    command: "ui.task",
-                    params: step_params.clone(),
-                    active: active_task_cmd == Some("doc.import_step"),
-                    enabled: wb.control_available("ui.task", Some(&step_params)),
-                },
-            ],
-        });
+        return None;
     }
     let ids = session.selected_feature_ids();
     let [id] = ids.as_slice() else {
@@ -603,16 +559,22 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
     None
 }
 
-/// Render the Mid-Left `0px` Adaptive Context Rail (`Focus` mode).
+/// Render the Mid-Left `0px` modeling-action anchor (`Focus` mode):
+/// - When nothing is selected: a single compact `32×32` `+` Create trigger (`focus:create_trigger`).
+/// - When a `Face`, `Edge`, or `Body` is selected: transitions cleanly into the Adaptive Context Rail.
 pub(super) fn rail(w: Window) -> View {
     let model = computed(move || {
         w.changed.get();
-        w.read(actions_for_selection)
+        w.read(|s| {
+            (
+                actions_for_selection(s),
+                super::focus_create::show_left_trigger(s),
+            )
+        })
     });
-    let t = w.colors();
     view()
         .absolute()
-        .left(px(12.))
+        .left(px(16.))
         .top(px(0.))
         .bottom(px(0.))
         .flex()
@@ -620,11 +582,15 @@ pub(super) fn rail(w: Window) -> View {
         .justify_center()
         .pointer_events(PointerEvents::BoxNone)
         .child(dynamic(move || {
-            let Some(rail_model) = model.get() else {
+            let t = w.colors();
+            let (maybe_rail, show_create) = model.get();
+            let Some(rail_model) = maybe_rail else {
+                if show_create {
+                    return super::focus_create::left_trigger(w);
+                }
                 return view().pointer_events(PointerEvents::None);
             };
             let header_label = match rail_model.kind {
-                SelectionKind::Create => "Create",
                 SelectionKind::Face => "Face",
                 SelectionKind::Edge => "Edge",
                 SelectionKind::Body => "Body",

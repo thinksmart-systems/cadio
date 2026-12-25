@@ -668,11 +668,21 @@ pub(super) fn task_card(w: Window) -> View {
         w.read(|s| {
             if let Some(task) = &s.task {
                 match task.command.as_str() {
+                    "doc.create_body" => "Box".to_owned(),
+                    "doc.create_cylinder" => "Cylinder".to_owned(),
+                    "doc.import_step" => "Import STEP".to_owned(),
                     "doc.fillet" => "Fillet".to_owned(),
                     "doc.fillet_variable" => "Variable fillet".to_owned(),
                     "doc.shell" => "Shell".to_owned(),
                     "doc.boolean" => "Combine".to_owned(),
-                    other => s.registry.get(other).map_or(other, |c| c.label).to_owned(),
+                    other => s
+                        .registry
+                        .get(other)
+                        .map_or(
+                            other,
+                            |c| if c.short.is_empty() { c.label } else { c.short },
+                        )
+                        .to_owned(),
                 }
             } else if let Some((cmd, _)) = s.typed.active() {
                 match cmd {

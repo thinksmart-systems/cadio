@@ -158,6 +158,7 @@ impl Workbench {
         if active {
             tab.panels.marquee = false;
             tab.pin.last_refusal = None;
+            self.focus_create = false;
             self.status = "Pin mode: click any 3D face to attach an Agent annotation".to_owned();
         } else {
             tab.pin.last_refusal = None;

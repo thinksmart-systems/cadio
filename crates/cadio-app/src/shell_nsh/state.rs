@@ -74,6 +74,7 @@ pub struct Workbench {
     pub(super) ribbon: String,
     pub(super) ribbon_menu: Option<crate::ribbon::RibbonMenu>,
     pub(super) share_open: bool,
+    pub(super) focus_create: bool,
     pub(super) menu: Option<super::inspector::Menu>,
     pub(super) dock_split: bool,
     pub(super) metrics_collapsed: bool,
@@ -148,6 +149,7 @@ impl Workbench {
             ribbon: "Model".into(),
             ribbon_menu: None,
             share_open: false,
+            focus_create: false,
             menu: None,
             dock_split: false,
             metrics_collapsed: false,
@@ -543,6 +545,7 @@ impl Workbench {
     pub(super) fn dismiss(&mut self) {
         self.ribbon_menu = None;
         self.share_open = false;
+        self.focus_create = false;
         if self.tabs.get(self.active).is_some() {
             self.cancel_gizmo();
         }
@@ -828,11 +831,13 @@ impl Workbench {
                         out.result[key] = json!(*flag);
                     }
                     "ui.tree_menu" => {
+                        self.focus_create = false;
                         self.menu = Some(super::inspector::Menu::Tree(
                             out.result["id"].as_str().unwrap_or_default().into(),
                         ))
                     }
                     "ui.viewport_menu" => {
+                        self.focus_create = false;
                         self.menu = Some(super::inspector::Menu::Viewport {
                             x: params["x"].as_f64().unwrap_or(0.) as f32,
                             y: params["y"].as_f64().unwrap_or(0.) as f32,
@@ -967,6 +972,7 @@ impl Workbench {
                     self.status = reason.clone();
                     return Err(refusal(reason));
                 }
+                self.close_focus_popovers();
                 self.picker = true;
                 Ok(done(json!({"open":true})))
             }
@@ -1011,6 +1017,7 @@ impl Workbench {
             }
             "ui.picker_query" => {
                 let p: builtin::PickerQueryParams = parsed(params)?;
+                self.close_focus_popovers();
                 self.query = p.query;
                 self.palette = true;
                 Ok(done(json!({"open":true})))
@@ -1335,6 +1342,9 @@ impl Workbench {
                     .registry
                     .call(id, params.clone(), &mut tab.session, &ui)?;
                 tab.drawing.command(&tab.session, &params, &mut out.result);
+                if tab.drawing.is_open() {
+                    self.focus_create = false;
+                }
                 Ok(out)
             }
             "ui.print_preview" => {
@@ -1423,6 +1433,9 @@ impl Workbench {
         {
             if matches!(id, "select.face" | "select.at") {
                 self.typed_pick(policy)?;
+            }
+            if !self.session().view().selection().picks().is_empty() {
+                self.focus_create = false;
             }
             self.sync_gizmo_selection();
             self.sync_typed_selection(policy)?;

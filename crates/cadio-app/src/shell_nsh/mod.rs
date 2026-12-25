@@ -29,6 +29,7 @@ mod design;
 mod drawing;
 pub mod ely;
 mod focus;
+mod focus_create;
 mod focus_panels;
 mod focus_sketch;
 mod gizmo;

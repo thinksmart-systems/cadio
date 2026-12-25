@@ -47,7 +47,11 @@ pub(super) fn close_handler(state: Shared, changed: Signal<u64>) -> Rc<dyn Fn()>
                 return;
             }
         };
-        state.borrow_mut().quit_dialog = true;
+        {
+            let mut wb = state.borrow_mut();
+            wb.focus_create = false;
+            wb.quit_dialog = true;
+        }
         changed.update(|n| *n = n.wrapping_add(1));
         let state = state.clone();
         spawn(async move {
