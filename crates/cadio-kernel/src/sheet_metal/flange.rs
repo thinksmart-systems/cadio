@@ -1,6 +1,6 @@
 //! Exact 3D folded sheet metal B-Rep construction and non-developable body validation.
 //!
-//! Builds a closed manifold solid directly from [`ResolvedSheetMetal`] with exact `SurfaceDef::Plane`
+//! Builds a closed manifold solid directly from `ResolvedSheetMetal` with exact `SurfaceDef::Plane`
 //! flange faces, exact `SurfaceDef::Cylinder` inner (`R_i`) and outer (`R_i + t`) bend fillets,
 //! exact corner relief walls, populated pcurves, and full [`crate::validate::validate`] closure.
 

@@ -1,6 +1,6 @@
 //! Shared sheet metal flange-tree planner, edge selector resolution, and corner relief geometry.
 //!
-//! Computes one canonical topological/geometric layout ([`ResolvedSheetMetal`]) consumed identically
+//! Computes one canonical topological/geometric layout (`ResolvedSheetMetal`) consumed identically
 //! by the 3D folded B-Rep builder (`flange.rs`) and the 2D flat-pattern unfolder (`unfold.rs`).
 
 use std::collections::BTreeMap;
