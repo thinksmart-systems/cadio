@@ -149,7 +149,6 @@ impl Session {
         self.checkpoint();
         staged.document.authored_rust_source = None;
         staged.document.ast_bindings = None;
-        staged.document.declared_params.clear();
         self.document = staged.document;
         self.brep_scope = staged.brep_scope;
         self.rollback = staged.rollback;

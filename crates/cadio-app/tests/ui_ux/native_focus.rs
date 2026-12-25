@@ -1064,6 +1064,10 @@ fn focus_sketch_on_face_entry_toolbar_and_exit_with_zero_pro_chrome() {
         .to_owned();
 
     // Select planar face in Focus Mode and press `S` to enter Sketch on Face.
+    assert!(
+        a.has("viewport:compass"),
+        "3D compass must be visible in Focus Mode before entering Sketch"
+    );
     a.call("select.face", json!({"entity": id, "index": 0}))
         .unwrap();
     a.frame();
@@ -1082,6 +1086,10 @@ fn focus_sketch_on_face_entry_toolbar_and_exit_with_zero_pro_chrome() {
     assert!(
         a.state.borrow().focus_mode(),
         "Sketch on Face must stay in Focus Mode"
+    );
+    assert!(
+        !a.has("viewport:compass"),
+        "3D compass must hide during active Focus Sketch mode so top-left Sketch HUD never collides"
     );
 
     // Compact floating 0px Swiss Sketch toolbar must render with zero Pro chrome.
@@ -1136,6 +1144,10 @@ fn focus_sketch_on_face_entry_toolbar_and_exit_with_zero_pro_chrome() {
     );
     assert!(a.state.borrow().focus_mode());
     assert!(!a.has("focus:sketch_bar"));
+    assert!(
+        a.has("viewport:compass"),
+        "3D compass must reappear after exiting Focus Sketch mode"
+    );
 
     // One-click entry via the Face Adaptive Rail `Sketch` button and `Esc` exit.
     a.call("select.face", json!({"entity": id, "index": 0}))
@@ -1145,7 +1157,198 @@ fn focus_sketch_on_face_entry_toolbar_and_exit_with_zero_pro_chrome() {
     a.frame();
     assert!(a.call("observe.sketch", json!({})).unwrap()["tool"].is_string());
     assert!(a.handle("focus:sketch_bar").width > 0.0);
+    assert!(!a.has("viewport:compass"));
     a.call("ui.escape", json!({})).unwrap();
     a.frame();
     assert!(a.call("observe.sketch", json!({})).unwrap()["tool"].is_null());
+    assert!(a.has("viewport:compass"));
+}
+
+#[test]
+fn focus_parts_filtering_status_bar_real_filename_and_joint_tag_sdk_act() {
+    let source = r#"use cadio_design::prelude::*;
+
+#[param(range = 0.0..360.0)]
+const crank_deg: f64 = 30.0;
+
+const CRANK_THROW: f64 = 13.0;
+
+pub fn crankcase_half() -> Part {
+    Part::build("crankcase_half", |p| {
+        p.tube("case_body", 20.0.mm(), 14.0.mm(), 8.0.mm());
+    })
+}
+
+pub fn crankcase_skirt() -> Part {
+    Part::new("crankcase_skirt").box_("body", 6.0.mm(), 4.0.mm(), 2.0.mm(), 2.0.mm())
+}
+
+pub fn crank_arm() -> Part {
+    Part::new("crank_arm").box_("body", CRANK_THROW.mm(), 4.0.mm(), 2.0.mm(), 2.0.mm())
+}
+
+pub fn radial5() -> Assembly {
+    Assembly::build("radial5", |asm| {
+        let h1 = asm.place(crankcase_half, Placement::origin()).grounded();
+        let _h2 = asm.place(crankcase_half, Placement::at_z(12.0.mm()));
+        asm.place(crankcase_skirt, Placement::at_x(24.0.mm()));
+        asm.place(crankcase_skirt, Placement::at_x(34.0.mm()));
+        asm.place(crankcase_skirt, Placement::at_x(44.0.mm()));
+        let arm = asm.place(crank_arm, Placement::at_z(8.0.mm()));
+        asm.revolute("crank", h1.origin(), arm.origin())
+            .driven(crank_deg);
+    })
+}
+"#;
+
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    a.call("doc.apply_rust_dsl", json!({"source": source}))
+        .unwrap();
+    a.state
+        .borrow_mut()
+        .session_mut()
+        .set_path(Some("/tmp/examples/radial_5_aircraft_engine.rs".into()));
+    a.frame();
+
+    // 1. Parameters card displays real source file basename (not synthesized `radial5.rs`).
+    a.click("workspace:parameters");
+    assert!(a.has("focus:parameters_drawer"));
+    assert!(
+        a.text_count("radial_5_aircraft_engine.rs") > 0,
+        "Parameters header must show real file basename"
+    );
+    assert_eq!(a.text_count("radial5.rs"), 0);
+
+    // 2. Resting 3D joint leader tag is discoverable & clickable via `ui.sdk_act` without mouse clicks.
+    let snap = a.sdk_call("ui.sdk_snapshot", json!({})).unwrap();
+    let snap_text = snap.to_string();
+    assert!(
+        snap_text.contains("Edit joint value (↻ 30.0° ↔)"),
+        "resting joint leader tag must be discoverable in `ui.sdk_snapshot`: {snap_text}"
+    );
+    let press_out = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.joint:leader_tag_open", "action": "press"}]}),
+        )
+        .expect("sdk_act press on cadio.joint:leader_tag_open must succeed");
+    assert_eq!(press_out["ok"], json!(true), "press_out: {press_out}");
+    a.frame();
+    let inline_snap = a
+        .sdk_call("ui.sdk_snapshot", json!({}))
+        .unwrap()
+        .to_string();
+    assert!(
+        inline_snap.contains("\"label\":\"Joint value\""),
+        "pressing leader_tag_open must mount inline `Joint value` number-field: {inline_snap}"
+    );
+    let undo_before_joint = a.state.borrow().session().undo_depth();
+    let set_out = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.joint:leader_tag", "action": "setValue", "args": [120.0]}]}),
+        )
+        .expect("sdk_act setValue on inline joint tag must succeed");
+    assert_eq!(set_out["ok"], json!(true), "set_out: {set_out}");
+    a.frame();
+    assert_eq!(
+        a.state.borrow().session().undo_depth(),
+        undo_before_joint + 1
+    );
+    let angle = a
+        .state
+        .borrow()
+        .session()
+        .evaluated_parameters()
+        .get("crank_deg")
+        .copied()
+        .unwrap_or_default();
+    assert!((angle - 120.0).abs() < 1e-3, "expected 120.0°, got {angle}");
+
+    // 3. Parts card excludes hidden template prototypes (6 placed parts, not 9), strips `/case_body`,
+    //    assigns `#1`/`#2` instance indices, and updates filtered count (`2 / 6`).
+    a.click("workspace:parts");
+    assert!(a.has("focus:parts_card"));
+    assert!(a.text_count("6") > 0, "unfiltered Parts header must show 6");
+    assert!(a.text_count("crankcase_half #1") > 0);
+    assert!(a.text_count("crankcase_half #2") > 0);
+    assert!(a.text_count("crankcase_skirt #1") > 0);
+    assert!(a.text_count("crankcase_skirt #3") > 0);
+    assert_eq!(
+        a.text_count("crankcase_half/case_body"),
+        0,
+        "Parts card must not leak `/case_body` suffix"
+    );
+
+    let filter_out = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:parts:filter", "action": "setQuery", "args": ["half"]}]}),
+        )
+        .expect("filter Parts list");
+    assert_eq!(filter_out["ok"], json!(true), "filter_out: {filter_out}");
+    a.frame();
+    assert!(
+        a.text_count("2 / 6") > 0,
+        "filtered Parts header must display `2 / 6`"
+    );
+
+    // 4. Focus status bar keeps displaying declared `crank_deg` after `doc.set_hidden` (never `CRANK_THROW`).
+    assert!(a.text_count("crank_deg 120.0°") > 0);
+    assert_eq!(a.text_count("CRANK_THROW"), 0);
+    let hide_id = a
+        .state
+        .borrow()
+        .session()
+        .features()
+        .iter()
+        .find(|f| f.occurrence().is_some() && !f.hidden)
+        .map(|f| f.id.clone())
+        .expect("placed occurrence");
+    a.call("doc.set_hidden", json!({"id": hide_id, "hidden": true}))
+        .unwrap();
+    a.frame();
+    assert!(
+        a.text_count("crank_deg 120.0°") > 0,
+        "Focus status bar must preserve declared `crank_deg` after `doc.set_hidden`"
+    );
+    assert_eq!(
+        a.text_count("CRANK_THROW"),
+        0,
+        "internal non-`#[param]` constant `CRANK_THROW` must never leak into Focus status bar"
+    );
+    a.call(
+        "doc.set_parameter",
+        json!({"name": "crank_deg", "expr": "45.0"}),
+    )
+    .unwrap();
+    a.frame();
+    assert!(
+        a.text_count("crank_deg 45.0°") > 0,
+        "Focus status bar must reflect updated `crank_deg` after `doc.set_hidden` + `doc.set_parameter`"
+    );
+    assert_eq!(a.text_count("CRANK_THROW"), 0);
+
+    // 5. Suppressing a feature on a mated assembly (`commit_assembly_edit`) must also preserve
+    //    declared `crank_deg` instead of clearing `declared_params` and leaking `CRANK_THROW`.
+    let suppress_id = a
+        .state
+        .borrow()
+        .session()
+        .features()
+        .iter()
+        .find(|f| f.occurrence().is_some() && !f.suppressed && f.id.contains("crankcase_skirt"))
+        .map(|f| f.id.clone())
+        .expect("placed skirt occurrence");
+    a.call(
+        "doc.set_suppressed",
+        json!({"id": suppress_id, "suppressed": true}),
+    )
+    .unwrap();
+    a.frame();
+    assert!(
+        a.text_count("crank_deg 45.0°") > 0,
+        "Focus status bar must preserve declared `crank_deg` after `doc.set_suppressed` on mated assembly"
+    );
+    assert_eq!(a.text_count("CRANK_THROW"), 0);
 }

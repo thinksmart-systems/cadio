@@ -158,6 +158,7 @@ impl Updater {
         self,
         ink: impl Fn() -> AdaptiveColor + Copy + 'static,
         size: f32,
+        focus_mode: Memo<bool>,
     ) -> View {
         if !self.installed {
             return view();
@@ -178,21 +179,34 @@ impl Updater {
                     .text_color(ink)
                     .text_size(px(size)),
             );
-        let mut row = view().flex().flex_row().gap(px(7.)).child(trigger);
-        for (title, name) in [("Stable", "stable"), ("Beta", "beta")] {
-            let pick = use_button_parts(ButtonPartsConfig::new(
-                format!("cadio.updates.{name}"),
-                format!("Select {title} update channel"),
-                move || {
-                    self.channel(name);
-                    Ok(())
-                },
-            ));
-            row = row.child(
-                pick.bind_trigger(view())
-                    .child(text(title).text_color(ink).text_size(px(size))),
-            );
-        }
-        row
+        let channels = dynamic(move || {
+            if focus_mode.get() {
+                return view();
+            }
+            let mut picks = view().flex().flex_row().items_center().gap(px(7.));
+            for (title, name) in [("Stable", "stable"), ("Beta", "beta")] {
+                let pick = use_button_parts(ButtonPartsConfig::new(
+                    format!("cadio.updates.{name}"),
+                    format!("Select {title} update channel"),
+                    move || {
+                        self.channel(name);
+                        Ok(())
+                    },
+                ));
+                picks = picks.child(
+                    pick.bind_trigger(view())
+                        .child(text(title).text_color(ink).text_size(px(size))),
+                );
+            }
+            picks
+        });
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(7.))
+            .child(view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border))
+            .child(trigger)
+            .child(channels)
     }
 }

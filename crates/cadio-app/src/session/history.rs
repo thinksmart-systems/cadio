@@ -25,6 +25,16 @@ impl Session {
         self.checkpoint_with_authored_source(false);
     }
 
+    pub(super) fn retain_declared_params_into(&self, target: &mut Session) {
+        target.document.declared_params = self
+            .document
+            .declared_params
+            .iter()
+            .filter(|p| target.document.parameters.contains_key(&p.name))
+            .cloned()
+            .collect();
+    }
+
     /// Mark a lightweight motion-playback edit without cloning an undo snapshot.
     /// During an active edit group (e.g. 60fps joint drag), keeps `authored_rust_source`
     /// and `declared_params` intact while clearing `ast_bindings` (avoiding per-frame DSL
@@ -38,7 +48,6 @@ impl Session {
             self.edit_dirty = true;
         } else {
             self.document.authored_rust_source = None;
-            self.document.declared_params.clear();
             self.dirty = true;
             self.revision = self.revision.wrapping_add(1);
         }
@@ -62,7 +71,6 @@ impl Session {
         } else {
             self.document.authored_rust_source = None;
             self.document.ast_bindings = None;
-            self.document.declared_params.clear();
         }
     }
 
@@ -100,7 +108,6 @@ impl Session {
         if clear_authored_source {
             self.document.authored_rust_source = None;
             self.document.ast_bindings = None;
-            self.document.declared_params.clear();
         }
         if self.editing {
             self.edit_dirty = true;

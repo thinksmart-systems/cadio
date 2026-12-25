@@ -24,6 +24,10 @@ pub(super) fn compass(w: Window) -> View {
         w.changed.get();
         w.read(super::state::Workbench::focus_mode)
     });
+    let hide_compass = computed(move || {
+        w.changed.get();
+        w.read(|s| s.focus_mode() && s.sketch_open())
+    });
     view()
         .absolute()
         .left(px(0.))
@@ -34,7 +38,7 @@ pub(super) fn compass(w: Window) -> View {
         .child(dynamic(move || {
             dark.get();
             z_up.get();
-            compass_body(w, focus_mode.get())
+            compass_body(w, focus_mode.get(), hide_compass.get())
         }))
         .child(dynamic(move || {
             if focus_mode.get() {
@@ -59,7 +63,7 @@ fn hud_border(t: crate::theme::Tokens) -> crate::theme::Rgba {
     }
 }
 
-fn compass_body(w: Window, focus_mode: bool) -> View {
+fn compass_body(w: Window, focus_mode: bool, hide_compass: bool) -> View {
     let camera = computed(move || {
         w.changed.get();
         w.camera_rev.get();
@@ -67,110 +71,14 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
     });
     let t = w.colors();
     let hud_dark = crate::theme::tokens(true);
-    let project = move |p: Vec3, radius: f32| {
-        let (_, right, up) = camera.get().basis();
-        [44. + radius * p.dot(right), 38. - radius * p.dot(up)]
-    };
-    let drawing = canvas(move || {
-        let (forward, _, _) = camera.get().basis();
-        let mut p = Painter::new();
-        let corners: [Vec3; 8] = std::array::from_fn(|i| {
-            Vec3::new(
-                if i & 1 == 0 { -1. } else { 1. },
-                if i & 2 == 0 { -1. } else { 1. },
-                if i & 4 == 0 { -1. } else { 1. },
-            )
-        });
-        let faces = [
-            ([1, 3, 7, 5], AXES[0]),
-            ([0, 4, 6, 2], AXES[0] * -1.),
-            ([2, 6, 7, 3], AXES[1]),
-            ([0, 1, 5, 4], AXES[1] * -1.),
-            ([4, 5, 7, 6], AXES[2]),
-            ([0, 2, 3, 1], AXES[2] * -1.),
-        ];
-        for front in [false, true] {
-            if front {
-                for (indices, normal) in faces {
-                    if normal.dot(forward) >= 0. {
-                        continue;
-                    }
-                    let [[x, y], [u, v], [a, b], [c, d]] =
-                        indices.map(|idx| project(corners[idx], 13.5));
-                    p = p
-                        .begin_path()
-                        .fill_color(color!(hud_dark, chip))
-                        .global_alpha(0.38)
-                        .move_to(x, y)
-                        .line_to(u, v)
-                        .line_to(a, b)
-                        .line_to(c, d)
-                        .close_path()
-                        .fill()
-                        .global_alpha(1.);
-                }
-            }
-            p = p
-                .begin_path()
-                .line_width(if front { 1.25 } else { 0.85 })
-                .stroke_color(if front {
-                    color!(hud_dark, dim)
-                } else {
-                    color!(hud_dark, rule)
-                });
-            for (i, corner) in corners.iter().enumerate() {
-                for (axis, _) in AXES.iter().enumerate() {
-                    let bit = 1 << axis;
-                    if i & bit != 0 {
-                        continue;
-                    }
-                    let visible = AXES.iter().enumerate().any(|(face, n)| {
-                        face != axis
-                            && n.dot(forward) * if i & (1 << face) == 0 { -1. } else { 1. } < 0.
-                    });
-                    if visible != front {
-                        continue;
-                    }
-                    let [x, y] = project(*corner, 13.5);
-                    let [u, v] = project(corners[i | bit], 13.5);
-                    p = p.move_to(x, y).line_to(u, v);
-                }
-            }
-            p = p.stroke();
-        }
-        for (i, ink) in [color!(t, axis_x), color!(t, axis_y), color!(t, axis_z)]
-            .into_iter()
-            .enumerate()
-        {
-            let axis = AXES[i];
-            let [x, y] = project(axis, 24.);
-            p = p
-                .begin_path()
-                .stroke_color(if axis.dot(forward) > 0.05 {
-                    color!(hud_dark, muted)
-                } else {
-                    ink
-                })
-                .line_width(1.5)
-                .move_to(44., 38.)
-                .line_to(x, y)
-                .stroke();
-        }
-        p
-    })
-    .w_full()
-    .h_full()
-    .pointer_events(nsh_core::PointerEvents::None);
-    let z_up = w.read(|s| s.session().view().camera().z_up());
-    let mut cube = view()
-        .relative()
-        .w_full()
-        .h(px(76.))
-        .cursor(Cursor::Pointer)
-        .on_press(move |e: &PressEvent| {
-            let click = [e.position.x.0, e.position.y.0];
-            let (forward, right, up) = camera.get().basis();
-            let proj = |p: Vec3| [44. + 13.5 * p.dot(right), 38. - 13.5 * p.dot(up)];
+    let compass_pane = (!hide_compass).then(|| {
+        let project = move |p: Vec3, radius: f32| {
+            let (_, right, up) = camera.get().basis();
+            [44. + radius * p.dot(right), 38. - radius * p.dot(up)]
+        };
+        let drawing = canvas(move || {
+            let (forward, _, _) = camera.get().basis();
+            let mut p = Painter::new();
             let corners: [Vec3; 8] = std::array::from_fn(|i| {
                 Vec3::new(
                     if i & 1 == 0 { -1. } else { 1. },
@@ -178,149 +86,268 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
                     if i & 4 == 0 { -1. } else { 1. },
                 )
             });
-            let faces: [([usize; 4], Vec3, &'static str); 6] = [
-                ([1, 3, 7, 5], AXES[0], "right"),
-                ([0, 4, 6, 2], AXES[0] * -1., "left"),
-                ([2, 6, 7, 3], AXES[1], if z_up { "back" } else { "top" }),
-                (
-                    [0, 1, 5, 4],
-                    AXES[1] * -1.,
-                    if z_up { "front" } else { "bottom" },
-                ),
-                ([4, 5, 7, 6], AXES[2], if z_up { "top" } else { "front" }),
-                (
-                    [0, 2, 3, 1],
-                    AXES[2] * -1.,
-                    if z_up { "bottom" } else { "back" },
-                ),
+            let faces = [
+                ([1, 3, 7, 5], AXES[0]),
+                ([0, 4, 6, 2], AXES[0] * -1.),
+                ([2, 6, 7, 3], AXES[1]),
+                ([0, 1, 5, 4], AXES[1] * -1.),
+                ([4, 5, 7, 6], AXES[2]),
+                ([0, 2, 3, 1], AXES[2] * -1.),
             ];
-            let point_in_quad = |pt: [f32; 2], q: [[f32; 2]; 4]| -> bool {
-                let mut pos = 0;
-                let mut neg = 0;
-                for k in 0..4 {
-                    let a = q[k];
-                    let b = q[(k + 1) % 4];
-                    let cross = (b[0] - a[0]) * (pt[1] - a[1]) - (b[1] - a[1]) * (pt[0] - a[0]);
-                    if cross > 0.0 {
-                        pos += 1;
-                    } else if cross < 0.0 {
-                        neg += 1;
+            for front in [false, true] {
+                if front {
+                    for (indices, normal) in faces {
+                        if normal.dot(forward) >= 0. {
+                            continue;
+                        }
+                        let [[x, y], [u, v], [a, b], [c, d]] =
+                            indices.map(|idx| project(corners[idx], 13.5));
+                        p = p
+                            .begin_path()
+                            .fill_color(color!(hud_dark, chip))
+                            .global_alpha(0.38)
+                            .move_to(x, y)
+                            .line_to(u, v)
+                            .line_to(a, b)
+                            .line_to(c, d)
+                            .close_path()
+                            .fill()
+                            .global_alpha(1.);
                     }
                 }
-                pos == 0 || neg == 0
-            };
-            let mut best: Option<(f32, &'static str)> = None;
-            for (indices, normal, view_name) in faces {
-                let facing = normal.dot(forward);
-                if facing >= -0.05 {
-                    continue;
+                p = p
+                    .begin_path()
+                    .line_width(if front { 1.25 } else { 0.85 })
+                    .stroke_color(if front {
+                        color!(hud_dark, dim)
+                    } else {
+                        color!(hud_dark, rule)
+                    });
+                for (i, corner) in corners.iter().enumerate() {
+                    for (axis, _) in AXES.iter().enumerate() {
+                        let bit = 1 << axis;
+                        if i & bit != 0 {
+                            continue;
+                        }
+                        let visible = AXES.iter().enumerate().any(|(face, n)| {
+                            face != axis
+                                && n.dot(forward) * if i & (1 << face) == 0 { -1. } else { 1. } < 0.
+                        });
+                        if visible != front {
+                            continue;
+                        }
+                        let [x, y] = project(*corner, 13.5);
+                        let [u, v] = project(corners[i | bit], 13.5);
+                        p = p.move_to(x, y).line_to(u, v);
+                    }
                 }
-                let quad = indices.map(|idx| proj(corners[idx]));
-                if point_in_quad(click, quad) && best.is_none_or(|(b, _)| facing < b) {
-                    best = Some((facing, view_name));
-                }
+                p = p.stroke();
             }
-            if let Some((_, view_name)) = best {
-                match view_name {
-                    "front" | "right" | "top" => {
-                        let _ = w.run("view.named", json!({"name": view_name}));
-                    }
-                    "left" => {
-                        w.viewport_event(|s| {
-                            s.session_mut()
-                                .view_mut()
-                                .camera_mut()
-                                .set_orbit(-std::f32::consts::FRAC_PI_2, 0.0);
-                            Ok(())
-                        });
-                    }
-                    "back" => {
-                        w.viewport_event(|s| {
-                            s.session_mut()
-                                .view_mut()
-                                .camera_mut()
-                                .set_orbit(std::f32::consts::PI, 0.0);
-                            Ok(())
-                        });
-                    }
-                    "bottom" => {
-                        w.viewport_event(|s| {
-                            s.session_mut()
-                                .view_mut()
-                                .camera_mut()
-                                .set_orbit(0.0, -std::f32::consts::FRAC_PI_2 + 1.0e-3);
-                            Ok(())
-                        });
-                    }
-                    _ => {}
-                }
+            for (i, ink) in [color!(t, axis_x), color!(t, axis_y), color!(t, axis_z)]
+                .into_iter()
+                .enumerate()
+            {
+                let axis = AXES[i];
+                let [x, y] = project(axis, 24.);
+                p = p
+                    .begin_path()
+                    .stroke_color(if axis.dot(forward) > 0.05 {
+                        color!(hud_dark, muted)
+                    } else {
+                        ink
+                    })
+                    .line_width(1.5)
+                    .move_to(44., 38.)
+                    .line_to(x, y)
+                    .stroke();
             }
+            p
         })
-        .child(
-            drawing
-                .absolute()
-                .top(px(0.))
-                .left(px(0.))
-                .w(px(88.))
-                .h(px(76.)),
-        );
-    let light_ink = color!(crate::theme::tokens(false), card);
-    for (i, (label, view_name, ink)) in [
-        ("X", "right", color!(t, axis_x)),
-        ("Y", if z_up { "front" } else { "top" }, color!(t, axis_y)),
-        ("Z", if z_up { "top" } else { "front" }, color!(t, axis_z)),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let axis = AXES[i];
-        let btn_name = format!("compass:{}", label.to_ascii_lowercase());
-        let params = json!({"name": view_name});
-        let run_params = params.clone();
-        let parts = use_button_parts(ButtonPartsConfig::new(
-            format!("cadio.{btn_name}"),
-            label,
-            move || w.run("view.named", run_params.clone()),
-        ));
-        let pill = view()
-            .absolute()
-            .left(move || px(project(axis, 24.)[0] - 8.))
-            .top(move || px(project(axis, 24.)[1] - 8.))
-            .w(px(15.))
-            .h(px(15.))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.))
+        .w_full()
+        .h_full()
+        .pointer_events(nsh_core::PointerEvents::None);
+        let z_up = w.read(|s| s.session().view().camera().z_up());
+        let mut cube = view()
+            .relative()
+            .w_full()
+            .h(px(76.))
             .cursor(Cursor::Pointer)
-            .bg(move || {
-                if axis.dot(camera.get().basis().0) > 0.05 {
-                    color!(t, chip)
-                } else {
-                    ink
+            .on_press(move |e: &PressEvent| {
+                let click = [e.position.x.0, e.position.y.0];
+                let (forward, right, up) = camera.get().basis();
+                let proj = |p: Vec3| [44. + 13.5 * p.dot(right), 38. - 13.5 * p.dot(up)];
+                let corners: [Vec3; 8] = std::array::from_fn(|i| {
+                    Vec3::new(
+                        if i & 1 == 0 { -1. } else { 1. },
+                        if i & 2 == 0 { -1. } else { 1. },
+                        if i & 4 == 0 { -1. } else { 1. },
+                    )
+                });
+                let faces: [([usize; 4], Vec3, &'static str); 6] = [
+                    ([1, 3, 7, 5], AXES[0], "right"),
+                    ([0, 4, 6, 2], AXES[0] * -1., "left"),
+                    ([2, 6, 7, 3], AXES[1], if z_up { "back" } else { "top" }),
+                    (
+                        [0, 1, 5, 4],
+                        AXES[1] * -1.,
+                        if z_up { "front" } else { "bottom" },
+                    ),
+                    ([4, 5, 7, 6], AXES[2], if z_up { "top" } else { "front" }),
+                    (
+                        [0, 2, 3, 1],
+                        AXES[2] * -1.,
+                        if z_up { "bottom" } else { "back" },
+                    ),
+                ];
+                let point_in_quad = |pt: [f32; 2], q: [[f32; 2]; 4]| -> bool {
+                    let mut pos = 0;
+                    let mut neg = 0;
+                    for k in 0..4 {
+                        let a = q[k];
+                        let b = q[(k + 1) % 4];
+                        let cross = (b[0] - a[0]) * (pt[1] - a[1]) - (b[1] - a[1]) * (pt[0] - a[0]);
+                        if cross > 0.0 {
+                            pos += 1;
+                        } else if cross < 0.0 {
+                            neg += 1;
+                        }
+                    }
+                    pos == 0 || neg == 0
+                };
+                let mut best: Option<(f32, &'static str)> = None;
+                for (indices, normal, view_name) in faces {
+                    let facing = normal.dot(forward);
+                    if facing >= -0.05 {
+                        continue;
+                    }
+                    let quad = indices.map(|idx| proj(corners[idx]));
+                    if point_in_quad(click, quad) && best.is_none_or(|(b, _)| facing < b) {
+                        best = Some((facing, view_name));
+                    }
+                }
+                if let Some((_, view_name)) = best {
+                    match view_name {
+                        "front" | "right" | "top" => {
+                            let _ = w.run("view.named", json!({"name": view_name}));
+                        }
+                        "left" => {
+                            w.viewport_event(|s| {
+                                s.session_mut()
+                                    .view_mut()
+                                    .camera_mut()
+                                    .set_orbit(-std::f32::consts::FRAC_PI_2, 0.0);
+                                Ok(())
+                            });
+                        }
+                        "back" => {
+                            w.viewport_event(|s| {
+                                s.session_mut()
+                                    .view_mut()
+                                    .camera_mut()
+                                    .set_orbit(std::f32::consts::PI, 0.0);
+                                Ok(())
+                            });
+                        }
+                        "bottom" => {
+                            w.viewport_event(|s| {
+                                s.session_mut()
+                                    .view_mut()
+                                    .camera_mut()
+                                    .set_orbit(0.0, -std::f32::consts::FRAC_PI_2 + 1.0e-3);
+                                Ok(())
+                            });
+                        }
+                        _ => {}
+                    }
                 }
             })
             .child(
-                text(label)
-                    .text_size(px(t.text_micro))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || {
-                        if axis.dot(camera.get().basis().0) > 0.05 {
-                            color!(t, ink)
-                        } else {
-                            light_ink
-                        }
-                    }),
+                drawing
+                    .absolute()
+                    .top(px(0.))
+                    .left(px(0.))
+                    .w(px(88.))
+                    .h(px(76.)),
             );
-        cube = cube.child(named(
-            w,
-            btn_name,
-            Some("view.named".into()),
-            Some(params),
-            parts.bind_trigger(pill),
-        ));
-    }
+        let light_ink = color!(crate::theme::tokens(false), card);
+        for (i, (label, view_name, ink)) in [
+            ("X", "right", color!(t, axis_x)),
+            ("Y", if z_up { "front" } else { "top" }, color!(t, axis_y)),
+            ("Z", if z_up { "top" } else { "front" }, color!(t, axis_z)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let axis = AXES[i];
+            let btn_name = format!("compass:{}", label.to_ascii_lowercase());
+            let params = json!({"name": view_name});
+            let run_params = params.clone();
+            let parts = use_button_parts(ButtonPartsConfig::new(
+                format!("cadio.{btn_name}"),
+                label,
+                move || w.run("view.named", run_params.clone()),
+            ));
+            let pill = view()
+                .absolute()
+                .left(move || px(project(axis, 24.)[0] - 8.))
+                .top(move || px(project(axis, 24.)[1] - 8.))
+                .w(px(15.))
+                .h(px(15.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .cursor(Cursor::Pointer)
+                .bg(move || {
+                    if axis.dot(camera.get().basis().0) > 0.05 {
+                        color!(t, chip)
+                    } else {
+                        ink
+                    }
+                })
+                .child(
+                    text(label)
+                        .text_size(px(t.text_micro))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || {
+                            if axis.dot(camera.get().basis().0) > 0.05 {
+                                color!(t, ink)
+                            } else {
+                                light_ink
+                            }
+                        }),
+                );
+            cube = cube.child(named(
+                w,
+                btn_name,
+                Some("view.named".into()),
+                Some(params),
+                parts.bind_trigger(pill),
+            ));
+        }
+        if focus_mode {
+            view()
+                .absolute()
+                .left(px(12.))
+                .top(px(12.))
+                .w(px(88.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(cube)
+        } else {
+            view()
+                .absolute()
+                .right(px(12.))
+                .top(px(t.gap))
+                .w(px(88.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(cube)
+        }
+    });
     let strip = if focus_mode {
         let mut bar = view()
             .flex()
@@ -681,35 +708,16 @@ fn compass_body(w: Window, focus_mode: bool) -> View {
         }
         stack
     };
-    let compass_pane = if focus_mode {
-        view()
-            .absolute()
-            .left(px(12.))
-            .top(px(12.))
-            .w(px(88.))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(cube)
-    } else {
-        view()
-            .absolute()
-            .right(px(12.))
-            .top(px(t.gap))
-            .w(px(88.))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(cube)
-    };
-    let overlay = view()
+    let mut overlay = view()
         .absolute()
         .left(px(0.))
         .top(px(0.))
         .right(px(0.))
         .bottom(px(0.))
-        .pointer_events(nsh_core::PointerEvents::BoxNone)
-        .child(pane(w, "viewport:compass", compass_pane));
+        .pointer_events(nsh_core::PointerEvents::BoxNone);
+    if let Some(compass_pane) = compass_pane {
+        overlay = overlay.child(pane(w, "viewport:compass", compass_pane));
+    }
     overlay
         .child(
             view()

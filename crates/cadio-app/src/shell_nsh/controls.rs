@@ -1425,7 +1425,7 @@ pub(super) fn workbench_with_camera(
                 w,
                 dark,
                 status,
-                updater.control(crate::theme::nsh::dim, t.text_caption),
+                updater.control(crate::theme::nsh::dim, t.text_caption, focus_mode),
             )
             .style_when(move || start.get(), |v| v.hidden()),
         )

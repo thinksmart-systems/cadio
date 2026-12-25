@@ -61,11 +61,27 @@ where
     FChange: Fn(&str) + Clone + 'static,
     FCommit: Fn(f64) -> Result<(), String> + Clone + Send + Sync + 'static,
 {
-    let initial_value = spec.initial_value;
-    let commit_sdk = on_commit.clone();
+    let live_value = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+        spec.initial_value.to_bits(),
+    ));
+    let get_value = std::sync::Arc::clone(&live_value);
+    let set_value = std::sync::Arc::clone(&live_value);
+    let commit_sdk = {
+        let on_commit = on_commit.clone();
+        move |val: f64| {
+            on_commit(val)?;
+            set_value.store(val.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+    };
     let number_field = use_number_field_parts(
-        RangePartsConfig::new(spec.sdk_id, spec.label, move || initial_value, commit_sdk)
-            .bounds(spec.min, spec.max, spec.step),
+        RangePartsConfig::new(
+            spec.sdk_id,
+            spec.label,
+            move || f64::from_bits(get_value.load(std::sync::atomic::Ordering::Relaxed)),
+            commit_sdk,
+        )
+        .bounds(spec.min, spec.max, spec.step),
     );
     let field = number_field.bind_input(
         input()

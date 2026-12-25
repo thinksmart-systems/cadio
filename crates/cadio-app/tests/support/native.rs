@@ -15,13 +15,37 @@ use nsh_core::{
 };
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
-thread_local! {static INSTANCE:RefCell<Option<Rc<RefCell<Workbench>>>>=const{RefCell::new(None)};}
+thread_local! {
+    static INSTANCE: RefCell<Option<Rc<RefCell<Workbench>>>> = const { RefCell::new(None) };
+    static SDK_EXCHANGE: RefCell<Option<(cadio_app::agent::Request, Option<cadio_app::agent::Response>)>> =
+        const { RefCell::new(None) };
+}
 #[component]
 fn GestureRoot() -> impl IntoElement {
     let _registry = nsh_ui_sdk::use_agent_root();
     let w = INSTANCE.with(|s| s.borrow().as_ref().unwrap().clone());
     let changed = signal(0);
     on_host_event("test.refresh", move |_| changed.update(|n| *n += 1));
+    let sdk_w = w.clone();
+    on_host_event("test.sdk", move |_| {
+        let req = SDK_EXCHANGE.with(|slot| slot.borrow_mut().as_mut().map(|(r, _)| r.clone()));
+        if let Some(req) = req {
+            let bridge = sdk_w.borrow().sdk_bridge();
+            let mut core = cadio_app::agent::AgentCore::new();
+            let resp = cadio_app::shell_nsh::state::answer_agent_with_sdk(
+                &sdk_w,
+                &mut core,
+                bridge.as_ref(),
+                req,
+            );
+            SDK_EXCHANGE.with(|slot| {
+                if let Some((_, out)) = slot.borrow_mut().as_mut() {
+                    *out = Some(resp);
+                }
+            });
+            changed.update(|n| *n += 1);
+        }
+    });
     cadio_app::shell_nsh::native_workbench(w, changed)
 }
 pub(crate) type ScrollReportEntry = (NodeId, String, Bounds<Points>, Size<Points>, f32, f32);
@@ -349,6 +373,30 @@ impl Mounted {
             .host_event("test.refresh", &serde_json::Value::Null);
         self.commit();
         result
+    }
+    /// Dispatch `ui.sdk_snapshot` or `ui.sdk_act` via the borrow-safe window agent path
+    /// inside the NSH engine reactive runtime (matching `agent.sock`).
+    pub(crate) fn sdk_call(&mut self, id: &str, p: Value) -> Result<Value, Value> {
+        let req = cadio_app::agent::Request {
+            id: id.to_owned(),
+            params: p,
+            token: String::new(),
+            if_revision: None,
+            allow_paths: Vec::new(),
+        };
+        SDK_EXCHANGE.with(|slot| *slot.borrow_mut() = Some((req, None)));
+        self.core.host_event("test.sdk", &serde_json::Value::Null);
+        let resp = SDK_EXCHANGE
+            .with(|slot| slot.borrow_mut().take().and_then(|(_, out)| out))
+            .expect("test.sdk handler populated response");
+        self.core
+            .host_event("test.refresh", &serde_json::Value::Null);
+        self.commit();
+        if resp.ok {
+            Ok(resp.result.unwrap_or(Value::Null))
+        } else {
+            Err(resp.error.unwrap_or(Value::Null))
+        }
     }
     pub(crate) fn handles(&mut self) -> Vec<HandleInfo> {
         self.commit();

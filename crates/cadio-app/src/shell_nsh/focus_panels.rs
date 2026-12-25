@@ -1,7 +1,7 @@
 //! Focus-mode progressive disclosures: collapsed-by-default floating `Parts` & `History`
 //! Swiss instrument cards and top-center `Section` / `Explode` slider popovers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nsh_core::{PointerEvents, element::input, prelude::*};
 use nsh_ui_sdk::{
@@ -47,7 +47,7 @@ fn clean_name(raw: &str, fallback_id: &str) -> String {
         .trim();
     let cleaned = if let Some((prefix, tail)) = base.rsplit_once('/') {
         let tail = tail.split("__").next().unwrap_or(tail);
-        if tail.is_empty() || tail == "body" {
+        if tail.is_empty() || tail == "body" || tail.ends_with("_body") {
             prefix.to_owned()
         } else {
             format!("{prefix}/{tail}")
@@ -63,19 +63,52 @@ fn clean_name(raw: &str, fallback_id: &str) -> String {
     }
 }
 
+fn has_instance_suffix(title: &str) -> bool {
+    title
+        .rsplit_once('#')
+        .is_some_and(|(_, tail)| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn part_matches_query(row: &FocusPartRow, q: &str) -> bool {
+    q.is_empty()
+        || row.title.to_ascii_lowercase().contains(q)
+        || row.id.to_ascii_lowercase().contains(q)
+        || row
+            .group_key
+            .as_ref()
+            .is_some_and(|g| g.to_ascii_lowercase().contains(q))
+}
+
+fn format_parts_count(matched: usize, total: usize, filtered: bool) -> String {
+    if filtered {
+        format!("{matched} / {total}")
+    } else {
+        format!("{total}")
+    }
+}
+
 fn collect_parts(wb: &Workbench) -> (Vec<FocusPartRow>, Option<String>) {
     let doc = wb.session();
     let picked = doc.view().selection().picks();
     let isolated = doc.view().isolated().map(str::to_owned);
-    let definitions: BTreeMap<&str, &str> = doc
-        .features()
+    let features = doc.computed_features();
+    let definitions: BTreeMap<&str, &str> = features
         .iter()
         .map(|f| (f.id.as_str(), f.name.as_str()))
         .collect();
-    let rows = doc
-        .features()
+    let referenced_definitions: BTreeSet<String> = features
         .iter()
-        .filter(|f| !(f.suppressed && f.id.contains("__")))
+        .filter(|f| !f.suppressed)
+        .filter_map(|f| f.occurrence().map(|occ| occ.definition))
+        .collect();
+    let mut rows: Vec<FocusPartRow> = features
+        .iter()
+        .filter(|f| {
+            f.geometry
+                && f.datum.is_none()
+                && !f.suppressed
+                && !(f.hidden && referenced_definitions.contains(f.id.as_str()))
+        })
         .map(|f| {
             let group_key = f.occurrence().map(|occ| {
                 let raw_def = definitions
@@ -97,6 +130,25 @@ fn collect_parts(wb: &Workbench) -> (Vec<FocusPartRow>, Option<String>) {
             }
         })
         .collect();
+
+    let mut group_totals: BTreeMap<String, usize> = BTreeMap::new();
+    for r in &rows {
+        if let Some(g) = &r.group_key {
+            *group_totals.entry(g.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut group_ordinals: BTreeMap<String, usize> = BTreeMap::new();
+    for r in &mut rows {
+        if let Some(g) = &r.group_key
+            && group_totals.get(g).copied().unwrap_or(0) > 1
+        {
+            let ord = group_ordinals.entry(g.clone()).or_insert(0);
+            *ord += 1;
+            if !has_instance_suffix(&r.title) {
+                r.title = format!("{} #{ord}", r.title);
+            }
+        }
+    }
     (rows, isolated)
 }
 
@@ -300,11 +352,22 @@ pub(super) fn parts_card(w: Window) -> View {
                 .items_center()
                 .gap(px(6.))
                 .child(
-                    text(move || format!("{}", snapshot.get().0.len()))
-                        .font_family("monospace")
-                        .tabular_nums()
-                        .text_size(px(t.text_micro))
-                        .text_color(crate::theme::nsh::muted_foreground),
+                    text(move || {
+                        let (rows, _, _) = snapshot.get();
+                        let q = filter_query.get().trim().to_ascii_lowercase();
+                        let total = rows.len();
+                        let matched = if q.is_empty() {
+                            total
+                        } else {
+                            rows.iter().filter(|r| part_matches_query(r, &q)).count()
+                        };
+                        format_parts_count(matched, total, !q.is_empty())
+                    })
+                    .test_id("focus:parts:count")
+                    .font_family("monospace")
+                    .tabular_nums()
+                    .text_size(px(t.text_micro))
+                    .text_color(crate::theme::nsh::muted_foreground),
                 )
                 .child(close_btn),
         );
@@ -388,14 +451,7 @@ pub(super) fn parts_card(w: Window) -> View {
 
             let filtered: Vec<FocusPartRow> = rows
                 .into_iter()
-                .filter(|r| {
-                    q.is_empty()
-                        || r.title.to_ascii_lowercase().contains(&q)
-                        || r.id.to_ascii_lowercase().contains(&q)
-                        || r.group_key
-                            .as_ref()
-                            .is_some_and(|g| g.to_ascii_lowercase().contains(&q))
-                })
+                .filter(|r| part_matches_query(r, &q))
                 .collect();
 
             if filtered.is_empty() {
@@ -1440,33 +1496,5 @@ fn explode_popover_card(w: Window) -> View {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::section_slider_bounds;
-    use crate::shell_nsh::state::Workbench;
-    use serde_json::json;
-
-    #[test]
-    fn section_slider_bounds_tracks_off_origin_geometry() {
-        let mut wb = Workbench::new();
-        let id = wb
-            .call(
-                "doc.create_body",
-                json!({"width": 20.0, "height": 20.0, "above": 9.0, "below": 1.0}),
-            )
-            .expect("create body")
-            .result["id"]
-            .as_str()
-            .expect("id")
-            .to_owned();
-        wb.call("doc.place", json!({"id": id, "x": 110.0}))
-            .expect("move body to x=110");
-        wb.call("view.section", json!({"enabled": true, "axis": "x"}))
-            .expect("enable x section");
-        let sec = wb.session().view().section();
-        let (min, max, _step) = section_slider_bounds(wb.session(), sec);
-        assert!(
-            min <= 100.0 && max >= 120.0,
-            "section slider bounds must cover off-origin geometry X=100..120, got [{min}, {max}]"
-        );
-    }
-}
+#[path = "focus_panels_tests.rs"]
+mod tests;

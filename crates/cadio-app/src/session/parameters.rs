@@ -621,6 +621,7 @@ impl Session {
             replayed.document.active_configuration = doc.active_configuration;
             replayed.document.evaluated_parameters = eval_params.clone();
             replayed.document.evaluated_bindings = eval_bindings.clone();
+            self.retain_declared_params_into(&mut replayed);
             replayed.program = doc.program;
             self.replace_with(replayed);
         } else {
@@ -1214,6 +1215,7 @@ impl Session {
         self.checkpoint();
         self.document.parameters.remove(name);
         self.document.evaluated_parameters.remove(name);
+        self.document.declared_params.retain(|p| p.name != name);
         Ok(())
     }
 
