@@ -1,5 +1,5 @@
 //! Flux and area of ruled walls from their spatial trims.
-use super::{Capability, GAUSS16, KernelError, spans};
+use super::{Capability, GAUSS16, KernelError};
 use crate::surface_eval::{SurfaceEval, generator_derivatives};
 use cadio_model::{Body, CurveDef, Face, Point3, SurfaceDef, Vector3};
 
@@ -114,16 +114,42 @@ fn boundary<const N: usize>(
         let edge = body.edge(coedge.edge)?;
         let curve = body.curve(edge.curve)?;
         let sense = coedge.sense.sign() * body.edge_curve_sense(edge).sign();
-        let intervals = match curve {
-            CurveDef::Nurbs(spline) => {
-                let [lo, hi] = spline.domain();
-                spans(&spline.knots, lo, hi)
-                    .into_iter()
-                    .map(|(a, b)| ((a - lo) / (hi - lo), (b - lo) / (hi - lo)))
-                    .collect()
+        if let CurveDef::Nurbs(spline) = curve {
+            if spline.validate().is_err() {
+                return None;
             }
-            _ => vec![(0., 1.)],
-        };
+            // Evaluate only the active `degree + 1` controls per knot span in native knot space
+            // (identical to `spline_samples`), avoiding O(N_spans) whole-curve differentiation.
+            for span in spline.degree..spline.control.len() {
+                let a = spline.knots[span];
+                let b = spline.knots[span + 1];
+                if b <= a {
+                    continue;
+                }
+                let rule = |lo: f64, hi: f64| {
+                    let mut values = [0.; N];
+                    let half = (hi - lo) * 0.5;
+                    for (node, weight) in GAUSS16 {
+                        let t = lo + half * (1. + node);
+                        let (point, tangent) =
+                            crate::nurbs::position_and_derivative(spline, span, t);
+                        let terms = integrand(
+                            Point3::new(point.x, point.y, point.z),
+                            tangent * (sense * weight * half),
+                        )?;
+                        for i in 0..N {
+                            values[i] += terms[i];
+                        }
+                    }
+                    Some(values)
+                };
+                let values = refine(&rule, a, b, rule(a, b)?, 12)?;
+                for i in 0..N {
+                    total[i] += values[i];
+                }
+            }
+            continue;
+        }
         let rule = |a: f64, b: f64| {
             let mut values = [0.; N];
             let half = (b - a) * 0.5;
@@ -138,11 +164,9 @@ fn boundary<const N: usize>(
             }
             Some(values)
         };
-        for (a, b) in intervals {
-            let values = refine(&rule, a, b, rule(a, b)?, 12)?;
-            for i in 0..N {
-                total[i] += values[i];
-            }
+        let values = refine(&rule, 0., 1., rule(0., 1.)?, 12)?;
+        for i in 0..N {
+            total[i] += values[i];
         }
     }
     Some(total)
@@ -204,4 +228,139 @@ fn cone(
         normal = normal - axis * (band * slope);
     }
     Some((area.abs() * slope.hypot(1.), normal * area.signum()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability::{BooleanOperation, Limit};
+    use crate::extrude::extrude_on;
+    use crate::fuse::general_fuse;
+    use crate::revolve::{plane_for, revolve, ring_profile};
+    use cadio_model::{Axis, Plane, Profile, Tolerance};
+
+    #[test]
+    fn nurbs_trimmed_cone_boundary_matches_direct_curve_evaluation() {
+        // Cross-drilling a tapered frustum with a transverse cylinder creates multi-span
+        // NURBS intersection edges on the cone face. Verify the span-local `position_and_derivative`
+        // boundary integrator matches direct `curve.point_at` + `generator_derivatives` to 1e-11.
+        let tol = Tolerance::default();
+        let cone = revolve(
+            &ring_profile(0.0, 22.5, 17.5, 14.0),
+            plane_for(Axis::Z),
+            Axis::Z,
+            tol,
+        )
+        .expect("revolve frustum");
+        let bore_plane = Plane::new(
+            Point3::new(0.0, 20.0, 7.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        );
+        let bore = extrude_on(
+            &Profile::circle(3.0),
+            bore_plane,
+            Limit::offset(20.0),
+            Limit::offset(20.0),
+            tol,
+        )
+        .expect("bore cylinder");
+        let drilled = general_fuse(&cone, &bore, BooleanOperation::Removal, tol)
+            .expect("drill cone")
+            .body;
+
+        let mut checked_cones = 0usize;
+        for shell in &drilled.shells {
+            for face in &shell.faces {
+                let Some(SurfaceDef::Cone { apex, axis, slope }) = drilled.surface(face.surface)
+                else {
+                    continue;
+                };
+                if !super::super::has_fitted_trim(&drilled, face) {
+                    continue;
+                }
+                checked_cones += 1;
+                let (fast_area, fast_normal) =
+                    cone_integrals(&drilled, face, *apex, *axis, *slope).expect("fast cone");
+
+                // Reference: integrate each NURBS edge with normalized `curve.point_at` + `generator_derivatives`.
+                use std::f64::consts::TAU;
+                let mut ref_area = 0.0;
+                let mut ref_normal = Vector3::ZERO;
+                for ring in &face.loops {
+                    let first = drilled.edge(ring.coedges[0].edge).expect("first edge");
+                    let origin = (drilled.curve(first.curve).expect("curve").point_at(0.0) - *apex)
+                        .dot(*axis);
+                    let mut ring_vals = [0.0; 5];
+                    for coedge in &ring.coedges {
+                        let edge = drilled.edge(coedge.edge).expect("edge");
+                        let curve = drilled.curve(edge.curve).expect("curve");
+                        let sense = coedge.sense.sign() * drilled.edge_curve_sense(edge).sign();
+                        let intervals = match curve {
+                            CurveDef::Nurbs(spline) => {
+                                let [lo, hi] = spline.domain();
+                                crate::nurbs::spans(&spline.knots, lo, hi)
+                                    .into_iter()
+                                    .map(|(a, b)| ((a - lo) / (hi - lo), (b - lo) / (hi - lo)))
+                                    .collect()
+                            }
+                            _ => vec![(0.0, 1.0)],
+                        };
+                        let rule = |a: f64, b: f64| {
+                            let mut vals = [0.0; 5];
+                            let half = (b - a) * 0.5;
+                            for (node, weight) in GAUSS16 {
+                                let t = a + half * (1.0 + node);
+                                let point = curve.point_at(t);
+                                let step =
+                                    generator_derivatives(curve, t).0 * (sense * weight * half);
+                                let delta = point - *apex;
+                                let height = delta.dot(*axis);
+                                let radial = delta - *axis * height;
+                                let radius = radial.length();
+                                let angle = axis.dot(radial.cross(step)) / (radius * radius);
+                                let unit = radial.normalized()?;
+                                let strip =
+                                    -angle * *slope * (height - origin) * (height + origin) * 0.5;
+                                let n = (unit - *axis * *slope) * strip;
+                                let terms = [strip, n.x, n.y, n.z, angle];
+                                for i in 0..5 {
+                                    vals[i] += terms[i];
+                                }
+                            }
+                            Some(vals)
+                        };
+                        for (a, b) in intervals {
+                            let vals = refine(&rule, a, b, rule(a, b).expect("rule"), 12)
+                                .expect("converged");
+                            for i in 0..5 {
+                                ring_vals[i] += vals[i];
+                            }
+                        }
+                    }
+                    ref_area += ring_vals[0];
+                    ref_normal =
+                        ref_normal + Vector3::new(ring_vals[1], ring_vals[2], ring_vals[3]);
+                    let band = -0.5 * *slope * origin.powi(2) * (ring_vals[4] / TAU).round() * TAU;
+                    ref_area += band;
+                    ref_normal = ref_normal - *axis * (band * *slope);
+                }
+                let ref_area_val = ref_area.abs() * slope.hypot(1.0);
+                let ref_normal_val = ref_normal * ref_area.signum();
+                assert!(
+                    (fast_area - ref_area_val).abs() <= 1e-11 * ref_area_val.max(1.0),
+                    "cone area mismatch: fast={fast_area}, ref={ref_area_val}"
+                );
+                assert!(
+                    (fast_normal - ref_normal_val).length()
+                        <= 1e-11 * ref_normal_val.length().max(1.0),
+                    "cone normal mismatch: fast={fast_normal:?}, ref={ref_normal_val:?}"
+                );
+            }
+        }
+        assert!(
+            checked_cones > 0,
+            "expected at least one NURBS-trimmed cone face in drilled frustum"
+        );
+    }
 }

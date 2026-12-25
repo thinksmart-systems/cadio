@@ -385,7 +385,7 @@ impl Session {
             let placed = self
                 .occurrence_inner(def_id, composed, *quantity, None, false, parents)?
                 .clone();
-            total.add(&placed, *quantity);
+            total.add(self, &placed, *quantity);
             occurrences.push(placed.id.clone());
             created.push(placed.id);
         }

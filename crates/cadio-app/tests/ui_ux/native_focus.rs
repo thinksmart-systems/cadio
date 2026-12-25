@@ -201,6 +201,14 @@ pub fn rig() -> Assembly {
     assert!(a.text_count("Read-only") > 0);
 
     // 1. Placement-only drag fast path: multiple preview ticks push ZERO undo checkpoints.
+    let body_ptrs_before: Vec<Option<usize>> = a
+        .state
+        .borrow()
+        .session()
+        .features()
+        .iter()
+        .map(|f| f.body.as_ref().map(|b| std::sync::Arc::as_ptr(b) as usize))
+        .collect();
     let undo_before = a.state.borrow().session().undo_depth();
     for angle in [60.0, 90.0, 120.0] {
         let fast = a
@@ -217,7 +225,8 @@ pub fn rig() -> Assembly {
         );
     }
 
-    // Release commits EXACTLY ONE atomic undo step + rewrites `.rs` literal preserving comments.
+    // Release commits EXACTLY ONE atomic undo step + rewrites `.rs` literal preserving comments
+    // without rebuilding any B-Rep bodies.
     {
         let registry = cadio_app::session::Registry::new(cadio_app::session::builtin::builtin());
         a.state
@@ -226,6 +235,18 @@ pub fn rig() -> Assembly {
             .commit_focus_parameter(&registry, "crank_deg", 30.0, 120.0, true)
             .expect("commit fast parameter");
     }
+    let body_ptrs_after_drag: Vec<Option<usize>> = a
+        .state
+        .borrow()
+        .session()
+        .features()
+        .iter()
+        .map(|f| f.body.as_ref().map(|b| std::sync::Arc::as_ptr(b) as usize))
+        .collect();
+    assert_eq!(
+        body_ptrs_before, body_ptrs_after_drag,
+        "slider release on placement-driven crank_deg must reuse B-Rep bodies without full rebuild"
+    );
     assert_eq!(a.state.borrow().session().undo_depth(), undo_before + 1);
     let updated_src = a
         .state
@@ -312,6 +333,253 @@ pub fn rig() -> Assembly {
     a.click("workspace:parameters");
     assert!(!a.state.borrow().focus_parameters_open());
     assert!(!a.has("focus:parameters_drawer"));
+}
+
+#[test]
+fn focus_parameters_set_value_uses_fast_path_for_motion_and_replays_geometry() {
+    use nsh_core::prelude::*;
+    use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    let source = r#"// Preserve header comment
+use cadio_design::prelude::*;
+
+#[param(range = 0.0..360.0)]
+const crank_deg: f64 = 30.0; // inline comment
+
+#[param(range = 10.0..=50.0)]
+const bore: Length = 20.0.mm();
+
+pub fn base() -> Part {
+    Part::new("base").cylinder("body", bore / 2.0, 12.0.mm())
+}
+
+pub fn arm() -> Part {
+    Part::new("arm").box_("body", 24.0.mm(), 8.0.mm(), 3.0.mm(), 3.0.mm())
+}
+
+pub fn rig() -> Assembly {
+    Assembly::build("rig", |asm| {
+        let b = asm.place(base, Placement::origin()).grounded();
+        let a = asm.place(arm, Placement::at_z(12.0.mm()));
+        asm.revolute("crank", b.origin(), a.origin())
+            .driven(crank_deg);
+    })
+}
+"#;
+
+    let (mut h, state) = AgentCoreHarness::mount_with_tokens(
+        Some(cadio_app::theme::nsh::default_tokens()),
+        move || {
+            let mut wb = Workbench::new();
+            wb.set_focus_mode(true);
+            wb.call("doc.apply_rust_dsl", json!({ "source": source }))
+                .expect("apply_rust_dsl");
+            let state = Rc::new(RefCell::new(wb));
+            (
+                cadio_app::shell_nsh::workbench(state.clone(), signal(0u64), view()),
+                state,
+            )
+        },
+    );
+    let open = h.act(&[AgentStep::new("cadio.workspace:parameters", "press")]);
+    assert!(open[0].ok, "open Parameters card failed: {open:?}");
+
+    let body_ptrs_before: Vec<Option<usize>> = state
+        .borrow()
+        .session()
+        .features()
+        .iter()
+        .map(|f| f.body.as_ref().map(|b| Arc::as_ptr(b) as usize))
+        .collect();
+    let undo_before = state.borrow().session().undo_depth();
+
+    // 1. Programmatic `setValue` on placement-driven `crank_deg` must use the kinematic fast path
+    //    (zero B-Rep rebuilds), update the bound occurrence, record 1 undo step, and rewrite `.rs`.
+    let res = h.act(&[
+        AgentStep::new("cadio.focus:param:crank_deg", "setValue").with_args(vec![json!(120.0)])
+    ]);
+    assert!(res[0].ok, "setValue on crank_deg failed: {res:?}");
+
+    {
+        let wb = state.borrow();
+        let session = wb.session();
+        let body_ptrs_after: Vec<Option<usize>> = session
+            .features()
+            .iter()
+            .map(|f| f.body.as_ref().map(|b| Arc::as_ptr(b) as usize))
+            .collect();
+        assert_eq!(
+            body_ptrs_before, body_ptrs_after,
+            "programmatic setValue on placement-driven crank_deg must not rebuild B-Rep bodies"
+        );
+        assert_eq!(session.undo_depth(), undo_before + 1);
+        let arm = session
+            .document_feature("rig/arm#1")
+            .expect("arm occurrence");
+        assert!(
+            (arm.placement.spin - 120.0).abs() < 1e-4,
+            "expected arm spin=120°, got {}",
+            arm.placement.spin
+        );
+        let updated_src = session
+            .authored_rust_source()
+            .expect("authored source preserved");
+        assert!(updated_src.contains("// Preserve header comment"));
+        assert!(updated_src.contains("const crank_deg: f64 = 120.0; // inline comment"));
+    }
+
+    // Single atomic undo restores BOTH occurrence placement and `.rs` literal.
+    assert!(state.borrow_mut().session_mut().undo());
+    {
+        let wb = state.borrow();
+        let session = wb.session();
+        assert_eq!(session.undo_depth(), undo_before);
+        let arm = session
+            .document_feature("rig/arm#1")
+            .expect("arm occurrence");
+        assert!(
+            (arm.placement.spin - 30.0).abs() < 1e-4,
+            "undo must restore arm spin=30°, got {}",
+            arm.placement.spin
+        );
+        assert!(
+            session
+                .authored_rust_source()
+                .expect("restored source")
+                .contains("const crank_deg: f64 = 30.0; // inline comment")
+        );
+    }
+
+    // 2. Programmatic `setValue` on geometry-affecting `bore` must fall back to full B-Rep rebuild,
+    //    updating cylinder volume, pushing 1 undo step, and rewriting `.rs`.
+    let vol_before = state
+        .borrow()
+        .session()
+        .document_feature("rig/base#1")
+        .and_then(|f| f.volume())
+        .expect("base volume before");
+    let res =
+        h.act(&[AgentStep::new("cadio.focus:param:bore", "setValue").with_args(vec![json!(30.0)])]);
+    assert!(res[0].ok, "setValue on bore failed: {res:?}");
+    {
+        let wb = state.borrow();
+        let session = wb.session();
+        assert_eq!(session.undo_depth(), undo_before + 1);
+        let vol_after = session
+            .document_feature("rig/base#1")
+            .and_then(|f| f.volume())
+            .expect("base volume after");
+        assert!(
+            vol_after > vol_before * 2.0,
+            "geometry-affecting bore=30mm must rebuild cylinder body (before={vol_before}, after={vol_after})"
+        );
+        assert!(
+            session
+                .authored_rust_source()
+                .expect("authored source")
+                .contains("const bore: Length = 30.0.mm();")
+        );
+    }
+}
+
+#[test]
+fn focus_fast_commit_preserves_resolved_definition_for_chained_inplace_part_edits() {
+    use std::sync::Arc;
+
+    // A Part with chained in-place edits (`box_` -> `fillet("f1")` -> `chamfer("f2")`) emits
+    // `doc.occurrence` with alias `definition = "arm/f2"` which resolves to `"arm/body"`.
+    // Fast-path `commit_focus_parameter` must keep the resolved definition in `feature.recipe`
+    // so `observe.report` and `observe.bom` continue to succeed without `missing product definition`.
+    let source = r#"use cadio_design::prelude::*;
+
+#[param(range = 0.0..360.0)]
+const crank_deg: f64 = 15.0;
+
+pub fn base() -> Part {
+    Part::new("base").cylinder("body", 10.0.mm(), 8.0.mm())
+}
+
+pub fn arm() -> Part {
+    Part::new("arm")
+        .box_("body", 20.0.mm(), 8.0.mm(), 3.0.mm(), 3.0.mm())
+        .fillet("f1", "body", 1.0.mm())
+        .chamfer("f2", "f1", [0], 0.5.mm())
+}
+
+pub fn rig() -> Assembly {
+    Assembly::build("rig", |asm| {
+        let b = asm.place(base, Placement::origin()).grounded();
+        let a = asm.place(arm, Placement::at_z(8.0.mm()));
+        asm.revolute("crank", b.origin(), a.origin())
+            .driven(crank_deg);
+    })
+}
+"#;
+
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    a.call("doc.apply_rust_dsl", json!({ "source": source }))
+        .expect("apply_rust_dsl");
+    let report_before = a
+        .call("observe.report", json!({}))
+        .expect("observe.report before");
+    let bom_before = a
+        .call("observe.bom", json!({}))
+        .expect("observe.bom before");
+    let body_ptrs_before: Vec<Option<usize>> = a
+        .state
+        .borrow()
+        .session()
+        .features()
+        .iter()
+        .map(|f| f.body.as_ref().map(|b| Arc::as_ptr(b) as usize))
+        .collect();
+
+    {
+        let registry = cadio_app::session::Registry::new(cadio_app::session::builtin::builtin());
+        a.state
+            .borrow_mut()
+            .session_mut()
+            .commit_focus_parameter(&registry, "crank_deg", 15.0, 90.0, false)
+            .expect("fast commit on chained in-place edit part");
+    }
+
+    let body_ptrs_after: Vec<Option<usize>> = a
+        .state
+        .borrow()
+        .session()
+        .features()
+        .iter()
+        .map(|f| f.body.as_ref().map(|b| Arc::as_ptr(b) as usize))
+        .collect();
+    assert_eq!(
+        body_ptrs_before, body_ptrs_after,
+        "fast commit must not rebuild B-Rep bodies"
+    );
+    let arm_occ = a
+        .state
+        .borrow()
+        .session()
+        .document_feature("rig/arm#1")
+        .expect("arm occurrence")
+        .clone();
+    assert!((arm_occ.placement.spin - 90.0).abs() < 1e-4);
+    assert_eq!(
+        arm_occ.occurrence().expect("occurrence recipe").definition,
+        "arm/body",
+        "occurrence recipe must retain resolved definition `arm/body`, not raw alias `arm/f2`"
+    );
+
+    let report_after = a
+        .call("observe.report", json!({}))
+        .expect("observe.report after fast commit must not fail with missing product definition");
+    let bom_after = a
+        .call("observe.bom", json!({}))
+        .expect("observe.bom after fast commit");
+    assert_eq!(report_before, report_after);
+    assert_eq!(bom_before, bom_after);
 }
 
 #[test]

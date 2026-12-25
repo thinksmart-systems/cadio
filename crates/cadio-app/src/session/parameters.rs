@@ -808,7 +808,7 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn apply_fast_record_updates(
+    pub(super) fn apply_fast_record_updates(
         &mut self,
         changed_records: Vec<(usize, cadio_model::Record)>,
         parameters: BTreeMap<String, String>,
@@ -877,25 +877,18 @@ impl Session {
                     ) else {
                         return Ok(false);
                     };
-                    if old_p.definition != new_p.definition
-                        || old_p.quantity != new_p.quantity
-                        || old_p.unit != new_p.unit
-                        || old_p.assembly_path != new_p.assembly_path
-                        || new_p.unit.is_some()
-                    {
+                    if !super::focus_params::occurrence_params_fast_updatable(&old_p, &new_p) {
                         return Ok(false);
                     }
                     let world = new_p.world_placement();
                     if !world.is_finite() {
                         return Ok(false);
                     }
-                    let Some(created) = old.resolved.get("created") else {
-                        return Ok(false);
+                    let feat_id = match old.resolved.get("created") {
+                        Some(created) if created.len() == 1 => created[0].clone(),
+                        None if old.at.is_some() => old.id.clone(),
+                        _ => return Ok(false),
                     };
-                    if created.len() != 1 {
-                        return Ok(false);
-                    }
-                    let feat_id = created[0].clone();
                     if !self
                         .document
                         .features
@@ -929,7 +922,11 @@ impl Session {
                     if later_touches_occ {
                         return Ok(false);
                     }
-                    occurrence_updates.push((feat_id, world, new.params.clone()));
+                    let recipe_params = super::focus_params::occurrence_recipe_params(
+                        &new.params,
+                        self.resolve_feature_alias(&new_p.definition),
+                    );
+                    occurrence_updates.push((feat_id, world, recipe_params));
                 }
                 _ => return Ok(false),
             }

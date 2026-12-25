@@ -10,6 +10,7 @@ impl Session {
             stop_requested: false,
             agent_requested: None,
             scene_cache: std::cell::RefCell::new(None),
+            mass_cache: mass::BodyMassCache::default(),
             clash_cache: std::cell::RefCell::new(None),
             clash_eval: None,
             revision: 0,
@@ -168,6 +169,7 @@ impl Session {
         copy.path = self.path.clone();
         copy.location = self.location.clone();
         copy.brep_scope = self.brep_scope.clone();
+        copy.mass_cache = self.mass_cache.clone_live();
         copy.recording = false;
         copy
     }
@@ -186,6 +188,7 @@ impl Session {
         self.brep_scope = brep_scope;
         self.prune_stale_view_refs();
         *self.scene_cache.borrow_mut() = None;
+        self.mass_cache.prune();
         *self.clash_cache.borrow_mut() = None;
         self.clash_eval = None;
     }
@@ -195,6 +198,7 @@ impl Session {
     /// Re-running a program replaces the model in full.
     pub fn replace_with(&mut self, other: Session) {
         self.primitives = other.primitives;
+        self.mass_cache.adopt(&other.mass_cache);
         self.apply_document_state(other.document, other.program, other.brep_scope);
     }
 
@@ -286,6 +290,7 @@ impl Session {
         self.dirty = false;
         self.view = ViewState::default();
         *self.scene_cache.borrow_mut() = None;
+        self.mass_cache.prune();
         *self.clash_cache.borrow_mut() = None;
         self.clash_eval = None;
     }

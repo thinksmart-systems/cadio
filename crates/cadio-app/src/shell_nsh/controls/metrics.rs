@@ -215,9 +215,9 @@ pub(super) fn body_card(w: Window) -> impl IntoElement {
                     f.edge_count().unwrap_or_default(),
                     f.vertex_count().unwrap_or_default(),
                 ],
-                f.volume(),
-                f.area(),
-                f.moments(),
+                d.feature_volume(f),
+                d.feature_area(f),
+                d.feature_moments(f),
                 d.unit().as_str(),
             ))
         })
@@ -294,7 +294,7 @@ pub(super) fn centres(s: &Workbench) -> Option<[cadio_model::Point3; 2]> {
     let center = |id: &str| {
         let f = d.document_feature(id)?;
         f.occurrence()?;
-        let ([x, y, z], _) = f.moments()?;
+        let ([x, y, z], _) = d.feature_moments(f)?;
         Some(f.placement.apply(cadio_model::Point3::new(x, y, z)))
     };
     Some([center(a)?, center(b)?])

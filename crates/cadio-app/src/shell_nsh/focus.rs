@@ -714,19 +714,32 @@ fn parameter_row(w: Window, row: FocusParamRow, featured: bool, is_last: bool) -
                     return Err("parameter is read-only".into());
                 }
                 let clamped = stored_row.with(|r| next.clamp(r.min, r.max));
+                let mut committed = false;
                 let mut err_out = None;
                 w.workbench_event(|wb| {
+                    let start_val = wb
+                        .session()
+                        .evaluated_parameters()
+                        .get(&commit_name)
+                        .copied()
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(initial_val);
                     if let Err(err) =
-                        wb.commit_focus_parameter(&commit_name, initial_val, clamped, false)
+                        wb.commit_focus_parameter(&commit_name, start_val, clamped, false)
                     {
                         err_out = Some(err.to_string());
                         return Err(err);
                     }
+                    committed = true;
                     Ok(())
                 });
                 match err_out {
                     Some(msg) => Err(msg),
-                    None => Ok(()),
+                    None if committed => {
+                        draft.set(Some(clamped));
+                        Ok(())
+                    }
+                    None => Err("parameter edit did not run".into()),
                 }
             },
         )
