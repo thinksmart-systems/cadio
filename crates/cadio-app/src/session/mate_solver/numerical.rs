@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 
 use cadio_kernel::constraint::{
-    AssemblyConstraint3, AssemblySystem3, ConstraintError, ConstraintState, ConstraintStatus,
-    DenseMatrix, Point3, RigidBody3, SolveOptions, Vector3, qr_column_pivoted, rotation_increment,
+    AssemblyConstraint3, AssemblySystem3, ConstraintState, ConstraintStatus, DenseMatrix, Point3,
+    RigidBody3, SolveOptions, Vector3, qr_column_pivoted, rotation_increment,
 };
 use cadio_model::OccurrencePlacement;
 use cadio_model::mate::{
@@ -438,7 +438,7 @@ fn lower_mate_constraints(
     child_id: usize,
     c: &LocalFrame,
     kind: &MateKind,
-) -> Result<(), ConstraintError> {
+) -> Result<(), MateSolverError> {
     match kind {
         MateKind::Fastened { offset, angles } => {
             let p_target = p.origin + p.u * offset[0] + p.v * offset[1] + p.n * offset[2];
@@ -515,6 +515,15 @@ fn lower_mate_constraints(
         MateKind::FreeSlider => {
             system.coaxial(parent_id, p.origin, p.n, child_id, c.origin, c.n)?;
             system.perpendicular_axis(parent_id, p.v, child_id, c.u)?;
+        }
+        MateKind::Gear { .. }
+        | MateKind::RackAndPinion { .. }
+        | MateKind::CamFollower { .. }
+        | MateKind::LimitDistance { .. }
+        | MateKind::LimitAngle { .. } => {
+            return Err(MateSolverError::InvalidTarget {
+                reason: "advanced mechanical mate requires the coupled assembly solver".to_owned(),
+            });
         }
     }
     Ok(())
@@ -598,7 +607,7 @@ pub(super) fn solve_loop_from_seed(
                 axis_dir: p_world.normal,
                 offset,
             },
-            MateKind::FreeRevolute => {
+            MateKind::FreeRevolute | MateKind::Gear { .. } | MateKind::LimitAngle { .. } => {
                 let c_placed = placements[&mate.child.entity];
                 let c_world = anchor_world_frame(&mate.child, c_placed)?;
                 let cu = Vector3::new(
@@ -623,7 +632,9 @@ pub(super) fn solve_loop_from_seed(
                     angle,
                 }
             }
-            MateKind::FreeSlider => {
+            MateKind::FreeSlider
+            | MateKind::RackAndPinion { .. }
+            | MateKind::LimitDistance { .. } => {
                 let c_placed = placements[&mate.child.entity];
                 let c_world = anchor_world_frame(&mate.child, c_placed)?;
                 let diff = Vector3::new(
@@ -638,7 +649,9 @@ pub(super) fn solve_loop_from_seed(
                     offset: diff.dot(pn),
                 }
             }
-            MateKind::Coincident | MateKind::Distance { .. } => MateDofKind::Planar,
+            MateKind::Coincident | MateKind::Distance { .. } | MateKind::CamFollower { .. } => {
+                MateDofKind::Planar
+            }
             MateKind::Concentric => MateDofKind::Cylindrical,
             MateKind::Parallel | MateKind::Perpendicular | MateKind::Angle { .. } => {
                 MateDofKind::ParallelOrient

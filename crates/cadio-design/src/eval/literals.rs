@@ -1402,7 +1402,13 @@ impl EvalCtx<'_> {
                     self.eval_weld_callout_struct(field_vals, span)
                 }
                 _ => {
-                    if let Some(val) = self.eval_user_struct_literal(&name, field_vals, span)? {
+                    if let Some(val) =
+                        self.try_eval_advanced_mate_struct(&name, &field_vals, span)?
+                    {
+                        Ok(val)
+                    } else if let Some(val) =
+                        self.eval_user_struct_literal(&name, field_vals, span)?
+                    {
                         Ok(val)
                     } else {
                         Err(self

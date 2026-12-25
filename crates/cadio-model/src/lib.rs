@@ -16,6 +16,7 @@ pub mod drawing_polish;
 pub mod expression;
 pub mod geometry;
 pub mod mate;
+pub mod mate_advanced;
 pub mod merge;
 pub mod nurbs;
 pub mod occurrence;
@@ -63,6 +64,7 @@ pub use mate::{
     AssemblyMate, MateDofKind, MateError, MateKind, SolvedMateInfo, SolvedMateTree, TopologyAnchor,
     WorldFrame, anchor_world_frame, apply_mate_value, solve_mate_tree,
 };
+pub use mate_advanced::{CamProfile, CamSegment, validate_advanced_mate_kind};
 pub use nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 pub use occurrence::{
     AssemblyFrame, DocumentLink, ExternalLink, Occurrence, OccurrenceError, OccurrencePlacement,

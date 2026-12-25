@@ -215,7 +215,7 @@ impl Session {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("subassembly")
             .to_owned();
-        let (parts, default_name, inputs) = match ext.as_str() {
+        let (parts, default_name, inputs, sub_mates) = match ext.as_str() {
             "cadio" => {
                 let (input, bytes) = imports::Input::read(&params.path)?;
                 let mut inputs = vec![input];
@@ -236,6 +236,11 @@ impl Session {
                 location.pinned = self.location.pinned;
                 let sub_session = program::replay_in_project(registry, &doc, location)
                     .map_err(|error| format!("{}: {error}", params.path))?;
+                let promoted_mates = if params.flexible {
+                    sub_session.mates().to_vec()
+                } else {
+                    Vec::new()
+                };
                 let model = links::document_parts(&sub_session, "")?;
                 inputs.extend(model.inputs);
                 let definitions: std::collections::BTreeMap<_, _> = model
@@ -253,6 +258,7 @@ impl Session {
                                 part.definition
                             )
                         })?;
+                        let member_id = part.member.first().cloned();
                         Ok((
                             part.definition,
                             name.clone(),
@@ -260,6 +266,7 @@ impl Session {
                             part.placement,
                             part.quantity,
                             part.parents,
+                            member_id,
                         ))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
@@ -268,7 +275,7 @@ impl Session {
                 } else {
                     doc.name
                 };
-                (extracted, doc_name, inputs)
+                (extracted, doc_name, inputs, promoted_mates)
             }
             "step" | "stp" => {
                 let (input, bytes) = imports::Input::read(&params.path)?;
@@ -307,10 +314,11 @@ impl Session {
                             i.placement,
                             1,
                             i.parents,
+                            None,
                         )
                     })
                     .collect();
-                (extracted, default_name, vec![input])
+                (extracted, default_name, vec![input], Vec::new())
             }
             other => {
                 return Err(format!(
@@ -325,7 +333,7 @@ impl Session {
         }
         let count = parts
             .iter()
-            .try_fold(0usize, |n, (_, _, _, _, q, _)| {
+            .try_fold(0usize, |n, (_, _, _, _, q, _, _)| {
                 usize::try_from(*q).ok().and_then(|q| n.checked_add(q))
             })
             .ok_or("sub-assembly occurrence count exceeds the supported range")?;
@@ -360,7 +368,7 @@ impl Session {
         let mut def_entries = Vec::new();
         let scope = format!("import:{}", self.document.next_feature);
         let inputs: Arc<[imports::Input]> = inputs.into();
-        for (source, name, body, placement, quantity, mut parents) in parts {
+        for (source, name, body, placement, quantity, mut parents, member_id) in parts {
             links::mount(&mut parents, parent_place, &scope);
             let id = definitions.entry(source.clone()).or_insert_with(|| {
                 let id = self.imported_definition(
@@ -374,24 +382,54 @@ impl Session {
                 created.push(id.clone());
                 id
             });
-            def_entries.push((id.clone(), placement, quantity, parents));
+            def_entries.push((id.clone(), placement, quantity, parents, member_id));
         }
         let mut leaf_ids = std::collections::BTreeSet::new();
         let mut occurrences = Vec::with_capacity(def_entries.len());
+        let mut sub_member_to_occ = std::collections::BTreeMap::new();
         let mut total = mass::VolumeTotal::default();
-        for (def_id, local, quantity, parents) in &def_entries {
+        for (def_id, local, quantity, parents, member_id) in &def_entries {
             leaf_ids.insert(def_id.clone());
             let composed = compose_occurrence_placements(parent_place, *local);
             let placed = self
-                .occurrence_inner(def_id, composed, *quantity, None, false, parents)?
+                .occurrence_inner_opts(
+                    def_id,
+                    composed,
+                    *quantity,
+                    None,
+                    false,
+                    parents,
+                    false,
+                    params.flexible,
+                )?
                 .clone();
+            if let Some(member) = member_id {
+                sub_member_to_occ.insert(member.clone(), placed.id.clone());
+            }
             total.add(self, &placed, *quantity);
             occurrences.push(placed.id.clone());
             created.push(placed.id);
         }
 
-        let sub_ref =
+        if params.flexible && !sub_mates.is_empty() {
+            for mate in sub_mates {
+                if let (Some(parent_occ), Some(child_occ)) = (
+                    sub_member_to_occ.get(&mate.parent.entity),
+                    sub_member_to_occ.get(&mate.child.entity),
+                ) {
+                    let mut promoted = mate;
+                    promoted.id = format!("{scope}/{}", promoted.id);
+                    promoted.parent.entity = parent_occ.clone();
+                    promoted.child.entity = child_occ.clone();
+                    self.document.mates.push(promoted);
+                }
+            }
+            self.resolve_mates();
+        }
+
+        let mut sub_ref =
             cadio_model::SubassemblyRef::new(sub_name, &params.path, count, self.unit().as_str())?;
+        sub_ref.flexible = params.flexible;
         self.document.subassemblies.push(sub_ref.clone());
         self.invalidate_caches();
 

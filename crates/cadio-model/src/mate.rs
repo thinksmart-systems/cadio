@@ -160,6 +160,29 @@ pub enum MateKind {
     /// Undriven coaxial prismatic (slider) joint whose axial offset is solved by the
     /// kinematic solver.
     FreeSlider,
+    /// Rotational gear ratio coupling between parent and child anchor axes.
+    Gear {
+        ratio: f64,
+        #[serde(default)]
+        reverse: bool,
+    },
+    /// Linear rack translation coupled to pinion rotation (`delta_d = s * pitch_radius * delta_theta`).
+    RackAndPinion {
+        pitch_radius: f64,
+        #[serde(default)]
+        reverse: bool,
+    },
+    /// Planar cam profile contact maintaining signed follower clearance equal to `follower_radius`.
+    CamFollower {
+        profile: crate::mate_advanced::CamProfile,
+        follower_radius: f64,
+        #[serde(default = "crate::mate_advanced::default_contact_sense")]
+        contact_sense: f64,
+    },
+    /// Inequality axial distance stop `min <= (p_b - p_a) . n_a <= max`.
+    LimitDistance { min: f64, max: f64 },
+    /// Inequality angular stop `min_deg <= theta(a, b) <= max_deg` about shared anchor normal.
+    LimitAngle { min_deg: f64, max_deg: f64 },
 }
 
 /// Shadow wire enum using empty struct variants so `deny_unknown_fields` rejects extra keys
@@ -193,6 +216,30 @@ enum MateKindWire {
     },
     FreeRevolute {},
     FreeSlider {},
+    Gear {
+        ratio: f64,
+        #[serde(default)]
+        reverse: bool,
+    },
+    RackAndPinion {
+        pitch_radius: f64,
+        #[serde(default)]
+        reverse: bool,
+    },
+    CamFollower {
+        profile: crate::mate_advanced::CamProfile,
+        follower_radius: f64,
+        #[serde(default = "crate::mate_advanced::default_contact_sense")]
+        contact_sense: f64,
+    },
+    LimitDistance {
+        min: f64,
+        max: f64,
+    },
+    LimitAngle {
+        min_deg: f64,
+        max_deg: f64,
+    },
 }
 
 impl<'de> Deserialize<'de> for MateKind {
@@ -212,6 +259,27 @@ impl<'de> Deserialize<'de> for MateKind {
             MateKindWire::Slider { offset } => Ok(MateKind::Slider { offset }),
             MateKindWire::FreeRevolute {} => Ok(MateKind::FreeRevolute),
             MateKindWire::FreeSlider {} => Ok(MateKind::FreeSlider),
+            MateKindWire::Gear { ratio, reverse } => Ok(MateKind::Gear { ratio, reverse }),
+            MateKindWire::RackAndPinion {
+                pitch_radius,
+                reverse,
+            } => Ok(MateKind::RackAndPinion {
+                pitch_radius,
+                reverse,
+            }),
+            MateKindWire::CamFollower {
+                profile,
+                follower_radius,
+                contact_sense,
+            } => Ok(MateKind::CamFollower {
+                profile,
+                follower_radius,
+                contact_sense,
+            }),
+            MateKindWire::LimitDistance { min, max } => Ok(MateKind::LimitDistance { min, max }),
+            MateKindWire::LimitAngle { min_deg, max_deg } => {
+                Ok(MateKind::LimitAngle { min_deg, max_deg })
+            }
         }
     }
 }
@@ -231,7 +299,24 @@ impl MateKind {
             MateKind::Slider { .. } => "slider",
             MateKind::FreeRevolute => "free_revolute",
             MateKind::FreeSlider => "free_slider",
+            MateKind::Gear { .. } => "gear",
+            MateKind::RackAndPinion { .. } => "rack_and_pinion",
+            MateKind::CamFollower { .. } => "cam_follower",
+            MateKind::LimitDistance { .. } => "limit_distance",
+            MateKind::LimitAngle { .. } => "limit_angle",
         }
+    }
+
+    /// Return `true` when this mate requires the coupled multi-loop active-set solver.
+    pub fn is_coupled(&self) -> bool {
+        matches!(
+            self,
+            MateKind::Gear { .. }
+                | MateKind::RackAndPinion { .. }
+                | MateKind::CamFollower { .. }
+                | MateKind::LimitDistance { .. }
+                | MateKind::LimitAngle { .. }
+        )
     }
 
     /// Return `true` when this mate represents an undriven kinematic joint (`free_revolute`
@@ -253,7 +338,12 @@ impl MateKind {
             | MateKind::Perpendicular
             | MateKind::Fastened { .. }
             | MateKind::FreeRevolute
-            | MateKind::FreeSlider => None,
+            | MateKind::FreeSlider
+            | MateKind::Gear { .. }
+            | MateKind::RackAndPinion { .. }
+            | MateKind::CamFollower { .. }
+            | MateKind::LimitDistance { .. }
+            | MateKind::LimitAngle { .. } => None,
         }
     }
 
@@ -318,6 +408,13 @@ impl MateKind {
                     Err(MateError::NonFinite)
                 }
             }
+            MateKind::Gear { .. }
+            | MateKind::RackAndPinion { .. }
+            | MateKind::CamFollower { .. }
+            | MateKind::LimitDistance { .. }
+            | MateKind::LimitAngle { .. } => {
+                crate::mate_advanced::validate_advanced_mate_kind("", self)
+            }
         }
     }
 }
@@ -346,7 +443,11 @@ impl AssemblyMate {
         }
         self.parent.validate()?;
         self.child.validate()?;
-        self.kind.validate()?;
+        if self.kind.is_coupled() {
+            crate::mate_advanced::validate_advanced_mate_kind(&self.id, &self.kind)?;
+        } else {
+            self.kind.validate()?;
+        }
         if self.parent.entity == self.child.entity {
             return Err(MateError::Cycle {
                 chain: vec![self.parent.entity.clone(), self.child.entity.clone()],
@@ -445,6 +546,12 @@ pub enum MateError {
     Unsolvable { reason: String },
     /// Conflicting or over-constrained mates cannot be satisfied simultaneously.
     OverConstrained { reason: String },
+    /// A mate parameter violates its physical or domain bounds.
+    InvalidParameter {
+        mate: String,
+        parameter: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for MateError {
@@ -475,6 +582,20 @@ impl fmt::Display for MateError {
             }
             MateError::OverConstrained { reason } => {
                 write!(f, "assembly mates are over-constrained: {reason}")
+            }
+            MateError::InvalidParameter {
+                mate,
+                parameter,
+                reason,
+            } => {
+                if mate.is_empty() {
+                    write!(f, "invalid mate parameter `{parameter}`: {reason}")
+                } else {
+                    write!(
+                        f,
+                        "mate `{mate}` has invalid parameter `{parameter}`: {reason}"
+                    )
+                }
             }
         }
     }
@@ -840,6 +961,13 @@ fn solve_single_mate(
                 trans: child_base_world.trans,
             };
             (target, MateDofKind::ParallelOrient)
+        }
+        MateKind::Gear { .. }
+        | MateKind::RackAndPinion { .. }
+        | MateKind::CamFollower { .. }
+        | MateKind::LimitDistance { .. }
+        | MateKind::LimitAngle { .. } => {
+            return Err(crate::mate_advanced::coupled_tree_refusal(mate));
         }
     };
 

@@ -193,7 +193,7 @@ changed parameter, refusing to compare across units.
 
 Exchange now writes and reads multiple formats (STEP, ASCII/binary STL, 3MF, glTF, DXF, SVG, PDF), and industrial STEP AP214/AP242 interop is backed by modular Check → Clean healing (`HealOptions::industrial()`, `HealRuleStats`) in `cadio-kernel/src/heal.rs` covering pcurve clamping, small-geometry absorption, periodic seam alignment, sliver-face collapse, and manifoldising. Capabilities and honest limits remain explicit: unified `fuse` N-body Booleans, regular NURBS–NURBS trimming, rolling-ball face-to-face blends, mixed-valence vertex setbacks, and 3D RMF sweep laws operate within their documented closures while singular tangent overlaps, infeasible radii, and self-intersecting 3D offsets remain refused by name.
 
-What a person (or agent across **295** registered commands) can do today, in the window:
+What a person (or agent across **296** registered commands) can do today, in the window:
 
 - start a document in mm, cm, m or in — the unit is a document property and the status
   bar names it — build a box, a cylinder or a slot with rounded ends from parameter rows
@@ -232,7 +232,7 @@ What a person (or agent across **295** registered commands) can do today, in the
   and a radius longer than the edge beside it is refused in words;
 - **let an agent drive the window**: `CADIO_AGENT=1 cadio` opens a Unix socket in the runtime
   directory (`0600`, a per-launch token in a `0600` file), `cadio mcp` bridges an MCP client onto it,
-  and the tools are the commands — **295** of them, with the schemas they were declared with. A client
+  and the tools are the commands — **296** of them, with the schemas they were declared with. A client
   can build a body, cut a hole, read `observe.report` and take a **picture** (`view.capture`, rendered
   by the same renderer the window paints with), all without a pointer or a keystroke; the status bar
   names each call (`agent · view.capture · 36.9 ms · 5 calls`) and the journal keeps the record. A call

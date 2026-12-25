@@ -385,6 +385,23 @@ impl Session {
         checkpoint: bool,
         parents: &[cadio_model::AssemblyFrame],
     ) -> Result<&Feature, String> {
+        self.occurrence_inner_opts(
+            definition, placement, quantity, unit, checkpoint, parents, false, false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn occurrence_inner_opts(
+        &mut self,
+        definition: &str,
+        placement: Placement,
+        quantity: i64,
+        unit: Option<&str>,
+        checkpoint: bool,
+        parents: &[cadio_model::AssemblyFrame],
+        grounded: bool,
+        flexible: bool,
+    ) -> Result<&Feature, String> {
         // The placement numbers are in the document's unit unless the record says
         // otherwise, and a record that says otherwise is refused rather than quietly
         // moved into a unit it did not mean.
@@ -426,6 +443,12 @@ impl Session {
         }
         if !parents.is_empty() {
             params["assembly_path"] = serde_json::json!(parents);
+        }
+        if grounded {
+            params["grounded"] = serde_json::Value::from(true);
+        }
+        if flexible {
+            params["flexible"] = serde_json::Value::from(true);
         }
         let recipe = Recipe::new("doc.occurrence", params);
         if checkpoint {

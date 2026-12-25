@@ -11,6 +11,7 @@
 
 pub mod anchor;
 pub mod assembly;
+pub mod assembly_advanced;
 pub mod assembly_build;
 pub mod body;
 pub mod cache;
@@ -54,8 +55,9 @@ pub use cadio_model::commands::{
 };
 pub use cadio_model::commands::{SweepLaw, VertexEdgeSetbackParam};
 pub use cadio_model::{
-    AssemblyMate, EdgeSelector, FaceSelector, MateDofKind, MateError, MateKind, SolvedMateTree,
-    SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,
+    AssemblyMate, CamProfile, CamSegment, EdgeSelector, FaceSelector, MateDofKind, MateError,
+    MateKind, SolvedMateTree, SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind,
+    WeldStandard,
 };
 pub use config::{
     Configuration, ConfigurationBomRow, ConfigurationError, ConfigurationOutcome, PartMetrics,
@@ -142,7 +144,9 @@ pub mod prelude {
     pub use crate::weldment::{JointKind, MemberRef, Weldment, WeldmentBuilder};
     pub use cadio_exchange::ProfileImportReport;
     pub use cadio_model::commands::SweepCurve;
-    pub use cadio_model::{MateKind, TopologyAnchor, WeldCallout, WeldKind, WeldStandard};
+    pub use cadio_model::{
+        CamProfile, CamSegment, MateKind, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,
+    };
 }
 
 use cadio_model::{Document, DocumentId, Record};

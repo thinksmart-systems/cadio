@@ -1274,6 +1274,7 @@ fn wave25_drag_dof_and_import_subassembly_contracts() {
         spin: 90.0,
         tilt: 0.0,
         roll: 15.0,
+        flexible: false,
     };
     let import_json = serde_json::to_value(&import_full).unwrap();
     let import_back: ImportSubassemblyParams = serde_json::from_value(import_json.clone()).unwrap();

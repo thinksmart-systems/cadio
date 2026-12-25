@@ -93,7 +93,7 @@ pub(super) struct LinkedDefinition {
 #[serde(deny_unknown_fields)]
 pub(super) struct LinkedPart {
     pub parents: Vec<cadio_model::AssemblyFrame>,
-    member: Vec<String>,
+    pub member: Vec<String>,
     pub definition: String,
     pub quantity: i64,
     #[serde(default)]

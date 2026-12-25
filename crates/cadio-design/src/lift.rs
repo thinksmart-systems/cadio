@@ -134,6 +134,8 @@ struct UsedImports {
     mm: bool,
     assembly: bool,
     mate: bool,
+    cam_profile: bool,
+    cam_segment: bool,
     loft_section: bool,
     sweep_options: bool,
     sweep_law: bool,
@@ -292,6 +294,12 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     if imports.assembly {
         design_imports.push("Assembly");
     }
+    if imports.cam_profile {
+        design_imports.push("CamProfile");
+    }
+    if imports.cam_segment {
+        design_imports.push("CamSegment");
+    }
     if imports.direction_ref {
         design_imports.push("DirectionRef");
     }
@@ -407,6 +415,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     }
 }
 
+mod assembly_advanced;
 mod emit_helpers;
 mod expr;
 mod features;
