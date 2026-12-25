@@ -5,20 +5,12 @@ use super::{
 
 use cadio_viewer::SceneEntity;
 use std::collections::BTreeMap;
-use std::sync::{
-    Arc, Weak,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Weak};
 
 use crate::gpu::pathtrace_instancing::{
-    IDENTITY_3X4, RtDefinition, RtInstance, RtScene, placement_to_transform_3x4,
+    IDENTITY_3X4, RtDefinition, RtInstance, RtScene, next_rt_definition_id,
+    placement_to_transform_3x4,
 };
-
-static NEXT_RT_DEFINITION_ID: AtomicU64 = AtomicU64::new(1);
-
-fn next_definition_id() -> u64 {
-    NEXT_RT_DEFINITION_ID.fetch_add(1, Ordering::Relaxed)
-}
 
 struct DisplaySource {
     body: Weak<cadio_model::Body>,
@@ -274,7 +266,7 @@ fn entity_from_template(
         templates.insert(
             key,
             BodyTemplate {
-                definition_id: next_definition_id(),
+                definition_id: next_rt_definition_id(),
                 body: Arc::downgrade(body),
                 local,
             },
@@ -289,7 +281,7 @@ fn entity_from_template(
     } else {
         let entity = display::entity(body, id, visible, placement);
         let fallback = Arc::new(entity.clone());
-        (entity, next_definition_id(), fallback)
+        (entity, next_rt_definition_id(), fallback)
     }
 }
 
@@ -571,7 +563,7 @@ impl Session {
                         rt_records.push(RtSourceRecord {
                             entity_id: feature.id.clone(),
                             visible: vis,
-                            definition_id: next_definition_id(),
+                            definition_id: next_rt_definition_id(),
                             local: arc,
                             placement: Placement::default(),
                         });
@@ -608,7 +600,7 @@ impl Session {
             scene.push(Arc::clone(&arc));
             let def_idx = rt_scene.definitions.len();
             rt_scene.definitions.push(RtDefinition {
-                definition_id: next_definition_id(),
+                definition_id: next_rt_definition_id(),
                 local: arc,
             });
             let body_id = (rt_scene.instances.len() as u32).saturating_add(1);

@@ -137,6 +137,7 @@ impl RestirDiPipeline {
                 uniform_entry(0),
                 uniform_entry(1),
                 storage_ro_entry(2),
+                accel_entry(3),
                 storage_ro_entry(11),
                 storage_ro_entry(12),
                 storage_rw_entry(13),
@@ -319,7 +320,9 @@ impl RestirDiPipeline {
             pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
 
-        // Pass 2: Temporal reservoir reuse via exact per-instance motion vectors (M <= 20).
+        // Pass 2: Temporal reservoir reuse via exact per-instance motion vectors (M <= 20) +
+        // visibility validation of temporal winners on opaque scenes (preventing zombie occluded
+        // samples during kinematic TLAS sweeps). Still strictly 4 SB, 0 ST.
         let temp_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cadio restir temporal bg"),
             layout: &self.temporal_bgl,
@@ -327,6 +330,10 @@ impl RestirDiPipeline {
                 buf_entry(0, pt_uniforms),
                 buf_entry(1, &self.uniforms),
                 buf_entry(2, hw_scene.materials()),
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::AccelerationStructure(hw_scene.tlas()),
+                },
                 buf_entry(11, &targets.res_initial),
                 buf_entry(12, &targets.res_temporal[prev_idx]),
                 buf_entry(13, &targets.res_temporal[cur_idx]),

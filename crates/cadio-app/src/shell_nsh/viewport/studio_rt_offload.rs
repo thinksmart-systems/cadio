@@ -495,9 +495,12 @@ fn worker_loop(
                     stats.total_instanced_triangle_count,
                 );
             }
-            if !matches!(update_kind, InstancedUpdateKind::TlasOnly { .. }) || !job.interactive {
-                pending_reset = false;
+            if matches!(update_kind, InstancedUpdateKind::TlasOnly { .. })
+                && (pending_reset || !job.interactive)
+            {
+                tr.reset_accumulation();
             }
+            pending_reset = false;
         } else if pending_reset || !job.interactive {
             tr.reset_accumulation();
             pending_reset = false;

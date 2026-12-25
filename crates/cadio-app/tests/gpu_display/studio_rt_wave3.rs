@@ -481,6 +481,84 @@ fn studio_rt_wave3_restir_di_unbiased_energy_and_variance_reduction() {
     );
 }
 
+#[test]
+fn studio_rt_wave3_from_flat_rebuilds_blas_when_geometry_changes_on_same_tracer() {
+    // Regression test for P1: two distinct single-body flat scenes rendered sequentially on the
+    // same `StudioPathTracer` must allocate distinct definition IDs and trigger a full BLAS
+    // rebuild (never falsely hitting `TlasOnly` on stale geometry).
+    let mut host_a = Host::new();
+    let res_a = call(
+        &mut host_a,
+        "doc.create_body",
+        json!({ "width": 32.0, "height": 8.0, "below": 2.0, "above": 2.0 }),
+    );
+    assert!(res_a.ok, "{res_a:?}");
+
+    let mut host_b = Host::new();
+    let res_b = call(
+        &mut host_b,
+        "doc.create_body",
+        json!({ "width": 8.0, "height": 32.0, "below": 12.0, "above": 12.0 }),
+    );
+    assert!(res_b.ok, "{res_b:?}");
+
+    let scene_a = host_a.session().scene();
+    let scene_b = host_b.session().scene();
+    let rt_a = RtScene::from_flat(&scene_a);
+    let rt_b = RtScene::from_flat(&scene_b);
+    assert_ne!(
+        rt_a.definitions[0].definition_id, rt_b.definitions[0].definition_id,
+        "consecutive RtScene::from_flat calls must assign globally unique definition IDs"
+    );
+
+    let (width, height) = (96u32, 72u32);
+    let viewport = Viewport::new(width as f32, height as f32);
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 60.0);
+    camera.set_named_view(NamedView::Iso);
+    let bg = [24u8, 26, 30];
+    let style = CaptureStyle {
+        render_mode: RenderMode::StudioRt,
+        spp: 4,
+        ground_shadow: true,
+        dark_theme: Some(true),
+        ..CaptureStyle::default()
+    };
+
+    let mut tracer = StudioPathTracer::new(width, height).expect("GPU device available");
+    tracer.update_scene(&scene_a, &camera, viewport, &style, 1);
+    let blas_after_a = tracer.hw_instancing_stats().map(|s| s.blas_build_count);
+    let mut rgba_a = Vec::new();
+    let _ = tracer.step_progressive_batch_rgba(&camera, bg, &style, false, 4, &mut rgba_a);
+
+    tracer.update_scene(&scene_b, &camera, viewport, &style, 2);
+    let blas_after_b = tracer.hw_instancing_stats().map(|s| s.blas_build_count);
+    if let (Some(a), Some(b)) = (blas_after_a, blas_after_b) {
+        assert!(
+            b > a,
+            "replacing flat scene geometry must rebuild BLAS (before={a}, after={b})"
+        );
+    }
+    let mut rgba_b = Vec::new();
+    let _ = tracer.step_progressive_batch_rgba(&camera, bg, &style, false, 4, &mut rgba_b);
+
+    let changed_pixels = rgba_a
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgba_b.as_chunks::<4>().0.iter())
+        .filter(|(a, b)| {
+            (i32::from(a[0]) - i32::from(b[0])).abs()
+                + (i32::from(a[1]) - i32::from(b[1])).abs()
+                + (i32::from(a[2]) - i32::from(b[2])).abs()
+                > 24
+        })
+        .count();
+    assert!(
+        changed_pixels > 250,
+        "distinct sequential flat scenes must render visibly different geometry, got {changed_pixels} changed px"
+    );
+}
+
 /// Full 619-body `radial_5_aircraft_engine.rs` Wave 3 profiling benchmark:
 /// - Two-level TLAS/BLAS deduplication, build time & VRAM savings vs flattened baseline
 /// - Sub-millisecond TLAS-only kinematic update time stepping `crank_deg` (`0 -> 180` deg)

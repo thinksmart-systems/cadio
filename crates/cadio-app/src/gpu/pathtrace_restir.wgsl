@@ -903,7 +903,11 @@ fn restir_initial_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             hit_pos,
         );
     }
-    let motion = compute_motion(prev_world_pos, ray_uv, hit.t);
+    let center_uv = vec2<f32>(
+        (f32(gid.x) + 0.5) / f32(ru.width),
+        (f32(gid.y) + 0.5) / f32(ru.height),
+    );
+    let motion = compute_motion(prev_world_pos, center_uv, hit.t);
     textureStore(surf_pos_t_out, coord, vec4<f32>(hit_pos, hit.t));
     textureStore(surf_norm_mat_out, coord, vec4<f32>(smooth_n, f32(hit.material_index)));
     textureStore(surf_geom_body_out, coord, vec4<f32>(geom_n, f32(hit.body_id)));
@@ -1129,11 +1133,22 @@ fn restir_temporal_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             out_flag = 2.0;
         }
     }
-    let out_w = select(
+    var out_w = select(
         0.0,
         min(w_total / out_phat, MAX_RESERVOIR_W),
         w_total > 0.0 && out_phat > 1.0e-7,
     );
+    // Validate visibility when a temporal sample wins on an opaque scene so newly occluded
+    // light directions (e.g. kinematic TLAS motion or shadow-edge orbits) never persist as
+    // zombie high-M samples in `res_temporal`. Setting `out_flag = 1.0` lets Pass 3 skip the
+    // duplicate shadow ray when the canonical reservoir wins (net 0 extra shadow rays).
+    if out_flag > 1.5 && out_w > 0.0 && pt.batch_info.z == 0u {
+        let ray_eps = max(pt.ground_info.z * 2.0e-4, 2.0e-4);
+        if intersect_bvh_occluded(cur_pt.xyz + cur_gb.xyz * ray_eps, out_wi, T_MAX) {
+            out_w = 0.0;
+        }
+        out_flag = 1.0;
+    }
     let out_m = min(m_cur + m_prev, ru.max_temporal_m);
     res_temp_out[pixel_idx] = Reservoir(
         vec4<f32>(out_wi, sanitize_f32(out_w)),

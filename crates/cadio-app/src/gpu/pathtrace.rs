@@ -726,7 +726,11 @@ impl StudioPathTracer {
             return ProgressiveStep::InteractiveFallback;
         }
         let batch = batch_spp.clamp(1, OFFLINE_MAX_BATCH_SPP);
-        let use_restir = use_hw && batch == 1 && self.restir_di && self.restir.is_some();
+        let use_restir = use_hw
+            && self.sample_count == 0
+            && batch == 1
+            && self.restir_di
+            && self.restir.is_some();
         let Some((uniforms, _)) = self.build_uniforms(
             camera,
             background,

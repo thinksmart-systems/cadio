@@ -12,7 +12,20 @@ use super::geometry::{cross, dot, normalize, push_band, push_entity_faces};
 use super::{Vertex, drawn, pack};
 use crate::session::{CaptureStyle, Placement};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+static NEXT_RT_DEFINITION_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Allocate a globally unique monotonic Studio RT geometry definition ID.
+///
+/// Shared by `Session`'s `BodyTemplate` cache and fallback [`RtScene::from_flat`] builders so
+/// rebuilt or preview geometry can never collide with a previously cached BLAS definition.
+pub fn next_rt_definition_id() -> u64 {
+    NEXT_RT_DEFINITION_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Identity 3×4 row-major affine matrix (`[r00,r01,r02,tx, r10,r11,r12,ty, r20,r21,r22,tz]`).
 pub const IDENTITY_3X4: [f32; 12] = [
@@ -57,7 +70,7 @@ impl RtScene {
         let mut instances = Vec::new();
         for (visible, entity) in scene.iter().filter(|e| drawn(e)).enumerate() {
             let def_idx = definitions.len();
-            let def_id = (def_idx as u64).wrapping_add(1);
+            let def_id = next_rt_definition_id();
             definitions.push(RtDefinition {
                 definition_id: def_id,
                 local: Arc::new(entity.clone()),
@@ -81,7 +94,7 @@ impl RtScene {
         let mut instances = Vec::new();
         for (visible, entity) in scene.iter().filter(|e| drawn(e)).enumerate() {
             let def_idx = definitions.len();
-            let def_id = (def_idx as u64).wrapping_add(1);
+            let def_id = next_rt_definition_id();
             definitions.push(RtDefinition {
                 definition_id: def_id,
                 local: Arc::clone(entity),
