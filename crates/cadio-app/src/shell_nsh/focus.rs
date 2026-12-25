@@ -112,59 +112,78 @@ fn step_for_range(min: f64, max: f64, is_integer: bool, unit: &str) -> f64 {
     }
 }
 
+fn collect_declared_focus_parameters(session: &crate::session::Session) -> Vec<FocusParamRow> {
+    let declared = session.declared_params();
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let has_source = session.authored_rust_source().is_some();
+    let mut ranged = Vec::new();
+    let mut unranged = Vec::new();
+    for p in declared {
+        let live_val = session
+            .evaluated_parameters()
+            .get(&p.name)
+            .copied()
+            .or_else(|| {
+                session
+                    .parameters()
+                    .get(&p.name)
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+            })
+            .filter(|v| v.is_finite())
+            .unwrap_or(p.value);
+        let (min, max) = p
+            .range
+            .unwrap_or_else(|| default_param_bounds(&p.unit, live_val));
+        let lock_badge = match &p.ownership {
+            cadio_design::AstOwnership::FormulaLocked { expr, .. } => Some(format!("= {expr}")),
+            cadio_design::AstOwnership::LoopLocked { loop_line, .. } => {
+                Some(format!("loop L{loop_line}"))
+            }
+            _ => None,
+        };
+        let row = FocusParamRow {
+            name: p.name.clone(),
+            value: live_val,
+            min,
+            max,
+            step: step_for_range(min, max, p.is_integer, &p.unit),
+            unit: p.unit.clone(),
+            is_integer: p.is_integer,
+            line: has_source.then_some(p.line),
+            writable: p.ownership.is_writable(),
+            lock_badge,
+        };
+        if p.range.is_some() {
+            ranged.push(row);
+        } else {
+            unranged.push(row);
+        }
+    }
+    ranged.extend(unranged);
+    ranged
+}
+
+/// Primary Focus parameter for the status bar readout.
+///
+/// Strictly selects from declared `#[param]` parameters so internal non-`#[param]`
+/// constants (e.g. `CRANK_THROW`) never leak into the Focus status strip.
+pub(crate) fn primary_focus_parameter(session: &crate::session::Session) -> Option<FocusParamRow> {
+    collect_declared_focus_parameters(session)
+        .into_iter()
+        .next()
+}
+
 /// Collect the Focus `PARAMETERS` drawer rows from the active session.
 ///
 /// Prefers declared `#[param(range = ...)]` constants from Rust DSL source (preserving source
 /// order and lock badges), and falls back to finite numeric document parameters when no declared
 /// `#[param]` constants exist.
 pub(crate) fn collect_focus_parameters(session: &crate::session::Session) -> Vec<FocusParamRow> {
-    let declared = session.declared_params();
+    let declared = collect_declared_focus_parameters(session);
     if !declared.is_empty() {
-        let mut ranged = Vec::new();
-        let mut unranged = Vec::new();
-        for p in declared {
-            let live_val = session
-                .evaluated_parameters()
-                .get(&p.name)
-                .copied()
-                .or_else(|| {
-                    session
-                        .parameters()
-                        .get(&p.name)
-                        .and_then(|s| s.trim().parse::<f64>().ok())
-                })
-                .filter(|v| v.is_finite())
-                .unwrap_or(p.value);
-            let (min, max) = p
-                .range
-                .unwrap_or_else(|| default_param_bounds(&p.unit, live_val));
-            let lock_badge = match &p.ownership {
-                cadio_design::AstOwnership::FormulaLocked { expr, .. } => Some(format!("= {expr}")),
-                cadio_design::AstOwnership::LoopLocked { loop_line, .. } => {
-                    Some(format!("loop L{loop_line}"))
-                }
-                _ => None,
-            };
-            let row = FocusParamRow {
-                name: p.name.clone(),
-                value: live_val,
-                min,
-                max,
-                step: step_for_range(min, max, p.is_integer, &p.unit),
-                unit: p.unit.clone(),
-                is_integer: p.is_integer,
-                line: Some(p.line),
-                writable: p.ownership.is_writable(),
-                lock_badge,
-            };
-            if p.range.is_some() {
-                ranged.push(row);
-            } else {
-                unranged.push(row);
-            }
-        }
-        ranged.extend(unranged);
-        return ranged;
+        return declared;
     }
 
     let mut rows = Vec::new();
@@ -204,8 +223,29 @@ pub(crate) fn collect_focus_parameters(session: &crate::session::Session) -> Vec
     rows
 }
 
-fn source_sync_label(session: &crate::session::Session) -> Option<String> {
+pub(crate) fn source_sync_label(session: &crate::session::Session) -> Option<String> {
     session.authored_rust_source()?;
+    if let Some(path) = session.path() {
+        let path = std::path::Path::new(path);
+        if let Some(name) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            if name.ends_with(".rs") {
+                return Some(name.to_owned());
+            }
+            if let Some(stem) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(format!("{stem}.rs"));
+            }
+        }
+    }
     let raw = super::controls::display_document_name(session);
     let stem = raw.trim();
     let stem = if stem.is_empty() { "design" } else { stem };
@@ -446,6 +486,7 @@ pub(super) fn parameters_drawer(w: Window) -> View {
         .border_color(crate::theme::nsh::border)
         .child(
             text("Parameters")
+                .flex_shrink_0()
                 .text_size(px(t.text_body))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(crate::theme::nsh::foreground),
@@ -455,6 +496,8 @@ pub(super) fn parameters_drawer(w: Window) -> View {
                 .flex()
                 .flex_row()
                 .items_center()
+                .justify_end()
+                .flex_1()
                 .gap(px(6.))
                 .min_w_0()
                 .child(

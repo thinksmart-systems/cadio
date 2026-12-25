@@ -38,7 +38,6 @@ impl Session {
             self.edit_dirty = true;
         } else {
             self.document.authored_rust_source = None;
-            self.document.declared_params.clear();
             self.dirty = true;
             self.revision = self.revision.wrapping_add(1);
         }
@@ -62,7 +61,6 @@ impl Session {
         } else {
             self.document.authored_rust_source = None;
             self.document.ast_bindings = None;
-            self.document.declared_params.clear();
         }
     }
 
@@ -100,7 +98,6 @@ impl Session {
         if clear_authored_source {
             self.document.authored_rust_source = None;
             self.document.ast_bindings = None;
-            self.document.declared_params.clear();
         }
         if self.editing {
             self.edit_dirty = true;

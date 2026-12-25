@@ -73,8 +73,7 @@ pub(super) fn strip(
                         Some(loc) => format!("{count} {noun} selected · {loc}"),
                         None => format!("{count} {noun} selected"),
                     }
-                } else if let Some(first) = super::super::focus::collect_focus_parameters(d).first()
-                {
+                } else if let Some(first) = super::super::focus::primary_focus_parameter(d) {
                     format!("{} {}", first.name, first.format_value(first.value))
                 } else {
                     display_document_name(d)
@@ -330,4 +329,56 @@ pub(super) fn strip(
                     ))
             })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::shell_nsh::focus::{primary_focus_parameter, source_sync_label};
+    use crate::shell_nsh::state::Workbench;
+    use serde_json::json;
+
+    #[test]
+    fn primary_focus_parameter_ignores_internal_consts_and_survives_set_hidden() {
+        let source = r#"use cadio_design::prelude::*;
+
+#[param(range = 0.0..360.0)]
+const crank_deg: f64 = 120.0;
+
+const CRANK_THROW: f64 = 13.0;
+
+pub fn arm() -> Part {
+    Part::new("arm").box_("body", CRANK_THROW.mm(), 4.0.mm(), 2.0.mm(), 2.0.mm())
+}
+"#;
+        let mut wb = Workbench::new();
+        wb.call("doc.apply_rust_dsl", json!({"source": source}))
+            .expect("apply dsl");
+        wb.session_mut()
+            .set_path(Some("/work/examples/radial_5_aircraft_engine.rs".into()));
+        assert_eq!(
+            source_sync_label(wb.session()).as_deref(),
+            Some("radial_5_aircraft_engine.rs")
+        );
+
+        let before = primary_focus_parameter(wb.session()).expect("declared crank_deg");
+        assert_eq!(before.name, "crank_deg");
+        assert_eq!(before.format_value(before.value), "120.0°");
+
+        let body_id = wb.session().features()[0].id.clone();
+        wb.call("doc.set_hidden", json!({"id": body_id, "hidden": true}))
+            .expect("hide feature");
+        let after = primary_focus_parameter(wb.session()).expect("crank_deg survives hide");
+        assert_eq!(after.name, "crank_deg");
+        assert_eq!(after.format_value(after.value), "120.0°");
+
+        // Even when a document has raw non-`#[param]` parameters with no `declared_params`,
+        // `primary_focus_parameter` must never fall back to them.
+        let mut raw = Workbench::new();
+        raw.call(
+            "doc.set_parameter",
+            json!({"name": "CRANK_THROW", "expr": "13.0"}),
+        )
+        .expect("set raw param");
+        assert!(primary_focus_parameter(raw.session()).is_none());
+    }
 }

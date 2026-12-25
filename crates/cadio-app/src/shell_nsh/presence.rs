@@ -1,0 +1,370 @@
+//! Cadio-specific `nsh-ui-sdk` Agent Presence renderer with strict viewport clamping
+//! and uniform Signal Vermilion (`theme::nsh::accent` + `theme::nsh::accent_foreground`) contrast.
+
+use nsh_core::prelude::*;
+use nsh_ui_agent::AgentPresencePhase;
+use nsh_ui_sdk::{
+    AgentCursorBounds, AgentCursorState, AgentPresenceOverlay, AgentPresenceStore,
+    format_cursor_caption,
+};
+
+use super::Shared;
+
+const EDGE_MARGIN_PX: f32 = 8.0;
+const RETICLE_SIZE_PX: f32 = 12.0;
+const BADGE_GAP_PX: f32 = 4.0;
+const BADGE_PAD_X_PX: f32 = 6.0;
+const BADGE_HEIGHT_PX: f32 = 22.0;
+const CHAR_WIDTH_PX: f32 = 6.8;
+const MAX_BADGE_WIDTH_PX: f32 = 320.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct BadgePlacement {
+    pub x: f32,
+    pub y: f32,
+    pub flipped_left: bool,
+    pub max_label_width: f32,
+}
+
+fn estimated_badge_width(caption: &str, viewport_width: f32) -> (f32, f32) {
+    let max_total = (viewport_width - EDGE_MARGIN_PX * 2.0)
+        .clamp(RETICLE_SIZE_PX + BADGE_GAP_PX + 48.0, MAX_BADGE_WIDTH_PX);
+    let max_label = (max_total - RETICLE_SIZE_PX - BADGE_GAP_PX).max(48.0);
+    let raw_label = (caption.chars().count() as f32 * CHAR_WIDTH_PX + BADGE_PAD_X_PX * 2.0).ceil();
+    let label_w = raw_label.clamp(48.0, max_label);
+    (RETICLE_SIZE_PX + BADGE_GAP_PX + label_w, max_label)
+}
+
+/// Clamp a targeted `Agent · ...` callout badge strictly inside `[8px, viewport - 8px]`,
+/// flipping to the left of the target control when it would overflow the right window edge
+/// and above when it would overflow the bottom edge.
+pub(super) fn place_targeted_badge(
+    bounds: AgentCursorBounds,
+    caption: &str,
+    viewport: [f32; 2],
+) -> BadgePlacement {
+    let win_w = if viewport[0].is_finite() && viewport[0] > 0.0 {
+        viewport[0]
+    } else {
+        1440.0
+    };
+    let win_h = if viewport[1].is_finite() && viewport[1] > 0.0 {
+        viewport[1]
+    } else {
+        900.0
+    };
+    let (badge_w, max_label_width) = estimated_badge_width(caption, win_w);
+    let max_x = (win_w - badge_w - EDGE_MARGIN_PX).max(EDGE_MARGIN_PX);
+    let max_y = (win_h - BADGE_HEIGHT_PX - EDGE_MARGIN_PX).max(EDGE_MARGIN_PX);
+
+    let right_x = (bounds.x + bounds.width - 4.0).max(EDGE_MARGIN_PX);
+    let (x, flipped_left) = if right_x + badge_w <= win_w - EDGE_MARGIN_PX {
+        (right_x, false)
+    } else {
+        let left_x = bounds.x - badge_w + 4.0;
+        (left_x.clamp(EDGE_MARGIN_PX, max_x), true)
+    };
+
+    let below_y = bounds.y + bounds.height - 4.0;
+    let y = if below_y + BADGE_HEIGHT_PX <= win_h - EDGE_MARGIN_PX {
+        below_y.max(EDGE_MARGIN_PX)
+    } else {
+        let above_y = bounds.y - BADGE_HEIGHT_PX - 4.0;
+        above_y.clamp(EDGE_MARGIN_PX, max_y)
+    };
+
+    BadgePlacement {
+        x,
+        y,
+        flipped_left,
+        max_label_width,
+    }
+}
+
+fn reticle_marker(ink: fn() -> AdaptiveColor) -> View {
+    view()
+        .w(px(RETICLE_SIZE_PX))
+        .h(px(RETICLE_SIZE_PX))
+        .flex_shrink_0()
+        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .border_color(ink)
+        .rounded(ely_nsh_base::tokens::radius::NONE)
+        .pointer_events(nsh_core::PointerEvents::None)
+        .focusable(false)
+        .child(
+            view()
+                .absolute()
+                .left(px(5.0))
+                .top(px(1.0))
+                .w(px(1.0))
+                .h(px(10.0))
+                .bg(ink)
+                .pointer_events(nsh_core::PointerEvents::None)
+                .focusable(false),
+        )
+        .child(
+            view()
+                .absolute()
+                .left(px(1.0))
+                .top(px(5.0))
+                .w(px(10.0))
+                .h(px(1.0))
+                .bg(ink)
+                .pointer_events(nsh_core::PointerEvents::None)
+                .focusable(false),
+        )
+}
+
+fn render_cursor(
+    cursor: &AgentCursorState,
+    viewport: [f32; 2],
+    fallback_right_inset: f32,
+    text_size: f32,
+) -> View {
+    let opacity = match cursor.phase {
+        AgentPresencePhase::Acting => 1.0,
+        AgentPresencePhase::Hovering => 0.9,
+        AgentPresencePhase::Settled => 0.72,
+        AgentPresencePhase::Idle => 0.0,
+    };
+    let caption = format_cursor_caption(cursor);
+
+    if let Some(bounds) = cursor.bounds {
+        let pad = 2.0_f32;
+        let ring_x = (bounds.x - pad).max(0.0);
+        let ring_y = (bounds.y - pad).max(0.0);
+        let ring_w = (bounds.width + pad * 2.0).max(1.0);
+        let ring_h = (bounds.height + pad * 2.0).max(1.0);
+        let placed = place_targeted_badge(bounds, &caption, viewport);
+
+        let label_pill = view()
+            .bg(crate::theme::nsh::accent)
+            .rounded(ely_nsh_base::tokens::radius::NONE)
+            .px(px(BADGE_PAD_X_PX))
+            .py(px(2.0))
+            .max_w(px(placed.max_label_width))
+            .overflow_hidden()
+            .pointer_events(nsh_core::PointerEvents::None)
+            .focusable(false)
+            .child(
+                text(caption)
+                    .truncate()
+                    .min_w_0()
+                    .text_size(px(text_size))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(crate::theme::nsh::accent_foreground)
+                    .pointer_events(nsh_core::PointerEvents::None),
+            );
+
+        let marker = reticle_marker(crate::theme::nsh::accent);
+        let mut badge = view()
+            .test_id("agent:presence_badge")
+            .absolute()
+            .left(px(placed.x))
+            .top(px(placed.y))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(BADGE_GAP_PX))
+            .opacity(opacity)
+            .pointer_events(nsh_core::PointerEvents::None)
+            .focusable(false);
+        badge = if placed.flipped_left {
+            badge.child(label_pill).child(marker)
+        } else {
+            badge.child(marker).child(label_pill)
+        };
+
+        return view()
+            .absolute()
+            .inset_0()
+            .pointer_events(nsh_core::PointerEvents::None)
+            .focusable(false)
+            .child(
+                view()
+                    .absolute()
+                    .left(px(ring_x))
+                    .top(px(ring_y))
+                    .w(px(ring_w))
+                    .h(px(ring_h))
+                    .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+                    .border_color(crate::theme::nsh::accent)
+                    .bg(crate::theme::nsh::accent().opacity(0.08))
+                    .rounded(ely_nsh_base::tokens::radius::NONE)
+                    .opacity(opacity)
+                    .pointer_events(nsh_core::PointerEvents::None)
+                    .focusable(false),
+            )
+            .child(badge);
+    }
+
+    let win_w = if viewport[0].is_finite() && viewport[0] > 0.0 {
+        viewport[0]
+    } else {
+        1440.0
+    };
+    let right_offset = 12.0 + fallback_right_inset;
+    let max_pill_w = (win_w - right_offset - EDGE_MARGIN_PX * 2.0).max(120.0);
+    view()
+        .absolute()
+        .inset_0()
+        .pointer_events(nsh_core::PointerEvents::None)
+        .focusable(false)
+        .child(
+            view()
+                .test_id("agent:presence_pill")
+                .absolute()
+                .right(px(right_offset))
+                .bottom(px(crate::theme::NATIVE_STATUS_BAR + 120.0))
+                .max_w(px(max_pill_w))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .bg(crate::theme::nsh::accent)
+                .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+                .border_color(crate::theme::nsh::accent)
+                .rounded(ely_nsh_base::tokens::radius::NONE)
+                .px(px(8.0))
+                .py(px(4.0))
+                .opacity(opacity)
+                .pointer_events(nsh_core::PointerEvents::None)
+                .focusable(false)
+                .child(reticle_marker(crate::theme::nsh::accent_foreground))
+                .child(
+                    text(caption)
+                        .truncate()
+                        .min_w_0()
+                        .text_size(px(text_size))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(crate::theme::nsh::accent_foreground)
+                        .pointer_events(nsh_core::PointerEvents::None),
+                ),
+        )
+}
+
+/// Mount the full-window click-through Agent Presence overlay with viewport-clamped
+/// `Agent · ...` callout badges and uniform Cadio Signal Vermilion contrast.
+pub(super) fn overlay(state: Shared, changed: Signal<u64>, presence: AgentPresenceStore) -> View {
+    let overlay_size = signal([0.0_f32; 2]);
+    let presence_right_state = state.clone();
+    let presence_right = computed(move || {
+        changed.get();
+        let wb = presence_right_state.borrow();
+        if wb.focus_parameters_open() || wb.focus_parts_open() || wb.focus_history_open() {
+            super::focus_panels::PANEL_WIDTH + 24.0
+        } else {
+            0.0
+        }
+    });
+    let fallback_state = state;
+    view()
+        .absolute()
+        .inset_0()
+        .pointer_events(nsh_core::PointerEvents::None)
+        .focusable(false)
+        .on_layout(move |b: &Bounds<Points>| {
+            let next = [b.size.width.0, b.size.height.0];
+            if next[0] > 0.0 && next[1] > 0.0 && overlay_size.get_untracked() != next {
+                overlay_size.set(next);
+            }
+        })
+        .child(
+            AgentPresenceOverlay::new(presence)
+                .style(crate::theme::nsh::agent_cursor_style())
+                .render_cursor(move |cursor| {
+                    let measured = overlay_size.get();
+                    let (viewport, text_size) = {
+                        let wb = fallback_state.borrow();
+                        let vp = if measured[0] > 0.0 && measured[1] > 0.0 {
+                            measured
+                        } else {
+                            let v = wb.session().view().viewport();
+                            [
+                                wb.window_width.max(v.width).max(1440.0),
+                                (v.height
+                                    + crate::theme::APP_BAR_HEIGHT
+                                    + crate::theme::NATIVE_STATUS_BAR)
+                                    .max(900.0),
+                            ]
+                        };
+                        (vp, crate::theme::tokens(wb.dark).text_caption)
+                    };
+                    render_cursor(cursor, viewport, presence_right.get(), text_size)
+                }),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targeted_badge_flips_left_and_clamps_inside_right_window_edge() {
+        let viewport = [1440.0, 900.0];
+        // Far-right Theme toggle button (`x = 1404..1432, y = 5..31`).
+        let theme_btn = AgentCursorBounds {
+            x: 1404.0,
+            y: 5.0,
+            width: 28.0,
+            height: 26.0,
+        };
+        let caption = "Agent · press Theme";
+        let placed = place_targeted_badge(theme_btn, caption, viewport);
+        let (badge_w, _) = estimated_badge_width(caption, viewport[0]);
+        assert!(
+            placed.flipped_left,
+            "far-right control must flip badge left"
+        );
+        assert!(
+            placed.x >= EDGE_MARGIN_PX && placed.x + badge_w <= viewport[0] - EDGE_MARGIN_PX + 0.5,
+            "badge must remain strictly inside [8, width-8]: {placed:?} (badge_w={badge_w})"
+        );
+        assert!(placed.y >= EDGE_MARGIN_PX);
+
+        // Right-panel Parts visibility eye icon (`x = 1378..1400, y = 210..232`).
+        let parts_eye = AgentCursorBounds {
+            x: 1378.0,
+            y: 210.0,
+            width: 22.0,
+            height: 22.0,
+        };
+        let eye_caption = "Agent · press Hide part";
+        let placed_eye = place_targeted_badge(parts_eye, eye_caption, viewport);
+        let (eye_w, _) = estimated_badge_width(eye_caption, viewport[0]);
+        assert!(placed_eye.flipped_left);
+        assert!(
+            placed_eye.x >= EDGE_MARGIN_PX
+                && placed_eye.x + eye_w <= viewport[0] - EDGE_MARGIN_PX + 0.5,
+            "Parts eye badge must not clip off right edge: {placed_eye:?}"
+        );
+    }
+
+    #[test]
+    fn targeted_badge_keeps_default_right_placement_when_space_permits_and_flips_above_bottom() {
+        let viewport = [1440.0, 900.0];
+        let mid_btn = AgentCursorBounds {
+            x: 420.0,
+            y: 120.0,
+            width: 64.0,
+            height: 26.0,
+        };
+        let placed = place_targeted_badge(mid_btn, "Agent · press Iso", viewport);
+        assert!(!placed.flipped_left);
+        assert!((placed.x - (mid_btn.x + mid_btn.width - 4.0)).abs() < 0.01);
+
+        // Bottom-right button near status bar flips above target cleanly.
+        let bottom_btn = AgentCursorBounds {
+            x: 1396.0,
+            y: 860.0,
+            width: 26.0,
+            height: 26.0,
+        };
+        let placed_bottom = place_targeted_badge(bottom_btn, "Agent · press Zoom fit", viewport);
+        assert!(placed_bottom.flipped_left);
+        assert!(
+            placed_bottom.y + BADGE_HEIGHT_PX <= viewport[1] - EDGE_MARGIN_PX + 0.5,
+            "bottom-edge badge must stay above window bottom: {placed_bottom:?}"
+        );
+    }
+}

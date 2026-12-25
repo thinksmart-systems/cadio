@@ -214,7 +214,7 @@ impl Workbench {
     }
 
     /// Return the attached `nsh-ui-sdk` [`LiveAgentBridge`], if any.
-    pub(in crate::shell_nsh) fn sdk_bridge(&self) -> Option<LiveAgentBridge> {
+    pub fn sdk_bridge(&self) -> Option<LiveAgentBridge> {
         self.sdk_bridge.clone()
     }
 
@@ -295,7 +295,7 @@ impl Workbench {
 /// Answer one authenticated window-agent request, dropping the [`Workbench`] borrow
 /// around live `nsh-ui-sdk` `snapshot` / `act` execution so semantic control handlers
 /// can safely mutate the workbench on the UI thread.
-pub(in crate::shell_nsh) fn answer_agent_with_sdk(
+pub fn answer_agent_with_sdk(
     ui: &Rc<RefCell<Workbench>>,
     core: &mut AgentCore,
     sdk: Option<&LiveAgentBridge>,

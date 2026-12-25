@@ -621,6 +621,13 @@ impl Session {
             replayed.document.active_configuration = doc.active_configuration;
             replayed.document.evaluated_parameters = eval_params.clone();
             replayed.document.evaluated_bindings = eval_bindings.clone();
+            replayed.document.declared_params = self
+                .document
+                .declared_params
+                .iter()
+                .filter(|p| replayed.document.parameters.contains_key(&p.name))
+                .cloned()
+                .collect();
             replayed.program = doc.program;
             self.replace_with(replayed);
         } else {
@@ -1217,6 +1224,7 @@ impl Session {
         self.checkpoint();
         self.document.parameters.remove(name);
         self.document.evaluated_parameters.remove(name);
+        self.document.declared_params.retain(|p| p.name != name);
         Ok(())
     }
 

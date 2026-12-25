@@ -44,6 +44,7 @@ mod linux;
 mod motion_bar;
 mod native_panel;
 mod parameters;
+mod presence;
 mod print_preview;
 mod review;
 pub mod share;
@@ -96,16 +97,7 @@ pub fn native_workbench(
     alan_bar::mount(state.clone(), agent_core, changed);
     let camera_rev = signal(0_u64);
     let viewport = viewport::viewport(state.clone(), changed, camera_rev);
-    let presence_state = state.clone();
-    let presence_right = computed(move || {
-        changed.get();
-        let wb = presence_state.borrow();
-        if wb.focus_parameters_open() || wb.focus_parts_open() || wb.focus_history_open() {
-            focus_panels::PANEL_WIDTH + 24.
-        } else {
-            0.
-        }
-    });
+    let presence_overlay = presence::overlay(state.clone(), changed, presence);
     view()
         .relative()
         .w_full()
@@ -113,24 +105,7 @@ pub fn native_workbench(
         .child(controls::workbench_with_camera(
             state, changed, camera_rev, viewport,
         ))
-        .child(
-            // Keep the top-left origin aligned with the window for targeted control reticles,
-            // while lifting the bottom edge above the bottom-right zoom stack (and shifting left
-            // of the floating Focus Parameters card when open) so fallback `Agent · <cmd>` pills
-            // never collide with viewport controls.
-            view()
-                .absolute()
-                .top(px(0.))
-                .left(px(0.))
-                .right(move || px(presence_right.get()))
-                .bottom(px(crate::theme::NATIVE_STATUS_BAR + 108.))
-                .pointer_events(nsh_core::PointerEvents::None)
-                .focusable(false)
-                .child(
-                    nsh_ui_sdk::AgentPresenceOverlay::new(presence)
-                        .style(crate::theme::nsh::agent_cursor_style()),
-                ),
-        )
+        .child(presence_overlay)
 }
 
 #[cfg(feature = "nsh")]

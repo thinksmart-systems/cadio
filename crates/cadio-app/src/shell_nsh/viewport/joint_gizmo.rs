@@ -9,6 +9,7 @@
 use cadio_model::mate::{MateDofKind, MateKind};
 use cadio_viewer::{CameraState, Point2, Vec3, Viewport};
 use nsh_core::{PointerEvents, prelude::*};
+use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 
 use super::super::{Shared, state::Workbench};
 use crate::{gpu, manipulator as m, session::CommandError};
@@ -701,28 +702,50 @@ pub(in crate::shell_nsh) fn tag_overlay(
                 },
             );
         }
-        view()
-            .test_id("joint:leader_tag")
-            .absolute()
-            .left(px(geom.tag_pos.x))
-            .top(px(geom.tag_pos.y))
-            .w(px(geom.tag_size[0]))
-            .h(px(geom.tag_size[1]))
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(TAG_PAD_X_PX))
-            .rounded(ely_nsh_base::tokens::radius::NONE)
-            .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-            .border_color(crate::theme::nsh::accent)
-            .bg(crate::theme::nsh::accent)
-            .pointer_events(PointerEvents::None)
-            .child(
-                text(geom.label)
-                    .font_family("monospace")
-                    .text_size(px(text_ui))
-                    .text_color(crate::theme::nsh::accent_foreground),
+        let open_state = stored(state.clone());
+        let label = geom.label;
+        let open_parts = use_button_parts(ButtonPartsConfig::new(
+            "cadio.joint:leader_tag_open",
+            format!("Edit joint value ({label})"),
+            move || {
+                let opened = open_state.with(|s| {
+                    let mut wb = s.borrow_mut();
+                    let target = active_joint(&wb)?;
+                    Some(wb.open_joint_inline(target))
+                });
+                if opened == Some(true) {
+                    changed.update(|n| *n = n.wrapping_add(1));
+                    Ok(())
+                } else {
+                    Err("no active joint".into())
+                }
+            },
+        ));
+        open_parts
+            .bind_trigger_with_presence(
+                view()
+                    .test_id("joint:leader_tag")
+                    .absolute()
+                    .left(px(geom.tag_pos.x))
+                    .top(px(geom.tag_pos.y))
+                    .w(px(geom.tag_size[0]))
+                    .h(px(geom.tag_size[1]))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(TAG_PAD_X_PX))
+                    .rounded(ely_nsh_base::tokens::radius::NONE)
+                    .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+                    .border_color(crate::theme::nsh::accent)
+                    .bg(crate::theme::nsh::accent)
+                    .child(
+                        text(label)
+                            .font_family("monospace")
+                            .text_size(px(text_ui))
+                            .text_color(crate::theme::nsh::accent_foreground),
+                    ),
             )
+            .pointer_events(PointerEvents::None)
     })
 }
 

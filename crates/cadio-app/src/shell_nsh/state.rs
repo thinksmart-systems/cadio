@@ -8,7 +8,7 @@ mod recovery;
 mod refused;
 mod restore;
 mod sdk_agent;
-pub(super) use sdk_agent::answer_agent_with_sdk;
+pub use sdk_agent::answer_agent_with_sdk;
 pub(super) mod studio;
 mod task;
 mod typed;
