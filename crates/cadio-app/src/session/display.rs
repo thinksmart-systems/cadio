@@ -94,23 +94,11 @@ fn display_entity(
                                 band_owners.push(face_index);
                             }
                         }
-                        BandOutcome::NotABand => {
-                            // A curved face is not always a band between two circles: a corner piece
-                            // of a four-edge fillet is bounded by one arc, one straight seam and the
-                            // quartic where two equal-radius cylinders meet. Without this fallback
-                            // those faces were simply absent from the window — an eighteen-face body
-                            // drew twelve of them, and the missing eight were the corners.
-                            push_rings(
-                                body,
-                                face,
-                                &mut faces,
-                                &mut face_axes,
-                                &mut face_normals,
-                                &triangulated,
-                                false,
-                            );
-                        }
-                        BandOutcome::DeferredToTriangulation => {
+                        BandOutcome::NotABand | BandOutcome::DeferredToTriangulation => {
+                            // A curved face is not always a clean circular band (for example, a
+                            // saddle-coped round tube, an obliquely-trimmed cylinder, or a
+                            // multi-arc partial rim): defer to exact kernel triangulation instead
+                            // of a planar fan or XY-projected band.
                             push_rings(
                                 body,
                                 face,

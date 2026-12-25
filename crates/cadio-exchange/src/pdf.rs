@@ -179,32 +179,45 @@ impl ViewExtent {
 
 impl NaturalLayout {
     fn measure(drawing: &EngineeringDrawing, overlay: &DrawingGdtOverlay, unit_to_pt: f64) -> Self {
+        Self::measure_with_weld_scale(drawing, overlay, unit_to_pt, PT_PER_MM)
+    }
+
+    pub(super) fn measure_with_weld_scale(
+        drawing: &EngineeringDrawing,
+        overlay: &DrawingGdtOverlay,
+        unit_to_pt: f64,
+        weld_unit_scale: f64,
+    ) -> Self {
         Self {
             top: measure_view(
                 &drawing.sheet.top,
                 Some(&drawing.top_annotations),
                 Some(&overlay.top),
                 unit_to_pt,
+                weld_unit_scale,
             ),
             front: measure_view(
                 &drawing.sheet.front,
                 Some(&drawing.front_annotations),
                 Some(&overlay.front),
                 unit_to_pt,
+                weld_unit_scale,
             ),
             right: measure_view(
                 &drawing.sheet.right,
                 Some(&drawing.right_annotations),
                 Some(&overlay.right),
                 unit_to_pt,
+                weld_unit_scale,
             ),
-            iso: measure_view(&drawing.sheet.iso, None, None, unit_to_pt),
+            iso: measure_view(&drawing.sheet.iso, None, None, unit_to_pt, weld_unit_scale),
             section: drawing.section.as_ref().map(|sec| {
                 measure_view(
                     sec,
                     drawing.section_annotations.as_ref(),
                     Some(&overlay.section),
                     unit_to_pt,
+                    weld_unit_scale,
                 )
             }),
         }
@@ -216,6 +229,7 @@ fn measure_view(
     annotations: Option<&DrawingAnnotations>,
     gdt: Option<&ViewGdtAnnotations>,
     unit_to_pt: f64,
+    weld_unit_scale: f64,
 ) -> ViewExtent {
     let mut min_x = if proj.is_empty() {
         0.0
@@ -323,7 +337,7 @@ fn measure_view(
         );
     }
     for ws in &gdt_ref.weld_symbols {
-        let (lo, hi) = weld_symbol_bounds(ws, unit_to_pt, PT_PER_MM);
+        let (lo, hi) = weld_symbol_bounds(ws, unit_to_pt, weld_unit_scale);
         include(lo[0], lo[1]);
         include(hi[0], hi[1]);
     }

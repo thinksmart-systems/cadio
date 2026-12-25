@@ -71,21 +71,68 @@ pub(super) fn render_content_stream(
         let mid_w = iso_e.width().max(right_e.width());
         let col2_w = sec_e.width().max(TITLE_BLOCK_W_PT);
         let total_cols_w = left_w + mid_w + col2_w + 2.0 * gap;
-        // Re-clamp col2_w if title block pushes total width past inner area.
-        let (scale_adj, left_w, mid_w, right_col_w) = if total_cols_w > inner_w - 2.0 * pad {
+        // Re-clamp if title block pushes total width past inner area.
+        let scale_adj = if total_cols_w > inner_w - 2.0 * pad {
             let max_views_w = (inner_w - 2.0 * pad - 2.0 * gap - TITLE_BLOCK_W_PT).max(60.0);
-            let s2 = (max_views_w / (left_w + mid_w).max(1.0)).min(1.0);
-            (s2, left_w * s2, mid_w * s2, TITLE_BLOCK_W_PT)
+            (max_views_w / (left_w + mid_w).max(1.0)).min(1.0)
         } else {
-            (1.0, left_w, mid_w, col2_w)
+            1.0
         };
-        let eff_fit = fit * scale_adj;
-        let top_e = natural.top.scaled(eff_fit);
-        let front_e = natural.front.scaled(eff_fit);
-        let right_e = natural.right.scaled(eff_fit);
-        let iso_e = natural.iso.scaled(eff_fit);
-        let sec_e = sec_nat.scaled(eff_fit);
+        let mut eff_fit = fit * scale_adj;
+        // Keep weld symbols at readable paper-space drafting scale (~5.3-7.4 pt text) while
+        // re-measuring fitted view extents so symbols stay strictly inside the page bounds.
+        let weld_scale = PT_PER_MM * eff_fit.clamp(0.72, 1.0);
+        let mut fitted = NaturalLayout::measure_with_weld_scale(
+            drawing,
+            overlay,
+            unit_to_pt * eff_fit,
+            weld_scale,
+        );
+        for _ in 0..2 {
+            let lw = fitted.top.width().max(fitted.front.width());
+            let mw = fitted.iso.width().max(fitted.right.width());
+            let sw = fitted
+                .section
+                .map_or(0.0, ViewExtent::width)
+                .max(TITLE_BLOCK_W_PT);
+            let th = fitted
+                .top
+                .height()
+                .max(fitted.iso.height())
+                .max(fitted.section.map_or(0.0, ViewExtent::height));
+            let bh = fitted
+                .front
+                .height()
+                .max(fitted.right.height())
+                .max(TITLE_BLOCK_H_PT + 10.0);
+            let total_w = lw + mw + sw;
+            let total_h = th + bh;
+            let max_w = (inner_w - 2.0 * pad - 2.0 * gap).max(60.0);
+            let max_h = (inner_h - 2.0 * pad - gap - 22.0).max(60.0);
+            if total_w <= max_w + 1e-3 && total_h <= max_h + 1e-3 {
+                break;
+            }
+            let shrink = (max_w / total_w.max(1.0))
+                .min(max_h / total_h.max(1.0))
+                .min(1.0)
+                * 0.98;
+            eff_fit *= shrink;
+            fitted = NaturalLayout::measure_with_weld_scale(
+                drawing,
+                overlay,
+                unit_to_pt * eff_fit,
+                weld_scale,
+            );
+        }
+        let top_e = fitted.top;
+        let front_e = fitted.front;
+        let right_e = fitted.right;
+        let iso_e = fitted.iso;
+        let sec_e = fitted.section.unwrap_or(sec_nat.scaled(eff_fit));
 
+        let left_w = top_e.width().max(front_e.width());
+        let mid_w = iso_e.width().max(right_e.width());
+        let right_col_w = sec_e.width().max(TITLE_BLOCK_W_PT);
         let top_h = top_e.height().max(iso_e.height()).max(sec_e.height());
         let bot_h = front_e
             .height()
@@ -164,7 +211,7 @@ pub(super) fn render_content_stream(
                 ext,
                 [cx, cy, cw, ch],
                 unit_to_pt * eff_fit,
-                PT_PER_MM * eff_fit,
+                weld_scale,
                 &mut ops,
             );
         }
@@ -178,12 +225,38 @@ pub(super) fn render_content_stream(
         let avail_h = (inner_h - pad - TITLE_BLOCK_H_PT - gap - 36.0).max(60.0);
         let fit_w = avail_w / (left_w_nat + right_w_nat).max(1.0);
         let fit_h = avail_h / (top_h_nat + bot_h_nat).max(1.0);
-        let fit = fit_w.min(fit_h).min(1.0);
+        let mut fit = fit_w.min(fit_h).min(1.0);
 
-        let top_e = natural.top.scaled(fit);
-        let front_e = natural.front.scaled(fit);
-        let right_e = natural.right.scaled(fit);
-        let iso_e = natural.iso.scaled(fit);
+        // Keep weld symbols at readable paper-space drafting scale (~5.3-7.4 pt text) while
+        // re-measuring fitted view extents so symbols stay strictly inside the page bounds.
+        let weld_scale = PT_PER_MM * fit.clamp(0.72, 1.0);
+        let mut fitted =
+            NaturalLayout::measure_with_weld_scale(drawing, overlay, unit_to_pt * fit, weld_scale);
+        for _ in 0..2 {
+            let lw = fitted.top.width().max(fitted.front.width());
+            let rw = fitted.iso.width().max(fitted.right.width());
+            let th = fitted.top.height().max(fitted.iso.height());
+            let bh = fitted.front.height().max(fitted.right.height());
+            if lw + rw <= avail_w + 1e-3 && th + bh <= avail_h + 1e-3 {
+                break;
+            }
+            let shrink = (avail_w / (lw + rw).max(1.0))
+                .min(avail_h / (th + bh).max(1.0))
+                .min(1.0)
+                * 0.98;
+            fit *= shrink;
+            fitted = NaturalLayout::measure_with_weld_scale(
+                drawing,
+                overlay,
+                unit_to_pt * fit,
+                weld_scale,
+            );
+        }
+
+        let top_e = fitted.top;
+        let front_e = fitted.front;
+        let right_e = fitted.right;
+        let iso_e = fitted.iso;
 
         let left_w = top_e.width().max(front_e.width());
         let right_w = iso_e.width().max(right_e.width());
@@ -250,7 +323,7 @@ pub(super) fn render_content_stream(
                 ext,
                 [cx, cy, cw, ch],
                 unit_to_pt * fit,
-                PT_PER_MM * fit,
+                weld_scale,
                 &mut ops,
             );
         }

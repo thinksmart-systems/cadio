@@ -144,12 +144,14 @@ pub fn svg_projection_with_welds(
     unit: Unit,
 ) -> String {
     let scale = mm_per(unit);
+    let proj_span_mm = (proj.bounds_size()[0].max(proj.bounds_size()[1]) * scale).max(20.0);
+    let weld_scale = (proj_span_mm / 180.0).clamp(1.0, 2.8);
     let mut min_x = proj.bounds_min[0] * scale;
     let mut max_x = proj.bounds_max[0] * scale;
     let mut min_y = proj.bounds_min[1] * scale;
     let mut max_y = proj.bounds_max[1] * scale;
     for ws in weld_symbols {
-        let (lo, hi) = weld_symbol_bounds(ws, scale, 1.0);
+        let (lo, hi) = weld_symbol_bounds(ws, scale, weld_scale);
         min_x = min_x.min(lo[0]);
         max_x = max_x.max(hi[0]);
         min_y = min_y.min(lo[1]);
@@ -174,18 +176,19 @@ pub fn svg_projection_with_welds(
     for ws in weld_symbols {
         let anchor = map_pt(ws.anchor[0], ws.anchor[1]);
         let ref_origin = map_pt(ws.ref_origin[0], ws.ref_origin[1]);
-        render_weld_symbol_svg(ws, anchor, ref_origin, 1.0, &mut weld_elems);
+        render_weld_symbol_svg(ws, anchor, ref_origin, weld_scale, &mut weld_elems);
     }
 
     let mut out = svg_header(canvas_w, canvas_h);
     buckets.write_layers(&mut out);
     if !weld_elems.is_empty() {
+        let weld_stroke = format!("{:.2}", 0.24 * weld_scale);
         push_layer(
             &mut out,
             "weld-symbols",
             None,
             "#0F172A",
-            "0.24",
+            &weld_stroke,
             &weld_elems,
         );
     }
@@ -265,12 +268,21 @@ pub fn svg_sheet_with_welds(
     unit: Unit,
 ) -> String {
     let scale = mm_per(unit);
+    let raw_span_mm = (sheet.front.bounds_size()[0]
+        .max(sheet.front.bounds_size()[1])
+        .max(sheet.top.bounds_size()[0])
+        .max(sheet.top.bounds_size()[1])
+        .max(sheet.right.bounds_size()[0])
+        .max(sheet.right.bounds_size()[1])
+        * scale)
+        .max(20.0);
+    let weld_scale = (raw_span_mm / 180.0).clamp(1.0, 2.8);
     let mut front_min_x = sheet.front.bounds_min[0] * scale;
     let mut front_max_x = sheet.front.bounds_max[0] * scale;
     let mut front_min_y = sheet.front.bounds_min[1] * scale;
     let mut front_max_y = sheet.front.bounds_max[1] * scale;
     for ws in front_weld_symbols {
-        let (lo, hi) = weld_symbol_bounds(ws, scale, 1.0);
+        let (lo, hi) = weld_symbol_bounds(ws, scale, weld_scale);
         front_min_x = front_min_x.min(lo[0]);
         front_max_x = front_max_x.max(hi[0]);
         front_min_y = front_min_y.min(lo[1]);
@@ -342,7 +354,7 @@ pub fn svg_sheet_with_welds(
             for ws in front_weld_symbols {
                 let anchor = map_pt(ws.anchor[0], ws.anchor[1]);
                 let ref_origin = map_pt(ws.ref_origin[0], ws.ref_origin[1]);
-                render_weld_symbol_svg(ws, anchor, ref_origin, 1.0, &mut weld_elems);
+                render_weld_symbol_svg(ws, anchor, ref_origin, weld_scale, &mut weld_elems);
             }
         }
         view_labels.push(format!(
@@ -362,12 +374,13 @@ pub fn svg_sheet_with_welds(
 
     buckets.write_layers(&mut out);
     if !weld_elems.is_empty() {
+        let weld_stroke = format!("{:.2}", 0.24 * weld_scale);
         push_layer(
             &mut out,
             "weld-symbols",
             None,
             "#0F172A",
-            "0.24",
+            &weld_stroke,
             &weld_elems,
         );
     }

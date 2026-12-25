@@ -1,8 +1,9 @@
-//! Pure-Rust zero-dependency OPC/ZIP `STORE` container and IEEE 802.3 CRC-32 helpers for 3MF.
+//! Pure-Rust zero-dependency OPC/ZIP (`STORE` + RFC 1951 `DEFLATE`) container and IEEE 802.3 CRC-32 helpers for 3MF.
 
 use std::collections::BTreeMap;
 
 use super::ThreeMfError;
+use super::deflate::{deflate_raw, inflate_raw};
 
 const LOCAL_FILE_HEADER_SIG: u32 = 0x0403_4b50;
 const CENTRAL_DIR_HEADER_SIG: u32 = 0x0201_4b50;
@@ -10,6 +11,8 @@ const EOCD_SIG: u32 = 0x0605_4b50;
 const ZIP_VERSION_NEEDED: u16 = 20;
 const ZIP_FLAG_UTF8: u16 = 1 << 11;
 const ZIP_METHOD_STORE: u16 = 0;
+const ZIP_METHOD_DEFLATE: u16 = 8;
+const ZIP_DEFLATE_MIN_BYTES: usize = 4096;
 const ZIP_DOS_DATE: u16 = 0x5421;
 
 const CRC32_TABLE: [u32; 256] = build_crc32_table();
@@ -46,8 +49,10 @@ pub fn ieee_crc32(bytes: &[u8]) -> u32 {
 
 struct ZipCentralRecord<'a> {
     name: &'a str,
+    method: u16,
     crc32: u32,
-    size: u32,
+    comp_size: u32,
+    uncomp_size: u32,
     local_offset: u32,
 }
 
@@ -60,31 +65,50 @@ pub(super) fn write_zip_store(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, Thre
         let name_len = u16::try_from(name_bytes.len()).map_err(|_| {
             ThreeMfError::InvalidInput(format!("ZIP entry name `{name}` exceeds 65535 bytes"))
         })?;
-        let size = u32::try_from(data.len())
+        let uncomp_size = u32::try_from(data.len())
             .map_err(|_| ThreeMfError::InvalidInput(format!("ZIP entry `{name}` exceeds 4 GiB")))?;
         let local_offset = u32::try_from(out.len())
             .map_err(|_| ThreeMfError::InvalidInput("ZIP archive exceeds 4 GiB".to_owned()))?;
         let crc = ieee_crc32(data);
 
+        let compressed_buf = if data.len() >= ZIP_DEFLATE_MIN_BYTES {
+            let deflated = deflate_raw(data);
+            if deflated.len() < data.len() {
+                Some(deflated)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (method, payload): (u16, &[u8]) = match compressed_buf.as_deref() {
+            Some(buf) => (ZIP_METHOD_DEFLATE, buf),
+            None => (ZIP_METHOD_STORE, data),
+        };
+        let comp_size = u32::try_from(payload.len())
+            .map_err(|_| ThreeMfError::InvalidInput(format!("ZIP entry `{name}` exceeds 4 GiB")))?;
+
         // Local file header (30 bytes + name)
         out.extend_from_slice(&LOCAL_FILE_HEADER_SIG.to_le_bytes());
         out.extend_from_slice(&ZIP_VERSION_NEEDED.to_le_bytes());
         out.extend_from_slice(&ZIP_FLAG_UTF8.to_le_bytes());
-        out.extend_from_slice(&ZIP_METHOD_STORE.to_le_bytes());
+        out.extend_from_slice(&method.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&ZIP_DOS_DATE.to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&comp_size.to_le_bytes());
+        out.extend_from_slice(&uncomp_size.to_le_bytes());
         out.extend_from_slice(&name_len.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(name_bytes);
-        out.extend_from_slice(data);
+        out.extend_from_slice(payload);
 
         central.push(ZipCentralRecord {
             name,
+            method,
             crc32: crc,
-            size,
+            comp_size,
+            uncomp_size,
             local_offset,
         });
     }
@@ -98,12 +122,12 @@ pub(super) fn write_zip_store(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, Thre
         out.extend_from_slice(&ZIP_VERSION_NEEDED.to_le_bytes());
         out.extend_from_slice(&ZIP_VERSION_NEEDED.to_le_bytes());
         out.extend_from_slice(&ZIP_FLAG_UTF8.to_le_bytes());
-        out.extend_from_slice(&ZIP_METHOD_STORE.to_le_bytes());
+        out.extend_from_slice(&rec.method.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&ZIP_DOS_DATE.to_le_bytes());
         out.extend_from_slice(&rec.crc32.to_le_bytes());
-        out.extend_from_slice(&rec.size.to_le_bytes());
-        out.extend_from_slice(&rec.size.to_le_bytes());
+        out.extend_from_slice(&rec.comp_size.to_le_bytes());
+        out.extend_from_slice(&rec.uncomp_size.to_le_bytes());
         out.extend_from_slice(&name_len.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
@@ -257,13 +281,15 @@ pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
                 what: "encrypted ZIP entries are not supported".to_owned(),
             });
         }
-        if method != ZIP_METHOD_STORE {
+        if method != ZIP_METHOD_STORE && method != ZIP_METHOD_DEFLATE {
             return Err(ThreeMfError::Zip {
                 entry: Some(name),
-                what: format!("compression method {method} is unsupported (expected STORE=0)"),
+                what: format!(
+                    "compression method {method} is unsupported (expected STORE=0 or DEFLATE=8)"
+                ),
             });
         }
-        if comp_size != uncomp_size {
+        if method == ZIP_METHOD_STORE && comp_size != uncomp_size {
             return Err(ThreeMfError::Zip {
                 entry: Some(name),
                 what: format!(
@@ -287,26 +313,31 @@ pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
             });
         }
         let local_method = read_u16_le(bytes, local_offset + 8)?;
-        if local_method != ZIP_METHOD_STORE {
-            return Err(ThreeMfError::Zip {
-                entry: Some(name),
-                what: format!("local header compression method {local_method} is not STORE=0"),
-            });
-        }
-        let local_crc = read_u32_le(bytes, local_offset + 14)?;
-        if local_crc != expected_crc {
+        if local_method != method {
             return Err(ThreeMfError::Zip {
                 entry: Some(name),
                 what: format!(
-                    "local CRC-32 0x{local_crc:08x} disagrees with central directory 0x{expected_crc:08x}"
+                    "local header compression method {local_method} disagrees with central directory method {method}"
                 ),
             });
+        }
+        let local_flags = read_u16_le(bytes, local_offset + 6)?;
+        if local_flags & (1 << 3) == 0 {
+            let local_crc = read_u32_le(bytes, local_offset + 14)?;
+            if local_crc != expected_crc {
+                return Err(ThreeMfError::Zip {
+                    entry: Some(name),
+                    what: format!(
+                        "local CRC-32 0x{local_crc:08x} disagrees with central directory 0x{expected_crc:08x}"
+                    ),
+                });
+            }
         }
         let local_name_len = usize::from(read_u16_le(bytes, local_offset + 26)?);
         let local_extra_len = usize::from(read_u16_le(bytes, local_offset + 28)?);
         let data_start = local_offset + 30 + local_name_len + local_extra_len;
         let data_end = data_start
-            .checked_add(uncomp_size)
+            .checked_add(comp_size)
             .ok_or_else(|| ThreeMfError::Zip {
                 entry: Some(name.clone()),
                 what: "entry payload overflows".to_owned(),
@@ -318,8 +349,13 @@ pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
             });
         }
 
-        let payload = &bytes[data_start..data_end];
-        let actual_crc = ieee_crc32(payload);
+        let raw_payload = &bytes[data_start..data_end];
+        let payload = if method == ZIP_METHOD_DEFLATE {
+            inflate_raw(raw_payload, uncomp_size, &name)?
+        } else {
+            raw_payload.to_vec()
+        };
+        let actual_crc = ieee_crc32(&payload);
         if actual_crc != expected_crc {
             return Err(ThreeMfError::Zip {
                 entry: Some(name),
@@ -329,7 +365,7 @@ pub(super) fn read_zip_store(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
             });
         }
 
-        entries.insert(name, payload.to_vec());
+        entries.insert(name, payload);
     }
 
     if cursor != cd_end {

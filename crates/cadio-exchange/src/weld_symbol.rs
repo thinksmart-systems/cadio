@@ -1098,16 +1098,17 @@ mod tests {
         let page_w: f64 = mb_parts.next().unwrap().parse().unwrap();
         let page_h: f64 = mb_parts.next().unwrap().parse().unwrap();
 
-        // Check the scaled font size used for the weld symbol text (`Tf`) is strictly smaller
-        // than the unscaled 2.6 mm * PT_PER_MM (~7.37 pt) font height.
+        // Check the rendered weld symbol text (`Tf`) stays at a readable paper-space drafting
+        // font size (~5.0-7.5 pt) rather than shrinking into unreadable sub-2pt text on large
+        // assemblies, while fitted extents still keep every segment strictly within page bounds.
         let weld_font_pt: f64 = pdf_text
             .lines()
             .find(|l| l.contains("(ISO 2553 \\(corner_fl\\)) Tj"))
             .and_then(|l| l.split("BT /F1 ").nth(1)?.split(" Tf").next()?.parse().ok())
             .expect("weld tail font size");
         assert!(
-            weld_font_pt < 5.0,
-            "fitted weld symbol font size must scale down with fit (< 5.0 pt), got {weld_font_pt}"
+            (4.5..=7.6).contains(&weld_font_pt),
+            "fitted weld symbol font size must stay readable in paper space (4.5..=7.6 pt), got {weld_font_pt}"
         );
 
         // Check all `m` / `l` coordinates in the stream stay within [0, page_w] x [0, page_h].
