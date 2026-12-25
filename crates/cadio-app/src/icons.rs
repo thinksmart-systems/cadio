@@ -1129,6 +1129,7 @@ fn tile_glyph(id: &str, params: &Value) -> CadioIcon {
         ("system.press", _) => CadioIcon::SystemTarget,
         ("system.commands", _) => CadioIcon::CommandTerminal,
         ("observe.document", _) => CadioIcon::InspectDocument,
+        ("observe.review_sheet", _) => CadioIcon::Drawing,
         ("observe.measure", _) => CadioIcon::DimensionLine,
         ("observe.ui", _) => CadioIcon::InspectUi,
         ("observe.handles", _) => CadioIcon::InspectHandles,

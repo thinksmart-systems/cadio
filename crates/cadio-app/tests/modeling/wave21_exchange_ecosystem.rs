@@ -145,6 +145,7 @@ fn wave21_scoped_commands_schemas_and_channel_path_policy() {
         "design.append",
         "design.edit",
         "design.rename",
+        "observe.review_sheet",
         "view.material",
     ]
     .into_iter()
