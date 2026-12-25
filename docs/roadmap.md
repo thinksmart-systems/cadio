@@ -948,12 +948,15 @@ What it deliberately does not do yet (aligned with [product/roadmap.md](product/
   preview (`#396`) all ship (`2026-12-25-deliver-interactive-coediting-loop`,
   `2026-12-25-deliver-simulation-and-web-preview`), **while** **500–2,000+ mid-scale assembly benchmarks** and
   **Windows native desktop + distribution** remain open;
-- **3D sketches, built-in standard parts, sheet metal & full GD&T/PMI**: 2D constrained sketches (`SketchSystem2`),
-  DFM linting, Z-sweep print preview, initial structural weldments, and associative production drawing sheets
-  (including AWS A2.4 / ISO 2553 weld symbols) ship, **while** constrained 3D sketches, a built-in standard-parts
-  library (ISO fasteners, helical threads, gears), Sheet Metal (bend allowances, flat-pattern DXF), Molds/Piping,
-  assembly BOM balloons / break views / full ISO/ASME/GB GD&T/MBD/PMI, and importing existing drawings remain open
-  (DWG remains out of scope in favor of DXF);
+- **3D sketches, advanced sheet metal, molds/piping & full GD&T/PMI**: 2D constrained sketches (`SketchSystem2`),
+  DFM linting, Z-sweep print preview, initial structural weldments, built-in standard parts (`cadio-design::standard`
+  ISO fasteners, exact `cadio_kernel::thread` helical threads, `cadio_kernel::gear` involute spur/helical gears,
+  bearings, extrusions, `#407`), Sheet Metal MVP (flanges, K-factor / bend deduction, corner reliefs, layered
+  flat-pattern DXF R12, `#403`), real-time `wgpu` Zebra stripes & `SurfaceEval` Curvature Comb diagnostics (`#405`),
+  and associative production drawing sheets (including AWS A2.4 / ISO 2553 weld symbols, associative BOM balloons, and
+  orthographic break views, `#408`) ship (`2026-12-25-deliver-wave2-engineering-workbenches`), **while** constrained
+  3D sketches, advanced Sheet Metal (hems, jogs, lofted bends, forming tools), Molds/Piping, full ISO/ASME/GB
+  GD&T/MBD/PMI, and importing existing drawings remain open (DWG remains out of scope in favor of DXF);
 - **choosing a document by clicking through folders**: the pane lists what has already been
   opened, filtered by typing, and offers a typed path for anything else (ADR 0012);
 - **boolean verification**: numerical correctness is gated by closed forms, closure,
