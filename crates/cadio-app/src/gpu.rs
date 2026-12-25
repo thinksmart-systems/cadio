@@ -20,6 +20,7 @@
 //! look faceted; that is its geometry, and the CPU path drew it the same way.
 
 pub mod bvh;
+mod curvature_comb;
 mod environment;
 mod geometry;
 pub mod ghost_preview;
@@ -42,6 +43,7 @@ mod stress_heatmap;
 mod studio;
 mod transmission;
 mod upload;
+mod zebra;
 
 use crate::session::Capture;
 pub use ghost_preview::{GhostDeltaKind, GhostPreviewEntry};
@@ -320,6 +322,8 @@ pub struct Renderer {
     ghost_edges: wgpu::RenderPipeline,
     ghost_preview: wgpu::RenderPipeline,
     stress_heatmap: wgpu::RenderPipeline,
+    curvature_comb: wgpu::RenderPipeline,
+    zebra: zebra::ZebraPass,
     edges: wgpu::RenderPipeline,
     highlight_faces: wgpu::RenderPipeline,
     highlight_lines: wgpu::RenderPipeline,
@@ -351,6 +355,7 @@ pub struct Renderer {
     gizmos: std::cell::RefCell<GizmoBuffers>,
     ghost_preview_buf: std::cell::RefCell<ghost_preview::GhostPreviewBuffers>,
     stress_heatmap_buf: std::cell::RefCell<stress_heatmap::StressHeatmapBuffers>,
+    curvature_comb_buf: std::cell::RefCell<curvature_comb::CurvatureCombBuffers>,
     section_cap_buffer: wgpu::Buffer,
     pick_cache: std::cell::RefCell<Option<PickCache>>,
     pick_readback: std::cell::RefCell<Option<wgpu::Buffer>>,

@@ -61,6 +61,9 @@ impl Renderer {
         let v = camera.view_from(cadio_viewer::Vec3::ZERO);
         let w = f32::from(camera.projection() == cadio_viewer::Projection::Perspective);
         self.camera_eye.set([v.x, v.y, v.z, w]);
+        let (_, right, up) = camera.basis();
+        self.zebra
+            .set_camera_basis([right.x, right.y, right.z], [up.x, up.y, up.z]);
     }
 
     /// Enable or disable the soft ground contact shadow under the scene (defaults to `false`).
@@ -559,13 +562,17 @@ impl Renderer {
         let faces = self.faces.get();
         let edges_on = self.edges_on.get();
         let section_active = self.section_active();
+        let zebra_active = self.zebra.enabled();
+        if zebra_active {
+            self.zebra.write_uniforms(&self.queue);
+        }
 
         let mut opaque_ranges: Vec<EntityMeshRange> = Vec::new();
         let mut transmissive_ranges: Vec<EntityMeshRange> = Vec::new();
         if mesh.count > 0 && !ghost && faces {
             let pbr = self.pbr.borrow();
             for &range in &mesh.entity_ranges {
-                if pbr.is_entity_transmissive(range.visible + 1) {
+                if !zebra_active && pbr.is_entity_transmissive(range.visible + 1) {
                     transmissive_ranges.push(range);
                 } else {
                     opaque_ranges.push(range);
@@ -690,8 +697,13 @@ impl Renderer {
             }
             if mesh.count > 0 && !ghost && faces {
                 if section_active {
-                    pass.set_pipeline(&self.surface_section);
-                    pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
+                    if zebra_active {
+                        self.zebra
+                            .bind_for_draw(&mut pass, &self.bind_group.borrow(), true);
+                    } else {
+                        pass.set_pipeline(&self.surface_section);
+                        pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
+                    }
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.draw(0..mesh.count, 0..1);
 
@@ -722,8 +734,13 @@ impl Renderer {
                         }
                     }
                 } else {
-                    pass.set_pipeline(&self.surface);
-                    pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
+                    if zebra_active {
+                        self.zebra
+                            .bind_for_draw(&mut pass, &self.bind_group.borrow(), false);
+                    } else {
+                        pass.set_pipeline(&self.surface);
+                        pass.set_bind_group(0, &*self.bind_group.borrow(), &[]);
+                    }
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.draw(0..mesh.count, 0..1);
                 }
@@ -774,6 +791,7 @@ impl Renderer {
             {
                 let bg = self.bind_group.borrow();
                 self.draw_stress_heatmap(&mut pass, &bg);
+                self.draw_curvature_comb(&mut pass, &bg);
                 self.draw_ghost_preview(&mut pass, &bg);
             }
             let gizmos = self.gizmos.borrow();
@@ -1109,6 +1127,7 @@ impl Renderer {
                 pass.draw(0..mesh.edge_count, 0..1);
             }
             self.draw_stress_heatmap(&mut pass, &bg);
+            self.draw_curvature_comb(&mut pass, &bg);
             self.draw_ghost_preview(&mut pass, &bg);
             let gizmos = self.gizmos.borrow();
             if gizmos.solid_count > 0

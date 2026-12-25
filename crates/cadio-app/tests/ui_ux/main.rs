@@ -75,3 +75,6 @@ mod native_print_preview;
 
 #[cfg(feature = "nsh-workbench")]
 mod native_stress_heatmap;
+
+#[cfg(feature = "nsh-workbench")]
+mod surface_diagnostics;
