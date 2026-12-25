@@ -431,6 +431,7 @@ pub(super) fn assemble_cells(
         });
     }
     normalize_tolerances(&mut body);
+    check_non_manifold_pinch_vertex(&body)?;
     crate::solid_boundary::assign_cavities(&mut body, &mut builder)?;
     let mut journal = builder.take_journal().unwrap_or_default();
     record_face_lineage(
@@ -1308,4 +1309,158 @@ pub(super) fn orient_loops(body: &mut Body, probes: &BTreeMap<EntityId, Point3>)
             coedge.sense = coedge.sense.flipped();
         }
     }
+}
+
+/// Refuse an assembled shell that self-pinches at a single non-manifold vertex.
+///
+/// When a cutting boundary meets a face rim tangentially at a single point (for example, an
+/// eccentric cylinder cutting a tapered cone while kissing its base rim at one point), a face loop
+/// visits that vertex twice and the vertex link either splits into multiple disjoint surface fans
+/// (`umbrellas > 1`, dropping `V - E + F - L` by one per extra fan) or braids two distinct faces
+/// in an alternating `A, B, A, B` cycle around the vertex (violating disk embeddability and
+/// preventing closed tessellation). Only edge-manifold shells are checked here so edge-use
+/// diagnostics are never masked, and valid tangent-disk neighborhoods where a single face wraps a
+/// coplanar island without alternating (`A, B, A, C, D`) are preserved.
+fn check_non_manifold_pinch_vertex(body: &Body) -> Result<(), KernelError> {
+    for shell in &body.shells {
+        let mut uses: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
+        for face in &shell.faces {
+            for loop_ in &face.loops {
+                for coedge in &loop_.coedges {
+                    let entry = uses.entry(coedge.edge.value()).or_default();
+                    match coedge.sense {
+                        Sense::Forward => entry.0 += 1,
+                        Sense::Reversed => entry.1 += 1,
+                    }
+                }
+            }
+        }
+        if uses.values().any(|&(fwd, rev)| fwd != 1 || rev != 1) {
+            continue;
+        }
+        type EndKey = (u64, bool);
+        let mut corners_by_vertex: BTreeMap<u64, Vec<(EndKey, EndKey, u64)>> = BTreeMap::new();
+        let mut repeated_in_loop: BTreeSet<u64> = BTreeSet::new();
+        for face in &shell.faces {
+            let face_id = face.id.value();
+            for loop_ in &face.loops {
+                let count = loop_.coedges.len();
+                if count == 0 {
+                    continue;
+                }
+                let mut seen: BTreeSet<u64> = BTreeSet::new();
+                for index in 0..count {
+                    let prev = &loop_.coedges[index];
+                    let next = &loop_.coedges[(index + 1) % count];
+                    let (Some(prev_edge), Some(next_edge)) =
+                        (body.edge(prev.edge), body.edge(next.edge))
+                    else {
+                        continue;
+                    };
+                    let (arrive_v, arrive_end) = match prev.sense {
+                        Sense::Forward => {
+                            (prev_edge.vertices[1].value(), (prev.edge.value(), true))
+                        }
+                        Sense::Reversed => {
+                            (prev_edge.vertices[0].value(), (prev.edge.value(), false))
+                        }
+                    };
+                    let (depart_v, depart_end) = match next.sense {
+                        Sense::Forward => {
+                            (next_edge.vertices[0].value(), (next.edge.value(), false))
+                        }
+                        Sense::Reversed => {
+                            (next_edge.vertices[1].value(), (next.edge.value(), true))
+                        }
+                    };
+                    if arrive_v != depart_v {
+                        continue;
+                    }
+                    if !seen.insert(arrive_v) {
+                        repeated_in_loop.insert(arrive_v);
+                    }
+                    corners_by_vertex
+                        .entry(arrive_v)
+                        .or_default()
+                        .push((arrive_end, depart_end, face_id));
+                }
+            }
+        }
+        for vertex_id in repeated_in_loop {
+            let Some(corners) = corners_by_vertex.get(&vertex_id) else {
+                continue;
+            };
+            let mut incident: BTreeMap<EndKey, Vec<usize>> = BTreeMap::new();
+            for (ci, &(a, b, _)) in corners.iter().enumerate() {
+                incident.entry(a).or_default().push(ci);
+                if b != a {
+                    incident.entry(b).or_default().push(ci);
+                }
+            }
+            let mut used = vec![false; corners.len()];
+            let mut umbrellas = 0usize;
+            let mut braided = false;
+            for start_corner in 0..corners.len() {
+                if used[start_corner] {
+                    continue;
+                }
+                umbrellas += 1;
+                let mut face_cycle = Vec::new();
+                let mut current_corner = start_corner;
+                let mut current_end = corners[start_corner].1;
+                loop {
+                    used[current_corner] = true;
+                    face_cycle.push(corners[current_corner].2);
+                    let next_corner = incident
+                        .get(&current_end)
+                        .and_then(|list| list.iter().copied().find(|&ci| !used[ci]));
+                    let Some(next_ci) = next_corner else {
+                        break;
+                    };
+                    let (a, b, _) = corners[next_ci];
+                    current_end = if a == current_end { b } else { a };
+                    current_corner = next_ci;
+                }
+                if has_alternating_faces(&face_cycle) {
+                    braided = true;
+                }
+            }
+            if umbrellas > 1 || braided {
+                let location = body
+                    .vertex(EntityId::new(vertex_id))
+                    .map(|v| format!("({:.4}, {:.4}, {:.4})", v.point.x, v.point.y, v.point.z))
+                    .unwrap_or_else(|| format!("vertex {vertex_id}"));
+                return Err(KernelError::unsupported(
+                    Capability::Boolean(BooleanOperation::Removal),
+                    format!(
+                        "tangent contact leaves a non-manifold pinch vertex at {location} \
+                         ({umbrellas} surface fan(s) pinched at a single point)"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether two distinct faces alternate `A, B, A, B` in the cyclic wheel around a vertex,
+/// proving the vertex star cannot embed in a manifold disk without self-intersection.
+fn has_alternating_faces(cycle: &[u64]) -> bool {
+    let n = cycle.len();
+    for i in 0..n {
+        for j in i + 1..n {
+            if cycle[j] == cycle[i] {
+                continue;
+            }
+            for k in j + 1..n {
+                if cycle[k] != cycle[i] {
+                    continue;
+                }
+                if cycle[k + 1..n].contains(&cycle[j]) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }

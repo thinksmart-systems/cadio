@@ -21,6 +21,35 @@ pub(super) fn prepare_pair(
         // The UV box can belong to the opposite plane frame on an imported face.
         // In that case the trims, not the stale bounds, determine the new box.
         for face in body.shells.iter_mut().flat_map(|shell| &mut shell.faces) {
+            if let Some(mut domain) = face.domain
+                && let Some(surface) = body.surfaces.get(face.surface.0)
+            {
+                let (period_u, period_v) = surface.period();
+                let mut shifted = false;
+                if let Some(period) = period_u
+                    && period.is_finite()
+                    && period > 0.0
+                    && domain.u0.abs() > 2.0 * period
+                {
+                    let shift = (domain.u0 / period).floor() * period;
+                    domain.u0 -= shift;
+                    domain.u1 -= shift;
+                    shifted = true;
+                }
+                if let Some(period) = period_v
+                    && period.is_finite()
+                    && period > 0.0
+                    && domain.v0.abs() > 2.0 * period
+                {
+                    let shift = (domain.v0 / period).floor() * period;
+                    domain.v0 -= shift;
+                    domain.v1 -= shift;
+                    shifted = true;
+                }
+                if shifted {
+                    face.domain = Some(domain);
+                }
+            }
             if let Some(domain) = face.domain
                 && matches!(
                     body.surfaces.get(face.surface.0),
@@ -454,6 +483,9 @@ pub(super) fn face_domain(body: &Body, face: &Face, tolerance: Tolerance) -> Opt
         return Some(bounds);
     }
     let surface = body.surface(face.surface)?;
+    if let Some(bounds) = closed_singly_periodic_bounds(body, face, surface, tolerance) {
+        return Some(bounds);
+    }
     let mut low = Point2::new(f64::INFINITY, f64::INFINITY);
     let mut high = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut directed_u = 0.0;
@@ -547,6 +579,98 @@ pub(super) fn face_domain(body: &Body, face: &Face, tolerance: Tolerance) -> Opt
         && (v1 - v0).abs() < period.abs() * 0.75
     {
         v1 = v0 + period.abs();
+    }
+    Some(Domain::new(u0, u1, v0, v1))
+}
+
+/// Tight unwrapped parameter bounds for a singly-periodic (`Cylinder` or `Cone`) face whose single
+/// outer loop is closed (zero net winding in `u`).
+///
+/// Partial cylindrical or conical patches (such as 90° fillet blends and corner patches) occupy
+/// strictly less than a full turn in `u`. Expanding them to a full `2π` period would cause surface
+/// intersection to march across the absent remainder of the cylinder and imprint phantom curves
+/// onto the opposing operand.
+fn closed_singly_periodic_bounds(
+    body: &Body,
+    face: &Face,
+    surface: &SurfaceDef,
+    tolerance: Tolerance,
+) -> Option<Domain> {
+    if !matches!(
+        surface,
+        SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }
+    ) {
+        return None;
+    }
+    let (Some(period), None) = surface.period() else {
+        return None;
+    };
+    if !(period.is_finite() && period > 0.0) {
+        return None;
+    }
+    let mut outers = face.loops.iter().filter(|loop_| !loop_.internal);
+    let outer = outers.next()?;
+    if outers.next().is_some() || outer.coedges.is_empty() {
+        return None;
+    }
+    let ordered = chain_coedges(body, &outer.coedges);
+    let mut uv: Vec<Point2> = Vec::new();
+    let mut previous_u: Option<f64> = None;
+    const STEPS: usize = 16;
+    for coedge in &ordered {
+        let pcurve = coedge
+            .pcurve
+            .clone()
+            .or_else(|| pcurve::for_coedge(body, face.surface, coedge.edge))?;
+        let forward = coedge.sense == Sense::Forward;
+        for step in 0..=STEPS {
+            let frac = step as f64 / STEPS as f64;
+            let t = if forward { frac } else { 1.0 - frac };
+            let mut pt = pcurve.point_at(t);
+            if let Some(last_u) = previous_u {
+                pt.x += ((last_u - pt.x) / period).round() * period;
+            }
+            previous_u = Some(pt.x);
+            if uv
+                .last()
+                .is_none_or(|last| (last.x - pt.x).abs() > 1e-12 || (last.y - pt.y).abs() > 1e-12)
+            {
+                uv.push(pt);
+            }
+        }
+    }
+    if uv.len() < 3 {
+        return None;
+    }
+    let first = uv[0];
+    let last = *uv.last()?;
+    let mut u0 = first.x;
+    let mut u1 = first.x;
+    let mut v0 = first.y;
+    let mut v1 = first.y;
+    let mut area2 = 0.0;
+    for pair in uv.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        u0 = u0.min(b.x);
+        u1 = u1.max(b.x);
+        v0 = v0.min(b.y);
+        v1 = v1.max(b.y);
+        area2 += (a.x - first.x) * (b.y - first.y) - (a.y - first.y) * (b.x - first.x);
+    }
+    let du = u1 - u0;
+    let dv = v1 - v0;
+    if !(du > tolerance.angular() && dv > tolerance.linear()) {
+        return None;
+    }
+    if du > period + tolerance.angular() {
+        return None;
+    }
+    let v_close_tol = (tolerance.linear() * 100.0).max(dv * 1e-3);
+    if (last.x - first.x).abs() > period * 0.25 || (last.y - first.y).abs() > v_close_tol {
+        return None;
+    }
+    if area2.abs() <= 1e-12 * du * dv {
+        return None;
     }
     Some(Domain::new(u0, u1, v0, v1))
 }

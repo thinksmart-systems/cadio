@@ -165,12 +165,11 @@ fn a_bored_plate_states_the_rims_of_its_bore() {
     assert_eq!(validate(&body), Ok(()));
 }
 
-/// The four-edge fillet: blend faces on cylinders, corner pieces on spheres, and planes beside them.
+/// The four-edge fillet: blend faces on cylinders, corner pieces on cylinders meeting along
+/// `CurveDef::CylinderSeam` quartics, and planes beside them.
 ///
-/// Its blend rims are the quartic where a blend's cylinder meets a corner's sphere. That curve's image in
-/// either surface's own parameters is not a line, an arc, an ellipse or a spline, so this build states no
-/// pcurve for it — `None`, not a chord dressed as one (docs/adr/0037). Every rim it *can* state is judged,
-/// and a rim it cannot must be that quartic: an ordinary rim that goes unstated is a defect.
+/// Every rim — including all eight `CylinderSeam` corner coedges — states a verified pcurve that
+/// agrees with its 3D edge curve on its carrying surface (docs/adr/0037).
 #[test]
 fn a_four_edge_fillet_states_every_rim_it_can_describe() {
     let body = four_edge_body(20.0, 10.0, 10.0, 2.0).expect("a filleted body");
@@ -181,28 +180,28 @@ fn a_four_edge_fillet_states_every_rim_it_can_describe() {
         for coedge in face.loops.iter().flat_map(|loop_| &loop_.coedges) {
             let edge = body.edge(coedge.edge).expect("an edge");
             let curve = body.curve(edge.curve).expect("a curve");
-            match &coedge.pcurve {
-                Some(pcurve) => {
-                    assert!(
-                        pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear()),
-                        "edge {}: {pcurve:?} is not its curve on {surface:?}",
-                        edge.id.value()
-                    );
-                    stated += 1;
-                }
-                None => {
-                    assert!(
-                        matches!(curve, cadio_model::CurveDef::CylinderSeam { .. }),
-                        "edge {} is a {curve:?} on {surface:?} and states no pcurve",
-                        edge.id.value()
-                    );
-                    seam += 1;
-                }
+            let pcurve = coedge.pcurve.as_ref().unwrap_or_else(|| {
+                panic!(
+                    "edge {} ({curve:?}) on {surface:?} states no pcurve",
+                    edge.id.value()
+                )
+            });
+            assert!(
+                pcurve::agrees(surface, curve, pcurve, edge.tolerance.linear()),
+                "edge {}: {pcurve:?} is not its curve on {surface:?}",
+                edge.id.value()
+            );
+            stated += 1;
+            if matches!(curve, cadio_model::CurveDef::CylinderSeam { .. }) {
+                seam += 1;
             }
         }
     }
     assert!(stated > 0, "the fillet states no pcurve at all");
-    assert_eq!(seam, 8, "the eight blend-to-corner rims are the quartics");
+    assert_eq!(
+        seam, 8,
+        "all eight blend-to-corner quartic seams state pcurves"
+    );
     assert_eq!(validate(&body), Ok(()));
 }
 
