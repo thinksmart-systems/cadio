@@ -425,19 +425,8 @@ pub(super) fn prepare_closed_export_scene(
         let object_index = if let Some(&idx) = object_indices.get(&key) {
             idx
         } else {
-            let mesh = {
-                let candidate = cadio_kernel::tessellate(&target.body, tol)
-                    .map_err(|error| CommandError::Refused(error.to_string()))?;
-                if !candidate.is_empty()
-                    && cadio_kernel::is_closed(&candidate)
-                    && cadio_kernel::mesh_volume(&candidate) > 0.0
-                {
-                    candidate
-                } else {
-                    cadio_kernel::tessellate(&target.body, cadio_model::Tolerance::default())
-                        .map_err(|error| CommandError::Refused(error.to_string()))?
-                }
-            };
+            let mesh = cadio_kernel::tessellate(&target.body, tol)
+                .map_err(|error| CommandError::Refused(error.to_string()))?;
             if mesh.is_empty() || !cadio_kernel::is_closed(&mesh) {
                 return Err(CommandError::Refused(format!(
                     "`{}` mesh is not closed",
@@ -480,13 +469,7 @@ fn run_export_3mf(
     ctx: &mut CallCtx<'_>,
     params: Export3mfParams,
 ) -> Result<Export3mfResult, CommandError> {
-    // 0.02 mm manufacturing chordal tolerance (20 microns — 5x finer than SLA and 10x finer than
-    // FDM) converted into document units so curved/coped assemblies do not explode into hundreds
-    // of thousands of sub-micron triangles while remaining watertight and dimensionally exact.
-    let chord_linear = (0.02 / ctx.session.unit().millimetres_per_unit()).clamp(1.0e-6, 0.02);
-    let tol = cadio_model::Tolerance::default()
-        .with_linear(chord_linear)
-        .unwrap_or_default();
+    let tol = cadio_model::Tolerance::default();
     let scene = prepare_closed_export_scene(ctx, params.id.as_deref(), tol)?;
     let path = resolve_export_path(ctx, params.path, "3mf")?;
 
