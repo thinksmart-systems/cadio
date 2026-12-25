@@ -230,20 +230,19 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
             ))
             .child(switcher_action_row(
                 w,
+                "switcher:import_step",
+                "Import STEP…",
+                "ui.task",
+                json!({"command": "doc.import_step"}),
+            ))
+            .child(switcher_action_row(
+                w,
                 "appbar:save",
                 "Save",
                 "doc.save",
                 json!({}),
             ));
-        if focus_mode {
-            actions = actions.child(switcher_action_row(
-                w,
-                "switcher:import_step",
-                "Import STEP…",
-                "ui.task",
-                json!({"command": "doc.import_step"}),
-            ));
-        } else {
+        if !focus_mode {
             actions = actions.child(
                 ribbon::menu_button(
                     w,
@@ -300,8 +299,10 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
         } else {
             38.0 + paths.len() as f32 * 26.0
         };
-        let card_h = (30.0 + tabs.len() as f32 * 26.0 + 38.0 + 5.0 * 28.0 + recent_h + 16.0)
-            .clamp(180.0, 380.0);
+        let action_rows = if focus_mode { 5.0 } else { 6.0 };
+        let card_h =
+            (30.0 + tabs.len() as f32 * 26.0 + 38.0 + action_rows * 28.0 + recent_h + 16.0)
+                .clamp(180.0, 380.0);
         let card = popover.bind_content(
             col()
                 .absolute()

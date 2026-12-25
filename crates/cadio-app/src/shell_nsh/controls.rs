@@ -1293,6 +1293,7 @@ pub(super) fn workbench_with_camera(
                                 .child(super::hud::compass(w))
                                 .child(super::adaptive_rail::rail(w))
                                 .child(super::adaptive_rail::measurement_strip(w))
+                                .child(super::focus_create::empty_doc_starter(w))
                                 .child(super::motion_bar::overlay(w))
                                 .child(super::print_preview::overlay(w))
                                 .child(super::stress_heatmap::overlay(w))
@@ -1467,6 +1468,7 @@ pub(super) fn workbench_with_camera(
         }))
         .child(ribbon::menu_overlay(w))
         .child(super::share::popover_overlay(w))
+        .child(super::focus_create::popover_overlay(w))
 }
 
 mod documents;

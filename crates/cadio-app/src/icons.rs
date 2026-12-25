@@ -1212,6 +1212,7 @@ pub(crate) enum FocusIcon {
     ViewTop,
     ViewFront,
     ViewFit,
+    Plus,
     ZoomPlus,
     ZoomMinus,
     Explode,
@@ -1274,6 +1275,9 @@ impl FocusIcon {
             }
             Self::ViewFit => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.25 5.25 L2.25 2.25 L5.25 2.25"/><path d="M10.75 2.25 L13.75 2.25 L13.75 5.25"/><path d="M2.25 10.75 L2.25 13.75 L5.25 13.75"/><path d="M10.75 13.75 L13.75 13.75 L13.75 10.75"/><path d="M8 6.25 L9.75 8 L8 9.75 L6.25 8 Z"/></g></svg>"#
+            }
+            Self::Plus => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="square" stroke-linejoin="miter"><g><line x1="8" y1="3.25" x2="8" y2="12.75"/><line x1="3.25" y1="8" x2="12.75" y2="8"/></g></svg>"#
             }
             Self::ZoomPlus => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><line x1="8" y1="3.5" x2="8" y2="12.5"/><line x1="3.5" y1="8" x2="12.5" y2="8"/></g></svg>"#

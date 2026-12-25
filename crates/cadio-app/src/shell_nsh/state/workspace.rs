@@ -23,6 +23,7 @@ impl Workbench {
         self.ribbon_menu = None;
         self.share_open = false;
         self.palette = false;
+        self.focus_create = false;
         if self.workspace.focus {
             self.switcher = false;
             self.workspace.focus_parameters = false;
@@ -61,6 +62,9 @@ impl Workbench {
         } else if self.switcher {
             self.switcher = false;
             Some("switcher")
+        } else if self.workspace.focus && self.focus_create {
+            self.focus_create = false;
+            Some("focus_create")
         } else if self.picker {
             self.picker = false;
             Some("picker")
@@ -197,6 +201,16 @@ impl Workbench {
     /// Whether the Focus-mode `History` floating card is currently expanded.
     pub fn focus_history_open(&self) -> bool {
         self.workspace.focus && self.workspace.focus_history
+    }
+
+    /// Whether the Focus-mode `+` Create popover is currently expanded.
+    pub fn focus_create_open(&self) -> bool {
+        self.workspace.focus
+            && self.focus_create
+            && !self.start
+            && !self.sketch_open()
+            && !self.drawing().is_open()
+            && self.session().view().selection().picks().is_empty()
     }
 
     /// Whether the Swiss Canvas-Native Agent Bar is explicitly expanded (`⌘I` / click).
@@ -347,6 +361,22 @@ impl Workbench {
             "workspace:pro" => {
                 self.start = false;
                 ws.focus = false;
+                self.focus_create = false;
+            }
+            "focus:create_trigger" => {
+                self.start = false;
+                let can_open = self.session().view().selection().picks().is_empty();
+                let will_open = can_open
+                    && if self.workspace.focus {
+                        !self.focus_create
+                    } else {
+                        true
+                    };
+                if will_open {
+                    self.close_focus_popovers();
+                }
+                self.workspace.focus = true;
+                self.focus_create = will_open;
             }
             "workspace:parameters" | "focus:parameters:close" => {
                 self.start = false;

@@ -74,6 +74,7 @@ pub struct Workbench {
     pub(super) ribbon: String,
     pub(super) ribbon_menu: Option<crate::ribbon::RibbonMenu>,
     pub(super) share_open: bool,
+    pub(super) focus_create: bool,
     pub(super) menu: Option<super::inspector::Menu>,
     pub(super) dock_split: bool,
     pub(super) metrics_collapsed: bool,
@@ -148,6 +149,7 @@ impl Workbench {
             ribbon: "Model".into(),
             ribbon_menu: None,
             share_open: false,
+            focus_create: false,
             menu: None,
             dock_split: false,
             metrics_collapsed: false,
@@ -543,6 +545,7 @@ impl Workbench {
     pub(super) fn dismiss(&mut self) {
         self.ribbon_menu = None;
         self.share_open = false;
+        self.focus_create = false;
         if self.tabs.get(self.active).is_some() {
             self.cancel_gizmo();
         }
@@ -1423,6 +1426,9 @@ impl Workbench {
         {
             if matches!(id, "select.face" | "select.at") {
                 self.typed_pick(policy)?;
+            }
+            if !self.session().view().selection().picks().is_empty() {
+                self.focus_create = false;
             }
             self.sync_gizmo_selection();
             self.sync_typed_selection(policy)?;
