@@ -4,6 +4,7 @@
     reason = "integration test fixtures fail fast"
 )]
 
+mod coupled_mates;
 mod definition;
 mod design_pane;
 mod design_project;

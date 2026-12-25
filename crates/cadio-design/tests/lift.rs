@@ -159,6 +159,7 @@ fn lifts_complete_typed_document_with_links_and_scaffolds_project() {
             quantity: 2,
             unit: None,
             grounded: false,
+            flexible: false,
         })
         .expect("json"),
     ));
@@ -976,6 +977,7 @@ fn lifts_bound_mate_parameter_into_assembly_let_decl() {
             quantity: 1,
             unit: None,
             grounded: false,
+            flexible: false,
         })
         .unwrap(),
     ));
@@ -994,6 +996,7 @@ fn lifts_bound_mate_parameter_into_assembly_let_decl() {
             quantity: 1,
             unit: None,
             grounded: false,
+            flexible: false,
         })
         .unwrap(),
     ));

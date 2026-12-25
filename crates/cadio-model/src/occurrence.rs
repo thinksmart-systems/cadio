@@ -463,6 +463,9 @@ pub struct Occurrence {
     pub quantity: u32,
     /// The external file the definition is read from, when it is not this document's own.
     pub source: Option<ExternalLink>,
+    /// When `true`, internal unconstrained mates of a sub-assembly occurrence are promoted
+    /// into the parent coupled solver rather than frozen rigidly (`false` default).
+    pub flexible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -527,7 +530,14 @@ impl Occurrence {
             placement,
             quantity,
             source: None,
+            flexible: false,
         })
+    }
+
+    /// Mark this occurrence as flexible (`true`) or rigid (`false`, default).
+    pub fn with_flexible(mut self, flexible: bool) -> Self {
+        self.flexible = flexible;
+        self
     }
 
     /// The same occurrence, of a definition that is read from an external file.
@@ -563,6 +573,10 @@ impl Occurrence {
             Some(value) => Some(ExternalLink::from_value(value)?),
             None => None,
         };
+        let flexible = params
+            .get("flexible")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Ok(Self::new(
             definition,
             OccurrencePlacement {
@@ -575,7 +589,8 @@ impl Occurrence {
             },
             quantity,
         )?
-        .with_optional_source(source))
+        .with_optional_source(source)
+        .with_flexible(flexible))
     }
 
     fn with_optional_source(mut self, source: Option<ExternalLink>) -> Self {
@@ -603,6 +618,9 @@ pub struct SubassemblyRef {
     pub occurrence_count: usize,
     /// Canonical unit string (`mm`, `cm`, `m`, or `in`).
     pub unit: String,
+    /// When `true`, internal sub-assembly mates remain flexible in the parent coupled solver.
+    #[serde(default, skip_serializing_if = "crate::mate_advanced::is_false")]
+    pub flexible: bool,
 }
 
 impl SubassemblyRef {
@@ -624,6 +642,7 @@ impl SubassemblyRef {
             source_path,
             occurrence_count,
             unit: unit.into(),
+            flexible: false,
         };
         value.validate()?;
         Ok(value)

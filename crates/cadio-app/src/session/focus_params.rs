@@ -226,6 +226,7 @@ pub(super) fn occurrence_params_fast_updatable(
         && old.quantity == new.quantity
         && old.unit == new.unit
         && old.grounded == new.grounded
+        && old.flexible == new.flexible
         && new.unit.is_none()
         && assembly_path_structure_matches(&old.assembly_path, &new.assembly_path)
         && new.validate_path().is_ok()

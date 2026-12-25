@@ -758,10 +758,7 @@ impl EvalCtx<'_> {
                 }
                 Ok(Value::Assembly(ta))
             }
-            _ => Err(self.source.err(
-                span,
-                format!("unsupported method `.{method}` on `Assembly`"),
-            )),
+            _ => self.eval_assembly_advanced_method(ta, method, args, arg_exprs, line, span),
         }
     }
 

@@ -562,8 +562,13 @@ pub(super) fn emit_assembly_step(
             let p: OccurrenceParams = serde_json::from_value(record.params.clone())
                 .map_err(|e| format!("invalid {OCCURRENCE} params: {e}"))?;
             let start_line = w.current_line();
+            let place_method = if p.flexible {
+                "place_flexible"
+            } else {
+                "place"
+            };
             w.push_str(&format!(
-                "    assembly = assembly.place({}, ",
+                "    assembly = assembly.{place_method}({}, ",
                 rust_str(bindings.definition(&p.definition)?)
             ));
             emit_placement_expr(
@@ -576,6 +581,19 @@ pub(super) fn emit_assembly_step(
                 [p.spin, p.tilt, p.roll],
             );
             w.push_line(&format!(", {})?;", p.quantity.max(1)));
+            if p.grounded {
+                let raw_id = record
+                    .resolved
+                    .get("created")
+                    .and_then(|ids| ids.first())
+                    .map(String::as_str)
+                    .unwrap_or(&record.id);
+                let grounded_id = bindings.definition(raw_id)?;
+                w.push_line(&format!(
+                    "    assembly = assembly.ground({});",
+                    rust_str(grounded_id)
+                ));
+            }
             let end_line = w.current_line() - 1;
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
             Ok(())
@@ -613,6 +631,17 @@ pub(super) fn emit_assembly_step(
         }
         MATE => {
             let p = bindings.placed_mate(record)?;
+            if super::assembly_advanced::emit_advanced_mate(
+                w,
+                imports,
+                bindings,
+                record_index,
+                record,
+                &p,
+                entity_ids,
+            ) {
+                return Ok(());
+            }
             imports.mate = true;
             let start_line = w.current_line();
             w.push_str(&format!(
@@ -770,6 +799,13 @@ pub(super) fn emit_mate_kind(
                 w.push_field(*val, record, record_index, &path, &path, bindings);
             }
             w.push_str("] }");
+        }
+        MateKind::Gear { .. }
+        | MateKind::RackAndPinion { .. }
+        | MateKind::CamFollower { .. }
+        | MateKind::LimitDistance { .. }
+        | MateKind::LimitAngle { .. } => {
+            w.push_str("MateKind::Coincident");
         }
     }
 }

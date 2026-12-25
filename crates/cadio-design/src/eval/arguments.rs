@@ -1019,6 +1019,8 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::Placement(_) => "Placement",
         Value::TopologyAnchor(_) => "TopologyAnchor",
         Value::MateKind(_) => "MateKind",
+        Value::CamProfile(_) => "CamProfile",
+        Value::CamSegment(_) => "CamSegment",
         Value::ArcTarget(_) => "ArcTarget",
         Value::Sketch(_) => "Sketch",
         Value::ExtrudedSketch(_) => "ExtrudedSketch",

@@ -90,6 +90,9 @@ impl Leaf {
         params.grounded = assemblies
             .iter()
             .any(|a| a.grounded().iter().any(|g| g == &self.id));
+        params.flexible = assemblies
+            .iter()
+            .any(|a| a.is_leaf_flexible(&self.id, &self.path, assemblies));
         Ok(Record::new(
             self.id.clone(),
             OCCURRENCE,
@@ -215,6 +218,8 @@ pub struct Assembly {
     mates: Vec<Mate>,
     anchors: BTreeMap<String, crate::anchor::Anchor>,
     grounded: Vec<String>,
+    flexible_entities: BTreeSet<String>,
+    flexible_indices: BTreeSet<usize>,
 }
 
 impl Assembly {
@@ -227,6 +232,8 @@ impl Assembly {
             mates: Vec::new(),
             anchors: BTreeMap::new(),
             grounded: Vec::new(),
+            flexible_entities: BTreeSet::new(),
+            flexible_indices: BTreeSet::new(),
         }
     }
 
@@ -259,6 +266,41 @@ impl Assembly {
         for entity_id in entity_ids {
             self.mark_grounded(entity_id);
         }
+    }
+
+    pub(crate) fn mark_occurrence_flexible(&mut self, index: usize) {
+        self.flexible_indices.insert(index);
+    }
+
+    pub(crate) fn set_all_flexible(&mut self, enabled: bool) {
+        self.flexible_indices.clear();
+        if enabled {
+            for idx in 0..self.occurrences.len() {
+                self.flexible_indices.insert(idx);
+            }
+        }
+    }
+
+    pub(crate) fn mark_flexible_entities(&mut self, ids: &[String]) {
+        self.flexible_entities.extend(ids.iter().cloned());
+    }
+
+    pub(crate) fn unmark_flexible_entities(&mut self, ids: &[String]) {
+        for id in ids {
+            self.flexible_entities.remove(id);
+        }
+    }
+
+    pub(crate) fn is_leaf_flexible(
+        &self,
+        leaf_id: &str,
+        path: &[(usize, usize)],
+        assemblies: &[Assembly],
+    ) -> bool {
+        self.flexible_entities.contains(leaf_id)
+            || path
+                .iter()
+                .any(|&(asm_idx, occ_idx)| assemblies[asm_idx].flexible_indices.contains(&occ_idx))
     }
 
     pub(crate) fn push_kinematic_mate(
@@ -350,12 +392,16 @@ impl Assembly {
         placement: Placement,
     ) -> Result<(Self, Vec<usize>), String> {
         let start = self.occurrences.len();
-        for occ in &unit.occurrences {
+        for (idx, occ) in unit.occurrences.iter().enumerate() {
+            let new_idx = self.occurrences.len();
             self = self.place(
                 &occ.definition,
                 Placement::compose(placement, occ.placement),
                 occ.quantity,
             )?;
+            if unit.flexible_indices.contains(&idx) {
+                self.mark_occurrence_flexible(new_idx);
+            }
         }
         let mut sources = Vec::new();
         if unit.fits.is_empty() && unit.mates.is_empty() && unit.grounded.is_empty() {
@@ -512,7 +558,10 @@ impl Assembly {
         let mut all_mates: Vec<AssemblyMate> =
             self.mates.iter().map(Mate::to_assembly_mate).collect();
         all_mates.push(candidate);
-        if all_mates.iter().all(|m| !m.kind.is_free()) {
+        if all_mates
+            .iter()
+            .all(|m| !m.kind.is_free() && !m.kind.is_coupled())
+        {
             let mut dummy_base = BTreeMap::new();
             for m in &all_mates {
                 dummy_base

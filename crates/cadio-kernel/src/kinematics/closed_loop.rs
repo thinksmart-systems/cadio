@@ -44,6 +44,15 @@ pub fn solve_kinematic_assembly(
 ) -> Result<SolvedMateTree, MateError> {
     validate_kinematic_inputs(base_placements, mates, grounded)?;
 
+    if mates.iter().any(|m| m.kind.is_coupled()) {
+        return super::coupled_solver::solve_coupled_assembly_tree(
+            base_placements,
+            mates,
+            grounded,
+            super::coupled_solver::CoupledSolveOptions::default(),
+        );
+    }
+
     if grounded.is_empty() && is_directed_forest(base_placements, mates) {
         return solve_mate_tree(base_placements, mates);
     }
@@ -109,6 +118,14 @@ pub fn solve_kinematic_assembly(
     // Check if any mated body remained unsolved.
     for mate in mates {
         if !solved.contains_key(&mate.parent.entity) || !solved.contains_key(&mate.child.entity) {
+            if let Ok(coupled) = super::coupled_solver::solve_coupled_assembly_tree(
+                base_placements,
+                mates,
+                grounded,
+                super::coupled_solver::CoupledSolveOptions::default(),
+            ) {
+                return Ok(coupled);
+            }
             return Err(MateError::Unsolvable {
                 reason: format!(
                     "could not resolve kinematic loop containing mate `{}` (`{}` <-> `{}`)",
@@ -123,7 +140,20 @@ pub fn solve_kinematic_assembly(
     for mate in mates {
         let p_tf = solved[&mate.parent.entity];
         let c_tf = solved[&mate.child.entity];
-        let dof = verify_and_describe_mate(mate, p_tf, c_tf)?;
+        let dof = match verify_and_describe_mate(mate, p_tf, c_tf) {
+            Ok(dof) => dof,
+            Err(err) => {
+                if let Ok(coupled) = super::coupled_solver::solve_coupled_assembly_tree(
+                    base_placements,
+                    mates,
+                    grounded,
+                    super::coupled_solver::CoupledSolveOptions::default(),
+                ) {
+                    return Ok(coupled);
+                }
+                return Err(err);
+            }
+        };
         solved_mates.push(SolvedMateInfo {
             id: mate.id.clone(),
             parent_entity: mate.parent.entity.clone(),
@@ -1174,6 +1204,11 @@ fn verify_and_describe_mate(
             }
             Ok(MateDofKind::ParallelOrient)
         }
+        MateKind::Gear { .. }
+        | MateKind::RackAndPinion { .. }
+        | MateKind::CamFollower { .. }
+        | MateKind::LimitDistance { .. }
+        | MateKind::LimitAngle { .. } => Ok(MateDofKind::Planar),
     }
 }
 

@@ -8,6 +8,7 @@
 //! constraints on `SO(3)` rigid-body frames and solved simultaneously with damped least
 //! squares.
 
+pub mod coupled;
 mod kinematics;
 mod numerical;
 #[cfg(test)]
@@ -457,6 +458,9 @@ pub fn solve_assembly_mates_placements_with_grounded(
     explicit_grounded: &[String],
 ) -> Result<SolvedMateTree, MateSolverError> {
     let graph = inspect_mate_graph_with_grounded(base_placements, mates, explicit_grounded)?;
+    if coupled::has_coupled_mates(mates) {
+        return coupled::solve_coupled_placements(base_placements, mates, explicit_grounded);
+    }
     if !graph.has_cycles && explicit_grounded.is_empty() {
         return Ok(solve_mate_tree(base_placements, mates)?);
     }
@@ -531,6 +535,15 @@ pub fn solve_assembly_mates_with_options_and_grounded(
     explicit_grounded: &[String],
 ) -> Result<AssemblySolveOutcome, MateSolverError> {
     let graph = inspect_mate_graph_with_grounded(base_placements, mates, explicit_grounded)?;
+    if coupled::has_coupled_mates(mates) {
+        return coupled::solve_coupled_outcome(
+            base_placements,
+            base_placements,
+            mates,
+            explicit_grounded,
+            options,
+        );
+    }
 
     if !graph.has_cycles && explicit_grounded.is_empty() {
         let solved = solve_mate_tree(base_placements, mates)?;

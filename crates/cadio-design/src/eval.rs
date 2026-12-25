@@ -34,6 +34,7 @@ use crate::sketch::{ArcTarget, ConstraintBuilder, ExtrudedSketch, Plane, Sketch}
 use crate::unit::mm;
 
 mod arguments;
+mod assembly_advanced_methods;
 mod assembly_methods;
 mod calls;
 mod expressions;
@@ -580,6 +581,27 @@ enum TrackedMateKind {
     },
     FreeRevolute,
     FreeSlider,
+    Gear {
+        ratio: TrackedScalar,
+        reverse: bool,
+    },
+    RackAndPinion {
+        pitch_radius: TrackedScalar,
+        reverse: bool,
+    },
+    CamFollower {
+        profile: Box<cadio_model::CamProfile>,
+        follower_radius: TrackedScalar,
+        contact_sense: TrackedScalar,
+    },
+    LimitDistance {
+        min: TrackedScalar,
+        max: TrackedScalar,
+    },
+    LimitAngle {
+        min_deg: TrackedScalar,
+        max_deg: TrackedScalar,
+    },
 }
 
 impl TrackedMateKind {
@@ -603,6 +625,7 @@ impl TrackedMateKind {
             },
             TrackedMateKind::FreeRevolute => MateKind::FreeRevolute,
             TrackedMateKind::FreeSlider => MateKind::FreeSlider,
+            other => other.advanced_to_mate_kind(),
         }
     }
 
@@ -633,6 +656,7 @@ impl TrackedMateKind {
                 }
                 out
             }
+            other => other.advanced_fields(active_loop),
         }
     }
 }
@@ -720,6 +744,8 @@ enum Value {
     Placement(TrackedPlacement),
     TopologyAnchor(Box<TrackedTopologyAnchor>),
     MateKind(TrackedMateKind),
+    CamProfile(Box<cadio_model::CamProfile>),
+    CamSegment(cadio_model::CamSegment),
     ArcTarget(TrackedArcTarget),
     Sketch(TrackedSketch),
     ExtrudedSketch(TrackedExtrudedSketch),

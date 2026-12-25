@@ -18,7 +18,10 @@ impl EvalCtx<'_> {
             syn::Expr::Binary(b) => self.eval_binary(b),
             syn::Expr::Cast(c) => self.eval_cast(c),
             syn::Expr::Path(p) => self.eval_path(p),
-            syn::Expr::Call(c) => self.eval_call(c),
+            syn::Expr::Call(c) => match self.try_eval_advanced_assembly_call(c)? {
+                Some(val) => Ok(val),
+                None => self.eval_call(c),
+            },
             syn::Expr::MethodCall(m) => self.eval_method_call(m),
             syn::Expr::Field(f) => self.eval_field_access(f),
             syn::Expr::Struct(s) => self.eval_struct(s),

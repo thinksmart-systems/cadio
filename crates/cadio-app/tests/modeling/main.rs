@@ -6,6 +6,7 @@
 
 mod body;
 mod bore;
+mod coupled_assembly_mates;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod curved_boolean;
 mod custom_features;

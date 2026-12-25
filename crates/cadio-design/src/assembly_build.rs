@@ -186,6 +186,7 @@ pub struct SubAssemblyRef {
     leaf_ids: Vec<String>,
     anchors: BTreeMap<String, Anchor>,
     grounded: Rc<RefCell<Vec<String>>>,
+    flexible_mounts: Rc<RefCell<BTreeSet<String>>>,
 }
 
 impl SubAssemblyRef {
@@ -197,6 +198,15 @@ impl SubAssemblyRef {
     /// All leaf occurrence IDs flattened into the parent assembly by this mount.
     pub fn leaf_ids(&self) -> &[String] {
         &self.leaf_ids
+    }
+
+    pub(crate) fn set_mount_flexible(&self, enabled: bool) {
+        let mut set = self.flexible_mounts.borrow_mut();
+        if enabled {
+            set.insert(self.name.clone());
+        } else {
+            set.remove(&self.name);
+        }
     }
 
     /// Mark all mounted occurrences of this sub-assembly as grounded kinematic roots.
@@ -338,6 +348,7 @@ pub struct AssemblyBuilder {
     assembly: Assembly,
     leaf_names: LeafNames,
     grounded: Rc<RefCell<Vec<String>>>,
+    flexible_mounts: Rc<RefCell<BTreeSet<String>>>,
     rigid_sub_assemblies: Vec<PendingRigidSubAssembly>,
     errors: Vec<String>,
 }
@@ -348,6 +359,7 @@ impl AssemblyBuilder {
             assembly: Assembly::new(name),
             leaf_names: LeafNames::default(),
             grounded: Rc::new(RefCell::new(Vec::new())),
+            flexible_mounts: Rc::new(RefCell::new(BTreeSet::new())),
             rigid_sub_assemblies: Vec::new(),
             errors: Vec::new(),
         }
@@ -420,6 +432,7 @@ impl AssemblyBuilder {
             leaf_ids,
             anchors: sub.anchors().clone(),
             grounded: Rc::clone(&self.grounded),
+            flexible_mounts: Rc::clone(&self.flexible_mounts),
         }
     }
 
@@ -655,9 +668,32 @@ impl AssemblyBuilder {
         }
     }
 
+    pub(crate) fn push_advanced_joint(
+        &mut self,
+        id: String,
+        parent: AnchorRef,
+        child: AnchorRef,
+        kind: MateKind,
+        at: SourceLocation,
+    ) {
+        if let Err(err) = cadio_model::validate_advanced_mate_kind(&id, &kind) {
+            self.errors.push(err.to_string());
+            return;
+        }
+        self.push_joint(id, parent, child, kind, at);
+    }
+
+    pub(crate) fn mark_builder_grounded(&mut self, entity_id: String) {
+        let mut grounded = self.grounded.borrow_mut();
+        if !grounded.iter().any(|id| id == &entity_id) {
+            grounded.push(entity_id);
+        }
+    }
+
     fn finalize_rigid_sub_assemblies(&mut self) {
         let grounded = self.grounded.borrow().clone();
         self.assembly.extend_grounded(grounded);
+        let flexible_mounts = self.flexible_mounts.borrow().clone();
 
         let grounded_ids: BTreeSet<String> = self.assembly.grounded().iter().cloned().collect();
         let mut mated_entities: BTreeSet<String> = self
@@ -673,6 +709,11 @@ impl AssemblyBuilder {
             Anchor::with_ref_axis("origin", [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
         let subs = std::mem::take(&mut self.rigid_sub_assemblies);
         for sub in subs {
+            if flexible_mounts.contains(&sub.name) {
+                let ids: Vec<String> = sub.leaves.iter().map(|(id, _)| id.clone()).collect();
+                self.assembly.mark_flexible_entities(&ids);
+                continue;
+            }
             let Some((root_id, root_local)) = sub.leaves.first() else {
                 continue;
             };

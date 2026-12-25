@@ -201,19 +201,79 @@ impl Session {
         Ok(())
     }
 
-    /// Solve all mates buffered during deferred replay in one pass and apply solved placements.
+    /// Occurrence IDs explicitly marked as grounded kinematic roots.
     pub(super) fn grounded_occurrences(&self) -> Vec<String> {
-        self.program
+        let mut grounded: BTreeSet<String> = self
+            .document
+            .features
             .iter()
-            .filter(|r| {
-                r.command == cadio_model::commands::OCCURRENCE
-                    && r.params
-                        .get("grounded")
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true)
+            .filter(|f| {
+                !f.suppressed
+                    && f.recipe.as_ref().is_some_and(|r| {
+                        r.command == cadio_model::commands::OCCURRENCE
+                            && r.params
+                                .get("grounded")
+                                .and_then(serde_json::Value::as_bool)
+                                == Some(true)
+                    })
             })
-            .map(|r| r.id.clone())
-            .collect()
+            .map(|f| f.id.clone())
+            .collect();
+        for r in &self.program {
+            if r.command == cadio_model::commands::OCCURRENCE
+                && r.params
+                    .get("grounded")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+            {
+                if let Some(created) = r.resolved.get("created") {
+                    for id in created {
+                        grounded.insert(id.clone());
+                    }
+                } else {
+                    grounded.insert(r.id.clone());
+                }
+            }
+        }
+        grounded.into_iter().collect()
+    }
+
+    /// Occurrence IDs marked `flexible: true` so their internal sub-assembly mates participate in
+    /// the parent coupled solver.
+    pub fn flexible_occurrences(&self) -> Vec<String> {
+        let mut flexible: BTreeSet<String> = self
+            .document
+            .features
+            .iter()
+            .filter(|f| {
+                !f.suppressed
+                    && f.recipe.as_ref().is_some_and(|r| {
+                        r.command == cadio_model::commands::OCCURRENCE
+                            && r.params
+                                .get("flexible")
+                                .and_then(serde_json::Value::as_bool)
+                                == Some(true)
+                    })
+            })
+            .map(|f| f.id.clone())
+            .collect();
+        for r in &self.program {
+            if r.command == cadio_model::commands::OCCURRENCE
+                && r.params
+                    .get("flexible")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+            {
+                if let Some(created) = r.resolved.get("created") {
+                    for id in created {
+                        flexible.insert(id.clone());
+                    }
+                } else {
+                    flexible.insert(r.id.clone());
+                }
+            }
+        }
+        flexible.into_iter().collect()
     }
 
     pub(super) fn solve_active_mates_placements(
@@ -419,6 +479,35 @@ impl Session {
         let grounded = self.grounded_occurrences();
         mate_solver::solve_assembly_mates_with_grounded(&base, &active_mates, &grounded)
             .map_err(|error| error.to_string())
+    }
+
+    /// Observe pure-Rust Jacobian SVD over-constraint diagnostics, remaining DOF, consistent
+    /// redundant vs. conflicting mates, active inequality limits, and flexible occurrences
+    /// without mutating `Session`, revision, or undo history.
+    pub fn observe_assembly_constraints(
+        &self,
+    ) -> Result<mate_solver::coupled::AssemblyConstraintsSnapshot, String> {
+        let base = self.build_base_placements();
+        let mut current = std::collections::BTreeMap::new();
+        for feature in self.computed_features() {
+            if !feature.suppressed && base.contains_key(&feature.id) {
+                current.insert(
+                    feature.id.clone(),
+                    feature.placement.to_occurrence_placement(),
+                );
+            }
+        }
+        let active_mates = self.active_mates(&base);
+        let grounded = self.grounded_occurrences();
+        let flexible = self.flexible_occurrences();
+        mate_solver::coupled::analyze_assembly_constraints(
+            &base,
+            &current,
+            &active_mates,
+            &grounded,
+            flexible,
+        )
+        .map_err(|error| error.to_string())
     }
 
     /// Articulate an assembly occurrence or mate along its remaining DOF (non-mutating when

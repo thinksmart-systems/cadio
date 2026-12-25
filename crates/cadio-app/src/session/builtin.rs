@@ -3,6 +3,7 @@
 
 mod agent;
 mod assembly;
+mod assembly_constraints;
 mod custom_features;
 mod design;
 mod document;
@@ -32,6 +33,7 @@ mod workbench;
 
 pub use agent::*;
 pub use assembly::*;
+pub use assembly_constraints::*;
 pub use custom_features::*;
 pub use design::*;
 pub use document::*;
@@ -166,6 +168,7 @@ pub fn builtin() -> Vec<Command> {
     tools::begin(&mut commands);
     modeling::booleans(&mut commands);
     assembly::mates(&mut commands);
+    assembly_constraints::register_assembly_constraints(&mut commands);
     modeling::operations(&mut commands);
     custom_features::custom_features(&mut commands);
     weldment::commands(&mut commands);
