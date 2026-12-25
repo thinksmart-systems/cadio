@@ -407,7 +407,7 @@ pub(super) fn patch_tint(
     }
 }
 
-pub(super) fn displayed_scene_shared(wb: &Workbench) -> Arc<Vec<Arc<SceneEntity>>> {
+pub(in crate::shell_nsh) fn displayed_scene_shared(wb: &Workbench) -> Arc<Vec<Arc<SceneEntity>>> {
     if wb.review().rollback_preview.is_none()
         && wb.review().pending.is_none()
         && wb.source_preview_scene().is_none()

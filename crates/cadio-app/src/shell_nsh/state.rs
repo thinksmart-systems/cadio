@@ -2,6 +2,7 @@
 //! commands, the viewport and the Cadio agent operate on.
 mod documents;
 mod kinematics;
+pub(in crate::shell_nsh) mod pin;
 mod preview_inputs;
 mod rebuild;
 mod recovery;
@@ -42,6 +43,7 @@ struct Tab {
     sketch: Option<sketch::Draft>,
     rebuild: Option<rebuild::Rebuild>,
     panels: Panels,
+    pin: pin::PinState,
     drawing: super::drawing::DrawingWorkbench,
     print_preview: super::print_preview::PrintPreviewState,
     id: u64,
@@ -167,6 +169,7 @@ impl Workbench {
                 fitted_camera: None,
                 sketch: None,
                 panels: Default::default(),
+                pin: Default::default(),
                 drawing: Default::default(),
                 print_preview: Default::default(),
                 id: 1,
@@ -392,13 +395,20 @@ impl Workbench {
             }),
             display: session.view().display(),
             grid: session.view().grid(),
-            agent: self.agent.clone(),
+            agent: {
+                let mut agent = self.agent.clone();
+                agent.pin_annotations = self.pin_annotations().to_vec();
+                agent
+            },
             capture: Some(crate::gpu::capture),
             agent_open: self.agent_open,
             diff_open: self.review().open,
             text_open: self.panels().source,
             bom_open: self.panels().bom,
             measure_open: self.panels().measure,
+            pin_mode: self.pin_mode(),
+            active_pin: self.active_pin_target().cloned(),
+            pin_annotations: self.pin_annotations().to_vec(),
             ..Default::default()
         }
     }
@@ -460,6 +470,7 @@ impl Workbench {
             fitted_camera: None,
             sketch: None,
             panels: Default::default(),
+            pin: Default::default(),
             drawing: Default::default(),
             print_preview: Default::default(),
             id: self.next_id,
@@ -516,6 +527,8 @@ impl Workbench {
             tab.reports = Default::default();
             tab.session = candidate;
             tab.panels.motor = false;
+            tab.panels.pin_mode = false;
+            tab.pin = Default::default();
             tab.document_generation += 1;
         } else {
             self.add_tab(candidate);

@@ -1218,6 +1218,7 @@ pub(crate) enum FocusIcon {
     Eye,
     EyeOff,
     Isolate,
+    Pin,
 }
 
 impl FocusIcon {
@@ -1291,6 +1292,9 @@ impl FocusIcon {
             }
             Self::Isolate => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.25 5.25 L2.25 2.25 L5.25 2.25"/><path d="M10.75 2.25 L13.75 2.25 L13.75 5.25"/><path d="M2.25 10.75 L2.25 13.75 L5.25 13.75"/><path d="M10.75 13.75 L13.75 13.75 L13.75 10.75"/><rect x="6" y="6" width="4" height="4" rx="0"/></g></svg>"#
+            }
+            Self::Pin => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M5 2.5 L11 2.5 L10 6.5 L12.5 8.5 L3.5 8.5 L6 6.5 Z"/><line x1="8" y1="8.5" x2="8" y2="14"/></g></svg>"#
             }
         }
     }

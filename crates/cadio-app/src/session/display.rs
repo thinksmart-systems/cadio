@@ -56,76 +56,79 @@ fn display_entity(
     > = std::collections::BTreeMap::new();
     let mut bands = Vec::new();
     let mut band_owners = Vec::new();
-    for shell in &body.shells {
-        for (face_index, face) in shell.faces.iter().enumerate() {
-            for loop_ in &face.loops {
-                for coedge in &loop_.coedges {
-                    edge_of_face.entry(coedge.edge).or_insert(face_index);
-                    let entry = edge_uses
-                        .entry(coedge.edge)
-                        .or_default()
-                        .entry(face.id)
-                        .or_insert_with(|| EdgeSeamUse {
-                            face,
-                            fwd: 0,
-                            rev: 0,
-                            pcurves: Vec::new(),
-                        });
-                    match coedge.sense {
-                        Sense::Forward => entry.fwd += 1,
-                        Sense::Reversed => entry.rev += 1,
-                    }
-                    if let Some(pcurve) = coedge.pcurve.as_ref() {
-                        entry.pcurves.push(pcurve);
-                    }
+    for (face_index, face) in body
+        .shells
+        .iter()
+        .flat_map(|shell| shell.faces.iter())
+        .enumerate()
+    {
+        for loop_ in &face.loops {
+            for coedge in &loop_.coedges {
+                edge_of_face.entry(coedge.edge).or_insert(face_index);
+                let entry = edge_uses
+                    .entry(coedge.edge)
+                    .or_default()
+                    .entry(face.id)
+                    .or_insert_with(|| EdgeSeamUse {
+                        face,
+                        fwd: 0,
+                        rev: 0,
+                        pcurves: Vec::new(),
+                    });
+                match coedge.sense {
+                    Sense::Forward => entry.fwd += 1,
+                    Sense::Reversed => entry.rev += 1,
+                }
+                if let Some(pcurve) = coedge.pcurve.as_ref() {
+                    entry.pcurves.push(pcurve);
                 }
             }
-            let first = faces.len();
-            match body.surface(face.surface) {
-                Some(SurfaceDef::Cylinder { .. }) | Some(SurfaceDef::Cone { .. }) => {
-                    // A cylinder and a cone are both a band between the circles their
-                    // boundary states; for a cone those radii differ, which is the whole
-                    // difference. The band is carried as a band so the frame can decide how
-                    // many pieces it needs on screen.
-                    match bands_of(body, face) {
-                        BandOutcome::Bands(face_bands) => {
-                            for band in face_bands {
-                                bands.push(band);
-                                band_owners.push(face_index);
-                            }
-                        }
-                        BandOutcome::NotABand => push_rings(
-                            body,
-                            face,
-                            &mut faces,
-                            &mut face_axes,
-                            &mut face_normals,
-                            &triangulated,
-                            false,
-                        ),
-                        BandOutcome::DeferredToTriangulation => push_rings(
-                            body,
-                            face,
-                            &mut faces,
-                            &mut face_axes,
-                            &mut face_normals,
-                            &triangulated,
-                            true,
-                        ),
-                    }
-                }
-                _ => push_rings(
-                    body,
-                    face,
-                    &mut faces,
-                    &mut face_axes,
-                    &mut face_normals,
-                    &triangulated,
-                    false,
-                ),
-            }
-            face_owners.extend(std::iter::repeat_n(face_index, faces.len() - first));
         }
+        let first = faces.len();
+        match body.surface(face.surface) {
+            Some(SurfaceDef::Cylinder { .. }) | Some(SurfaceDef::Cone { .. }) => {
+                // A cylinder and a cone are both a band between the circles their
+                // boundary states; for a cone those radii differ, which is the whole
+                // difference. The band is carried as a band so the frame can decide how
+                // many pieces it needs on screen.
+                match bands_of(body, face) {
+                    BandOutcome::Bands(face_bands) => {
+                        for band in face_bands {
+                            bands.push(band);
+                            band_owners.push(face_index);
+                        }
+                    }
+                    BandOutcome::NotABand => push_rings(
+                        body,
+                        face,
+                        &mut faces,
+                        &mut face_axes,
+                        &mut face_normals,
+                        &triangulated,
+                        false,
+                    ),
+                    BandOutcome::DeferredToTriangulation => push_rings(
+                        body,
+                        face,
+                        &mut faces,
+                        &mut face_axes,
+                        &mut face_normals,
+                        &triangulated,
+                        true,
+                    ),
+                }
+            }
+            _ => push_rings(
+                body,
+                face,
+                &mut faces,
+                &mut face_axes,
+                &mut face_normals,
+                &triangulated,
+                false,
+            ),
+        }
+        face_owners.extend(std::iter::repeat_n(face_index, faces.len() - first));
     }
 
     // The edges are curves, not polylines: how many chords a circle needs depends on how
@@ -254,11 +257,14 @@ fn display_entity(
     // Closed freeform NURBS walls can carry interior C0 creases (e.g. corners 1..3 of a
     // single-patch tapered square loft) that have no B-rep seam edge; emit crisp crease
     // segments along those sharp interior knots so every corner reads clearly.
-    for shell in &body.shells {
-        for (face_index, face) in shell.faces.iter().enumerate() {
-            if let Some(SurfaceDef::Nurbs(surface)) = body.surface(face.surface) {
-                push_sharp_nurbs_creases(surface, face_index, &place, &mut edges, &mut edge_owners);
-            }
+    for (face_index, face) in body
+        .shells
+        .iter()
+        .flat_map(|shell| shell.faces.iter())
+        .enumerate()
+    {
+        if let Some(SurfaceDef::Nurbs(surface)) = body.surface(face.surface) {
+            push_sharp_nurbs_creases(surface, face_index, &place, &mut edges, &mut edge_owners);
         }
     }
 

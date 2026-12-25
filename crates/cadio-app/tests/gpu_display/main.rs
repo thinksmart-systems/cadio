@@ -22,6 +22,7 @@ mod gpu_shading;
 mod gpu_viewport_wave6;
 mod gpu_wave9;
 mod loop_convention;
+mod occurrence_picking;
 mod open_surface;
 mod orbit_perf;
 mod ring_orientation;
