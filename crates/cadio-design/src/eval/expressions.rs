@@ -734,6 +734,9 @@ impl EvalCtx<'_> {
         if let Some(material) = parse_material_path(&joined) {
             return Ok(Value::Material(material.as_str().to_owned()));
         }
+        if let Some(standard_val) = self.try_eval_standard_path(&joined) {
+            return Ok(standard_val);
+        }
         match strip_mate_prefix(&joined) {
             "MateKind::Coincident" => return Ok(Value::MateKind(TrackedMateKind::Coincident)),
             "MateKind::Concentric" => return Ok(Value::MateKind(TrackedMateKind::Concentric)),

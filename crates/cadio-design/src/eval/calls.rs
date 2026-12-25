@@ -958,6 +958,9 @@ impl EvalCtx<'_> {
                 }
             }
             other => {
+                if let Some(res) = self.try_eval_standard_call(other, &args, &c.args, span)? {
+                    return Ok(res);
+                }
                 let short = other.strip_prefix("f64::").unwrap_or(other);
                 if let Some(res) = self.try_eval_math_fn(short, &args, &c.args, span)? {
                     return Ok(res);
