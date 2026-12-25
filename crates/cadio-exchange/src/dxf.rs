@@ -7,6 +7,7 @@
 //! outer CCW and nested CW holes.
 
 mod annotations;
+mod drawing_polish;
 mod flat_pattern;
 mod gdt;
 mod reader;

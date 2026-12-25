@@ -195,6 +195,8 @@ impl Record {
                     | commands::CREATE_DRAWING_SHEET
                     | commands::ADD_DRAWING_VIEW
                     | commands::ADD_DRAWING_ANNOTATION
+                    | commands::ADD_DRAWING_BREAK
+                    | commands::ADD_DRAWING_BALLOONS
                     | commands::MATE
                     | commands::REMOVE_MATE
                     | commands::SET_MATE_VALUE

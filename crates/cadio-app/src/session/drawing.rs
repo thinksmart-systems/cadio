@@ -135,6 +135,7 @@ pub fn drawing_view_spec(params: &AddDrawingViewParams) -> Result<DrawingViewSpe
         DrawingViewKind::Orthographic => DrawingViewSpec::Orthographic {
             view: standard_view(params.direction.as_deref())?,
             placement,
+            breaks: Vec::new(),
         },
         DrawingViewKind::Isometric => DrawingViewSpec::Isometric { placement },
         DrawingViewKind::Section => DrawingViewSpec::Section {
@@ -240,7 +241,8 @@ fn datum_symbols(
         | AnnotationGeometry::CenterMark { center_mm, .. } => *center_mm,
         AnnotationGeometry::Angular { vertex_mm, .. } => *vertex_mm,
         AnnotationGeometry::Chamfer { start_mm, .. } => *start_mm,
-        AnnotationGeometry::LeaderNote { anchor_mm, .. } => *anchor_mm,
+        AnnotationGeometry::LeaderNote { anchor_mm, .. }
+        | AnnotationGeometry::BomBalloon { anchor_mm, .. } => *anchor_mm,
     };
     params
         .datums
@@ -511,17 +513,20 @@ impl Session {
             .iter()
             .map(|(id, body)| (id.as_str(), body.as_ref()))
             .collect();
+        let bom = self.bom_balloon_lookup();
         let resolved = if laid_out {
-            cadio_kernel::hlr::resolve_drawing_sheet_laid_out(
+            cadio_kernel::hlr::resolve_drawing_sheet_laid_out_with_bom(
                 sheet,
                 &refs,
+                &bom,
                 title_block,
                 cadio_model::Tolerance::default(),
             )
         } else {
-            cadio_kernel::hlr::resolve_drawing_sheet(
+            cadio_kernel::hlr::resolve_drawing_sheet_with_bom(
                 sheet,
                 &refs,
+                &bom,
                 title_block,
                 cadio_model::Tolerance::default(),
             )

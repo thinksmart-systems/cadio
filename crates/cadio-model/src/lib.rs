@@ -12,6 +12,7 @@ pub mod custom_feature;
 pub mod diff;
 pub mod document;
 pub mod drawing;
+pub mod drawing_polish;
 pub mod expression;
 pub mod geometry;
 pub mod mate;
@@ -46,9 +47,10 @@ pub use document::{
     DocumentId, Record, SCHEMA, SignatureAnchor, SourceLocation, Unit,
 };
 pub use drawing::{
-    AnnotationGeometry, AssociativeTarget, DatumSymbol, DetailCrop, DrawingAnnotation,
-    DrawingError, DrawingSheet, DrawingViewSpec, FeatureId, LinetypeSemantic, Placement, SheetSize,
-    StandardView, ToleranceSpec,
+    AnnotationGeometry, AssociativeTarget, BreakInterval, BreakOrientation, BreakStyle,
+    BreakViewSpec, DatumSymbol, DetailCrop, DrawingAnnotation, DrawingError, DrawingSheet,
+    DrawingViewSpec, FeatureId, LinetypeSemantic, Placement, SheetSize, StandardView,
+    ToleranceSpec,
 };
 pub use expression::{
     ExpressionError, apply_binding, evaluate_expression, evaluate_parameters, is_valid_identifier,

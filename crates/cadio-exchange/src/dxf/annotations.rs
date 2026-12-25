@@ -7,6 +7,7 @@ use cadio_kernel::hlr::{DrawingDimension, ProjectedCurve2D, ResolvedAnnotation, 
 use cadio_model::Unit;
 use cadio_model::drawing::{AnnotationGeometry, DrawingError, LinetypeSemantic};
 
+use super::drawing_polish::emit_bom_balloon_dxf;
 use super::gdt::{DatumSymbol, FeatureControlFrame, GdtCharacteristic, TolerancedDimension};
 use super::writer::{normalize_deg, render_dxf};
 use super::{
@@ -356,6 +357,22 @@ fn emit_dxf_resolved_annotation(
                 LAYER_DIMENSIONS,
                 scale,
             ));
+        }
+        AnnotationGeometry::BomBalloon {
+            anchor_mm,
+            center_mm,
+            radius_mm,
+            item_number,
+            ..
+        } => {
+            emit_bom_balloon_dxf(
+                *anchor_mm,
+                *center_mm,
+                *radius_mm,
+                *item_number,
+                scale,
+                entities,
+            );
         }
     }
 

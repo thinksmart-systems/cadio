@@ -18,6 +18,7 @@ mod design_source;
 pub mod display;
 mod document;
 pub mod drawing;
+pub mod drawing_polish;
 pub mod driver;
 mod features;
 mod finishes;

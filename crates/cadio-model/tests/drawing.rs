@@ -349,6 +349,7 @@ fn view_specs_state_directions_and_labels() {
     DrawingViewSpec::Orthographic {
         view: StandardView::Front,
         placement: Placement::default(),
+        breaks: Vec::new(),
     }
     .validate()
     .expect("front view");
@@ -438,6 +439,7 @@ fn a_sheet_refuses_orphan_details_stray_annotations_and_duplicate_names() {
     let front = DrawingViewSpec::Orthographic {
         view: StandardView::Front,
         placement: Placement::default(),
+        breaks: Vec::new(),
     };
     let detail = |parent: &str| DrawingViewSpec::Detail {
         parent: parent.to_owned(),
@@ -495,6 +497,7 @@ fn a_sheet_is_ordered_and_serializes_to_the_same_json_twice() {
         DrawingViewSpec::Orthographic {
             view: StandardView::Right,
             placement: Placement::new([210.0, 20.0], 1.0),
+            breaks: Vec::new(),
         },
     )
     .with_view(
@@ -502,6 +505,7 @@ fn a_sheet_is_ordered_and_serializes_to_the_same_json_twice() {
         DrawingViewSpec::Orthographic {
             view: StandardView::Front,
             placement: Placement::new([20.0, 20.0], 1.0),
+            breaks: Vec::new(),
         },
     )
     .with_annotations(
@@ -527,4 +531,178 @@ fn a_sheet_is_ordered_and_serializes_to_the_same_json_twice() {
     // K0: an ordered collection, not a hash map.
     let keys: BTreeSet<&String> = sheet.views.keys().collect();
     assert_eq!(keys.len(), 2);
+}
+
+#[test]
+fn legacy_orthographic_view_json_without_breaks_deserializes_identically() {
+    let legacy_json = r#"{
+        "size": "A3",
+        "placement": { "origin_mm": [0.0, 0.0], "scale": 1.0 },
+        "views": {
+            "front": {
+                "Orthographic": {
+                    "view": "Front",
+                    "placement": { "origin_mm": [20.0, 40.0], "scale": 1.0 }
+                }
+            }
+        },
+        "annotations": {}
+    }"#;
+    let sheet: DrawingSheet =
+        serde_json::from_str(legacy_json).expect("legacy sheet deserializes cleanly");
+    sheet.validate().expect("legacy sheet validates");
+    assert!(sheet.views["front"].breaks().is_empty());
+    // Re-serializing an unbroken orthographic view omits empty breaks cleanly.
+    let reserialized = serde_json::to_string(&sheet).expect("reserialize");
+    assert!(!reserialized.contains("\"breaks\""));
+}
+
+#[test]
+fn break_intervals_and_bom_balloons_validate_and_refuse_invalid_specs() {
+    use cadio_model::drawing::{
+        BreakInterval, BreakOrientation, BreakStyle, insert_break_interval,
+    };
+
+    let valid_breaks = vec![
+        BreakInterval::horizontal(120.0, 480.0, 8.0, BreakStyle::Zigzag),
+        BreakInterval::horizontal(520.0, 560.0, 6.0, BreakStyle::SCurve),
+    ];
+    let spec = DrawingViewSpec::Orthographic {
+        view: StandardView::Front,
+        placement: Placement::default(),
+        breaks: valid_breaks.clone(),
+    };
+    spec.validate().expect("sorted non-overlapping breaks");
+    assert_eq!(spec.breaks().len(), 2);
+    assert_eq!(valid_breaks[0].orientation, BreakOrientation::Horizontal);
+
+    // Inverted, zero-gap, over-wide gap, unsorted, and overlapping intervals all refuse.
+    for bad in [
+        vec![BreakInterval::horizontal(
+            480.0,
+            120.0,
+            8.0,
+            BreakStyle::Zigzag,
+        )],
+        vec![BreakInterval::horizontal(
+            120.0,
+            480.0,
+            0.0,
+            BreakStyle::Zigzag,
+        )],
+        vec![BreakInterval::horizontal(
+            120.0,
+            130.0,
+            10.0,
+            BreakStyle::Zigzag,
+        )],
+        vec![BreakInterval::horizontal(
+            f64::NAN,
+            480.0,
+            8.0,
+            BreakStyle::Zigzag,
+        )],
+        vec![
+            BreakInterval::horizontal(300.0, 400.0, 8.0, BreakStyle::Zigzag),
+            BreakInterval::horizontal(100.0, 200.0, 8.0, BreakStyle::Zigzag),
+        ],
+        vec![
+            BreakInterval::horizontal(100.0, 300.0, 8.0, BreakStyle::Zigzag),
+            BreakInterval::horizontal(250.0, 400.0, 8.0, BreakStyle::Zigzag),
+        ],
+    ] {
+        let invalid = DrawingViewSpec::Orthographic {
+            view: StandardView::Front,
+            placement: Placement::default(),
+            breaks: bad,
+        };
+        assert!(
+            matches!(invalid.validate(), Err(DrawingError::InvalidBreak { .. })),
+            "expected InvalidBreak for {invalid:?}"
+        );
+    }
+
+    // insert_break_interval sorts non-overlapping intervals and refuses overlaps.
+    let inserted = insert_break_interval(
+        "front",
+        &[BreakInterval::horizontal(
+            300.0,
+            400.0,
+            8.0,
+            BreakStyle::Zigzag,
+        )],
+        BreakInterval::horizontal(100.0, 200.0, 8.0, BreakStyle::SCurve),
+    )
+    .expect("sorted insert");
+    assert_eq!(inserted[0].start_mm, 100.0);
+    assert_eq!(inserted[1].start_mm, 300.0);
+    assert!(matches!(
+        insert_break_interval(
+            "front",
+            &inserted,
+            BreakInterval::horizontal(180.0, 220.0, 4.0, BreakStyle::Zigzag),
+        ),
+        Err(DrawingError::InvalidBreak { .. })
+    ));
+
+    // BOM balloon validation and map_points scaling.
+    let balloon = AnnotationGeometry::BomBalloon {
+        anchor_mm: [10.0, 20.0],
+        center_mm: [30.0, 40.0],
+        radius_mm: 4.5,
+        item_number: 2,
+        occurrence_id: "occ_bolt".to_owned(),
+        definition_id: "def_bolt".to_owned(),
+    };
+    balloon.validate().expect("valid BOM balloon");
+    assert_eq!(balloon.linetype(), LinetypeSemantic::Callout);
+    let mapped = balloon.map_points(|p| [p[0] * 2.0 + 5.0, p[1] * 2.0 + 10.0], 2.0);
+    assert_eq!(
+        mapped,
+        AnnotationGeometry::BomBalloon {
+            anchor_mm: [25.0, 50.0],
+            center_mm: [65.0, 90.0],
+            radius_mm: 9.0,
+            item_number: 2,
+            occurrence_id: "occ_bolt".to_owned(),
+            definition_id: "def_bolt".to_owned(),
+        }
+    );
+
+    for bad_balloon in [
+        AnnotationGeometry::BomBalloon {
+            anchor_mm: [10.0, 20.0],
+            center_mm: [30.0, 40.0],
+            radius_mm: 0.0,
+            item_number: 1,
+            occurrence_id: "occ".to_owned(),
+            definition_id: "def".to_owned(),
+        },
+        AnnotationGeometry::BomBalloon {
+            anchor_mm: [10.0, 20.0],
+            center_mm: [30.0, 40.0],
+            radius_mm: 4.5,
+            item_number: 0,
+            occurrence_id: "occ".to_owned(),
+            definition_id: "def".to_owned(),
+        },
+        AnnotationGeometry::BomBalloon {
+            anchor_mm: [10.0, 20.0],
+            center_mm: [30.0, 40.0],
+            radius_mm: 4.5,
+            item_number: 1,
+            occurrence_id: "   ".to_owned(),
+            definition_id: "def".to_owned(),
+        },
+        AnnotationGeometry::BomBalloon {
+            anchor_mm: [10.0, 20.0],
+            center_mm: [30.0, 40.0],
+            radius_mm: 4.5,
+            item_number: 1,
+            occurrence_id: "occ".to_owned(),
+            definition_id: String::new(),
+        },
+    ] {
+        assert!(bad_balloon.validate().is_err(), "{bad_balloon:?} must fail");
+    }
 }

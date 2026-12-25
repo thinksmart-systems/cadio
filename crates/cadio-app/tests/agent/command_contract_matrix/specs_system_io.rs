@@ -1115,6 +1115,77 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: false,
         },
         ContractSpec {
+            id: "doc.add_drawing_break",
+            seed: WithDrawingSheet,
+            undo: DocUndo,
+            valid_params: |_| {
+                json!({
+                    "sheet": "sheet1",
+                    "view": "front",
+                    "orientation": "horizontal",
+                    "start_mm": -4.0,
+                    "end_mm": 4.0,
+                    "gap_mm": 2.0,
+                    "style": "zigzag",
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "sheet": "sheet1",
+                    "view": "front",
+                    "orientation": "horizontal",
+                    "start_mm": 4.0,
+                    "end_mm": -4.0,
+                    "gap_mm": 2.0,
+                })
+            },
+            expect_result_keys: &[
+                "sheet",
+                "view",
+                "orientation",
+                "style",
+                "start_mm",
+                "end_mm",
+                "gap_mm",
+                "break_count",
+                "shortened_width_mm",
+                "shortened_height_mm",
+            ],
+            result_check: Some(|r| {
+                r["break_count"] == json!(1)
+                    && r["shortened_width_mm"]
+                        .as_f64()
+                        .is_some_and(|w| (w - 14.0).abs() < 1e-3)
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.add_drawing_balloons",
+            seed: WithDrawingSheet,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "sheet": "sheet1",
+                    "view": "front",
+                    "occurrences": [c.body_id],
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "sheet": "sheet1",
+                    "view": "front",
+                    "occurrences": ["missing_occurrence"],
+                })
+            },
+            expect_result_keys: &["sheet", "view", "balloons"],
+            result_check: Some(|r| {
+                r["balloons"].as_array().is_some_and(|balloons| {
+                    balloons.len() == 1 && balloons[0]["item_number"] == json!(1)
+                })
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
             id: "doc.export_drawing_sheet",
             seed: WithDrawingSheet,
             undo: FileIoOrLifecycle,

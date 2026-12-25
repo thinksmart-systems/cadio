@@ -11,6 +11,11 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::drawing_polish::validate_bom_balloon;
+pub use crate::drawing_polish::{
+    BreakInterval, BreakOrientation, BreakStyle, BreakViewSpec, insert_break_interval,
+    validate_break_intervals,
+};
 use crate::topology::EntityId;
 
 /// Why a drawing statement was refused.
@@ -45,6 +50,10 @@ pub enum DrawingError {
     FeatureOnlyAssociation { body: String },
     /// The annotation's shape cannot be derived from the entity it follows.
     NotMeasurable { what: &'static str },
+    /// A break interval is invalid, overlaps another, removes an entire view, or targets a non-orthographic view.
+    InvalidBreak { view: String, reason: String },
+    /// A BOM callout balloon targets an unknown, deleted, or completely occluded occurrence.
+    InvalidBalloonTarget { occurrence: String, reason: String },
 }
 
 impl fmt::Display for DrawingError {
@@ -73,6 +82,12 @@ impl fmt::Display for DrawingError {
                 "the association on body `{body}` names only a design feature, which states no projected geometry"
             ),
             Self::NotMeasurable { what } => write!(f, "{what}"),
+            Self::InvalidBreak { view, reason } => {
+                write!(f, "invalid break on view `{view}`: {reason}")
+            }
+            Self::InvalidBalloonTarget { occurrence, reason } => {
+                write!(f, "invalid BOM balloon target `{occurrence}`: {reason}")
+            }
         }
     }
 }
@@ -275,6 +290,9 @@ pub enum DrawingViewSpec {
     Orthographic {
         view: StandardView,
         placement: Placement,
+        /// Optional break intervals removing redundant spans while preserving true B-Rep dimensions.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        breaks: Vec<BreakInterval>,
     },
     Isometric {
         placement: Placement,
@@ -302,6 +320,23 @@ pub enum DrawingViewSpec {
 }
 
 impl DrawingViewSpec {
+    /// Construct an unbroken orthographic view at `placement`.
+    pub fn orthographic(view: StandardView, placement: Placement) -> Self {
+        Self::Orthographic {
+            view,
+            placement,
+            breaks: Vec::new(),
+        }
+    }
+
+    /// Break intervals declared on this view (non-empty only for orthographic views).
+    pub fn breaks(&self) -> &[BreakInterval] {
+        match self {
+            Self::Orthographic { breaks, .. } => breaks.as_slice(),
+            _ => &[],
+        }
+    }
+
     pub fn placement(&self) -> Placement {
         match self {
             Self::Orthographic { placement, .. }
@@ -334,7 +369,10 @@ impl DrawingViewSpec {
     pub fn validate(&self) -> Result<(), DrawingError> {
         self.placement().validate()?;
         match self {
-            Self::Orthographic { .. } | Self::Isometric { .. } => Ok(()),
+            Self::Orthographic { view, breaks, .. } => {
+                validate_break_intervals(view.label(), breaks)
+            }
+            Self::Isometric { .. } => Ok(()),
             Self::Section {
                 plane_origin_mm,
                 plane_normal,
@@ -589,6 +627,15 @@ pub enum AnnotationGeometry {
         knee_mm: [f64; 2],
         text: String,
     },
+    /// Associative assembly BOM callout balloon synchronized with canonical `observe.bom` item numbers.
+    BomBalloon {
+        anchor_mm: [f64; 2],
+        center_mm: [f64; 2],
+        radius_mm: f64,
+        item_number: u32,
+        occurrence_id: String,
+        definition_id: String,
+    },
 }
 
 impl AnnotationGeometry {
@@ -680,6 +727,21 @@ impl AnnotationGeometry {
                 knee_mm: p(knee_mm),
                 text,
             },
+            Self::BomBalloon {
+                anchor_mm,
+                center_mm,
+                radius_mm,
+                item_number,
+                occurrence_id,
+                definition_id,
+            } => Self::BomBalloon {
+                anchor_mm: p(anchor_mm),
+                center_mm: p(center_mm),
+                radius_mm: radius_mm * scale,
+                item_number,
+                occurrence_id,
+                definition_id,
+            },
         }
     }
 
@@ -687,7 +749,7 @@ impl AnnotationGeometry {
     pub fn linetype(&self) -> LinetypeSemantic {
         match self {
             Self::CenterMark { .. } => LinetypeSemantic::Centerline,
-            Self::LeaderNote { .. } => LinetypeSemantic::Callout,
+            Self::LeaderNote { .. } | Self::BomBalloon { .. } => LinetypeSemantic::Callout,
             _ => LinetypeSemantic::Dimension,
         }
     }
@@ -765,6 +827,21 @@ impl AnnotationGeometry {
                 require_finite(knee_mm, "leader note knee")?;
                 require_label(text, "leader note text")
             }
+            Self::BomBalloon {
+                anchor_mm,
+                center_mm,
+                radius_mm,
+                item_number,
+                occurrence_id,
+                definition_id,
+            } => validate_bom_balloon(
+                *anchor_mm,
+                *center_mm,
+                *radius_mm,
+                *item_number,
+                occurrence_id,
+                definition_id,
+            ),
         }
     }
 }
@@ -886,6 +963,9 @@ impl DrawingSheet {
                 return Err(DrawingError::EmptyText { what: "view name" });
             }
             view.validate()?;
+            if let DrawingViewSpec::Orthographic { breaks, .. } = view {
+                validate_break_intervals(name, breaks)?;
+            }
         }
         for view in self.views.values() {
             if let Some(parent) = view.detail_parent() {

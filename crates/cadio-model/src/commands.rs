@@ -121,6 +121,10 @@ pub const CREATE_DRAWING_SHEET: &str = "doc.create_drawing_sheet";
 pub const ADD_DRAWING_VIEW: &str = "doc.add_drawing_view";
 /// An associative dimension or annotation stated on a drawing view.
 pub const ADD_DRAWING_ANNOTATION: &str = "doc.add_drawing_annotation";
+/// An orthographic break interval attached to a drawing view.
+pub const ADD_DRAWING_BREAK: &str = "doc.add_drawing_break";
+/// Associative BOM callout balloons attached to a drawing view.
+pub const ADD_DRAWING_BALLOONS: &str = "doc.add_drawing_balloons";
 /// A resolved production drawing sheet written out as DXF, SVG or PDF.
 pub const EXPORT_DRAWING_SHEET: &str = "doc.export_drawing_sheet";
 
@@ -151,8 +155,10 @@ pub use direct::{
     default_sew_tolerance,
 };
 pub use drawing::{
-    AddDrawingAnnotationParams, AddDrawingViewParams, AnnotationKind, CreateDrawingSheetParams,
-    DrawingViewKind, ExportDrawingSheetParams, SheetSizeSpec, ToleranceKind,
+    AddDrawingAnnotationParams, AddDrawingBalloonsParams, AddDrawingBreakParams,
+    AddDrawingViewParams, AnnotationKind, BreakOrientationSpec, BreakStyleSpec,
+    CreateDrawingSheetParams, DrawingViewKind, ExportDrawingSheetParams, SheetSizeSpec,
+    ToleranceKind,
 };
 pub use features::{
     ActivateConfigurationParams, ChamferParams, DatumAxisParams, DatumPlaneParams, DirectionRef,

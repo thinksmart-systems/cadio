@@ -77,6 +77,9 @@ mod native_pin_to_agent;
 mod native_print_preview;
 
 #[cfg(feature = "nsh-workbench")]
+mod drawing_polish;
+
+#[cfg(feature = "nsh-workbench")]
 mod native_stress_heatmap;
 
 #[cfg(feature = "nsh-workbench")]
