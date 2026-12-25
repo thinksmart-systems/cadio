@@ -517,7 +517,7 @@ impl Session {
                     .as_ref()
                     .is_some_and(|r| r.command == cadio_model::commands::WELD_MEMBER)
             })
-            .map(|(part, quantity)| BomRow::of(part, quantity, self.unit()))
+            .map(|(part, quantity)| BomRow::of(self, part, quantity, self.unit()))
             .collect();
         out.extend(self.weldment_bom_rows());
         out

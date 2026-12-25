@@ -915,6 +915,8 @@ pub struct Session {
     agent_requested: Option<bool>,
     /// The drawn scene, kept until what it depends on changes. `None` until the first frame.
     scene_cache: std::cell::RefCell<Option<scene::CachedScene>>,
+    /// Cached body-local mass properties keyed by `Arc<Body>` identity.
+    mass_cache: mass::BodyMassCache,
     /// Cached interfering entity IDs keyed by scene + clash highlight state.
     clash_cache: std::cell::RefCell<Option<(u64, Vec<String>)>>,
     /// Scope `(model_key, a, b)` from the last `observe.clash` highlight evaluation so edits clear stale highlights.

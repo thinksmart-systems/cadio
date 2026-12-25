@@ -59,6 +59,10 @@ pub fn evaluate(surface: &NurbsSurface, u: f64, v: f64) -> (Point3, Vector3, Vec
         basis_with_derivatives(&surface.knots_u, surface.degree_u, span_u, u);
     let (values_v, derivatives_v) =
         basis_with_derivatives(&surface.knots_v, surface.degree_v, span_v, v);
+    let values_u = values_u.as_slice();
+    let derivatives_u = derivatives_u.as_slice();
+    let values_v = values_v.as_slice();
+    let derivatives_v = derivatives_v.as_slice();
     let mut point = [0.0; 4];
     let mut along_u = [0.0; 4];
     let mut along_v = [0.0; 4];
@@ -303,7 +307,12 @@ pub(crate) fn position_and_derivative(
 ) -> (Vector3, Vector3) {
     let (values, derivatives) = basis_with_derivatives(&curve.knots, curve.degree, span, t);
     let (mut a, mut da, mut w, mut dw) = (Vector3::ZERO, Vector3::ZERO, 0., 0.);
-    for (j, (value, derivative)) in values.into_iter().zip(derivatives).enumerate() {
+    for (j, (&value, &derivative)) in values
+        .as_slice()
+        .iter()
+        .zip(derivatives.as_slice())
+        .enumerate()
+    {
         let i = span - curve.degree + j;
         let weighted = Vector3::from(curve.control[i]) * curve.weights[i];
         a = a + weighted * value;
@@ -313,6 +322,43 @@ pub(crate) fn position_and_derivative(
     }
     let point = a * (1. / w);
     (point, (da - point * dw) * (1. / w))
+}
+
+const MAX_INLINE_DEGREE: usize = 7;
+
+enum BasisBuf {
+    Inline {
+        data: [f64; MAX_INLINE_DEGREE + 1],
+        len: usize,
+    },
+    Heap(Vec<f64>),
+}
+
+impl BasisBuf {
+    fn zeros(len: usize) -> Self {
+        if len <= MAX_INLINE_DEGREE + 1 {
+            Self::Inline {
+                data: [0.0; MAX_INLINE_DEGREE + 1],
+                len,
+            }
+        } else {
+            Self::Heap(vec![0.0; len])
+        }
+    }
+
+    fn as_slice(&self) -> &[f64] {
+        match self {
+            Self::Inline { data, len } => &data[..*len],
+            Self::Heap(values) => values,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [f64] {
+        match self {
+            Self::Inline { data, len } => &mut data[..*len],
+            Self::Heap(values) => values,
+        }
+    }
 }
 
 /// Basis values and first derivatives at `t`: `[value][j]` and `[derivative][j]`, one entry
@@ -325,11 +371,13 @@ fn basis_with_derivatives(
     degree: usize,
     span: usize,
     t: f64,
-) -> (Vec<f64>, Vec<f64>) {
+) -> (BasisBuf, BasisBuf) {
     let values = degree_basis(knots, degree, span, t);
-    let mut derivatives = vec![0.0; degree + 1];
+    let mut derivatives = BasisBuf::zeros(degree + 1);
     if degree > 0 {
         let lower = degree_basis(knots, degree - 1, span, t);
+        let lower = lower.as_slice();
+        let deriv = derivatives.as_mut_slice();
         for index in 0..=degree {
             let i = span - degree + index;
             // dN_{i,p} = p/(u_{i+p} - u_i) N_{i,p-1} - p/(u_{i+p+1} - u_{i+1}) N_{i+1,p-1},
@@ -338,13 +386,13 @@ fn basis_with_derivatives(
             if index >= 1 {
                 let denominator = knots[i + degree] - knots[i];
                 if denominator > 0.0 {
-                    derivatives[index] += degree as f64 / denominator * lower[index - 1];
+                    deriv[index] += degree as f64 / denominator * lower[index - 1];
                 }
             }
             if index < degree {
                 let denominator = knots[i + degree + 1] - knots[i + 1];
                 if denominator > 0.0 {
-                    derivatives[index] -= degree as f64 / denominator * lower[index];
+                    deriv[index] -= degree as f64 / denominator * lower[index];
                 }
             }
         }
@@ -353,11 +401,14 @@ fn basis_with_derivatives(
 }
 
 /// The degree-`p` basis functions that are non-zero on the span containing `t`.
-fn degree_basis(knots: &[f64], degree: usize, span: usize, t: f64) -> Vec<f64> {
-    let mut values = vec![0.0; degree + 1];
-    let mut left = vec![0.0; degree + 1];
-    let mut right = vec![0.0; degree + 1];
-    values[0] = 1.0;
+fn degree_basis(knots: &[f64], degree: usize, span: usize, t: f64) -> BasisBuf {
+    let mut values = BasisBuf::zeros(degree + 1);
+    let mut left = BasisBuf::zeros(degree + 1);
+    let mut right = BasisBuf::zeros(degree + 1);
+    let vals = values.as_mut_slice();
+    let left = left.as_mut_slice();
+    let right = right.as_mut_slice();
+    vals[0] = 1.0;
     for j in 1..=degree {
         left[j] = t - knots[span + 1 - j];
         right[j] = knots[span + j] - t;
@@ -367,12 +418,12 @@ fn degree_basis(knots: &[f64], degree: usize, span: usize, t: f64) -> Vec<f64> {
             let temp = if denominator == 0.0 {
                 0.0
             } else {
-                values[r] / denominator
+                vals[r] / denominator
             };
-            values[r] = saved + right[r + 1] * temp;
+            vals[r] = saved + right[r + 1] * temp;
             saved = left[j - r] * temp;
         }
-        values[j] = saved;
+        vals[j] = saved;
     }
     values
 }

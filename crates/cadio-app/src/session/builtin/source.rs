@@ -243,7 +243,11 @@ pub(super) fn apply_rust_dsl_source(
         bindings,
         ownership_entries,
         revision: session.revision(),
-        features: session.features().iter().map(FeatureInfo::of).collect(),
+        features: session
+            .features()
+            .iter()
+            .map(|feature| FeatureInfo::of_in(session, feature))
+            .collect(),
     })
 }
 

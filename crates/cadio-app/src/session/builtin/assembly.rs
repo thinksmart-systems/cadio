@@ -412,8 +412,9 @@ pub(super) fn occurrences(commands: &mut Vec<Command>) {
                         true,
                         &params.assembly_path,
                     )
-                    .map_err(CommandError::Refused)?;
-                Ok(FeatureInfo::of(feature))
+                    .map_err(CommandError::Refused)?
+                    .clone();
+                Ok(FeatureInfo::of_in(ctx.session, &feature))
             },
         )
         .recorded()
@@ -510,7 +511,7 @@ pub(super) fn links(commands: &mut Vec<Command>) {
                 let placed = made.iter().filter(|f| f.occurrence().is_some());
                 let mut total = VolumeTotal::default();
                 for instance in placed.clone() {
-                    total.add(instance, 1);
+                    total.add(ctx.session, instance, 1);
                 }
                 Ok(AssemblyInfo {
                     instances: placed.count(),

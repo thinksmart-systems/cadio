@@ -141,6 +141,21 @@ impl FeatureInfo {
     pub(super) fn of(feature: &crate::session::Feature) -> Self {
         let measured = feature.measured_volume();
         let moments = feature.moments();
+        Self::from_measurements(feature, measured, feature.area(), moments)
+    }
+
+    pub(super) fn of_in(session: &Session, feature: &crate::session::Feature) -> Self {
+        let measured = session.feature_measured_volume(feature);
+        let moments = session.feature_moments(feature);
+        Self::from_measurements(feature, measured, session.feature_area(feature), moments)
+    }
+
+    fn from_measurements(
+        feature: &crate::session::Feature,
+        measured: Result<f64, String>,
+        area: Option<f64>,
+        moments: Option<([f64; 3], [[f64; 3]; 3])>,
+    ) -> Self {
         Self {
             id: feature.id.clone(),
             name: feature.name.clone(),
@@ -153,7 +168,7 @@ impl FeatureInfo {
             vertices: feature.vertex_count(),
             volume: measured.as_ref().ok().copied(),
             mass_unavailable: feature.body.as_ref().and(measured.err()),
-            area: feature.area(),
+            area,
             centroid: moments.map(|(centre, _)| centre),
             inertia: moments.map(|(_, inertia)| inertia),
             constraints: feature.sketch_constraints.clone(),
@@ -373,7 +388,12 @@ pub(super) fn system(commands: &mut Vec<Command>) {
                     undo_depth: ctx.session.undo_depth(),
                     redo_depth: ctx.session.redo_depth(),
                     dirty: ctx.session.is_dirty(),
-                    features: ctx.session.features().iter().map(FeatureInfo::of).collect(),
+                    features: ctx
+                        .session
+                        .features()
+                        .iter()
+                        .map(|feature| FeatureInfo::of_in(ctx.session, feature))
+                        .collect(),
                     path: ctx.session.path().map(str::to_owned),
                     rollback: ctx.session.rollback(),
                     pending: pending_info(ctx.session),

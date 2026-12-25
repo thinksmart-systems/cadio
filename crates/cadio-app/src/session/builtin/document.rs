@@ -278,7 +278,11 @@ fn read_records(
     session.replace_with(replayed);
     Ok(RunResult {
         ran,
-        features: session.features().iter().map(FeatureInfo::of).collect(),
+        features: session
+            .features()
+            .iter()
+            .map(|feature| FeatureInfo::of_in(session, feature))
+            .collect(),
     })
 }
 

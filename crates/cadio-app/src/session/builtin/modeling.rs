@@ -307,8 +307,9 @@ pub(super) fn features(commands: &mut Vec<Command>) {
                 let feature = ctx
                     .session
                     .sweep_with_params(&params)
-                    .map_err(CommandError::Refused)?;
-                Ok(FeatureInfo::of(feature))
+                    .map_err(CommandError::Refused)?
+                    .clone();
+                Ok(FeatureInfo::of_in(ctx.session, &feature))
             },
         )
         .recorded()
@@ -799,7 +800,7 @@ pub(super) fn booleans(commands: &mut Vec<Command>) {
                     .session
                     .combine_bodies(&a, &b, &params.operation)
                     .map_err(CommandError::Refused)?;
-                Ok(FeatureInfo::of(&feature))
+                Ok(FeatureInfo::of_in(ctx.session, &feature))
             },
         )
         .recorded()
@@ -1002,8 +1003,9 @@ pub(super) fn operations(commands: &mut Vec<Command>) {
                         params.fuzzy_tolerance,
                         &params.tools,
                     )
-                    .map_err(CommandError::Refused)?;
-                Ok(FeatureInfo::of(feature))
+                    .map_err(CommandError::Refused)?
+                    .clone();
+                Ok(FeatureInfo::of_in(ctx.session, &feature))
             },
         )
         .recorded()
