@@ -649,7 +649,10 @@ impl Interaction {
     fn result(&self, event: &NativeEvent) {
         if event.name.as_ref() == "ready" {
             if std::env::var_os("CADIO_TRACE_VIEW").is_some() {
-                tracing::debug!(target: "cadio::viewport", data = %event.data, "CADIO_VIEWPORT native-gpu");
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!("CADIO_VIEWPORT native-gpu {}\n", event.data),
+                );
             }
             self.ready.set(true);
             return;
@@ -1251,7 +1254,10 @@ pub(super) fn viewport(
                 && !traced_software.replace(true)
                 && std::env::var_os("CADIO_TRACE_VIEW").is_some()
             {
-                tracing::debug!(target: "cadio::viewport", width = size[0], height = size[1], "CADIO_VIEWPORT software");
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!("CADIO_VIEWPORT software {}x{}\n", size[0], size[1]),
+                );
             }
         }
         paint
