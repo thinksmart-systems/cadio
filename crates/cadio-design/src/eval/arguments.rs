@@ -990,6 +990,8 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::SheetMetal(_) => "SheetMetal",
         Value::ReliefKind(_) => "ReliefKind",
         Value::BendDirection(_) => "BendDirection",
+        Value::StandardEnum(e) => e.kind_name(),
+        Value::StandardBuilder(b) => b.kind_name(),
         Value::InstanceRef(_) => "InstanceRef",
         Value::SubAssemblyRef(_) => "SubAssemblyRef",
         Value::PendingJoint(_) => "JointBuilder",

@@ -33,6 +33,7 @@ pub mod selector;
 pub mod sheet_metal;
 pub mod sketch;
 pub mod source;
+pub mod standard;
 pub mod stdlib;
 pub mod unit;
 pub mod weldment;

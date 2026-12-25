@@ -164,6 +164,9 @@ impl EvalCtx<'_> {
             Value::SheetMetal(sm) => {
                 self.eval_sheet_metal_method(sm, &method, &args, &m.args, line, span)
             }
+            Value::StandardBuilder(sb) => {
+                self.eval_standard_builder_method(*sb, &method, &args, &m.args, line, span)
+            }
             Value::Assembly(ta) => {
                 self.eval_assembly_method(ta, &method, &args, &m.args, line, span)
             }

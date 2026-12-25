@@ -15,6 +15,7 @@ mod lsp_and_stdlib;
 mod run_program_and_patch;
 mod rust_dsl_workbench;
 mod semantic_selectors;
+mod standard_parts;
 mod wave16_rust_dsl_live;
 mod wave19_rust_dsl_editor;
 mod weld_drawing_symbols;

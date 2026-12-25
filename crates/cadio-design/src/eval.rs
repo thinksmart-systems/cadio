@@ -46,6 +46,7 @@ mod primitive_methods;
 mod selector_methods;
 mod sheet_metal_methods;
 mod sketch_methods;
+mod standard_methods;
 mod tracked;
 mod weldment_methods;
 use arguments::{
@@ -734,6 +735,8 @@ enum Value {
     SheetMetal(TrackedSheetMetal),
     ReliefKind(cadio_model::CornerReliefKind),
     BendDirection(cadio_model::BendDirection),
+    StandardEnum(standard_methods::StandardEnumValue),
+    StandardBuilder(Box<standard_methods::StandardBuilderValue>),
     ConstraintBuilderRef,
     DefaultMarker,
 }
