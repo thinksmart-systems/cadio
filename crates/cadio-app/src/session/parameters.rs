@@ -621,13 +621,7 @@ impl Session {
             replayed.document.active_configuration = doc.active_configuration;
             replayed.document.evaluated_parameters = eval_params.clone();
             replayed.document.evaluated_bindings = eval_bindings.clone();
-            replayed.document.declared_params = self
-                .document
-                .declared_params
-                .iter()
-                .filter(|p| replayed.document.parameters.contains_key(&p.name))
-                .cloned()
-                .collect();
+            self.retain_declared_params_into(&mut replayed);
             replayed.program = doc.program;
             self.replace_with(replayed);
         } else {

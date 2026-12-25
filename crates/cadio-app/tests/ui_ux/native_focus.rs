@@ -1060,4 +1060,27 @@ pub fn radial5() -> Assembly {
         "Focus status bar must reflect updated `crank_deg` after `doc.set_hidden` + `doc.set_parameter`"
     );
     assert_eq!(a.text_count("CRANK_THROW"), 0);
+
+    // 5. Suppressing a feature on a mated assembly (`commit_assembly_edit`) must also preserve
+    //    declared `crank_deg` instead of clearing `declared_params` and leaking `CRANK_THROW`.
+    let suppress_id = a
+        .state
+        .borrow()
+        .session()
+        .features()
+        .iter()
+        .find(|f| f.occurrence().is_some() && !f.suppressed && f.id.contains("crankcase_skirt"))
+        .map(|f| f.id.clone())
+        .expect("placed skirt occurrence");
+    a.call(
+        "doc.set_suppressed",
+        json!({"id": suppress_id, "suppressed": true}),
+    )
+    .unwrap();
+    a.frame();
+    assert!(
+        a.text_count("crank_deg 45.0°") > 0,
+        "Focus status bar must preserve declared `crank_deg` after `doc.set_suppressed` on mated assembly"
+    );
+    assert_eq!(a.text_count("CRANK_THROW"), 0);
 }
