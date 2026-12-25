@@ -28,6 +28,7 @@ mod pathtrace_gbuffer;
 mod pathtrace_hw;
 pub mod pathtrace_oidn;
 pub(crate) mod pathtrace_present;
+pub mod pathtrace_svgf;
 pub mod pathtrace_unet;
 pub mod pbr;
 mod pbr_presets;
@@ -35,6 +36,7 @@ mod pbr_table;
 mod pipeline;
 mod presentation;
 mod render;
+mod stress_heatmap;
 mod studio;
 mod transmission;
 mod upload;
@@ -44,10 +46,25 @@ pub use ghost_preview::{GhostDeltaKind, GhostPreviewEntry};
 pub use pathtrace::render_studio_rt;
 pub use pbr::{MaterialPreset, PbrPackManifest, PbrTexturePack, load_pbr_pack_from_dir};
 use presentation::{Presentation, SCENE_FORMAT, Targets};
+pub use render::ScenePicker;
 use wgpu::util::DeviceExt as _;
 
 /// Maximum number of simultaneous highlights uploaded to the GPU uniform table.
 pub const MAX_HIGHLIGHTS: usize = 64;
+
+/// Maximum number of visible entities encodable in the 16-bit entity field of `R32Uint` IDs.
+pub(super) const MAX_ENCODABLE_ENTITIES: usize = 0xfffe;
+
+/// One deterministic face hit resolved directly from the GPU `R32Uint` ID buffer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuPickHit {
+    /// Zero-based index into the uploaded [`Mesh`]'s drawn entities.
+    pub entity_index: u32,
+    /// Persistent entity or placed assembly occurrence identifier from the scene.
+    pub entity_id: cadio_viewer::EntityId,
+    /// Zero-based face index inside the entity's B-Rep topology (`face_owners` / `band_owners`).
+    pub face_index: u32,
+}
 
 /// Geometric kind of a 3D viewport gizmo primitive tessellated by the GPU renderer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -266,6 +283,23 @@ impl Mesh {
     pub fn edge_segments(&self) -> u32 {
         self.edge_count / 6
     }
+
+    /// Number of drawn entities (including placed assembly occurrences) encoded in this mesh.
+    pub fn entity_count(&self) -> usize {
+        self.entity_slices.len()
+    }
+
+    /// Persistent entity or placed-occurrence identifier for a zero-based drawn entity index.
+    pub fn entity_id(&self, index: u32) -> Option<&cadio_viewer::EntityId> {
+        self.entity_slices
+            .get(index as usize)
+            .map(|slice| &slice.id)
+    }
+
+    /// Ordered persistent entity identifiers matching the GPU ID buffer's entity index table.
+    pub fn entity_ids(&self) -> impl Iterator<Item = &cadio_viewer::EntityId> {
+        self.entity_slices.iter().map(|slice| &slice.id)
+    }
 }
 
 /// A GPU device and the pipelines this renderer needs.
@@ -283,6 +317,7 @@ pub struct Renderer {
     ghost_surface: wgpu::RenderPipeline,
     ghost_edges: wgpu::RenderPipeline,
     ghost_preview: wgpu::RenderPipeline,
+    stress_heatmap: wgpu::RenderPipeline,
     edges: wgpu::RenderPipeline,
     highlight_faces: wgpu::RenderPipeline,
     highlight_lines: wgpu::RenderPipeline,
@@ -313,6 +348,7 @@ pub struct Renderer {
     highlights: std::cell::RefCell<Vec<Highlight>>,
     gizmos: std::cell::RefCell<GizmoBuffers>,
     ghost_preview_buf: std::cell::RefCell<ghost_preview::GhostPreviewBuffers>,
+    stress_heatmap_buf: std::cell::RefCell<stress_heatmap::StressHeatmapBuffers>,
     section_cap_buffer: wgpu::Buffer,
     pick_cache: std::cell::RefCell<Option<PickCache>>,
     pick_readback: std::cell::RefCell<Option<wgpu::Buffer>>,
@@ -634,9 +670,15 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
 /// One integer for an entity and a face inside it.
 ///
 /// A body's faces are numbered from zero, so the entity has to be in the number too; sixteen bits
-/// of each is more than any body this kernel builds has faces.
+/// of each is more than any body this kernel builds has faces, and supports up to 65,534 placed
+/// occurrences simultaneously without wrapping entity indices back to background (`0`).
 fn pack(entity: u32, face: usize) -> u32 {
-    ((entity + 1) << 16) | ((face as u32) & 0xffff)
+    debug_assert!(
+        (entity as usize) < MAX_ENCODABLE_ENTITIES,
+        "GPU ID buffer supports at most {MAX_ENCODABLE_ENTITIES} visible entities, got {entity}"
+    );
+    let clamped = entity.min((MAX_ENCODABLE_ENTITIES - 1) as u32);
+    ((clamped + 1) << 16) | ((face as u32) & 0xffff)
 }
 
 /// The entity and the face back out of a packed identity, both counted from zero.

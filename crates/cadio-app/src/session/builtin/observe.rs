@@ -205,6 +205,15 @@ pub struct UiInfo {
     pub handle_count: usize,
     /// Active or latest background document rebuild progress, when available.
     pub rebuild: Option<crate::session::rebuild::RebuildProgress>,
+    /// Whether viewport Pin-to-Agent annotation mode is currently active.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pin_mode: bool,
+    /// Active GPU-picked face target awaiting a user comment in Pin mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_pin: Option<crate::agent::PinTarget>,
+    /// Structured spatial pin annotations dispatched to the Agent channel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pin_annotations: Vec<crate::agent::PinAnnotation>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -429,6 +438,9 @@ pub(super) fn system(commands: &mut Vec<Command>) {
                     isolated: ctx.session.view().isolated().map(str::to_owned),
                     handle_count: ctx.ui.handles.len(),
                     rebuild: ctx.ui.rebuild.clone(),
+                    pin_mode: ctx.ui.pin_mode,
+                    active_pin: ctx.ui.active_pin.clone(),
+                    pin_annotations: ctx.ui.pin_annotations.clone(),
                 })
             },
         ),
@@ -609,7 +621,17 @@ pub(super) fn reports(commands: &mut Vec<Command>) {
             |ctx, params| lint_session(ctx.session, &params),
         )
         .off_tile(),
+        command::<super::observe_fea::StressEstimateParams, super::observe_fea::StressEstimateResult>(
+            "observe.stress_estimate",
+            "Run early-warning single-part linear-elastic static FEA stress estimation",
+            "Stress estimate",
+            Group::Observe,
+            None,
+            |ctx, params| super::observe_fea::evaluate_stress_estimate(ctx.session, &params),
+        )
+        .off_tile(),
     ]);
+    super::review_sheet::register(commands);
 }
 
 /// Parameters for `observe.facts`.
@@ -687,7 +709,7 @@ pub struct FactsResult {
 }
 
 /// Parameters for `observe.lint`.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LintParams {
     /// Optional minimum wall thickness threshold; emits a finding when any body wall is thinner.
@@ -978,7 +1000,10 @@ fn session_mate_edges(session: &Session) -> Vec<(String, String)> {
         .collect()
 }
 
-fn lint_session(session: &Session, params: &LintParams) -> Result<LintResult, CommandError> {
+pub(super) fn lint_session(
+    session: &Session,
+    params: &LintParams,
+) -> Result<LintResult, CommandError> {
     if let Some(mw) = params.min_wall
         && (!mw.is_finite() || mw <= 0.0)
     {

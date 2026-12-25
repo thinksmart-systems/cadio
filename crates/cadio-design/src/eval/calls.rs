@@ -435,10 +435,18 @@ impl EvalCtx<'_> {
             }
             "Profile::from_svg" | "cadio_design::Profile::from_svg" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
-                let path = expect_str(&args[0], c.args[0].span(), self.source)?;
-                let profile = crate::outline::Profile::from_svg(&path)
-                    .map_err(|err| self.source.err(span, err.to_string()))?;
-                Ok(Value::ImportedProfile(Box::new(profile)))
+                let _path = expect_str(&args[0], c.args[0].span(), self.source)?;
+                #[cfg(feature = "std-fs")]
+                {
+                    let profile = crate::outline::Profile::from_svg(&_path)
+                        .map_err(|err| self.source.err(span, err.to_string()))?;
+                    Ok(Value::ImportedProfile(Box::new(profile)))
+                }
+                #[cfg(not(feature = "std-fs"))]
+                Err(self.source.err(
+                    span,
+                    "Profile::from_svg requires the `std-fs` feature; use Profile::from_svg_str in pure/WASM builds",
+                ))
             }
             "Profile::from_svg_str" | "cadio_design::Profile::from_svg_str" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
@@ -449,10 +457,18 @@ impl EvalCtx<'_> {
             }
             "Profile::from_dxf" | "cadio_design::Profile::from_dxf" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
-                let path = expect_str(&args[0], c.args[0].span(), self.source)?;
-                let profile = crate::outline::Profile::from_dxf(&path)
-                    .map_err(|err| self.source.err(span, err.to_string()))?;
-                Ok(Value::ImportedProfile(Box::new(profile)))
+                let _path = expect_str(&args[0], c.args[0].span(), self.source)?;
+                #[cfg(feature = "std-fs")]
+                {
+                    let profile = crate::outline::Profile::from_dxf(&_path)
+                        .map_err(|err| self.source.err(span, err.to_string()))?;
+                    Ok(Value::ImportedProfile(Box::new(profile)))
+                }
+                #[cfg(not(feature = "std-fs"))]
+                Err(self.source.err(
+                    span,
+                    "Profile::from_dxf requires the `std-fs` feature; use Profile::from_dxf_str in pure/WASM builds",
+                ))
             }
             "Profile::from_dxf_str" | "cadio_design::Profile::from_dxf_str" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;

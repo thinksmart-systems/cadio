@@ -274,10 +274,11 @@ fn serve_raw<R: BufRead, W: Write>(
                     } else {
                         response.error.clone().unwrap_or(Value::Null)
                     };
-                    // A result that is a picture is delivered as an image block only: strip raw
-                    // base64 from the accompanying JSON text and `structuredContent` metadata.
+                    // A result that is a picture (or review sheet with optional section) is
+                    // delivered as image block(s) only: strip raw base64 from the accompanying
+                    // JSON text and `structuredContent` metadata.
                     let mut content = Vec::new();
-                    if let Some(image) = extract_image_payload(&mut body) {
+                    for image in extract_image_payloads(&mut body) {
                         content.push(json!({
                             "type": "image",
                             "mimeType": image.mime_type,
@@ -358,6 +359,26 @@ pub(crate) fn extract_image_payload(value: &mut Value) -> Option<ExtractedImage>
     Some(ExtractedImage { mime_type, data })
 }
 
+/// Extract one or more `image/*` payloads from a command result (`view.capture` top-level image or
+/// nested `sheet` / `section` images from `observe.review_sheet`), stripping raw base64 in place.
+pub(crate) fn extract_image_payloads(value: &mut Value) -> Vec<ExtractedImage> {
+    if let Some(image) = extract_image_payload(value) {
+        return vec![image];
+    }
+    let Some(map) = value.as_object_mut() else {
+        return Vec::new();
+    };
+    let mut images = Vec::new();
+    for key in ["sheet", "section"] {
+        if let Some(child) = map.get_mut(key)
+            && let Some(image) = extract_image_payload(child)
+        {
+            images.push(image);
+        }
+    }
+    images
+}
+
 /// Inspect a Compact-mode `cmd_exec` JSON-RPC reply and hoist any `image/*` step payloads
 /// out of the JSON text block into sibling MCP `image` content blocks.
 pub(crate) fn hoist_cmd_exec_images(reply: &mut Value) {
@@ -382,14 +403,13 @@ pub(crate) fn hoist_cmd_exec_images(reply: &mut Value) {
         if let Some(results) = payload.get_mut("results").and_then(Value::as_array_mut) {
             for item in results {
                 if let Some(res) = item.get_mut("result") {
-                    if let Some(img) = extract_image_payload(res) {
-                        extracted.push(img);
+                    let imgs = extract_image_payloads(res);
+                    if !imgs.is_empty() {
+                        extracted.extend(imgs);
                     } else if let Some(steps) = res.get_mut("steps").and_then(Value::as_array_mut) {
                         for step in steps {
-                            if let Some(step_res) = step.get_mut("result")
-                                && let Some(img) = extract_image_payload(step_res)
-                            {
-                                extracted.push(img);
+                            if let Some(step_res) = step.get_mut("result") {
+                                extracted.extend(extract_image_payloads(step_res));
                             }
                         }
                     }

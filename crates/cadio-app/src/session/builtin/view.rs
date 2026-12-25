@@ -29,7 +29,7 @@ pub enum CaptureView {
 }
 
 impl CaptureView {
-    fn to_software_view(self) -> cadio_viewer::SoftwareView {
+    pub(super) fn to_software_view(self) -> cadio_viewer::SoftwareView {
         match self {
             Self::Current => cadio_viewer::SoftwareView::Current,
             Self::Front => cadio_viewer::SoftwareView::Front,
@@ -53,7 +53,7 @@ pub enum RenderModeName {
 }
 
 impl RenderModeName {
-    fn to_render_mode(self) -> cadio_viewer::RenderMode {
+    pub(super) fn to_render_mode(self) -> cadio_viewer::RenderMode {
         match self {
             Self::Interactive => cadio_viewer::RenderMode::Interactive,
             Self::StudioRt => cadio_viewer::RenderMode::StudioRt,
@@ -1339,7 +1339,6 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                 let background = params.background.unwrap_or([18, 18, 20]);
                 let backend = params.backend.unwrap_or(CaptureBackend::Auto);
                 let requested_view = params.view.unwrap_or(CaptureView::Current);
-                let software_view = requested_view.to_software_view();
 
                 let scene = ctx.session.scene();
                 let viewport = cadio_viewer::Viewport::new(width as f32, height as f32);
@@ -1384,108 +1383,25 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                 {
                     camera.fit(bounds, viewport);
                 }
-                let view = ctx.session.view();
-                let section = view.section();
-                let style = crate::session::CaptureStyle {
-                    display: view.display(),
-                    material: view.material(),
-                    material_override: view.material_override().map(str::to_owned),
-                    entity_materials: ctx.session.entity_materials().clone(),
-                    pbr_packs: view.pbr_packs().clone(),
-                    unit_scale_mm: ctx.session.unit().millimetres_per_unit() as f32,
-                    section_plane: section.clip_plane_equation(),
-                    ground_shadow: view.display().paints_faces()
-                        && !view.display().see_through()
-                        && !section.enabled,
-                    dark_theme: match ctx.ui.theme {
-                        "dark" => Some(true),
-                        "light" => Some(false),
-                        _ => None,
-                    },
-                    render_mode: params
-                        .render_mode
-                        .map(RenderModeName::to_render_mode)
-                        .unwrap_or_else(|| view.render_mode()),
-                    spp: params.spp.unwrap_or(16).clamp(1, 512),
-                };
-
-                let capture = match backend {
-                    CaptureBackend::Software => crate::session::software_capture(
-                        &scene,
-                        &camera,
-                        width,
-                        height,
-                        background,
-                        software_view,
-                        style,
-                    )
-                    .ok_or_else(|| {
-                        CommandError::Refused(format!(
-                            "software renderer could not render {width} by {height}"
-                        ))
-                    })?,
-                    CaptureBackend::Gpu => {
-                        if requested_view == CaptureView::Quad {
-                            return Err(CommandError::Refused(
-                                "`view: \"quad\"` requires `backend: \"software\"` or `\"auto\"`"
-                                    .to_owned(),
-                            ));
-                        }
-                        let render = ctx.ui.capture.ok_or_else(|| {
-                            CommandError::Refused(
-                                "this build cannot render a GPU picture: no capture hook was provided"
-                                    .to_owned(),
-                            )
-                        })?;
-                        crate::session::with_capture_style(style, || {
-                            render(&scene, &camera, width, height, background)
-                        })
-                        .ok_or_else(|| {
-                            CommandError::Refused(format!(
-                                "no GPU adapter here can render {width} by {height}; try `backend: \"software\"`"
-                            ))
-                        })?
-                    }
-                    CaptureBackend::Auto => {
-                        if requested_view == CaptureView::Quad {
-                            crate::session::software_capture(
-                                &scene,
-                                &camera,
-                                width,
-                                height,
-                                background,
-                                software_view,
-                                style,
-                            )
-                            .ok_or_else(|| {
-                                CommandError::Refused(format!(
-                                    "software renderer could not render {width} by {height}"
-                                ))
-                            })?
-                        } else if let Some(render) = ctx.ui.capture
-                            && let Some(gpu_cap) = crate::session::with_capture_style(style.clone(), || {
-                                render(&scene, &camera, width, height, background)
-                            })
-                        {
-                            gpu_cap
-                        } else {
-                            crate::session::software_capture(
-                                &scene,
-                                &camera,
-                                width,
-                                height,
-                                background,
-                                software_view,
-                                style,
-                            )
-                            .ok_or_else(|| {
-                                CommandError::Refused(format!(
-                                    "no adapter here can render {width} by {height}; ask for a smaller picture"
-                                ))
-                            })?
-                        }
-                    }
-                };
+                let section = ctx.session.view().section();
+                let style = super::review_sheet::build_capture_style(
+                    ctx,
+                    section.clip_plane_equation(),
+                    section.enabled,
+                    params.render_mode,
+                    params.spp,
+                );
+                let (capture, _) = super::review_sheet::render_capture_frame(
+                    &scene,
+                    &camera,
+                    width,
+                    height,
+                    background,
+                    requested_view,
+                    style,
+                    backend,
+                    ctx.ui.capture,
+                )?;
                 Ok(CaptureInfo {
                     data: crate::session::base64(&capture.png),
                     mime: "image/png".to_owned(),

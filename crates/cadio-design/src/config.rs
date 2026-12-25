@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+#[cfg(feature = "std-fs")]
 use std::path::{Path, PathBuf};
 
 use cadio_kernel::mass::{area, volume};
@@ -17,6 +18,7 @@ use cadio_model::Body;
 use crate::assembly::Assembly;
 use crate::design::{Finding, Outcome};
 use crate::eval::{EvaluatedDesign, eval_rust_dsl_with_overrides};
+#[cfg(feature = "std-fs")]
 use crate::export::{Checked, ExportError};
 use crate::manifest::Manifest;
 use crate::part::Part;
@@ -105,6 +107,7 @@ pub struct ConfigurationOutcome {
 }
 
 /// Exported output files and evaluation summary for one passing SKU.
+#[cfg(feature = "std-fs")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfigurationExport {
     /// SKU identifier.
@@ -143,6 +146,7 @@ pub fn configured_project(source: &str, manifest: &Manifest) -> Result<Evaluated
 
 /// Run a configured project's generated builder. The selected row drives the viewport,
 /// but every row must pass the project's policy before the family is ready.
+#[cfg(feature = "std-fs")]
 pub fn run_configurations(
     verb: &str,
     source: &str,
@@ -242,6 +246,7 @@ pub fn evaluate_configurations(
 /// is tessellated, verified closed, and serialized in memory before any directory or file is
 /// created under `out_dir`. If any SKU fails a blocking rule (under `manifest.fail_on`) or fails
 /// mesh closure / serialization, zero files are written anywhere in `out_dir`.
+#[cfg(feature = "std-fs")]
 pub fn export_configurations(
     source: &str,
     manifest: &Manifest,
@@ -256,6 +261,7 @@ pub fn export_configurations(
     export_evaluated(outcomes, manifest, rules, out_dir)
 }
 
+#[cfg(feature = "std-fs")]
 fn export_evaluated(
     outcomes: Vec<ConfigurationOutcome>,
     manifest: &Manifest,
@@ -404,6 +410,7 @@ fn export_evaluated(
     Ok(exports)
 }
 
+#[cfg(feature = "std-fs")]
 fn assembly_step(outcome: &ConfigurationOutcome, manifest: &Manifest) -> Result<String, String> {
     use cadio_exchange::step::{StepOccurrence, step_nested_assembly_text, step_products};
     let assemblies = &outcome.design.assemblies;

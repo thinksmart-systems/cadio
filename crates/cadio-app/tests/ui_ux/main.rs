@@ -68,4 +68,10 @@ mod native_inference;
 mod native_sdk_semantics;
 
 #[cfg(feature = "nsh-workbench")]
+mod native_pin_to_agent;
+
+#[cfg(feature = "nsh-workbench")]
 mod native_print_preview;
+
+#[cfg(feature = "nsh-workbench")]
+mod native_stress_heatmap;

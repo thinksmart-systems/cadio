@@ -74,6 +74,26 @@ impl AgentCore {
         }
     }
 
+    /// Record a structured spatial viewport pin annotation on the observable channel state.
+    pub fn record_pin_annotation(&self, annotation: super::PinAnnotation) {
+        const MAX_PIN_ANNOTATIONS: usize = 64;
+        if let Ok(mut state) = self.state.lock() {
+            state.pin_annotations.push(annotation);
+            if state.pin_annotations.len() > MAX_PIN_ANNOTATIONS {
+                let overflow = state.pin_annotations.len() - MAX_PIN_ANNOTATIONS;
+                state.pin_annotations.drain(..overflow);
+            }
+        }
+    }
+
+    /// Snapshot of all spatial pin annotations currently recorded on the channel.
+    pub fn pin_annotations(&self) -> Vec<super::PinAnnotation> {
+        self.state
+            .lock()
+            .map(|state| state.pin_annotations.clone())
+            .unwrap_or_default()
+    }
+
     /// The checks a request must pass before anything runs: the stop, the path policy, the revision.
     ///
     /// Separated from [`AgentCore::answer`] so a window can run the command through its own dispatch —

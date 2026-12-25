@@ -360,6 +360,50 @@ impl Renderer {
         answer
     }
 
+    /// Map a logical viewport point within `bounds` to a device pixel in this renderer's ID target.
+    pub fn logical_to_pixel(&self, point: [f32; 2], bounds: [f32; 2]) -> Option<[u32; 2]> {
+        let map_axis = |p: f32, side: f32, pixels: u32| -> Option<u32> {
+            (side.is_finite() && side > 0.0 && (0.0..side).contains(&p) && pixels != 0)
+                .then(|| (f64::from(p) / f64::from(side) * f64::from(pixels)) as u32)
+                .map(|px| px.min(pixels - 1))
+        };
+        Some([
+            map_axis(point[0], bounds[0], self.width)?,
+            map_axis(point[1], bounds[1], self.height)?,
+        ])
+    }
+
+    /// Resolve the visible `(entity_id, face_index)` under device pixel `(x, y)` directly from
+    /// the GPU ID buffer and `mesh`'s placed-entity table without CPU full-scene face projection.
+    pub fn pick_entity(
+        &self,
+        mesh: &Mesh,
+        view_projection: [[f32; 4]; 4],
+        x: u32,
+        y: u32,
+    ) -> Option<GpuPickHit> {
+        let (entity_index, face_index) = self.pick(mesh, view_projection, x, y)?;
+        let entity_id = mesh.entity_id(entity_index)?.clone();
+        Some(GpuPickHit {
+            entity_index,
+            entity_id,
+            face_index,
+        })
+    }
+
+    /// Resolve the visible `(entity_id, face_index)` under logical viewport coordinate `point`
+    /// inside `bounds` directly from the GPU ID buffer without CPU face projection.
+    pub fn pick_logical(
+        &self,
+        mesh: &Mesh,
+        view_projection: [[f32; 4]; 4],
+        point: [f32; 2],
+        bounds: [f32; 2],
+    ) -> Option<GpuPickHit> {
+        let [x, y] = self.logical_to_pixel(point, bounds)?;
+        self.pick_entity(mesh, view_projection, x, y)
+    }
+
     fn readback_texture(
         &self,
         texture: &wgpu::Texture,
@@ -729,6 +773,7 @@ impl Renderer {
             }
             {
                 let bg = self.bind_group.borrow();
+                self.draw_stress_heatmap(&mut pass, &bg);
                 self.draw_ghost_preview(&mut pass, &bg);
             }
             let gizmos = self.gizmos.borrow();
@@ -1063,6 +1108,7 @@ impl Renderer {
                 pass.set_vertex_buffer(0, mesh.edges.slice(..));
                 pass.draw(0..mesh.edge_count, 0..1);
             }
+            self.draw_stress_heatmap(&mut pass, &bg);
             self.draw_ghost_preview(&mut pass, &bg);
             let gizmos = self.gizmos.borrow();
             if gizmos.solid_count > 0
@@ -1145,6 +1191,80 @@ impl Renderer {
             },
         );
         frame
+    }
+}
+
+/// Reusable headless GPU ID-buffer picker for resolving `(entity_id, face_index)` across
+/// placed assembly occurrences without a mounted compositor thread or CPU `pick_at` fallback.
+pub struct ScenePicker {
+    renderer: Renderer,
+    cached_scene: Option<std::sync::Weak<Vec<std::sync::Arc<cadio_viewer::SceneEntity>>>>,
+    cached_reference: bool,
+    cached_lod: Option<(i32, u32, bool)>,
+    cached_mesh: Option<Mesh>,
+}
+
+impl ScenePicker {
+    /// Create a headless GPU ID-buffer picker for a target of `(width, height)` pixels.
+    pub fn new(width: u32, height: u32) -> Option<Self> {
+        let renderer = Renderer::new(width.max(1), height.max(1))?;
+        Some(Self {
+            renderer,
+            cached_scene: None,
+            cached_reference: false,
+            cached_lod: None,
+            cached_mesh: None,
+        })
+    }
+
+    /// How many GPU ID-buffer passes this picker has read back.
+    pub fn pick_passes(&self) -> u64 {
+        self.renderer.pick_passes()
+    }
+
+    /// Resolve `(entity_id, face_index)` at logical coordinate `point` in `viewport` directly from
+    /// the GPU ID buffer, reusing the uploaded mesh whenever the shared scene snapshot is unchanged.
+    pub fn pick_shared(
+        &mut self,
+        scene: &std::sync::Arc<Vec<std::sync::Arc<cadio_viewer::SceneEntity>>>,
+        camera: &cadio_viewer::CameraState,
+        viewport: cadio_viewer::Viewport,
+        section_plane: [f32; 4],
+        reference: bool,
+        point: [f32; 2],
+    ) -> Option<GpuPickHit> {
+        let width = viewport.width.round().max(1.0) as u32;
+        let height = viewport.height.round().max(1.0) as u32;
+        if self.renderer.size() != (width, height) {
+            self.renderer.resize(width, height);
+        }
+        let matrix = camera.view_projection(viewport)?;
+        let lod = (
+            (camera.distance().max(1.0e-4).log2() * 2.0).round() as i32,
+            width.max(height) / 64,
+            camera.projection() == cadio_viewer::Projection::Orthographic,
+        );
+        let reuse = self.cached_reference == reference
+            && self.cached_lod == Some(lod)
+            && self
+                .cached_scene
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+                .is_some_and(|prev| std::sync::Arc::ptr_eq(&prev, scene))
+            && self.cached_mesh.is_some();
+        if !reuse {
+            let mesh = self
+                .renderer
+                .upload_studio_shared(scene, camera, viewport, reference);
+            self.cached_scene = Some(std::sync::Arc::downgrade(scene));
+            self.cached_reference = reference;
+            self.cached_lod = Some(lod);
+            self.cached_mesh = Some(mesh);
+        }
+        self.renderer.set_section_plane(section_plane);
+        let mesh = self.cached_mesh.as_ref()?;
+        self.renderer
+            .pick_logical(mesh, matrix, point, [viewport.width, viewport.height])
     }
 }
 

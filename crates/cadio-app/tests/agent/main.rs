@@ -20,8 +20,10 @@ mod command_contract_matrix;
 mod custom_feature_contracts;
 mod docs_cites;
 mod driver;
+mod fea_estimate;
 mod headless_diagnostics;
 mod plan_coedit_conformance;
+mod review_sheet;
 mod sdk_bridge_contracts;
 
 pub(crate) struct TempDirGuard(std::path::PathBuf);

@@ -58,44 +58,8 @@ pub fn collect_selection_context(
 }
 
 fn resolve_source_location(session: &crate::session::Session, entity_id: &str) -> Option<String> {
-    session.authored_rust_source()?;
-    let stem = {
-        let raw = super::controls::display_document_name(session);
-        let name = raw.trim();
-        let name = if name.is_empty() { "design" } else { name };
-        if name.ends_with(".rs") {
-            name.to_owned()
-        } else {
-            format!("{name}.rs")
-        }
-    };
-    let feature_index = session
-        .features()
-        .iter()
-        .position(|f| f.id == entity_id || f.name == entity_id);
-    let line = feature_index
-        .and_then(|idx| {
-            session.ast_bindings().and_then(|map| {
-                map.for_record(idx)
-                    .into_iter()
-                    .map(|(_, own)| ownership_line(own))
-                    .min()
-            })
-        })
-        .or_else(|| session.declared_params().first().map(|p| p.line));
-    Some(match line {
-        Some(l) if l > 0 => format!("{stem}:{l}"),
-        _ => stem,
-    })
-}
-
-fn ownership_line(ownership: &cadio_design::AstOwnership) -> usize {
-    match ownership {
-        cadio_design::AstOwnership::DirectLiteral { line, .. } => *line,
-        cadio_design::AstOwnership::SingleVar { def_line, .. } => *def_line,
-        cadio_design::AstOwnership::FormulaLocked { line, .. } => *line,
-        cadio_design::AstOwnership::LoopLocked { loop_line, .. } => *loop_line,
-    }
+    super::state::pin::resolve_source_location_for_entity(session, entity_id)
+        .map(|loc| loc.to_string())
 }
 
 /// Format the document label shown in the resting single-line prompt cue.
@@ -173,6 +137,9 @@ struct BarSnapshot {
     visible: bool,
     expanded: bool,
     refine_mode: bool,
+    pin_mode: bool,
+    active_pin: Option<crate::agent::PinTarget>,
+    pin_count: usize,
     cue: String,
     context_chip: String,
     selection: Option<AgentSelectionContext>,
@@ -189,6 +156,9 @@ struct BarSnapshot {
 fn snapshot_bar(s: &Workbench) -> BarSnapshot {
     let session = s.session();
     let selection = collect_selection_context(session);
+    let pin_mode = s.pin_mode();
+    let active_pin = s.active_pin_target().cloned();
+    let pin_count = s.pin_annotations().len();
     let patch = s.review().pending.as_ref().map(|p| {
         let reasons = p.drift_reasons(session);
         let drifted = p.has_drift(session);
@@ -206,17 +176,31 @@ fn snapshot_bar(s: &Workbench) -> BarSnapshot {
         reason: c.reason.clone(),
     });
     let focus_mode = s.focus_mode();
-    let expanded = s.agent_bar_expanded() || (focus_mode && (patch.is_some() || refusal.is_some()));
-    let visible = focus_mode || expanded;
+    let expanded = s.agent_bar_expanded()
+        || active_pin.is_some()
+        || (focus_mode && (patch.is_some() || refusal.is_some()));
+    let visible = focus_mode || expanded || pin_mode;
     let rev = session.revision();
     let undo_depth = session.undo_depth();
     let origin = s.document_origin();
+    let cue = if pin_mode {
+        "Pin mode: click any 3D face to annotate…".to_owned()
+    } else {
+        resting_cue(session, selection.as_ref())
+    };
+    let context_chip = match &active_pin {
+        Some(pin) => pin.compact_badge(),
+        None => short_context_chip(session, selection.as_ref()),
+    };
     BarSnapshot {
         visible,
         expanded,
         refine_mode: s.workspace.agent_bar_refine,
-        cue: resting_cue(session, selection.as_ref()),
-        context_chip: short_context_chip(session, selection.as_ref()),
+        pin_mode,
+        active_pin,
+        pin_count,
+        cue,
+        context_chip,
         selection,
         patch,
         refusal,
@@ -253,7 +237,13 @@ pub(super) fn overlay(w: Window) -> View {
             if state.expanded {
                 expanded_bar(w, &state)
             } else {
-                resting_bar(w, &state)
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(resting_bar(w, &state))
+                    .child(pin_mode_toggle(w, state.pin_mode, false))
             }
         }))
 }
@@ -346,6 +336,15 @@ fn expanded_bar(w: Window, state: &BarSnapshot) -> View {
 
     if let Some(refusal) = &state.refusal {
         shell = shell.child(refusal_strip(w, refusal));
+    }
+
+    if state.active_pin.is_some() || state.pin_mode {
+        shell = shell.child(pin_strip(
+            w,
+            state.pin_mode,
+            state.active_pin.as_ref(),
+            state.pin_count,
+        ));
     }
 
     shell = shell.child(composer_row(w, state));
@@ -705,7 +704,9 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
         },
     ));
     let change_parts = input_parts.clone();
-    let placeholder_text = if state.refine_mode {
+    let placeholder_text = if state.active_pin.is_some() {
+        "Add pin comment for Agent…"
+    } else if state.refine_mode {
         "Refine proposed patch…"
     } else {
         "Describe an edit or parameter change…"
@@ -775,7 +776,9 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
         view().flex_1().min_w(px(0.)).child(field),
     ));
 
-    if state.alan_busy {
+    row_view = row_view.child(pin_mode_toggle(w, state.pin_mode, true));
+
+    if state.alan_busy && state.active_pin.is_none() {
         row_view = row_view.child(bar_action_button(
             w,
             "agent_bar:stop",
@@ -791,12 +794,22 @@ fn composer_row(w: Window, state: &BarSnapshot) -> View {
             },
         ));
     } else {
+        let submit_label = if state.active_pin.is_some() {
+            "Pin"
+        } else {
+            "Run"
+        };
+        let submit_tone = if state.active_pin.is_some() {
+            ActionTone::Accent
+        } else {
+            ActionTone::Primary
+        };
         row_view = row_view.child(bar_action_button(
             w,
             "agent_bar:submit",
-            "Run",
+            submit_label,
             None,
-            ActionTone::Primary,
+            submit_tone,
             false,
             move || {
                 let text_val = draft.get_untracked();
@@ -897,4 +910,175 @@ fn alan_status_row(w: Window, state: &BarSnapshot) -> View {
         );
     }
     row
+}
+
+fn pin_mode_toggle(w: Window, active: bool, compact: bool) -> View {
+    let t = w.colors();
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.agent_bar:pin_mode",
+        "Pin to Agent",
+        move || {
+            w.workbench_event(|s| {
+                s.workspace_action("agent_bar:pin_mode");
+                Ok(())
+            });
+            Ok(())
+        },
+    ));
+    let height = if compact { 24. } else { RESTING_HEIGHT };
+    let body = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.))
+        .h(px(height))
+        .px(px(if compact { 7. } else { 9. }))
+        .flex_shrink_0()
+        .cursor(Cursor::Pointer)
+        .border(px(1.))
+        .border_color(move || {
+            if active {
+                crate::theme::nsh::accent()
+            } else {
+                crate::theme::nsh::border()
+            }
+        })
+        .bg(move || {
+            if active {
+                crate::theme::nsh::accent_soft()
+            } else {
+                crate::theme::nsh::card()
+            }
+        })
+        .hover(move |v| {
+            if active {
+                v.bg(crate::theme::nsh::accent_soft)
+            } else {
+                v.bg(crate::theme::nsh::secondary)
+            }
+        })
+        .child(super::focus::focus_icon(
+            crate::icons::FocusIcon::Pin,
+            if active { t.accent_ink } else { t.dim },
+            13.,
+        ))
+        .child(
+            text("Pin")
+                .text_size(px(t.text_caption))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if active {
+                        crate::theme::nsh::accent_ink()
+                    } else {
+                        crate::theme::nsh::foreground()
+                    }
+                }),
+        );
+    named(
+        w,
+        "agent_bar:pin_mode".into(),
+        Some("system.press".into()),
+        Some(json!({"name": "agent_bar:pin_mode"})),
+        parts.bind_trigger(body),
+    )
+}
+
+fn pin_strip(
+    w: Window,
+    pin_mode: bool,
+    active_pin: Option<&crate::agent::PinTarget>,
+    pin_count: usize,
+) -> View {
+    let t = w.colors();
+    let mut left = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .flex_1()
+        .min_w(px(0.))
+        .child(delta_chip(
+            t,
+            if active_pin.is_some() {
+                "Pinned".to_owned()
+            } else {
+                "Pin mode".to_owned()
+            },
+            ChipTone::Accent,
+        ));
+
+    if let Some(pin) = active_pin {
+        let badge = pane(
+            w,
+            "agent_bar:pin_badge",
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .min_w(px(0.))
+                .flex_1()
+                .overflow_hidden()
+                .child(
+                    text(pin.display_badge())
+                        .truncate()
+                        .min_w_0()
+                        .font_family("monospace")
+                        .text_size(px(t.text_micro))
+                        .text_color(crate::theme::nsh::foreground),
+                ),
+        );
+        left = left.child(badge);
+    } else if pin_mode {
+        left = left.child(
+            text("Click any 3D face to bind topology & source line")
+                .truncate()
+                .min_w_0()
+                .text_size(px(t.text_caption))
+                .text_color(crate::theme::nsh::dim),
+        );
+    }
+
+    let mut right = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.))
+        .flex_shrink_0();
+    if pin_count > 0 {
+        right = right.child(delta_chip(t, format!("{pin_count} sent"), ChipTone::Added));
+    }
+    if active_pin.is_some() {
+        right = right.child(bar_action_button(
+            w,
+            "agent_bar:pin_clear",
+            "Clear",
+            Some("Esc"),
+            ActionTone::Quiet,
+            false,
+            move || {
+                w.workbench_event(|s| {
+                    s.workspace_action("agent_bar:pin_clear");
+                    Ok(())
+                });
+            },
+        ));
+    }
+
+    pane(
+        w,
+        "agent_bar:pin_strip",
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(6.))
+            .bg(crate::theme::nsh::muted)
+            .border_b(px(1.))
+            .border_color(crate::theme::nsh::border)
+            .child(left)
+            .child(right),
+    )
 }

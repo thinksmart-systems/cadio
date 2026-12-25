@@ -233,6 +233,81 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: false,
         },
         ContractSpec {
+            id: "observe.review_sheet",
+            seed: TwoBoxesThrough,
+            undo: ReadOnly,
+            valid_params: |_| {
+                json!({
+                    "width": 64,
+                    "height": 64,
+                    "section": { "axis": "z", "offset": 0.0 }
+                })
+            },
+            invalid_params: |_| json!({ "section": { "axis": "w", "offset": 0.0 } }),
+            expect_result_keys: &[
+                "sheet",
+                "section",
+                "backend",
+                "revision",
+                "body_count",
+                "clash_count",
+                "rule_failures",
+                "refusals",
+                "clean",
+            ],
+            result_check: Some(|r| {
+                r["sheet"]["mime"] == json!("image/png")
+                    && r["sheet"]["width"] == json!(64)
+                    && r["sheet"]["height"] == json!(64)
+                    && r["sheet"]["views"] == json!(["iso", "top", "front", "right"])
+                    && r["section"]["axis"] == json!("z")
+                    && r["body_count"] == json!(2)
+                    && r["clash_count"].as_u64().is_some_and(|c| c >= 1)
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "observe.stress_estimate",
+            seed: ExtrudedBox,
+            undo: ReadOnly,
+            valid_params: |c| {
+                json!({
+                    "body_id": c.body_id,
+                    "fixed_faces": [c.neg_y_face_id],
+                    "loads": [{ "face_id": c.pos_y_face_id, "force_n": [0.0, 100.0, 0.0] }],
+                    "target_elements_per_axis": 2,
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "body_id": c.body_id,
+                    "fixed_faces": [],
+                    "loads": [{ "face_id": c.pos_y_face_id, "force_n": [0.0, 100.0, 0.0] }],
+                })
+            },
+            expect_result_keys: &[
+                "early_warning_only",
+                "disclaimer",
+                "body_id",
+                "peak_von_mises_mpa",
+                "max_displacement_mm",
+                "safety_factor",
+                "convergence",
+                "mesh_stats",
+                "heatmap_applied",
+            ],
+            result_check: Some(|r| {
+                r["early_warning_only"] == json!(true)
+                    && r["peak_von_mises_mpa"]
+                        .as_f64()
+                        .is_some_and(|v| v > 0.0 && v.is_finite())
+                    && r["max_displacement_mm"]
+                        .as_f64()
+                        .is_some_and(|v| v > 0.0 && v.is_finite())
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
             id: "observe.configurations",
             seed: WithParamsAndConfigs,
             undo: ReadOnly,

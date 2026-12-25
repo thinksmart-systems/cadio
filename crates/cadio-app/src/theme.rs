@@ -151,6 +151,28 @@ pub const fn concentric_radius(outer: f32, inset: f32) -> f32 {
     if inner > 0. { inner } else { 0. }
 }
 
+/// Five-stop engineering stress heatmap colour ramp (blue -> cyan -> green -> amber -> signal red)
+/// for normalized von Mises ratio `t` in `[0.0, 1.0]`.
+pub fn stress_heatmap_color(t: f32) -> Rgba {
+    const STOPS: [u32; 5] = [0x1d4ed8, 0x06b6d4, 0x22c55e, 0xf59e0b, 0xef4444];
+    let clamped = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let scaled = clamped * ((STOPS.len() - 1) as f32);
+    let idx = (scaled.floor() as usize).min(STOPS.len() - 2);
+    let frac = scaled - (idx as f32);
+    let a = rgb(STOPS[idx]);
+    let b = rgb(STOPS[idx + 1]);
+    Rgba {
+        r: a.r + (b.r - a.r) * frac,
+        g: a.g + (b.g - a.g) * frac,
+        b: a.b + (b.b - a.b) * frac,
+        a: 0.88,
+    }
+}
+
 /// Row and control metrics. Dense on purpose: a person working all day needs
 /// more on screen than they need air around each item.
 #[cfg(feature = "nsh-workbench")]

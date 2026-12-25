@@ -273,6 +273,18 @@ impl BackendHandle {
             && let Ok(mut tracker) = self.tracker.lock()
         {
             tracker.record_artifact(path, revision);
+        } else if command_id == "observe.review_sheet"
+            && let Ok(mut tracker) = self.tracker.lock()
+        {
+            for key in ["sheet", "section"] {
+                if let Some(path) = result
+                    .and_then(|v| v.get(key))
+                    .and_then(|v| v.get("path"))
+                    .and_then(Value::as_str)
+                {
+                    tracker.record_artifact(path, revision);
+                }
+            }
         }
     }
 

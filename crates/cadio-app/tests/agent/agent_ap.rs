@@ -490,42 +490,69 @@ fn concurrent_ap_unix_server_isolates_fids_across_multiple_clients_and_proxies_s
     .expect("encode clunk");
 
     let live_stream = std::os::unix::net::UnixStream::connect(&sock_path).expect("connect proxy");
-    let out_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-    struct SharedWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for SharedWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("lock").extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    proxy_ap_stdio(
-        Cursor::new(req_buf.clone()),
-        SharedWriter(out_buf.clone()),
-        live_stream,
-    )
-    .expect("proxy stdio");
-    let proxied_bytes = out_buf.lock().expect("lock").clone();
-    let mut resp_cursor = Cursor::new(proxied_bytes);
-    let _ = read_response_frame(&mut resp_cursor)
-        .expect("walk resp")
-        .expect("frame");
-    let _ = read_response_frame(&mut resp_cursor)
-        .expect("open resp")
-        .expect("frame");
-    let read_frame = read_response_frame(&mut resp_cursor)
-        .expect("read resp")
-        .expect("frame");
-    let (tag, res) = read_frame.into_result();
-    assert_eq!(tag, 3);
+    let (mut client_to_proxy, proxy_stdin) =
+        std::os::unix::net::UnixStream::pair().expect("stdin pair");
+    let (proxy_stdout, client_from_proxy) =
+        std::os::unix::net::UnixStream::pair().expect("stdout pair");
+    let proxy_thread = std::thread::spawn(move || {
+        proxy_ap_stdio(
+            std::io::BufReader::new(proxy_stdin),
+            proxy_stdout,
+            live_stream,
+        )
+    });
+    let mut proxy_resp = std::io::BufReader::new(client_from_proxy);
+    let mut rpc_over_proxy = |tag: u64, request: ApRequest| {
+        write_request_frame(&mut client_to_proxy, &WireRequestFrame { tag, request })
+            .expect("send frame to proxy");
+        let resp = read_response_frame(&mut proxy_resp)
+            .expect("read proxy resp")
+            .expect("response frame");
+        let (resp_tag, res) = resp.into_result();
+        assert_eq!(resp_tag, tag);
+        res
+    };
+    assert!(
+        rpc_over_proxy(
+            1,
+            ApRequest::Walk {
+                fid: Fid::ROOT,
+                newfid: Fid(1),
+                names: vec!["doc".to_owned(), "revision".to_owned()],
+            }
+        )
+        .is_ok()
+    );
+    assert!(
+        rpc_over_proxy(
+            2,
+            ApRequest::Open {
+                fid: Fid(1),
+                mode: OpenMode::Read,
+            }
+        )
+        .is_ok()
+    );
+    let res = rpc_over_proxy(
+        3,
+        ApRequest::Read {
+            fid: Fid(1),
+            offset: 0,
+            count: 64,
+        },
+    );
     assert_eq!(
         res,
         Ok(cadio_app::agent::ap_wire::ApResponse::Read {
             data: b"1\n".to_vec()
         })
     );
+    assert!(rpc_over_proxy(4, ApRequest::Clunk { fid: Fid(1) }).is_ok());
+    drop(client_to_proxy);
+    proxy_thread
+        .join()
+        .expect("proxy thread join")
+        .expect("proxy stdio");
 
     // Direct headless `serve_ap_stdio` round-trip.
     let mut headless_fs = CadioApFs::new(Host::new());

@@ -129,6 +129,7 @@ fn m4_schemas_are_closed_path_free_and_preserve_scoped_commands() {
         "doc.patch",
         "doc.recover",
         "doc.save",
+        "observe.review_sheet",
         "view.material",
     ]
     .into_iter()

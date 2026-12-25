@@ -95,6 +95,7 @@ pub(super) fn opt_str_ref(value: Option<&str>) -> String {
     }
 }
 
+#[cfg(feature = "std-fs")]
 pub(super) fn sanitize_package(raw: &str) -> String {
     let mut out: String = raw
         .chars()

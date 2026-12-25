@@ -407,6 +407,44 @@ pub(super) fn patch_tint(
     }
 }
 
+pub(in crate::shell_nsh) fn displayed_scene_shared(wb: &Workbench) -> Arc<Vec<Arc<SceneEntity>>> {
+    if wb.review().rollback_preview.is_none()
+        && wb.review().pending.is_none()
+        && wb.source_preview_scene().is_none()
+        && wb.gizmo_preview_scene().is_none()
+        && wb.task_preview_scene().is_none()
+        && wb.sweep_scene().is_none()
+    {
+        return wb.session().scene_shared();
+    }
+    let mut scene = displayed_scene_base(wb).into_owned();
+    if let Some(patch) = &wb.review().pending {
+        patch.project_opaque(&mut scene);
+    }
+    Arc::new(scene.into_iter().map(Arc::new).collect())
+}
+
+fn displayed_scene_base(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
+    if let Some(p) = &wb.review().rollback_preview {
+        return Cow::Borrowed(&p.scene);
+    }
+    wb.source_preview_scene()
+        .or_else(|| wb.gizmo_preview_scene())
+        .or_else(|| wb.task_preview_scene())
+        .or_else(|| wb.sweep_scene())
+        .map(Cow::Borrowed)
+        .unwrap_or_else(|| Cow::Owned(wb.session().scene()))
+}
+
+/// Both presenters must display the same non-mutating preview.
+pub(in crate::shell_nsh) fn displayed_scene(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
+    let mut scene = displayed_scene_base(wb);
+    if let Some(patch) = &wb.review().pending {
+        patch.project(scene.to_mut());
+    }
+    scene
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

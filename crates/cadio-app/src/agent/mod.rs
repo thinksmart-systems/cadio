@@ -84,6 +84,213 @@ impl Response {
     }
 }
 
+/// Owning Rust design source file and 1-based line number resolved for a pinned feature or
+/// assembly occurrence.
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
+)]
+pub struct PinSourceLocation {
+    pub file: String,
+    pub line: u32,
+}
+
+impl PinSourceLocation {
+    pub fn new(file: impl Into<String>, line: u32) -> Self {
+        Self {
+            file: file.into(),
+            line,
+        }
+    }
+}
+
+impl From<&cadio_model::SourceLocation> for PinSourceLocation {
+    fn from(location: &cadio_model::SourceLocation) -> Self {
+        Self {
+            file: location.file.clone(),
+            line: location.line,
+        }
+    }
+}
+
+impl std::fmt::Display for PinSourceLocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.file, self.line)
+    }
+}
+
+/// GPU-picked persistent topology target awaiting a user comment in viewport Pin mode.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+pub struct PinTarget {
+    /// Persistent entity or placed assembly occurrence identifier (`EntityId`).
+    pub entity_id: String,
+    /// Zero-based face index inside the entity's B-Rep topology (matching GPU ID buffer and `select.face`).
+    pub face_id: u32,
+    /// Persistent B-Rep `Face` identifier (`cadio_model::EntityId::value()`) when backed by a kernel solid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology_face_id: Option<u64>,
+    /// Owning part definition identifier when `entity_id` is a placed assembly occurrence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence_definition: Option<String>,
+    /// Owning Rust design source location (`file:line`), when authored in Rust DSL or a design project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_location: Option<PinSourceLocation>,
+}
+
+impl PinTarget {
+    /// Format the compact Swiss badge shown in the Agent bar (`@entity / @face#N · file.rs:line`).
+    pub fn display_badge(&self) -> String {
+        let base = format!("@{} / @face#{}", self.entity_id, self.face_id);
+        match &self.source_location {
+            Some(loc) => format!("{base} · {loc}"),
+            None => base,
+        }
+    }
+
+    /// Short entity-leaf chip for tight horizontal bars (`@leaf · face#N · file.rs:line`).
+    pub fn compact_badge(&self) -> String {
+        let leaf = self
+            .entity_id
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.entity_id);
+        let base = format!("@{leaf} · face#{}", self.face_id);
+        match &self.source_location {
+            Some(loc) => format!("{base} · {loc}"),
+            None => base,
+        }
+    }
+
+    /// Bind a user comment to this resolved topology target to produce a dispatchable [`PinAnnotation`].
+    pub fn into_annotation(self, comment: impl Into<String>) -> PinAnnotation {
+        PinAnnotation {
+            entity_id: self.entity_id,
+            face_id: self.face_id,
+            topology_face_id: self.topology_face_id,
+            occurrence_definition: self.occurrence_definition,
+            source_location: self.source_location,
+            comment: comment.into(),
+        }
+    }
+}
+
+/// Structured spatial annotation binding a user comment to GPU-picked persistent topology and
+/// Rust source provenance, dispatched to the Agent bar and Agent channel.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+pub struct PinAnnotation {
+    /// Persistent entity or placed assembly occurrence identifier (`EntityId`).
+    pub entity_id: String,
+    /// Zero-based face index inside the entity's B-Rep topology.
+    pub face_id: u32,
+    /// Persistent B-Rep `Face` identifier (`cadio_model::EntityId::value()`) when backed by a kernel solid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology_face_id: Option<u64>,
+    /// Owning part definition identifier when `entity_id` is a placed assembly occurrence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence_definition: Option<String>,
+    /// Owning Rust design source location (`file:line`), when authored in Rust DSL or a design project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_location: Option<PinSourceLocation>,
+    /// User's annotation comment bound to `(entity_id, face_id)`.
+    pub comment: String,
+}
+
+impl PinAnnotation {
+    /// Format the structured badge (`@entity / @face#N · file.rs:line`).
+    pub fn display_badge(&self) -> String {
+        let base = format!("@{} / @face#{}", self.entity_id, self.face_id);
+        match &self.source_location {
+            Some(loc) => format!("{base} · {loc}"),
+            None => base,
+        }
+    }
+
+    /// Format the structured Agent prompt carrying topology identity, source provenance, and comment.
+    pub fn format_agent_prompt(&self) -> String {
+        format!("[PIN {}] {}", self.display_badge(), self.comment.trim())
+    }
+}
+
+/// Typed refusal emitted when a viewport Pin action cannot resolve a topology target or dispatch.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PinRefusal {
+    /// Pointer clicked empty viewport background (GPU ID buffer returned `0`).
+    EmptyBackground { point: [i32; 2] },
+    /// Pointer coordinates fell outside the active viewport extent.
+    OutOfViewportBounds { point: [i32; 2] },
+    /// Current display style or pick filter disallows face picking (e.g. Wireframe).
+    FacePickingDisabled,
+    /// No GPU adapter was available to execute the ID-buffer picking pass.
+    GpuPickerUnavailable,
+    /// User attempted to submit a pin annotation with an empty or whitespace-only comment.
+    EmptyComment,
+    /// User attempted to submit a pin annotation without an active pinned face target.
+    NoActivePinTarget,
+}
+
+impl PinRefusal {
+    /// Stable machine-readable refusal kind for agent clients and diagnostics.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::EmptyBackground { .. } => "pin_empty_background",
+            Self::OutOfViewportBounds { .. } => "pin_out_of_bounds",
+            Self::FacePickingDisabled => "pin_face_picking_disabled",
+            Self::GpuPickerUnavailable => "pin_gpu_picker_unavailable",
+            Self::EmptyComment => "pin_empty_comment",
+            Self::NoActivePinTarget => "pin_no_active_target",
+        }
+    }
+}
+
+impl std::fmt::Display for PinRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyBackground { point } => write!(
+                f,
+                "no geometry hit at viewport background ({}, {}): cannot pin empty space",
+                point[0], point[1]
+            ),
+            Self::OutOfViewportBounds { point } => write!(
+                f,
+                "pointer ({}, {}) is outside the active viewport bounds",
+                point[0], point[1]
+            ),
+            Self::FacePickingDisabled => write!(
+                f,
+                "face picking is disabled in the current display mode; switch to a shaded view to pin a face"
+            ),
+            Self::GpuPickerUnavailable => write!(
+                f,
+                "GPU ID-buffer picker is unavailable on this host; refusing to fabricate a topology pin"
+            ),
+            Self::EmptyComment => write!(f, "pin annotation comment cannot be empty"),
+            Self::NoActivePinTarget => {
+                write!(
+                    f,
+                    "click a 3D face in Pin mode before dispatching a comment"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for PinRefusal {}
+
 /// What the channel is doing, for `agent.status` and the window's own status line.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct AgentState {
@@ -103,6 +310,9 @@ pub struct AgentState {
     pub calls: u64,
     /// The last fifty, newest first.
     pub journal: Vec<Entry>,
+    /// Structured spatial viewport pin annotations dispatched to the Agent channel (oldest first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pin_annotations: Vec<PinAnnotation>,
 }
 
 /// Pure-Rust strict RFC 4648 standard base64 decoder shared across `cadio-app`.

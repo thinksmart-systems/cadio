@@ -212,6 +212,7 @@ fn wave18_export_and_hlr_schemas_and_scoped_commands_policy() {
         "design.append",
         "design.edit",
         "design.rename",
+        "observe.review_sheet",
         "view.material",
     ]
     .into_iter()

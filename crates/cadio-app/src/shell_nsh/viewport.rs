@@ -30,6 +30,7 @@ mod diagnostics;
 mod direct_callout;
 pub(in crate::shell_nsh) mod direct_gizmo;
 pub(in crate::shell_nsh) mod joint_gizmo;
+mod pin;
 mod studio_rt;
 mod studio_rt_offload;
 pub(in crate::shell_nsh) mod tag_input;
@@ -37,6 +38,7 @@ use diagnostics::{
     Diagnostics, FrameBudgetRecorder, MeshLodKey, geometry_caption, patch_tint, software_model,
     source_tint,
 };
+pub(super) use diagnostics::{displayed_scene, displayed_scene_shared};
 
 struct Geometry {
     key: u64,
@@ -75,6 +77,7 @@ struct Snapshot {
     highlights: Vec<gpu::Highlight>,
     gizmos: Vec<gpu::GizmoPrimitive>,
     ghost_preview: Vec<gpu::GhostPreviewEntry>,
+    stress_heatmap: Option<Arc<crate::session::StressHeatmapOverlay>>,
     display: DisplayStyle,
     render_mode: RenderMode,
     material: MaterialPreset,
@@ -259,6 +262,15 @@ impl Snapshot {
                     || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits(),
             ))
         });
+        let stress_heatmap = v.active_stress_heatmap(session.revision()).cloned();
+        let stress_heatmap_changed = old.is_some_and(|s| {
+            s.stress_heatmap
+                .as_ref()
+                .map(|h| (h.generation, h.document_revision))
+                != stress_heatmap
+                    .as_ref()
+                    .map(|h| (h.generation, h.document_revision))
+        });
         let paint_revision = old.map_or(1, |s| {
             s.paint_revision.wrapping_add(u64::from(
                 s.view != view
@@ -272,6 +284,7 @@ impl Snapshot {
                     || s.material_override != material_override
                     || materials_changed
                     || packs_changed
+                    || stress_heatmap_changed
                     || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits(),
             ))
         });
@@ -284,6 +297,7 @@ impl Snapshot {
             paint_revision,
             gizmos,
             ghost_preview,
+            stress_heatmap,
             epoch,
             rt_scene_rev,
             geometry,
@@ -308,6 +322,8 @@ struct PickRequest {
     point: [f32; 2],
     click: bool,
     additive: bool,
+    #[serde(default)]
+    pin: bool,
 }
 
 struct Mailbox {
@@ -389,15 +405,26 @@ impl ModelRenderer {
         let target = frame.target().clone();
         let format = frame.format();
         let rt_eligible = snapshot.render_mode == RenderMode::StudioRt
-            && !interacting
             && snapshot.display.paints_faces()
             && !snapshot.display.see_through()
-            && snapshot.ghost_preview.is_empty();
+            && snapshot.ghost_preview.is_empty()
+            && snapshot.stress_heatmap.is_none()
+            && (!interacting
+                || self
+                    .studio_rt
+                    .supports_interactive_orbit(frame.device(), &snapshot));
         let mut presented_rt = false;
         if rt_eligible {
-            presented_rt = self
-                .studio_rt
-                .render(frame, &snapshot, geometry, camera, vp, &target, format);
+            presented_rt = self.studio_rt.render(
+                frame,
+                &snapshot,
+                geometry,
+                camera,
+                vp,
+                &target,
+                format,
+                interacting,
+            );
         } else {
             self.studio_rt.reset();
         }
@@ -497,6 +524,7 @@ impl ModelRenderer {
                 renderer.set_dark_theme(snapshot.dark);
                 renderer.set_studio_backdrop(snapshot.render_mode == RenderMode::StudioRt);
                 renderer.set_highlights(&snapshot.highlights);
+                renderer.set_stress_heatmap(snapshot.stress_heatmap.as_deref());
                 renderer.set_ghost_preview(&snapshot.ghost_preview, camera, vp);
                 renderer.set_gizmos(&snapshot.gizmos);
                 renderer.encode_display(&cached.mesh, matrix, &target, format, frame.encoder());
@@ -533,12 +561,15 @@ impl ModelRenderer {
             frame.emit("ready", json!({"width":width,"height":height,"entities":geometry.ids.len(),"format":format!("{format:?}")}));
             self.first = false;
         }
+        if !requests.is_empty() {
+            renderer.set_section_plane(snapshot.view.plane);
+        }
         for request in requests.into_iter().filter(|r| r.epoch == snapshot.epoch) {
             let pixel = pick_pixel(request.point, snapshot.view.bounds, [width, height]);
             let hit = pixel
                 .filter(|_| snapshot.view.filter.allows(PickKind::Face))
-                .and_then(|[x, y]| renderer.pick(mesh, matrix, x, y))
-                .and_then(|(i, f)| geometry.ids.get(i as usize).map(|id| (id.to_string(), f)));
+                .and_then(|[x, y]| renderer.pick_entity(mesh, matrix, x, y))
+                .map(|hit| (hit.entity_id.to_string(), hit.face_index));
             frame.emit("pick", json!({"request":request,"hit":hit}));
         }
     }
@@ -575,7 +606,13 @@ impl Interaction {
             );
             return;
         }
+        let pin_mode = self.state.borrow().pin_mode();
         if !self.ready.get_untracked() {
+            if pin_mode && click {
+                let _ = self.state.borrow_mut().pin_at_viewport(point);
+                self.changed.update(|n| *n = n.wrapping_add(1));
+                return;
+            }
             command(
                 &self.state,
                 self.changed,
@@ -594,7 +631,8 @@ impl Interaction {
             let r = PickRequest {
                 point,
                 click,
-                additive: shift,
+                additive: shift && !pin_mode,
+                pin: pin_mode && click,
                 epoch: m.snapshot.epoch,
                 serial: m.serial,
             };
@@ -622,8 +660,10 @@ impl Interaction {
                 .as_u64()
                 .unwrap_or(u64::from(MAX_PROGRESSIVE_RT_SPP)) as u32;
             let auto_wake = event.data["auto_wake"].as_bool().unwrap_or(false);
-            self.rt_spp.set(Some((spp, target)));
-            if spp < target && !auto_wake {
+            let interactive = event.data["interactive"].as_bool().unwrap_or(false);
+            self.rt_spp
+                .set(Some((if interactive { 0 } else { spp }, target)));
+            if !interactive && spp < target && !auto_wake {
                 let state = self.state.clone();
                 let frame = self.frame.clone();
                 let wake = self.wake;
@@ -652,94 +692,9 @@ impl Interaction {
             }
             (m.snapshot.view.clone(), m.snapshot.geometry.clone())
         };
-        let [x, y] = request.point;
-        let wb = self.state.borrow();
-        let s = wb.session();
-        if wb.active_tab_id() != view.tab
-            || s.scene_key() != view.scene
-            || wb.review().generation != view.review
-            || [
-                wb.source_generation(),
-                wb.task_generation(),
-                wb.gizmo_generation(),
-                wb.sweep_generation(),
-            ] != view.previews
-            || *s.view().camera() != view.camera
-            || s.view().selection().filter() != view.filter
-            || s.view().section().clip_plane_equation() != view.plane
-        {
-            return;
-        }
         let hit = serde_json::from_value::<Option<(String, u32)>>(event.data["hit"].clone())
             .unwrap_or_default();
-        // Per `Pick::resolve`, faces take precedence over edges when both are allowed. Only test
-        // edges on the CPU when no face was hit (or when faces are filtered out), reusing the
-        // snapshot's scene without deep-cloning `Session::scene()`.
-        let edge = view.filter.allows(PickKind::Edge)
-            && (hit.is_none() || !view.filter.allows(PickKind::Face))
-            && cadio_viewer::Pick::resolve(
-                &geometry.flat_scene(),
-                &view.camera,
-                s.view().viewport(),
-                cadio_viewer::Point2::new(x, y),
-                PickFilter::Edges,
-                6.0,
-            )
-            .is_some();
-        if request.click && std::env::var_os("CADIO_TRACE_VIEW").is_some() {
-            tracing::debug!(target: "cadio::viewport", ?hit, edge, "CADIO_VIEWPORT id-pick");
-        }
-        if !request.click && !edge {
-            let preselect = s.view().selection().preselect();
-            let unchanged = match (&hit, preselect) {
-                (None, None) => true,
-                (Some((entity, index)), Some(p)) => {
-                    p.kind == PickKind::Face
-                        && p.index == *index as usize
-                        && p.entity.to_string() == *entity
-                }
-                _ => false,
-            };
-            if unchanged {
-                return;
-            }
-        }
-        drop(wb);
-        match hit {
-            Some((entity, index)) if !edge => {
-                let (id, params) = if request.click {
-                    (
-                        "select.face",
-                        json!({ "entity":entity,"index":index,"additive":request.additive }),
-                    )
-                } else {
-                    ("select.hover_face", json!({"entity":entity,"index":index}))
-                };
-                command(&self.state, self.changed, id, params);
-            }
-            None if !edge => command(
-                &self.state,
-                self.changed,
-                if request.click {
-                    "select.entity"
-                } else {
-                    "select.hover_entity"
-                },
-                json!({"entity":null,"additive":request.additive}),
-            ),
-            _ if request.click => command(
-                &self.state,
-                self.changed,
-                "select.at",
-                json!({"x":x,"y":y,"additive":request.additive}),
-            ),
-            _ => command(
-                &self.state,
-                self.changed,
-                "select.hover",
-                json!({"x":x,"y":y}),
-            ),
-        }
+        pin::dispatch_pick_result(&self.state, self.changed, request, &view, &geometry, hit);
     }
 }
 
@@ -918,11 +873,12 @@ pub(super) fn viewport(
     });
     let gpu = gpu.on_press_down(move |e: &PressEvent| {
         let point = [e.position.x.0, e.position.y.0];
-        let (sketch_open, box_mode, preview) = {
+        let (sketch_open, box_mode, pin_mode, preview) = {
             let state = press_state.borrow();
             (
                 state.sketch_open(),
                 state.panels().marquee,
+                state.pin_mode(),
                 state.previewed_task().is_some(),
             )
         };
@@ -930,7 +886,10 @@ pub(super) fn viewport(
             surface.focus();
         }
         let vertex = press_state.borrow().sketch_vertex_at(point);
-        if !box_mode && vertex.is_none() && press_state.borrow_mut().begin_viewport_gizmo_at(point)
+        if !box_mode
+            && !pin_mode
+            && vertex.is_none()
+            && press_state.borrow_mut().begin_viewport_gizmo_at(point)
         {
             down_drag.set(true);
             down_frame
@@ -940,11 +899,15 @@ pub(super) fn viewport(
             changed.update(|n| *n = n.wrapping_add(1));
             return;
         }
-        if !box_mode && vertex.is_none() && press_state.borrow_mut().begin_ring_at(point) {
+        if !box_mode
+            && !pin_mode
+            && vertex.is_none()
+            && press_state.borrow_mut().begin_ring_at(point)
+        {
             changed.update(|n| *n = n.wrapping_add(1));
             return;
         }
-        let marquee = (!preview && !sketch_open && (box_mode || e.modifiers.alt))
+        let marquee = (!preview && !sketch_open && !pin_mode && (box_mode || e.modifiers.alt))
             .then_some(e.modifiers.shift);
         down_drag.set(false);
         down.borrow_mut().down(point, marquee, vertex);
@@ -1391,6 +1354,7 @@ pub(super) fn viewport(
                                 == RenderMode::StudioRt;
                             if rt_on {
                                 let rt_label = match rt_spp.get() {
+                                    Some((0, _)) => "Studio RT · Live SVGF".into(),
                                     Some((spp, target)) if spp >= target => {
                                         format!("Studio RT · {spp} spp")
                                     }
@@ -1417,44 +1381,6 @@ pub(super) fn viewport(
                     .text_color(move || color!(colors(), muted)),
                 ),
         )
-}
-
-fn displayed_scene_shared(wb: &Workbench) -> Arc<Vec<Arc<SceneEntity>>> {
-    if wb.review().rollback_preview.is_none()
-        && wb.review().pending.is_none()
-        && wb.source_preview_scene().is_none()
-        && wb.gizmo_preview_scene().is_none()
-        && wb.task_preview_scene().is_none()
-        && wb.sweep_scene().is_none()
-    {
-        return wb.session().scene_shared();
-    }
-    let mut scene = displayed_scene_base(wb).into_owned();
-    if let Some(patch) = &wb.review().pending {
-        patch.project_opaque(&mut scene);
-    }
-    Arc::new(scene.into_iter().map(Arc::new).collect())
-}
-
-fn displayed_scene_base(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
-    if let Some(p) = &wb.review().rollback_preview {
-        return Cow::Borrowed(&p.scene);
-    }
-    wb.source_preview_scene()
-        .or_else(|| wb.gizmo_preview_scene())
-        .or_else(|| wb.task_preview_scene())
-        .or_else(|| wb.sweep_scene())
-        .map(Cow::Borrowed)
-        .unwrap_or_else(|| Cow::Owned(wb.session().scene()))
-}
-
-/// Both presenters must display the same non-mutating preview.
-pub(super) fn displayed_scene(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
-    let mut scene = displayed_scene_base(wb);
-    if let Some(patch) = &wb.review().pending {
-        patch.project(scene.to_mut());
-    }
-    scene
 }
 
 #[cfg(test)]

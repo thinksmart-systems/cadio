@@ -9,9 +9,17 @@ impl Part {
     /// With a cache, a feature whose command, parameters and consumed bodies are unchanged is
     /// answered from what it built last time; a feature whose input changed misses and is built
     /// again, and every feature downstream of it misses too, because its key carries theirs.
+    #[cfg(feature = "std-fs")]
     pub fn body_with(
         &self,
         cache: Option<&crate::cache::Cache>,
+    ) -> Result<crate::cache::Build, crate::rules::Refusal> {
+        self.eval_features(cache)
+    }
+
+    pub(crate) fn eval_features(
+        &self,
+        #[cfg(feature = "std-fs")] cache: Option<&crate::cache::Cache>,
     ) -> Result<crate::cache::Build, crate::rules::Refusal> {
         let mut resolved_features = self.features.clone();
         if !self.parameters.is_empty() || !self.bindings.is_empty() {
@@ -38,6 +46,7 @@ impl Part {
         let mut profiles: BTreeMap<String, (Profile, cadio_model::Plane)> = BTreeMap::new();
         let mut profile_keys: BTreeMap<String, u64> = BTreeMap::new();
         let mut current: Option<Body> = None;
+        #[cfg_attr(not(feature = "std-fs"), allow(unused_mut))]
         let mut reused = 0usize;
         let mut rebuilt = 0usize;
         for feature in &resolved_features {
@@ -182,6 +191,7 @@ impl Part {
                 built.insert(identity.clone(), (body.clone(), key));
                 *current = Some(body);
             };
+            #[cfg(feature = "std-fs")]
             if let Some(body) = cache.and_then(|cache| cache.get(key)) {
                 reused += 1;
                 record_built(&mut built, &mut lineage, &mut current, body);
@@ -189,7 +199,9 @@ impl Part {
             }
             // Nobody else builds this key while this run does: a second process that missed the
             // same entry waits, then answers from what the first one wrote.
+            #[cfg(feature = "std-fs")]
             let _guard = cache.map(|cache| cache.guard(key));
+            #[cfg(feature = "std-fs")]
             if let Some(body) = cache.and_then(|cache| cache.get(key)) {
                 reused += 1;
                 record_built(&mut built, &mut lineage, &mut current, body);
@@ -947,6 +959,7 @@ impl Part {
                     ));
                 }
             };
+            #[cfg(feature = "std-fs")]
             if let Some(cache) = cache {
                 cache.put(key, &body);
             }
