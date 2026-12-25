@@ -1050,3 +1050,139 @@ fn tangent_segments_end_at_the_shorter_plates_rims_in_either_order() {
         assert!((mass::try_volume(&common).unwrap() - expected).abs() < 1e-8);
     }
 }
+
+#[test]
+fn seam_aligned_tangent_cylinders_close_with_exact_volume_in_either_order() {
+    use BooleanOperation::{Intersection, Removal, Union};
+    use std::f64::consts::PI;
+
+    let tol = Tolerance::default();
+    // Build cylinders on Plane::xy() (u = 0 at +X) so the periodic seam of the left cylinder
+    // lies directly on the tangent contact line x = +R, y = 0.
+    let cyl_xy = |x: f64, z: f64, radius: f64, height: f64| {
+        extrude_on(
+            &Profile::circle(radius),
+            Plane::new(
+                Point3::new(x, 0.0, z),
+                Vector3::new(0.0, 0.0, 1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+            ),
+            Limit::offset(height * 0.5),
+            Limit::offset(height * 0.5),
+            tol,
+        )
+        .unwrap()
+    };
+
+    // Helper: verify every directed mesh half-edge is balanced (zero open boundary cracks), even
+    // when two tangent shells or walls meet along a shared 1D line in R^3.
+    type VertexKey = (i64, i64, i64);
+    let assert_balanced_half_edges = |label: &str, body: &Body| {
+        let tris = tessellate(body, tol).unwrap_or_else(|e| panic!("{label} tessellate: {e}"));
+        assert!(!tris.is_empty(), "{label} mesh must be non-empty");
+        let key = |p: Point3| -> VertexKey {
+            (
+                (p.x * 1e9).round() as i64,
+                (p.y * 1e9).round() as i64,
+                (p.z * 1e9).round() as i64,
+            )
+        };
+        let mut directed: std::collections::BTreeMap<(VertexKey, VertexKey), usize> =
+            std::collections::BTreeMap::new();
+        for t in &tris {
+            for (a, b) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+                *directed.entry((key(a), key(b))).or_default() += 1;
+            }
+        }
+        assert!(
+            directed
+                .iter()
+                .all(|(&(a, b), &count)| directed.get(&(b, a)).copied() == Some(count)),
+            "{label} mesh has unbalanced/open boundary half-edges"
+        );
+    };
+
+    // Helper: verify each shell in a multi-shell body is individually a watertight closed mesh.
+    let assert_each_shell_closed = |label: &str, body: &Body| {
+        for (idx, shell) in body.shells.iter().enumerate() {
+            let mut single = body.clone();
+            single.shells = vec![shell.clone()];
+            let tris = tessellate(&single, tol)
+                .unwrap_or_else(|e| panic!("{label} shell {idx} tessellate: {e}"));
+            assert!(
+                is_closed(&tris),
+                "{label} shell {idx} must tessellate watertightly"
+            );
+        }
+    };
+
+    // 1. Externally tangent R=10, H=40 cylinders at x=0 and x=20 (seam of c1 lies on x=10).
+    let c1 = cyl_xy(0.0, 0.0, 10.0, 40.0);
+    let c2 = cyl_xy(20.0, 0.0, 10.0, 40.0);
+    let cyl_vol = PI * 100.0 * 40.0;
+    for (label, left, right) in [("c1+c2", &c1, &c2), ("c2+c1", &c2, &c1)] {
+        let joined = cadio_kernel::fuse::general_fuse(left, right, Union, tol)
+            .unwrap_or_else(|err| panic!("{label} union failed: {err}"));
+        validate(&joined.body).unwrap_or_else(|err| panic!("{label} union invalid: {err:?}"));
+        assert_eq!(joined.body.shells.len(), 2, "{label} union shell count");
+        assert_each_shell_closed(&format!("{label} union"), &joined.body);
+        let vol = mass::volume(&joined.body);
+        assert!(
+            (vol - 2.0 * cyl_vol).abs() <= 1e-5,
+            "{label} union volume {vol} != {}",
+            2.0 * cyl_vol
+        );
+
+        let diff = cadio_kernel::fuse::general_fuse(left, right, Removal, tol)
+            .unwrap_or_else(|err| panic!("{label} removal failed: {err}"));
+        validate(&diff.body).unwrap_or_else(|err| panic!("{label} removal invalid: {err:?}"));
+        assert!(
+            is_closed(&tessellate(&diff.body, tol).unwrap()),
+            "{label} removal mesh must close"
+        );
+        assert!(
+            (mass::volume(&diff.body) - cyl_vol).abs() <= 1e-5,
+            "{label} removal volume mismatch"
+        );
+
+        let inter = cadio_kernel::fuse::general_fuse(left, right, Intersection, tol);
+        assert!(
+            matches!(
+                inter,
+                Err(cadio_kernel::KernelError::Unsupported {
+                    capability: cadio_kernel::capability::Capability::Boolean(Intersection),
+                    ..
+                })
+            ),
+            "{label} grazing intersection must refuse empty volume, got {inter:?}"
+        );
+    }
+
+    // 2. Z-shifted externally tangent cylinders (tangent segment is a strict sub-interval of seams).
+    let c2_shifted = cyl_xy(20.0, 20.0, 10.0, 40.0);
+    let shifted_union = cadio_kernel::fuse::general_fuse(&c1, &c2_shifted, Union, tol)
+        .expect("z-shifted seam-aligned tangent union");
+    validate(&shifted_union.body).expect("z-shifted union validates");
+    assert_eq!(shifted_union.body.shells.len(), 2);
+    assert_each_shell_closed("z-shifted union", &shifted_union.body);
+    assert!((mass::volume(&shifted_union.body) - 2.0 * cyl_vol).abs() <= 1e-5);
+
+    // 3. Internally tangent R=10 @ x=0 and R=5 @ x=5 (BOTH periodic seams coincide on x=10, y=0).
+    let inner = cyl_xy(5.0, 0.0, 5.0, 40.0);
+    let inner_vol = PI * 25.0 * 40.0;
+    for (label, op, expected) in [
+        ("internal union", Union, cyl_vol),
+        ("internal intersection", Intersection, inner_vol),
+        ("internal removal", Removal, cyl_vol - inner_vol),
+    ] {
+        let res = cadio_kernel::fuse::general_fuse(&c1, &inner, op, tol)
+            .unwrap_or_else(|err| panic!("{label} failed: {err}"));
+        validate(&res.body).unwrap_or_else(|err| panic!("{label} invalid: {err:?}"));
+        assert_balanced_half_edges(label, &res.body);
+        let vol = mass::volume(&res.body);
+        assert!(
+            (vol - expected).abs() <= 1e-5,
+            "{label}: volume {vol} != {expected}"
+        );
+    }
+}

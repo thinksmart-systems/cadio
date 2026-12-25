@@ -95,8 +95,9 @@ fn the_rims_are_ellipses_with_the_axis_as_their_major_direction() {
 }
 
 #[test]
-fn a_slanted_tool_whose_end_centre_touches_the_cap_is_only_partly_penetrating() {
-    // The centre of the inclined end is on the top cap. Part of the tool stops in the plate.
+fn a_slanted_blind_tool_cuts_a_validated_pocket_with_exact_volume() {
+    // 1. The centre of the inclined 45° end sits on the top cap z = 2: half of the tool end
+    //    stops inside the plate, clipping a wedge of volume (2/3) r^3 = 16/3 from the full bore.
     let axis = Vector3::new(1.0, 0.0, 1.0).normalized().expect("an axis");
     let plane = Plane::new(
         Point3::new(0.0, 0.0, 0.0),
@@ -112,12 +113,44 @@ fn a_slanted_tool_whose_end_centre_touches_the_cap_is_only_partly_penetrating() 
         Tolerance::default(),
     )
     .expect("a slanted cylinder");
-    match cut(&plate(), &tool) {
-        Err(cadio_kernel::KernelError::Unsupported { reason, .. }) => {
-            assert!(reason.contains("not fully penetrating"), "{reason}");
-        }
-        other => panic!("expected the partial penetration refusal, got {other:?}"),
-    }
+    let clipped = cut(&plate(), &tool).expect("partially penetrating oblique cut succeeds");
+    validate::validate(&clipped).expect("clipped oblique bore is a closed solid");
+    assert!(cadio_kernel::tessellate::is_closed(
+        &cadio_kernel::tessellate::tessellate(&clipped, Tolerance::default()).expect("mesh")
+    ));
+    let expected_clipped = 1600.0 - (16.0 * PI * std::f64::consts::SQRT_2 - 16.0 / 3.0);
+    assert!(
+        (mass::volume(&clipped) - expected_clipped).abs() < 1e-6,
+        "clipped oblique volume {} against {expected_clipped}",
+        mass::volume(&clipped)
+    );
+
+    // 2. An oblique blind pocket whose inclined floor stays strictly inside the plate.
+    let angle = 15_f64.to_radians();
+    let (dx, dz) = angle.sin_cos();
+    let strict_blind = extrude_on(
+        &Profile::circle(2.0),
+        Plane::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(dx, 0.0, dz),
+            Vector3::new(0.0, 1.0, 0.0),
+        ),
+        Limit::offset(0.5),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("strict oblique blind cylinder");
+    let pocket = cut(&plate(), &strict_blind).expect("strict oblique blind pocket succeeds");
+    validate::validate(&pocket).expect("strict oblique blind pocket is valid");
+    assert!(cadio_kernel::tessellate::is_closed(
+        &cadio_kernel::tessellate::tessellate(&pocket, Tolerance::default()).expect("mesh")
+    ));
+    let expected_pocket = 1600.0 - 4.0 * PI * (0.5 + 2.0 / angle.cos());
+    assert!(
+        (mass::volume(&pocket) - expected_pocket).abs() < 1e-6,
+        "strict oblique blind volume {} against {expected_pocket}",
+        mass::volume(&pocket)
+    );
 }
 
 #[test]
@@ -136,7 +169,6 @@ fn a_tilted_tool_clears_the_finite_plate_only_if_its_full_rim_fits() {
     for (x, reach, reason) in [
         (limit, 8., "tangent"),
         (limit + 0.001, 8., "exit through a side wall"),
-        (0., 2.2, "not fully penetrating"),
     ] {
         assert!(
             cut(&plate(), &tool_at(15., x, reach))
@@ -145,6 +177,28 @@ fn a_tilted_tool_clears_the_finite_plate_only_if_its_full_rim_fits() {
                 .contains(reason)
         );
     }
+
+    // A short 15° tool (reach = 2.2) whose inclined caps intersect both plate caps is accepted
+    // and removes the exact clipped cylinder volume.
+    let short = cut(&plate(), &tool_at(15., 0., 2.2)).expect("short tilted tool succeeds");
+    validate::validate(&short).expect("short tilted cut validates");
+    assert!(cadio_kernel::tessellate::is_closed(
+        &cadio_kernel::tessellate::tessellate(&short, Tolerance::default()).expect("mesh")
+    ));
+    let (r, h, half_t) = (2.0_f64, 2.2_f64, 2.0_f64);
+    let (sin_a, cos_a) = angle.sin_cos();
+    let u_star = (half_t - h * cos_a) / sin_a;
+    let f0 = |u: f64| 0.5 * (u * (r * r - u * u).max(0.0).sqrt() + r * r * (u / r).asin());
+    let f1 = |u: f64| -(1.0 / 3.0) * (r * r - u * u).max(0.0).powf(1.5);
+    let half_removed = 2.0 * h * (f0(u_star) - f0(-r))
+        + (2.0 * half_t / cos_a) * (f0(r) - f0(u_star))
+        - (2.0 * angle.tan()) * (f1(r) - f1(u_star));
+    let expected_short = 1600.0 - 2.0 * half_removed;
+    assert!(
+        (mass::volume(&short) - expected_short).abs() < 1e-6,
+        "short tilted cut volume {} against {expected_short}",
+        mass::volume(&short)
+    );
 }
 
 #[test]
