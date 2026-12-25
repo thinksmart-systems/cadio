@@ -331,6 +331,7 @@ impl Rgba8Readback {
         // Wait with `submission_index: None` so `map_async` callbacks attached after a concurrent
         // thread's queue submission on the shared device are always pumped before returning.
         let deadline = Instant::now() + Duration::from_secs(10);
+        let mut empty_polls: u32 = 0;
         while mapped_state.load(Ordering::Acquire) == 0 {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 break;
@@ -339,9 +340,18 @@ impl Rgba8Readback {
                 submission_index: None,
                 timeout: Some(remaining),
             }) {
-                Ok(_) => {
+                Ok(status) => {
                     if mapped_state.load(Ordering::Acquire) == 0 {
                         let _ = device.poll(wgpu::PollType::Poll);
+                    }
+                    if mapped_state.load(Ordering::Acquire) == 0
+                        && matches!(status, wgpu::PollStatus::QueueEmpty)
+                    {
+                        empty_polls += 1;
+                        if empty_polls >= 2 {
+                            break;
+                        }
+                        std::thread::yield_now();
                     }
                 }
                 Err(_) => break,

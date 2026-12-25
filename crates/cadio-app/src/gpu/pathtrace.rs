@@ -85,6 +85,7 @@ struct SvgfStyleSignature {
     z_up: bool,
     clip_plane: [u32; 4],
     ground_shadow: bool,
+    dark_theme: Option<bool>,
     background: [u8; 3],
 }
 
@@ -99,6 +100,7 @@ impl SvgfStyleSignature {
             z_up: camera.z_up(),
             clip_plane: style.section_plane.map(f32::to_bits),
             ground_shadow: style.ground_shadow,
+            dark_theme: style.dark_theme,
             background,
         }
     }
@@ -114,6 +116,7 @@ struct CameraSignature {
     z_up: bool,
     clip_plane: [u32; 4],
     ground_shadow: bool,
+    dark_theme: Option<bool>,
     background: [u8; 3],
 }
 
@@ -133,6 +136,7 @@ impl CameraSignature {
             z_up: camera.z_up(),
             clip_plane: style.section_plane.map(f32::to_bits),
             ground_shadow: style.ground_shadow,
+            dark_theme: style.dark_theme,
             background,
         }
     }

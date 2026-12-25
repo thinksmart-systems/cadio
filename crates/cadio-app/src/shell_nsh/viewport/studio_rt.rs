@@ -64,6 +64,29 @@ pub(super) fn interactive_orbit_allowed(
     hw_available && !clip_active && !software_adapter && !force_raster
 }
 
+/// Pure policy deciding whether the HW `Direct` `on_gpu_done` callback must wake the render loop
+/// after an interactive SVGF submission completes (either to promote a rapid orbit to settled
+/// convergence, or to flush a newer camera pose that arrived while the previous GPU batch ran).
+pub(super) fn should_wake_after_direct_orbit(
+    wake_for_settle: bool,
+    had_pending_pose: bool,
+) -> bool {
+    wake_for_settle || had_pending_pose
+}
+
+/// Pure policy deciding whether the HW `Direct` interactive-orbit path may safely re-present the
+/// previous completed RT texture while a submission is still in flight (never across a resize or
+/// scene change, where `targets.output` would be stale or freshly uninitialized).
+pub(super) fn can_reuse_in_flight_direct_orbit(
+    needs_scene: bool,
+    resized: bool,
+    in_flight: bool,
+    watchdog_ok: bool,
+    same_scene_epoch: bool,
+) -> bool {
+    !needs_scene && !resized && in_flight && watchdog_ok && same_scene_epoch
+}
+
 /// Whether a section clipping plane is active (matches `StudioPathTracer::use_hardware`).
 fn section_plane_active(plane: [f32; 4]) -> bool {
     plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2] > 1.0e-8
@@ -178,6 +201,7 @@ pub(super) struct StudioRtViewport {
     offload_job_gen: u64,
     presented_gen: u64,
     in_flight: Arc<AtomicBool>,
+    pending_orbit_pose: Arc<AtomicBool>,
     in_flight_since: Option<Instant>,
     last_gpu_us: Arc<AtomicU64>,
     last_batch_spp: Arc<AtomicU32>,
@@ -200,6 +224,7 @@ impl StudioRtViewport {
             offload_job_gen: 0,
             presented_gen: 0,
             in_flight: Arc::new(AtomicBool::new(false)),
+            pending_orbit_pose: Arc::new(AtomicBool::new(false)),
             in_flight_since: None,
             last_gpu_us: Arc::new(AtomicU64::new(0)),
             last_batch_spp: Arc::new(AtomicU32::new(1)),
@@ -289,7 +314,8 @@ impl StudioRtViewport {
         self.last_camera_pose = None;
         self.last_camera_change = None;
         self.active_gen.fetch_add(1, Ordering::AcqRel);
-        self.in_flight.store(false, Ordering::Release);
+        self.in_flight.store(false, Ordering::SeqCst);
+        self.pending_orbit_pose.store(false, Ordering::SeqCst);
         self.in_flight_since = None;
         match &mut self.backend {
             RtBackend::Direct(tracer) => tracer.reset_accumulation(),
@@ -538,8 +564,10 @@ impl StudioRtViewport {
             snapshot.unit_scale_mm,
         );
         let paint_changed = self.active_rt_key != Some(rt_key) || released_drag;
+        let resized = self
+            .active_rt_key
+            .is_none_or(|k| (k.width, k.height) != (width, height));
         let size_changed = tracer.sample_count() > 0 && paint_changed;
-        tracer.resize(width, height);
 
         let bg_tok = crate::theme::tokens(snapshot.dark).viewport;
         let byte = |x: f32| (255. * x).round() as u8;
@@ -571,7 +599,8 @@ impl StudioRtViewport {
             );
             scene_ms = t0.elapsed().as_secs_f64() * 1000.0;
             self.active_gen.fetch_add(1, Ordering::AcqRel);
-            self.in_flight.store(false, Ordering::Release);
+            self.in_flight.store(false, Ordering::SeqCst);
+            self.pending_orbit_pose.store(false, Ordering::SeqCst);
             self.in_flight_since = None;
         }
 
@@ -592,16 +621,28 @@ impl StudioRtViewport {
         };
 
         if interactive_orbit {
-            if !needs_scene
-                && self.in_flight.load(Ordering::Acquire)
-                && self
-                    .in_flight_since
-                    .is_some_and(|t| t.elapsed() < IN_FLIGHT_WATCHDOG)
-                && self.presented_scene_epoch == scene_epoch
-            {
-                tracer.encode_present(frame.encoder(), target, format);
-                return true;
+            let watchdog_ok = self
+                .in_flight_since
+                .is_some_and(|t| t.elapsed() < IN_FLIGHT_WATCHDOG);
+            if can_reuse_in_flight_direct_orbit(
+                needs_scene,
+                resized,
+                self.in_flight.load(Ordering::SeqCst),
+                watchdog_ok,
+                self.presented_scene_epoch == scene_epoch,
+            ) {
+                if self.active_rt_key != Some(rt_key) {
+                    // Dekker store-load pair with `on_gpu_done`: record the newer pose before
+                    // re-checking `in_flight` so `on_gpu_done` cannot finish without waking us.
+                    self.pending_orbit_pose.store(true, Ordering::SeqCst);
+                }
+                if self.in_flight.load(Ordering::SeqCst) {
+                    tracer.encode_present(frame.encoder(), target, format);
+                    return true;
+                }
             }
+            self.pending_orbit_pose.store(false, Ordering::SeqCst);
+            tracer.resize(width, height);
             let gpu::pathtrace::ProgressiveStep::InteractiveSvgf { history_frames } =
                 tracer.encode_interactive_svgf_batch(frame.encoder(), camera, bg, &frame_style, 1)
             else {
@@ -623,15 +664,17 @@ impl StudioRtViewport {
             if let Some(waker) = self.waker.clone() {
                 let generation = self.active_gen.fetch_add(1, Ordering::AcqRel) + 1;
                 let submitted_at = Instant::now();
-                self.in_flight.store(true, Ordering::Release);
+                self.in_flight.store(true, Ordering::SeqCst);
                 self.in_flight_since = Some(submitted_at);
                 let in_flight = Arc::clone(&self.in_flight);
+                let pending_orbit_pose = Arc::clone(&self.pending_orbit_pose);
                 let active_gen = Arc::clone(&self.active_gen);
                 let wake_for_settle = !explicit_interacting;
                 frame.on_gpu_done(move || {
                     if active_gen.load(Ordering::Acquire) == generation {
-                        in_flight.store(false, Ordering::Release);
-                        if wake_for_settle {
+                        in_flight.store(false, Ordering::SeqCst);
+                        let had_pending = pending_orbit_pose.swap(false, Ordering::SeqCst);
+                        if should_wake_after_direct_orbit(wake_for_settle, had_pending) {
                             waker.wake();
                         }
                     }
@@ -640,7 +683,7 @@ impl StudioRtViewport {
             return true;
         }
 
-        if !paint_changed && tracer.sample_count() >= MAX_PROGRESSIVE_RT_SPP {
+        if !paint_changed && !resized && tracer.sample_count() >= MAX_PROGRESSIVE_RT_SPP {
             tracer.encode_present(frame.encoder(), target, format);
             return true;
         }
@@ -648,6 +691,7 @@ impl StudioRtViewport {
         // Never queue multiple heavy RT batches concurrently: re-present the latest completed image
         // while the active GPU batch finishes, then let `on_gpu_done` wake the next batch immediately.
         if !paint_changed
+            && !resized
             && !needs_scene
             && self.in_flight.load(Ordering::Acquire)
             && self
@@ -658,9 +702,11 @@ impl StudioRtViewport {
             return true;
         }
 
+        tracer.resize(width, height);
         if paint_changed || size_changed {
             self.active_gen.fetch_add(1, Ordering::AcqRel);
-            self.in_flight.store(false, Ordering::Release);
+            self.in_flight.store(false, Ordering::SeqCst);
+            self.pending_orbit_pose.store(false, Ordering::SeqCst);
             self.in_flight_since = None;
             tracer.reset_accumulation();
         }
@@ -956,5 +1002,34 @@ mod tests {
 
         // Small viewports are not upscaled.
         assert_eq!(interactive_orbit_rt_dimensions(640, 480), (640, 480));
+    }
+
+    #[test]
+    fn direct_orbit_wakes_on_dropped_pose_and_never_reuses_resized_target() {
+        // Explicit drag with no dropped pose stays quiet; any dropped pose or auto-settle wakes.
+        assert!(!should_wake_after_direct_orbit(false, false));
+        assert!(should_wake_after_direct_orbit(false, true));
+        assert!(should_wake_after_direct_orbit(true, false));
+        assert!(should_wake_after_direct_orbit(true, true));
+
+        // Only reuse an in-flight Direct RT target when dimensions, scene, and epoch are unchanged.
+        assert!(can_reuse_in_flight_direct_orbit(
+            false, false, true, true, true
+        ));
+        assert!(!can_reuse_in_flight_direct_orbit(
+            false, true, true, true, true
+        ));
+        assert!(!can_reuse_in_flight_direct_orbit(
+            true, false, true, true, true
+        ));
+        assert!(!can_reuse_in_flight_direct_orbit(
+            false, false, false, true, true
+        ));
+        assert!(!can_reuse_in_flight_direct_orbit(
+            false, false, true, false, true
+        ));
+        assert!(!can_reuse_in_flight_direct_orbit(
+            false, false, true, true, false
+        ));
     }
 }

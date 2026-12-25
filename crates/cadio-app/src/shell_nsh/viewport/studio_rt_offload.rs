@@ -116,6 +116,7 @@ struct OffloadMailbox {
     ready_frame: Option<CompletedRtFrame>,
     recycled_rgba: Option<Vec<u8>>,
     active_scene_epoch: u64,
+    reset_history: bool,
     shutdown: bool,
 }
 
@@ -126,6 +127,7 @@ impl OffloadMailbox {
             ready_frame: None,
             recycled_rgba: None,
             active_scene_epoch: 0,
+            reset_history: false,
             shutdown: false,
         }
     }
@@ -316,6 +318,7 @@ impl HwOffloadWorker {
         let (lock, cvar) = &*self.shared;
         let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
         mailbox.active_scene_epoch = 0;
+        mailbox.reset_history = true;
         mailbox.desired_job = None;
         if let Some(stale) = mailbox.ready_frame.take() {
             mailbox.recycle_buffer(stale.rgba);
@@ -419,9 +422,10 @@ fn worker_loop(
     let mut tracer: Option<StudioPathTracer> = None;
     let mut last_gpu_us: u64 = 0;
     let mut last_batch_spp: u32 = 1;
+    let mut pending_reset = false;
 
     loop {
-        let mut job = {
+        let (mut job, force_reset) = {
             let (lock, cvar) = &*shared;
             let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
@@ -429,12 +433,14 @@ fn worker_loop(
                     return;
                 }
                 if let Some(job) = mailbox.desired_job.take() {
-                    break job;
+                    let reset = std::mem::take(&mut mailbox.reset_history);
+                    break (job, reset);
                 }
                 mailbox = cvar.wait(mailbox).unwrap_or_else(|e| e.into_inner());
             }
         };
 
+        pending_reset |= force_reset;
         if !job.interactive && active_gen.load(Ordering::Acquire) != job.generation {
             continue;
         }
@@ -471,8 +477,10 @@ fn worker_loop(
                 job.rt_scene_rev,
             );
             scene_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        } else if !job.interactive {
+            pending_reset = false;
+        } else if pending_reset || !job.interactive {
             tr.reset_accumulation();
+            pending_reset = false;
         }
 
         let frame_style = job.frame_style();

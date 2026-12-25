@@ -84,6 +84,10 @@ fn sanitize_f32(v: f32) -> f32 {
     return select(0.0, v, v >= 0.0 && v < 1.0e6);
 }
 
+fn sanitize_depth(v: f32) -> f32 {
+    return select(0.0, v, v >= 0.0 && v < 1.0e12);
+}
+
 fn sanitize_rgb(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(sanitize_f32(c.r), sanitize_f32(c.g), sanitize_f32(c.b));
 }
@@ -123,7 +127,7 @@ fn svgf_reproject_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cur_surface_id = cur_alb_id.a;
     let mv = cur_motion.xy;
     let expected_prev_t = cur_motion.z;
-    let cur_linear_t = sanitize_f32(cur_motion.w);
+    let cur_linear_t = sanitize_depth(cur_motion.w);
 
     // Pure background sky / far-ground pixels carry deterministic studio backdrop color and
     // must never temporally blend from previous geometry or sky history (zero ghost trails).
