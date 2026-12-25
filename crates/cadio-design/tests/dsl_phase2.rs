@@ -424,14 +424,14 @@ fn showcase_radial_5_aircraft_engine_evaluates_cleanly_with_declarative_kinemati
     );
 
     let evaluated = eval_rust_dsl(source).expect("eval radial_5_aircraft_engine.rs");
-    assert_eq!(evaluated.parts.len(), 87, "expected 87 part definitions");
+    assert_eq!(evaluated.parts.len(), 109, "expected 109 part definitions");
     let occ_count = evaluated
         .document
         .program
         .iter()
         .filter(|r| r.command == cadio_model::commands::OCCURRENCE)
         .count();
-    assert_eq!(occ_count, 522, "expected 522 total occurrences");
+    assert_eq!(occ_count, 619, "expected 619 total occurrences");
     let driven_bindings: Vec<_> = evaluated
         .document
         .bindings
@@ -440,14 +440,15 @@ fn showcase_radial_5_aircraft_engine_evaluates_cleanly_with_declarative_kinemati
         .collect();
     assert_eq!(
         driven_bindings.len(),
-        31,
-        "expected 31 live driven bindings (crank_drive + 10 valves + 10 rockers + 10 pushrods), got {driven_bindings:?}"
+        33,
+        "expected 33 live driven bindings (crank_drive + cam_idler_drive + cam_ring_drive + 10 valves + 10 rockers + 10 pushrods), got {driven_bindings:?}"
     );
 
-    // Verify closed-loop kinematics across 5 crank angles.
+    // Verify closed-loop kinematics, 1:6 counter-rotating cam ring, 1:1 cam idler, and 4-stroke
+    // tappet timing across the full 720-degree cycle.
     let r = 13.0_f64;
     let l_m = 64.0_f64;
-    for crank_deg in [0.0_f64, 72.0, 144.0, 216.0, 288.0] {
+    for crank_deg in [0.0_f64, 72.0, 144.0, 216.0, 288.0, 450.0, 594.0] {
         let mut overrides = BTreeMap::new();
         overrides.insert("crank_deg".to_owned(), crank_deg);
         let swept = eval_rust_dsl_with_overrides(source, &overrides)
@@ -468,6 +469,38 @@ fn showcase_radial_5_aircraft_engine_evaluates_cleanly_with_declarative_kinemati
 
         let spinner = find_occurrence(&swept.document, "radial5/prop_spinner#1");
         assert!((spinner.z - 59.4).abs() < 1e-4);
+
+        let cam_in = find_occurrence(&swept.document, "radial5/cam_lobe_intake#1");
+        let expected_cam_spin = (-crank_deg / 6.0).rem_euclid(360.0);
+        let actual_cam_spin = cam_in.spin.rem_euclid(360.0);
+        let cam_err =
+            ((actual_cam_spin - expected_cam_spin + 180.0).rem_euclid(360.0) - 180.0).abs();
+        assert!(
+            cam_err < 1e-4,
+            "at {crank_deg}°: cam_lobe_intake#1 spin expected {expected_cam_spin:.4}°, got {actual_cam_spin:.4}°"
+        );
+
+        let idler = find_occurrence(&swept.document, "radial5/cam_idler_gear#1");
+        let expected_idler_spin = (-crank_deg).rem_euclid(360.0);
+        let actual_idler_spin = idler.spin.rem_euclid(360.0);
+        let idler_err =
+            ((actual_idler_spin - expected_idler_spin + 180.0).rem_euclid(360.0) - 180.0).abs();
+        assert!(
+            idler_err < 1e-4,
+            "at {crank_deg}°: cam_idler_gear#1 spin expected {expected_idler_spin:.4}°, got {actual_idler_spin:.4}°"
+        );
+
+        // Verify cylinder 0 intake roller lifts by 1.4 mm at peak (crank_deg = 450°) and dwells at 0°
+        let roller0 = find_occurrence(&swept.document, "radial5/tappet_roller#1");
+        let c = (0.5 * crank_deg - 225.0).to_radians().cos();
+        let w = ((c - 0.5) / 0.5).max(0.0);
+        let expected_y = 20.5 + 1.4 * w * w;
+        assert!(
+            (roller0.x - 10.5).abs() < 1e-4 && (roller0.y - expected_y).abs() < 1e-4,
+            "at {crank_deg}°: tappet_roller#1 expected (10.5, {expected_y:.4}), got ({:.4}, {:.4})",
+            roller0.x,
+            roller0.y
+        );
     }
 }
 
