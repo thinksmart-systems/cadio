@@ -66,6 +66,7 @@ MEASURE_WITH_UNIT
 MECHANICAL_CONTEXT
 NAMED_UNIT
 NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION
+OFFSET_CURVE_3D
 OFFSET_SURFACE
 OPEN_SHELL
 ORIENTED_CLOSED_SHELL
@@ -171,8 +172,10 @@ model states it (docs/adr/0037).
 ### Units
 
 The file's length unit is read, not assumed: `SI_UNIT(.MILLI.,.METRE.)` (the unit the writer emits),
-`SI_UNIT($,.METRE.)`, `SI_UNIT(.CENTI.,.METRE.)`, and a `CONVERSION_BASED_UNIT` such as
-`INCH = 25.4 mm` through its `MEASURE_WITH_UNIT` and the base `LENGTH_UNIT` it names. When both a
+`SI_UNIT($,.METRE.)`, `SI_UNIT(.CENTI.,.METRE.)`, `SI_UNIT(.DECI.,.METRE.)`, and chained or direct
+`CONVERSION_BASED_UNIT`s such as `INCH = 25.4 mm`, `FOOT = 304.8 mm`, and `MIL = 0.0254 mm` through
+their `MEASURE_WITH_UNIT` / `LENGTH_MEASURE_WITH_UNIT` and base `LENGTH_UNIT` (plus `PLANE_ANGLE_MEASURE_WITH_UNIT`
+for degrees/radians and per-representation `GLOBAL_UNIT_ASSIGNED_CONTEXT` scaling in mixed-unit assemblies). When both a
 conversion and its SI base are present the conversion wins, because that is the unit the geometry is
 stated in while the SI entity is only its base. A file whose description states no document unit is
 read as millimetres, so an external file in inches or metres arrives in exact millimetres; a file this
@@ -201,7 +204,7 @@ edges shared by three or more faces still report `sheet validation: edge use` in
 ## Covered ISO 10303-42 geometry families
 
 In Cadio's vocabulary, the reader and writer cover: line, circle, ellipse, polyline, composite curve,
-bounded parabola, and polynomial/rational B-spline curves; plane, cylindrical, conical, spherical,
+bounded parabola, 3D offset curve (`OFFSET_CURVE_3D`), and polynomial/rational B-spline curves; plane, cylindrical, conical, spherical,
 toroidal, offset, linear extrusion, revolution, and polynomial/rational B-spline surfaces; plus points,
 vectors, and 2D/3D placements.
 

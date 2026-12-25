@@ -14,6 +14,7 @@
 #![allow(clippy::expect_used, reason = "integration test fixtures fail fast")]
 
 mod core_corpus;
+mod dirty_corpus_100;
 mod heal_and_bounds;
 mod industrial_roundtrip;
 

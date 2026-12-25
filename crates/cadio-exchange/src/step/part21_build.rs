@@ -144,12 +144,14 @@ impl Part21 {
 
     /// Build a single solid or surface-model body (used for multi-part assemblies), filtering
     /// entity tables to only the entities referenced by `shell_refs`.
-    pub(super) fn build_solid_shells(
+    pub(super) fn build_solid_shells_with_scale(
         &self,
         unit: Unit,
+        scale: f64,
         shell_refs: &[u64],
-    ) -> Result<Body, StepError> {
-        let mut full = self.build_shells_unchecked(unit, shell_refs)?;
+    ) -> Result<(Body, Vec<String>), StepError> {
+        let (mut full, warnings) =
+            self.build_shells_with_scale_and_warnings(unit, scale, shell_refs)?;
         prune_unused_entities(&mut full);
         cadio_kernel::validate::validate(&full).map_err(|error| {
             StepError::Unsupported(format!(
@@ -157,7 +159,7 @@ impl Part21 {
                 error.check()
             ))
         })?;
-        Ok(full)
+        Ok((full, warnings))
     }
 
     pub(super) fn build_wire_unchecked_with_warnings(
@@ -166,6 +168,14 @@ impl Part21 {
         item_refs: &[u64],
     ) -> Result<(Body, Vec<String>), StepError> {
         let scale = millimetres_per(unit) / self.length_unit()?;
+        self.build_wire_with_scale_and_warnings(scale, item_refs)
+    }
+
+    pub(super) fn build_wire_with_scale_and_warnings(
+        &self,
+        scale: f64,
+        item_refs: &[u64],
+    ) -> Result<(Body, Vec<String>), StepError> {
         let mut import_warnings = Vec::new();
         let mut builder = Builder::new();
         let mut body = Body {
@@ -211,192 +221,35 @@ impl Part21 {
                     trim_points,
                     sense,
                 } => {
-                    let mut inner = basis;
-                    for _ in 0..8 {
-                        if let Some(CurveEntity::Alias { inner: next }) = self.curve_entity(inner) {
-                            inner = *next;
-                        } else {
-                            break;
-                        }
-                    }
-                    let Some(basis_curve) = self.curve_entity(inner).cloned() else {
-                        return Err(Self::missing(inner, "trimmed basis curve"));
-                    };
-                    let p0 = trim_points[0]
-                        .map(|r| self.point_at(r, scale))
-                        .transpose()?;
-                    let p1 = trim_points[1]
-                        .map(|r| self.point_at(r, scale))
-                        .transpose()?;
-                    match basis_curve {
-                        CurveEntity::Line { point, vector } => {
-                            let origin = self.point_at(point, scale)?;
-                            let (dir_ref, mag) = self
-                                .vectors
-                                .get(&vector)
-                                .copied()
-                                .ok_or_else(|| Self::missing(vector, "vector"))?;
-                            let dir = self.axis_at(dir_ref)?;
-                            let step_scale = mag / scale;
-                            let from = p0.unwrap_or_else(|| {
-                                let t = trims[0].unwrap_or(0.0);
-                                origin + dir * (t * step_scale)
-                            });
-                            let to = p1.unwrap_or_else(|| {
-                                let t = trims[1].unwrap_or(1.0);
-                                origin + dir * (t * step_scale)
-                            });
-                            let (from, to) = if sense { (from, to) } else { (to, from) };
-                            let line_dir = (to - from).normalized().unwrap_or(dir);
-                            (
-                                CurveDef::Line {
-                                    origin: from,
-                                    direction: line_dir,
-                                    length: from.distance(to),
-                                },
-                                from,
-                                to,
-                            )
-                        }
-                        CurveEntity::Circle { placement, radius } => {
-                            let (centre, normal, x_axis) = self.frame_at(placement, scale)?;
-                            let radius = radius / scale;
-                            let y_axis = normal.cross(x_axis);
-                            let angle_scale = self.angle_scale();
-                            let from = p0.unwrap_or_else(|| {
-                                let t = trims[0].map(|v| v * angle_scale).unwrap_or(0.0);
-                                centre + (x_axis * t.cos() + y_axis * t.sin()) * radius
-                            });
-                            let to = p1.unwrap_or_else(|| {
-                                let t = trims[1]
-                                    .map(|v| v * angle_scale)
-                                    .unwrap_or(std::f64::consts::TAU);
-                                centre + (x_axis * t.cos() + y_axis * t.sin()) * radius
-                            });
-                            let def =
-                                CurveDef::arc_between(centre, normal, radius, from, to, sense);
-                            (def, from, to)
-                        }
-                        CurveEntity::Ellipse {
-                            placement,
-                            major,
-                            minor,
-                        } => {
-                            let (centre, normal, x_axis) = self.frame_at(placement, scale)?;
-                            let (major, minor) = (major / scale, minor / scale);
-                            let y_axis = normal.cross(x_axis);
-                            let angle_scale = self.angle_scale();
-                            let angle = |pt: Point3| {
-                                let off = pt - centre;
-                                (y_axis.dot(off) / minor).atan2(x_axis.dot(off) / major)
-                            };
-                            let t0 = trims[0]
-                                .map(|v| v * angle_scale)
-                                .or_else(|| p0.map(angle))
-                                .unwrap_or(0.0);
-                            let t1 = trims[1]
-                                .map(|v| v * angle_scale)
-                                .or_else(|| p1.map(angle))
-                                .unwrap_or(std::f64::consts::TAU);
-                            let mut span = if sense { t1 - t0 } else { t0 - t1 };
-                            if span.abs() <= 1e-9 {
-                                span = std::f64::consts::TAU;
-                            }
-                            while span <= 0.0 {
-                                span += std::f64::consts::TAU;
-                            }
-                            let start_angle = if sense { t0 } else { t1 };
-                            let def = CurveDef::Ellipse {
-                                centre,
-                                normal,
-                                x_axis,
-                                major,
-                                minor,
-                                start: start_angle,
-                                span,
-                            };
-                            let start = def.point_at(0.0);
-                            let end = def.point_at(1.0);
-                            (def, start, end)
-                        }
-                        CurveEntity::Nurbs {
-                            degree,
-                            control,
-                            weights,
-                            multiplicities,
-                            knots,
-                        } => {
-                            let def = self.spline(
-                                degree,
-                                &control,
-                                weights.as_deref(),
-                                &multiplicities,
-                                &knots,
-                                scale,
-                            )?;
-                            let start = def.point_at(0.0);
-                            let end = def.point_at(1.0);
-                            (def, start, end)
-                        }
-                        CurveEntity::Parabola {
-                            placement,
-                            focal_dist,
-                        } => {
-                            let (origin, normal, x_axis) = self.frame_at(placement, scale)?;
-                            let y_axis = normal.cross(x_axis);
-                            let f = focal_dist / scale;
-                            let t0 = if let Some(pt) = p0 {
-                                (pt - origin).dot(y_axis) / (2.0 * f)
-                            } else if let Some(v) = trims[0] {
-                                (v / scale) / (2.0 * f)
-                            } else {
-                                import_warnings.push(format!(
-                                    "wire item #{item_ref}: PARABOLA has no start trim"
-                                ));
-                                continue;
-                            };
-                            let t1 = if let Some(pt) = p1 {
-                                (pt - origin).dot(y_axis) / (2.0 * f)
-                            } else if let Some(v) = trims[1] {
-                                (v / scale) / (2.0 * f)
-                            } else {
-                                import_warnings.push(format!(
-                                    "wire item #{item_ref}: PARABOLA has no end trim"
-                                ));
-                                continue;
-                            };
-                            let (t0, t1) = if sense { (t0, t1) } else { (t1, t0) };
-                            let def = self.parabola_nurbs(
-                                inner,
-                                placement,
-                                focal_dist,
-                                None,
-                                Some((t0, t1)),
-                                scale,
-                            )?;
-                            let start = def.point_at(0.0);
-                            let end = def.point_at(1.0);
-                            (def, start, end)
-                        }
-                        CurveEntity::Polyline { points } => {
-                            let def = self.polyline_nurbs(inner, &points, scale)?;
-                            let start = def.point_at(0.0);
-                            let end = def.point_at(1.0);
-                            (def, start, end)
-                        }
-                        CurveEntity::CompositeCurve { segments } => {
-                            let def = self.composite_curve_nurbs(inner, &segments, scale)?;
-                            let start = def.point_at(0.0);
-                            let end = def.point_at(1.0);
-                            (def, start, end)
-                        }
-                        _ => {
-                            import_warnings.push(format!(
-                                "wire item #{item_ref}: unsupported trimmed basis curve"
-                            ));
-                            continue;
-                        }
-                    }
+                    let def = self.resolve_trimmed_curve_3d(
+                        item_ref,
+                        basis,
+                        trims,
+                        trim_points,
+                        sense,
+                        scale,
+                        0,
+                    )?;
+                    let start = def.point_at(0.0);
+                    let end = def.point_at(1.0);
+                    (def, start, end)
+                }
+                CurveEntity::Offset3d {
+                    basis,
+                    distance,
+                    ref_direction,
+                } => {
+                    let def = self.resolve_offset_curve_3d(
+                        item_ref,
+                        basis,
+                        distance,
+                        ref_direction,
+                        scale,
+                        0,
+                    )?;
+                    let start = def.point_at(0.0);
+                    let end = def.point_at(1.0);
+                    (def, start, end)
                 }
                 CurveEntity::Line { point, vector } => {
                     let origin = self.point_at(point, scale)?;

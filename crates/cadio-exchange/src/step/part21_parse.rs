@@ -49,6 +49,11 @@ pub(super) enum CurveEntity {
     CompositeCurve {
         segments: Vec<u64>,
     },
+    Offset3d {
+        basis: u64,
+        distance: f64,
+        ref_direction: u64,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -159,12 +164,18 @@ pub(super) struct Part21 {
     pub(super) wrappers: BTreeMap<u64, Vec<u64>>,
     /// The millimetres one unit of a numbered length entity is worth.
     pub(super) unit_scales: BTreeMap<u64, f64>,
+    /// The radians one unit of a numbered angle entity is worth.
+    pub(super) angle_unit_scales: BTreeMap<u64, f64>,
     /// A `CONVERSION_BASED_UNIT`: the `MEASURE_WITH_UNIT` that states its factor.
     pub(super) conversion: Option<u64>,
     /// A `CONVERSION_BASED_UNIT` with `PLANE_ANGLE_UNIT`: the `PLANE_ANGLE_MEASURE_WITH_UNIT` id.
     pub(super) angle_conversion: Option<u64>,
-    /// Numbered `CONVERSION_BASED_UNIT` id -> `MEASURE_WITH_UNIT` id.
+    /// Numbered length `CONVERSION_BASED_UNIT` id -> `MEASURE_WITH_UNIT` id.
     pub(super) conversion_units: BTreeMap<u64, u64>,
+    /// Numbered angle `CONVERSION_BASED_UNIT` id -> `MEASURE_WITH_UNIT` id.
+    pub(super) angle_conversion_units: BTreeMap<u64, u64>,
+    /// Numbered `GLOBAL_UNIT_ASSIGNED_CONTEXT` id -> assigned unit entity ids.
+    pub(super) context_units: BTreeMap<u64, Vec<u64>>,
     /// The value and unit a `MEASURE_WITH_UNIT` states, by its number.
     pub(super) measures: BTreeMap<u64, (f64, u64)>,
     /// `SHAPE_ASPECT` id -> `(name, description, of_shape)`.
@@ -230,10 +241,10 @@ pub(super) struct Part21 {
 }
 
 impl Part21 {
-    /// Stage 1: parse Part 21 `HEADER` and `DATA`, including complex instances, and validate `SI_UNIT`.
+    /// Stage 1: parse Part 21 `HEADER` and `DATA`, including complex instances, and validate units.
     pub(super) fn parse(text: &str) -> Result<Self, StepError> {
         let part = Self::read(text)?;
-        part.length_unit()?;
+        part.validate_units()?;
         Ok(part)
     }
     /// Read one header statement, keeping the unit the document was written in.
@@ -899,6 +910,21 @@ impl Part21 {
                 let curves = references_of(items[0]).map_err(malformed)?;
                 self.definitions.insert(number, curves);
             }
+            "OFFSET_CURVE_3D" => {
+                let items = named(&arguments, 4).map_err(malformed)?;
+                let basis = reference_of(items[0]).map_err(malformed)?;
+                let distance = number_of(items[1]).map_err(malformed)?;
+                let _self_intersect = flag_of(items[2]).map_err(malformed)?;
+                let ref_direction = reference_of(items[3]).map_err(malformed)?;
+                self.curves.push((
+                    number,
+                    CurveEntity::Offset3d {
+                        basis,
+                        distance,
+                        ref_direction,
+                    },
+                ));
+            }
             "TRIMMED_CURVE" => {
                 let items = named(&arguments, 5).map_err(malformed)?;
                 let (p0, v0) = trim_select_of(items[1]).map_err(malformed)?;
@@ -960,7 +986,9 @@ impl Part21 {
             "GEOMETRIC_REPRESENTATION_CONTEXT" => {}
             "PARAMETRIC_REPRESENTATION_CONTEXT" => {}
             "REPRESENTATION_CONTEXT" => {}
-            "GLOBAL_UNIT_ASSIGNED_CONTEXT" => {}
+            "GLOBAL_UNIT_ASSIGNED_CONTEXT" => {
+                self.record_context_units(number, &arguments, line)?;
+            }
             "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT" => {}
             "MANIFOLD_SURFACE_SHAPE_REPRESENTATION" => {}
             "NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION" => {
@@ -1040,17 +1068,13 @@ impl Part21 {
                 // Units and representation contexts are complex instances too; their parts were
                 // read above, and they carry no geometry of their own.
                 "SI_UNIT" => {
-                    if !has_angle_unit || has_length_unit {
-                        self.si_unit_part(Some(number), args, line)?;
-                    }
+                    self.si_unit_part(Some(number), args, line)?;
                 }
                 "CONVERSION_BASED_UNIT" => {
                     if has_angle_unit && !has_length_unit {
-                        if let Ok(items) = named(args, 1)
-                            && let Ok(measure) = reference_of(items[0])
-                        {
-                            self.angle_conversion = Some(measure);
-                        }
+                        let items = named(args, 1).map_err(malformed)?;
+                        let measure = reference_of(items[0]).map_err(malformed)?;
+                        self.angle_conversion_unit(Some(number), measure)?;
                     } else if !has_angle_unit || has_length_unit {
                         self.conversion_unit(Some(number), args, line)?;
                     }
@@ -1064,7 +1088,9 @@ impl Part21 {
                 "GEOMETRIC_REPRESENTATION_CONTEXT" => {}
                 "PARAMETRIC_REPRESENTATION_CONTEXT" => {}
                 "REPRESENTATION_CONTEXT" => {}
-                "GLOBAL_UNIT_ASSIGNED_CONTEXT" => {}
+                "GLOBAL_UNIT_ASSIGNED_CONTEXT" => {
+                    self.record_context_units(number, args, line)?;
+                }
                 "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT" => {}
                 "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" => {
                     let items = arguments_of(inside(args));
@@ -1221,23 +1247,5 @@ impl Part21 {
         }
 
         Ok(())
-    }
-
-    /// The millimetres one unit of the file's numbers is worth.
-    ///
-    /// The file may state its length in millimetres, in another SI prefix of the metre, or as a
-    /// conversion from such a unit — `INCH` is `25.4` of the millimetre base. The conversion wins
-    /// when both are present, because that is the unit the geometry is stated in while the SI one
-    /// is only its base.
-    /// Radians per file angle unit (1.0 when radians, pi/180 when `CONVERSION_BASED_UNIT('DEGREE', ...)`).
-    pub(super) fn angle_scale(&self) -> f64 {
-        if let Some(measure) = self.angle_conversion
-            && let Some(&(value, _)) = self.measures.get(&measure)
-            && value.is_finite()
-            && value > 0.0
-        {
-            return value;
-        }
-        1.0
     }
 }

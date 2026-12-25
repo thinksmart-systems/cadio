@@ -7,7 +7,7 @@ use cadio_model::{Body, CurveDef, NurbsCurve2, PCurve, Point2, SurfaceDef};
 use crate::pcurve;
 use crate::surface_eval::SurfaceEval;
 
-use super::{Repair, unwrap_near};
+use super::{Repair, pcurve_repair};
 
 impl Repair {
     pub(super) fn run_canonicalize_surfaces(&mut self, body: &mut Body) {
@@ -363,7 +363,7 @@ impl Repair {
 }
 
 /// Reconstruct a 2D pcurve by projecting sampled 3D curve points onto `surface` via
-/// `SurfaceEval::closest_point`, unwrapping periodic coordinates smoothly.
+/// analytic/cubic-NURBS/polyline reconstruction with smooth periodic unwrapping.
 fn project_pcurve_on_surface(
     surface: &SurfaceDef,
     curve: &CurveDef,
@@ -372,53 +372,7 @@ fn project_pcurve_on_surface(
     sew_tol: f64,
     body_reach: f64,
 ) -> Option<(PCurve, f64)> {
-    const N: usize = 17;
-    let reach = body_reach.max(edge_tol * 10.0).max(1.0);
-    let (period_u, period_v) = surface.period();
-    let mut control: Vec<Point2> = Vec::with_capacity(N);
-    let mut max_proj_dist = 0.0_f64;
-
-    for step in 0..N {
-        let t = step as f64 / (N - 1) as f64;
-        let pt = curve.point_at(t);
-        let proj = domain
-            .and_then(|dom| SurfaceEval::closest_point(surface, pt, Some(dom), reach))
-            .or_else(|| SurfaceEval::closest_point(surface, pt, None, reach))?;
-        max_proj_dist = max_proj_dist.max(proj.distance);
-        let (mut u, mut v) = (proj.u, proj.v);
-        if let Some(prev) = control.last() {
-            u = unwrap_near(prev.x, u, period_u);
-            v = unwrap_near(prev.y, v, period_v);
-        } else if let Some(dom) = domain {
-            if let Some(pu) = period_u {
-                let mid_u = 0.5 * (dom.u0 + dom.u1);
-                u = unwrap_near(mid_u, u, Some(pu));
-            }
-            if let Some(pv) = period_v {
-                let mid_v = 0.5 * (dom.v0 + dom.v1);
-                v = unwrap_near(mid_v, v, Some(pv));
-            }
-        }
-        control.push(Point2::new(u, v));
-    }
-
-    let mut knots = Vec::with_capacity(N + 2);
-    knots.push(0.0);
-    for step in 0..N {
-        knots.push(step as f64 / (N - 1) as f64);
-    }
-    knots.push(1.0);
-
-    let spline = NurbsCurve2::new(1, control, vec![1.0; N], knots).ok()?;
-    let candidate = PCurve::Nurbs2(spline);
-    if pcurve::agrees(surface, curve, &candidate, edge_tol) {
-        return Some((candidate, 0.0));
-    }
-    let graded_tol = (max_proj_dist * 1.01).max(edge_tol);
-    if graded_tol <= sew_tol && pcurve::agrees(surface, curve, &candidate, graded_tol) {
-        return Some((candidate, graded_tol));
-    }
-    None
+    pcurve_repair::reconstruct_pcurve(surface, curve, domain, edge_tol, sew_tol, body_reach)
 }
 
 type AxisBounds = Option<(f64, f64)>;

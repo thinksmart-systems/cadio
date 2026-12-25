@@ -232,8 +232,13 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         w_mid[0],
         g2_sections.as_ref().map(|s| &s[0]),
     )?;
+    let low_span_u = ribbon_nurbs
+        .knots_u
+        .len()
+        .saturating_sub(2 * (ribbon_nurbs.degree_u + 1))
+        <= ribbon_nurbs.degree_u;
     let mut rib_nurbs_ext = ribbon_nurbs.clone();
-    if !closed {
+    if !closed && low_span_u {
         for side in [
             crate::nurbs_ops::SurfaceSide::LowU,
             crate::nurbs_ops::SurfaceSide::HighU,
@@ -241,11 +246,13 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
             extrapolate_surface_if_low_span(&mut rib_nurbs_ext, side, 0.05);
         }
     }
-    for side in [
-        crate::nurbs_ops::SurfaceSide::LowV,
-        crate::nurbs_ops::SurfaceSide::HighV,
-    ] {
-        extrapolate_surface_if_low_span(&mut rib_nurbs_ext, side, 0.05);
+    if closed || low_span_u {
+        for side in [
+            crate::nurbs_ops::SurfaceSide::LowV,
+            crate::nurbs_ops::SurfaceSide::HighV,
+        ] {
+            extrapolate_surface_if_low_span(&mut rib_nurbs_ext, side, 0.05);
+        }
     }
     let (r_du, r_dv) = rib_nurbs_ext.domain();
     let rib_dom = Domain::new(r_du[0], r_du[1], r_dv[0], r_dv[1]);
@@ -1396,7 +1403,7 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         tolerance,
     };
     wind_outward(&mut out);
-    crate::pcurve::fill_pcurves(&mut out);
+    imported_fillet::sync_blend_pcurves(&mut out);
     crate::validate::validate(&out).map_err(|error| KernelError::InvalidTopology {
         check: error.check(),
     })?;

@@ -584,35 +584,6 @@ pub(super) fn partial_items(arguments: &str, count: usize) -> Result<Vec<&str>, 
     Ok(rest)
 }
 
-/// The millimetres one SI unit of length is worth.
-pub(super) fn si_millimetres(prefix: &str, name: &str) -> Result<f64, StepError> {
-    if name != ".METRE." {
-        return Err(StepError::Unsupported(format!(
-            "SI_UNIT({prefix},{name}) is not a unit of length"
-        )));
-    }
-    match prefix {
-        ".MILLI." => Ok(1.0),
-        ".CENTI." => Ok(10.0),
-        "$" => Ok(1000.0),
-        other => Err(StepError::Unsupported(format!(
-            "SI_UNIT({other},{name}) is not a prefix this subset reads"
-        ))),
-    }
-}
-
-/// The start and the signed sweep a trimmed arc states, or a whole turn when it states no trim.
-pub(super) fn run_of(trim: Option<([f64; 2], bool)>) -> (f64, f64) {
-    match trim {
-        Some(([low, high], sense)) => {
-            let delta = high - low;
-            let span = if sense { delta } else { -delta.abs() };
-            (low, span)
-        }
-        None => (0.0, std::f64::consts::TAU),
-    }
-}
-
 /// The number inside a typed measure parameter: `LENGTH_MEASURE(25.4)` or a bare real.
 pub(super) fn measure_value_of(text: &str) -> Result<f64, String> {
     let text = text.trim();
@@ -750,7 +721,8 @@ pub(super) fn emit_edge_curves(
             })?);
         }
         let definition = &body.curves[edge.curve.0];
-        if body.edge_curve_sense(edge) == Sense::Reversed {
+        let flipped_stated: BTreeMap<usize, Vec<PCurve>>;
+        let stated_for_write = if body.edge_curve_sense(edge) == Sense::Reversed {
             curve = match reversed_curve_refs.get(&edge.curve.0).copied() {
                 Some(existing) => existing,
                 None => {
@@ -761,12 +733,19 @@ pub(super) fn emit_edge_curves(
                     rev_ref
                 }
             };
-        }
+            flipped_stated = stated
+                .iter()
+                .map(|(&idx, list)| (idx, list.iter().map(reverse_pcurve).collect()))
+                .collect();
+            &flipped_stated
+        } else {
+            stated
+        };
         let geometry = edge_geometry(
             entities,
             edge,
             curve,
-            stated,
+            stated_for_write,
             &mut PcurveWrite {
                 body,
                 surface_refs,

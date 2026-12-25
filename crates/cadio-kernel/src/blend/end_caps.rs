@@ -320,12 +320,21 @@ pub(super) fn build_triangular_setback_cap_face(
             c.pcurve = None;
         }
     }
+    let cap_sense = if crate::surface_eval::SurfaceEval::eval(&surf_def, 1.0 / 3.0, 1.0 / 3.0)
+        .normal
+        .dot(cap_n)
+        >= 0.0
+    {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
     let surface = sink.push_surface(surf_def);
     let id = sink.builder.id();
     Ok(Face {
         id,
         surface,
-        sense: Sense::Forward,
+        sense: cap_sense,
         loops: vec![Loop {
             coedges,
             split: None,

@@ -1058,14 +1058,14 @@ impl Part21 {
         None
     }
 
-    /// Where one usage places its part: rigid translation in `scale` units, 3x3 rotation, and transform id.
+    /// Where one usage places its part: rigid translation in `unit`, 3x3 rotation, and transform id.
     pub(super) fn transform_of(
         &self,
         usage: u64,
         parent: u64,
         child: u64,
         owners: &RepresentationOwners,
-        scale: f64,
+        unit: Unit,
     ) -> Result<RigidTransform, StepError> {
         let unsupported = |what: String| StepError::Unsupported(what);
         let shape = self
@@ -1154,20 +1154,22 @@ impl Part21 {
                 .get(&representation)
                 .is_some_and(|definitions| definitions.contains(&definition))
         };
-        let (parent_frame, part_frame) = match (
+        let (parent_rep, child_rep, parent_frame, part_frame) = match (
             owns(parent, a) && owns(child, b),
             owns(child, a) && owns(parent, b),
         ) {
-            (true, false) => (first, second),
-            (false, true) => (second, first),
+            (true, false) => (a, b, first, second),
+            (false, true) => (b, a, second, first),
             _ => {
                 return Err(unsupported(format!(
                     "usage #{usage}: representation relationship #{relationship} does not uniquely connect parent #{parent} and child #{child}"
                 )));
             }
         };
-        let (parent_at, parent_basis) = self.basis_of(parent_frame, scale)?;
-        let (part_at, part_basis) = self.basis_of(part_frame, scale)?;
+        let parent_scale = self.rep_length_unit(parent_rep)? / millimetres_per(unit);
+        let child_scale = self.rep_length_unit(child_rep)? / millimetres_per(unit);
+        let (parent_at, parent_basis) = self.basis_of(parent_frame, parent_scale)?;
+        let (part_at, part_basis) = self.basis_of(part_frame, child_scale)?;
         let rotation = multiply(parent_basis, transpose(part_basis));
         let at = [
             parent_at[0]

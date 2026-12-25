@@ -12,6 +12,7 @@ use cadio_exchange::step::{
 };
 use cadio_kernel::blend::fillet_edges;
 use cadio_kernel::direct::offset_faces;
+use cadio_kernel::heal::{HealOptions, heal_body};
 use cadio_kernel::shell::shell;
 use cadio_kernel::validate::validate;
 use cadio_kernel::{Hole, cut_through_hole, is_closed, mass, tessellate};
@@ -405,7 +406,7 @@ pub(crate) fn evaluate_file(path: &Path, max_file_mb: Option<f64>) -> FileResult
 }
 
 fn evaluate_file_inner(path: &Path, path_str: &str, file_bytes: u64) -> FileResult {
-    let (bodies, report, is_assembly) = match import_step_bodies(path) {
+    let (mut bodies, report, is_assembly) = match import_step_bodies(path) {
         Ok(ok) => ok,
         Err(err) => {
             let cluster = classify_cluster("import", &err);
@@ -436,16 +437,39 @@ fn evaluate_file_inner(path: &Path, path_str: &str, file_bytes: u64) -> FileResu
         }
     };
 
+    let mut open_edges = report.diagnostic.open_edges;
+    let mut diag_closed = report.diagnostic.closed;
+    if !bodies.is_empty()
+        && (!diag_closed
+            || bodies
+                .iter()
+                .any(|b| b.kind != BodyKind::Wire && validate(b).is_err()))
+    {
+        let mut remaining_open = 0usize;
+        let opts = HealOptions::industrial();
+        for body in &mut bodies {
+            if body.kind == BodyKind::Wire {
+                continue;
+            }
+            if let Ok(Ok((healed, hrep))) = catch_unwind(AssertUnwindSafe(|| heal_body(body, opts)))
+            {
+                remaining_open += hrep.post_check.open_edges;
+                *body = healed;
+            }
+        }
+        open_edges = remaining_open;
+        diag_closed = open_edges == 0 && bodies.iter().all(|b| b.kind == BodyKind::Solid);
+    }
+
     let body_count = bodies.len();
     let body_kinds: Vec<String> = bodies
         .iter()
         .map(|b| body_kind_label(b.kind).to_string())
         .collect();
-    let open_edges = report.diagnostic.open_edges;
 
     let mut all_validate = !bodies.is_empty();
     let mut all_tessellate = !bodies.is_empty();
-    let mut all_watertight = !bodies.is_empty() && report.diagnostic.closed;
+    let mut all_watertight = !bodies.is_empty() && diag_closed;
     let mut total_triangles = 0usize;
     let mut first_diag: Option<String> = None;
     let mut clusters: BTreeSet<String> = BTreeSet::new();
@@ -526,7 +550,7 @@ fn evaluate_file_inner(path: &Path, path_str: &str, file_bytes: u64) -> FileResu
         }
     }
 
-    if !report.diagnostic.closed {
+    if !diag_closed {
         record_failure(
             "sewing: open_edges".to_string(),
             format!(

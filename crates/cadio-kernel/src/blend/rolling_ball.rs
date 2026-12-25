@@ -633,6 +633,29 @@ pub(super) fn part_ribbon<'a>(
     let split_b =
         crate::face_split::SplitCurve::new(rail_b_curve.clone(), pc_b.clone(), closed && !seam_b);
 
+    imported_fillet::check_hole_invasion(
+        body,
+        face_a,
+        &surf_a,
+        dom_a,
+        edge_id,
+        &curve,
+        &rail_a_curve,
+        radius,
+        tolerance,
+    )?;
+    imported_fillet::check_hole_invasion(
+        body,
+        face_b,
+        &surf_b,
+        dom_b,
+        edge_id,
+        &curve,
+        &rail_b_curve,
+        radius,
+        tolerance,
+    )?;
+
     let mut split_body = body.clone();
     for target_id in [face_a.id, face_b.id] {
         let Some(surf) = find_face(&split_body, target_id)

@@ -16,9 +16,16 @@ impl Part21 {
         unit: Unit,
         shell_refs: &[u64],
     ) -> Result<(Body, Vec<String>), StepError> {
-        // The file's own unit says what its numbers mean; the document's unit is what the model
-        // states. A file with no length unit is refused by `length_unit`.
         let scale = millimetres_per(unit) / self.length_unit()?;
+        self.build_shells_with_scale_and_warnings(unit, scale, shell_refs)
+    }
+
+    pub(super) fn build_shells_with_scale_and_warnings(
+        &self,
+        unit: Unit,
+        scale: f64,
+        shell_refs: &[u64],
+    ) -> Result<(Body, Vec<String>), StepError> {
         let bounded_tol = self
             .file_uncertainty(unit)
             .max(0.05 / millimetres_per(unit));
@@ -198,10 +205,46 @@ impl Part21 {
                             "CURVE #{root} is still a wrapper of #{inner} after resolution"
                         )));
                     }
-                    CurveEntity::Trimmed { .. } => {
-                        return Err(StepError::Unsupported(format!(
-                            "CURVE #{root} is a trimmed curve, and an edge's own vertices are its trim"
-                        )));
+                    CurveEntity::Trimmed {
+                        basis,
+                        trims,
+                        trim_points,
+                        sense,
+                    } => {
+                        let (def, needed) = self.resolve_edge_trimmed_curve(
+                            edge.number,
+                            root,
+                            basis,
+                            trims,
+                            trim_points,
+                            sense,
+                            edge.same_sense,
+                            from,
+                            to,
+                            scale,
+                            bounded_tol,
+                        )?;
+                        curve_edge_tol = needed;
+                        def
+                    }
+                    CurveEntity::Offset3d {
+                        basis,
+                        distance,
+                        ref_direction,
+                    } => {
+                        let def = self.resolve_offset_curve_3d(
+                            root,
+                            basis,
+                            distance,
+                            ref_direction,
+                            scale,
+                            0,
+                        )?;
+                        if edge.same_sense {
+                            def
+                        } else {
+                            reverse_curve_def(&def, bounded_tol)?
+                        }
                     }
                     CurveEntity::Parabola {
                         placement,
@@ -511,17 +554,11 @@ impl Part21 {
                             .get(&edge_ref)
                             .copied()
                             .ok_or_else(|| Self::missing(edge_ref, "edge"))?;
-                        // The pcurve(s) a wrapper lists for this face's surface, read against the
-                        // edge's own curve: a `SURFACE_CURVE` yields one match, while a `SEAM_CURVE`
-                        // yields two seam branches disambiguated by 2D loop continuity below.
                         let mut matches = Vec::new();
-                        if let Some(curve_number) = edge_curve_numbers.get(&edge_ref)
-                            && let Some(listed) = self.wrappers.get(curve_number)
-                        {
+                        if let Some(curve_number) = edge_curve_numbers.get(&edge_ref) {
                             let found = body.edge(edge);
                             let edge_curve =
                                 found.and_then(|found| body.curve(found.curve)).cloned();
-                            // The same bound `validate` will judge this rim against.
                             let tolerance = found
                                 .map(|found| found.tolerance.linear())
                                 .unwrap_or_else(|| Tolerance::default().linear());
@@ -534,18 +571,16 @@ impl Part21 {
                             {
                                 let same_sense =
                                     edge_same_sense.get(&edge_ref).copied().unwrap_or(true);
-                                for number in listed {
-                                    if let Some(found) = self.pcurve_of(
-                                        *number,
-                                        (face.surface, &surface_definition),
-                                        &edge_curve,
-                                        same_sense,
-                                        scale,
-                                        tolerance,
-                                    )? {
-                                        matches.push(found);
-                                    }
-                                }
+                                matches = self.extract_surface_pcurves(
+                                    *curve_number,
+                                    face.surface,
+                                    &surface_definition,
+                                    &edge_curve,
+                                    same_sense,
+                                    scale,
+                                    tolerance,
+                                    &mut import_warnings,
+                                )?;
                             }
                         }
                         let pcurve = if matches.len() == 1 {
