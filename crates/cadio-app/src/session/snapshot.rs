@@ -231,6 +231,12 @@ pub struct UiSnapshot {
     pub capture: Option<CaptureFn>,
     /// Active or latest background document rebuild progress reported by `observe.ui`.
     pub rebuild: Option<RebuildProgress>,
+    /// Whether viewport Pin-to-Agent annotation mode is active.
+    pub pin_mode: bool,
+    /// Active GPU-picked topology face target awaiting a user comment in Pin mode.
+    pub active_pin: Option<crate::agent::PinTarget>,
+    /// Structured viewport pin annotations dispatched to the Agent channel.
+    pub pin_annotations: Vec<crate::agent::PinAnnotation>,
 }
 
 /// The camera as an observer sees it.

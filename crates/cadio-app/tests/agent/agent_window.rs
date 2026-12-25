@@ -301,3 +301,63 @@ fn sdk_act_enforces_allow_paths_and_refuses_reentrant_workbench_call() {
 
     ui.call("agent.close", json!({})).unwrap();
 }
+
+#[test]
+fn pinned_viewport_annotation_is_observable_over_authenticated_unix_socket() {
+    if cadio_app::gpu::Renderer::new(64, 64).is_none() {
+        eprintln!("SKIP: this machine has no GPU adapter");
+        return;
+    }
+
+    let source = r#"use cadio_design::prelude::*;
+
+pub fn bracket() -> Part {
+    Part::new("bracket").box_("plate", 24.0.mm(), 20.0.mm(), 4.0.mm(), 4.0.mm())
+}
+"#;
+    let temp = TempDirGuard::new("pin-socket");
+    let mut ui = mounted(&temp.0);
+    ui.call("doc.apply_rust_dsl", json!({ "source": source }))
+        .unwrap();
+    ui.call("view.named", json!({ "name": "front" })).unwrap();
+    ui.call("view.fit", json!({})).unwrap();
+    ui.frame();
+
+    let vp = ui.handle("viewport");
+    let center = [vp.width * 0.5, vp.height * 0.5];
+    let pinned = ui
+        .state
+        .borrow_mut()
+        .pin_and_submit(center, "chamfer front mounting edge 1mm")
+        .expect("GPU pin on centered plate must succeed");
+    assert_eq!(pinned.entity_id, "bracket/plate");
+    assert_eq!(pinned.source_location.as_ref().map(|l| l.line), Some(4));
+
+    let (socket, token) = listen(&mut ui, &temp.0);
+    let remote = socket.clone();
+    let resp = client(&mut ui, move || {
+        agent::channel::call(
+            &remote,
+            &Request {
+                id: "agent.status".into(),
+                params: json!({}),
+                token,
+                if_revision: None,
+                allow_paths: vec![],
+            },
+        )
+        .unwrap()
+    });
+    assert!(resp.ok, "{resp:?}");
+    let status = resp.result.expect("status result");
+    let pins = status["pin_annotations"]
+        .as_array()
+        .expect("pin_annotations array on Unix socket agent.status");
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0]["entity_id"], json!("bracket/plate"));
+    assert_eq!(pins[0]["face_id"], json!(pinned.face_id));
+    assert_eq!(pins[0]["source_location"]["line"], json!(4));
+    assert_eq!(pins[0]["comment"], json!("chamfer front mounting edge 1mm"));
+
+    ui.call("agent.close", json!({})).unwrap();
+}

@@ -13,6 +13,7 @@ pub(in crate::shell_nsh) struct Panels {
     pub blank_collapsed: bool,
     pub dimension_focus: (u64, String),
     pub marquee: bool,
+    pub pin_mode: bool,
     pub explode: bool,
     pub motor: bool,
 }
@@ -93,6 +94,11 @@ impl Workbench {
         } else if self.dismiss_review() {
             self.workspace.agent_bar_refine = false;
             Some("patch")
+        } else if self.tabs[self.active].pin.active_target.is_some() {
+            self.clear_active_pin();
+            Some("pin_target")
+        } else if std::mem::take(&mut self.tabs[self.active].panels.pin_mode) {
+            Some("pin_mode")
         } else if self.workspace.agent_bar_expanded {
             self.workspace.agent_bar_expanded = false;
             self.workspace.agent_bar_refine = false;
@@ -213,19 +219,23 @@ impl Workbench {
         crate::shell_nsh::agent_bar::collect_selection_context(self.session())
     }
 
-    /// Active `RefusalCard` produced by a refused patch proposal or acceptance.
+    /// Active `RefusalCard` produced by a refused patch proposal, acceptance, or viewport pin miss.
     pub(in crate::shell_nsh) fn patch_refusal_card(&self) -> Option<&crate::refusal::RefusalCard> {
         self.refusal_card().filter(|c| {
             matches!(
                 c.command.as_str(),
-                "doc.patch" | "ui.patch_accept" | "doc.apply_patch"
+                "doc.patch" | "ui.patch_accept" | "doc.apply_patch" | "ui.pin_annotation"
             )
         })
     }
 
-    /// Submit a prompt from the Canvas-Native Agent Bar, automatically attaching active selection
-    /// context (`@entity / @face / @edge · file.rs:line`) when present.
+    /// Submit a prompt from the Canvas-Native Agent Bar, delivering a structured
+    /// [`crate::agent::PinAnnotation`] when a GPU-picked pin target is active, or attaching active
+    /// selection context otherwise.
     pub fn submit_agent_bar_prompt(&mut self, raw_prompt: &str) -> bool {
+        if self.active_pin_target().is_some() {
+            return self.submit_pin_annotation(raw_prompt).is_ok();
+        }
         let trimmed = raw_prompt.trim();
         if trimmed.is_empty() {
             return false;
@@ -400,6 +410,12 @@ impl Workbench {
                 ws.agent_bar_expanded = true;
                 ws.agent_bar_refine = true;
             }
+            "workspace:pin_mode" | "agent_bar:pin_mode" => {
+                self.toggle_pin_mode();
+            }
+            "agent_bar:pin_clear" => {
+                self.clear_active_pin();
+            }
             "workspace:model" | "workspace:code" | "workspace:review" => {
                 self.start = false;
                 ws.focus = false;
@@ -424,6 +440,7 @@ impl Workbench {
                 let panels = &mut self.tabs[self.active].panels;
                 panels.measure = false;
                 panels.marquee = false;
+                panels.pin_mode = false;
             }
             "workspace:motor" => {
                 let t = &mut self.tabs[self.active];

@@ -205,6 +205,15 @@ pub struct UiInfo {
     pub handle_count: usize,
     /// Active or latest background document rebuild progress, when available.
     pub rebuild: Option<crate::session::rebuild::RebuildProgress>,
+    /// Whether viewport Pin-to-Agent annotation mode is currently active.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pin_mode: bool,
+    /// Active GPU-picked face target awaiting a user comment in Pin mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_pin: Option<crate::agent::PinTarget>,
+    /// Structured spatial pin annotations dispatched to the Agent channel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pin_annotations: Vec<crate::agent::PinAnnotation>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -429,6 +438,9 @@ pub(super) fn system(commands: &mut Vec<Command>) {
                     isolated: ctx.session.view().isolated().map(str::to_owned),
                     handle_count: ctx.ui.handles.len(),
                     rebuild: ctx.ui.rebuild.clone(),
+                    pin_mode: ctx.ui.pin_mode,
+                    active_pin: ctx.ui.active_pin.clone(),
+                    pin_annotations: ctx.ui.pin_annotations.clone(),
                 })
             },
         ),
