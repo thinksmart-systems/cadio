@@ -654,30 +654,33 @@ fn warm_body_bounds(bodies: &[IndexedBody<'_>], indices: &[usize], tolerance: To
     if indices.is_empty() {
         return;
     }
-    let worker_count = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(indices.len());
-    if worker_count <= 1 {
-        for &k in indices {
-            let _ = bodies[k].bounds(tolerance);
-        }
-        return;
-    }
-    let cursor = std::sync::atomic::AtomicUsize::new(0);
-    let cursor_ref = &cursor;
-    std::thread::scope(|s| {
-        for _ in 0..worker_count {
-            s.spawn(move || {
-                loop {
-                    let k = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if k >= indices.len() {
-                        break;
-                    }
-                    let _ = bodies[indices[k]].bounds(tolerance);
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+    {
+        let worker_count = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(indices.len());
+        if worker_count > 1 {
+            let cursor = std::sync::atomic::AtomicUsize::new(0);
+            let cursor_ref = &cursor;
+            std::thread::scope(|s| {
+                for _ in 0..worker_count {
+                    s.spawn(move || {
+                        loop {
+                            let k = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if k >= indices.len() {
+                                break;
+                            }
+                            let _ = bodies[indices[k]].bounds(tolerance);
+                        }
+                    });
                 }
             });
+            return;
         }
-    });
+    }
+    for &k in indices {
+        let _ = bodies[k].bounds(tolerance);
+    }
 }
 
 fn broad_phase_all_pairs(bodies: &[IndexedBody<'_>], tolerance: Tolerance) -> Vec<(usize, usize)> {
@@ -732,50 +735,53 @@ fn eval_candidate_pairs(
     if pairs.is_empty() {
         return Vec::new();
     }
-    let worker_count = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(pairs.len());
-    if worker_count <= 1 {
-        return pairs
-            .iter()
-            .map(|&(i, j)| {
-                let hit = exact_interference_inner(&bodies[i], &bodies[j], tolerance)
-                    .map(|hit| hit.map(|(exact, _)| exact));
-                (i, j, hit)
-            })
-            .collect();
-    }
-    let cursor = std::sync::atomic::AtomicUsize::new(0);
-    let cursor_ref = &cursor;
-    let mut indexed_results = Vec::with_capacity(pairs.len());
-    std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            handles.push(s.spawn(move || {
-                let mut local = Vec::new();
-                loop {
-                    let idx = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if idx >= pairs.len() {
-                        break;
-                    }
-                    let (i, j) = pairs[idx];
-                    let hit = exact_interference_inner(&bodies[i], &bodies[j], tolerance)
-                        .map(|hit| hit.map(|(exact, _)| exact));
-                    local.push((idx, i, j, hit));
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+    {
+        let worker_count = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(pairs.len());
+        if worker_count > 1 {
+            let cursor = std::sync::atomic::AtomicUsize::new(0);
+            let cursor_ref = &cursor;
+            let mut indexed_results = Vec::with_capacity(pairs.len());
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(worker_count);
+                for _ in 0..worker_count {
+                    handles.push(s.spawn(move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= pairs.len() {
+                                break;
+                            }
+                            let (i, j) = pairs[idx];
+                            let hit = exact_interference_inner(&bodies[i], &bodies[j], tolerance)
+                                .map(|hit| hit.map(|(exact, _)| exact));
+                            local.push((idx, i, j, hit));
+                        }
+                        local
+                    }));
                 }
-                local
-            }));
+                for handle in handles {
+                    if let Ok(local) = handle.join() {
+                        indexed_results.extend(local);
+                    }
+                }
+            });
+            indexed_results.sort_unstable_by_key(|(idx, _, _, _)| *idx);
+            return indexed_results
+                .into_iter()
+                .map(|(_, i, j, hit)| (i, j, hit))
+                .collect();
         }
-        for handle in handles {
-            if let Ok(local) = handle.join() {
-                indexed_results.extend(local);
-            }
-        }
-    });
-    indexed_results.sort_unstable_by_key(|(idx, _, _, _)| *idx);
-    indexed_results
-        .into_iter()
-        .map(|(_, i, j, hit)| (i, j, hit))
+    }
+    pairs
+        .iter()
+        .map(|&(i, j)| {
+            let hit = exact_interference_inner(&bodies[i], &bodies[j], tolerance)
+                .map(|hit| hit.map(|(exact, _)| exact));
+            (i, j, hit)
+        })
         .collect()
 }
 
@@ -1363,7 +1369,11 @@ impl Prepared {
 
     /// Whether a point is inside this body, by the parity of the crossings along `RAY`.
     pub fn contains(&self, point: [f64; 3]) -> bool {
-        let crossings = if std::env::var("CADIO_RAY_INDEX").as_deref() == Ok("bvh") {
+        #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+        let use_bvh = std::env::var("CADIO_RAY_INDEX").as_deref() == Ok("bvh");
+        #[cfg(not(all(feature = "native", not(target_arch = "wasm32"))))]
+        let use_bvh = false;
+        let crossings = if use_bvh {
             self.bvh.crossings(point, &self.triangles)
         } else {
             self.grid.crossings(point, &self.triangles)

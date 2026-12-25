@@ -5,16 +5,23 @@
 //! a step someone remembers.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "std-fs")]
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "std-fs")]
 use cadio_exchange::{
     GltfError, GltfMaterial, GltfMeshObject, GltfNode, ThreeMfItem, ThreeMfObject,
 };
+#[cfg(feature = "std-fs")]
 use cadio_kernel::Triangle;
-use cadio_model::{Body, OccurrencePlacement, Tolerance, Unit};
+use cadio_model::{Body, Unit};
+#[cfg(feature = "std-fs")]
+use cadio_model::{OccurrencePlacement, Tolerance};
 
 use crate::design::Finding;
-use crate::manifest::{ExportFormat, FailOn};
+#[cfg(feature = "std-fs")]
+use crate::manifest::ExportFormat;
+use crate::manifest::FailOn;
 use crate::part::Part;
 use crate::rules::{Report, Status};
 
@@ -37,8 +44,11 @@ impl std::error::Error for ExportError {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checked {
     parts: Vec<(String, Body)>,
+    #[cfg_attr(not(feature = "std-fs"), allow(dead_code))]
     units: Unit,
+    #[cfg_attr(not(feature = "std-fs"), allow(dead_code))]
     project: Option<String>,
+    #[cfg_attr(not(feature = "std-fs"), allow(dead_code))]
     configuration: Option<String>,
 }
 
@@ -101,7 +111,10 @@ impl Checked {
     pub fn parts(&self) -> impl Iterator<Item = &str> {
         self.parts.iter().map(|(name, _)| name.as_str())
     }
+}
 
+#[cfg(feature = "std-fs")]
+impl Checked {
     /// Write one ASCII STL per part into `dir`, at the mesh tolerance.
     ///
     /// The mesh is the kernel's, so the file's triangles enclose the body the mass properties
@@ -393,6 +406,7 @@ impl Checked {
     }
 }
 
+#[cfg(feature = "std-fs")]
 fn closed_mesh(name: &str, body: &Body, refusal_tail: &str) -> Result<Vec<Triangle>, ExportError> {
     let triangles =
         cadio_kernel::tessellate(body, Tolerance::default()).map_err(|error| ExportError {
@@ -410,6 +424,7 @@ fn closed_mesh(name: &str, body: &Body, refusal_tail: &str) -> Result<Vec<Triang
     Ok(triangles)
 }
 
+#[cfg(feature = "std-fs")]
 fn write_prepared(files: Vec<(String, PathBuf, Vec<u8>)>) -> Result<Vec<PathBuf>, ExportError> {
     let mut written = Vec::with_capacity(files.len());
     for (part, path, bytes) in files {

@@ -429,7 +429,11 @@ impl Part {
     /// a rule about that body is answered as refused rather than passing on a shape nobody
     /// measured.
     pub fn body(&self) -> Result<Body, crate::rules::Refusal> {
-        self.body_with(None).map(|build| build.body)
+        #[cfg(feature = "std-fs")]
+        let build = self.eval_features(None)?;
+        #[cfg(not(feature = "std-fs"))]
+        let build = self.eval_features()?;
+        Ok(build.body)
     }
 
     /// A feature name resolved within this part: `wall` and `frame/wall` name one body.

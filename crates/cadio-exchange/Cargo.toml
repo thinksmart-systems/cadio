@@ -10,7 +10,7 @@ description = "CAD file recognition, import, and export for Cadio"
 
 [dependencies]
 cadio-model.workspace = true
-cadio-kernel.workspace = true
+cadio-kernel = { workspace = true, default-features = false }
 tracing.workspace = true
 
 [lints]

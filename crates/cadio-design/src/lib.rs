@@ -27,6 +27,7 @@ pub mod material;
 pub mod outline;
 pub mod part;
 pub mod placement;
+pub mod preview;
 pub mod rules;
 pub mod selector;
 pub mod sketch;
@@ -42,7 +43,9 @@ pub use assembly_build::{
     SliderJointBuilder, SubAssemblyRef,
 };
 pub use body::{Circle, Cylinder, Plate};
-pub use cache::{Build, Cache};
+pub use cache::Build;
+#[cfg(feature = "std-fs")]
+pub use cache::Cache;
 pub use cadio_exchange::ProfileImportReport;
 pub use cadio_model::commands::{
     DefeatureMode, DirectionRef, ExplicitPlane, PlaneRef, ReplaceSurface, SweepCurve,
@@ -52,9 +55,11 @@ pub use cadio_model::{
     SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,
 };
 pub use config::{
-    Configuration, ConfigurationBomRow, ConfigurationError, ConfigurationExport,
-    ConfigurationOutcome, PartMetrics, evaluate_configurations, export_configurations,
+    Configuration, ConfigurationBomRow, ConfigurationError, ConfigurationOutcome, PartMetrics,
+    evaluate_configurations,
 };
+#[cfg(feature = "std-fs")]
+pub use config::{ConfigurationExport, export_configurations};
 pub use custom_feature::{CustomFeature, CustomFeatureError, CustomFeatureRegistry};
 pub use design::{Duplicate, FeatureError, FeatureId, Finding, Outcome};
 pub use dsl_tokens::{DslToken, DslTokenKind, tokenize_rust_dsl};
@@ -78,6 +83,10 @@ pub use part::{
     SweepProfileInput, SweepSpineInput, TORUS, body_command,
 };
 pub use placement::Placement;
+pub use preview::{
+    PreviewBundle, PreviewError, PreviewFrame, PreviewInstance, PreviewMesh, PreviewParameter,
+    PreviewPose, PreviewScene, placement_to_mat4,
+};
 pub use rules::{Context, Exit, Process, Refusal, Rule, Status};
 pub use selector::{
     EdgeQuery, FaceQuery, edges, faces, format_edge_selector, format_face_selector,
@@ -195,11 +204,9 @@ pub(crate) fn part_placements(parts: &[Part]) -> std::collections::BTreeMap<Stri
 }
 
 /// An in-place edit changes its target. Its own statement ID never creates a body.
-fn definition_of(parts: &[Part], name: &str) -> Option<String> {
-    parts
+pub(crate) fn definition_of_part(part: &Part) -> Option<String> {
+    part.features()
         .iter()
-        .filter(|part| part.name() == name)
-        .flat_map(|part| part.features().iter())
         .rfind(|feature| {
             !matches!(
                 feature.command.as_str(),
@@ -216,6 +223,13 @@ fn definition_of(parts: &[Part], name: &str) -> Option<String> {
                 .clone()
                 .unwrap_or_else(|| feature.id.qualified())
         })
+}
+
+fn definition_of(parts: &[Part], name: &str) -> Option<String> {
+    parts
+        .iter()
+        .filter(|part| part.name() == name)
+        .find_map(definition_of_part)
 }
 
 pub(crate) fn emit_assemblies_into(

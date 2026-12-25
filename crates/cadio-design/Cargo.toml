@@ -11,10 +11,17 @@ description = "Typed design front end: a Rust source that lowers to the document
 [lints]
 workspace = true
 
+[features]
+default = ["std-fs", "native"]
+# Host filesystem helpers (body cache, export-to-disk, project scaffolding, file-path profile import).
+std-fs = []
+# Full host native integration (implies `std-fs` and enables `cadio-kernel` parallel/native features).
+native = ["std-fs", "cadio-kernel/native", "cadio-kernel/parallel"]
+
 [dependencies]
 cadio-model.workspace = true
 cadio-exchange.workspace = true
-cadio-kernel.workspace = true
+cadio-kernel = { workspace = true, default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 syn = { version = "2.0.119", features = ["full", "parsing", "printing", "visit"] }
