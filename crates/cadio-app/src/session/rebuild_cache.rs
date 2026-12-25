@@ -714,6 +714,11 @@ impl Session {
         let started = Instant::now();
         if resolved_doc.program.len() != self.program.len()
             || self.rollback != self.document.features.len()
+            || !resolved_doc.links.is_empty()
+            || !resolved_doc
+                .program
+                .iter()
+                .all(is_incremental_program_record)
         {
             return Ok(false);
         }
@@ -828,6 +833,22 @@ impl Session {
             };
             if rec_indices.is_empty() {
                 return Ok(false);
+            }
+            // Reject interleaved edits: if another record between this definition's first and last
+            // records reads this definition, intermediate timeline state matters -> full replay.
+            if let (Some(&first_idx), Some(&last_idx)) = (rec_indices.first(), rec_indices.last())
+                && first_idx < last_idx
+            {
+                let owned: BTreeSet<usize> = rec_indices.iter().copied().collect();
+                for mid in (first_idx + 1)..last_idx {
+                    if !owned.contains(&mid)
+                        && record_upstream_feature_refs(&resolved_doc.program[mid])
+                            .iter()
+                            .any(|r| r == def_id)
+                    {
+                        return Ok(false);
+                    }
+                }
             }
             let Some(def_slot) = staged
                 .document
@@ -1175,6 +1196,13 @@ fn reconcile_auto_placements(staged: &mut Session, resolved_doc: &Document) -> b
                 last_feat_id = Some(last.clone());
             }
         } else if rec.command == cadio_model::commands::OCCURRENCE {
+            if !shifted_defs.is_empty()
+                && rec.params.get("x").is_none()
+                && rec.params.get("y").is_none()
+                && rec.params.get("z").is_none()
+            {
+                return false;
+            }
             if let Some(last) = record_created_ids(rec).last() {
                 last_feat_id = Some(last.clone());
             }
@@ -1190,6 +1218,30 @@ fn reconcile_auto_placements(staged: &mut Session, resolved_doc: &Document) -> b
         }
     }
     true
+}
+
+fn record_has_projections(record: &Record) -> bool {
+    let non_empty = |v: Option<&serde_json::Value>| {
+        v.and_then(serde_json::Value::as_array)
+            .is_some_and(|arr| !arr.is_empty())
+    };
+    non_empty(record.params.get("projections"))
+        || non_empty(
+            record
+                .params
+                .get("params")
+                .and_then(|p| p.get("projections")),
+        )
+}
+
+fn is_incremental_program_record(record: &Record) -> bool {
+    if record_has_projections(record) {
+        return false;
+    }
+    let cmd = record.command.as_str();
+    is_localized_definition_command(cmd)
+        || is_occurrence_command(cmd)
+        || matches!(cmd, "doc.show" | "doc.hide")
 }
 
 fn is_localized_definition_command(cmd: &str) -> bool {
@@ -1240,7 +1292,20 @@ fn record_target_id(record: &Record) -> Option<String> {
 
 fn record_upstream_feature_refs(record: &Record) -> Vec<String> {
     let mut refs = Vec::new();
-    for key in ["a", "b", "target", "tool", "source", "definition"] {
+    for key in [
+        "a",
+        "b",
+        "target",
+        "tool",
+        "source",
+        "definition",
+        "profile",
+        "path",
+        "guide",
+        "feature",
+        "body",
+        "entity",
+    ] {
         if let Some(id) = record.params.get(key).and_then(serde_json::Value::as_str) {
             refs.push(id.to_owned());
         }
@@ -1253,6 +1318,26 @@ fn record_upstream_feature_refs(record: &Record) -> Vec<String> {
         for item in tools {
             if let Some(id) = item.as_str() {
                 refs.push(id.to_owned());
+            }
+        }
+    }
+    for nested_arr in [
+        record.params.get("projections"),
+        record.params.get("sections"),
+        record
+            .params
+            .get("params")
+            .and_then(|p| p.get("projections")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(serde_json::Value::as_array)
+    {
+        for item in nested_arr {
+            for key in ["entity", "feature", "source", "body", "target"] {
+                if let Some(id) = item.get(key).and_then(serde_json::Value::as_str) {
+                    refs.push(id.to_owned());
+                }
             }
         }
     }
