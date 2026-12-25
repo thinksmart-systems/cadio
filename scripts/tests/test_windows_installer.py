@@ -182,9 +182,8 @@ class WindowsInstallDisposableHomeTest(unittest.TestCase):
         self.trap_log = self.root / "trap-invocations.log"
         for tool in ("python", "python3", "python2", "node", "jq", "cargo", "winget", "choco", "scoop"):
             shim = self.traps / f"{tool}.cmd"
-            shim.write_text(
-                f"@echo off\r\necho {tool}>> \"%CADIO_TRAP_LOG%\"\r\nexit /b 99\r\n",
-                encoding="ascii",
+            shim.write_bytes(
+                f'@echo off\r\necho {tool}>> "%CADIO_TRAP_LOG%"\r\nexit /b 99\r\n'.encode("ascii")
             )
 
         self.trap_env = {
@@ -307,10 +306,10 @@ class WindowsInstallDisposableHomeTest(unittest.TestCase):
         unowned_bin = self.root / "unowned-bin"
         unowned_bin.mkdir()
         unowned_cli = unowned_bin / "cadio.cmd"
-        unowned_cli.write_text("echo someone-else\r\n", encoding="ascii")
+        unowned_cli.write_bytes(b"echo someone-else\r\n")
         err = self._run_installer("--local", bundle_010, "--bin-dir", unowned_bin, ok=False)
         self.assertIn("refusing to replace an unowned CLI", err)
-        self.assertEqual(unowned_cli.read_text(encoding="ascii"), "echo someone-else\r\n")
+        self.assertEqual(unowned_cli.read_bytes(), b"echo someone-else\r\n")
 
         # 3. Fresh install via scripts/install.ps1 under interpreter traps.
         self._run_ps1("--manifest-url", feed_010.as_uri())
