@@ -15,6 +15,9 @@ struct PtUniforms {
     clip_plane: vec4<f32>,
     dims: vec4<u32>,
     batch_info: vec4<u32>,
+    prev_view_proj: mat4x4<f32>,
+    prev_cam_eye: vec4<f32>,
+    prev_cam_forward: vec4<f32>,
 };
 
 struct GpuTriGeom {
@@ -30,7 +33,7 @@ struct GpuTriShade {
     n0: vec3<f32>,
     material_index: u32,
     n1: vec3<f32>,
-    _pad1: u32,
+    body_id: u32,
     n2: vec3<f32>,
     _pad2: u32,
 };
@@ -45,6 +48,7 @@ struct VsOut {
     @location(1) smooth_n: vec3<f32>,
     @location(2) @interpolate(flat) geom_n: vec3<f32>,
     @location(3) @interpolate(flat) material_index: u32,
+    @location(4) @interpolate(flat) body_id: u32,
 };
 
 fn camera_clip(world_pos: vec3<f32>) -> vec4<f32> {
@@ -76,6 +80,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VsOut {
         out.smooth_n = vec3<f32>(0.0, 1.0, 0.0);
         out.geom_n = vec3<f32>(0.0, 1.0, 0.0);
         out.material_index = 0u;
+        out.body_id = 0u;
         return out;
     }
     let geom = tri_geom[tri_index];
@@ -95,6 +100,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VsOut {
     out.smooth_n = smooth_n;
     out.geom_n = normalize(cross(geom.e1, geom.e2));
     out.material_index = shade.material_index;
+    out.body_id = shade.body_id;
     return out;
 }
 
@@ -138,6 +144,6 @@ fn fs_geom(in: VsOut) -> FsGeomOut {
     let gl = length(in.geom_n);
     let geom_n = select(vec3<f32>(0.0, 1.0, 0.0), in.geom_n / gl, gl > 1.0e-8);
     var out: FsGeomOut;
-    out.geom_n = vec4<f32>(geom_n, 1.0);
+    out.geom_n = vec4<f32>(geom_n, f32(in.body_id));
     return out;
 }

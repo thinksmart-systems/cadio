@@ -35,8 +35,14 @@ struct PtUniforms {
     clip_plane: vec4<f32>,
     // x = width, y = height, z = sample_index, w = tri_count
     dims: vec4<u32>,
-    // x = samples_per_dispatch, yzw = 0
+    // x = samples_per_dispatch, y = use_gbuffer, z = has_transmissive, w = fresh_frame_flag
     batch_info: vec4<u32>,
+    // Column-major previous-frame world-to-clip matrix for screen-space motion vectors.
+    prev_view_proj: mat4x4<f32>,
+    // xyz = previous camera eye, w = 1.0 if prev was orthographic else 0.0
+    prev_cam_eye: vec4<f32>,
+    // xyz = previous camera forward, w = 1.0 if temporal history is valid else 0.0
+    prev_cam_forward: vec4<f32>,
 };
 
 struct GpuBvhNode2 {
@@ -63,7 +69,7 @@ struct GpuTriShade {
     n0: vec3<f32>,
     material_index: u32,
     n1: vec3<f32>,
-    _pad1: u32,
+    body_id: u32,
     n2: vec3<f32>,
     _pad2: u32,
 };
@@ -122,6 +128,7 @@ struct TonemapUniforms {
 @group(0) @binding(16) var gbuf_norm_mat_t: texture_2d<f32>;
 @group(0) @binding(17) var gbuf_geom_n_t: texture_2d<f32>;
 @group(0) @binding(18) var<storage, read> tri_shade: array<GpuTriShade>;
+@group(0) @binding(19) var motion_out: texture_storage_2d<rgba32float, write>;
 
 // --- A-Trous denoiser pass bindings (10..14) ---
 @group(0) @binding(10) var<uniform> dn: DenoiseUniforms;
@@ -600,10 +607,39 @@ struct HitInfo {
     normal: vec3<f32>,
     geom_normal: vec3<f32>,
     material_index: u32,
+    body_id: u32,
 };
 
 fn miss_hit() -> HitInfo {
-    return HitInfo(false, T_MAX, vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), 0u);
+    return HitInfo(false, T_MAX, vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), 0u, 0u);
+}
+
+fn pack_surface_id(body_id: u32, material_index: u32) -> f32 {
+    return f32(((body_id & 0xffffu) * 256u) + (material_index & 0xffu) + 1u);
+}
+
+fn compute_motion(world_pos: vec3<f32>, sample_uv: vec2<f32>, cur_linear_t: f32) -> vec4<f32> {
+    if pt.prev_cam_forward.w < 0.5 {
+        return vec4<f32>(0.0, 0.0, -1.0, cur_linear_t);
+    }
+    let clip = pt.prev_view_proj * vec4<f32>(world_pos, 1.0);
+    let prev_is_ortho = pt.prev_cam_eye.w >= 0.5;
+    if !prev_is_ortho && clip.w <= 1.0e-5 {
+        return vec4<f32>(0.0, 0.0, -1.0, cur_linear_t);
+    }
+    let inv_w = select(1.0 / clip.w, 1.0, prev_is_ortho);
+    let ndc = clip.xy * inv_w;
+    let prev_uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let prev_rel = world_pos - pt.prev_cam_eye.xyz;
+    let expected_prev_t = select(
+        length(prev_rel),
+        dot(prev_rel, pt.prev_cam_forward.xyz),
+        prev_is_ortho,
+    );
+    if expected_prev_t <= 1.0e-5 {
+        return vec4<f32>(0.0, 0.0, -1.0, cur_linear_t);
+    }
+    return vec4<f32>(prev_uv - sample_uv, expected_prev_t, cur_linear_t);
 }
 
 struct GbufQuery {
@@ -669,6 +705,7 @@ fn query_gbuffer(center: vec2<i32>) -> GbufQuery {
             q.hit.normal = normalize(cn.xyz);
             q.hit.geom_normal = normalize(cg.xyz);
             q.hit.material_index = u32(round(cn.w));
+            q.hit.body_id = u32(round(max(cg.w, 0.0)));
         }
     }
     return q;
@@ -686,6 +723,7 @@ fn intersect_bvh(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> HitInfo {
     result.normal = vec3<f32>(0.0, 1.0, 0.0);
     result.geom_normal = vec3<f32>(0.0, 1.0, 0.0);
     result.material_index = 0u;
+    result.body_id = 0u;
 
     if pt.dims.w == 0u {
         return result;
@@ -824,6 +862,7 @@ fn intersect_bvh(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> HitInfo {
         result.normal = normalize(shade.n0 * w + shade.n1 * best_u + shade.n2 * best_v);
         result.geom_normal = normalize(cross(geom.e1, geom.e2));
         result.material_index = shade.material_index;
+        result.body_id = shade.body_id;
     }
 
     return result;
@@ -1126,7 +1165,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let bg_lum = dot(bg, vec3<f32>(0.2126, 0.7152, 0.0722));
                 textureStore(accum_out, coord, vec4<f32>(bg, bg_lum * bg_lum));
                 textureStore(guide_out, coord, vec4<f32>(0.0, 0.0, 0.0, 0.0));
-                textureStore(albedo_out, coord, vec4<f32>(1.0, 1.0, 1.0, 1.0));
+                textureStore(albedo_out, coord, vec4<f32>(1.0, 1.0, 1.0, 0.0));
+                textureStore(motion_out, coord, vec4<f32>(0.0, 0.0, 0.0, 0.0));
                 return;
             }
         }
@@ -1136,6 +1176,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var lum_sq_sum: f32 = 0.0;
     var batch_guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     var batch_albedo = vec3<f32>(1.0);
+    var batch_surface_id: f32 = 0.0;
+    var batch_motion = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 
     for (var s: u32 = 0u; s < batch_spp; s = s + 1u) {
         let cur_sample = sample_idx + s;
@@ -1144,8 +1186,12 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Subpixel jitter for anti-aliasing
         let jx = rand01(&rng);
         let jy = rand01(&rng);
-        let ndc_x = ((f32(gid.x) + jx) / f32(width)) * 2.0 - 1.0;
-        let ndc_y = 1.0 - ((f32(gid.y) + jy) / f32(height)) * 2.0;
+        let ray_uv = vec2<f32>(
+            (f32(gid.x) + jx) / f32(width),
+            (f32(gid.y) + jy) / f32(height),
+        );
+        let ndc_x = ray_uv.x * 2.0 - 1.0;
+        let ndc_y = 1.0 - ray_uv.y * 2.0;
 
         var ray_origin: vec3<f32>;
         var ray_dir: vec3<f32>;
@@ -1167,6 +1213,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var throughput = vec3<f32>(1.0);
         var guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
         var primary_albedo = vec3<f32>(1.0);
+        var surface_id: f32 = 0.0;
+        var motion = vec4<f32>(0.0, 0.0, 0.0, 0.0);
         var path_len: f32 = 0.0;
         var prev_bsdf_pdf: f32 = 0.0;
         var prev_is_delta: bool = false;
@@ -1208,10 +1256,14 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if bounce == 0u {
                     if fade <= 1.0e-4 {
                         guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+                        surface_id = 0.0;
+                        motion = vec4<f32>(0.0, 0.0, 0.0, 0.0);
                         radiance = radiance + throughput * backdrop_col;
                         break;
                     }
                     guide = vec4<f32>(world_up, -1.0);
+                    surface_id = -1.0;
+                    motion = compute_motion(gp, ray_uv, t_ground);
                     // Soft shadow-catcher: cast an area-light-biased transparent shadow ray.
                     let shadow_origin = gp + world_up * max(pt.ground_info.z * 1.0e-4, 1.0e-4);
                     let key_world = select(
@@ -1262,6 +1314,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     // Studio cyclorama gradient matching the 120fps Interactive Studio backdrop.
                     radiance = backdrop_col;
                     guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+                    surface_id = 0.0;
+                    motion = vec4<f32>(0.0, 0.0, 0.0, 0.0);
                 } else {
                     let pdf_nee = softbox_nee_pdf(ray_dir);
                     let p2 = prev_bsdf_pdf * prev_bsdf_pdf;
@@ -1299,6 +1353,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             // depth; high-frequency micro-normal detail stays shading-only so brushed faces denoise.
             if bounce == 0u {
                 guide = vec4<f32>(n, hit.t);
+                surface_id = pack_surface_id(hit.body_id, hit.material_index);
+                let motion_uv = select(ray_uv, screen_uv, use_gbuf_hit_pos);
+                motion = compute_motion(hit_pos, motion_uv, hit.t);
             }
 
             path_len = path_len + hit.t;
@@ -1655,15 +1712,20 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if s == 0u {
             batch_guide = guide;
             batch_albedo = primary_albedo;
+            batch_surface_id = surface_id;
+            batch_motion = motion;
         }
         if guide.w > 0.0 && batch_guide.w <= 0.0 {
             batch_guide = guide;
             batch_albedo = primary_albedo;
+            batch_surface_id = surface_id;
+            batch_motion = motion;
         }
     }
 
+    let fresh_frame = pt.batch_info.w != 0u || sample_idx == 0u;
     var accumulated: vec4<f32>;
-    if sample_idx == 0u {
+    if fresh_frame {
         accumulated = vec4<f32>(
             radiance_sum / f32(batch_spp),
             lum_sq_sum / f32(batch_spp),
@@ -1680,23 +1742,27 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var out_guide = batch_guide;
     var out_albedo = batch_albedo;
-    if sample_idx > 0u {
+    var out_surface_id = batch_surface_id;
+    if !fresh_frame {
         // Keep valid geometry guides stable across jittered silhouette subpixels so sky misses
         // never erase geometry boundaries in the denoiser guide buffer.
         let prev_guide = textureLoad(prev_guide_in, coord, 0);
-        let prev_albedo = textureLoad(prev_albedo_in, coord, 0).rgb;
+        let prev_albedo = textureLoad(prev_albedo_in, coord, 0);
         if prev_guide.w > 0.0 {
             out_guide = prev_guide;
-            out_albedo = prev_albedo;
+            out_albedo = prev_albedo.rgb;
+            out_surface_id = prev_albedo.a;
         } else if prev_guide.w < 0.0 && batch_guide.w == 0.0 {
             out_guide = prev_guide;
-            out_albedo = prev_albedo;
+            out_albedo = prev_albedo.rgb;
+            out_surface_id = prev_albedo.a;
         }
     }
 
     textureStore(accum_out, coord, accumulated);
     textureStore(guide_out, coord, out_guide);
-    textureStore(albedo_out, coord, vec4<f32>(out_albedo, 1.0));
+    textureStore(albedo_out, coord, vec4<f32>(out_albedo, out_surface_id));
+    textureStore(motion_out, coord, batch_motion);
 }
 
 // --- Pass 2: Edge-Preserving A-Trous Spatial Denoiser ---

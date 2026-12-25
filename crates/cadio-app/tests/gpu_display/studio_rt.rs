@@ -193,8 +193,8 @@ fn studio_rt_progressive_accumulation_resets_and_converges_deterministically() {
         "headless studio_rt capture must be deterministic"
     );
 
-    // 2. Dual-mode progressive accumulation contract: idle accumulates, interaction falls back,
-    //    and camera change resets sample count.
+    // 2. Dual-mode progressive accumulation contract: idle accumulates, explicit fallback returns
+    //    InteractiveFallback, and camera change resets settled sample count.
     let mut tracer = StudioPathTracer::new(128, 96).expect("GPU device available");
     tracer.update_scene(&scene, &camera, viewport, &style, 1);
 
@@ -206,11 +206,13 @@ fn studio_rt_progressive_accumulation_resets_and_converges_deterministically() {
         tracer.step_progressive(&camera, bg, &style, false),
         ProgressiveStep::Accumulated { sample_count: 2 }
     );
+    tracer.set_interactive_svgf(false);
     assert_eq!(
         tracer.step_progressive(&camera, bg, &style, true),
         ProgressiveStep::InteractiveFallback
     );
     assert_eq!(tracer.sample_count(), 0);
+    tracer.set_interactive_svgf(true);
 
     // Accumulate again, then orbit camera to verify automatic reset.
     assert_eq!(
@@ -922,6 +924,196 @@ fn studio_rt_progressive_batch_rgba_accumulates_and_resizes_cleanly() {
     assert_eq!(step3, ProgressiveStep::Accumulated { sample_count: 2 });
     assert_eq!(rgba.len(), 64 * 48 * 4);
     assert!(rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+}
+
+#[test]
+fn studio_rt_svgf_orbit_sequence_has_zero_nans_and_reduces_variance() {
+    let host = host_with_panel_and_interior_core("brushed_aluminum");
+    let scene = host.session().scene();
+    let (width, height) = (128u32, 96u32);
+    let viewport = Viewport::new(width as f32, height as f32);
+    let mut camera = CameraState::new(cadio_viewer::Vec3::new(0.0, 0.0, 6.0), 75.0);
+    camera.set_named_view(NamedView::Iso);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+    let bg = [24, 26, 30];
+    let style = CaptureStyle {
+        entity_materials: host.session().entity_materials().clone(),
+        render_mode: RenderMode::StudioRt,
+        spp: 64,
+        ground_shadow: true,
+        dark_theme: Some(true),
+        ..CaptureStyle::default()
+    };
+
+    let mut tracer = StudioPathTracer::new(width, height).expect("GPU device available");
+    tracer.update_scene(&scene, &camera, viewport, &style, 1);
+
+    let mut rgba = Vec::new();
+    for frame in 1..=8u32 {
+        if frame > 1 {
+            camera.orbit(0.035, 0.008);
+        }
+        let step = tracer.step_interactive_svgf_rgba(&camera, bg, &style, 1, &mut rgba);
+        assert_eq!(
+            step,
+            ProgressiveStep::InteractiveSvgf {
+                history_frames: frame
+            }
+        );
+        assert_eq!(rgba.len(), (width * height * 4) as usize);
+        assert!(
+            rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255),
+            "SVGF orbit frame {frame} must be opaque"
+        );
+        if frame == 2 {
+            let motion = tracer
+                .read_motion_vectors()
+                .expect("motion vector texture readback succeeds");
+            assert_eq!(motion.len(), (width * height * 4) as usize);
+            assert!(
+                motion.iter().all(|v| v.is_finite()),
+                "motion vectors must never contain NaN/Inf"
+            );
+            let mut nonzero_geom_mv = 0usize;
+            for px in motion.as_chunks::<4>().0 {
+                if px[2] > 0.0 && (px[0].abs() + px[1].abs()) > 1.0e-4 {
+                    nonzero_geom_mv += 1;
+                }
+            }
+            assert!(
+                nonzero_geom_mv > 200,
+                "expected non-zero reprojected motion vectors on orbiting geometry, got {nonzero_geom_mv}"
+            );
+            // Corner sky pixel stays at zero motion so sky never smears or ghosts.
+            assert_eq!(motion[0], 0.0);
+            assert_eq!(motion[1], 0.0);
+            assert_eq!(motion[2], 0.0);
+        }
+    }
+
+    // Compare frame-to-frame temporal MSE on raw 1-spp (history reset each frame) vs converged
+    // SVGF temporal accumulation at the final orbited camera pose.
+    let frame_mse = |a: &[u8], b: &[u8]| -> f64 {
+        let mut sum = 0.0f64;
+        let pixels = a.len() / 4;
+        for i in 0..pixels {
+            let la = 0.2126 * f64::from(a[i * 4])
+                + 0.7152 * f64::from(a[i * 4 + 1])
+                + 0.0722 * f64::from(a[i * 4 + 2]);
+            let lb = 0.2126 * f64::from(b[i * 4])
+                + 0.7152 * f64::from(b[i * 4 + 1])
+                + 0.0722 * f64::from(b[i * 4 + 2]);
+            let d = la - lb;
+            sum += d * d;
+        }
+        sum / pixels.max(1) as f64
+    };
+
+    let mut raw_a = Vec::new();
+    let mut raw_b = Vec::new();
+    tracer.reset_accumulation();
+    assert_eq!(
+        tracer.step_interactive_svgf_rgba(&camera, bg, &style, 1, &mut raw_a),
+        ProgressiveStep::InteractiveSvgf { history_frames: 1 }
+    );
+    tracer.reset_accumulation();
+    assert_eq!(
+        tracer.step_interactive_svgf_rgba(&camera, bg, &style, 1, &mut raw_b),
+        ProgressiveStep::InteractiveSvgf { history_frames: 1 }
+    );
+    let raw_mse = frame_mse(&raw_a, &raw_b);
+
+    tracer.reset_accumulation();
+    let mut svgf_prev = Vec::new();
+    let mut svgf_curr = Vec::new();
+    for frame in 1..=8u32 {
+        std::mem::swap(&mut svgf_prev, &mut svgf_curr);
+        assert_eq!(
+            tracer.step_interactive_svgf_rgba(&camera, bg, &style, 1, &mut svgf_curr),
+            ProgressiveStep::InteractiveSvgf {
+                history_frames: frame
+            }
+        );
+    }
+    let svgf_mse = frame_mse(&svgf_prev, &svgf_curr);
+    assert!(
+        svgf_mse < raw_mse,
+        "SVGF temporal reprojection must reduce frame-to-frame variance vs raw 1-spp: svgf_mse={svgf_mse:.4} raw_mse={raw_mse:.4}"
+    );
+}
+
+#[test]
+fn studio_rt_interactive_orbit_stays_in_rt_on_hw_and_falls_back_on_sw() {
+    let host = host_with_plate();
+    let scene = host.session().scene();
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 30.0);
+    camera.set_named_view(NamedView::Iso);
+    let viewport = Viewport::new(96.0, 72.0);
+    if let Some(bounds) = host.session().scene_bounds() {
+        camera.fit(bounds, viewport);
+    }
+    let bg = [24, 26, 30];
+    let style = CaptureStyle {
+        material: MaterialPreset::BrushedAluminum,
+        render_mode: RenderMode::StudioRt,
+        spp: 16,
+        ground_shadow: true,
+        ..CaptureStyle::default()
+    };
+
+    let mut tracer = StudioPathTracer::new(96, 72).expect("GPU device available");
+    tracer.update_scene(&scene, &camera, viewport, &style, 1);
+
+    let hw_expected = tracer.backend_name() == "hardware_ray_query"
+        && !cadio_app::gpu::is_software_adapter()
+        && std::env::var("CADIO_RT_INTERACTIVE_RASTER").as_deref() != Ok("1");
+    assert_eq!(tracer.supports_interactive_svgf(&style), hw_expected);
+
+    let step1 = tracer.step_progressive(&camera, bg, &style, true);
+    if hw_expected {
+        assert_eq!(
+            step1,
+            ProgressiveStep::InteractiveSvgf { history_frames: 1 }
+        );
+        camera.orbit(0.06, 0.02);
+        assert_eq!(
+            tracer.step_progressive(&camera, bg, &style, true),
+            ProgressiveStep::InteractiveSvgf { history_frames: 2 }
+        );
+        assert_eq!(tracer.svgf_history_frames(), 2);
+
+        // Motion settle transitions seamlessly to unbiased progressive accumulation.
+        assert_eq!(
+            tracer.step_progressive(&camera, bg, &style, false),
+            ProgressiveStep::Accumulated { sample_count: 1 }
+        );
+        assert_eq!(
+            tracer.step_progressive(&camera, bg, &style, false),
+            ProgressiveStep::Accumulated { sample_count: 2 }
+        );
+    } else {
+        assert_eq!(step1, ProgressiveStep::InteractiveFallback);
+    }
+
+    // Active section clipping (software BVH path) and explicit opt-out always preserve fallback.
+    let clipped = CaptureStyle {
+        section_plane: [1.0, 0.0, 0.0, 0.0],
+        ..style.clone()
+    };
+    assert!(!tracer.supports_interactive_svgf(&clipped));
+    assert_eq!(
+        tracer.step_progressive(&camera, bg, &clipped, true),
+        ProgressiveStep::InteractiveFallback
+    );
+
+    tracer.set_interactive_svgf(false);
+    assert!(!tracer.supports_interactive_svgf(&style));
+    assert_eq!(
+        tracer.step_progressive(&camera, bg, &style, true),
+        ProgressiveStep::InteractiveFallback
+    );
 }
 
 /// Full 522-body `radial_5_aircraft_engine.rs` Studio RT profiling benchmark.
