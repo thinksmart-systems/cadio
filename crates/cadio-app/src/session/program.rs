@@ -363,11 +363,15 @@ pub fn data_dir() -> std::path::PathBuf {
     if let Some(dir) = std::env::var_os("CADIO_DATA_HOME") {
         return std::path::PathBuf::from(dir);
     }
-    std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share"))
-        })
+    if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
+        return std::path::PathBuf::from(dir).join("cadio");
+    }
+    #[cfg(windows)]
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        return std::path::PathBuf::from(dir).join("cadio");
+    }
+    std::env::var_os("HOME")
+        .map(|home| std::path::PathBuf::from(home).join(".local/share"))
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("cadio")
 }
@@ -1066,13 +1070,16 @@ mod tests {
             data.display()
         );
         assert!(
-            path.ends_with("documents/untitled-document.cadio"),
+            std::path::Path::new(&path)
+                .ends_with(std::path::Path::new("documents").join("untitled-document.cadio")),
             "and it is named after the document: {path}"
         );
         let elsewhere = default_path_in(std::path::Path::new("/tmp/elsewhere"), &session);
         assert_eq!(
-            elsewhere,
-            "/tmp/elsewhere/documents/untitled-document.cadio"
+            std::path::PathBuf::from(elsewhere),
+            std::path::Path::new("/tmp/elsewhere")
+                .join("documents")
+                .join("untitled-document.cadio")
         );
     }
 

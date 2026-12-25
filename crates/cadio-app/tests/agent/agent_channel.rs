@@ -102,6 +102,7 @@ fn a_wrong_token_is_refused_before_anything_runs() {
     assert_eq!(revision(&serving.socket, &serving.token), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_socket_and_the_token_are_private() {
     use std::os::unix::fs::PermissionsExt;
@@ -117,10 +118,36 @@ fn the_socket_and_the_token_are_private() {
 }
 
 #[test]
+fn loopback_endpoint_validation_rejects_non_loopback_hosts_without_connecting() {
+    let dir = std::env::temp_dir().join(format!("cadio-loopback-refuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    for bad in ["0.0.0.0:12345", "192.168.1.5:12345", "localhost:12345"] {
+        let ep = dir.join("bad.sock");
+        std::fs::write(&ep, format!("{bad}\n")).expect("write");
+        let err = agent::transport::read_loopback_endpoint(&ep)
+            .expect_err("non-loopback endpoint must be refused");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        #[cfg(windows)]
+        {
+            let conn_err = agent::LocalStream::connect(&ep)
+                .err()
+                .expect("LocalStream::connect must refuse non-loopback endpoint");
+            assert_eq!(conn_err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_path_outside_the_policy_is_refused_and_writes_nothing() {
     let serving = serving("outside");
     let wanted = serving.dir.join("kept.cadio");
-    let escaped = PathBuf::from("/etc/cadios-agent-would-write-here.cadio");
+    let escaped = serving
+        .dir
+        .parent()
+        .expect("temp parent")
+        .join("cadios-agent-would-write-here.cadio");
     let refused = send(
         &serving.socket,
         Request {
@@ -227,7 +254,7 @@ fn an_unknown_command_is_refused_as_a_value() {
 fn an_oversized_line_is_refused_and_the_client_is_closed() {
     use std::io::{BufRead, BufReader, Write};
     let serving = serving("large");
-    let mut stream = std::os::unix::net::UnixStream::connect(&serving.socket).expect("connected");
+    let mut stream = agent::LocalStream::connect(&serving.socket).expect("connected");
     let filler = "x".repeat(agent::channel::MAX_LINE + 8);
     // Writing more than the cap without a newline is the case: the channel must not buffer forever.
     let _ = stream.write_all(filler.as_bytes());
@@ -462,7 +489,7 @@ fn a_plan_written_against_another_revision_does_not_start() {
 fn two_requests_written_at_once_are_both_answered() {
     use std::io::{BufRead, BufReader, Write};
     let serving = serving("pipeline");
-    let mut stream = std::os::unix::net::UnixStream::connect(&serving.socket).expect("connected");
+    let mut stream = agent::LocalStream::connect(&serving.socket).expect("connected");
     let first = format!(
         r#"{{"id":"doc.create_body","params":{{}},"token":{}}}"#,
         serde_json::json!(serving.token)
@@ -496,7 +523,7 @@ fn two_requests_written_at_once_are_both_answered() {
 fn a_line_that_is_not_json_is_answered_and_the_connection_carries_on() {
     use std::io::{BufRead, BufReader, Write};
     let serving = serving("badjson");
-    let mut stream = std::os::unix::net::UnixStream::connect(&serving.socket).expect("connected");
+    let mut stream = agent::LocalStream::connect(&serving.socket).expect("connected");
     let good = format!(
         r#"{{"id":"observe.document","params":{{}},"token":{}}}"#,
         serde_json::json!(serving.token)
@@ -589,6 +616,7 @@ fn a_plan_whose_document_changes_between_steps_refuses_the_next_one() {
 
 /// A symlink inside the allowed folder that points outside it must not be a way out: the path is
 /// checked where it lands, not where it is written.
+#[cfg(unix)]
 #[test]
 fn a_symlink_inside_the_policy_cannot_point_outside_it() {
     let serving = serving("symlink");
@@ -649,7 +677,7 @@ fn a_symlink_inside_the_policy_cannot_point_outside_it() {
 fn a_request_line_over_the_cap_is_refused_even_when_it_ends() {
     use std::io::{BufRead, BufReader, Write};
     let serving = serving("padded");
-    let mut stream = std::os::unix::net::UnixStream::connect(&serving.socket).expect("connected");
+    let mut stream = agent::LocalStream::connect(&serving.socket).expect("connected");
     let body = format!(
         r#"{{"id":"observe.document","params":{{}},"token":{}}}"#,
         serde_json::json!(serving.token)
@@ -674,21 +702,41 @@ fn a_request_line_over_the_cap_is_refused_even_when_it_ends() {
 }
 
 #[test]
-fn channel_open_in_creates_0600_token_and_refuses_symlink_dir() {
-    use std::os::unix::fs::PermissionsExt;
+fn parent_traversal_inside_the_policy_cannot_point_outside_it() {
+    let serving = serving("traversal");
+    let outside = serving.dir.join("outside");
+    let allowed = serving.dir.join("allowed");
+    std::fs::create_dir_all(&outside).expect("outside");
+    std::fs::create_dir_all(&allowed).expect("allowed");
 
+    let escaped = allowed.join("..").join("outside").join("escaped.cadio");
+    let refused = send(
+        &serving.socket,
+        Request {
+            id: "doc.save".to_owned(),
+            params: json!({ "path": escaped.display().to_string() }),
+            token: serving.token.clone(),
+            if_revision: None,
+            allow_paths: vec![allowed.clone()],
+        },
+    );
+    assert!(!refused.ok, "{refused:?}");
+    assert_eq!(
+        refused
+            .error
+            .as_ref()
+            .and_then(|error| error["kind"].as_str()),
+        Some("path_refused")
+    );
+    assert!(!outside.join("escaped.cadio").exists());
+}
+
+#[test]
+fn channel_open_in_creates_private_token_and_refuses_invalid_targets() {
     let base = std::env::temp_dir().join(format!("cadio-channel-perms-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let real_dir = base.join("real");
-    let link_dir = base.join("link");
     std::fs::create_dir_all(&real_dir).expect("real dir");
-    std::os::unix::fs::symlink(&real_dir, &link_dir).expect("symlink");
-
-    // A symlinked directory must be refused.
-    let err = agent::channel::Channel::open_in(&link_dir)
-        .err()
-        .expect("symlink dir refused");
-    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
 
     // A regular file path must be refused.
     let not_a_dir = base.join("plain-file");
@@ -698,30 +746,57 @@ fn channel_open_in_creates_0600_token_and_refuses_symlink_dir() {
         .expect("plain file refused");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 
-    // A pre-planted symlink at agent.token must be refused.
-    let planted_dir = base.join("planted");
-    std::fs::create_dir_all(&planted_dir).expect("planted dir");
-    std::os::unix::fs::symlink(&not_a_dir, planted_dir.join("agent.token"))
-        .expect("planted token symlink");
-    let err = agent::channel::Channel::open_in(&planted_dir)
-        .err()
-        .expect("symlink token refused");
-    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    #[cfg(unix)]
+    {
+        let link_dir = base.join("link");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).expect("symlink");
 
-    // A normal directory gets 0700 and its token file gets 0600.
+        // A symlinked directory must be refused.
+        let err = agent::channel::Channel::open_in(&link_dir)
+            .err()
+            .expect("symlink dir refused");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        // A pre-planted symlink at agent.token must be refused.
+        let planted_dir = base.join("planted");
+        std::fs::create_dir_all(&planted_dir).expect("planted dir");
+        std::os::unix::fs::symlink(&not_a_dir, planted_dir.join("agent.token"))
+            .expect("planted token symlink");
+        let err = agent::channel::Channel::open_in(&planted_dir)
+            .err()
+            .expect("symlink token refused");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    // A normal directory opens with a 64-hex-char token (and 0700/0600 on Unix).
     let ch = agent::channel::Channel::open_in(&real_dir).expect("channel opens");
-    let dir_mode = std::fs::metadata(&real_dir)
-        .expect("dir meta")
-        .permissions()
-        .mode()
-        & 0o777;
-    let tok_mode = std::fs::metadata(ch.token_path())
-        .expect("token meta")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(dir_mode, 0o700, "agent dir mode must be 0700");
-    assert_eq!(tok_mode, 0o600, "agent token mode must be 0600");
+    assert_eq!(ch.token().len(), 64);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(&real_dir)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        let tok_mode = std::fs::metadata(ch.token_path())
+            .expect("token meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700, "agent dir mode must be 0700");
+        assert_eq!(tok_mode, 0o600, "agent token mode must be 0600");
+    }
+    #[cfg(windows)]
+    {
+        let addr = agent::transport::read_loopback_endpoint(ch.socket())
+            .expect("windows endpoint descriptor must be strict loopback");
+        assert_eq!(
+            addr.ip(),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        );
+        assert_ne!(addr.port(), 0);
+    }
     drop(ch);
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -815,18 +890,22 @@ fn error_contract_remediation_lockstep_and_agent_call_flags() {
     }
 
     // 5. `cadio agent call --if-revision <N> --allow <dir>` parsing.
+    let tmp_root = std::env::temp_dir();
+    let allow_a = tmp_root.join("a");
+    let default_dir = tmp_root.join("default");
+    let out_file = allow_a.join("out.cadio");
     let parsed = parse_call_args(
         vec![
             "--if-revision".to_owned(),
             "7".to_owned(),
             "--allow".to_owned(),
-            "/tmp/a".to_owned(),
+            allow_a.display().to_string(),
             "--allow".to_owned(),
             "./exports".to_owned(),
             "doc.save".to_owned(),
-            r#"{"path":"/tmp/a/out.cadio"}"#.to_owned(),
+            json!({ "path": out_file.display().to_string() }).to_string(),
         ],
-        PathBuf::from("/tmp/default"),
+        default_dir.clone(),
     )
     .expect("valid agent call args");
     assert_eq!(parsed.id, "doc.save");
@@ -834,22 +913,19 @@ fn error_contract_remediation_lockstep_and_agent_call_flags() {
     assert!(parsed.allow_paths.iter().all(|p| p.is_absolute()));
     assert_eq!(parsed.allow_paths.len(), 2);
     assert!(
-        parsed.allow_paths[1].ends_with("default/exports"),
+        parsed.allow_paths[1].ends_with(Path::new("default").join("exports")),
         "relative --allow must resolve against caller cwd: {:?}",
         parsed.allow_paths
     );
-    assert_eq!(parsed.params, json!({ "path": "/tmp/a/out.cadio" }));
-
-    let default_only = parse_call_args(
-        vec!["observe.document".to_owned()],
-        PathBuf::from("/tmp/default"),
-    )
-    .expect("default allow");
-    assert_eq!(default_only.if_revision, None);
     assert_eq!(
-        default_only.allow_paths,
-        vec![PathBuf::from("/tmp/default")]
+        parsed.params,
+        json!({ "path": out_file.display().to_string() })
     );
+
+    let default_only = parse_call_args(vec!["observe.document".to_owned()], default_dir.clone())
+        .expect("default allow");
+    assert_eq!(default_only.if_revision, None);
+    assert_eq!(default_only.allow_paths, vec![default_dir.clone()]);
 
     assert!(
         parse_call_args(
@@ -858,14 +934,14 @@ fn error_contract_remediation_lockstep_and_agent_call_flags() {
                 "abc".to_owned(),
                 "observe.document".to_owned()
             ],
-            PathBuf::from("/tmp/default"),
+            default_dir.clone(),
         )
         .is_err()
     );
     assert!(
         parse_call_args(
             vec!["--unknown-flag".to_owned(), "observe.document".to_owned()],
-            PathBuf::from("/tmp/default"),
+            default_dir,
         )
         .is_err()
     );

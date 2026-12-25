@@ -46,14 +46,25 @@ pub(super) struct TempDirGuard(pub(super) PathBuf);
 impl TempDirGuard {
     pub(super) fn new(name: &str) -> Self {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        use std::{os::unix::fs::DirBuilderExt, sync::atomic::Ordering};
+        use std::sync::atomic::Ordering;
         loop {
-            let path = Path::new("/tmp").join(format!(
+            let base = if cfg!(unix) {
+                PathBuf::from("/tmp")
+            } else {
+                std::env::temp_dir()
+            };
+            let path = base.join(format!(
                 "cadio-window-{name}-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
-            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
                 Ok(()) => return Self(path),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => panic!("isolated socket directory: {e}"),

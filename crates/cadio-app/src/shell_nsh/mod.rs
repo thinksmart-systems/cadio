@@ -55,6 +55,8 @@ pub mod state;
 mod stress_heatmap;
 mod updates;
 mod viewport;
+#[cfg(all(feature = "nsh", target_os = "windows"))]
+mod windows;
 
 type Shared = Rc<RefCell<state::Workbench>>;
 
@@ -163,16 +165,19 @@ fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
         on_host_event("workbench.close", move |_| close());
         native_workbench(state, changed)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let quit = close.clone();
         nsh_core::element::desktop::on_quit_request(move || quit());
         let mut attributes = nsh_core::desktop::WindowAttributes::default();
         attributes.close_on_press = Some(false);
-        let mut bar = nsh_core::desktop::TitleBarOptions::default();
-        bar.style = nsh_core::desktop::TitleBarStyle::Hidden;
-        bar.height = Some(px(crate::theme::APP_BAR_HEIGHT));
-        attributes.title_bar = Some(bar);
+        #[cfg(target_os = "macos")]
+        {
+            let mut bar = nsh_core::desktop::TitleBarOptions::default();
+            bar.style = nsh_core::desktop::TitleBarStyle::Hidden;
+            bar.height = Some(px(crate::theme::APP_BAR_HEIGHT));
+            attributes.title_bar = Some(bar);
+        }
         nsh_core::element::desktop::window()
             .id("main")
             .kind(nsh_core::desktop::WindowKind::Normal)
@@ -184,10 +189,16 @@ fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
     }
 }
 
-#[cfg(any(all(feature = "nsh", target_os = "macos"), test))]
+#[cfg(any(
+    all(feature = "nsh", any(target_os = "macos", target_os = "windows")),
+    test
+))]
 const CADIO_BACKGROUND_ENV: &str = "CADIO_NSH_BACKGROUND";
 
-#[cfg(any(all(feature = "nsh", target_os = "macos"), test))]
+#[cfg(any(
+    all(feature = "nsh", any(target_os = "macos", target_os = "windows")),
+    test
+))]
 fn background_launch_requested() -> bool {
     nsh_ui_sdk::is_background_launch_requested(Some(CADIO_BACKGROUND_ENV))
 }
@@ -207,6 +218,8 @@ pub fn launch(options: LaunchOptions) -> ExitCode {
     use nsh_platform_linux as platform;
     #[cfg(target_os = "macos")]
     use nsh_platform_macos as platform;
+    #[cfg(target_os = "windows")]
+    use nsh_platform_windows as platform;
     let path = match options
         .path
         .map(PathBuf::into_os_string)
@@ -222,7 +235,7 @@ pub fn launch(options: LaunchOptions) -> ExitCode {
     // GTK forwards the path through GApplication::open, including later launches.
     #[cfg(target_os = "linux")]
     let initial = None::<String>;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let initial = path;
     let root = platform::Root::new::<WorkbenchRoot>(move || LaunchProps {
         path: initial.clone().map(SharedString::from).into(),
@@ -233,6 +246,8 @@ pub fn launch(options: LaunchOptions) -> ExitCode {
     .capabilities_json(r#"{"windows":{"kinds":["normal"],"levels":["normal"],"max":1},"picker":true,"clipboard":true,"host":["workbench.quit"]}"#);
     #[cfg(target_os = "linux")]
     return linux::run(root, path, options.new_instance).into();
+    #[cfg(target_os = "windows")]
+    return windows::run(root, options.new_instance, background_launch_requested());
     #[cfg(target_os = "macos")]
     {
         let _ = options.new_instance;

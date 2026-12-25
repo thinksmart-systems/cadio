@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-24.04]
+        os: [macos-latest, ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -37,8 +37,10 @@ jobs:
           bash scripts/tests/install-ubuntu-packages.sh libgtk-4-dev libfontconfig1-dev libssl-dev libxkbcommon-x11-dev libwayland-dev mesa-vulkan-drivers xvfb xauth xdotool dbus python3-pil sway grim wlrctl
           pkg-config --atleast-version=4.14 gtk4
       - name: Verify the native production dependency graph
+        shell: bash
         run: |
-          host=$(rustc -vV | sed -n 's/^host: //p')
+          set -euo pipefail
+          host=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
           cargo fetch --locked --offline --target "$host" || cargo fetch --locked --target "$host"
           cargo fetch --locked --manifest-path tools/cadio-installer/Cargo.toml --target "$host"
           cargo tree --locked --offline -p cadio-app --no-default-features --features nsh --edges normal --prefix none --format '{p}' > graph.txt
@@ -48,6 +50,9 @@ jobs:
           cmp graph.txt all-features-graph.txt
           if grep -E '^name = "gpui([_-]|")' Cargo.lock; then exit 1; fi
           grep -q '^nsh-core v0\.10\.1' graph.txt
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            grep -q '^nsh-platform-windows v0\.10\.1' graph.txt
+          fi
           if grep -Eq '^gpui([ -])|^nsh-core v0\.[0-9]\.' graph.txt; then exit 1; fi
       # CI runs the Linux headless suites separately on PRs. The package workflow
       # calls this workflow and still qualifies both suites before distribution.
@@ -63,6 +68,34 @@ jobs:
           CADIO_REQUIRE_GPU: "1"
           CARGO_NET_OFFLINE: "true"
         run: bash scripts/tests/desktop-suites.sh macos
+      - name: Build and test Windows core crates, native host, agent IPC, and installer
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -euo pipefail
+          export CADIO_DATA_HOME="$RUNNER_TEMP/cadio-win-data"
+          mkdir -p "$CADIO_DATA_HOME"
+          cargo test --offline --locked --profile dev -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --lib
+          cargo test --offline --locked --profile dev -p cadio-app --lib -- --test-threads=1
+          cargo test --offline --locked --profile dev -p cadio-app --test agent -- --test-threads=1
+          cargo test --offline --locked --manifest-path tools/cadio-installer/Cargo.toml
+      - name: Package Windows bundle and qualify disposable-home install.ps1 under interpreter traps
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -euo pipefail
+          win_dist="$RUNNER_TEMP/win-dist"
+          rm -rf "$win_dist"
+          python scripts/package-windows.py --profile dev --out "$win_dist"
+          test -f "$win_dist/latest.json"
+          test -f "$win_dist/checksums.txt"
+          test -f "$win_dist/Cadio/bin/cadio.exe"
+          test -f "$win_dist/Cadio/bin/cadio-installer.exe"
+          TEST_INSTALLER="$win_dist/Cadio/bin/cadio-installer.exe" python scripts/tests/test_windows_installer.py
       - name: Build the production app for the Linux window probes
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         run: cargo build --offline --locked --no-default-features --features nsh -p cadio-app --bin cadio

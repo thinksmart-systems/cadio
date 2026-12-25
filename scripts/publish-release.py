@@ -10,7 +10,11 @@ import subprocess
 import sys
 import tempfile
 
-TARGETS = {"aarch64-apple-darwin": ".zip", "x86_64-unknown-linux-gnu": ".tar.gz"}
+TARGETS = {
+    "aarch64-apple-darwin": ".zip",
+    "x86_64-unknown-linux-gnu": ".tar.gz",
+    "x86_64-pc-windows-msvc": ".zip",
+}
 SIGNING_PROOF = "signing-proof-aarch64-apple-darwin.txt"
 NOTARY_JSON = "notary-aarch64-apple-darwin.json"
 AUDIT_PROOFS = (SIGNING_PROOF, NOTARY_JSON)
@@ -43,7 +47,7 @@ def feed(channel):
 
 
 def names(version, channel, include_proofs=False):
-    base = {feed(channel), "install.sh", "checksums.txt",
+    base = {feed(channel), "install.sh", "install.ps1", "checksums.txt",
             *(f"cadio-{version}-{target}{ext}" for target, ext in TARGETS.items())}
     if include_proofs:
         base.update(AUDIT_PROOFS)
@@ -113,7 +117,7 @@ def verify(folder, version, channel, repo):
         url = f"https://github.com/{repo}/releases/download/v{version}/{name}"
         if item["sha256"] != entries[name] or item["url"] != url:
             raise ValueError(f"release manifest and archive differ for {target}")
-        if ext == ".zip" and item.get("notarized") is not True:
+        if target == "aarch64-apple-darwin" and item.get("notarized") is not True:
             raise ValueError("macOS archive must be notarized")
     return has_proofs
 
@@ -269,14 +273,14 @@ def publish(server, candidate, version, channel, sha):
         if marker not in pointer["body"].splitlines():
             rest = [line for line in pointer["body"].splitlines() if not line.startswith(WATERMARK)]
             server.notes("beta", "\n".join([*rest, marker]))
-        for name in ("install.sh", "beta.json"):
+        for name in ("install.sh", "install.ps1", "beta.json"):
             if name in prior:
                 if not (current/name).exists():
                     server.download("beta", name, current)
                 if digest(current/name) == digest(immutable/name):
                     continue
             server.upload("beta", immutable/name, replace=name in prior)
-        verify_channel_files(server, "beta", immutable, ("install.sh", "beta.json"), temp/"rolling")
+        verify_channel_files(server, "beta", immutable, ("install.sh", "install.ps1", "beta.json"), temp/"rolling")
         if pointer["isDraft"]:
             server.make_public("beta", channel)
 

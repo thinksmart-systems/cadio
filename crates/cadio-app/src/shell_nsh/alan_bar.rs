@@ -11,7 +11,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +32,7 @@ use crate::agent::ap_wire::{
     WireResponseFrame, read_request_frame, write_response_frame,
 };
 use crate::agent::policy::intersect_allow_paths;
-use crate::agent::{AgentCore, Request, Response};
+use crate::agent::{AgentCore, LocalStream, Request, Response};
 use crate::session::plan::Plan;
 
 /// Lifecycle phase of the lightweight `⌘K` Alan command bar.
@@ -303,7 +302,7 @@ enum ApMessage {
 struct WindowApListener {
     socket: PathBuf,
     active: Arc<AtomicBool>,
-    active_stream: Arc<Mutex<Option<UnixStream>>>,
+    active_stream: Arc<Mutex<Option<LocalStream>>>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -313,7 +312,7 @@ impl WindowApListener {
         let server = ApServer::open_in(&dir)?;
         let socket = server.socket().to_path_buf();
         let active = Arc::new(AtomicBool::new(true));
-        let active_stream = Arc::new(Mutex::new(None::<UnixStream>));
+        let active_stream = Arc::new(Mutex::new(None::<LocalStream>));
         let running = active.clone();
         let stream_slot = active_stream.clone();
         let thread = thread::Builder::new()
@@ -392,7 +391,7 @@ impl Drop for WindowApListener {
         {
             let _ = stream.shutdown(Shutdown::Both);
         }
-        let _ = UnixStream::connect(&self.socket);
+        let _ = LocalStream::connect(&self.socket);
         if let Some(worker) = self.thread.take() {
             let _ = worker.join();
         }

@@ -47,6 +47,8 @@ pub fn update(args: impl Iterator<Item = String>) -> i32 {
     };
     let helper = if cfg!(target_os = "macos") {
         app.join("Contents/MacOS/cadio-installer")
+    } else if cfg!(target_os = "windows") {
+        app.join("bin/cadio-installer.exe")
     } else {
         app.join("bin/cadio-installer")
     };

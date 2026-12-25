@@ -1,6 +1,5 @@
-//! End-to-end Unix domain socket tests for Cadio's `/mnt/cadio` `aP` FileServer (`cadio.ap.sock`).
+//! End-to-end local IPC tests for Cadio's `/mnt/cadio` `aP` FileServer (`cadio.ap.sock`).
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -27,19 +26,23 @@ fn unix_socket_exports_cadio_ap_tree_enforces_ro_and_preserves_stale_revision() 
         Some(AP_SOCKET_NAME)
     );
 
-    // Socket must be 0600 inside a 0700 private directory.
-    let dir_mode = std::fs::metadata(&dir)
-        .expect("dir meta")
-        .permissions()
-        .mode()
-        & 0o777;
-    let sock_mode = std::fs::metadata(&sock_path)
-        .expect("sock meta")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(dir_mode, 0o700);
-    assert_eq!(sock_mode, 0o600);
+    // Socket must be 0600 inside a 0700 private directory on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(&dir)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        let sock_mode = std::fs::metadata(&sock_path)
+            .expect("sock meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(sock_mode, 0o600);
+    }
 
     let handle = thread::spawn(move || {
         let mut fs = CadioApFs::new(Host::new());

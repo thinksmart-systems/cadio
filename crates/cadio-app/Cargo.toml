@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [features]
 default = ["nsh"]
-nsh = ["nsh-workbench", "dep:nsh-platform-macos", "dep:nsh-platform-linux"]
+nsh = ["nsh-workbench", "dep:nsh-platform-macos", "dep:nsh-platform-linux", "dep:nsh-platform-windows"]
 # The mounted workbench uses the same NSH components and renderer as each platform host.
 nsh-workbench = ["dep:async-channel", "dep:ely-nsh-base", "dep:nsh-base", "dep:nsh-core", "dep:nsh-gpu", "dep:nsh-ui-sdk"]
 
@@ -50,6 +50,10 @@ nsh-platform-macos = { version = "=0.10.1", default-features = false, features =
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "=0.10.1", default-features = false, features = ["shader", "svg"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+getrandom = "0.4"
+nsh-platform-windows = { version = "=0.10.1", default-features = false, features = ["shader", "svg"], optional = true }
 
 [dev-dependencies]
 resvg = { version = "0.48.1", default-features = false }

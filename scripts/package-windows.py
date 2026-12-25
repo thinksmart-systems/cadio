@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Assemble the native Windows desktop application and CLI for the build host."""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+
+from native_resources import ROOT, stage_resources
+
+
+VERSION_RE = re.compile(
+    r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?))?"
+)
+REPO_RELEASES = "https://github.com/thinksmart-systems/cadio/releases/download"
+
+
+def allowed_beta_bases(pkg_version):
+    major, minor, patch = map(int, pkg_version.split("."))
+    return {pkg_version, f"{major}.{minor}.{patch + 1}"}
+
+
+def validate_version(version, pkg_version, channel):
+    match = VERSION_RE.fullmatch(version)
+    if not match:
+        raise ValueError("expected a semantic release version")
+    base = f"{match.group(1)}.{match.group(2)}.{match.group(3)}"
+    is_beta = match.group(4) is not None
+    if is_beta != (channel == "beta"):
+        raise ValueError("version differs from the selected channel")
+    if channel == "beta":
+        if base not in allowed_beta_bases(pkg_version):
+            raise ValueError("beta version differs from the workspace version or next patch")
+    elif version != pkg_version:
+        raise ValueError("version differs from the workspace")
+
+
+def target_triple(machine=None):
+    raw = (machine if machine is not None else platform.machine()).lower()
+    arch_map = {
+        "amd64": "x86_64",
+        "x86_64": "x86_64",
+        "x64": "x86_64",
+        "arm64": "aarch64",
+        "aarch64": "aarch64",
+    }
+    if raw not in arch_map:
+        raise ValueError(f"unsupported Windows architecture: {raw!r}")
+    return f"{arch_map[raw]}-pc-windows-msvc"
+
+
+def create_windows_zip(bundle_dir, archive_path):
+    """Archive `bundle_dir` under top-level `Cadio/` with deterministic POSIX zip paths."""
+    bundle_dir = Path(bundle_dir)
+    archive_path = Path(archive_path)
+    entries = sorted(bundle_dir.rglob("*"), key=lambda p: p.relative_to(bundle_dir).as_posix())
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for entry in entries:
+            rel = entry.relative_to(bundle_dir).as_posix()
+            arcname = f"Cadio/{rel}"
+            if entry.is_dir():
+                info = zipfile.ZipInfo(f"{arcname}/")
+                zf.writestr(info, b"")
+            else:
+                zf.write(entry, arcname=arcname)
+    return archive_path
+
+
+def build_manifest(version, channel, triple, archive_name, sha256_hex, size_bytes, commit=""):
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256_hex):
+        raise ValueError("expected lowercase 64-digit SHA-256 hex digest")
+    artifact = {
+        "url": f"{REPO_RELEASES}/v{version}/{archive_name}",
+        "sha256": sha256_hex,
+        "size": int(size_bytes),
+    }
+    manifest = {
+        "schema_version": 1,
+        "product": "cadio",
+        "version": version,
+        "channel": channel,
+        "targets": {triple: artifact},
+    }
+    if commit:
+        manifest["commit"] = commit
+    return manifest
+
+
+def stage_windows_installer(dest, profile="release"):
+    """Build tools/cadio-installer outside the SDK workspace and copy cadio-installer.exe."""
+    source = ROOT / "tools/cadio-installer"
+    cmd = ["cargo", "build", "--locked"]
+    if profile == "release":
+        cmd.append("--release")
+    subprocess.run(cmd, cwd=source, check=True)
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--no-deps", "--locked", "--format-version=1"],
+        cwd=source,
+    )
+    target = Path(json.loads(metadata)["target_directory"])
+    subdir = "debug" if profile == "dev" else "release"
+    shutil.copy2(target / subdir / "cadio-installer.exe", Path(dest) / "cadio-installer.exe")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--profile", choices=["release", "dev"], default="release")
+    p.add_argument("--channel", choices=["stable", "beta"], default="stable")
+    p.add_argument("--version")
+    p.add_argument("--commit", default="")
+    a = p.parse_args()
+    if platform.system() != "Windows":
+        p.error("requires Windows")
+
+    meta = json.loads(
+        subprocess.check_output(
+            ["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"],
+            cwd=ROOT,
+        )
+    )
+    base = next(r["version"] for r in meta["packages"] if r["name"] == "cadio-app")
+    version = a.version or base
+    try:
+        validate_version(version, base, a.channel)
+        triple = target_triple()
+    except ValueError as exc:
+        p.error(str(exc))
+
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "cadio-app",
+            "--bin",
+            "cadio",
+            "--no-default-features",
+            "--features",
+            "nsh",
+            "--profile",
+            a.profile,
+        ],
+        cwd=ROOT,
+        env={**os.environ, "CADIO_BUILD_VERSION": version},
+        check=True,
+    )
+    binary = Path(meta["target_directory"]) / ("debug" if a.profile == "dev" else "release") / "cadio.exe"
+    out = a.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    if (out / "Cadio").exists():
+        p.error("use a fresh output directory")
+
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        bundle = Path(tmp) / "Cadio"
+        (bundle / "bin").mkdir(parents=True)
+        shutil.copy2(binary, bundle / "bin" / "cadio.exe")
+        res = bundle / "share" / "cadio"
+        res.mkdir(parents=True)
+        stage_resources(res)
+        stage_windows_installer(bundle / "bin", profile=a.profile)
+        (res / "release.json").write_text(
+            json.dumps({"product": "cadio", "version": version, "target": triple}),
+            encoding="utf-8",
+        )
+        got = subprocess.check_output([bundle / "bin" / "cadio.exe", "--version"], text=True).strip()
+        if got != f"cadio {version}":
+            raise ValueError(f"wrong executable version: expected 'cadio {version}', got {got!r}")
+        archive = out / f"cadio-{version}-{triple}.zip"
+        create_windows_zip(bundle, archive)
+        bundle.rename(out / "Cadio")
+
+    archive_bytes = archive.read_bytes()
+    sha = hashlib.sha256(archive_bytes).hexdigest()
+    manifest = build_manifest(
+        version=version,
+        channel=a.channel,
+        triple=triple,
+        archive_name=archive.name,
+        sha256_hex=sha,
+        size_bytes=len(archive_bytes),
+        commit=a.commit,
+    )
+    feed_name = "latest.json" if a.channel == "stable" else "beta.json"
+    (out / feed_name).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (out / "checksums.txt").write_text(f"{sha}  {archive.name}\n", encoding="utf-8")
+    print(archive)
+
+
+if __name__ == "__main__":
+    main()

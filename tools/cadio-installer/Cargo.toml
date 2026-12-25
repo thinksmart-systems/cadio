@@ -12,18 +12,21 @@ unsafe_code = "forbid"
 [dependencies]
 anyhow = "1"
 clap = {version = "4", features = ["derive"]}
-rustix = {version = "1", features = ["fs"]}
 semver = "1"
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 url = "2"
+[target.'cfg(unix)'.dependencies]
+rustix = {version = "1", features = ["fs"]}
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "1"
 zip = {version = "6", default-features = false}
 [target.'cfg(target_os = "linux")'.dependencies]
 flate2 = "1"
 tar = {version = "0.4", default-features = false}
+[target.'cfg(target_os = "windows")'.dependencies]
+zip = {version = "6", default-features = false, features = ["deflate-flate2-zlib-rs"]}
 
 [profile.release]
 strip = true

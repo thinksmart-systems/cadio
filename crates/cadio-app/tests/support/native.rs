@@ -95,6 +95,8 @@ impl Mounted {
             window: size(px(width), px(height)),
             os: if cfg!(target_os = "macos") {
                 nsh_core::platform::Os::MacOs
+            } else if cfg!(target_os = "windows") {
+                nsh_core::platform::Os::Windows
             } else {
                 nsh_core::platform::Os::Linux
             },
