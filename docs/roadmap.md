@@ -122,7 +122,7 @@ it. Each is owned by the rung that needs it.
 | Size budget for a report before it must be read in sections rather than whole | P1 | Unmeasured; decide against a real part |
 | Who owns the command vocabulary the registry and the design front end share | P6a | **Decided**: `cadio-model` owns the record names, parameter types, validation and refusal words; the registry and `cadio-design` both reference them |
 | Where a design check runs: the project's builder binary, or inside the kernel's host | P6a | The project's builder binary emits the program and the check; the shell invokes it as a subprocess (`docs/adr/0022`) |
-| GPU identity-buffer picking | after P3 | **Shipped for face picking** (`docs/architecture.md`); remaining assembly-scale occurrence-level ID picking & Pin-to-Agent annotations are tracked in `deliver-interactive-coediting-loop` |
+| GPU identity-buffer picking | after P3 | **Shipped** (`docs/architecture.md`, `2026-12-25-deliver-interactive-coediting-loop`, `#395`): face and occurrence-level GPU ID-buffer picking plus viewport Pin-to-Agent spatial annotations |
 
 ## The kernel ladder, and where each rung stands
 
@@ -943,10 +943,11 @@ What it deliberately does not do yet (aligned with [product/roadmap.md](product/
   remains open;
 - **co-editing loop, simulation & platform reach**: `cadio lsp`, `Focus | Pro` modes, on-canvas push/pull & edge
   gizmos, direct viewport joint dragging, `#[param(range)]` sliders, Canvas-Native Agent Bar + 3D Ghost Preview,
-  and GPU identity-buffer face picking all ship, **while** occurrence-scale GPU ID picking + viewport Pin-to-Agent
-  annotations and `observe.review_sheet` (`deliver-interactive-coediting-loop`), single-part early-warning FEA and
-  `wasm32-unknown-unknown` core preview (`deliver-simulation-and-web-preview`), **500–2,000+ mid-scale assembly
-  benchmarks**, and **Windows native desktop + distribution** remain open;
+  occurrence-level GPU ID picking + viewport Pin-to-Agent annotations (`#395`), `observe.review_sheet` (`#394`),
+  early-warning single-part static FEA + viewport stress heatmap (`#397`), and `wasm32-unknown-unknown` core
+  preview (`#396`) all ship (`2026-12-25-deliver-interactive-coediting-loop`,
+  `2026-12-25-deliver-simulation-and-web-preview`), **while** **500–2,000+ mid-scale assembly benchmarks** and
+  **Windows native desktop + distribution** remain open;
 - **3D sketches, built-in standard parts, sheet metal & full GD&T/PMI**: 2D constrained sketches (`SketchSystem2`),
   DFM linting, Z-sweep print preview, initial structural weldments, and associative production drawing sheets
   (including AWS A2.4 / ISO 2553 weld symbols) ship, **while** constrained 3D sketches, a built-in standard-parts
