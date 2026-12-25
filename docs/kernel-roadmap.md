@@ -303,3 +303,36 @@ refusal. A failed cellular operation must not invoke a second assembler.
    duplicate paths. Keep profile construction separate from solid selection.
    Record unsupported contacts explicitly. The full M3 exit gate remains open
    until the complete operation and surface matrix above passes.
+
+---
+
+## 7. Verified Progress Snapshot (`2026-12-25`, `main`)
+
+*(Sections 1–4 record the original `2026-11-20` baseline audit and Section 6 records the `2026-12-03` post-S5 snapshot. The measurements and focus items below reflect verified `main` at `eec5ce0`.)*
+
+| Crate | `src/` LOC (`2026-12-03`) | `src/` LOC (`2026-12-25`) | `tests/` LOC (`2026-12-25`) | Static `#[test]` (`2026-12-25`) |
+| --- | ---: | ---: | ---: | ---: |
+| `cadio-model` | 10,789 | 16,316 | 7,091 | 175 |
+| `cadio-kernel` | 84,877 | 110,703 | 63,203 | 1,203 |
+| `cadio-exchange` | 17,817 | 23,258 | 11,338 | 176 |
+| `cadio-viewer` | 2,551 | 4,355 | 2,032 | 69 |
+| `cadio-design` | 25,589 | 39,934 | 14,579 | 275 |
+| `cadio-app` | 91,823 | 134,564 | 79,927 | 1,308 |
+| **Workspace total** | **233,446** | **329,130** | **178,170** | **3,206** |
+
+### Landed Kernel & Exchange Closures Since `2026-12-03`
+
+- **3-Wave Cellular Boolean Hardening (`harden-cellular-booleans`, `#385–#387`)**: Generalized chained Booleans on periodic cylindrical bands (unifying double-coped tubular members into a single continuous solid), added `CurveDef::CylinderSeam` pcurve parameterization, partial blend-domain handling, eccentric revolved frustum cuts, non-manifold vertex-pinch refusal, seam-aligned externally tangent cylinder unions, and lifted the obsolete blind-pocket refusal in `boolean.rs` in favor of cellular removal.
+- **Surfacing, Blends, HLR & Primitives (`#268–#278`, `#361`)**: Added 2D NURBS surface fitting and V-concatenation, `Torus`/`Offset`/`Nurbs` direct modeling, conic blend continuity and multi-edge overflow handling, dissimilar-profile and guide-curve lofts, general curved HLR silhouettes, curved shell hardening, axis-touching solid revolves, and hollow `torus_tube` / `sweep_hollow_tube` B-Rep primitives.
+- **Fabrication, Weldments & Assembly Analysis (`#348`, `#362`, `#370`, `#371`, `#374`, `#383`)**: Shipped structural weldment operators (6 standard profiles, miter/butt trims, curved saddle coping, cut-list measurement), 3D-printing overhang/clearance & CNC machinability DFM analysis, pure-Rust closed-loop assembly kinematics, accelerated assembly connectivity/floating-body detection, and cached body mass integrals.
+- **STEP & Sketch Closures (`#327`, `#332`, `#337`)**: Fixed spherical trim preservation and `bored-bspline-cap.step` boolean re-export winding (verified against independent Open CASCADE readback) and upgraded `SketchSystem2` to route coupled `doc.dimension` constraints.
+
+### Remaining Kernel Focus (`R1`–`R5`)
+
+*(Note: `openspec/changes/deliver-precise-kernel/` remains in-tree as the historical K0–K3 origin tracker referenced by source doc comments; ongoing kernel sequencing follows `M3`–`M5` and `R1`–`R5` below.)*
+
+1. **R1 — N-Body Simultaneous Cellular Partition & Legacy Boolean Retirement (`M3` closure)**: Evolve from pairwise chained Booleans to **simultaneous N-body cellular decomposition** (partitioning all mutually intersecting operands in one pass to eliminate chained intermediate degeneracy and tolerance drift), complete the M3 retirement sequence (`#143`) for `boolean.rs` / `solid_boolean.rs` / `assemble.rs` / `zone.rs`, and generalize **NURBS–NURBS boolean trimming**.
+2. **R2 — General Local Operators (`M4` remaining)**: General arbitrary-topology **face-to-face blends**, complex multi-edge vertex setbacks, 3D sweep **twist and scale laws**, and self-intersecting 3D offset recovery; continue independent intent evaluation in [Blend Lab](product/blend-lab.md) (`evaluate-blend-intent`).
+3. **R3 — Industrial Dirty-STEP Corpus & Secondary-Edit Closure (`M5` remaining)**: Broaden the external dirty-STEP regression suite (scaling toward 100+ real-world third-party parts), close remaining `StepError::Unsupported` basis curves and AP242 PMI metadata, and close secondary edge fillets on imported curved STEP fixtures (`bored-bspline-cap.step`, `single_solid.step`).
+4. **R4 — Multi-Loop Assembly Solver, 3D Sketch & TNP Survival Quantification**: Extend `kinematics` for coupled multi-loop mechanisms, gear/cam/limit-contact constraints, and over-constraint diagnostics; introduce a constrained **3D Sketch** foundation for spatial frames and sweeps; and establish a quantified **TNP survival benchmark** tracking `TopologyJournal` / `BRepScope` / `! anchor` rebind rates across upstream face splits and merges.
+5. **R5 — Kernel Modularity & Source-Size Ratchet Health**: Decompose hotspot kernel modules nearing the 1,500-line source-size ratchet before landing major `M3`/`M4` additions — specifically `classify.rs` (1,498 lines), `interference/mod.rs` (1,481), `fuse/assemble.rs` (1,457), `loft.rs` (1,424), `selector.rs` (1,409), `blend/stitch.rs` (1,404), and `surface_eval.rs` (1,402).
