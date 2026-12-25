@@ -335,3 +335,189 @@ fn focus_empty_doc_starter_strip_shortcut_s_and_switcher_import_step() {
         "`S` hotkey must still enter Sketch with empty selection on a non-empty Focus document"
     );
 }
+
+#[test]
+fn focus_create_backdrop_overlay_gating_no_zombie_reopen_and_s_hotkey_boundaries() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+
+    // 1. Empty-doc starter strip hides during switcher, Create popover, Share, Export, and Measure,
+    //    and restores cleanly when each overlay closes.
+    assert!(a.has("focus:empty_starter"));
+
+    // Create popover hides empty_starter; outside-click on backdrop dismisses popover & restores it.
+    a.click("focus:create_trigger");
+    assert!(a.has("focus:create_popover"));
+    assert!(!a.has("focus:empty_starter"));
+    a.click("focus:create_backdrop");
+    assert!(
+        !a.has("focus:create_popover"),
+        "clicking outside on backdrop must dismiss focus:create_popover"
+    );
+    assert!(a.has("focus:empty_starter"));
+
+    // Document switcher hides empty_starter.
+    a.call("ui.switcher", json!({})).unwrap();
+    a.frame();
+    assert!(!a.has("focus:empty_starter"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+    assert!(a.has("focus:empty_starter"));
+
+    // Share popover hides empty_starter.
+    a.press("appbar:share").unwrap();
+    a.frame();
+    assert!(!a.has("focus:empty_starter"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+    assert!(a.has("focus:empty_starter"));
+
+    // Export popover hides empty_starter.
+    a.press("appbar:topbar_export").unwrap();
+    a.frame();
+    assert!(!a.has("focus:empty_starter"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+    assert!(a.has("focus:empty_starter"));
+
+    // Measure task card hides both empty_starter and `+` trigger.
+    a.click("focus:view:measure");
+    assert!(a.has("focus:task_card"));
+    assert!(!a.has("focus:empty_starter"));
+    assert!(!a.has("focus:create_trigger"));
+    a.click("focus:task_card:close");
+    assert!(!a.has("focus:task_card"));
+    assert!(a.has("focus:empty_starter"));
+    assert!(a.has("focus:create_trigger"));
+
+    // 2. Pressing `S` while Create popover is open starts Sketch and closes the popover.
+    a.click("focus:create_trigger");
+    assert!(a.has("focus:create_popover"));
+    assert!(a.keyboard_chord("s"));
+    a.frame();
+    assert!(!a.has("focus:create_popover"));
+    assert!(a.call("observe.sketch", json!({})).unwrap()["tool"].is_string());
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+    assert!(a.call("observe.sketch", json!({})).unwrap()["tool"].is_null());
+
+    // Pressing `S` while editing a native input (When::NotEditing) must NOT fire `sketch.begin`.
+    assert!(
+        !a.keyboard_chord_editing("s"),
+        "`S` must never fire `sketch.begin` while a native text input is focused"
+    );
+    assert!(a.call("observe.sketch", json!({})).unwrap()["tool"].is_null());
+
+    // 3. Create popover mutual exclusion & zero zombie-reopen across task, menu, Agent Bar, Pin,
+    //    Drawing, dirty-tab confirm, and ineligible SDK `open`.
+    let id = a
+        .call(
+            "doc.create_body",
+            json!({"width": 30.0, "height": 20.0, "above": 5.0, "below": 2.0}),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.frame();
+
+    // Non-live-preview task (`Import STEP`) hides `+` trigger and closes Create popover.
+    a.click("focus:create_trigger");
+    assert!(a.has("focus:create_popover"));
+    a.call("ui.task", json!({"command": "doc.import_step"}))
+        .unwrap();
+    a.frame();
+    assert!(!a.has("focus:create_popover"));
+    assert!(!a.has("focus:create_trigger"));
+    a.call("ui.task_cancel", json!({})).unwrap();
+    a.frame();
+    assert!(!a.has("focus:create_popover"));
+    assert!(a.has("focus:create_trigger"));
+
+    // Viewport context menu closes Create popover and does not zombie-reopen after Escape.
+    a.click("focus:create_trigger");
+    assert!(a.has("focus:create_popover"));
+    a.call("ui.viewport_menu", json!({"x": 400.0, "y": 300.0}))
+        .unwrap();
+    a.frame();
+    assert!(!a.has("focus:create_popover"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+    assert!(!a.has("focus:create_popover"));
+
+    // Expanding Agent Bar or entering Pin mode closes Create popover cleanly.
+    a.click("focus:create_trigger");
+    assert!(a.has("focus:create_popover"));
+    a.state.borrow_mut().toggle_agent_bar();
+    a.frame();
+    assert!(!a.has("focus:create_popover"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+
+    a.click("focus:create_trigger");
+    assert!(a.has("focus:create_popover"));
+    a.state.borrow_mut().set_pin_mode(true);
+    a.frame();
+    assert!(!a.has("focus:create_popover"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+
+    // Opening Drawing clears Create popover; closing Drawing must NOT zombie-reopen it.
+    a.click("focus:create_trigger");
+    assert!(a.has("focus:create_popover"));
+    a.call("ui.drawing_view", json!({"open": true})).unwrap();
+    a.frame();
+    assert!(!a.has("focus:create_popover"));
+    a.call("ui.drawing_view", json!({"open": false})).unwrap();
+    a.frame();
+    assert!(
+        !a.has("focus:create_popover"),
+        "closing Drawing must not zombie-reopen Create popover"
+    );
+
+    // Palette (`ui.picker_query`) clears Create popover; Escape dismisses palette without
+    // zombie-reopening Create popover.
+    a.click("focus:create_trigger");
+    assert!(a.has("focus:create_popover"));
+    a.call("ui.picker_query", json!({"query": "box"})).unwrap();
+    a.frame();
+    assert!(!a.has("focus:create_popover"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+    assert!(!a.has("focus:create_popover"));
+
+    // SDK `open` on `cadio.focus:create_popover` while ineligible (face selected / Pro mode) must
+    // stay closed, never zombie-reopen once eligible again, and never steal Escape.
+    a.call("select.face", json!({"entity": id, "index": 0}))
+        .unwrap();
+    a.frame();
+    let denied = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:create_popover", "action": "open"}]}),
+        )
+        .unwrap();
+    assert_eq!(
+        denied["ok"],
+        json!(false),
+        "open while face selected must be disabled: {denied}"
+    );
+    a.frame();
+    assert!(!a.has("focus:create_popover"));
+    a.call("select.clear", json!({})).unwrap();
+    a.frame();
+    assert!(
+        !a.has("focus:create_popover"),
+        "denied SDK open must not zombie-reopen once selection clears"
+    );
+
+    // Short viewport vertical clamping: popover stays inside viewport bounds on short windows.
+    a.resize(1200., 360.);
+    a.click("focus:create_trigger");
+    assert!(a.has("focus:create_popover"));
+    let pop = a.handle("focus:create_popover");
+    let vp = a.handle("viewport");
+    assert!(
+        pop.y + pop.height <= vp.y + vp.height + 1.0,
+        "Create popover must clamp inside short viewports: pop={pop:?}, vp={vp:?}"
+    );
+}

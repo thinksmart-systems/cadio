@@ -62,7 +62,7 @@ impl Workbench {
         } else if self.switcher {
             self.switcher = false;
             Some("switcher")
-        } else if self.workspace.focus && self.focus_create {
+        } else if self.focus_create_open() {
             self.focus_create = false;
             Some("focus_create")
         } else if self.picker {
@@ -203,14 +203,45 @@ impl Workbench {
         self.workspace.focus && self.workspace.focus_history
     }
 
-    /// Whether the Focus-mode `+` Create popover is currently expanded.
-    pub fn focus_create_open(&self) -> bool {
+    /// Whether the Focus-mode mid-left `+` Create trigger and popover are eligible to display/open.
+    pub(in crate::shell_nsh) fn can_open_focus_create(&self) -> bool {
         self.workspace.focus
-            && self.focus_create
             && !self.start
             && !self.sketch_open()
             && !self.drawing().is_open()
+            && self.task.is_none()
+            && self.typed.active().is_none()
+            && self.previewed_task().is_none()
+            && self.session().pending().is_none()
+            && !self.panels().measure
+            && !self.picker
+            && !self.palette
+            && !self.quit_dialog
+            && self.closing_tab().is_none()
+            && self.menu.is_none()
             && self.session().view().selection().picks().is_empty()
+    }
+
+    /// Whether the Focus-mode `+` Create popover is currently expanded.
+    pub fn focus_create_open(&self) -> bool {
+        self.focus_create && self.can_open_focus_create()
+    }
+
+    /// Open or close the Focus-mode `+` Create popover while enforcing eligibility & mutual exclusion.
+    pub(in crate::shell_nsh) fn set_focus_create(&mut self, open: bool) {
+        if open {
+            if !self.can_open_focus_create() {
+                self.focus_create = false;
+                return;
+            }
+            self.close_focus_popovers();
+            self.workspace.agent_bar_expanded = false;
+            self.workspace.agent_bar_refine = false;
+            self.tabs[self.active].panels.pin_mode = false;
+            self.focus_create = true;
+        } else {
+            self.focus_create = false;
+        }
     }
 
     /// Whether the Swiss Canvas-Native Agent Bar is explicitly expanded (`⌘I` / click).
@@ -221,7 +252,9 @@ impl Workbench {
     /// Toggle the Swiss Canvas-Native Agent Bar between resting and expanded states (`⌘I`).
     pub fn toggle_agent_bar(&mut self) {
         self.workspace.agent_bar_expanded = !self.workspace.agent_bar_expanded;
-        if !self.workspace.agent_bar_expanded {
+        if self.workspace.agent_bar_expanded {
+            self.focus_create = false;
+        } else {
             self.workspace.agent_bar_refine = false;
         }
     }
@@ -365,18 +398,8 @@ impl Workbench {
             }
             "focus:create_trigger" => {
                 self.start = false;
-                let can_open = self.session().view().selection().picks().is_empty();
-                let will_open = can_open
-                    && if self.workspace.focus {
-                        !self.focus_create
-                    } else {
-                        true
-                    };
-                if will_open {
-                    self.close_focus_popovers();
-                }
-                self.workspace.focus = true;
-                self.focus_create = will_open;
+                let next = !(self.workspace.focus && self.focus_create);
+                self.set_focus_create(next);
             }
             "workspace:parameters" | "focus:parameters:close" => {
                 self.start = false;
@@ -423,13 +446,16 @@ impl Workbench {
             "workspace:agent_bar_toggle" => {
                 self.start = false;
                 ws.agent_bar_expanded = !ws.agent_bar_expanded;
-                if !ws.agent_bar_expanded {
+                if ws.agent_bar_expanded {
+                    self.focus_create = false;
+                } else {
                     ws.agent_bar_refine = false;
                 }
             }
             "workspace:agent_bar_open" | "agent_bar:resting" | "focus:rail:ask_agent" => {
                 self.start = false;
                 ws.agent_bar_expanded = true;
+                self.focus_create = false;
             }
             "workspace:agent_bar_close" | "agent_bar:close" => {
                 ws.agent_bar_expanded = false;
@@ -439,6 +465,7 @@ impl Workbench {
                 self.start = false;
                 ws.agent_bar_expanded = true;
                 ws.agent_bar_refine = true;
+                self.focus_create = false;
             }
             "workspace:pin_mode" | "agent_bar:pin_mode" => {
                 self.toggle_pin_mode();

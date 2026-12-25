@@ -831,11 +831,13 @@ impl Workbench {
                         out.result[key] = json!(*flag);
                     }
                     "ui.tree_menu" => {
+                        self.focus_create = false;
                         self.menu = Some(super::inspector::Menu::Tree(
                             out.result["id"].as_str().unwrap_or_default().into(),
                         ))
                     }
                     "ui.viewport_menu" => {
+                        self.focus_create = false;
                         self.menu = Some(super::inspector::Menu::Viewport {
                             x: params["x"].as_f64().unwrap_or(0.) as f32,
                             y: params["y"].as_f64().unwrap_or(0.) as f32,
@@ -970,6 +972,7 @@ impl Workbench {
                     self.status = reason.clone();
                     return Err(refusal(reason));
                 }
+                self.close_focus_popovers();
                 self.picker = true;
                 Ok(done(json!({"open":true})))
             }
@@ -1014,6 +1017,7 @@ impl Workbench {
             }
             "ui.picker_query" => {
                 let p: builtin::PickerQueryParams = parsed(params)?;
+                self.close_focus_popovers();
                 self.query = p.query;
                 self.palette = true;
                 Ok(done(json!({"open":true})))
@@ -1338,6 +1342,9 @@ impl Workbench {
                     .registry
                     .call(id, params.clone(), &mut tab.session, &ui)?;
                 tab.drawing.command(&tab.session, &params, &mut out.result);
+                if tab.drawing.is_open() {
+                    self.focus_create = false;
+                }
                 Ok(out)
             }
             "ui.print_preview" => {

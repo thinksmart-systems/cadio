@@ -106,6 +106,7 @@ impl Workbench {
                     .find(|t| t.index == index && t.dirty)
             {
                 self.switcher = false;
+                self.focus_create = false;
                 self.pending_close = Some(tab.id);
                 return Ok(done(json!({"confirm":true,"index":index})));
             }

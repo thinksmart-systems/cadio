@@ -79,38 +79,23 @@ pub(in crate::shell_nsh) fn has_solid_bodies(wb: &Workbench) -> bool {
 
 /// Whether the mid-left collapsed `+` Create trigger should render in Focus Mode.
 pub(in crate::shell_nsh) fn show_left_trigger(wb: &Workbench) -> bool {
-    wb.focus_mode()
-        && !wb.start
-        && !wb.sketch_open()
-        && !wb.drawing().is_open()
-        && wb.previewed_task().is_none()
-        && !wb.picker
-        && wb.session().pending().is_none()
-        && wb.session().view().selection().picks().is_empty()
+    wb.can_open_focus_create()
 }
 
 /// Whether the quiet bottom empty-document starter strip should render in Focus Mode.
 pub(in crate::shell_nsh) fn show_empty_doc_starter(wb: &Workbench) -> bool {
-    if !wb.focus_mode()
-        || wb.start
-        || wb.sketch_open()
-        || wb.drawing().is_open()
-        || wb.task.is_some()
-        || wb.typed.active().is_some()
-        || wb.previewed_task().is_some()
-        || wb.picker
-        || wb.quit_dialog
-        || wb.palette
-        || wb.closing_tab().is_some()
+    if !wb.can_open_focus_create()
+        || wb.focus_create_open()
+        || wb.switcher
+        || wb.share_open
+        || wb.ribbon_menu.is_some()
+        || wb.mate_preview.is_some()
         || wb.agent_bar_expanded()
         || wb.pin_mode()
         || wb.active_pin_target().is_some()
         || wb.review().pending.is_some()
         || wb.refusal_card().is_some()
     {
-        return false;
-    }
-    if wb.session().pending().is_some() {
         return false;
     }
     !has_solid_bodies(wb)
@@ -275,20 +260,20 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
         w.changed.get();
         w.read(|s| (s.focus_create_open(), s.dark))
     });
-    let popover = use_popover_parts(PopoverPartsConfig::new(
-        "cadio.focus:create_popover",
-        "Create",
-        move || w.read(Workbench::focus_create_open),
-        move |next| {
-            w.workbench_event(|s| {
-                if next {
-                    s.close_focus_popovers();
-                }
-                s.focus_create = next;
-                Ok(())
-            });
-        },
-    ));
+    let popover = use_popover_parts(
+        PopoverPartsConfig::new(
+            "cadio.focus:create_popover",
+            "Create",
+            move || w.read(Workbench::focus_create_open),
+            move |next| {
+                w.workbench_event(|s| {
+                    s.set_focus_create(next);
+                    Ok(())
+                });
+            },
+        )
+        .disabled_fn(move || !w.read(Workbench::can_open_focus_create)),
+    );
     dynamic(move || {
         let (is_open, _dark) = state.get();
         if !is_open {
@@ -296,22 +281,28 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
         }
         let t = w.colors();
         let popover_w = 180.0_f32;
+        let popover_h = 128.0_f32;
         let (x, y) = w.read(|s| {
+            let vp_h = s.session().view().viewport().height;
+            let min_y = t.app_bar_height + 8.0;
+            let max_y = if vp_h > popover_h + 16.0 {
+                t.app_bar_height + vp_h - popover_h - 8.0
+            } else {
+                min_y
+            };
             s.handles
                 .get("focus:create_trigger")
                 .map(|h| {
                     let right_x = (h.x + h.width + 8.0)
                         .min((s.window_width - popover_w - 8.0).max(8.0))
                         .max(8.0);
-                    let aligned_y = h.y.max(t.app_bar_height + 8.0);
-                    (right_x, aligned_y)
+                    (right_x, h.y.clamp(min_y, max_y))
                 })
                 .unwrap_or_else(|| {
-                    let vp_h = s.session().view().viewport().height;
                     let fallback_y = if vp_h > 64.0 {
-                        t.app_bar_height + ((vp_h - 32.0) * 0.5).max(8.0)
+                        (t.app_bar_height + ((vp_h - 32.0) * 0.5).max(8.0)).clamp(min_y, max_y)
                     } else {
-                        t.app_bar_height + 240.0
+                        min_y
                     };
                     (16.0 + 32.0 + 8.0, fallback_y)
                 })
@@ -349,7 +340,11 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
             .w_full()
             .h_full()
             .z_index(33)
-            .child(popover.bind_backdrop(view().absolute().w_full().h_full()))
+            .child(pane(
+                w,
+                "focus:create_backdrop",
+                popover.bind_backdrop(view().absolute().w_full().h_full()),
+            ))
             .child(pane(w, "focus:create_popover", card))
     })
 }
@@ -471,4 +466,40 @@ pub(super) fn empty_doc_starter(w: Window) -> View {
             }
             pane(w, "focus:empty_starter", strip)
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Workbench;
+    use serde_json::json;
+
+    #[test]
+    fn dirty_close_and_quit_dialog_clear_focus_create_without_eating_escape() {
+        let mut wb = Workbench::new();
+        wb.call("doc.create_body", json!({})).unwrap();
+
+        wb.set_focus_create(true);
+        assert!(wb.focus_create_open());
+
+        // Dirty tab close confirmation clears focus_create instead of letting its backdrop occlude confirm.
+        wb.press_control("ui.close_tab", json!({"index": 0}), None)
+            .unwrap();
+        assert!(wb.closing_tab().is_some());
+        assert!(!wb.focus_create_open());
+        assert!(!wb.focus_create);
+
+        // Escape dismisses the close confirmation directly (not a stale focus_create flag).
+        let esc = wb.call("ui.escape", json!({})).unwrap();
+        assert_eq!(esc.result["escaped"], "confirm");
+        assert!(wb.closing_tab().is_none());
+        assert!(!wb.focus_create_open());
+
+        // Setting focus_create while quit_dialog is open is denied cleanly with no zombie reopen.
+        wb.quit_dialog = true;
+        wb.set_focus_create(true);
+        assert!(!wb.focus_create_open());
+        assert!(!wb.focus_create);
+        wb.quit_dialog = false;
+        assert!(!wb.focus_create_open());
+    }
 }
