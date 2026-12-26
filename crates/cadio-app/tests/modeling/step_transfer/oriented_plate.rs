@@ -104,3 +104,55 @@ fn a_bore_cannot_consume_the_selected_round_or_redirect_it_to_another_corner() {
         )
         .expect("opposite corner is still sharp");
 }
+
+#[test]
+fn a_shell_stays_on_its_placed_stock_through_resize_and_reopen() {
+    let tmp = super::super::support::TempDirGuard::new("placed-shell");
+    let saved = tmp.path("shell.cadio");
+    let step = tmp.path("shell.step");
+    let edited = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":12,"below":5,"above":5}},
+            {"id":"doc.place","params":{"id":"f1","x":31,"y":7,"z":3,"spin":90}},
+            {"id":"doc.shell","params":{"id":"f1","open":"top","wall":2}},
+            {"id":"observe.facts","params":{}},
+            {"id":"doc.set_params","params":{"id":"f1","params":{"width":24}}},
+            {"id":"observe.facts","params":{}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    let reopened = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"observe.facts","params":{}},
+            {"id":"doc.export_step","params":{"path":step}}
+        ]),
+    );
+    // The stock's width runs along world Y. Hollowing replaces it in the same frame.
+    for (op, half_width) in [
+        (&edited["steps"][3], 10.0),
+        (&edited["steps"][5], 12.0),
+        (&reopened["steps"][1], 12.0),
+    ] {
+        let bodies = op["result"]["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 1);
+        let bounds: [[f64; 3]; 2] = serde_json::from_value(bodies[0]["bounds"].clone()).unwrap();
+        let expected = [[25., 7. - half_width, -2.], [37., 7. + half_width, 8.]];
+        for (actual, target) in bounds.iter().flatten().zip(expected.iter().flatten()) {
+            assert!((actual - target).abs() < 1e-8, "{bounds:?}");
+        }
+    }
+    // Remove the 20 x 8 x 8 cavity centered at Z=4 from the 24 x 12 x 10 stock.
+    super::check_transfer(&step, &["11", "1600", "31", "7", "2.2"]);
+    let (body, _) = cadio_exchange::read_step(&step).unwrap();
+    cadio_kernel::validate::validate(&body).unwrap();
+    assert!((cadio_kernel::mass::volume(&body) - 1600.).abs() < 1e-8);
+    let center = cadio_kernel::mass::centroid(&body).unwrap();
+    assert!(
+        (center.x - 31.).abs() < 1e-8
+            && (center.y - 7.).abs() < 1e-8
+            && (center.z - 2.2).abs() < 1e-8
+    );
+}

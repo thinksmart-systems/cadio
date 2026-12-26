@@ -150,7 +150,7 @@ impl Session {
             && !cadio_model::Record::can_arrange(&recipe.command, &recipe.params);
         let placement = if (self.statement_record && self.beside.is_none())
             || anchored_profile
-            || recipe.is_boolean()
+            || recipe.solid_operation().is_some()
         {
             Placement::default()
         } else {

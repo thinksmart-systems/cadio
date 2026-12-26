@@ -23,6 +23,17 @@ impl Recipe {
         matches!(self.command.as_str(), cadio_model::commands::BOOLEAN | CUT)
     }
 
+    /// These operations consume placed operands and produce geometry in document coordinates.
+    pub(super) fn solid_operation(&self) -> Option<&'static str> {
+        if self.is_boolean() {
+            Some("boolean")
+        } else if self.command == cadio_model::commands::SHELL {
+            Some("shell")
+        } else {
+            None
+        }
+    }
+
     pub fn new(command: impl Into<String>, params: serde_json::Value) -> Self {
         Self {
             command: command.into(),
