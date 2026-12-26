@@ -12,8 +12,7 @@ use std::f64::consts::TAU;
 
 use cadio_kernel::sample_ellipse_arc_2d;
 use cadio_model::drawing::{
-    AnnotationGeometry, DrawingAnnotation, DrawingSheet, DrawingViewSpec, LinetypeSemantic,
-    Placement, StandardView,
+    DrawingSheet, DrawingViewSpec, LinetypeSemantic, Placement, StandardView,
 };
 use cadio_model::{
     DrawingImportError, DrawingImportReport, ImportedCallout, ImportedCurve2D, ImportedDimension,
@@ -55,10 +54,42 @@ struct GroupContext {
     in_title_block: bool,
     in_metadata: bool,
     transform: Affine2D,
+    font_size_user: Option<f64>,
 }
 
 fn resolve_svg_visibility(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> (bool, bool) {
     resolve_svg_visibility_attrs(ctx.display_none, ctx.visible, attrs)
+}
+
+/// Resolve an element's inherited or explicit `font-size` in local user units, honoring inline
+/// CSS `style` precedence over the presentation attribute and relative `em` inheritance.
+fn resolve_svg_font_size(
+    attrs: &BTreeMap<String, String>,
+    parent_font_user: Option<f64>,
+    line: usize,
+) -> Option<f64> {
+    let raw = attrs
+        .get("style")
+        .and_then(|s| inline_css_prop(s, "font-size"))
+        .or_else(|| attrs.get("font-size").map(String::as_str))
+        .map(str::trim);
+    let Some(val) = raw else {
+        return parent_font_user;
+    };
+    if val.is_empty() || val.eq_ignore_ascii_case("inherit") {
+        return parent_font_user;
+    }
+    if let Some(num) = val.strip_suffix("em")
+        && let Ok(mult) = num.trim().parse::<f64>()
+        && mult.is_finite()
+        && mult > 0.0
+    {
+        return Some(mult * parent_font_user.unwrap_or(16.0));
+    }
+    parse_coord(Some(&val.to_owned()), 1.0, 0.0, line)
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .or(parent_font_user)
 }
 
 #[derive(Clone, Debug)]
@@ -90,7 +121,6 @@ struct ActiveTextState {
 fn emit_svg_text_run(
     run: SvgTextRun,
     content: &mut ImportedDrawingContent,
-    annotations: &mut Vec<DrawingAnnotation>,
     report: &mut DrawingImportReport,
 ) {
     let trimmed = unescape_xml(run.buf.trim());
@@ -124,34 +154,38 @@ fn emit_svg_text_run(
         }
         .to_owned();
         content.dimensions.push(ImportedDimension {
-            layer: run.layer,
+            layer: run.layer.clone(),
             kind,
             text: trimmed.clone(),
             measurement_mm: parsed_val,
             def_points_mm: vec![run.pos_mm],
         });
-        if run.visible {
-            annotations.push(DrawingAnnotation::new(AnnotationGeometry::LeaderNote {
-                anchor_mm: run.pos_mm,
-                knee_mm: [run.pos_mm[0] + 6.0, run.pos_mm[1] + 4.0],
-                text: trimmed,
-            }));
-        }
+        // Retain the exact positioned label without fabricating a synthetic diagonal LeaderNote stem.
+        content.texts.push(ImportedTextNote {
+            layer: run.layer,
+            position_mm: run.pos_mm,
+            height_mm: run.font_mm,
+            rotation_deg: run.rot_deg,
+            text: trimmed,
+            visible: run.visible,
+        });
         report.record_preserved("dimension_text");
     } else if ly_up.contains("CALLOUT") || ly_up.contains("BALLOON") {
         content.callouts.push(ImportedCallout {
-            layer: run.layer,
+            layer: run.layer.clone(),
             vertices_mm: vec![run.pos_mm],
             text: Some(trimmed.clone()),
             visible: run.visible,
         });
-        if run.visible {
-            annotations.push(DrawingAnnotation::new(AnnotationGeometry::LeaderNote {
-                anchor_mm: run.pos_mm,
-                knee_mm: [run.pos_mm[0] + 6.0, run.pos_mm[1] + 4.0],
-                text: trimmed,
-            }));
-        }
+        // Retain the exact positioned label without fabricating a synthetic diagonal LeaderNote stem.
+        content.texts.push(ImportedTextNote {
+            layer: run.layer,
+            position_mm: run.pos_mm,
+            height_mm: run.font_mm,
+            rotation_deg: run.rot_deg,
+            text: trimmed,
+            visible: run.visible,
+        });
         report.record_preserved("callout_text");
     } else {
         content.texts.push(ImportedTextNote {
@@ -193,6 +227,7 @@ pub fn import_svg_drawing_str(
         in_title_block: false,
         in_metadata: false,
         transform: Affine2D::identity(),
+        font_size_user: None,
     }];
     let mut skip_unmapped_depth = 0usize;
     let mut skip_is_defs = false;
@@ -215,7 +250,6 @@ pub fn import_svg_drawing_str(
         approximation_tolerance_mm: None,
         unmapped_entities: Vec::new(),
     };
-    let mut annotations: Vec<DrawingAnnotation> = Vec::new();
 
     let mut active_text: Option<ActiveTextState> = None;
     // Pending `<metadata>` child key capture.
@@ -257,6 +291,7 @@ pub fn import_svg_drawing_str(
                     in_title_block: false,
                     in_metadata: false,
                     transform: Affine2D::identity(),
+                    font_size_user: None,
                 });
                 let (elem_display_none, elem_vis) = resolve_svg_visibility(&cur_ctx, &attrs);
                 let elem_effective_visible = !elem_display_none && elem_vis;
@@ -341,6 +376,7 @@ pub fn import_svg_drawing_str(
                             root.display_none = elem_display_none;
                             root.visible = elem_vis;
                             root.transform = elem_xform;
+                            root.font_size_user = resolve_svg_font_size(&attrs, None, line);
                             if let Some(dash) = attrs
                                 .get("stroke-dasharray")
                                 .filter(|d| !d.eq_ignore_ascii_case("none"))
@@ -409,6 +445,8 @@ pub fn import_svg_drawing_str(
                             });
 
                         if !self_closing {
+                            let font_size_user =
+                                resolve_svg_font_size(&attrs, cur_ctx.font_size_user, line);
                             group_stack.push(GroupContext {
                                 layer,
                                 dash,
@@ -418,6 +456,7 @@ pub fn import_svg_drawing_str(
                                 in_title_block: in_tb,
                                 in_metadata: cur_ctx.in_metadata,
                                 transform: elem_xform,
+                                font_size_user,
                             });
                         }
                     }
@@ -769,19 +808,12 @@ pub fn import_svg_drawing_str(
                         let pos = viewport.map_user_point(elem_xform, [x, y]);
                         let (text_scale, rot_deg) =
                             svg_text_scale_and_rotation(viewport.to_mm_affine().then(elem_xform));
-                        let raw_font = attrs
-                            .get("style")
-                            .and_then(|s| inline_css_prop(s, "font-size"))
-                            .map(str::to_owned)
-                            .or_else(|| attrs.get("font-size").cloned());
                         let default_font_user = if text_scale > 1e-12 {
                             3.0 / text_scale
                         } else {
                             3.0
                         };
-                        let font_user = raw_font
-                            .as_ref()
-                            .and_then(|s| parse_coord(Some(s), viewport.sy, 3.0, line).ok())
+                        let font_user = resolve_svg_font_size(&attrs, cur_ctx.font_size_user, line)
                             .unwrap_or(default_font_user);
                         let font_mm = (font_user * text_scale).max(0.5);
                         let field_tag = attrs.get("data-field").cloned();
@@ -845,15 +877,9 @@ pub fn import_svg_drawing_str(
                             let Some(parent_run) = parent_run else {
                                 continue;
                             };
-                            let raw_font = attrs
-                                .get("style")
-                                .and_then(|s| inline_css_prop(s, "font-size"))
-                                .map(str::to_owned)
-                                .or_else(|| attrs.get("font-size").cloned());
-                            let font_user = raw_font
-                                .as_ref()
-                                .and_then(|s| parse_coord(Some(s), viewport.sy, 3.0, line).ok())
-                                .unwrap_or(parent_run.font_user);
+                            let font_user =
+                                resolve_svg_font_size(&attrs, Some(parent_run.font_user), line)
+                                    .unwrap_or(parent_run.font_user);
                             let parsed_x =
                                 parse_single_tspan_coord(attrs.get("x"), font_user, line);
                             let parsed_y =
@@ -921,12 +947,7 @@ pub fn import_svg_drawing_str(
                                 let mut flushed = cur.clone();
                                 flushed.buf = std::mem::take(&mut cur.buf);
                                 cur.has_non_ws_text = false;
-                                emit_svg_text_run(
-                                    flushed,
-                                    &mut content,
-                                    &mut annotations,
-                                    &mut report,
-                                );
+                                emit_svg_text_run(flushed, &mut content, &mut report);
                             }
                             let new_x =
                                 opt_x.unwrap_or(state.cursor_user[0]) + opt_dx.unwrap_or(0.0);
@@ -1090,13 +1111,13 @@ pub fn import_svg_drawing_str(
                         && state.runs.len() > 1
                         && let Some(run) = state.runs.pop()
                     {
-                        emit_svg_text_run(run, &mut content, &mut annotations, &mut report);
+                        emit_svg_text_run(run, &mut content, &mut report);
                     }
                 } else if local == "text"
                     && let Some(state) = active_text.take()
                 {
                     for run in state.runs {
-                        emit_svg_text_run(run, &mut content, &mut annotations, &mut report);
+                        emit_svg_text_run(run, &mut content, &mut report);
                     }
                 } else if let Some((key, val)) = active_meta_field.take() {
                     content
@@ -1138,9 +1159,6 @@ pub fn import_svg_drawing_str(
         "imported",
         DrawingViewSpec::orthographic(StandardView::Front, Placement::default()),
     );
-    if !annotations.is_empty() {
-        sheet = sheet.with_annotations("imported", annotations);
-    }
     sheet.imported = Some(content);
     sheet
         .validate()

@@ -517,4 +517,52 @@ mod tests {
             report.unmapped_entities
         );
     }
+
+    #[test]
+    fn svg_dim_callout_labels_avoid_synthetic_leaders_and_inherit_group_font_size() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 100 100" style="font-size: 6">
+  <g id="dimensions">
+    <line x1="10" y1="20" x2="50" y2="20"/>
+    <text x="30" y="18">40.00</text>
+  </g>
+  <g id="CALLOUTS" font-size="10">
+    <text x="15" y="40">DRILL</text>
+  </g>
+  <g id="NOTES" font-size="1.5em">
+    <text x="10" y="70">SCALED</text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with dimensions, callouts, and inherited font-size");
+        // No synthetic [x + 6, y + 4] LeaderNote annotations fabricated on import.
+        assert!(
+            sheet.annotations.values().flatten().next().is_none(),
+            "SVG dimension/callout text must not fabricate synthetic LeaderNote stems"
+        );
+        let imported = sheet.imported.as_ref().expect("imported content");
+        assert_eq!(imported.dimensions.len(), 1);
+        assert_eq!(imported.callouts.len(), 1);
+        assert_eq!(imported.texts.len(), 3);
+        assert_eq!(report.preserved_counts.get("dimension_text"), Some(&1));
+        assert_eq!(report.preserved_counts.get("callout_text"), Some(&1));
+
+        // 200mm / 100 viewBox = 2.0 mm/user scale:
+        // 1. `<g id="dimensions">` inherits root `style="font-size: 6"` -> 6 * 2 = 12 mm at exact [60, 164].
+        assert_eq!(imported.texts[0].text, "40.00");
+        assert!((imported.texts[0].position_mm[0] - 60.0).abs() < 1e-6);
+        assert!((imported.texts[0].position_mm[1] - 164.0).abs() < 1e-6);
+        assert!((imported.texts[0].height_mm - 12.0).abs() < 1e-6);
+
+        // 2. `<g id="CALLOUTS" font-size="10">` -> 10 * 2 = 20 mm at exact [30, 120].
+        assert_eq!(imported.texts[1].text, "DRILL");
+        assert!((imported.texts[1].position_mm[0] - 30.0).abs() < 1e-6);
+        assert!((imported.texts[1].position_mm[1] - 120.0).abs() < 1e-6);
+        assert!((imported.texts[1].height_mm - 20.0).abs() < 1e-6);
+
+        // 3. `<g id="NOTES" font-size="1.5em">` inherits root 6 * 1.5 = 9 user units -> 9 * 2 = 18 mm.
+        assert_eq!(imported.texts[2].text, "SCALED");
+        assert!((imported.texts[2].height_mm - 18.0).abs() < 1e-6);
+    }
 }
