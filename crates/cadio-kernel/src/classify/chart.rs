@@ -494,7 +494,7 @@ pub(super) fn rim_closed(uv: &[(f64, f64)]) -> bool {
 }
 
 /// A rim's chart polyline, its `u` reading moved by whole periods so consecutive samples are near.
-fn unwrap_rim(uv: &mut [(f64, f64)], period_u: Option<f64>, period_v: Option<f64>) {
+pub(crate) fn unwrap_rim(uv: &mut [(f64, f64)], period_u: Option<f64>, period_v: Option<f64>) {
     let unwrap = |uv: &mut [(f64, f64)], period: Option<f64>, along: usize| {
         let Some(period) = period.filter(|period| *period > 0.0) else {
             return;

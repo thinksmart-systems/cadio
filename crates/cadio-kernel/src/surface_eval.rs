@@ -732,21 +732,32 @@ fn parameter_spans(surface: &SurfaceDef) -> ((f64, f64), (f64, f64)) {
     }
 }
 
+/// Angles can be evaluated on any turn. Closed spline and generator parameters
+/// still need to stay inside their native knot or curve interval.
+pub(crate) fn angular_periods(surface: &SurfaceDef) -> (Option<f64>, Option<f64>) {
+    match surface {
+        SurfaceDef::Cylinder { .. }
+        | SurfaceDef::Cone { .. }
+        | SurfaceDef::Sphere { .. }
+        | SurfaceDef::Revolution { .. } => (Some(TAU), None),
+        SurfaceDef::Torus { .. } => (Some(TAU), Some(TAU)),
+        SurfaceDef::Offset { base, .. } => angular_periods(base),
+        SurfaceDef::Plane { .. } | SurfaceDef::Extrusion { .. } | SurfaceDef::Nurbs(_) => {
+            (None, None)
+        }
+    }
+}
+
 fn period_of(surface: &SurfaceDef) -> (Option<f64>, Option<f64>) {
     match surface {
-        SurfaceDef::Plane { .. } => (None, None),
-        SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. } | SurfaceDef::Sphere { .. } => {
-            (Some(TAU), None)
-        }
         SurfaceDef::Extrusion { generator, .. } => (generator.is_closed().then_some(1.0), None),
-        // A torus closes in both directions; a revolution turns once about its axis and closes
-        // along the generator only when the generator itself does.
-        SurfaceDef::Torus { .. } => (Some(TAU), Some(TAU)),
-        SurfaceDef::Revolution { generator, .. } => {
-            (Some(TAU), generator.is_closed().then_some(1.0))
-        }
+        SurfaceDef::Revolution { generator, .. } => (
+            angular_periods(surface).0,
+            generator.is_closed().then_some(1.0),
+        ),
         SurfaceDef::Nurbs(surface) => (closed_rows(surface, true), closed_rows(surface, false)),
         SurfaceDef::Offset { base, .. } => period_of(base),
+        _ => angular_periods(surface),
     }
 }
 
