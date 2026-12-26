@@ -22,10 +22,28 @@ if [[ "$base_ref" == "0000000000000000000000000000000000000000" ]]; then
 fi
 
 cd "$ROOT"
-while IFS= read -r file; do
-    lines="$(wc -l < "$file" | tr -d ' ')"
-    printf '%s %s\n' "$file" "$lines"
-done < <(find crates -type f -name '*.rs' | sed 's|^\./||' | sort) > "$inventory"
+python3 -S -c '
+import os, sys
+
+def walk_rs(root):
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        with os.scandir(cur) as it:
+            for entry in it:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(entry.path)
+                elif entry.is_file(follow_symlinks=False) and entry.name.endswith(".rs"):
+                    yield entry.path.replace(os.sep, "/")
+
+paths = sorted(walk_rs("crates"), key=lambda p: p.encode("utf-8", "surrogateescape"))
+out = []
+for path in paths:
+    with open(path, "rb") as f:
+        lines = f.read().count(b"\n")
+    out.append(f"{path} {lines}\n")
+sys.stdout.write("".join(out))
+' > "$inventory"
 
 awk -v max="$MAX_LINES" '
     NR == FNR {

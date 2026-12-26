@@ -182,7 +182,8 @@ assert_pass \
     env CADIO_QUALITY_BASE_REF="0000000000000000000000000000000000000000" \
     "$ROOT/scripts/check-rust-source-size.sh"
 
-# 5. Release & macOS bundling self-tests (offline).
+# 5. Release, macOS bundling, and verify-changed self-tests (offline).
 assert_pass "release: test_release_publish.py" python3 "$ROOT/scripts/tests/test_release_publish.py"
+assert_pass "harness: test_verify_changed.py" python3 "$ROOT/scripts/tests/test_verify_changed.py"
 
 printf 'Governance scripts self-test passed.\n'

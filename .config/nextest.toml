@@ -1,4 +1,12 @@
+[test-groups.cadio-app-serial]
+max-threads = 1
+
 # This assertion measures a wall-clock ratio using two short workloads.
 [[profile.default.overrides]]
 filter = 'package(cadio-model) & test(=a_binary_search_does_not_grow_like_a_scan)'
 threads-required = "num-test-threads"
+
+# cadio-app integration suites share CADIO_DATA_HOME, agent sockets, or GPU/window handles.
+[[profile.default.overrides]]
+filter = 'package(cadio-app) & kind(test)'
+test-group = 'cadio-app-serial'
