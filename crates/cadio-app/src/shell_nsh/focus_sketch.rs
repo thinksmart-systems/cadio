@@ -340,7 +340,7 @@ fn overflow_row(
                 return Err("sketch action unavailable".into());
             };
             let res = w.run(command, params);
-            if res.is_ok() && command == "sketch.tool" {
+            if res.is_ok() && matches!(command, "sketch.tool" | "sketch.arc" | "sketch.offset") {
                 let _ = overflow_open.try_set(false);
             }
             res

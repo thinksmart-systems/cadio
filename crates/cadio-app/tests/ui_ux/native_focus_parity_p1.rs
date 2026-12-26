@@ -1127,6 +1127,16 @@ fn focus_p1_popovers_respect_conflicting_overlays_filters_units_and_compact_view
             "400px compact Sketch overflow menu must keep `{handle}` reachable"
         );
     }
+    // Selecting Arc from the compact overflow menu must succeed and dismiss the popover cleanly.
+    let compact_arc = compact_sketch
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:sketch:arc", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(compact_arc["ok"], json!(true), "compact_arc: {compact_arc}");
+    compact_sketch.frame();
+    assert!(!compact_sketch.has("focus:sketch:overflow_popover"));
 
     // Opening Agent Bar (`⌘I`) auto-closes overflow menu so Escape dismisses Agent Bar cleanly.
     narrow_sketch.click("focus:sketch:overflow");
