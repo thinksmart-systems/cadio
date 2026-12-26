@@ -604,7 +604,9 @@ fn emit_part_body(
                         rust_str(local)
                     ));
                 }
-                emitted.insert(feature_id.to_owned());
+                if record.command != cadio_model::commands::MOLD_SPLIT {
+                    emitted.insert(feature_id.to_owned());
+                }
                 emitted.extend(extra_emitted);
                 if record.command == DATUM_PLANE {
                     known_datums.insert(feature_id.to_owned());

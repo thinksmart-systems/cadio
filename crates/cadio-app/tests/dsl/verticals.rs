@@ -195,3 +195,72 @@ pub fn routed_subsystem() -> Part {
         .to_bits()
     );
 }
+
+#[test]
+fn mold_split_statement_id_refusal_matches_between_native_eval_and_replay() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+
+    // 1. Referencing the split statement ID ("mold") instead of an explicit output half MUST fail
+    //    consistently in BOTH native Part::body() evaluation AND .cadio session replay.
+    let bad_source = r#"
+use cadio_design::{Mold, Part, ShrinkageSpec};
+
+pub fn design() -> Part {
+    Part::new("mold_parity")
+        .box_("base", 24.0, 20.0, 6.0, 6.0)
+        .mold_split(
+            "mold",
+            "base",
+            Mold::split([0.0, 0.0, 1.0], 1.0).padding(10.0, 10.0, 10.0),
+        )
+        .mold_shrinkage("scaled", "mold", ShrinkageSpec::isotropic(1.5))
+}
+"#;
+    let bad_eval = eval_rust_dsl(bad_source).expect("parse and lower bad mold reference");
+    assert!(
+        bad_eval.parts[0].body().is_err(),
+        "native Part::body() must refuse referencing mold_split statement id `mold`"
+    );
+    assert!(
+        program::replay(&registry, &bad_eval.document).is_err(),
+        "session replay must refuse referencing mold_split statement id `mold`"
+    );
+
+    // 2. Referencing explicit output IDs (`core_id` / `cavity_id`) MUST succeed with matching
+    //    volumes in BOTH native Part::body() evaluation AND .cadio session replay.
+    let good_source = r#"
+use cadio_design::{Mold, Part, ShrinkageSpec};
+
+pub fn design() -> Part {
+    Part::new("mold_parity")
+        .box_("base", 24.0, 20.0, 6.0, 6.0)
+        .mold_split(
+            "mold",
+            "base",
+            Mold::split([0.0, 0.0, 1.0], 1.0)
+                .padding(10.0, 10.0, 10.0)
+                .core_id("lower_die")
+                .cavity_id("upper_die"),
+        )
+        .mold_shrinkage("scaled_upper", "upper_die", ShrinkageSpec::isotropic(1.5))
+}
+"#;
+    let good_eval = eval_rust_dsl(good_source).expect("eval good mold output reference");
+    let native_body = good_eval.parts[0]
+        .body()
+        .expect("native Part::body() with explicit cavity_id");
+    let native_vol = mass::volume(&native_body);
+
+    let replayed =
+        program::replay(&registry, &good_eval.document).expect("replay good mold output reference");
+    let replay_vol = mass::volume(
+        replayed
+            .document_feature("mold_parity/scaled_upper")
+            .and_then(|f| f.body.as_deref())
+            .expect("replayed scaled_upper body"),
+    );
+    assert!(
+        (native_vol - replay_vol).abs() <= 1e-6 * native_vol.max(1.0),
+        "native vs replay volume mismatch: native={native_vol}, replay={replay_vol}"
+    );
+}

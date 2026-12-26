@@ -322,7 +322,10 @@ impl Part {
                                     lineage: &mut selectors::NativeLineage,
                                     current: &mut Option<Body>,
                                     mut body: Body| {
-                lineage.record_feature(feature, &identity, built, &body);
+                let is_split = feature.command.as_str() == cadio_model::commands::MOLD_SPLIT;
+                if !is_split {
+                    lineage.record_feature(feature, &identity, built, &body);
+                }
                 if let Some(target) = &feature.target {
                     let target = self.resolve(target);
                     if feature.command != PLACE {
@@ -338,7 +341,9 @@ impl Part {
                 } else {
                     key
                 };
-                built.insert(identity.clone(), (body.clone(), key));
+                if !is_split {
+                    built.insert(identity.clone(), (body.clone(), key));
+                }
                 *current = Some(body);
             };
             let is_mold_split = feature.command.as_str() == cadio_model::commands::MOLD_SPLIT;

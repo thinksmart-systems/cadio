@@ -166,9 +166,10 @@ pub(super) fn emit_vertical_feature(
                 rust_str(feature_id),
                 rust_str(target),
             ));
+            let created_cavity = cavity_local.clone();
             extra_emitted.push(core_local);
             extra_emitted.push(cavity_local);
-            Some(feature_id.to_owned())
+            Some(created_cavity)
         }
         CREATE_PIPE_ROUTE => {
             let p: CreatePipeRouteParams = serde_json::from_value(record.params.clone())
