@@ -1190,6 +1190,8 @@ pub(super) fn resolve_imported_drawing_sheet(
             datums,
             linetype,
             label_override: ann.label_override.clone(),
+            text_height_mm: None,
+            text_rotation_deg: None,
         });
     }
     // Preserve ordinary imported text notes (DXF TEXT/MTEXT and non-callout SVG <text>) so
@@ -1217,6 +1219,10 @@ pub(super) fn resolve_imported_drawing_sheet(
             datums: Vec::new(),
             linetype: LinetypeSemantic::Dimension,
             label_override: None,
+            text_height_mm: (note.height_mm.is_finite() && note.height_mm > 0.0)
+                .then_some(note.height_mm),
+            text_rotation_deg: (note.rotation_deg.is_finite() && note.rotation_deg.abs() > 1e-6)
+                .then_some(note.rotation_deg),
         });
     }
 

@@ -540,6 +540,7 @@ pub(super) fn render_dxf(unit: Unit, entities: &[DxfEntity]) -> String {
                 layer,
                 position,
                 height,
+                rotation_deg,
                 text,
             } => {
                 pair(0, "TEXT");
@@ -548,6 +549,9 @@ pub(super) fn render_dxf(unit: Unit, entities: &[DxfEntity]) -> String {
                 pair(20, &fmt_num(position[1]));
                 pair(30, "0.0");
                 pair(40, &fmt_num(*height));
+                if rotation_deg.is_finite() && rotation_deg.abs() > 1e-6 {
+                    pair(50, &fmt_num(*rotation_deg));
+                }
                 pair(1, &dxf_ascii_sanitize(text));
             }
         }

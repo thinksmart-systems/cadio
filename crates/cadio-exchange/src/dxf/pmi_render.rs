@@ -140,6 +140,7 @@ fn emit_datum_flag_dxf(datum: &ProjectedDatumFlag, text_h: f64, entities: &mut V
         layer: LAYER_GDT.to_owned(),
         position: [c[0] - text_h * 0.35, c[1] - text_h * 0.45],
         height: text_h,
+        rotation_deg: 0.0,
         text: datum.label.to_string(),
     });
 }
@@ -175,6 +176,7 @@ fn emit_fcf_box_dxf(fcf: &ProjectedFcfBox, text_h: f64, entities: &mut Vec<DxfEn
         layer: LAYER_GDT.to_owned(),
         position: [cur_x + th * 0.25, by + (h - th) * 0.5],
         height: th,
+        rotation_deg: 0.0,
         text: dxf_ascii_sanitize(&fcf.zone_label_ascii()),
     });
     cur_x += zone_w;
@@ -186,6 +188,7 @@ fn emit_fcf_box_dxf(fcf: &ProjectedFcfBox, text_h: f64, entities: &mut Vec<DxfEn
             layer: LAYER_GDT.to_owned(),
             position: [cur_x + th * 0.25, by + (h - th) * 0.5],
             height: th,
+            rotation_deg: 0.0,
             text: dxf_ascii_sanitize(&entry.label_ascii()),
         });
         cur_x += cell_w;

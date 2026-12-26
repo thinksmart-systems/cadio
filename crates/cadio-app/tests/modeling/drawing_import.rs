@@ -1211,3 +1211,113 @@ fn dxf_leader_renders_single_callout_without_duplicate_lines_or_fabricated_label
         "expected exactly 3 CALLOUT LINE entities in exported DXF, got {callout_lines}"
     );
 }
+
+#[test]
+fn svg_css_px_coordinates_respect_scaled_viewbox_and_dxf_text_preserves_height_and_rotation() {
+    let tmp = TempDirGuard::new("svg_px_and_dxf_text_fmt");
+    let mut session = Session::new();
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+
+    // 1. SVG with 2x scaled viewBox (200x100 mm over viewBox 0 0 100 50):
+    //    `10px` MUST equal `10` user units -> scaled by 2.0 to 20.0 mm (NOT 2.646 mm).
+    let svg_in = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 100 50">
+  <g data-layer="PX_TEST">
+    <line x1="0" y1="10" x2="10px" y2="10" />
+    <line x1="0" y1="20" x2="10" y2="20" />
+  </g>
+</svg>"#;
+    let svg_path = tmp.path("px_viewbox.svg");
+    std::fs::write(&svg_path, svg_in).unwrap();
+    registry
+        .call(
+            "doc.import_drawing",
+            json!({ "path": svg_path.display().to_string(), "sheet_name": "px_sheet" }),
+            &mut session,
+            &ui,
+        )
+        .expect("import SVG px viewBox");
+    let px_sheet = session.drawing_sheet("px_sheet").expect("px_sheet");
+    let px_ents = &px_sheet.imported.as_ref().expect("imported").entities;
+    assert_eq!(px_ents.len(), 2);
+    let (end_px, end_bare) = match (&px_ents[0].curve, &px_ents[1].curve) {
+        (
+            cadio_model::ImportedCurve2D::Line { end: a, .. },
+            cadio_model::ImportedCurve2D::Line { end: b, .. },
+        ) => (*a, *b),
+        other => panic!("expected two lines, got {other:?}"),
+    };
+    assert!(
+        (end_px[0] - 20.0).abs() < 1e-6 && (end_bare[0] - 20.0).abs() < 1e-6,
+        "10px must match bare 10 user units under 2x viewBox (20 mm), got px={end_px:?} bare={end_bare:?}"
+    );
+
+    // 2. Tall rotated DXF TEXT (height=12.0 mm, rotation=45.0 deg) preserves height & rotation
+    //    across SVG, PDF, and DXF export.
+    let dxf_in = concat!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+        "0\nSECTION\n2\nENTITIES\n",
+        "0\nLINE\n8\nOUTLINE\n10\n0.0\n20\n0.0\n11\n80.0\n21\n0.0\n",
+        "0\nTEXT\n8\nNOTES\n10\n20.0\n20\n30.0\n40\n12.0\n50\n45.0\n1\nROTATED NOTE\n",
+        "0\nENDSEC\n0\nEOF\n",
+    );
+    let dxf_path = tmp.path("tall_rot_text.dxf");
+    std::fs::write(&dxf_path, dxf_in).unwrap();
+    registry
+        .call(
+            "doc.import_drawing",
+            json!({ "path": dxf_path.display().to_string(), "sheet_name": "rot_sheet" }),
+            &mut session,
+            &ui,
+        )
+        .expect("import tall rotated DXF text");
+
+    let svg_out = tmp.path("rot_sheet.svg");
+    let pdf_out = tmp.path("rot_sheet.pdf");
+    let dxf_out = tmp.path("rot_sheet.dxf");
+    for out_path in [&svg_out, &pdf_out, &dxf_out] {
+        registry
+            .call(
+                "doc.export_drawing_sheet",
+                json!({ "sheet": "rot_sheet", "path": out_path.display().to_string() }),
+                &mut session,
+                &ui,
+            )
+            .expect("export rot_sheet");
+    }
+
+    let svg_text = std::fs::read_to_string(&svg_out).unwrap();
+    assert!(
+        svg_text.contains("ROTATED NOTE")
+            && svg_text.contains("font-size=\"12\"")
+            && svg_text.contains("rotate(-45 "),
+        "exported SVG must preserve tall font-size=12 and rotate(-45): {svg_text}"
+    );
+
+    let pdf_bytes = std::fs::read(&pdf_out).unwrap();
+    let pdf_str = String::from_utf8_lossy(&pdf_bytes);
+    assert!(
+        pdf_str.contains("(ROTATED NOTE)") && pdf_str.contains(" Tm (ROTATED NOTE)"),
+        "exported PDF must emit rotated Tm text matrix for ROTATED NOTE"
+    );
+
+    let dxf_text = std::fs::read_to_string(&dxf_out).unwrap();
+    let parsed = cadio_exchange::read_dxf_str(&dxf_text).expect("re-parse exported DXF");
+    let text_ent = parsed
+        .entities
+        .iter()
+        .find_map(|e| match e {
+            cadio_exchange::DxfEntity::Text {
+                height,
+                rotation_deg,
+                text,
+                ..
+            } if text == "ROTATED NOTE" => Some((*height, *rotation_deg)),
+            _ => None,
+        })
+        .expect("ROTATED NOTE TEXT entity in exported DXF");
+    assert!(
+        (text_ent.0 - 12.0).abs() < 1e-4 && (text_ent.1 - 45.0).abs() < 1e-4,
+        "exported DXF TEXT must preserve height=12.0 and rotation=45.0, got {text_ent:?}"
+    );
+}

@@ -485,6 +485,10 @@ pub struct ResolvedAnnotation {
     pub linetype: LinetypeSemantic,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_height_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_rotation_deg: Option<f64>,
 }
 
 /// One view placed on a resolved sheet.
@@ -1000,6 +1004,8 @@ pub(super) fn place_drafts(
                 datums: placed_datums,
                 linetype,
                 label_override: draft.label_overrides[index].clone(),
+                text_height_mm: None,
+                text_rotation_deg: None,
             });
         }
 

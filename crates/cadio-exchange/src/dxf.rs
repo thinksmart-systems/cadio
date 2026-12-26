@@ -146,6 +146,7 @@ pub enum DxfEntity {
         layer: String,
         position: [f64; 2],
         height: f64,
+        rotation_deg: f64,
         text: String,
     },
 }

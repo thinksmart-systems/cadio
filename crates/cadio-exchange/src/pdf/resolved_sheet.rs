@@ -335,20 +335,48 @@ fn emit_pdf_resolved_annotation(
         } => {
             let a = map(*anchor_mm);
             let k = map(*knee_mm);
-            let _ = writeln!(
-                ops.dimensions,
-                "{} {} m {} {} l S",
-                fmt_pt(a[0]),
-                fmt_pt(a[1]),
-                fmt_pt(k[0]),
-                fmt_pt(k[1])
-            );
-            emit_resolved_label_pdf(
-                &mut ops.labels,
-                [k[0] + text_h * 0.5, k[1] + text_h * 0.4],
-                text_h,
-                text,
-            );
+            let has_stem = (knee_mm[0] - anchor_mm[0]).hypot(knee_mm[1] - anchor_mm[1]) > 1e-9;
+            if has_stem {
+                let _ = writeln!(
+                    ops.dimensions,
+                    "{} {} m {} {} l S",
+                    fmt_pt(a[0]),
+                    fmt_pt(a[1]),
+                    fmt_pt(k[0]),
+                    fmt_pt(k[1])
+                );
+            }
+            let note_h = annotation
+                .text_height_mm
+                .filter(|h| h.is_finite() && *h > 0.0)
+                .map(|h| h * scale)
+                .unwrap_or(text_h);
+            let pos = if has_stem {
+                [k[0] + note_h * 0.5, k[1] + note_h * 0.4]
+            } else {
+                k
+            };
+            if let Some(rot_deg) = annotation
+                .text_rotation_deg
+                .filter(|r| r.is_finite() && r.abs() > 1e-6)
+                && !text.trim().is_empty()
+            {
+                let (sin_r, cos_r) = rot_deg.to_radians().sin_cos();
+                let _ = writeln!(
+                    ops.labels,
+                    "BT /F1 {} Tf {} {} {} {} {} {} Tm ({}) Tj ET",
+                    fmt_pt(note_h),
+                    fmt_pt(cos_r),
+                    fmt_pt(sin_r),
+                    fmt_pt(-sin_r),
+                    fmt_pt(cos_r),
+                    fmt_pt(pos[0]),
+                    fmt_pt(pos[1]),
+                    encode_pdf_winansi(text)
+                );
+            } else {
+                emit_resolved_label_pdf(&mut ops.labels, pos, note_h, text);
+            }
         }
         AnnotationGeometry::BomBalloon {
             anchor_mm,

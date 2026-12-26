@@ -1101,7 +1101,7 @@ fn parse_view_box(raw: &str, line: usize) -> Result<[f64; 4], DrawingImportError
 
 fn parse_coord(
     raw: Option<&String>,
-    user_to_mm: f64,
+    _user_to_mm: f64,
     default: f64,
     line: usize,
 ) -> Result<f64, DrawingImportError> {
@@ -1114,8 +1114,11 @@ fn parse_coord(
     {
         return Ok(v);
     }
+    // Per W3C SVG 1.1 Section 7.10, CSS length units on coordinate attributes convert directly
+    // into local user units (`1px = 1 user unit`, `1mm = 96/25.4 user units`) so the enclosing
+    // `viewBox` and `transform` scale them exactly once.
     let mm = parse_css_len_mm(trimmed, line)?;
-    Ok(mm / user_to_mm.max(1e-12))
+    Ok(mm / MM_PER_PX)
 }
 
 fn parse_points(raw: &str, line: usize) -> Result<Vec<[f64; 2]>, DrawingImportError> {
