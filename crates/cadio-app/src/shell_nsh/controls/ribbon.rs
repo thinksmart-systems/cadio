@@ -759,8 +759,9 @@ pub(super) fn menu_overlay(w: Window) -> impl IntoElement {
                 &boolean_popover,
             ),
         };
+        let focus_export = menu == RibbonMenu::Export && w.read(Workbench::focus_mode);
+        let menu_w = if focus_export { 184.0_f32 } else { 168.0_f32 };
         let (x, y) = w.read(|s| {
-            let menu_w = 168.0_f32;
             let focus = s.focus_mode();
             if menu == RibbonMenu::Export && focus {
                 if let Some(h) = s.handles.get("appbar:topbar_export") {
@@ -789,6 +790,89 @@ pub(super) fn menu_overlay(w: Window) -> impl IntoElement {
                 )
             }
         });
+        let mut container = col()
+            .absolute()
+            .left(px(x.max(0.)))
+            .top(px(y))
+            .w(px(menu_w))
+            .p(px(3.))
+            .rounded(px(t.radius_card))
+            .border_1()
+            .border_color(crate::theme::nsh::border)
+            .bg(crate::theme::nsh::card);
+        if focus_export {
+            let drawing_open = w.read(|s| s.drawing().is_open());
+            let drawing_parts = use_button_parts(ButtonPartsConfig::new(
+                "cadio.focus:export:drawing",
+                "2D Drawing",
+                move || {
+                    w.workbench_event(|s| {
+                        s.ribbon_menu = None;
+                        Ok(())
+                    });
+                    w.run("ui.drawing_view", json!({}))
+                },
+            ));
+            let drawing_row = named(
+                w,
+                "focus:export:drawing".into(),
+                Some("ui.drawing_view".into()),
+                Some(json!({})),
+                drawing_parts.bind_trigger(
+                    row()
+                        .w_full()
+                        .h(px(27.))
+                        .px(px(6.))
+                        .gap(px(6.))
+                        .cursor(Cursor::Pointer)
+                        .bg(move || {
+                            if drawing_open {
+                                crate::theme::nsh::accent_soft()
+                            } else {
+                                AdaptiveColor::TRANSPARENT
+                            }
+                        })
+                        .hover(move |v| {
+                            v.bg(move || {
+                                if drawing_open {
+                                    crate::theme::nsh::accent_soft()
+                                } else {
+                                    crate::theme::nsh::secondary()
+                                }
+                            })
+                        })
+                        .active(|v| v.bg(crate::theme::nsh::pressed))
+                        .child(glyph(&t, CadioIcon::Drawing, drawing_open, 16.))
+                        .child(
+                            text("2D Drawing")
+                                .flex_1()
+                                .text_size(px(t.text_caption))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || {
+                                    if drawing_open {
+                                        crate::theme::nsh::accent_ink()
+                                    } else {
+                                        crate::theme::nsh::foreground()
+                                    }
+                                }),
+                        )
+                        .child(text("↗").text_size(px(t.text_caption)).text_color(move || {
+                            if drawing_open {
+                                crate::theme::nsh::accent_ink()
+                            } else {
+                                crate::theme::nsh::muted_foreground()
+                            }
+                        })),
+                ),
+            );
+            container = container.child(drawing_row).child(
+                view()
+                    .w_full()
+                    .h(px(1.))
+                    .my(px(3.))
+                    .bg(crate::theme::nsh::border),
+            );
+        }
         let card = popover.bind_content(
             list.iter()
                 .filter_map(|&id| {
@@ -802,19 +886,7 @@ pub(super) fn menu_overlay(w: Window) -> impl IntoElement {
                         Tier::Menu,
                     )
                 })
-                .fold(
-                    col()
-                        .absolute()
-                        .left(px(x.max(0.)))
-                        .top(px(y))
-                        .w(px(168.))
-                        .p(px(3.))
-                        .rounded(px(t.radius_card))
-                        .border_1()
-                        .border_color(crate::theme::nsh::border)
-                        .bg(crate::theme::nsh::card),
-                    View::child,
-                ),
+                .fold(container, View::child),
         );
         view()
             .absolute()

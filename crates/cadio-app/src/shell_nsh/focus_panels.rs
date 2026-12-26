@@ -12,25 +12,21 @@ use serde_json::json;
 
 use super::controls::{Window, named, pane};
 use super::focus::focus_icon;
+use super::focus_panels_tabs::{
+    collect_history, history_agent_body, history_diff_body, history_step_row, history_tab_strip,
+    parts_bom_body, parts_check_body, parts_tab_strip,
+};
 use super::focus_parts_actions::{
     FocusPartRow, part_row_view, row_actions_backdrop, row_actions_popover,
 };
-use super::state::Workbench;
+use super::state::{FocusHistoryTab, FocusPartsTab, Workbench};
 
 /// Floating `Parts` and `History` card width in Focus mode (points).
-pub(super) const PANEL_WIDTH: f32 = 260.0;
+pub(super) const PANEL_WIDTH: f32 = 280.0;
+/// Expanded width for `History` when showing `Diff` or `Agent` tabs (points).
+const HISTORY_WIDE_WIDTH: f32 = 330.0;
 
-#[derive(Clone, Debug, PartialEq)]
-struct FocusHistoryStep {
-    raw_idx: usize,
-    id: String,
-    title: String,
-    selected: bool,
-    rolled_back: bool,
-    is_head: bool,
-}
-
-fn clean_name(raw: &str, fallback_id: &str) -> String {
+pub(super) fn clean_name(raw: &str, fallback_id: &str) -> String {
     let base = raw
         .split(" difference ")
         .next()
@@ -205,33 +201,6 @@ fn collect_parts(wb: &Workbench) -> (Vec<FocusPartRow>, Option<String>) {
     (rows, isolated)
 }
 
-fn collect_history(wb: &Workbench) -> (usize, usize, Vec<FocusHistoryStep>) {
-    let doc = wb.session();
-    let rollback = doc.rollback();
-    let total = doc.features().len();
-    let picked = doc.view().selection().picks();
-    let steps = doc
-        .features()
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| !(f.suppressed && f.id.contains("__")))
-        .map(|(raw_idx, f)| {
-            let selected = picked
-                .iter()
-                .any(|pick| pick.entity == cadio_viewer::EntityId::new(&f.id));
-            FocusHistoryStep {
-                raw_idx,
-                id: f.id.clone(),
-                title: clean_name(&f.name, &f.id),
-                selected,
-                rolled_back: raw_idx >= rollback,
-                is_head: raw_idx + 1 == rollback,
-            }
-        })
-        .collect();
-    (rollback, total, steps)
-}
-
 fn top_bar_toggle(
     w: Window,
     name: &'static str,
@@ -360,11 +329,18 @@ pub(super) fn parts_card(w: Window) -> View {
         move |next| {
             if !next {
                 active_menu_id.set(None);
+                w.workbench_event(|s| {
+                    if s.workspace.focus_parts {
+                        s.workspace_action("focus:parts:close");
+                    }
+                    Ok(())
+                });
+            } else {
+                w.workbench_event(|s| {
+                    s.workspace.focus_parts = true;
+                    Ok(())
+                });
             }
-            w.workbench_event(|s| {
-                s.workspace.focus_parts = next;
-                Ok(())
-            });
         },
     ));
     let actions_popover = use_popover_parts(PopoverPartsConfig::new(
@@ -398,14 +374,21 @@ pub(super) fn parts_card(w: Window) -> View {
             (rows, isolated, max_h, vp.width.round())
         })
     });
+    let active_tab = computed(move || {
+        w.changed.get();
+        w.read(Workbench::focus_parts_tab)
+    });
+    let max_h = computed(move || snapshot.get().2);
     effect(move || {
         w.changed.get();
+        let tab = active_tab.get();
         let q = filter_query.get().trim().to_ascii_lowercase();
         let (rows, _, _, _) = snapshot.get();
         let Some(target_id) = active_menu_id.get_untracked() else {
             return;
         };
-        let blocked = w.read(super::focus_parts_actions::conflicting_parts_overlay_open);
+        let blocked = tab != FocusPartsTab::Parts
+            || w.read(super::focus_parts_actions::conflicting_parts_overlay_open);
         let visible = rows
             .iter()
             .any(|r| r.id == target_id && part_matches_query(r, &q));
@@ -438,16 +421,26 @@ pub(super) fn parts_card(w: Window) -> View {
                 .items_center()
                 .gap(px(6.))
                 .child(
-                    text(move || {
-                        let (rows, _, _, _) = snapshot.get();
-                        let q = filter_query.get().trim().to_ascii_lowercase();
-                        let total = rows.len();
-                        let matched = if q.is_empty() {
-                            total
-                        } else {
-                            rows.iter().filter(|r| part_matches_query(r, &q)).count()
-                        };
-                        format_parts_count(matched, total, !q.is_empty())
+                    text(move || match active_tab.get() {
+                        FocusPartsTab::Parts => {
+                            let (rows, _, _, _) = snapshot.get();
+                            let q = filter_query.get().trim().to_ascii_lowercase();
+                            let total = rows.len();
+                            let matched = if q.is_empty() {
+                                total
+                            } else {
+                                rows.iter().filter(|r| part_matches_query(r, &q)).count()
+                            };
+                            format_parts_count(matched, total, !q.is_empty())
+                        }
+                        FocusPartsTab::Bom => {
+                            w.command_context.get();
+                            w.read(|s| format!("{}", s.session().bom().len()))
+                        }
+                        FocusPartsTab::Check => {
+                            let (rows, _, _, _) = snapshot.get();
+                            format!("{}", rows.len())
+                        }
                     })
                     .test_id("focus:parts:count")
                     .font_family("monospace")
@@ -458,119 +451,71 @@ pub(super) fn parts_card(w: Window) -> View {
                 .child(close_btn),
         );
 
-    let filter_change = search_input.clone();
-    let filter_bar = view()
-        .w_full()
-        .border_b(px(1.))
-        .border_color(crate::theme::nsh::border)
-        .child(
-            search_input
-                .bind_input(
-                    input()
-                        .test_id("focus:parts:filter")
-                        .value(move || filter_query.get())
-                        .placeholder("Filter parts…")
-                        .w_full()
-                        .h(px(26.))
-                        .px(px(10.))
-                        .bg(crate::theme::nsh::card)
-                        .text_color(crate::theme::nsh::foreground),
-                )
-                .on_change(move |v: &str| {
-                    let _ = filter_change.set_value(v);
-                }),
-        );
+    let tabs = dynamic(move || {
+        parts_tab_strip(w, active_tab.get(), move |next| {
+            if next != FocusPartsTab::Parts {
+                let _ = active_menu_id.try_set(None);
+            }
+        })
+    });
 
-    let list_body = scroll()
-        .max_h(move || px((snapshot.get().2 - 68.0).max(160.0)))
-        .min_h(px(0.))
-        .child(dynamic(move || {
-            let (rows, isolated, _, _) = snapshot.get();
-            let q = filter_query.get().trim().to_ascii_lowercase();
-            let mut list = view().flex().flex_col();
-
-            if isolated.is_some() {
-                let show_all_parts = use_button_parts(ButtonPartsConfig::new(
-                    "cadio.focus:parts:unisolate",
-                    "Show All",
-                    move || w.run("ui.unisolate", json!({})),
-                ));
-                let show_all_btn = named(
-                    w,
-                    "focus:parts:unisolate".into(),
-                    Some("ui.unisolate".into()),
-                    Some(json!({})),
-                    show_all_parts.bind_trigger(
-                        view()
-                            .px(px(6.))
-                            .py(px(2.))
-                            .cursor(Cursor::Pointer)
-                            .hover(|v| v.bg(crate::theme::nsh::secondary))
-                            .child(
-                                text("Show All")
-                                    .text_size(px(t.text_micro))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(crate::theme::nsh::accent_ink),
-                            ),
-                    ),
-                );
-                list = list.child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .px(px(10.))
-                        .h(px(24.))
-                        .bg(crate::theme::nsh::accent_soft)
-                        .border_b(px(1.))
-                        .border_color(crate::theme::nsh::border)
-                        .child(
-                            text("Isolated")
-                                .text_size(px(t.text_micro))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(crate::theme::nsh::accent_ink),
+    let tab_body = dynamic(move || match active_tab.get() {
+        FocusPartsTab::Parts => {
+            let filter_change = search_input.clone();
+            let filter_bar = view()
+                .w_full()
+                .border_b(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .child(
+                    search_input
+                        .bind_input(
+                            input()
+                                .test_id("focus:parts:filter")
+                                .value(move || filter_query.get())
+                                .placeholder("Filter parts…")
+                                .w_full()
+                                .h(px(26.))
+                                .px(px(10.))
+                                .bg(crate::theme::nsh::card)
+                                .text_color(crate::theme::nsh::foreground),
                         )
-                        .child(show_all_btn),
+                        .on_change(move |v: &str| {
+                            let _ = filter_change.set_value(v);
+                        }),
                 );
-            }
+            let list_body = scroll()
+                .max_h(move || px((snapshot.get().2 - 96.0).max(160.0)))
+                .min_h(px(0.))
+                .child(dynamic(move || {
+                    let (rows, isolated, _, _) = snapshot.get();
+                    let q = filter_query.get().trim().to_ascii_lowercase();
+                    let mut list = view().flex().flex_col();
 
-            let filtered: Vec<FocusPartRow> = rows
-                .into_iter()
-                .filter(|r| part_matches_query(r, &q))
-                .collect();
-
-            if filtered.is_empty() {
-                let empty_msg = if q.is_empty() {
-                    "No parts in this document."
-                } else {
-                    "No matching parts."
-                };
-                return list.child(
-                    view().px(px(12.)).py(px(10.)).child(
-                        text(empty_msg)
-                            .text_size(px(t.text_caption))
-                            .text_color(crate::theme::nsh::dim),
-                    ),
-                );
-            }
-
-            let mut group_counts: BTreeMap<String, usize> = BTreeMap::new();
-            for r in &filtered {
-                if let Some(g) = &r.group_key {
-                    *group_counts.entry(g.clone()).or_insert(0) += 1;
-                }
-            }
-
-            let mut current_group: Option<String> = None;
-            for r in filtered {
-                let grouped = r
-                    .group_key
-                    .as_ref()
-                    .is_some_and(|g| group_counts.get(g).copied().unwrap_or(0) > 1);
-                if grouped && current_group.as_deref() != r.group_key.as_deref() {
-                    if let Some(g) = &r.group_key {
-                        let count = group_counts.get(g).copied().unwrap_or(1);
+                    if isolated.is_some() {
+                        let show_all_parts = use_button_parts(ButtonPartsConfig::new(
+                            "cadio.focus:parts:unisolate",
+                            "Show All",
+                            move || w.run("ui.unisolate", json!({})),
+                        ));
+                        let show_all_btn = named(
+                            w,
+                            "focus:parts:unisolate".into(),
+                            Some("ui.unisolate".into()),
+                            Some(json!({})),
+                            show_all_parts.bind_trigger(
+                                view()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .cursor(Cursor::Pointer)
+                                    .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                    .child(
+                                        text("Show All")
+                                            .text_size(px(t.text_micro))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(crate::theme::nsh::accent_ink),
+                                    ),
+                            ),
+                        );
                         list = list.child(
                             view()
                                 .flex()
@@ -578,35 +523,103 @@ pub(super) fn parts_card(w: Window) -> View {
                                 .items_center()
                                 .justify_between()
                                 .px(px(10.))
-                                .h(px(22.))
-                                .bg(crate::theme::nsh::muted)
+                                .h(px(24.))
+                                .bg(crate::theme::nsh::accent_soft)
                                 .border_b(px(1.))
                                 .border_color(crate::theme::nsh::border)
                                 .child(
-                                    text(g.clone())
-                                        .truncate()
-                                        .min_w_0()
+                                    text("Isolated")
                                         .text_size(px(t.text_micro))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(crate::theme::nsh::muted_foreground),
+                                        .text_color(crate::theme::nsh::accent_ink),
                                 )
-                                .child(
-                                    text(format!("×{count}"))
-                                        .font_family("monospace")
-                                        .tabular_nums()
-                                        .text_size(px(t.text_micro))
-                                        .text_color(crate::theme::nsh::muted_foreground),
-                                ),
+                                .child(show_all_btn),
                         );
                     }
-                    current_group = r.group_key.clone();
-                } else if !grouped {
-                    current_group = None;
-                }
-                list = list.child(part_row_view(w, r, grouped, active_menu_id));
-            }
-            list
-        }));
+
+                    let filtered: Vec<FocusPartRow> = rows
+                        .into_iter()
+                        .filter(|r| part_matches_query(r, &q))
+                        .collect();
+
+                    if filtered.is_empty() {
+                        let empty_msg = if q.is_empty() {
+                            "No parts in this document."
+                        } else {
+                            "No matching parts."
+                        };
+                        return list.child(
+                            view().px(px(12.)).py(px(10.)).child(
+                                text(empty_msg)
+                                    .text_size(px(t.text_caption))
+                                    .text_color(crate::theme::nsh::dim),
+                            ),
+                        );
+                    }
+
+                    let mut group_counts: BTreeMap<String, usize> = BTreeMap::new();
+                    for r in &filtered {
+                        if let Some(g) = &r.group_key {
+                            *group_counts.entry(g.clone()).or_insert(0) += 1;
+                        }
+                    }
+
+                    let mut current_group: Option<String> = None;
+                    for r in filtered {
+                        let grouped = r
+                            .group_key
+                            .as_ref()
+                            .is_some_and(|g| group_counts.get(g).copied().unwrap_or(0) > 1);
+                        if grouped && current_group.as_deref() != r.group_key.as_deref() {
+                            if let Some(g) = &r.group_key {
+                                let count = group_counts.get(g).copied().unwrap_or(1);
+                                list = list.child(
+                                    view()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .px(px(10.))
+                                        .h(px(22.))
+                                        .bg(crate::theme::nsh::muted)
+                                        .border_b(px(1.))
+                                        .border_color(crate::theme::nsh::border)
+                                        .child(
+                                            text(g.clone())
+                                                .truncate()
+                                                .min_w_0()
+                                                .text_size(px(t.text_micro))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(crate::theme::nsh::muted_foreground),
+                                        )
+                                        .child(
+                                            text(format!("×{count}"))
+                                                .font_family("monospace")
+                                                .tabular_nums()
+                                                .text_size(px(t.text_micro))
+                                                .text_color(crate::theme::nsh::muted_foreground),
+                                        ),
+                                );
+                            }
+                            current_group = r.group_key.clone();
+                        } else if !grouped {
+                            current_group = None;
+                        }
+                        list = list.child(part_row_view(w, r, grouped, active_menu_id));
+                    }
+                    list
+                }));
+            view()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .child(filter_bar)
+                .child(list_body)
+        }
+        FocusPartsTab::Bom => parts_bom_body(w, max_h),
+        FocusPartsTab::Check => parts_check_body(w, max_h),
+    });
 
     let card = popover.bind_content(pane(
         w,
@@ -619,8 +632,8 @@ pub(super) fn parts_card(w: Window) -> View {
             .border(px(1.))
             .border_color(crate::theme::nsh::border)
             .child(header)
-            .child(filter_bar)
-            .child(list_body),
+            .child(tabs)
+            .child(tab_body),
     ));
 
     let backdrop = row_actions_backdrop(w, actions_popover.clone(), active_menu_id);
@@ -647,17 +660,26 @@ pub(super) fn parts_card(w: Window) -> View {
         .child(actions_menu)
 }
 
-/// Top-right floating `260px` Swiss `History` card in Focus mode.
+/// Top-right floating Swiss `History` card in Focus mode (`Timeline | Diff | Agent`).
 pub(super) fn history_card(w: Window) -> View {
     let popover = use_popover_parts(PopoverPartsConfig::new(
         "cadio.focus:history_card",
         "History",
         move || w.read(Workbench::focus_history_open),
         move |next| {
-            w.workbench_event(|s| {
-                s.workspace.focus_history = next;
-                Ok(())
-            });
+            if !next {
+                w.workbench_event(|s| {
+                    if s.workspace.focus_history {
+                        s.workspace_action("focus:history:close");
+                    }
+                    Ok(())
+                });
+            } else {
+                w.workbench_event(|s| {
+                    s.workspace.focus_history = true;
+                    Ok(())
+                });
+            }
         },
     ));
     let snapshot = computed(move || {
@@ -668,6 +690,11 @@ pub(super) fn history_card(w: Window) -> View {
             (rollback, total, steps, max_h)
         })
     });
+    let active_tab = computed(move || {
+        w.changed.get();
+        w.read(Workbench::focus_history_tab)
+    });
+    let max_h = computed(move || snapshot.get().3);
     let t = w.colors();
     let close_btn = card_close_button(w, "focus:history:close", "Close history");
     let header = view()
@@ -693,9 +720,31 @@ pub(super) fn history_card(w: Window) -> View {
                 .items_center()
                 .gap(px(6.))
                 .child(
-                    text(move || {
-                        let (rb, total, _, _) = snapshot.get();
-                        format!("{rb}/{total}")
+                    text(move || match active_tab.get() {
+                        FocusHistoryTab::Timeline => {
+                            let (rb, total, _, _) = snapshot.get();
+                            format!("{rb}/{total}")
+                        }
+                        FocusHistoryTab::Diff => {
+                            w.changed.get();
+                            w.read(|s| {
+                                if s.review().pending.is_some() {
+                                    "Pending".into()
+                                } else {
+                                    "Compare".into()
+                                }
+                            })
+                        }
+                        FocusHistoryTab::Agent => {
+                            w.changed.get();
+                            w.read(|s| {
+                                if s.agent.listening {
+                                    "Connected".into()
+                                } else {
+                                    "Offline".into()
+                                }
+                            })
+                        }
                     })
                     .font_family("monospace")
                     .tabular_nums()
@@ -705,109 +754,117 @@ pub(super) fn history_card(w: Window) -> View {
                 .child(close_btn),
         );
 
-    let list_body = scroll()
-        .max_h(move || px((snapshot.get().3 - 40.0).max(160.0)))
-        .min_h(px(0.))
-        .child(dynamic(move || {
-            let (rollback, total, steps, _) = snapshot.get();
-            let mut list = view().flex().flex_col();
-            if steps.is_empty() {
-                return list.child(
-                    view().px(px(12.)).py(px(10.)).child(
-                        text("No feature history yet.")
-                            .text_size(px(t.text_caption))
-                            .text_color(crate::theme::nsh::dim),
-                    ),
-                );
-            }
+    let tabs = dynamic(move || history_tab_strip(w, active_tab.get()));
 
-            let transport_btn =
-                |name: &'static str, label: &'static str, target: usize, enabled: bool| {
-                    let params = json!({"index": target});
-                    let run_params = params.clone();
-                    let parts = use_button_parts(
-                        ButtonPartsConfig::new(format!("cadio.{name}"), label, move || {
-                            if !enabled {
-                                return Err("at boundary".into());
-                            }
-                            w.run("doc.rollback", run_params.clone())
-                        })
-                        .disabled_fn(move || !enabled),
-                    );
-                    named(
-                        w,
-                        name.into(),
-                        Some("doc.rollback".into()),
-                        Some(params),
-                        parts.bind_trigger(
-                            view()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_center()
-                                .flex_1()
-                                .h(px(24.))
-                                .opacity(if enabled { 1.0_f32 } else { 0.45_f32 })
-                                .cursor(if enabled {
-                                    Cursor::Pointer
-                                } else {
-                                    Cursor::Default
-                                })
-                                .hover(move |v| {
-                                    if enabled {
-                                        v.bg(crate::theme::nsh::secondary)
-                                    } else {
-                                        v
+    let tab_body = dynamic(move || match active_tab.get() {
+        FocusHistoryTab::Timeline => view().flex().flex_col().w_full().min_w_0().child(
+            scroll()
+                .max_h(move || px((snapshot.get().3 - 68.0).max(160.0)))
+                .min_h(px(0.))
+                .child(dynamic(move || {
+                    let (rollback, total, steps, _) = snapshot.get();
+                    let mut list = view().flex().flex_col();
+                    if steps.is_empty() {
+                        return list.child(
+                            view().px(px(12.)).py(px(10.)).child(
+                                text("No feature history yet.")
+                                    .text_size(px(t.text_caption))
+                                    .text_color(crate::theme::nsh::dim),
+                            ),
+                        );
+                    }
+
+                    let transport_btn =
+                        |name: &'static str, label: &'static str, target: usize, enabled: bool| {
+                            let params = json!({"index": target});
+                            let run_params = params.clone();
+                            let parts = use_button_parts(
+                                ButtonPartsConfig::new(format!("cadio.{name}"), label, move || {
+                                    if !enabled {
+                                        return Err("at boundary".into());
                                     }
+                                    w.run("doc.rollback", run_params.clone())
                                 })
-                                .child(
-                                    text(label)
-                                        .text_size(px(t.text_micro))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(crate::theme::nsh::dim),
+                                .disabled_fn(move || !enabled),
+                            );
+                            named(
+                                w,
+                                name.into(),
+                                Some("doc.rollback".into()),
+                                Some(params),
+                                parts.bind_trigger(
+                                    view()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_1()
+                                        .h(px(24.))
+                                        .opacity(if enabled { 1.0_f32 } else { 0.45_f32 })
+                                        .cursor(if enabled {
+                                            Cursor::Pointer
+                                        } else {
+                                            Cursor::Default
+                                        })
+                                        .hover(move |v| {
+                                            if enabled {
+                                                v.bg(crate::theme::nsh::secondary)
+                                            } else {
+                                                v
+                                            }
+                                        })
+                                        .child(
+                                            text(label)
+                                                .text_size(px(t.text_micro))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(crate::theme::nsh::dim),
+                                        ),
                                 ),
-                        ),
-                    )
-                };
+                            )
+                        };
 
-            let vdiv = || view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border);
-            list = list.child(
-                view()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .w_full()
-                    .h(px(24.))
-                    .bg(crate::theme::nsh::muted)
-                    .border_b(px(1.))
-                    .border_color(crate::theme::nsh::border)
-                    .child(transport_btn(
-                        "focus:history:start",
-                        "Start",
-                        0,
-                        rollback > 0,
-                    ))
-                    .child(vdiv())
-                    .child(transport_btn(
-                        "focus:history:step_back",
-                        "Step Back",
-                        rollback.saturating_sub(1),
-                        rollback > 0,
-                    ))
-                    .child(vdiv())
-                    .child(transport_btn(
-                        "focus:history:latest",
-                        "Latest",
-                        total,
-                        rollback < total,
-                    )),
-            );
+                    let vdiv = || view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border);
+                    list = list.child(
+                        view()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .w_full()
+                            .h(px(24.))
+                            .bg(crate::theme::nsh::muted)
+                            .border_b(px(1.))
+                            .border_color(crate::theme::nsh::border)
+                            .child(transport_btn(
+                                "focus:history:start",
+                                "Start",
+                                0,
+                                rollback > 0,
+                            ))
+                            .child(vdiv())
+                            .child(transport_btn(
+                                "focus:history:step_back",
+                                "Step Back",
+                                rollback.saturating_sub(1),
+                                rollback > 0,
+                            ))
+                            .child(vdiv())
+                            .child(transport_btn(
+                                "focus:history:latest",
+                                "Latest",
+                                total,
+                                rollback < total,
+                            )),
+                    );
 
-            for (display_idx, step) in steps.into_iter().enumerate() {
-                list = list.child(history_step_row(w, display_idx, step));
-            }
-            list
-        }));
+                    for (display_idx, step) in steps.into_iter().enumerate() {
+                        list = list.child(history_step_row(w, display_idx, step));
+                    }
+                    list
+                })),
+        ),
+        FocusHistoryTab::Diff => history_diff_body(w, max_h),
+        FocusHistoryTab::Agent => history_agent_body(w, max_h),
+    });
 
     let card = popover.bind_content(pane(
         w,
@@ -820,107 +877,23 @@ pub(super) fn history_card(w: Window) -> View {
             .border(px(1.))
             .border_color(crate::theme::nsh::border)
             .child(header)
-            .child(list_body),
+            .child(tabs)
+            .child(tab_body),
     ));
 
     view()
         .absolute()
         .right(px(12.))
         .top(px(10.))
-        .w(px(PANEL_WIDTH))
+        .w(move || {
+            px(match active_tab.get() {
+                FocusHistoryTab::Timeline => PANEL_WIDTH,
+                FocusHistoryTab::Diff | FocusHistoryTab::Agent => HISTORY_WIDE_WIDTH,
+            })
+        })
         .max_h(move || px(snapshot.get().3))
         .pointer_events(PointerEvents::Auto)
         .child(card)
-}
-
-fn history_step_row(w: Window, display_idx: usize, step: FocusHistoryStep) -> View {
-    let t = w.colors();
-    let FocusHistoryStep {
-        raw_idx,
-        title,
-        selected,
-        rolled_back,
-        is_head,
-        ..
-    } = step;
-    let target_rollback = raw_idx + 1;
-    let name = format!("focus:history:step:{raw_idx}");
-    let params = json!({"index": target_rollback});
-    let run_params = params.clone();
-    let parts = use_button_parts(ButtonPartsConfig::new(
-        format!("cadio.{name}"),
-        title.clone(),
-        move || w.run("doc.rollback", run_params.clone()),
-    ));
-    let active = is_head || (selected && !rolled_back);
-    let mut row = view()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.))
-        .w_full()
-        .h(px(26.))
-        .px(px(10.))
-        .border_l(px(2.))
-        .border_b(px(1.))
-        .border_color(crate::theme::nsh::border)
-        .cursor(Cursor::Pointer)
-        .opacity(if rolled_back { 0.48_f32 } else { 1.0_f32 })
-        .style_when(active, |v| {
-            v.border_l(px(2.))
-                .border_color(crate::theme::nsh::accent)
-                .bg(crate::theme::nsh::accent_soft)
-        })
-        .hover(move |v| {
-            if active {
-                v.bg(crate::theme::nsh::accent_soft)
-            } else {
-                v.bg(crate::theme::nsh::secondary)
-            }
-        })
-        .child(
-            text(format!("{:02}", display_idx + 1))
-                .font_family("monospace")
-                .tabular_nums()
-                .text_size(px(t.text_micro))
-                .text_color(crate::theme::nsh::muted_foreground),
-        )
-        .child(
-            text(title)
-                .truncate()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(t.text_caption))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(move || {
-                    if rolled_back {
-                        crate::theme::nsh::muted_foreground()
-                    } else if active {
-                        crate::theme::nsh::accent_ink()
-                    } else {
-                        crate::theme::nsh::foreground()
-                    }
-                }),
-        );
-    if rolled_back {
-        row = row.child(
-            text("Rolled back")
-                .font_family("monospace")
-                .text_size(px(t.text_micro))
-                .text_color(crate::theme::nsh::muted_foreground),
-        );
-    }
-    named(
-        w,
-        name,
-        Some("doc.rollback".into()),
-        Some(params),
-        parts.bind_trigger(row),
-    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

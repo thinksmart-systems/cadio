@@ -1,14 +1,19 @@
 //! Interactive, document-owned drawing sheets. The native SVG element draws the same vector
 //! geometry and annotations as the exchange writer, including hidden lines and projected detail.
-use super::controls::{Window, button, pane, ui};
+use super::controls::{Window, button, named, pane, ui};
+use super::focus::focus_icon;
 use crate::{
     drawing::DrawingViewState,
+    icons::FocusIcon,
     session::{SectionAxis, Session},
 };
 use cadio_exchange::svg::{svg_engineering_drawing_annotated, svg_resolved_sheet};
-use nsh_core::element::ImageSrc;
-
-use nsh_core::prelude::*;
+use nsh_core::{
+    PointerEvents,
+    element::{ImageSrc, input},
+    prelude::*,
+};
+use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -369,6 +374,555 @@ pub(super) fn tools(w: Window) -> View {
     });
     view().child(tools)
 }
+struct FocusBarBtn {
+    name: &'static str,
+    label: &'static str,
+    icon: Option<FocusIcon>,
+    cmd: &'static str,
+    params: Value,
+    active: bool,
+    emphasize: bool,
+}
+
+fn focus_bar_btn(w: Window, spec: FocusBarBtn) -> View {
+    let FocusBarBtn {
+        name,
+        label,
+        icon,
+        cmd,
+        params,
+        active,
+        emphasize,
+    } = spec;
+    let t = w.colors();
+    let run_params = params.clone();
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        format!("cadio.{name}"),
+        label,
+        move || w.run(cmd, run_params.clone()),
+    ));
+    let mut inner = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .h_full()
+        .px(px(9.))
+        .flex_shrink_0()
+        .cursor(Cursor::Pointer)
+        .bg(move || {
+            if active {
+                crate::theme::nsh::accent_soft()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(move |v| {
+            v.bg(move || {
+                if active {
+                    crate::theme::nsh::accent_soft()
+                } else {
+                    crate::theme::nsh::secondary()
+                }
+            })
+        });
+    if let Some(ic) = icon {
+        let ink = if active { t.accent_ink } else { t.dim };
+        inner = inner.child(focus_icon(ic, ink, 13.));
+    }
+    inner = inner.child(
+        text(label)
+            .text_size(px(t.text_caption))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(move || {
+                if active {
+                    crate::theme::nsh::accent_ink()
+                } else if emphasize {
+                    crate::theme::nsh::foreground()
+                } else {
+                    crate::theme::nsh::dim()
+                }
+            }),
+    );
+    named(
+        w,
+        name.to_owned(),
+        Some(cmd.to_owned()),
+        Some(params),
+        parts.bind_trigger(inner),
+    )
+}
+
+fn focus_drawing_bar(w: Window) -> View {
+    let t = w.colors();
+    let state = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            let d = &s.drawing().view;
+            (
+                d.include_section,
+                d.section_axis,
+                d.section_offset,
+                d.sheet().map(str::to_owned),
+                save_path(s.session()),
+                s.session().unit().as_str(),
+            )
+        })
+    });
+    let vdiv = || view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border);
+    view()
+        .absolute()
+        .top(px(10.))
+        .left(px(0.))
+        .right(px(0.))
+        .z_index(25)
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(4.))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(dynamic(move || {
+            let (section, axis, offset, sheet, path, unit) = state.get();
+            let mut bar = view()
+                .test_id("drawing:toolbar")
+                .flex()
+                .flex_row()
+                .items_center()
+                .h(px(26.))
+                .bg(crate::theme::nsh::card)
+                .border(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .pointer_events(PointerEvents::Auto);
+            if let Some(sheet_name) = &sheet {
+                bar = bar
+                    .child(
+                        text(sheet_name.clone())
+                            .max_w(px(120.))
+                            .truncate()
+                            .px(px(9.))
+                            .text_size(px(t.text_caption))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(crate::theme::nsh::foreground),
+                    )
+                    .child(vdiv());
+            }
+            bar = bar.child(focus_bar_btn(
+                w,
+                FocusBarBtn {
+                    name: "drawing:zoom_fit",
+                    label: "Fit",
+                    icon: Some(FocusIcon::ViewFit),
+                    cmd: "ui.drawing_view",
+                    params: json!({"reset": true}),
+                    active: false,
+                    emphasize: false,
+                },
+            ));
+            if sheet.is_none() {
+                bar = bar.child(vdiv()).child(focus_bar_btn(
+                    w,
+                    FocusBarBtn {
+                        name: "drawing:toggle_section",
+                        label: "Section",
+                        icon: Some(FocusIcon::SectionCutaway),
+                        cmd: "ui.drawing_view",
+                        params: json!({"include_section": !section}),
+                        active: section,
+                        emphasize: false,
+                    },
+                ));
+            }
+            bar = bar.child(vdiv());
+            if let Some(sheet_name) = &sheet {
+                if let Some(base_path) = path {
+                    for (idx, (name, label, ext)) in [
+                        ("drawing:export_sheet", "PDF", "pdf"),
+                        ("drawing:export_sheet_svg", "SVG", "svg"),
+                        ("drawing:export_sheet_dxf", "DXF", "dxf"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if idx > 0 {
+                            bar = bar.child(
+                                text("·")
+                                    .text_size(px(t.text_micro))
+                                    .text_color(crate::theme::nsh::muted_foreground),
+                            );
+                        }
+                        let out = std::path::Path::new(&base_path).with_extension(ext);
+                        bar = bar.child(focus_bar_btn(
+                            w,
+                            FocusBarBtn {
+                                name,
+                                label,
+                                icon: None,
+                                cmd: "doc.export_drawing_sheet",
+                                params: json!({"sheet": sheet_name, "path": out}),
+                                active: false,
+                                emphasize: false,
+                            },
+                        ));
+                    }
+                } else {
+                    bar = bar.child(pane(
+                        w,
+                        "drawing:export_sheet",
+                        view()
+                            .px(px(8.))
+                            .accessible(true)
+                            .role(AccessibilityRole::Button)
+                            .label("Save the document to export its sheet")
+                            .accessibility_state(AccessibilityState {
+                                disabled: true,
+                                ..Default::default()
+                            })
+                            .child(
+                                text("Save to export")
+                                    .text_size(px(t.text_micro))
+                                    .text_color(crate::theme::nsh::muted_foreground),
+                            ),
+                    ));
+                }
+            } else {
+                for (idx, (name, label, cmd, params)) in [
+                    (
+                        "drawing:export_pdf",
+                        "PDF",
+                        "doc.export_pdf",
+                        json!({"include_section": section}),
+                    ),
+                    (
+                        "drawing:export_svg",
+                        "SVG",
+                        "doc.export_svg",
+                        json!({"sheet": true}),
+                    ),
+                    (
+                        "drawing:export_dxf",
+                        "DXF",
+                        "doc.export_dxf",
+                        json!({"sheet": true}),
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if idx > 0 {
+                        bar = bar.child(
+                            text("·")
+                                .text_size(px(t.text_micro))
+                                .text_color(crate::theme::nsh::muted_foreground),
+                        );
+                    }
+                    bar = bar.child(focus_bar_btn(
+                        w,
+                        FocusBarBtn {
+                            name,
+                            label,
+                            icon: None,
+                            cmd,
+                            params,
+                            active: false,
+                            emphasize: false,
+                        },
+                    ));
+                }
+            }
+            bar = bar.child(vdiv()).child(focus_bar_btn(
+                w,
+                FocusBarBtn {
+                    name: "drawing:close",
+                    label: "Done",
+                    icon: None,
+                    cmd: "ui.drawing_view",
+                    params: json!({"open": false}),
+                    active: false,
+                    emphasize: true,
+                },
+            ));
+
+            let mut stack = view()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.))
+                .pointer_events(PointerEvents::BoxNone)
+                .child(pane(w, "drawing:toolbar", bar));
+
+            if section && sheet.is_none() {
+                let mut sub = view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(28.))
+                    .px(px(6.))
+                    .bg(crate::theme::nsh::card)
+                    .border(px(1.))
+                    .border_color(crate::theme::nsh::border)
+                    .pointer_events(PointerEvents::Auto);
+                for a in [SectionAxis::X, SectionAxis::Y, SectionAxis::Z] {
+                    let chosen = a == axis;
+                    let name = format!("drawing:axis:{}", a.as_str());
+                    let label = a.label();
+                    let params = json!({"section_axis": a});
+                    let run_params = params.clone();
+                    let parts = use_button_parts(ButtonPartsConfig::new(
+                        format!("cadio.{name}"),
+                        label,
+                        move || w.run("ui.drawing_view", run_params.clone()),
+                    ));
+                    sub = sub.child(named(
+                        w,
+                        name,
+                        Some("ui.drawing_view".into()),
+                        Some(params),
+                        parts.bind_trigger(
+                            view()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .h(px(20.))
+                                .px(px(7.))
+                                .cursor(Cursor::Pointer)
+                                .bg(move || {
+                                    if chosen {
+                                        crate::theme::nsh::accent_soft()
+                                    } else {
+                                        AdaptiveColor::TRANSPARENT
+                                    }
+                                })
+                                .hover(move |v| {
+                                    v.bg(move || {
+                                        if chosen {
+                                            crate::theme::nsh::accent_soft()
+                                        } else {
+                                            crate::theme::nsh::secondary()
+                                        }
+                                    })
+                                })
+                                .child(
+                                    text(label)
+                                        .text_size(px(t.text_micro))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || {
+                                            if chosen {
+                                                crate::theme::nsh::accent_ink()
+                                            } else {
+                                                crate::theme::nsh::dim()
+                                            }
+                                        }),
+                                ),
+                        ),
+                    ));
+                }
+                let base_offset = offset.unwrap_or(0.0);
+                let step_btn = |name: &'static str, label: &'static str, delta: f64| {
+                    let next = base_offset + delta;
+                    let params = json!({"section_offset": next});
+                    let run_params = params.clone();
+                    let parts = use_button_parts(ButtonPartsConfig::new(
+                        format!("cadio.{name}"),
+                        label,
+                        move || w.run("ui.drawing_view", run_params.clone()),
+                    ));
+                    named(
+                        w,
+                        name.to_owned(),
+                        Some("ui.drawing_view".into()),
+                        Some(params),
+                        parts.bind_trigger(
+                            view()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .w(px(18.))
+                                .h(px(20.))
+                                .cursor(Cursor::Pointer)
+                                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                .child(
+                                    text(label)
+                                        .text_size(px(t.text_micro))
+                                        .text_color(crate::theme::nsh::dim),
+                                ),
+                        ),
+                    )
+                };
+                let offset_str = offset.map(|v| format!("{v:.1}")).unwrap_or_default();
+                let close_parts = use_button_parts(ButtonPartsConfig::new(
+                    "cadio.drawing:section:close",
+                    "Hide section",
+                    move || w.run("ui.drawing_view", json!({"include_section": false})),
+                ));
+                let close_btn = named(
+                    w,
+                    "drawing:section:close".into(),
+                    Some("ui.drawing_view".into()),
+                    Some(json!({"include_section": false})),
+                    close_parts.bind_trigger(
+                        view()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .w(px(20.))
+                            .h(px(20.))
+                            .cursor(Cursor::Pointer)
+                            .hover(|v| v.bg(crate::theme::nsh::secondary))
+                            .child(focus_icon(FocusIcon::Close, t.dim, 12.)),
+                    ),
+                );
+                sub = sub
+                    .child(vdiv())
+                    .child(
+                        text("Offset")
+                            .text_size(px(t.text_micro))
+                            .text_color(crate::theme::nsh::muted_foreground),
+                    )
+                    .child(step_btn("drawing:section_offset_dec", "−", -2.0))
+                    .child(
+                        input()
+                            .test_id("drawing:section_offset")
+                            .value(offset_str)
+                            .placeholder("Centre")
+                            .w(px(52.))
+                            .h(px(20.))
+                            .px(px(4.))
+                            .font_family("monospace")
+                            .tabular_nums()
+                            .text_size(px(t.text_micro))
+                            .bg(crate::theme::nsh::muted)
+                            .text_color(crate::theme::nsh::foreground)
+                            .on_submit(move |raw: &str| {
+                                if let Ok(v) = raw.trim().parse::<f64>()
+                                    && v.is_finite()
+                                {
+                                    let _ = w.run("ui.drawing_view", json!({"section_offset": v}));
+                                }
+                            }),
+                    )
+                    .child(step_btn("drawing:section_offset_inc", "+", 2.0))
+                    .child(
+                        text(unit)
+                            .font_family("monospace")
+                            .text_size(px(t.text_micro))
+                            .text_color(crate::theme::nsh::muted_foreground),
+                    )
+                    .child(vdiv())
+                    .child(close_btn);
+                stack = stack.child(pane(w, "drawing:section_bar", sub));
+            }
+            stack
+        }))
+}
+
+fn focus_drawing_zoom_stack(w: Window) -> View {
+    let t = w.colors();
+    let zoom_val = computed(move || {
+        w.changed.get();
+        w.read(|s| s.drawing().view.zoom)
+    });
+    let zoom_in_parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.drawing:zoom_in",
+        "Zoom in",
+        move || {
+            let z = w.read(|s| s.drawing().view.zoom);
+            w.run("ui.drawing_view", json!({"zoom": (z * 1.25).min(8.0)}))
+        },
+    ));
+    let zoom_out_parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.drawing:zoom_out",
+        "Zoom out",
+        move || {
+            let z = w.read(|s| s.drawing().view.zoom);
+            w.run("ui.drawing_view", json!({"zoom": (z / 1.25).max(0.25)}))
+        },
+    ));
+    let reset_parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.drawing:zoom_reset",
+        "Reset zoom",
+        move || w.run("ui.drawing_view", json!({"reset": true})),
+    ));
+    let hdiv = || view().w_full().h(px(1.)).bg(crate::theme::nsh::border);
+    let stack = view()
+        .absolute()
+        .right(px(12.))
+        .bottom(px(14.))
+        .z_index(25)
+        .flex()
+        .flex_col()
+        .bg(crate::theme::nsh::card)
+        .border(px(1.))
+        .border_color(crate::theme::nsh::border)
+        .child(named(
+            w,
+            "drawing:zoom_in".into(),
+            Some("ui.drawing_view".into()),
+            Some(json!({"zoom": (zoom_val.get_untracked() * 1.25).min(8.0)})),
+            zoom_in_parts.bind_trigger(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .w(px(36.))
+                    .h(px(26.))
+                    .cursor(Cursor::Pointer)
+                    .hover(|v| v.bg(crate::theme::nsh::secondary))
+                    .child(focus_icon(FocusIcon::ZoomPlus, t.dim, 13.)),
+            ),
+        ))
+        .child(hdiv())
+        .child(named(
+            w,
+            "drawing:zoom_out".into(),
+            Some("ui.drawing_view".into()),
+            Some(json!({"zoom": (zoom_val.get_untracked() / 1.25).max(0.25)})),
+            zoom_out_parts.bind_trigger(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .w(px(36.))
+                    .h(px(26.))
+                    .cursor(Cursor::Pointer)
+                    .hover(|v| v.bg(crate::theme::nsh::secondary))
+                    .child(focus_icon(FocusIcon::ZoomMinus, t.dim, 13.)),
+            ),
+        ))
+        .child(hdiv())
+        .child(named(
+            w,
+            "drawing:zoom_reset".into(),
+            Some("ui.drawing_view".into()),
+            Some(json!({"reset": true})),
+            reset_parts.bind_trigger(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .w(px(36.))
+                    .h(px(24.))
+                    .cursor(Cursor::Pointer)
+                    .hover(|v| v.bg(crate::theme::nsh::secondary))
+                    .child(
+                        text(move || format!("{:.0}%", zoom_val.get() * 100.0))
+                            .font_family("monospace")
+                            .tabular_nums()
+                            .text_size(px(t.text_micro))
+                            .text_color(crate::theme::nsh::dim),
+                    ),
+            ),
+        ));
+    pane(w, "drawing:zoom_stack", stack)
+}
+
 pub(super) fn panel(w: Window) -> View {
     let source = computed(move || {
         w.changed.get();
@@ -377,6 +931,10 @@ pub(super) fn panel(w: Window) -> View {
     let settings = computed(move || {
         w.changed.get();
         w.read(|s| s.drawing().view.zoom)
+    });
+    let focus_mode = computed(move || {
+        w.changed.get();
+        w.read(super::state::Workbench::focus_mode)
     });
     let primary = computed(move || {
         w.changed.get();
@@ -425,9 +983,11 @@ pub(super) fn panel(w: Window) -> View {
         .on_mouse_leave(move |_: &MouseEvent| drag.set(None))
         .child(dynamic(move || {
             let paper = crate::theme::tokens(false);
+            let in_focus = focus_mode.get();
             let area = view()
                 .w_full()
                 .h_full()
+                .style_when(in_focus, |v| v.pt(px(44.)).pb(px(18.)).px(px(28.)))
                 .translate_x(move || px(pan.get()[0]))
                 .translate_y(move || px(pan.get()[1]));
             match source.get() {
@@ -454,10 +1014,35 @@ pub(super) fn panel(w: Window) -> View {
         match message {
             Some(message) => view()
                 .test_id("drawing:refusal_banner")
+                .px(px(12.))
+                .py(px(4.))
                 .child(text(message).text_color(crate::theme::nsh::warning)),
             None => view(),
         }
     });
+    let stage = view()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .overflow_hidden()
+        .child(pane(w, "drawing:canvas", surface))
+        .child(dynamic(move || {
+            if focus_mode.get() {
+                focus_drawing_bar(w)
+            } else {
+                view().pointer_events(PointerEvents::None)
+            }
+        }))
+        .child(dynamic(move || {
+            if focus_mode.get() {
+                focus_drawing_zoom_stack(w)
+            } else {
+                view().pointer_events(PointerEvents::None)
+            }
+        }));
     pane(
         w,
         "drawing:view",
@@ -469,11 +1054,15 @@ pub(super) fn panel(w: Window) -> View {
             .min_w(px(0.))
             .overflow_hidden()
             .h_full()
-            .child(dynamic(
-                move || if primary.get() { view() } else { tools(w) },
-            ))
+            .child(dynamic(move || {
+                if focus_mode.get() || primary.get() {
+                    view()
+                } else {
+                    tools(w)
+                }
+            }))
             .child(warning)
-            .child(pane(w, "drawing:canvas", surface)),
+            .child(stage),
     )
 }
 
