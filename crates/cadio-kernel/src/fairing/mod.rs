@@ -87,6 +87,14 @@ pub(super) fn is_clamped_knots(knots: &[f64], degree: usize, n_ctrl: usize) -> b
         && knots[n_ctrl..].iter().all(|&k| (k - b).abs() <= 1e-12)
 }
 
+/// Check that a [`NurbsSurface`] has clamped knot vectors in both `u` and `v`.
+pub(super) fn is_clamped_nurbs_surface(surface: &NurbsSurface) -> bool {
+    !surface.control.is_empty()
+        && !surface.control[0].is_empty()
+        && is_clamped_knots(&surface.knots_u, surface.degree_u, surface.control.len())
+        && is_clamped_knots(&surface.knots_v, surface.degree_v, surface.control[0].len())
+}
+
 /// Distinct non-empty knot spans `(u_a, u_b)` covering `[knots[degree], knots[n_ctrl]]`.
 pub(super) fn knot_spans(knots: &[f64], degree: usize, n_ctrl: usize) -> Vec<(f64, f64)> {
     let mut out = Vec::new();

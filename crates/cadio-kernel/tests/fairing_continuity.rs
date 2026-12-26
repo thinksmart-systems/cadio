@@ -1173,3 +1173,92 @@ fn match_body_faces_conforms_rational_adjacent_boundary_in_homogeneous_coordinat
         );
     }
 }
+
+#[test]
+fn match_surface_continuity_rejects_unclamped_target_and_reference_knots() {
+    // Exact unclamped surface (degrees (3, 1), P[i][j] = (i - 1, j, 0), knots_u = [-3..=4],
+    // knots_v = [0, 0, 1, 1]) accepted by `NurbsSurface::validate` but unsafe for endpoint-row
+    // continuity matching because leaving the trailing control rows untouched moves the opposite
+    // boundary when rows 0/1 shift.
+    let unclamped_ctrl: Vec<Vec<Point3>> = (0..4)
+        .map(|i| {
+            (0..2)
+                .map(|j| Point3::new(i as f64 - 1.0, j as f64, 0.0))
+                .collect()
+        })
+        .collect();
+    let unclamped = NurbsSurface::new(
+        3,
+        1,
+        unclamped_ctrl,
+        vec![vec![1.0; 2]; 4],
+        vec![-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+    )
+    .expect("unclamped surface passes raw NURBS validation");
+
+    let plane = SurfaceDef::plane(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+    let err = match_surface_continuity(
+        &unclamped,
+        &MatchSurfaceRequest {
+            target_side: SurfaceBoundarySide::LowU,
+            reference: MatchReference::Analytic(plane.clone()),
+            order: SurfaceContinuityOrder::G1,
+            preserve_opposite: FairingBoundaryConstraint::C0,
+            c0_tolerance: 1e-3,
+        },
+    )
+    .expect_err("match_surface_continuity must refuse unclamped target knots upfront");
+    assert!(
+        err.to_string().contains("clamped"),
+        "expected clamped-knot refusal error, got: {err}"
+    );
+
+    // Also refuse unclamped `MatchReference::Nurbs` upfront.
+    let clamped_ctrl: Vec<Vec<Point3>> = (0..4)
+        .map(|i| {
+            (0..2)
+                .map(|j| Point3::new(i as f64 / 3.0, j as f64, 0.0))
+                .collect()
+        })
+        .collect();
+    let clamped = NurbsSurface::new(
+        3,
+        1,
+        clamped_ctrl,
+        vec![vec![1.0; 2]; 4],
+        clamped_uniform_knots(4, 3),
+        vec![0.0, 0.0, 1.0, 1.0],
+    )
+    .expect("clamped planar patch");
+    let ref_err = match_surface_continuity(
+        &clamped,
+        &MatchSurfaceRequest {
+            target_side: SurfaceBoundarySide::LowU,
+            reference: MatchReference::Nurbs {
+                surface: unclamped.clone(),
+                side: SurfaceBoundarySide::LowU,
+            },
+            order: SurfaceContinuityOrder::G1,
+            preserve_opposite: FairingBoundaryConstraint::C0,
+            c0_tolerance: 1e-3,
+        },
+    )
+    .expect_err("match_surface_continuity must refuse unclamped reference NURBS knots upfront");
+    assert!(
+        ref_err.to_string().contains("clamped"),
+        "expected clamped-knot refusal on reference, got: {ref_err}"
+    );
+
+    // Read-only `measure_surface_continuity` on HighU of an unclamped surface still evaluates
+    // cleanly without corrupting exterior knots during `reverse_u`.
+    let obs = measure_surface_continuity(
+        &unclamped,
+        SurfaceBoundarySide::HighU,
+        &MatchReference::Analytic(plane),
+        9,
+    )
+    .expect("read-only continuity observation on HighU of unclamped planar surface must succeed");
+    assert_eq!(obs.achieved_order, AchievedContinuity::G3);
+    assert!(obs.max_position_gap <= 1e-12);
+}

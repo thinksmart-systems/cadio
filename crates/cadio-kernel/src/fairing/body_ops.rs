@@ -21,6 +21,7 @@ use super::continuity::{
     find_closest_nurbs_sides, find_closest_side_to_analytic, match_surface_continuity,
     measure_surface_continuity, orient_side_to_low_u, restore_low_u_to_side, surface_def_d3,
 };
+use super::{is_clamped_knots, is_clamped_nurbs_surface};
 
 /// Read-only G0/G1/G2/G3 continuity diagnostic between two B-Rep faces (on the same or different
 /// bodies), automatically locating their shared edge or closest boundary side.
@@ -287,6 +288,11 @@ fn extract_side_curve(
     ns: &NurbsSurface,
     side: SurfaceBoundarySide,
 ) -> Result<NurbsCurve, KernelError> {
+    if !is_clamped_nurbs_surface(ns) {
+        return Err(KernelError::Degenerate {
+            what: "extracting a NURBS boundary curve requires clamped u and v knot vectors",
+        });
+    }
     let nu = ns.control.len();
     let nv = ns.control[0].len();
     let (deg, ctrl, weights, knots) = match side {
@@ -517,6 +523,11 @@ fn propagate_nurbs_face_boundaries(
                     NurbsCurve::new(1, vec![ns, ne], vec![1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]).ok()
                 }
                 CurveDef::Nurbs(mut nc) => {
+                    if !is_clamped_knots(&nc.knots, nc.degree, nc.control.len()) {
+                        return Err(KernelError::Degenerate {
+                            what: "reconciling an incident NURBS edge requires a clamped knot vector",
+                        });
+                    }
                     if let (Some(&c_start), Some(&c_end)) = (nc.control.first(), nc.control.last())
                     {
                         let same = c_start.distance(old0) + c_end.distance(old1);
@@ -578,6 +589,16 @@ fn conform_nurbs_side_to_curve(
     side: SurfaceBoundarySide,
     curve: &NurbsCurve,
 ) -> Result<(), KernelError> {
+    if !is_clamped_nurbs_surface(surface) {
+        return Err(KernelError::Degenerate {
+            what: "conforming an adjacent NURBS boundary requires clamped u and v knot vectors",
+        });
+    }
+    if !is_clamped_knots(&curve.knots, curve.degree, curve.control.len()) {
+        return Err(KernelError::Degenerate {
+            what: "conforming an adjacent NURBS boundary requires a clamped boundary curve",
+        });
+    }
     let mut work = orient_side_to_low_u(surface, side);
     let ([_, _], [v0, v1]) = work.domain();
     let [c0, c1] = curve.domain();

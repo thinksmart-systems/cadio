@@ -14,8 +14,8 @@ use crate::nurbs_ops::{
 use crate::surface_eval::SurfaceEval;
 
 use super::{
-    SurfaceDerivatives3, basis_row, evaluate_surface_d3, greville_abscissae, knot_spans,
-    solve_dense_linear,
+    SurfaceDerivatives3, basis_row, evaluate_surface_d3, greville_abscissae,
+    is_clamped_nurbs_surface, knot_spans, solve_dense_linear,
 };
 
 /// Maximum G0 positional gap (mm) considered position-continuous in [`SurfaceMatchReport`].
@@ -125,12 +125,24 @@ pub fn match_surface_continuity(
     target.validate().map_err(|_| KernelError::Degenerate {
         what: "target surface is not a well-formed NURBS surface",
     })?;
+    if !is_clamped_nurbs_surface(target) {
+        return Err(KernelError::Degenerate {
+            what: "match_surface requires clamped u and v knot vectors on the target surface",
+        });
+    }
     if !request.c0_tolerance.is_finite() || request.c0_tolerance <= 0.0 {
         return Err(KernelError::Degenerate {
             what: "match_surface c0_tolerance must be finite and positive",
         });
     }
     validate_reference(&request.reference)?;
+    if let MatchReference::Nurbs { surface, .. } = &request.reference
+        && !is_clamped_nurbs_surface(surface)
+    {
+        return Err(KernelError::Degenerate {
+            what: "match_surface requires clamped u and v knot vectors on the reference NURBS surface",
+        });
+    }
 
     // Canonicalize so the matched boundary is always LowU (u = u0, moving inward along +u).
     let mut work = orient_side_to_low_u(target, request.target_side);
@@ -1054,13 +1066,20 @@ fn reverse_u(s: &NurbsSurface) -> NurbsSurface {
     control.reverse();
     let mut weights = s.weights.clone();
     weights.reverse();
-    let mut knots_u: Vec<f64> = s.knots_u.iter().rev().map(|&k| u0 + u1 - k).collect();
-    if let Some(first) = knots_u.first_mut() {
-        *first = u0;
-    }
-    if let Some(last) = knots_u.last_mut() {
-        *last = u1;
-    }
+    let knots_u: Vec<f64> = s
+        .knots_u
+        .iter()
+        .rev()
+        .map(|&k| {
+            if k == u1 {
+                u0
+            } else if k == u0 {
+                u1
+            } else {
+                u0 + u1 - k
+            }
+        })
+        .collect();
     NurbsSurface {
         degree_u: s.degree_u,
         degree_v: s.degree_v,
