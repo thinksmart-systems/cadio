@@ -219,3 +219,224 @@ pub(super) fn bound_edge_curve_def(
         }
     }
 }
+
+/// One resolved segment inside a `COMPOSITE_CURVE`, retaining both its native `CurveDef` (so
+/// conic angular parameterization is preserved during parameter trims) and its oriented NURBS
+/// representation on `[0, span]`.
+pub(super) struct ResolvedCompositeSegment {
+    pub(super) parent_ref: u64,
+    pub(super) same_sense: bool,
+    pub(super) native_def: CurveDef,
+    pub(super) nurbs: cadio_model::NurbsCurve,
+    pub(super) span: f64,
+}
+
+impl Part21 {
+    /// Resolve all ordered `COMPOSITE_CURVE_SEGMENT`s for `COMPOSITE_CURVE #{number}` and verify
+    /// G0 endpoint continuity across consecutive segments.
+    pub(super) fn resolve_composite_segments(
+        &self,
+        number: u64,
+        segment_refs: &[u64],
+        scale: f64,
+        depth: usize,
+    ) -> Result<Vec<ResolvedCompositeSegment>, StepError> {
+        let mut resolved = Vec::with_capacity(segment_refs.len());
+        for &seg_ref in segment_refs {
+            let (same_sense, parent_ref) = self
+                .composite_segments
+                .get(&seg_ref)
+                .copied()
+                .ok_or_else(|| Self::missing(seg_ref, "COMPOSITE_CURVE_SEGMENT"))?;
+            let native_def = self.curve_entity_to_def_depth(parent_ref, scale, depth + 1)?;
+            let mut nc = curve_def_to_nurbs(&native_def)
+                .map_err(|e| StepError::Unsupported(format!("CURVE #{parent_ref}: {e}")))?;
+            let [seg_lo, seg_hi] = self.step_curve_param_domain(parent_ref, scale, depth + 1)?;
+            let seg_span = seg_hi - seg_lo;
+            if !(seg_span.is_finite() && seg_span > 1e-12) {
+                return Err(StepError::Unsupported(format!(
+                    "COMPOSITE_CURVE #{number}: segment #{parent_ref} has degenerate domain"
+                )));
+            }
+            nc = cadio_kernel::nurbs_ops::reparameterize_nurbs_curve(&nc, 0.0, seg_span)
+                .map_err(|e| StepError::Unsupported(format!("COMPOSITE_CURVE #{number}: {e}")))?;
+            if !same_sense {
+                nc = cadio_kernel::nurbs_ops::reverse_nurbs_curve(&nc).map_err(|e| {
+                    StepError::Unsupported(format!("COMPOSITE_CURVE #{number}: {e}"))
+                })?;
+            }
+            resolved.push(ResolvedCompositeSegment {
+                parent_ref,
+                same_sense,
+                native_def,
+                nurbs: nc,
+                span: seg_span,
+            });
+        }
+        // Validate G0 continuity between consecutive ordered segments using each NURBS segment's
+        // native knot `domain()` (since `NurbsCurve::point_at` evaluates in native knot space).
+        let gap_tol = (0.05 / scale).clamp(1e-4, 0.5);
+        for (idx, pair) in resolved.windows(2).enumerate() {
+            let [_, end_u] = pair[0].nurbs.domain();
+            let [start_u, _] = pair[1].nurbs.domain();
+            let end_a = pair[0].nurbs.point_at(end_u);
+            let start_b = pair[1].nurbs.point_at(start_u);
+            let gap = end_a.distance(start_b);
+            if !gap.is_finite() || gap > gap_tol {
+                return Err(StepError::Unsupported(format!(
+                    "COMPOSITE_CURVE #{number}: gap of {gap:.6} between segment {idx} and \
+                     segment {} exceeds continuity tolerance {gap_tol:.6}",
+                    idx + 1
+                )));
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// Map a STEP composite parameter `v` in `[0, total_span]` to the exact knot parameter in
+    /// `[0, 1]` on the concatenated composite NURBS, resolving circular/elliptical segments in
+    /// their exact native angular parameterization before projecting onto the owning segment's
+    /// rational NURBS sub-span.
+    fn map_composite_param_to_unit_nurbs(
+        &self,
+        item_ref: u64,
+        composite_ref: u64,
+        resolved: &[ResolvedCompositeSegment],
+        v: f64,
+        scale: f64,
+        depth: usize,
+    ) -> Result<f64, StepError> {
+        let total_span: f64 = resolved.iter().map(|s| s.span).sum();
+        if !(total_span.is_finite() && total_span > 1e-12) {
+            return Err(StepError::Unsupported(format!(
+                "TRIMMED_CURVE #{item_ref} on COMPOSITE_CURVE #{composite_ref}: degenerate domain"
+            )));
+        }
+        if !v.is_finite() {
+            return Err(StepError::Unsupported(format!(
+                "TRIMMED_CURVE #{item_ref} on COMPOSITE_CURVE #{composite_ref}: non-finite trim \
+                 parameter"
+            )));
+        }
+        let eps = total_span * 1e-6 + 1e-9;
+        if v < -eps || v > total_span + eps {
+            return Err(StepError::Unsupported(format!(
+                "TRIMMED_CURVE #{item_ref} on COMPOSITE_CURVE #{composite_ref}: trim parameter \
+                 {v} outside basis domain [0, {total_span}]"
+            )));
+        }
+        let v_clamped = v.clamp(0.0, total_span);
+        let mut cursor = 0.0_f64;
+        for (idx, seg) in resolved.iter().enumerate() {
+            let next = cursor + seg.span;
+            let is_last = idx + 1 == resolved.len();
+            if v_clamped <= next + 1e-12 || is_last {
+                let local = (v_clamped - cursor).clamp(0.0, seg.span);
+                let frac = (local / seg.span).clamp(0.0, 1.0);
+                let k_lo = cursor / total_span;
+                let k_hi = if is_last { 1.0 } else { next / total_span };
+                let seg_frac = if frac <= 1e-12 {
+                    0.0
+                } else if frac >= 1.0 - 1e-12 {
+                    1.0
+                } else {
+                    match &seg.native_def {
+                        CurveDef::Circle { .. } | CurveDef::Ellipse { .. } => {
+                            let eval_t = if seg.same_sense { frac } else { 1.0 - frac };
+                            let pt = seg.native_def.point_at(eval_t);
+                            let [s_lo, s_hi] = seg.nurbs.domain();
+                            let u_seg = cadio_kernel::nurbs_ops::project_point_on_nurbs_curve(
+                                &seg.nurbs, pt,
+                            );
+                            ((u_seg - s_lo) / (s_hi - s_lo).max(1e-12)).clamp(0.0, 1.0)
+                        }
+                        _ => {
+                            let parent_id = self.unwrap_curve_alias(seg.parent_ref)?;
+                            if let Some(CurveEntity::CompositeCurve { segments: sub_segs }) =
+                                self.curve_entity(parent_id).cloned()
+                                && depth < 8
+                            {
+                                let sub_resolved = self.resolve_composite_segments(
+                                    parent_id,
+                                    &sub_segs,
+                                    scale,
+                                    depth + 1,
+                                )?;
+                                let sub_v = if seg.same_sense {
+                                    local
+                                } else {
+                                    seg.span - local
+                                };
+                                let sub_u = self.map_composite_param_to_unit_nurbs(
+                                    item_ref,
+                                    parent_id,
+                                    &sub_resolved,
+                                    sub_v,
+                                    scale,
+                                    depth + 1,
+                                )?;
+                                if seg.same_sense { sub_u } else { 1.0 - sub_u }
+                            } else {
+                                frac
+                            }
+                        }
+                    }
+                };
+                return Ok((k_lo + seg_frac * (k_hi - k_lo)).clamp(0.0, 1.0));
+            }
+            cursor = next;
+        }
+        Ok(1.0)
+    }
+
+    /// Resolve a `TRIMMED_CURVE` whose basis is a `COMPOSITE_CURVE`, resolving each explicit
+    /// `PARAMETER_VALUE` trim in its owning segment's native parameterization before trimming the
+    /// concatenated composite spline.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_trimmed_composite_curve_3d(
+        &self,
+        item_ref: u64,
+        composite_ref: u64,
+        segment_refs: &[u64],
+        trims: [Option<f64>; 2],
+        points: [Option<Point3>; 2],
+        sense: bool,
+        scale: f64,
+        depth: usize,
+    ) -> Result<CurveDef, StepError> {
+        if depth > 8 {
+            return Err(StepError::Unsupported(format!(
+                "COMPOSITE_CURVE #{composite_ref}: cyclic or overly deep composite curve chain"
+            )));
+        }
+        if segment_refs.is_empty() {
+            return Err(StepError::Unsupported(format!(
+                "COMPOSITE_CURVE #{composite_ref} has no segments"
+            )));
+        }
+        let resolved =
+            self.resolve_composite_segments(composite_ref, segment_refs, scale, depth)?;
+        let nurbs_segments: Vec<_> = resolved.iter().map(|seg| seg.nurbs.clone()).collect();
+        let basis_nurbs = cadio_kernel::nurbs_ops::concatenate_nurbs_curves(&nurbs_segments)
+            .map_err(|e| {
+                StepError::Unsupported(format!("COMPOSITE_CURVE #{composite_ref}: {e}"))
+            })?;
+        let map_opt = |opt: Option<f64>| -> Result<Option<f64>, StepError> {
+            let Some(v) = opt else { return Ok(None) };
+            let u = self.map_composite_param_to_unit_nurbs(
+                item_ref,
+                composite_ref,
+                &resolved,
+                v,
+                scale,
+                depth,
+            )?;
+            Ok(Some(u))
+        };
+        let mapped_trims = [map_opt(trims[0])?, map_opt(trims[1])?];
+        let trimmed =
+            cadio_kernel::nurbs_ops::trim_nurbs_curve(&basis_nurbs, mapped_trims, points, sense)
+                .map_err(|e| StepError::Unsupported(format!("TRIMMED_CURVE #{item_ref}: {e}")))?;
+        Ok(CurveDef::Nurbs(trimmed))
+    }
+}

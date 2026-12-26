@@ -1060,3 +1060,140 @@ END-ISO-10303-21;
         "inch_wire length {inch_wire_len} vs 25.4 mm"
     );
 }
+
+#[test]
+fn trimmed_composite_preserves_conic_angles_and_periodic_wrapped_arc_span() {
+    let pi_2 = std::f64::consts::FRAC_PI_2;
+    let pi_8 = std::f64::consts::FRAC_PI_8;
+    // 1) One-segment COMPOSITE_CURVE containing a [0, pi/2] CIRCLE (R=10) and an ELLIPSE (12, 6),
+    //    each trimmed to [0, pi/8] via TRIMMED_CURVE -> must land at exact angle pi/8 (0.392699),
+    //    NOT the distorted rational-NURBS linear parameter 0.25 (~0.376959).
+    let conic_comp_step = format!(
+        "ISO-10303-21;\nHEADER;\n\
+         FILE_DESCRIPTION(('Trimmed COMPOSITE_CURVE over CIRCLE and ELLIPSE'),'2;1');\n\
+         FILE_NAME('trimmed_comp_conic.step','2026-12-26T00:00:00',('Cadio'),('Cadio'),'cadio','test','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n\
+         #3=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2))REPRESENTATION_CONTEXT('ctx','3D'));\n\
+         #10=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #11=DIRECTION('',(0.,0.,1.));\n\
+         #12=DIRECTION('',(1.,0.,0.));\n\
+         #13=AXIS2_PLACEMENT_3D('',#10,#11,#12);\n\
+         #20=CIRCLE('',#13,10.);\n\
+         #21=TRIMMED_CURVE('',#20,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({pi_2})),.T.,.PARAMETER.);\n\
+         #22=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#21);\n\
+         #23=COMPOSITE_CURVE('',(#22),.F.);\n\
+         #24=TRIMMED_CURVE('',#23,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({pi_8})),.T.,.PARAMETER.);\n\
+         #30=ELLIPSE('',#13,12.,6.);\n\
+         #31=TRIMMED_CURVE('',#30,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({pi_2})),.T.,.PARAMETER.);\n\
+         #32=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#31);\n\
+         #33=COMPOSITE_CURVE('',(#32),.F.);\n\
+         #34=TRIMMED_CURVE('',#33,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({pi_8})),.T.,.PARAMETER.);\n\
+         #40=GEOMETRIC_CURVE_SET('',(#24,#34));\n\
+         ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    let conic_file = TempFile::new("trimmed_comp_conic.step");
+    std::fs::write(conic_file.path(), conic_comp_step).expect("write trimmed_comp_conic.step");
+    let (wire, _) =
+        read_step_with_report(conic_file.path()).expect("import trimmed composite conic wire");
+    validate(&wire).expect("trimmed composite conic wire validates");
+    assert_eq!(wire.edges.len(), 2);
+
+    let c_end = wire
+        .curve(wire.edges[0].curve)
+        .expect("circle comp")
+        .point_at(1.0);
+    let expected_c = Point3::new(10.0 * pi_8.cos(), 10.0 * pi_8.sin(), 0.0);
+    assert!(
+        c_end.distance(expected_c) < 1e-7,
+        "composite CIRCLE end {c_end:?} vs exact pi/8 {expected_c:?} (angle={:.6})",
+        c_end.y.atan2(c_end.x)
+    );
+    let e_end = wire
+        .curve(wire.edges[1].curve)
+        .expect("ellipse comp")
+        .point_at(1.0);
+    let expected_e = Point3::new(12.0 * pi_8.cos(), 6.0 * pi_8.sin(), 0.0);
+    assert!(
+        e_end.distance(expected_e) < 1e-7,
+        "composite ELLIPSE end {e_end:?} vs exact pi/8 {expected_e:?}"
+    );
+
+    // 2) Wrapped forward circular arc 350° -> 10° (20° span, degree angle unit) followed by a
+    //    LINE segment of span 1.0 (composite domain [0, 21]).
+    //    - Trim [20.0, 21.0] must select the LINE segment (not part of a bogus 340° arc).
+    //    - Trim [5.0, 20.5] must start at exact angle 355° (-5°) and end at the line midpoint.
+    let rad10 = 10.0_f64.to_radians();
+    let rad355 = 355.0_f64.to_radians();
+    let line_start = Point3::new(10.0 * rad10.cos(), 10.0 * rad10.sin(), 0.0);
+    let line_end = Point3::new(line_start.x + 10.0, line_start.y, 0.0);
+    let line_mid = Point3::new(line_start.x + 5.0, line_start.y, 0.0);
+    let wrapped_step = format!(
+        "ISO-10303-21;\nHEADER;\n\
+         FILE_DESCRIPTION(('Wrapped 350->10 deg arc + line COMPOSITE_CURVE'),'2;1');\n\
+         FILE_NAME('wrapped_arc_comp.step','2026-12-26T00:00:00',('Cadio'),('Cadio'),'cadio','test','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n\
+         #3=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#2);\n\
+         #4=(CONVERSION_BASED_UNIT('DEGREE',#3)NAMED_UNIT(*)PLANE_ANGLE_UNIT());\n\
+         #5=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#4))REPRESENTATION_CONTEXT('ctx','3D'));\n\
+         #10=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #11=DIRECTION('',(0.,0.,1.));\n\
+         #12=DIRECTION('',(1.,0.,0.));\n\
+         #13=AXIS2_PLACEMENT_3D('',#10,#11,#12);\n\
+         #14=CARTESIAN_POINT('',({:.12},{:.12},0.));\n\
+         #15=VECTOR('',#12,10.);\n\
+         #20=CIRCLE('',#13,10.);\n\
+         #21=TRIMMED_CURVE('',#20,(PARAMETER_VALUE(350.)),(PARAMETER_VALUE(10.)),.T.,.PARAMETER.);\n\
+         #22=LINE('',#14,#15);\n\
+         #23=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#21);\n\
+         #24=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#22);\n\
+         #25=COMPOSITE_CURVE('',(#23,#24),.F.);\n\
+         #26=TRIMMED_CURVE('',#25,(PARAMETER_VALUE(20.)),(PARAMETER_VALUE(21.)),.T.,.PARAMETER.);\n\
+         #27=TRIMMED_CURVE('',#25,(PARAMETER_VALUE(5.)),(PARAMETER_VALUE(20.5)),.T.,.PARAMETER.);\n\
+         #30=GEOMETRIC_CURVE_SET('',(#26,#27));\n\
+         ENDSEC;\nEND-ISO-10303-21;\n",
+        line_start.x, line_start.y
+    );
+    let wrapped_file = TempFile::new("wrapped_arc_comp.step");
+    std::fs::write(wrapped_file.path(), wrapped_step).expect("write wrapped_arc_comp.step");
+    let (wrapped_wire, _) =
+        read_step_with_report(wrapped_file.path()).expect("import wrapped arc composite wire");
+    validate(&wrapped_wire).expect("wrapped arc composite wire validates");
+    assert_eq!(wrapped_wire.edges.len(), 2);
+
+    let line_only = wrapped_wire
+        .curve(wrapped_wire.edges[0].curve)
+        .expect("line sub-trim");
+    assert!(
+        line_only.point_at(0.0).distance(line_start) < 1e-6,
+        "line_only start {:?} vs {:?}",
+        line_only.point_at(0.0),
+        line_start
+    );
+    assert!(
+        line_only.point_at(1.0).distance(line_end) < 1e-6,
+        "line_only end {:?} vs {:?}",
+        line_only.point_at(1.0),
+        line_end
+    );
+
+    let across = wrapped_wire
+        .curve(wrapped_wire.edges[1].curve)
+        .expect("across sub-trim");
+    let expected_355 = Point3::new(10.0 * rad355.cos(), 10.0 * rad355.sin(), 0.0);
+    assert!(
+        across.point_at(0.0).distance(expected_355) < 1e-6,
+        "across start {:?} vs exact 355 deg {:?}",
+        across.point_at(0.0),
+        expected_355
+    );
+    assert!(
+        across.point_at(1.0).distance(line_mid) < 1e-6,
+        "across end {:?} vs line midpoint {:?}",
+        across.point_at(1.0),
+        line_mid
+    );
+}

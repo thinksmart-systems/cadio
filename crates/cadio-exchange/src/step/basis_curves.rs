@@ -249,7 +249,17 @@ impl Part21 {
                 scale,
                 depth,
             ),
-            CurveEntity::Polyline { .. } | CurveEntity::CompositeCurve { .. } => {
+            CurveEntity::CompositeCurve { segments } => self.resolve_trimmed_composite_curve_3d(
+                item_ref,
+                inner,
+                &segments,
+                trims,
+                [p0, p1],
+                sense,
+                scale,
+                depth,
+            ),
+            CurveEntity::Polyline { .. } => {
                 let basis_nurbs = self.curve_ref_to_nurbs_depth(inner, scale, depth + 1)?;
                 let [u_min, u_max] = self.step_curve_param_domain(inner, scale, depth + 1)?;
                 let [b_min, b_max] = basis_nurbs.domain();
@@ -746,46 +756,8 @@ impl Part21 {
                 "COMPOSITE_CURVE #{number} has no segments"
             )));
         }
-        let mut segments = Vec::with_capacity(segment_refs.len());
-        for &seg_ref in segment_refs {
-            let (same_sense, parent_ref) = self
-                .composite_segments
-                .get(&seg_ref)
-                .copied()
-                .ok_or_else(|| Self::missing(seg_ref, "COMPOSITE_CURVE_SEGMENT"))?;
-            let mut nc = self.curve_ref_to_nurbs_depth(parent_ref, scale, depth + 1)?;
-            let [seg_lo, seg_hi] = self.step_curve_param_domain(parent_ref, scale, depth + 1)?;
-            let seg_span = seg_hi - seg_lo;
-            if seg_span.is_finite() && seg_span > 1e-12 {
-                nc = cadio_kernel::nurbs_ops::reparameterize_nurbs_curve(&nc, 0.0, seg_span)
-                    .map_err(|e| {
-                        StepError::Unsupported(format!("COMPOSITE_CURVE #{number}: {e}"))
-                    })?;
-            }
-            if !same_sense {
-                nc = cadio_kernel::nurbs_ops::reverse_nurbs_curve(&nc).map_err(|e| {
-                    StepError::Unsupported(format!("COMPOSITE_CURVE #{number}: {e}"))
-                })?;
-            }
-            segments.push(nc);
-        }
-        // Validate G0 continuity between consecutive ordered segments using each NURBS segment's
-        // native knot `domain()` (since `NurbsCurve::point_at` evaluates in native knot space).
-        let gap_tol = (0.05 / scale).clamp(1e-4, 0.5);
-        for (idx, pair) in segments.windows(2).enumerate() {
-            let [_, end_u] = pair[0].domain();
-            let [start_u, _] = pair[1].domain();
-            let end_a = pair[0].point_at(end_u);
-            let start_b = pair[1].point_at(start_u);
-            let gap = end_a.distance(start_b);
-            if !gap.is_finite() || gap > gap_tol {
-                return Err(StepError::Unsupported(format!(
-                    "COMPOSITE_CURVE #{number}: gap of {gap:.6} between segment {idx} and \
-                     segment {} exceeds continuity tolerance {gap_tol:.6}",
-                    idx + 1
-                )));
-            }
-        }
+        let resolved = self.resolve_composite_segments(number, segment_refs, scale, depth)?;
+        let segments: Vec<_> = resolved.into_iter().map(|seg| seg.nurbs).collect();
         let merged = cadio_kernel::nurbs_ops::concatenate_nurbs_curves(&segments)
             .map_err(|e| StepError::Unsupported(format!("COMPOSITE_CURVE #{number}: {e}")))?;
         Ok(CurveDef::Nurbs(merged))
@@ -924,7 +896,7 @@ impl Part21 {
     /// - `CIRCLE` / `ELLIPSE`: `[0, TAU / angle_scale]`
     /// - `OFFSET_CURVE_3D`: inherits basis curve domain
     /// - `TRIMMED_CURVE`: inherited trimmed interval `[lo, hi]` on its basis curve
-    fn step_curve_param_domain(
+    pub(super) fn step_curve_param_domain(
         &self,
         curve_ref: u64,
         scale: f64,
@@ -994,7 +966,7 @@ impl Part21 {
                 basis,
                 trims,
                 trim_points,
-                ..
+                sense,
             } => {
                 let [base_lo, base_hi] = self.step_curve_param_domain(basis, scale, depth + 1)?;
                 let u0 = self.resolve_trim_bound_param(
@@ -1017,6 +989,21 @@ impl Part21 {
                     scale,
                     depth,
                 )?;
+                if let Some(period) = self.root_periodic_period(basis, depth + 1) {
+                    let mut span = if sense {
+                        (u1 - u0).rem_euclid(period)
+                    } else {
+                        (u0 - u1).rem_euclid(period)
+                    };
+                    if span <= 1e-9 {
+                        span = period;
+                    }
+                    return Ok(if sense {
+                        [u0, u0 + span]
+                    } else {
+                        [u0 - span, u0]
+                    });
+                }
                 let (lo, hi) = if u0 <= u1 { (u0, u1) } else { (u1, u0) };
                 if (hi - lo).abs() <= 1e-12 {
                     Ok([base_lo, base_hi])
