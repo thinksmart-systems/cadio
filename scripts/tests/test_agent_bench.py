@@ -5,14 +5,17 @@ from __future__ import annotations
 import copy
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BENCH_DIR = REPO_ROOT / "scripts" / "agent-bench"
 sys.path.insert(0, str(BENCH_DIR))
 
 import eval_live  # noqa: E402
+import eval_pi_compare as compare  # noqa: E402
 import scorer  # noqa: E402
 
 
@@ -103,6 +106,93 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         self.assertFalse(
             scorer.check_bores(tilted_axis, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}])
         )
+
+
+class ProductReadbackTests(unittest.TestCase):
+    good = {"ok": True, "volume": 400.0, "bodies": 1, "extents": [10, 10, 4], "lint_clean": True}
+    oracle = {
+        "expected_volume": 400.0, "volume_tolerance": 0.05, "expected_bodies": 1,
+        "expected_extents": [10, 10, 4], "require_lint_clean": True,
+    }
+
+    def verify(self, product, cadio, solidcraft, *, reopened=None, occt=None):
+        def reader(original):
+            return lambda path: original if path.name == "output.step" or reopened is None else reopened
+
+        def call(tool, args):
+            if tool == "doc.export_step":
+                Path(args["path"]).touch()
+            return False, {}, None
+
+        def run(args, **kwargs):
+            Path(args[args.index("--out") + 1]).touch()
+            return subprocess.CompletedProcess(args, 0)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(compare.scorer, "McpClient") as client,
+            mock.patch.object(compare.subprocess, "run", side_effect=run),
+            mock.patch.object(compare, "measure_step_cadio", lambda _, path: reader(cadio)(path)),
+            mock.patch.object(compare, "measure_step_solidcraft", reader(solidcraft)),
+            mock.patch.object(compare, "measure_step_occt", return_value=occt),
+        ):
+            client.return_value.call_tool.side_effect = call
+            root = Path(tmp)
+            (root / "output.step").touch()
+            (root / ("output.cadio" if product == "cadio" else "output.sc")).touch()
+            return compare.verify_product_output(
+                product, {"oracle": self.oracle}, root, "cadio", Path("occt") if occt else None
+            )
+
+    def test_one_reader_must_verify_the_whole_artifact(self):
+        wrong_count = dict(self.good, bodies=2)
+        wrong_size = dict(self.good, extents=[20, 5, 4])
+        for product in ("cadio", "solidcraft"):
+            self.assertTrue(self.verify(product, self.good, self.good)["passed"])
+            for a, b in ((wrong_count, wrong_size), (self.good, wrong_size), (wrong_count, self.good)):
+                with self.subTest(product=product, cadio=a, solidcraft=b):
+                    result = self.verify(product, a, b)
+                    self.assertFalse(result["passed"])
+                    self.assertFalse(result["independent_readback"])
+
+    def test_reopen_rechecks_the_same_geometry_and_lint(self):
+        for product in ("cadio", "solidcraft"):
+            for change in ({"extents": [20, 5, 4]}, {"bodies": 2}, {"lint_clean": False}):
+                with self.subTest(product=product, change=change):
+                    result = self.verify(product, self.good, self.good, reopened=dict(self.good, **change))
+                    self.assertTrue(result["independent_readback"])
+                    self.assertFalse(result["reopen_survival"])
+                    self.assertFalse(result["passed"])
+
+    def test_frozen_tolerances_and_configured_reader_cannot_be_overridden(self):
+        for change in ({"volume": 401}, {"extents": [10.4, 10, 4]}):
+            reading = dict(self.good, **change)
+            self.assertFalse(self.verify("cadio", reading, reading)["passed"])
+        occt = {"ok": True, "solids": 1, "volume": 400}
+        self.assertTrue(self.verify("cadio", self.good, self.good, occt=occt)["passed"])
+        for extra in (dict(occt, solids=2), {"ok": False}, dict(occt, volume=401)):
+            self.assertFalse(self.verify("cadio", self.good, self.good, occt=extra)["passed"])
+        for missing in ({"ok": False}, dict(self.good, extents=None)):
+            result = self.verify("cadio", self.good, missing, occt=occt)
+            self.assertFalse(result["passed"])
+            self.assertEqual(result["details"]["delivered"]["unavailable"], ["solidcraft"])
+
+    def test_partial_assembly_bounds_cannot_stand_in_for_all_bodies(self):
+        box = [[0, 0, 0], [10, 10, 4]]
+        self.assertEqual(compare.assembly_extents([box, [[-2, 0, 0], [0, 1, 1]]]), [12, 10, 4])
+        with self.assertRaises(ValueError):
+            compare.assembly_extents([box, [[], []]])
+
+    def test_resume_rejects_scores_from_another_verifier_before_scheduling_trials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.jsonl"
+            path.write_text('{"product":"cadio","task_id":"old","attempt":1}\n')
+            args = ["compare", "--checkpoint-jsonl", str(path), "--json-out", tmp, "--md-out", tmp,
+                    "--max-budget-usd", "1", "--i-accept-live-api-spend"]
+            with mock.patch.object(sys, "argv", args), mock.patch.object(subprocess, "run") as run:
+                with self.assertRaisesRegex(SystemExit, "2"), mock.patch.object(sys, "stderr"):
+                    compare.main()
+                run.assert_not_called()
 
 
 class AgentBenchTimeoutTests(unittest.TestCase):

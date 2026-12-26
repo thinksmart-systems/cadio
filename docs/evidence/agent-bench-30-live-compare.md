@@ -1,5 +1,7 @@
 # Weeks 3–4 Live LLM Comparison: Cadio vs SolidCraft (30 Frozen Tasks)
 
+> **Historical run with the v1 verifier.** It could combine body count and dimensions from different readers, relax task tolerances and accept a same-volume change after reopening. The false-pass count covers negative controls only. Keep these results separate from v2 trials. Regrading requires the original native and STEP files.
+
 - **Generated (UTC)**: `2026-12-22T05:52:39Z`
 - **Manifest**: `scripts/agent-bench/tasks.json` (`30` tasks, `3` trials/task)
 - **Agent / Model**: `pi` CLI (`auto/deepseek-v4.1-flash`, `--no-extensions --thinking low`)
@@ -77,7 +79,7 @@
 - **`se_06_assembly_plate_bore` (a1 & a2 wrong volume, a3 timeout)**: Exported both assembly plates (`3748.67 mm³ = 2 × 1874.34 mm³`) instead of the single edited plate definition (`1874.34 mm³`).
 - **Latency & timeouts**: 9 trial timeouts across 90 trials (vs 1 for Cadio), median 56.9s vs Cadio's 41.2s, and `$0.5737` spend vs Cadio's `$0.3637`.
 
-## Reproducible Command
+## Historical invocation (current verifier uses a fresh checkpoint)
 
 ```bash
 python3 scripts/agent-bench/eval_pi_compare.py \
