@@ -612,10 +612,19 @@ impl fmt::Display for PmiError {
 
 impl std::error::Error for PmiError {}
 
-/// Format a tolerance value deterministically (at least 2 decimal places, up to 4, no `-0.00`).
+/// Format a tolerance value deterministically (at least 2 decimal places, preserving
+/// significant digits for sub-0.0001 tolerances, never `-0.00` or truncating positive values to `0.00`).
 pub fn format_pmi_number(value: f64) -> String {
-    let clean = if value.abs() < 1e-12 { 0.0 } else { value };
-    let formatted = format!("{clean:.4}");
+    if !value.is_finite() || value == 0.0 {
+        return "0.00".to_owned();
+    }
+    let abs = value.abs();
+    let precision = if abs >= 1e-6 {
+        10
+    } else {
+        ((-abs.log10().floor()) as usize).saturating_add(6).min(18)
+    };
+    let formatted = format!("{value:.precision$}");
     let bytes = formatted.as_bytes();
     let mut end = bytes.len();
     if let Some(dot) = formatted.find('.') {
@@ -624,5 +633,12 @@ pub fn format_pmi_number(value: f64) -> String {
             end -= 1;
         }
     }
-    formatted[..end].to_owned()
+    let trimmed = &formatted[..end];
+    if trimmed == "-0.00" {
+        "0.00".to_owned()
+    } else if trimmed == "0.00" {
+        format!("{value:e}")
+    } else {
+        trimmed.to_owned()
+    }
 }

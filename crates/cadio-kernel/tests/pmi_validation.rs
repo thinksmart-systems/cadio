@@ -1399,3 +1399,102 @@ fn revolved_nurbs_narrow_shoulder_never_falsely_certifies_runout() {
     );
     assert_eq!(rat_rep.frames[3].status, PmiFrameStatus::Valid);
 }
+
+#[test]
+fn coaxial_tapered_revolution_circular_runout_is_zero_without_taper_bucket_leakage() {
+    // Coaxial tapered SurfaceDef::Revolution (r = 10 -> 11 mm over z in [0, 100]):
+    // circular runout = 0.0 mm (Valid @ 0.01), total runout = 1.0 mm (OutOfTolerance @ 0.01),
+    // and tilted Revolution circular runout = Unsupported (no coarse z-bucketing).
+    let datum_cyl = extrude(
+        &Profile::circle(5.0),
+        Limit::offset(50.0),
+        Limit::offset(50.0),
+        Tolerance::default(),
+    )
+    .expect("datum");
+    let mut tapered = extrude(
+        &Profile::circle(10.0),
+        Limit::offset(50.0),
+        Limit::offset(50.0),
+        Tolerance::default(),
+    )
+    .expect("taper");
+    let datum_face = find_cylindrical_faces(&datum_cyl)[0].0;
+    let tapered_face = find_cylindrical_faces(&tapered)[0].0;
+
+    let taper_gen = NurbsCurve::new(
+        1,
+        vec![Point3::new(10.0, 0.0, -50.0), Point3::new(11.0, 0.0, 50.0)],
+        vec![1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+    )
+    .expect("taper NURBS line");
+    let rev_idx = tapered.surfaces.len();
+    tapered.surfaces.push(SurfaceDef::revolution(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        CurveDef::Nurbs(taper_gen.clone()),
+    ));
+    for face in tapered.shells[0]
+        .faces
+        .iter_mut()
+        .filter(|f| f.id.value() == tapered_face)
+    {
+        face.surface = cadio_model::SurfaceRef(rev_idx);
+        face.domain = Some(cadio_model::Domain {
+            u0: 0.0,
+            u1: std::f64::consts::TAU,
+            v0: 0.0,
+            v1: 1.0,
+        });
+    }
+    let mut tilted_rev = tapered.clone();
+    let tilt = 2.0_f64.to_radians();
+    tilted_rev.surfaces[rev_idx] = SurfaceDef::revolution(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(tilt.sin(), 0.0, tilt.cos()),
+        CurveDef::Nurbs(taper_gen),
+    );
+
+    let datums = vec![DatumFeature {
+        id: "d_taper".to_owned(),
+        label: 'A',
+        anchor: PmiAnchor::face("datum", datum_face),
+        datum_kind: DatumGeometryKind::Axis,
+    }];
+    let mk = |id: &str, total: bool, body: &str| SemanticFeatureControlFrame {
+        id: id.to_owned(),
+        standard: PmiStandard::Iso1101,
+        characteristic: SemanticGdtKind::Runout { total },
+        diameter_zone: false,
+        tolerance_mm: 0.01,
+        material_condition: MaterialCondition::Rfs,
+        datum_frame: vec![DatumRefEntry::new('A')],
+        target: PmiAnchor::face(body, tapered_face),
+    };
+    let frames = vec![
+        mk("taper_circ", false, "taper"),
+        mk("taper_tot", true, "taper"),
+        mk("tilted_rev_circ", false, "tilted"),
+    ];
+    let rep = validate_pmi(
+        &[
+            ("datum", &datum_cyl),
+            ("taper", &tapered),
+            ("tilted", &tilted_rev),
+        ],
+        &datums,
+        &frames,
+    );
+    assert_eq!(rep.frames[0].status, PmiFrameStatus::Valid);
+    assert!(rep.frames[0].measured_deviation_mm.unwrap() <= 1e-12);
+    assert_eq!(rep.frames[1].status, PmiFrameStatus::OutOfTolerance);
+    assert!((rep.frames[1].measured_deviation_mm.unwrap() - 1.0).abs() < 1e-6);
+    assert_eq!(rep.frames[2].status, PmiFrameStatus::Unsupported);
+    assert!(
+        rep.frames[2]
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
+    );
+}

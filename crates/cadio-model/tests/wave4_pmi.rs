@@ -435,3 +435,31 @@ fn drawing_import_report_and_sheet_extension_roundtrip() {
     let dwg_err = DrawingImportError::UnsupportedFormat("DWG".to_owned());
     assert!(dwg_err.to_string().contains("DWG"));
 }
+
+#[test]
+fn format_pmi_number_preserves_sub_0001_tolerances_without_truncating_to_zero() {
+    use cadio_model::format_pmi_number;
+
+    assert_eq!(format_pmi_number(0.0), "0.00");
+    assert_eq!(format_pmi_number(-0.0), "0.00");
+    assert_eq!(format_pmi_number(0.05), "0.05");
+    assert_eq!(format_pmi_number(0.1), "0.10");
+    assert_eq!(format_pmi_number(1.0), "1.00");
+    assert_eq!(format_pmi_number(0.1 + 0.2), "0.30");
+    assert_eq!(format_pmi_number(0.00016), "0.00016");
+    assert_eq!(format_pmi_number(0.00001), "0.00001");
+    assert_eq!(format_pmi_number(0.00000025), "0.00000025");
+
+    let fine_fcf = SemanticFeatureControlFrame {
+        id: "f_fine".to_owned(),
+        standard: PmiStandard::Iso1101,
+        characteristic: SemanticGdtKind::Flatness,
+        diameter_zone: false,
+        tolerance_mm: 0.00016,
+        material_condition: MaterialCondition::Rfs,
+        datum_frame: Vec::new(),
+        target: PmiAnchor::face("p", 1),
+    };
+    assert_eq!(fine_fcf.zone_label_utf8(), "0.00016");
+    assert_eq!(fine_fcf.zone_label_ascii(), "0.00016");
+}

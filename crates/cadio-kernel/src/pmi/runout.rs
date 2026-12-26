@@ -4,7 +4,6 @@
 //! and revolved surfaces by solving closed-form / machine-precision radial extrema directly
 //! against the datum axis while respecting partial angular arcs and trimmed boundaries.
 
-use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
 use cadio_model::{Body, CurveDef, Face, NurbsCurve, Point3, SurfaceDef, Vector3};
@@ -416,8 +415,18 @@ fn measure_cylinder_runout(
     }
 
     if !aligned_caps {
+        if !total {
+            return Err((
+                PmiViolationKind::UnsupportedEvaluation,
+                format!(
+                    "frame `{frame_id}` ({characteristic_tag}) circular runout on obliquely-trimmed \
+                     cylindrical face `{}` cannot evaluate exact constant-z cross-sections",
+                    face.id
+                ),
+            ));
+        }
         let sampled =
-            measure_trimmed_boundary_runout(body, face, samples, datum_origin, datum_dir, total);
+            measure_trimmed_boundary_total_runout(body, face, samples, datum_origin, datum_dir);
         return certify_sampled_runout(
             frame_id,
             characteristic_tag,
@@ -596,8 +605,18 @@ fn measure_cone_runout(
         return Ok(0.0);
     }
     if !aligned_caps {
+        if !total {
+            return Err((
+                PmiViolationKind::UnsupportedEvaluation,
+                format!(
+                    "frame `{frame_id}` ({characteristic_tag}) circular runout on obliquely-trimmed \
+                     conical face `{}` cannot evaluate exact constant-z cross-sections",
+                    face.id
+                ),
+            ));
+        }
         let sampled =
-            measure_trimmed_boundary_runout(body, face, samples, datum_origin, datum_dir, total);
+            measure_trimmed_boundary_total_runout(body, face, samples, datum_origin, datum_dir);
         return certify_sampled_runout(
             frame_id,
             characteristic_tag,
@@ -730,24 +749,6 @@ fn measure_general_revolved_runout(
     tolerance_mm: f64,
     mm_per_unit: f64,
 ) -> Result<f64, (PmiViolationKind, String)> {
-    let base_span =
-        measure_trimmed_boundary_runout(body, face, samples, datum_origin, datum_dir, total);
-    if !matches!(
-        surface,
-        SurfaceDef::Torus { .. } | SurfaceDef::Revolution { .. }
-    ) {
-        return certify_sampled_runout(
-            frame_id,
-            characteristic_tag,
-            face,
-            base_span,
-            None,
-            tolerance_mm,
-            mm_per_unit,
-            "non-analytic revolved/offset surface",
-        );
-    }
-
     // For `Torus` and `Revolution`, `u` is the angle of revolution around the surface's axis.
     let (v0, v1) = if let Some(fd) = face.domain {
         (fd.v0.min(fd.v1), fd.v0.max(fd.v1))
@@ -767,14 +768,55 @@ fn measure_general_revolved_runout(
         AngularDomain::Arcs(vec![(u0.rem_euclid(TAU), (u1 - u0).abs())])
     };
 
+    if !total {
+        if let Some(res) = measure_parallel_monotone_revolution_circular_runout(
+            frame_id,
+            characteristic_tag,
+            face,
+            surface,
+            v0,
+            v1,
+            &domain,
+            datum_origin,
+            datum_dir,
+            tolerance_mm,
+            mm_per_unit,
+        ) {
+            return res;
+        }
+        return Err((
+            PmiViolationKind::UnsupportedEvaluation,
+            format!(
+                "frame `{frame_id}` ({characteristic_tag}) circular runout on non-coaxial or \
+                 general revolved face `{}` requires exact constant-z cross-section slicing; \
+                 refusing coarse z-bucketing",
+                face.id
+            ),
+        ));
+    }
+
+    let base_span =
+        measure_trimmed_boundary_total_runout(body, face, samples, datum_origin, datum_dir);
+    if !matches!(
+        surface,
+        SurfaceDef::Torus { .. } | SurfaceDef::Revolution { .. }
+    ) {
+        return certify_sampled_runout(
+            frame_id,
+            characteristic_tag,
+            face,
+            base_span,
+            None,
+            tolerance_mm,
+            mm_per_unit,
+            "non-analytic revolved/offset surface",
+        );
+    }
+
     let v_stations = build_generator_v_stations(surface, v0, v1);
 
     let mut global_lo = f64::INFINITY;
     let mut global_hi = f64::NEG_INFINITY;
-    let mut worst_circ = base_span;
-    let mut buckets: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
-    let (z_min, z_max) = axial_span(samples, datum_origin, datum_dir);
-    let z_span = (z_max - z_min).max(1e-9);
 
     for &v in &v_stations {
         if let Some((lo, hi)) = refine_periodic_extrema(&domain, |u| {
@@ -783,36 +825,13 @@ fn measure_general_revolved_runout(
             global_lo = global_lo.min(lo);
             global_hi = global_hi.max(hi);
         }
-        if !total {
-            for iu in 0..64 {
-                let u = u0 + (u1 - u0) * (iu as f64 / 64.0);
-                let pt = surface.eval(u, v).point;
-                let z = (pt - datum_origin).dot(datum_dir);
-                let bucket = (((z - z_min) / z_span) * 16.0).round() as i64;
-                let r = radial_distance(pt, datum_origin, datum_dir);
-                buckets
-                    .entry(bucket)
-                    .and_modify(|(lo, hi)| {
-                        *lo = lo.min(r);
-                        *hi = hi.max(r);
-                    })
-                    .or_insert((r, r));
-            }
-        }
     }
-    let sampled = if total {
-        let surf_span = if global_lo.is_finite() && global_hi.is_finite() {
-            (global_hi - global_lo).max(0.0)
-        } else {
-            0.0
-        };
-        base_span.max(surf_span)
+    let surf_span = if global_lo.is_finite() && global_hi.is_finite() {
+        (global_hi - global_lo).max(0.0)
     } else {
-        for (lo, hi) in buckets.values() {
-            worst_circ = worst_circ.max((hi - lo).max(0.0));
-        }
-        worst_circ
+        0.0
     };
+    let sampled = base_span.max(surf_span);
 
     let certified_upper =
         revolution_certified_radial_upper_bound(surface, v0, v1, datum_origin, datum_dir);
@@ -831,6 +850,99 @@ fn measure_general_revolved_runout(
         mm_per_unit,
         kind_label,
     )
+}
+
+/// Exact circular runout for a `SurfaceDef::Revolution` whose revolution axis is parallel to
+/// `datum_dir` and whose active generator control points have monotone axial `z` (total
+/// positivity guarantees every perpendicular cross-section plane `z` cuts the face in a single
+/// exact circle of radius `R(v)` centered on the revolution axis, with zero nominal taper leakage).
+#[allow(clippy::too_many_arguments)]
+fn measure_parallel_monotone_revolution_circular_runout(
+    frame_id: &str,
+    characteristic_tag: &str,
+    face: &Face,
+    surface: &SurfaceDef,
+    v0: f64,
+    v1: f64,
+    domain: &AngularDomain,
+    datum_origin: Point3,
+    datum_dir: Vector3,
+    tolerance_mm: f64,
+    mm_per_unit: f64,
+) -> Option<Result<f64, (PmiViolationKind, String)>> {
+    let SurfaceDef::Revolution {
+        axis_origin,
+        axis_dir,
+        generator,
+    } = surface
+    else {
+        return None;
+    };
+    let c_dir = axis_dir.normalized()?;
+    if c_dir.dot(datum_dir).abs() < AXIS_PARALLEL_COS {
+        return None;
+    }
+
+    let active_pts: Vec<Point3> = match generator.as_ref() {
+        CurveDef::Nurbs(curve) => active_nurbs_curve_control_points(curve, v0, v1),
+        CurveDef::Line { .. } => vec![generator.point_at(v0), generator.point_at(v1)],
+        _ => return None,
+    };
+    if active_pts.len() < 2 {
+        return None;
+    }
+
+    let zs: Vec<f64> = active_pts
+        .iter()
+        .map(|&pt| (pt - datum_origin).dot(datum_dir))
+        .collect();
+    let z_span = zs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        - zs.iter().copied().fold(f64::INFINITY, f64::min);
+    if z_span <= 1e-9 {
+        return None;
+    }
+    let non_decreasing = zs.windows(2).all(|w| w[1] >= w[0] - 1e-12);
+    let non_increasing = zs.windows(2).all(|w| w[1] <= w[0] + 1e-12);
+    if !non_decreasing && !non_increasing {
+        return None;
+    }
+
+    let (u, v_vec, _, _) = canonical_axis_frame(c_dir, datum_dir);
+    let offset = *axis_origin - datum_origin;
+    let e_u = offset.dot(u);
+    let e_v = offset.dot(v_vec);
+    let e = e_u.hypot(e_v);
+
+    // Coaxial axially-monotone revolution: every perpendicular cross-section is an exact circle
+    // centered on the datum axis -> identically 0.0 circular runout regardless of axial taper.
+    if e <= 1e-12 {
+        return Some(Ok(0.0));
+    }
+
+    let r_hi_gen = active_pts
+        .iter()
+        .map(|&pt| radial_distance(pt, *axis_origin, c_dir))
+        .fold(0.0_f64, f64::max);
+    let certified_upper = 2.0 * r_hi_gen.min(e);
+
+    let v_stations = build_generator_v_stations(surface, v0, v1);
+    let mut worst_circ = 0.0_f64;
+    for &v in &v_stations {
+        let r_v = radial_distance(generator.point_at(v), *axis_origin, c_dir);
+        if let Some((lo, hi)) = trig_quad_extrema(e_u, r_v, e_v, r_v, domain, &[], |_| true) {
+            worst_circ = worst_circ.max((hi - lo).max(0.0));
+        }
+    }
+    Some(certify_sampled_runout(
+        frame_id,
+        characteristic_tag,
+        face,
+        worst_circ,
+        Some(certified_upper),
+        tolerance_mm,
+        mm_per_unit,
+        "revolved surface",
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -994,15 +1106,14 @@ fn active_nurbs_curve_control_points(curve: &NurbsCurve, v0: f64, v1: f64) -> Ve
     out
 }
 
-/// Refine radial extrema along every boundary edge curve of a trimmed face (64-step scan +
+/// Refine total radial extrema along every boundary edge curve of a trimmed face (64-step scan +
 /// golden-section refinement to `1e-12`).
-fn measure_trimmed_boundary_runout(
+fn measure_trimmed_boundary_total_runout(
     body: &Body,
     face: &Face,
     samples: &[Point3],
     datum_origin: Point3,
     datum_dir: Vector3,
-    total: bool,
 ) -> f64 {
     let mut dense = samples.to_vec();
     let mut global_lo = f64::INFINITY;
@@ -1052,40 +1163,11 @@ fn measure_trimmed_boundary_runout(
         }
     }
 
-    if total {
-        if global_lo.is_finite() && global_hi.is_finite() {
-            (global_hi - global_lo).max(radial_span(&dense, datum_origin, datum_dir))
-        } else {
-            0.0
-        }
+    if global_lo.is_finite() && global_hi.is_finite() {
+        (global_hi - global_lo).max(radial_span(&dense, datum_origin, datum_dir))
     } else {
-        bucketed_circular_runout(&dense, datum_origin, datum_dir)
+        0.0
     }
-}
-
-fn bucketed_circular_runout(points: &[Point3], origin: Point3, unit_axis: Vector3) -> f64 {
-    let (z_min, z_max) = axial_span(points, origin, unit_axis);
-    if !z_min.is_finite() || !z_max.is_finite() {
-        return 0.0;
-    }
-    let z_span = (z_max - z_min).max(1e-9);
-    let mut buckets: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
-    for p in points {
-        let z = (*p - origin).dot(unit_axis);
-        let bucket = (((z - z_min) / z_span) * 16.0).round() as i64;
-        let r = radial_distance(*p, origin, unit_axis);
-        buckets
-            .entry(bucket)
-            .and_modify(|(lo, hi)| {
-                *lo = lo.min(r);
-                *hi = hi.max(r);
-            })
-            .or_insert((r, r));
-    }
-    buckets
-        .values()
-        .map(|(lo, hi)| (hi - lo).max(0.0))
-        .fold(0.0_f64, f64::max)
 }
 
 fn axial_span(points: &[Point3], origin: Point3, unit_axis: Vector3) -> (f64, f64) {
