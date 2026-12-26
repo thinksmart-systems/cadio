@@ -14,6 +14,9 @@
 #include <vector>
 
 int main(int argc, char** argv) {
+    // --measure-solids distinguishes a completed transfer that cannot
+    // certify a solid from a reader that could not run or load the file.
+    constexpr int rejectedShape = 3;
     const bool measure = argc == 3 && std::string(argv[2]) == "--measure-solids";
     const bool checkVoid = argc > 4 && std::string(argv[argc - 1]) == "--center-void";
     if (checkVoid) --argc;
@@ -51,7 +54,7 @@ int main(int argc, char** argv) {
             const auto& body = it.Current();
             if (!BRepCheck_Analyzer(body).IsValid()) {
                 std::cerr << "Invalid solid " << solids << '\n';
-                return 1;
+                return rejectedShape;
             }
             GProp_GProps surface;
             BRepGProp::SurfaceProperties(body, surface, integrationPrecision);
@@ -88,7 +91,11 @@ int main(int argc, char** argv) {
         }
         centers.erase(match);
     }
-    if (measure) return solids > 0 && BRepCheck_Analyzer(shape).IsValid() ? 0 : 1;
+    if (measure) {
+        if (solids > 0 && BRepCheck_Analyzer(shape).IsValid()) return 0;
+        std::cerr << (solids == 0 ? "No solids" : "Invalid transferred shape") << '\n';
+        return rejectedShape;
+    }
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) ++faces;
     const bool valid = BRepCheck_Analyzer(shape).IsValid();
     GProp_GProps mass;

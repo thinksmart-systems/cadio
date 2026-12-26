@@ -34,7 +34,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v3"
+SCORING_VERSION = "agent-bench-live-compare-v3.1"
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -250,19 +250,18 @@ def measure_step_solidcraft(step_path: Path) -> dict[str, Any] | None:
             text=True,
             timeout=60,
         )
-        if not out_json.exists() or out_json.stat().st_size == 0:
+        if proc.returncode != 0 or not out_json.exists() or out_json.stat().st_size == 0:
             return {"ok": False, "error": proc.stderr.strip()[:300]}
         data = json.loads(out_json.read_text(encoding="utf-8"))
         bodies = data.get("bodies") or []
+        total = data.get("total") or {}
+        if total.get("open_bodies_skipped", 0) or any(b.get("closed") is False for b in bodies):
+            return {"ok": False, "rejected": True, "error": "Open body"}
         body_count = int(data.get("body_count", len(bodies)))
         boxes = [b["bbox"] for b in bodies]
         extents = assembly_extents([(box["min"], box["max"]) for box in boxes])
-        total = data.get("total") or {}
         return {
-            "ok": (
-                proc.returncode == 0 and int(total.get("open_bodies_skipped", 0)) == 0
-                and len(bodies) == body_count
-            ),
+            "ok": len(bodies) == body_count and all(b.get("closed") is True for b in bodies),
             "volume": float(total["volume_mm3"]),
             "bodies": body_count,
             "extents": extents,
@@ -325,7 +324,9 @@ def measure_step_occt(occt_bin: Path | None, step_path: Path) -> dict[str, Any] 
             timeout=60,
         )
         if proc.returncode != 0:
-            return {"ok": False, "error": (proc.stderr or proc.stdout).strip()[:200]}
+            # The checker emits rows incrementally. Discard every row on failure.
+            return {"ok": False, "rejected": proc.returncode == 3,
+                    "error": (proc.stderr or proc.stdout).strip()[:200]}
         solids = 0
         total_vol = 0.0
         for line in proc.stdout.splitlines():
@@ -374,6 +375,9 @@ def verify_step(
             failures.append(f"{reader}: {metric}")
 
     for name, reading in readings.items():
+        if reading.get("rejected"):
+            compare(name, "solid transfer", False)
+            continue
         if not reading.get("ok"):
             unavailable.append(name)
             continue
@@ -385,6 +389,8 @@ def verify_step(
         has_extents = isinstance(extents, list) and len(extents) == 3 and all(map(scorer.is_finite_number, extents))
         if not has_volume or not has_count or (name != "occt" and not has_extents):
             unavailable.append(name)
+        else:
+            compare(name, "solid transfer", True)
         if has_volume:
             compare(name, "volume", abs(volume - oracle["expected_volume"]) <= oracle["volume_tolerance"])
         if has_count:
@@ -405,7 +411,9 @@ def verify_step(
     return {
         "verified": not failures and not unavailable,
         "conflicts": [key for key, values in results.items() if any(values) and not all(values)],
-        "confirmed_changes": [key for key, values in results.items() if len(values) >= 2 and not any(values)],
+        # Refusing the file does not measure a change to the stock.
+        "confirmed_changes": [key for key, values in results.items()
+                              if key != "solid transfer" and len(values) >= 2 and not any(values)],
         "unavailable": unavailable,
         "failures": failures,
         "readers": {

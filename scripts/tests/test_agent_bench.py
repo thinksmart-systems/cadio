@@ -252,6 +252,44 @@ class ProductReadbackTests(unittest.TestCase):
         self.assertEqual(summary["missing_evidence"], 1)
         self.assertEqual(summary["false_passes"], 0)
 
+    def test_a_completed_reader_rejection_is_not_missing_evidence(self):
+        # A file can transfer its product root and still contain no solid.
+        # Never use partial measurements printed before a later shape failed.
+        for code, conflict in [(3, True), (1, False), (-9, False)]:
+            with self.subTest(code=code), mock.patch.object(compare.subprocess, "run") as run:
+                run.return_value = subprocess.CompletedProcess(
+                    [], code, stdout="SOLID " + "0 " * 12 + "400\n", stderr="transfer failed"
+                )
+                reader = compare.measure_step_occt(Path(__file__), Path(__file__))
+            self.assertNotIn("volume", reader)
+            for product in ("cadio", "solidcraft"):
+                trial = self.verify(product, self.good, self.good, occt=reader)
+                self.assertFalse(trial["passed"])
+                self.assertFalse(trial["independent_readback"])
+                self.assertFalse(trial["reopen_survival"])
+                self.assertEqual(trial["details"]["reader_conflict"], conflict)
+                self.assertEqual(trial["details"]["missing_evidence"], not conflict)
+                self.assertFalse(trial["details"]["wrong_delivery"])
+                negative = self.negative(product, occt=reader)
+                self.assertTrue(negative["details"]["unverified"])
+                self.assertFalse(negative["false_pass"])
+
+    def test_open_bodies_cannot_complete_a_reader_even_with_matching_bounds(self):
+        def run(args, **kwargs):
+            target = Path(args[args.index("--json-out") + 1])
+            target.write_text(json.dumps({
+                "bodies": [{"closed": False, "bbox": {"min": [0, 0, 0], "max": [10, 10, 4]}}],
+                "total": {"volume_mm3": 400},
+            }))
+            return subprocess.CompletedProcess(args, 0)
+
+        with mock.patch.object(compare.subprocess, "run", side_effect=run):
+            reader = compare.measure_step_solidcraft(Path(__file__))
+        trial = self.verify("cadio", self.good, reader)
+        self.assertFalse(trial["passed"])
+        self.assertTrue(trial["details"]["reader_conflict"])
+        self.assertFalse(trial["details"]["missing_evidence"])
+
     def test_one_reader_must_verify_the_whole_artifact(self):
         wrong_count = dict(self.good, bodies=2)
         wrong_size = dict(self.good, extents=[20, 5, 4])
