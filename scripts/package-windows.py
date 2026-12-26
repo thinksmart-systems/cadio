@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Assemble the native Windows desktop application and CLI for the build host."""
 import argparse
-import hashlib
 import json
 import os
 import platform
@@ -12,7 +11,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from native_resources import ROOT, stage_resources
+from native_resources import ROOT, sha256_file, stage_resources
 
 
 VERSION_RE = re.compile(
@@ -177,20 +176,23 @@ def main():
         create_windows_zip(bundle, archive)
         bundle.rename(out / "Cadio")
 
-    archive_bytes = archive.read_bytes()
-    sha = hashlib.sha256(archive_bytes).hexdigest()
+    installer = out / "install.ps1"
+    shutil.copyfile(ROOT / "scripts" / installer.name, installer)
+    checksums = {path.name: sha256_file(path) for path in (archive, installer)}
     manifest = build_manifest(
         version=version,
         channel=a.channel,
         triple=triple,
         archive_name=archive.name,
-        sha256_hex=sha,
-        size_bytes=len(archive_bytes),
+        sha256_hex=checksums[archive.name],
+        size_bytes=archive.stat().st_size,
         commit=a.commit,
     )
     feed_name = "latest.json" if a.channel == "stable" else "beta.json"
     (out / feed_name).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    (out / "checksums.txt").write_text(f"{sha}  {archive.name}\n", encoding="utf-8")
+    (out / "checksums.txt").write_text(
+        "".join(f"{sha}  {name}\n" for name, sha in checksums.items()), encoding="utf-8", newline="\n"
+    )
     print(archive)
 
 
