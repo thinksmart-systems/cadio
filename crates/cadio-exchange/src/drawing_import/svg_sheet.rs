@@ -296,6 +296,37 @@ pub fn import_svg_drawing_str(
                         let y = parse_coord(attrs.get("y"), viewport.sy, 0.0, line)?;
                         let w = parse_coord(attrs.get("width"), viewport.sx, 0.0, line)?;
                         let h = parse_coord(attrs.get("height"), viewport.sy, 0.0, line)?;
+                        if w < 0.0 || h < 0.0 {
+                            return Err(DrawingImportError::Malformed {
+                                line,
+                                what: "<rect> width and height must be non-negative".to_owned(),
+                            });
+                        }
+                        let raw_rx = attrs
+                            .get("rx")
+                            .map(|s| parse_coord(Some(s), viewport.sx, 0.0, line))
+                            .transpose()?;
+                        let raw_ry = attrs
+                            .get("ry")
+                            .map(|s| parse_coord(Some(s), viewport.sy, 0.0, line))
+                            .transpose()?;
+                        if raw_rx.is_some_and(|v| v < 0.0) || raw_ry.is_some_and(|v| v < 0.0) {
+                            return Err(DrawingImportError::Malformed {
+                                line,
+                                what: "<rect> rx and ry must be non-negative".to_owned(),
+                            });
+                        }
+                        if w <= 1e-12 || h <= 1e-12 {
+                            continue;
+                        }
+                        let (rx, ry) = match (raw_rx, raw_ry) {
+                            (Some(a), Some(b)) => (a, b),
+                            (Some(a), None) => (a, a),
+                            (None, Some(b)) => (b, b),
+                            (None, None) => (0.0, 0.0),
+                        };
+                        let rx = rx.min(w * 0.5);
+                        let ry = ry.min(h * 0.5);
                         let sem = entity_semantic(&cur_ctx, &attrs);
                         ensure_svg_layer(
                             &mut content.layers,
@@ -303,20 +334,80 @@ pub fn import_svg_drawing_str(
                             sem,
                             elem_effective_visible,
                         );
-                        let p0 = viewport.map_user_point(elem_xform, [x, y]);
-                        let p1 = viewport.map_user_point(elem_xform, [x + w, y]);
-                        let p2 = viewport.map_user_point(elem_xform, [x + w, y + h]);
-                        let p3 = viewport.map_user_point(elem_xform, [x, y + h]);
-                        content.entities.push(ImportedDrawingEntity {
-                            layer: cur_ctx.layer.clone(),
-                            linetype: sem,
-                            curve: ImportedCurve2D::Polyline {
-                                points: vec![p0, p1, p2, p3],
-                                closed: true,
-                            },
-                            visible: elem_effective_visible,
-                        });
-                        report.record_preserved("rect");
+                        if rx > 1e-9 && ry > 1e-9 {
+                            // W3C SVG 1.1 Section 9.2 rounded rectangle path decomposition.
+                            let mut d = format!("M {:.12} {:.12}", x + rx, y);
+                            let sides = [
+                                (
+                                    w - 2.0 * rx > 1e-9,
+                                    format!(" H {:.12}", x + w - rx),
+                                    x + w,
+                                    y + ry,
+                                ),
+                                (
+                                    h - 2.0 * ry > 1e-9,
+                                    format!(" V {:.12}", y + h - ry),
+                                    x + w - rx,
+                                    y + h,
+                                ),
+                                (
+                                    w - 2.0 * rx > 1e-9,
+                                    format!(" H {:.12}", x + rx),
+                                    x,
+                                    y + h - ry,
+                                ),
+                                (h - 2.0 * ry > 1e-9, format!(" V {:.12}", y + ry), x + rx, y),
+                            ];
+                            for (has_edge, edge_cmd, ax, ay) in sides {
+                                if has_edge {
+                                    d.push_str(&edge_cmd);
+                                }
+                                d.push_str(&format!(
+                                    " A {rx:.12} {ry:.12} 0 0 1 {ax:.12} {ay:.12}"
+                                ));
+                            }
+                            d.push_str(" Z");
+                            let (curves, approx_err) =
+                                parse_svg_path_curves(&d, elem_xform, viewport, chord_tol, line)?;
+                            for curve in curves {
+                                content.entities.push(ImportedDrawingEntity {
+                                    layer: cur_ctx.layer.clone(),
+                                    linetype: sem,
+                                    curve,
+                                    visible: elem_effective_visible,
+                                });
+                            }
+                            if let Some(err_mm) = approx_err {
+                                report.record_approximated("rect", err_mm.max(chord_tol));
+                                if err_mm > chord_tol + 1e-6 {
+                                    report.record_unmapped(
+                                        "<rect>",
+                                        cur_ctx.layer.clone(),
+                                        format!("line:{line}"),
+                                        format!(
+                                            "achieved chord deviation {err_mm:.4} mm exceeded requested {chord_tol:.4} mm"
+                                        ),
+                                    );
+                                }
+                            } else {
+                                report.record_preserved("rect");
+                            }
+                        } else {
+                            let p0 = viewport.map_user_point(elem_xform, [x, y]);
+                            let p1 = viewport.map_user_point(elem_xform, [x + w, y]);
+                            let p2 = viewport.map_user_point(elem_xform, [x + w, y + h]);
+                            let p3 = viewport.map_user_point(elem_xform, [x, y + h]);
+                            content.entities.push(ImportedDrawingEntity {
+                                layer: cur_ctx.layer.clone(),
+                                linetype: sem,
+                                curve: ImportedCurve2D::Polyline {
+                                    points: vec![p0, p1, p2, p3],
+                                    closed: true,
+                                },
+                                visible: elem_effective_visible,
+                            });
+                            report.record_preserved("rect");
+                        }
                     }
                     "circle" => {
                         let cx = parse_coord(attrs.get("cx"), viewport.sx, 0.0, line)?;

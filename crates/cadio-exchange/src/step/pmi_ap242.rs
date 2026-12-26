@@ -200,6 +200,7 @@ fn step_text_with_semantic_pmi_scoped(
             &mut entities,
             shape,
             unit_ref,
+            geom_scale,
             pmi_mm_to_file,
             pmi,
             exported_body_id,
@@ -287,7 +288,8 @@ fn build_imported_pmi_result(
     target_unit: Unit,
 ) -> Result<(Body, StepImportReport, ImportedStepPmi), StepError> {
     let (body, diagnostic) = part.build_with_diagnostic(target_unit)?;
-    let imported = extract_imported_pmi(part, &body)?;
+    let coord_scale = part.length_unit()? / millimetres_per(target_unit);
+    let imported = extract_imported_pmi(part, &body, coord_scale)?;
     let part_name = part.primary_part_name();
     let color_rgb = part.primary_color_rgb();
     Ok((
@@ -379,7 +381,7 @@ fn decode_surface_kind_byte(b: u8) -> Option<SurfaceKindFilter> {
     }
 }
 
-fn encode_face_selector_bytes(sel: &FaceSelector, out: &mut Vec<u8>) {
+fn encode_face_selector_bytes(sel: &FaceSelector, coord_scale: f64, out: &mut Vec<u8>) {
     match sel {
         FaceSelector::All => out.push(0),
         FaceSelector::Top => out.push(1),
@@ -400,12 +402,12 @@ fn encode_face_selector_bytes(sel: &FaceSelector, out: &mut Vec<u8>) {
         FaceSelector::CoordGt { axis, value } => {
             out.push(10);
             out.push(encode_axis_byte(*axis));
-            out.extend_from_slice(&value.to_bits().to_le_bytes());
+            out.extend_from_slice(&(value * coord_scale).to_bits().to_le_bytes());
         }
         FaceSelector::CoordLt { axis, value } => {
             out.push(11);
             out.push(encode_axis_byte(*axis));
-            out.extend_from_slice(&value.to_bits().to_le_bytes());
+            out.extend_from_slice(&(value * coord_scale).to_bits().to_le_bytes());
         }
         FaceSelector::SurfaceKind { surface } => {
             out.push(12);
@@ -425,7 +427,7 @@ fn encode_face_selector_bytes(sel: &FaceSelector, out: &mut Vec<u8>) {
             let len = u32::try_from(selectors.len()).unwrap_or(u32::MAX);
             out.extend_from_slice(&len.to_le_bytes());
             for child in selectors.iter().take(len as usize) {
-                encode_face_selector_bytes(child, out);
+                encode_face_selector_bytes(child, coord_scale, out);
             }
         }
         FaceSelector::Or { selectors } => {
@@ -433,17 +435,22 @@ fn encode_face_selector_bytes(sel: &FaceSelector, out: &mut Vec<u8>) {
             let len = u32::try_from(selectors.len()).unwrap_or(u32::MAX);
             out.extend_from_slice(&len.to_le_bytes());
             for child in selectors.iter().take(len as usize) {
-                encode_face_selector_bytes(child, out);
+                encode_face_selector_bytes(child, coord_scale, out);
             }
         }
         FaceSelector::Not { selector } => {
             out.push(18);
-            encode_face_selector_bytes(selector, out);
+            encode_face_selector_bytes(selector, coord_scale, out);
         }
     }
 }
 
-fn decode_face_selector_bytes(bytes: &[u8], pos: &mut usize, depth: usize) -> Option<FaceSelector> {
+fn decode_face_selector_bytes(
+    bytes: &[u8],
+    pos: &mut usize,
+    depth: usize,
+    coord_scale: f64,
+) -> Option<FaceSelector> {
     if depth > 32 {
         return None;
     }
@@ -485,14 +492,18 @@ fn decode_face_selector_bytes(bytes: &[u8], pos: &mut usize, depth: usize) -> Op
         10 => {
             let axis = decode_axis_byte(*bytes.get(*pos)?)?;
             *pos += 1;
-            let value = take_f64(pos)?;
-            Some(FaceSelector::CoordGt { axis, value })
+            let value = take_f64(pos)? * coord_scale;
+            value
+                .is_finite()
+                .then_some(FaceSelector::CoordGt { axis, value })
         }
         11 => {
             let axis = decode_axis_byte(*bytes.get(*pos)?)?;
             *pos += 1;
-            let value = take_f64(pos)?;
-            Some(FaceSelector::CoordLt { axis, value })
+            let value = take_f64(pos)? * coord_scale;
+            value
+                .is_finite()
+                .then_some(FaceSelector::CoordLt { axis, value })
         }
         12 => {
             let surface = decode_surface_kind_byte(*bytes.get(*pos)?)?;
@@ -515,7 +526,12 @@ fn decode_face_selector_bytes(bytes: &[u8], pos: &mut usize, depth: usize) -> Op
             }
             let mut selectors = Vec::with_capacity(count);
             for _ in 0..count {
-                selectors.push(decode_face_selector_bytes(bytes, pos, depth + 1)?);
+                selectors.push(decode_face_selector_bytes(
+                    bytes,
+                    pos,
+                    depth + 1,
+                    coord_scale,
+                )?);
             }
             Some(FaceSelector::And { selectors })
         }
@@ -526,12 +542,17 @@ fn decode_face_selector_bytes(bytes: &[u8], pos: &mut usize, depth: usize) -> Op
             }
             let mut selectors = Vec::with_capacity(count);
             for _ in 0..count {
-                selectors.push(decode_face_selector_bytes(bytes, pos, depth + 1)?);
+                selectors.push(decode_face_selector_bytes(
+                    bytes,
+                    pos,
+                    depth + 1,
+                    coord_scale,
+                )?);
             }
             Some(FaceSelector::Or { selectors })
         }
         18 => {
-            let inner = decode_face_selector_bytes(bytes, pos, depth + 1)?;
+            let inner = decode_face_selector_bytes(bytes, pos, depth + 1, coord_scale)?;
             Some(FaceSelector::Not {
                 selector: Box::new(inner),
             })
@@ -581,6 +602,7 @@ fn encode_anchor_tag(
     anchor: &PmiAnchor,
     exported_body_id: Option<&str>,
     face_ordinals: &BTreeMap<u64, (usize, usize)>,
+    coord_scale: f64,
 ) -> String {
     let belongs_to_exported = exported_body_id.is_some_and(|id| anchor.body_id == id);
     let mut parts = vec![format!("body={}", step_escape(&anchor.body_id))];
@@ -598,13 +620,18 @@ fn encode_anchor_tag(
     }
     if let Some(sel) = anchor.selector.as_ref() {
         let mut raw = Vec::new();
-        encode_face_selector_bytes(sel, &mut raw);
+        encode_face_selector_bytes(sel, coord_scale, &mut raw);
         parts.push(format!("selhex={}", encode_hex(&raw)));
     }
     parts.join(";")
 }
 
-fn decode_anchor_tag(tag: &str, fallback_body: &str, body: &Body) -> (PmiAnchor, bool) {
+fn decode_anchor_tag(
+    tag: &str,
+    fallback_body: &str,
+    body: &Body,
+    coord_scale: f64,
+) -> (PmiAnchor, bool) {
     let mut body_id = if fallback_body.is_empty() {
         "part".to_owned()
     } else {
@@ -650,7 +677,8 @@ fn decode_anchor_tag(tag: &str, fallback_body: &str, body: &Body) -> (PmiAnchor,
                 "selhex" if !v.trim().is_empty() => {
                     if let Some(raw) = decode_hex(v.trim()) {
                         let mut pos = 0usize;
-                        if let Some(parsed) = decode_face_selector_bytes(&raw, &mut pos, 0)
+                        if let Some(parsed) =
+                            decode_face_selector_bytes(&raw, &mut pos, 0, coord_scale)
                             && pos == raw.len()
                         {
                             selector = Some(parsed);
@@ -754,10 +782,15 @@ fn characteristic_from_entity_name(entity: &str) -> Option<SemanticGdtKind> {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal AP242 emitter receives unit scales and body-scoped ordinal table directly"
+)]
 pub(super) fn emit_semantic_pmi_entities(
     entities: &mut Entities,
     pds: u64,
     unit_ref: u64,
+    geom_scale: f64,
     pmi_mm_to_file: f64,
     pmi: &PmiModel,
     exported_body_id: Option<&str>,
@@ -771,7 +804,7 @@ pub(super) fn emit_semantic_pmi_entities(
         let d_id = step_escape(&datum.id);
         let desc = format!(
             "{};kind={}",
-            encode_anchor_tag(&datum.anchor, exported_body_id, face_ordinals),
+            encode_anchor_tag(&datum.anchor, exported_body_id, face_ordinals, geom_scale),
             datum.datum_kind.as_str()
         );
         entities.add("DATUM_FEATURE", format!("'{d_id}','{desc}',#{pds},.T."));
@@ -787,7 +820,8 @@ pub(super) fn emit_semantic_pmi_entities(
             .validate()
             .map_err(|err| StepError::Unsupported(err.to_string()))?;
         let f_id = step_escape(&frame.id);
-        let target_tag = encode_anchor_tag(&frame.target, exported_body_id, face_ordinals);
+        let target_tag =
+            encode_anchor_tag(&frame.target, exported_body_id, face_ordinals, geom_scale);
         let aspect = entities.add("SHAPE_ASPECT", format!("'{target_tag}','',#{pds},.T."));
 
         let scaled_tol = frame.tolerance_mm * pmi_mm_to_file;
@@ -1151,7 +1185,11 @@ fn parse_standard_from_desc(desc: &str) -> Option<PmiStandard> {
     None
 }
 
-fn extract_imported_pmi(part: &Part21, body: &Body) -> Result<ImportedStepPmi, StepError> {
+fn extract_imported_pmi(
+    part: &Part21,
+    body: &Body,
+    coord_scale: f64,
+) -> Result<ImportedStepPmi, StepError> {
     let fallback_body = part
         .primary_part_name()
         .unwrap_or_else(|| "part".to_owned());
@@ -1172,7 +1210,7 @@ fn extract_imported_pmi(part: &Part21, body: &Body) -> Result<ImportedStepPmi, S
         } else {
             name.clone()
         };
-        let (anchor, is_external) = decode_anchor_tag(desc, &fallback_body, body);
+        let (anchor, is_external) = decode_anchor_tag(desc, &fallback_body, body, coord_scale);
         if is_external {
             external_datum_ids.insert(id.clone());
         }
@@ -1203,7 +1241,7 @@ fn extract_imported_pmi(part: &Part21, body: &Body) -> Result<ImportedStepPmi, S
 
         let (target, target_external) =
             if let Some((sa_name, _sa_desc, _)) = part.shape_aspects.get(&parsed.aspect_ref) {
-                decode_anchor_tag(sa_name, &fallback_body, body)
+                decode_anchor_tag(sa_name, &fallback_body, body, coord_scale)
             } else {
                 (PmiAnchor::named(&fallback_body, "face:0"), false)
             };

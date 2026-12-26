@@ -692,3 +692,108 @@ fn step_ap242_scopes_face_ordinal_rebinding_strictly_to_exported_body() {
     assert_eq!(imported.pmi.datums[0].anchor.body_id, "external:body_a");
     assert_eq!(imported.pmi.datums[0].anchor.face_id, Some(107));
 }
+
+#[test]
+fn step_ap242_scales_coord_selector_thresholds_across_inch_and_millimetre_units() {
+    // 2-inch tall block (z in [-1.0, +1.0] inches, i.e. [-25.4, +25.4] mm) with coordinate-
+    // threshold FaceSelectors expressed in inches: Top & CoordLt(Z, 1.5), Bottom & CoordGt(Z, -1.5).
+    let inch_body = extrude(
+        &Profile::rectangle(4.0, 3.0),
+        Limit::offset(1.0),
+        Limit::offset(1.0),
+        Tolerance::default(),
+    )
+    .expect("inch block");
+    let top_sel = FaceSelector::And {
+        selectors: vec![
+            FaceSelector::Top,
+            FaceSelector::CoordLt {
+                axis: Axis::Z,
+                value: 1.5,
+            },
+        ],
+    };
+    let bot_sel = FaceSelector::And {
+        selectors: vec![
+            FaceSelector::Bottom,
+            FaceSelector::CoordGt {
+                axis: Axis::Z,
+                value: -1.5,
+            },
+        ],
+    };
+    let pmi = PmiModel {
+        datums: vec![DatumFeature {
+            id: "d_bot".to_owned(),
+            label: 'A',
+            anchor: PmiAnchor::selector("block", bot_sel),
+            datum_kind: DatumGeometryKind::Plane,
+        }],
+        frames: vec![SemanticFeatureControlFrame {
+            id: "f_para".to_owned(),
+            standard: PmiStandard::AsmeY14_5,
+            characteristic: SemanticGdtKind::Parallelism,
+            diameter_zone: false,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::selector("block", top_sel),
+        }],
+    };
+
+    // Export inch document to millimetre STEP AP242.
+    let step_mm = step_text_with_semantic_pmi(&inch_body, Unit::Inch, Unit::Millimetre, &pmi)
+        .expect("export inch block to mm STEP AP242");
+
+    // 1. Re-import as Millimetre: thresholds must be scaled by 25.4 (38.1 / -38.1 mm) and match.
+    let (mm_body, mm_report, mm_pmi) =
+        parse_step_with_semantic_pmi_as(&step_mm, Unit::Millimetre).expect("import as millimetre");
+    assert_eq!(mm_report.unit, Unit::Millimetre);
+    match mm_pmi.frames[0].target.selector.as_ref() {
+        Some(FaceSelector::And { selectors }) => match &selectors[1] {
+            FaceSelector::CoordLt {
+                axis: Axis::Z,
+                value,
+            } => {
+                assert!(
+                    (value - 38.1).abs() < 1e-9,
+                    "expected 1.5 in -> 38.1 mm, got {value}"
+                );
+            }
+            other => panic!("expected CoordLt(Z), got {other:?}"),
+        },
+        other => panic!("expected And selector, got {other:?}"),
+    }
+    let mm_val = validate_pmi(&[("block", &mm_body)], &mm_pmi.datums, &mm_pmi.frames);
+    assert!(
+        mm_val.valid,
+        "mm-imported CoordLt/CoordGt selectors must resolve and validate cleanly: {:?}",
+        mm_val.violations
+    );
+
+    // 2. Re-import preserving document unit (Inch): thresholds must round-trip back to 1.5 / -1.5 in.
+    let (in_body, in_report, in_pmi) =
+        parse_step_with_semantic_pmi(&step_mm).expect("import preserving inch unit");
+    assert_eq!(in_report.unit, Unit::Inch);
+    match in_pmi.frames[0].target.selector.as_ref() {
+        Some(FaceSelector::And { selectors }) => match &selectors[1] {
+            FaceSelector::CoordLt {
+                axis: Axis::Z,
+                value,
+            } => {
+                assert!(
+                    (value - 1.5).abs() < 1e-9,
+                    "expected 38.1 mm -> 1.5 in, got {value}"
+                );
+            }
+            other => panic!("expected CoordLt(Z), got {other:?}"),
+        },
+        other => panic!("expected And selector, got {other:?}"),
+    }
+    let in_val = validate_pmi(&[("block", &in_body)], &in_pmi.datums, &in_pmi.frames);
+    assert!(
+        in_val.valid,
+        "inch-reimported CoordLt/CoordGt selectors must resolve and validate cleanly: {:?}",
+        in_val.violations
+    );
+}

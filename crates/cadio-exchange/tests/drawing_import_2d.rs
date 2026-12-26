@@ -1373,3 +1373,76 @@ fn dxf_extreme_weight_rational_spline_and_angular_ordinate_dimensions() {
         report.unmapped_entities
     );
 }
+
+#[test]
+fn svg_rounded_rect_emits_corner_arcs_and_elliptical_approximation() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="80mm" viewBox="0 0 120 80">
+  <g data-layer="CIRC_RRECT">
+    <rect x="10" y="10" width="40" height="20" rx="5" />
+  </g>
+  <g data-layer="ELLIP_RRECT">
+    <rect x="60" y="10" width="40" height="20" rx="8" ry="4" />
+  </g>
+  <g data-layer="STADIUM">
+    <rect x="10" y="45" width="20" height="10" rx="15" ry="15" />
+  </g>
+</svg>"#;
+    let (sheet, report) =
+        import_svg_drawing_str(svg, Unit::Millimetre, Some(0.05)).expect("rounded rects");
+    let content = sheet.imported.expect("imported content");
+
+    // 1. Circular rounded rect (rx=5, implicit ry=5): 4 straight Lines + 4 exact r=5 Arcs.
+    let circ_ents: Vec<_> = content
+        .entities
+        .iter()
+        .filter(|e| e.layer == "CIRC_RRECT")
+        .collect();
+    let circ_lines = circ_ents
+        .iter()
+        .filter(|e| matches!(e.curve, ImportedCurve2D::Line { .. }))
+        .count();
+    let circ_arcs: Vec<f64> = circ_ents
+        .iter()
+        .filter_map(|e| match e.curve {
+            ImportedCurve2D::Arc { radius, .. } => Some(radius),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(circ_lines, 4);
+    assert_eq!(circ_arcs.len(), 4);
+    assert!(circ_arcs.iter().all(|r| (*r - 5.0).abs() < 1e-6));
+
+    // 2. Elliptical rounded rect (rx=8, ry=4): 4 straight Lines + 4 tolerance-bounded corner polylines.
+    let ell_ents: Vec<_> = content
+        .entities
+        .iter()
+        .filter(|e| e.layer == "ELLIP_RRECT")
+        .collect();
+    assert_eq!(
+        ell_ents
+            .iter()
+            .filter(|e| matches!(e.curve, ImportedCurve2D::Line { .. }))
+            .count(),
+        4
+    );
+    let ell_polys: Vec<usize> = ell_ents
+        .iter()
+        .filter_map(|e| match &e.curve {
+            ImportedCurve2D::Polyline { points, .. } => Some(points.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ell_polys.len(), 4);
+    assert!(ell_polys.iter().all(|&n| n >= 4));
+    assert_eq!(report.approximated_counts.get("rect").copied(), Some(2));
+    assert_eq!(report.preserved_counts.get("rect").copied(), Some(1));
+    assert!(report.approximation_tolerance_mm.unwrap_or(f64::INFINITY) <= 0.05);
+
+    // 3. Clamped stadium (rx=15->10, ry=15->5 on 20x10): zero-length edges skipped -> 4 arcs/curves.
+    let stadium_ents: Vec<_> = content
+        .entities
+        .iter()
+        .filter(|e| e.layer == "STADIUM")
+        .collect();
+    assert_eq!(stadium_ents.len(), 4);
+}
