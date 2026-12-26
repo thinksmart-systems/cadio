@@ -774,16 +774,15 @@ pub fn import_svg_drawing_str(
                             .and_then(|s| inline_css_prop(s, "font-size"))
                             .map(str::to_owned)
                             .or_else(|| attrs.get("font-size").cloned());
+                        let default_font_user = if text_scale > 1e-12 {
+                            3.0 / text_scale
+                        } else {
+                            3.0
+                        };
                         let font_user = raw_font
                             .as_ref()
                             .and_then(|s| parse_coord(Some(s), viewport.sy, 3.0, line).ok())
-                            .unwrap_or_else(|| {
-                                if text_scale > 1e-12 {
-                                    3.0 / text_scale
-                                } else {
-                                    3.0
-                                }
-                            });
+                            .unwrap_or(default_font_user);
                         let font_mm = (font_user * text_scale).max(0.5);
                         let field_tag = attrs.get("data-field").cloned();
                         if !self_closing {

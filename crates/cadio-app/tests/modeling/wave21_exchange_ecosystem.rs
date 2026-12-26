@@ -136,6 +136,7 @@ fn wave21_scoped_commands_schemas_and_channel_path_policy() {
         "doc.export_svg",
         "doc.export_pdf",
         "doc.export_gltf",
+        "doc.export_gcode",
         "doc.import_step",
         "doc.import_assembly",
         "doc.import_subassembly",

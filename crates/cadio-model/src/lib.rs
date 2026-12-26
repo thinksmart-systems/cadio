@@ -6,6 +6,7 @@
 //! document is the first: it records a program of typed commands and the
 //! identities they resolved to, without storing any display geometry.
 
+pub mod cam;
 pub mod commands;
 pub mod curve;
 pub mod custom_feature;
@@ -43,6 +44,10 @@ pub mod index;
 #[cfg(kani)]
 mod kani_proofs;
 
+pub use cam::{
+    CamOperation, CamUnit, CamVerificationSummary, CamWorkPlane, DEFAULT_GOUGE_TOLERANCE_MM,
+    DEFAULT_SAFE_Z_MM, RotaryAngles, RotaryConvention, ToolKind, ToolSpec, Toolpath, ToolpathMove,
+};
 pub use commands::SweepLaw;
 pub use curve::CurveDef;
 pub use custom_feature::{

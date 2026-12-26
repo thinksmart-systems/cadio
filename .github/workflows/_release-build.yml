@@ -128,7 +128,7 @@ jobs:
             echo "Apple signing secrets not configured; using ad-hoc signing for dry-run only"
           fi
 
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@1.101.0
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -303,7 +303,7 @@ jobs:
         with:
           ref: ${{ inputs.target_sha || github.sha }}
 
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@1.101.0
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -354,7 +354,7 @@ jobs:
         with:
           ref: ${{ inputs.target_sha || github.sha }}
 
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@1.101.0
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -377,8 +377,6 @@ jobs:
             --channel "$CHANNEL" \
             "${extra_flags[@]}" \
             --out dist/native
-          cp scripts/install.ps1 dist/native/install.ps1
-          (cd dist/native && sha256sum install.ps1 >> checksums.txt)
           TEST_INSTALLER="$PWD/dist/native/Cadio/bin/cadio-installer.exe" python scripts/tests/test_windows_installer.py
 
       - name: Upload Windows release artifacts

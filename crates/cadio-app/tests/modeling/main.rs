@@ -6,6 +6,7 @@
 
 mod body;
 mod bore;
+mod cam_gcode;
 mod class_a_surfacing;
 mod coupled_assembly_mates;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
@@ -22,6 +23,7 @@ mod linked_step_placements;
 mod mass_properties;
 mod mbd_pmi;
 mod mbd_pmi_step;
+mod modal_cae;
 mod mold_castings;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 #[path = "../support/native.rs"]

@@ -25,7 +25,7 @@ jobs:
       - name: Match the NSH macOS deployment target
         if: runner.os == 'macOS'
         run: echo 'MACOSX_DEPLOYMENT_TARGET=14.0' >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           env-vars: MACOSX_DEPLOYMENT_TARGET
@@ -49,11 +49,11 @@ jobs:
           cargo tree --locked --offline -p cadio-app --all-features --edges normal --prefix none --format '{p}' > all-features-graph.txt
           cmp graph.txt all-features-graph.txt
           if grep -E '^name = "gpui([_-]|")' Cargo.lock; then exit 1; fi
-          grep -q '^nsh-core v0\.10\.1' graph.txt
+          grep -q '^nsh-core v0\.11\.0' graph.txt
           if [ "${{ runner.os }}" = "Windows" ]; then
-            grep -q '^nsh-platform-windows v0\.10\.1' graph.txt
+            grep -q '^nsh-platform-windows v0\.11\.0' graph.txt
           fi
-          if grep -Eq '^gpui([ -])|^nsh-core v0\.[0-9]\.' graph.txt; then exit 1; fi
+          if grep -Eq '^gpui([ -])|^nsh-core v0\.([0-9]|10)\.' graph.txt; then exit 1; fi
       # CI runs the Linux headless suites separately on PRs. The package workflow
       # calls this workflow and still qualifies both suites before distribution.
       - name: Run Linux native desktop contracts

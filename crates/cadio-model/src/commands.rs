@@ -178,6 +178,7 @@ pub const NURBS_TO_SUBD: &str = "doc.nurbs_to_subd";
 pub const OBSERVE_SURFACE_CONTINUITY: &str = "observe.surface_continuity";
 
 mod assembly;
+pub mod cam_modal;
 mod direct;
 mod drawing;
 mod features;
@@ -193,6 +194,10 @@ mod weldment;
 pub use assembly::{
     DragDofParams, FitParams, ImportSubassemblyParams, LinkComponentParams, MateParams,
     ReloadLinksParams, RemoveMateParams, SetMateValueParams,
+};
+pub use cam_modal::{
+    EXPORT_GCODE, ExportGcodeParams, GENERATE_TOOLPATH, GenerateToolpathParams, ModalMaterialParam,
+    OBSERVE_CAM_VERIFY, OBSERVE_MODAL_ESTIMATE, ObserveCamVerifyParams, ObserveModalEstimateParams,
 };
 pub use direct::{
     ConcatenateSurfacesParams, DefeatureMode, DefeatureParams, DeleteFacesParams,

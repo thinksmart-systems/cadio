@@ -4,6 +4,7 @@
 mod agent;
 mod assembly;
 mod assembly_constraints;
+mod cam_modal;
 mod custom_features;
 mod design;
 mod document;
@@ -190,6 +191,7 @@ pub fn builtin() -> Vec<Command> {
     mold_routing::commands(&mut commands);
     surfacing::commands(&mut commands);
     pmi_import::commands(&mut commands);
+    cam_modal::commands(&mut commands);
     document::history(&mut commands);
     commands
 }

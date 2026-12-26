@@ -203,6 +203,7 @@ fn wave18_export_and_hlr_schemas_and_scoped_commands_policy() {
         "doc.export_svg",
         "doc.export_pdf",
         "doc.export_gltf",
+        "doc.export_gcode",
         "doc.import_step",
         "doc.import_assembly",
         "doc.import_subassembly",

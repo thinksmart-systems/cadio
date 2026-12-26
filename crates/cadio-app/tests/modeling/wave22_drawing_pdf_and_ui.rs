@@ -149,6 +149,7 @@ fn wave22_command_schemas_and_scoped_commands_are_reviewed() {
         "doc.export_svg",
         "doc.export_pdf",
         "doc.export_gltf",
+        "doc.export_gcode",
         "doc.import_step",
         "doc.import_assembly",
         "doc.import_subassembly",

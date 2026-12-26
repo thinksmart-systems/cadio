@@ -761,7 +761,7 @@ fn build_grid_axes(
 
     let mut h_e = config
         .element_size_mm
-        .unwrap_or_else(|| min_dim / (config.target_elements_per_axis as f64));
+        .unwrap_or(min_dim / (config.target_elements_per_axis as f64));
 
     let raw_planes = collect_axis_planes(body, bounds);
 

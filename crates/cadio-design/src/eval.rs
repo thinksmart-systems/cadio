@@ -37,6 +37,7 @@ mod arguments;
 mod assembly_advanced_methods;
 mod assembly_methods;
 mod calls;
+mod cam_methods;
 mod expressions;
 mod face_commands;
 mod helpers;
@@ -757,6 +758,10 @@ enum Value {
     ExtrudedSketch(TrackedExtrudedSketch),
     Sketch3D(Box<crate::Sketch3D>),
     Sketch3DRef(crate::Sketch3DRef),
+    ToolSpec(Box<cadio_model::ToolSpec>),
+    CamWorkPlane(cadio_model::CamWorkPlane),
+    RotaryConvention(cadio_model::RotaryConvention),
+    CamSetup(Box<crate::CamSetup>),
     Axis3D(cadio_model::Axis3D),
     PmiStandard(cadio_model::PmiStandard),
     DatumGeometryKind(cadio_model::DatumGeometryKind),

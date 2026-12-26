@@ -245,6 +245,10 @@ impl StudioRtViewport {
     }
 
     pub(super) fn prepare(&mut self, cx: &GpuContext<'_>) {
+        // Release any device-bound presenter, uploaded texture, or direct tracer bound to a
+        // previous GPU device before storing the new waker.
+        self.backend = RtBackend::Uninitialized;
+        self.reset();
         self.waker = Some(cx.waker());
     }
 

@@ -90,7 +90,7 @@ See [examples/README.md](examples/README.md) for the interactive Start Surface g
 | [`cadio-exchange`](crates/cadio-exchange) | Pure-Rust format codecs and diagnostics: STEP AP214/AP242, STL, 3MF, DXF R12, SVG 1.1, glTF 2.0, Vector PDF 1.4 |
 | [`cadio-viewer`](crates/cadio-viewer) | Host-neutral display preparation, camera navigation, selection/picking, section/explode, HLR drawing sheets |
 | [`cadio-design`](crates/cadio-design) | Typed Rust DSL front end, Document Program lifting/lowering, Strict AST Ownership, unit/rule checking, project builder |
-| [`cadio-app`](crates/cadio-app) | Desktop host (`cadio` binary): nsh 0.9.0 with an embedded `wgpu` viewport, typed command registry, headless CLI, Unix socket server, and MCP bridge |
+| [`cadio-app`](crates/cadio-app) | Desktop host (`cadio` binary): nsh 0.11.0 with an embedded `wgpu` viewport, typed command registry, headless CLI, Unix socket server, and MCP bridge |
 
 Dependency direction flows strictly downward toward `cadio-model` (`cadio-model` has no workspace dependencies; core crates never depend on UI toolkits). See [docs/architecture.md](docs/architecture.md) for ownership boundaries and frame/performance measurements.
 

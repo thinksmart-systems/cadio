@@ -12,6 +12,7 @@
 mod contour2d;
 pub mod drawing_import;
 pub mod dxf;
+pub mod gcode;
 pub mod gltf;
 pub mod pdf;
 pub mod step;
@@ -37,6 +38,7 @@ pub use dxf::{
     write_dxf_flat_pattern, write_dxf_profile, write_dxf_projection, write_dxf_resolved_sheet,
     write_dxf_resolved_sheet_with_pmi, write_dxf_sheet,
 };
+pub use gcode::{GcodeError, GcodeOptions, GcodeUnits, rs274_text, write_rs274};
 pub use gltf::{
     GltfError, GltfMaterial, GltfMeshObject, GltfNode, GltfSummary, read_glb_summary,
     read_glb_summary_bytes, write_glb, write_glb_bytes, write_gltf, write_gltf_json,

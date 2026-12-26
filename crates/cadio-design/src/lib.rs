@@ -15,6 +15,7 @@ pub mod assembly_advanced;
 pub mod assembly_build;
 pub mod body;
 pub mod cache;
+pub mod cam;
 pub mod config;
 pub mod custom_feature;
 pub mod design;
@@ -67,8 +68,10 @@ pub use cadio_model::{
     SurfaceContinuityOrder, SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,
 };
 pub use cadio_model::{
-    FittingSpec, HarnessSpec, MoldBlockSpec, MoldSplitSpec, PipeSpec, ShrinkageSpec, WireSpec,
+    CamOperation, CamWorkPlane, FittingSpec, HarnessSpec, MoldBlockSpec, MoldSplitSpec, PipeSpec,
+    RotaryConvention, ShrinkageSpec, ToolKind, ToolSpec, WireSpec,
 };
+pub use cam::{CamDesignError, CamSetup};
 pub use config::{
     Configuration, ConfigurationBomRow, ConfigurationError, ConfigurationOutcome, PartMetrics,
     evaluate_configurations,
@@ -145,6 +148,7 @@ pub mod prelude {
         AnchorRef, AssemblyBuilder, InstanceRef, IntoPartDef, PartDef, RevoluteJointBuilder,
         SliderJointBuilder, SubAssemblyRef,
     };
+    pub use crate::cam::{CamDesignError, CamSetup};
     pub use crate::material::Material;
     pub use crate::mold::{Mold, MoldDesignError, MoldSplitBuilder};
     pub use crate::outline::{Profile, ProfileImportError};
@@ -171,10 +175,11 @@ pub mod prelude {
     pub use cadio_exchange::ProfileImportReport;
     pub use cadio_model::commands::SweepCurve;
     pub use cadio_model::{
-        Axis3D, CamProfile, CamSegment, DatumFeature, DatumGeometryKind, DatumRefEntry,
-        FairingBoundaryConstraint, MateKind, MaterialCondition, PmiAnchor, PmiModel, PmiStandard,
-        SemanticFeatureControlFrame, SemanticGdtKind, SubdCage, SubdError, SurfaceBoundarySide,
-        SurfaceContinuityOrder, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,
+        Axis3D, CamOperation, CamProfile, CamSegment, CamWorkPlane, DatumFeature,
+        DatumGeometryKind, DatumRefEntry, FairingBoundaryConstraint, MateKind, MaterialCondition,
+        PmiAnchor, PmiModel, PmiStandard, RotaryConvention, SemanticFeatureControlFrame,
+        SemanticGdtKind, SubdCage, SubdError, SurfaceBoundarySide, SurfaceContinuityOrder,
+        ToolKind, ToolSpec, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,
     };
     pub use cadio_model::{
         FittingSpec, HarnessSpec, MoldBlockSpec, MoldSplitSpec, PipeSpec, ShrinkageSpec, WireSpec,
@@ -268,6 +273,7 @@ pub(crate) fn definition_of_part(part: &Part) -> Option<String> {
                     | cadio_model::commands::SKETCH3D_CONSTRAIN
                     | cadio_model::commands::ADD_DATUM_FEATURE
                     | cadio_model::commands::ADD_FCF
+                    | cadio_model::commands::GENERATE_TOOLPATH
                     | SET_CONSTRAINTS
                     | SET_HIDDEN
             )

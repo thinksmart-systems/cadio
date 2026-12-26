@@ -17,13 +17,14 @@ start() {
   local display=$((100 + ${#names[@]}))
   mkdir -p "$dir"
   (
-    export CADIO_DATA_HOME="$dir" XDG_CACHE_HOME="$dir/cache"
+    # XDG_RUNTIME_DIR takes precedence over the cache for the workbench socket.
+    export CADIO_DATA_HOME="$dir" XDG_CACHE_HOME="$dir/cache" CADIO_AGENT_DIR="$dir/run"
     export CARGO_TARGET_DIR="$dir/target"
     if [[ "$name" == agent || "$name" == project-* || ( "$name" == ui && "$group" == workbench ) ]]; then
       archive="$RUNNER_TEMP/design-test-deps/design-test-deps.tar.zst"
       if [[ -f "$archive" ]]; then
         mkdir -p "$CARGO_TARGET_DIR"
-        zstd -dc "$archive" | tar -xf - -C "$CARGO_TARGET_DIR" debug/.fingerprint debug/build debug/deps
+        zstd -dc "$archive" | tar -xf - -C "$CARGO_TARGET_DIR"
       fi
     fi
     if [[ "$name" != installer && "$group" != dsl ]]; then
