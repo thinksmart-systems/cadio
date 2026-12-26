@@ -76,6 +76,8 @@ pub struct Workbench {
     pub(super) ribbon_menu: Option<crate::ribbon::RibbonMenu>,
     pub(super) share_open: bool,
     pub(super) focus_create: bool,
+    pub(super) focus_inspect_popover: bool,
+    pub(super) focus_drawer: Option<super::focus_dock::FocusDrawer>,
     pub(super) menu: Option<super::inspector::Menu>,
     pub(super) dock_split: bool,
     pub(super) metrics_collapsed: bool,
@@ -151,6 +153,8 @@ impl Workbench {
             ribbon_menu: None,
             share_open: false,
             focus_create: false,
+            focus_inspect_popover: false,
+            focus_drawer: None,
             menu: None,
             dock_split: false,
             metrics_collapsed: false,
@@ -249,6 +253,7 @@ impl Workbench {
         )?;
         self.add_tab(candidate);
         self.fit_open_document();
+        self.on_focus_design_opened();
         Ok(())
     }
     pub(super) fn owns_entry(&self, sequence: u64) -> bool {
@@ -547,6 +552,7 @@ impl Workbench {
         self.ribbon_menu = None;
         self.share_open = false;
         self.focus_create = false;
+        self.focus_inspect_popover = false;
         if self.tabs.get(self.active).is_some() {
             self.cancel_gizmo();
         }
@@ -602,24 +608,6 @@ impl Workbench {
         let tab = &mut self.tabs[self.active];
         tab.print_preview
             .on_command(id, result.is_ok(), &mut tab.session);
-        if result.is_ok()
-            && matches!(
-                id,
-                "ui.toggle_text" | "ui.source_mode" | "ui.rust_edit" | "ui.set_text"
-            )
-        {
-            self.workspace.review = false;
-            if self.panels().source {
-                self.agent_open = false;
-                self.workspace.sheet = crate::workspace::Sheet::Side;
-                self.workspace.layout_mut(crate::workspace::Mode::Code).side = true;
-                if !matches!(self.ribbon.as_str(), "Sketch" | "Drawing") {
-                    self.ribbon = "Model".into();
-                }
-            } else {
-                self.cancel_source_scrub();
-            }
-        }
         let after = (self.active_tab_id(), self.session().revision());
         if self.start && result.is_ok() && id == "doc.load_text" {
             self.tabs[self.active].panels.motor = params["text"].as_str()
@@ -639,6 +627,7 @@ impl Workbench {
                 || self.drawing().is_open()
                 || self.panels().source
                 || self.agent_open
+                || self.focus_drawer.is_some()
                 || matches!(
                     id,
                     "ui.open_tab" | "ui.new_tab" | "doc.open" | "doc.recover" | "ui.escape"
@@ -681,7 +670,7 @@ impl Workbench {
             let drawing = self.drawing().is_open();
             if !had_context.0 && sketch {
                 self.ribbon = "Sketch".into();
-            } else if !had_context.1 && drawing {
+            } else if !had_context.1 && drawing && !self.workspace.focus {
                 self.ribbon = "Drawing".into();
             } else if (self.ribbon == "Sketch" && !sketch) || (self.ribbon == "Drawing" && !drawing)
             {
@@ -739,12 +728,20 @@ impl Workbench {
                 .map_err(refusal)?;
         }
         if let Some(result) = self.source_command(id, &params, policy) {
+            if result.is_ok()
+                && matches!(
+                    id,
+                    "ui.source_mode" | "ui.rust_edit" | "ui.jump_source_line"
+                )
+            {
+                self.on_focus_source_command(id, &params);
+            }
             return result;
         }
         if let Some(result) = self.gizmo_command(id, &params, policy) {
             return result;
         }
-        if let Some(result) = self.review_command(id, &params, policy) {
+        if let Some(result) = self.dispatch_review_command(id, &params, policy) {
             return result;
         }
         self.verify_preview_input(id, &params)?;
@@ -833,12 +830,14 @@ impl Workbench {
                     }
                     "ui.tree_menu" => {
                         self.focus_create = false;
+                        self.focus_inspect_popover = false;
                         self.menu = Some(super::inspector::Menu::Tree(
                             out.result["id"].as_str().unwrap_or_default().into(),
                         ))
                     }
                     "ui.viewport_menu" => {
                         self.focus_create = false;
+                        self.focus_inspect_popover = false;
                         self.menu = Some(super::inspector::Menu::Viewport {
                             x: params["x"].as_f64().unwrap_or(0.) as f32,
                             y: params["y"].as_f64().unwrap_or(0.) as f32,
@@ -858,6 +857,9 @@ impl Workbench {
                 let next = !self.switcher;
                 if next {
                     self.close_focus_popovers();
+                    if self.workspace.focus {
+                        self.close_focus_drawer();
+                    }
                 }
                 self.switcher = next;
                 Ok(done(json!({"open":self.switcher})))
@@ -1025,7 +1027,12 @@ impl Workbench {
             }
             "ui.config_draft" | "ui.mate_wizard" | "ui.begin_mirror" | "ui.begin_pattern"
             | "ui.begin_chamfer" | "ui.begin_draft" | "ui.begin_loft" | "ui.begin_push_pull" => {
-                self.typed_command(id, params, policy)
+                let out = self.typed_command(id, params, policy)?;
+                if self.workspace.focus && self.typed.active().is_some() {
+                    self.close_focus_popovers();
+                    self.close_focus_drawer();
+                }
+                Ok(out)
             }
             "ui.mate_preview" => self.mate_preview_command(params),
             "ui.task" => {
@@ -1079,6 +1086,9 @@ impl Workbench {
                 }
                 self.switcher = false;
                 self.close_focus_popovers();
+                if self.workspace.focus {
+                    self.close_focus_drawer();
+                }
                 if self.task.is_some()
                     || self.typed.active().is_some()
                     || self.mate_preview.is_some()
@@ -1204,6 +1214,15 @@ impl Workbench {
             }
             "system.press" => {
                 let p: builtin::PressParams = parsed(params)?;
+                if matches!(
+                    p.name.as_str(),
+                    "workspace:focus_inspector"
+                        | "workspace:focus_design"
+                        | "workspace:focus_drawing_inspector"
+                ) && self.workspace_action(&p.name)
+                {
+                    return Ok(done(json!({"name":p.name,"command":"system.press"})));
+                }
                 let h = self
                     .handles
                     .get(&p.name)
@@ -1289,21 +1308,7 @@ impl Workbench {
                 ))
             }
             "ui.toggle_text" | "ui.toggle_bom" | "ui.toggle_measure" => {
-                let ui = self.command_snapshot();
-                let tab = &mut self.tabs[self.active];
-                let out = self.registry.call(id, params, &mut tab.session, &ui)?;
-                let open = out.result["open"].as_bool().unwrap_or(false);
-                match id {
-                    "ui.toggle_text" => tab.panels.source = open,
-                    "ui.toggle_bom" => tab.panels.bom = open,
-                    _ => {
-                        tab.panels.measure = open;
-                        if open && self.workspace.focus {
-                            self.close_focus_popovers();
-                        }
-                    }
-                }
-                Ok(out)
+                self.dispatch_toggle_panel(id, params)
             }
             "ui.set_text" => {
                 let p: builtin::SetTextParams = parsed(params)?;
@@ -1312,6 +1317,7 @@ impl Workbench {
                 tab.source.edits = tab.source.edits.wrapping_add(1);
                 tab.panels.source_draft = Some(p.text);
                 self.tabs[self.active].panels.source = true;
+                self.on_focus_source_command(id, &json!({}));
                 Ok(done(json!({"open":true})))
             }
             "doc.load_text" => {
@@ -1335,39 +1341,21 @@ impl Workbench {
                 self.registry
                     .call(id, params, &mut self.tabs[self.active].session, &ui)
             }
-            id if id.starts_with("sketch.") => self.sketch_command(id, params, policy),
-            "ui.drawing_view" => {
-                let ui = self.command_snapshot();
-                let tab = &mut self.tabs[self.active];
-                let mut out = self
-                    .registry
-                    .call(id, params.clone(), &mut tab.session, &ui)?;
-                tab.drawing.command(&tab.session, &params, &mut out.result);
-                if tab.drawing.is_open() {
-                    self.focus_create = false;
+            id if id.starts_with("sketch.") => {
+                let was_sketch = self.sketch_open();
+                let out = self.sketch_command(id, params, policy)?;
+                if !was_sketch && self.sketch_open() && self.workspace.focus {
+                    self.close_focus_popovers();
+                    self.close_focus_drawer();
                 }
                 Ok(out)
             }
+            "ui.drawing_view" => self.dispatch_drawing_view(params),
             "ui.print_preview" => {
                 let tab = &mut self.tabs[self.active];
                 tab.print_preview.command(&mut tab.session, params)
             }
-            "ui.toggle_agent" | "ui.toggle_theme" => {
-                let ui = self.command_snapshot();
-                let out =
-                    self.registry
-                        .call(id, params, &mut self.tabs[self.active].session, &ui)?;
-                if id == "ui.toggle_agent" {
-                    self.agent_open = !self.agent_open;
-                    if !self.agent_open {
-                        self.workspace.review = false;
-                    }
-                } else {
-                    self.follow_system = false;
-                    self.dark = !self.dark
-                }
-                Ok(out)
-            }
+            "ui.toggle_agent" | "ui.toggle_theme" => self.dispatch_agent_or_theme(id, params),
             "ui.sdk_snapshot" | "ui.sdk_act" => self.sdk_agent_command(id, params),
             id if id.starts_with("ui.") => Err(refusal(format!(
                 "{id} is not available in the native workbench yet"
@@ -1387,6 +1375,7 @@ impl Workbench {
             tab.findings_dismissed = false;
             if matches!(id, "design.open" | "design.fixture_project") {
                 self.fit_open_document();
+                self.on_focus_design_opened();
             }
         }
         if result.is_ok() {
@@ -1403,6 +1392,9 @@ impl Workbench {
                     self.tabs[self.active].pending_inputs.clear();
                     self.task = None;
                     self.dismiss();
+                    if self.workspace.focus {
+                        self.close_focus_drawer();
+                    }
                 }
                 "doc.cancel_body" if self.task_owns_pending() => {
                     self.task = None;

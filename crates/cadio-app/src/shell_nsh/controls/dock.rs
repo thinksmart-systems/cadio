@@ -218,6 +218,47 @@ pub(super) fn tab_bar(w: Window, props: TabBarProps) -> View {
     tabs
 }
 
+/// Renders the Pro-mode right-dock container and active panel slot.
+pub(super) fn pro_panel(
+    w: Window,
+    props: TabBarProps,
+    drawing_open: bool,
+    task_open: bool,
+    width: impl Fn() -> f32 + Copy + 'static,
+) -> View {
+    let active = props.active;
+    let show_tabs = props.diff_open || props.agent_open;
+    let mut shell = super::col().w(move || px(width())).h_full().flex_shrink_0();
+    if show_tabs {
+        shell = shell.child(tab_bar(w, props));
+    }
+    let content = match active {
+        Side::Closed => view(),
+        Side::Source => super::super::source::panel(w),
+        Side::Diff => super::super::review::side_panel(w),
+        Side::Review => view()
+            .w_full()
+            .h_full()
+            .bg(crate::theme::nsh::card)
+            .child(super::super::journal::panel(w)),
+        Side::Design => super::super::design::panel(w),
+        Side::Properties => super::pane(
+            w,
+            "panel:properties",
+            super::pane(
+                w,
+                "properties",
+                if drawing_open && !task_open {
+                    super::drawing_inspector_panel(w)
+                } else {
+                    super::properties(w).w_full()
+                },
+            ),
+        ),
+    };
+    shell.child(view().w_full().flex_1().min_h(px(0.)).child(content))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

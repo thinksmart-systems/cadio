@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 type LayoutKey = (
     [bool; 8],
+    Option<super::focus_dock::FocusDrawer>,
     crate::workspace::Workspace,
     f32,
     f32,
@@ -490,6 +491,15 @@ mod palette;
 pub(super) mod ribbon;
 mod status;
 
+pub(super) fn bom_panel(w: Window) -> View {
+    assembly_browser::bill(w)
+}
+
+pub(super) fn drawing_inspector_panel(w: Window) -> View {
+    provide_agent_scope(AgentScope::section("inspector"));
+    super::drawing::inspector(w, catalog::panel(w, "inspector"))
+}
+
 pub(super) fn properties(w: Window) -> View {
     provide_agent_scope(AgentScope::section("inspector"));
     let details = computed(move || {
@@ -620,7 +630,7 @@ pub(super) fn properties(w: Window) -> View {
             let in_focus = w.read(Workbench::focus_mode);
             let focus_task_only =
                 in_focus && (task.get().is_some() || w.read(|s| s.typed.active().is_some()));
-            let compact = focus.get() && !details.get();
+            let compact = !in_focus && focus.get() && !details.get();
             let mut panel = col()
                 .px(px(t.card_padding))
                 .pt(px(if compact || focus_task_only { 4. } else { 0. }))
@@ -915,6 +925,7 @@ pub(super) fn workbench_with_camera(
                     s.refusal_card().is_some(),
                     s.imported_workspace(),
                 ],
+                s.active_focus_drawer(),
                 s.workspace,
                 s.window_width,
                 nsh_core::element::window().height.0,
@@ -1044,6 +1055,12 @@ pub(super) fn workbench_with_camera(
     let left_width = computed(move || dock.get().left_width.unwrap_or(208.));
     let right_width = computed(move || dock.get().right_width);
     let focus_mode = watch(Workbench::focus_mode);
+    let focus_drawer = watch_state(w, Workbench::active_focus_drawer);
+    let focus_dock_width = signal(None::<f32>);
+    effect(move || {
+        focus_drawer.get();
+        focus_dock_width.set(None);
+    });
     let focus_parameters_open = watch(Workbench::focus_parameters_open);
     let focus_parts_open = watch(Workbench::focus_parts_open);
     let focus_history_open = watch(Workbench::focus_history_open);
@@ -1144,10 +1161,20 @@ pub(super) fn workbench_with_camera(
         })
     });
     let side_width = move || {
-        right_width.get().unwrap_or_else(|| {
-            dock::default_width(side.get(), bar_state.get().2, review_mode.get())
-        })
+        let win_w = bar_state.get().2;
+        if let Some(fd) = focus_drawer.get() {
+            focus_dock_width
+                .get()
+                .map(|w| super::focus_dock::clamp_width(w, win_w))
+                .unwrap_or_else(|| super::focus_dock::default_width(fd, win_w))
+        } else {
+            right_width
+                .get()
+                .unwrap_or_else(|| dock::default_width(side.get(), win_w, review_mode.get()))
+        }
     };
+    let has_right_dock =
+        computed(move || side.get() != dock::Side::Closed || focus_drawer.get().is_some());
     col()
         .w_full()
         .h_full()
@@ -1155,7 +1182,8 @@ pub(super) fn workbench_with_camera(
         .child(dynamic(move || {
             dark.get();
             bar_state.get();
-            app_bar(w)
+            let _ = nsh_core::element::desktop::title_bar();
+            nsh_core::element::untracked(|| app_bar(w))
         }))
         .child(documents::panels(w))
         .child(dynamic(move || {
@@ -1348,63 +1376,46 @@ pub(super) fn workbench_with_camera(
                 )
                 .child(
                     divider::handle(w, "properties", -1., side_width, move |v| {
-                        w.workbench_event(|s| {
-                            let mode = s.mode();
-                            s.workspace.layout_mut(mode).right_width = Some(v);
-                            Ok(())
-                        })
+                        if w.read(Workbench::focus_mode) {
+                            focus_dock_width.set(Some(v));
+                        } else {
+                            w.workbench_event(|s| {
+                                let mode = s.mode();
+                                s.workspace.layout_mut(mode).right_width = Some(v);
+                                Ok(())
+                            });
+                        }
                     })
-                    .style_when(move || side.get() == dock::Side::Closed, |v| v.hidden()),
+                    .style_when(move || !has_right_dock.get(), |v| v.hidden()),
                 )
                 .child(dynamic(move || {
                     dark.get();
+                    if focus_mode.get() {
+                        return match focus_drawer.get() {
+                            Some(active) => super::focus_dock::drawer(w, active, side_width),
+                            None => view(),
+                        };
+                    }
                     let active = side.get();
                     if active == dock::Side::Closed {
                         return view();
                     }
-                    let show_tabs = diff_open.get() || agent_open.get();
                     let p_focus = prop_focus.get();
-                    let mut shell = col().w(move || px(side_width())).h_full().flex_shrink_0();
-                    if show_tabs {
-                        shell = shell.child(dock::tab_bar(
-                            w,
-                            dock::TabBarProps {
-                                active,
-                                diff_open: diff_open.get(),
-                                patch_pending: patch_pending.get(),
-                                source_side: source_side.get() && !p_focus,
-                                design_open: design_open.get() && !p_focus,
-                                agent_open: agent_open.get(),
-                                dock_override,
-                            },
-                        ));
-                    }
-                    let content = match active {
-                        dock::Side::Closed => view(),
-                        dock::Side::Source => super::source::panel(w),
-                        dock::Side::Diff => super::review::side_panel(w),
-                        dock::Side::Review => view()
-                            .w_full()
-                            .h_full()
-                            .bg(crate::theme::nsh::card)
-                            .child(super::journal::panel(w)),
-                        dock::Side::Design => super::design::panel(w),
-                        dock::Side::Properties => pane(
-                            w,
-                            "panel:properties",
-                            pane(
-                                w,
-                                "properties",
-                                if drawing_open.get() && !task_open.get() {
-                                    provide_agent_scope(AgentScope::section("inspector"));
-                                    super::drawing::inspector(w, catalog::panel(w, "inspector"))
-                                } else {
-                                    properties(w).w_full()
-                                },
-                            ),
-                        ),
-                    };
-                    shell.child(view().w_full().flex_1().min_h(px(0.)).child(content))
+                    dock::pro_panel(
+                        w,
+                        dock::TabBarProps {
+                            active,
+                            diff_open: diff_open.get(),
+                            patch_pending: patch_pending.get(),
+                            source_side: source_side.get() && !p_focus,
+                            design_open: design_open.get() && !p_focus,
+                            agent_open: agent_open.get(),
+                            dock_override,
+                        },
+                        drawing_open.get(),
+                        task_open.get(),
+                        side_width,
+                    )
                 })),
         )
         .child(dynamic(move || {
@@ -1469,6 +1480,7 @@ pub(super) fn workbench_with_camera(
         .child(ribbon::menu_overlay(w))
         .child(super::share::popover_overlay(w))
         .child(super::focus_create::popover_overlay(w))
+        .child(super::focus_dock::inspect_popover_overlay(w))
 }
 
 mod documents;
