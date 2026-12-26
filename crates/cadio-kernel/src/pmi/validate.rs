@@ -36,6 +36,9 @@ pub enum PmiViolationKind {
     InvalidDatumGeometry,
     /// Live B-Rep measured deviation exceeds the specified tolerance zone.
     ToleranceExceeded,
+    /// Geometric deviation cannot be measured without an independent nominal reference surface
+    /// (for example, `ProfileOfSurface` without a nominal comparison surface).
+    UnsupportedEvaluation,
     /// Structural definition error (non-positive tolerance, invalid label, duplicate datum frame).
     InvalidDefinition,
 }
@@ -56,6 +59,9 @@ pub enum PmiFrameStatus {
     Valid,
     /// Semantically legal, but live B-Rep measured deviation exceeds `tolerance_mm`.
     OutOfTolerance,
+    /// Semantically legal, but geometric deviation requires an independent nominal reference
+    /// surface that is not available on the single live B-Rep face.
+    Unsupported,
     /// Failed semantic rules, datum lookup, geometry compatibility, or anchor resolution.
     Invalid,
 }
@@ -491,30 +497,34 @@ fn evaluate_frame(
     }
 
     // Measure live geometric deviation against the B-Rep and convert into millimetres.
-    let measured =
-        match measure_frame_deviation(frame, body, face, surface, &datum_geoms, mm_per_unit) {
-            Ok(dev) => {
-                let dev_mm = dev * mm_per_unit;
-                if dev_mm.abs() < 1e-12 { 0.0 } else { dev_mm }
-            }
-            Err((kind, message)) => {
-                violations.push(PmiViolation {
-                    entity_id: frame.id.clone(),
-                    kind,
-                    message,
-                });
-                return PmiFrameEvaluation {
-                    frame_id: frame.id.clone(),
-                    standard: frame.standard,
-                    characteristic: frame.characteristic,
-                    status: PmiFrameStatus::Invalid,
-                    tolerance_mm: frame.tolerance_mm,
-                    measured_deviation_mm: None,
-                    target_face_id,
-                    violations,
-                };
-            }
-        };
+    let measured = match measure_frame_deviation(frame, body, face, surface, &datum_geoms) {
+        Ok(dev) => {
+            let dev_mm = dev * mm_per_unit;
+            if dev_mm.abs() < 1e-12 { 0.0 } else { dev_mm }
+        }
+        Err((kind, message)) => {
+            let status = if kind == PmiViolationKind::UnsupportedEvaluation {
+                PmiFrameStatus::Unsupported
+            } else {
+                PmiFrameStatus::Invalid
+            };
+            violations.push(PmiViolation {
+                entity_id: frame.id.clone(),
+                kind,
+                message,
+            });
+            return PmiFrameEvaluation {
+                frame_id: frame.id.clone(),
+                standard: frame.standard,
+                characteristic: frame.characteristic,
+                status,
+                tolerance_mm: frame.tolerance_mm,
+                measured_deviation_mm: None,
+                target_face_id,
+                violations,
+            };
+        }
+    };
 
     let status = if measured <= frame.tolerance_mm + 1e-9 {
         PmiFrameStatus::Valid
@@ -551,7 +561,6 @@ fn measure_frame_deviation(
     face: &Face,
     surface: &SurfaceDef,
     datums: &[ResolvedDatumGeom],
-    mm_per_unit: f64,
 ) -> Result<f64, (PmiViolationKind, String)> {
     let samples = sample_face_points(body, face, surface);
     if samples.is_empty() {
@@ -664,15 +673,28 @@ fn measure_frame_deviation(
                 Ok(circular_runout_span(&samples, d_orig, d_dir))
             }
         }
-        SemanticGdtKind::ProfileOfSurface { .. } => {
-            let tol = (body.tolerance.linear() / mm_per_unit.max(1.0)).max(1e-9);
-            let mut max_dev = 0.0_f64;
-            for pt in &samples {
-                if let Some(proj) = surface.closest_point(*pt, None, tol) {
-                    max_dev = max_dev.max(proj.distance);
-                }
-            }
-            Ok(2.0 * max_dev)
+        SemanticGdtKind::ProfileOfSurface {
+            bilateral,
+            unequal_outer_mm,
+        } => {
+            // Projecting a face's samples back onto its own carrier surface measures ~0 regardless
+            // of displacement relative to referenced datums or unilateral/unequal profile zones.
+            // Refuse to falsely certify ProfileOfSurface without an independent nominal reference.
+            let qualifier = if !frame.datum_frame.is_empty() {
+                "datum-referenced"
+            } else if !bilateral || unequal_outer_mm.is_some() {
+                "unilateral/unequal"
+            } else {
+                "surface"
+            };
+            Err((
+                PmiViolationKind::UnsupportedEvaluation,
+                format!(
+                    "frame `{}` (PROF) requires an independent nominal reference surface to \
+                     evaluate {qualifier} profile deviation; refusing to certify by self-projection",
+                    frame.id
+                ),
+            ))
         }
     }
 }

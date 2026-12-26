@@ -81,8 +81,8 @@ impl Session {
     ) -> Result<(Feature, cadio_exchange::StepImportReport), String> {
         let source = std::path::Path::new(path);
         let (input, bytes) = Input::read(path)?;
-        let (body, report) =
-            cadio_exchange::step::parse_step_with_report(&String::from_utf8_lossy(&bytes))
+        let (body, report, mut imported_pmi) =
+            cadio_exchange::step::parse_step_with_imported_pmi(&String::from_utf8_lossy(&bytes))
                 .map_err(|error| match error {
                     cadio_exchange::StepError::IsAssembly => {
                         format!("{path}: use doc.import_assembly to retain placed instances")
@@ -103,6 +103,10 @@ impl Session {
         // The label also becomes the product name in a delivered assembly.
         let label = links::file_label(source);
         let id = self.push_feature(recipe, body, Some(format!("Imported {label}")));
+        if !imported_pmi.pmi.is_empty() {
+            imported_pmi.rebind_local_body(&id);
+            self.attach_imported_step_pmi(imported_pmi.pmi);
+        }
         let feature = self
             .document_feature(&id)
             .cloned()

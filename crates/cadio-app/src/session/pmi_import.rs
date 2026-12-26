@@ -45,6 +45,7 @@ pub enum PmiViolationKindInfo {
     DuplicateDatumLabel,
     InvalidDatumGeometry,
     ToleranceExceeded,
+    UnsupportedEvaluation,
     InvalidDefinition,
 }
 
@@ -61,6 +62,7 @@ impl From<PmiViolationKind> for PmiViolationKindInfo {
             PmiViolationKind::DuplicateDatumLabel => Self::DuplicateDatumLabel,
             PmiViolationKind::InvalidDatumGeometry => Self::InvalidDatumGeometry,
             PmiViolationKind::ToleranceExceeded => Self::ToleranceExceeded,
+            PmiViolationKind::UnsupportedEvaluation => Self::UnsupportedEvaluation,
             PmiViolationKind::InvalidDefinition => Self::InvalidDefinition,
         }
     }
@@ -91,6 +93,7 @@ impl From<PmiViolation> for PmiViolationInfo {
 pub enum PmiFrameStatusInfo {
     Valid,
     OutOfTolerance,
+    Unsupported,
     Invalid,
 }
 
@@ -99,6 +102,7 @@ impl From<PmiFrameStatus> for PmiFrameStatusInfo {
         match s {
             PmiFrameStatus::Valid => Self::Valid,
             PmiFrameStatus::OutOfTolerance => Self::OutOfTolerance,
+            PmiFrameStatus::Unsupported => Self::Unsupported,
             PmiFrameStatus::Invalid => Self::Invalid,
         }
     }
@@ -209,6 +213,44 @@ impl Session {
     /// Active document's semantic MBD/PMI model (datums + feature control frames).
     pub fn pmi_model(&self) -> &PmiModel {
         &self.document.pmi
+    }
+
+    /// Attach semantic MBD/PMI recovered from an imported STEP AP242 part into the active
+    /// document, disambiguating IDs if another feature already owns the same identifier.
+    ///
+    /// Callers must checkpoint before invoking this helper so `doc.undo` removes both the
+    /// imported body and its restored PMI atomically.
+    pub(super) fn attach_imported_step_pmi(&mut self, pmi: PmiModel) {
+        for mut datum in pmi.datums {
+            if self.document.pmi.datums.iter().any(|d| d.id == datum.id) {
+                let base = datum.id.clone();
+                let mut n = 2usize;
+                loop {
+                    let candidate = format!("{base}_{n}");
+                    if !self.document.pmi.datums.iter().any(|d| d.id == candidate) {
+                        datum.id = candidate;
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+            self.document.pmi.datums.push(datum);
+        }
+        for mut frame in pmi.frames {
+            if self.document.pmi.frames.iter().any(|f| f.id == frame.id) {
+                let base = frame.id.clone();
+                let mut n = 2usize;
+                loop {
+                    let candidate = format!("{base}_{n}");
+                    if !self.document.pmi.frames.iter().any(|f| f.id == candidate) {
+                        frame.id = candidate;
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+            self.document.pmi.frames.push(frame);
+        }
     }
 
     /// Subset of the active document's semantic MBD/PMI scoped to a single body `body_id`

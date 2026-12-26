@@ -5,16 +5,17 @@
 )]
 
 use cadio_exchange::{
-    LAYER_GDT, dxf_resolved_sheet_text_with_pmi, parse_step_with_semantic_pmi,
-    parse_step_with_semantic_pmi_as, pdf_resolved_sheet_bytes_with_pmi,
-    read_step_with_semantic_pmi, step_text_with_semantic_pmi, svg_resolved_sheet_with_pmi,
+    LAYER_GDT, dxf_resolved_sheet_text_with_pmi, parse_step_with_imported_pmi,
+    parse_step_with_semantic_pmi, parse_step_with_semantic_pmi_as,
+    pdf_resolved_sheet_bytes_with_pmi, read_step_with_semantic_pmi, step_text_with_semantic_pmi,
+    step_text_with_semantic_pmi_for_body, svg_resolved_sheet_with_pmi,
     write_step_with_semantic_pmi,
 };
 use cadio_kernel::boolean::{Hole, cut_through_hole};
 use cadio_kernel::capability::Limit;
 use cadio_kernel::extrude::extrude;
 use cadio_kernel::hlr::{ProjectionView, ResolvedSheet, ResolvedView, TitleBlock, project_body};
-use cadio_kernel::pmi::{project_pmi_to_view, validate_pmi};
+use cadio_kernel::pmi::{PmiFrameStatus, PmiViolationKind, project_pmi_to_view, validate_pmi};
 use cadio_model::{
     Axis, Body, DatumFeature, DatumGeometryKind, DatumRefEntry, EntityId, FaceSelector,
     MaterialCondition, PmiAnchor, PmiModel, PmiStandard, Profile, SemanticFeatureControlFrame,
@@ -291,14 +292,35 @@ fn step_ap242_semantic_pmi_round_trips_all_eight_characteristics_losslessly() {
         }
     }
 
-    // Rebound face IDs on `body_back` must resolve and pass live B-Rep PMI validation cleanly.
+    // Rebound face IDs on `body_back` must resolve cleanly: all 7 directly measurable GD&T
+    // kinds validate as `Valid`, while `ProfileOfSurface` honestly reports `Unsupported`
+    // (no independent nominal reference surface) with its rebound target face ID intact.
     let back_validation =
         validate_pmi(&[("plate", &body_back)], &pmi_back.datums, &pmi_back.frames);
-    assert!(
-        back_validation.valid,
-        "rebound AP242 PMI must validate cleanly on imported B-Rep: {:?}",
-        back_validation.violations
-    );
+    assert!(back_validation.datums.iter().all(|d| d.valid));
+    for fe in &back_validation.frames {
+        assert!(
+            fe.target_face_id.is_some(),
+            "rebound AP242 target face ID must resolve for frame {}",
+            fe.frame_id
+        );
+        if matches!(fe.characteristic, SemanticGdtKind::ProfileOfSurface { .. }) {
+            assert_eq!(fe.status, PmiFrameStatus::Unsupported);
+            assert!(
+                fe.violations
+                    .iter()
+                    .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
+            );
+        } else {
+            assert_eq!(
+                fe.status,
+                PmiFrameStatus::Valid,
+                "rebound AP242 frame {} must validate cleanly: {:?}",
+                fe.frame_id,
+                fe.violations
+            );
+        }
+    }
 
     // Verify file I/O round-trip and unit-conversion readback.
     let tmp_dir = std::env::temp_dir().join(format!("cadio_ap242_pmi_{}", std::process::id()));
@@ -587,4 +609,86 @@ fn step_ap242_rebinds_noncontiguous_face_ids_to_imported_topology() {
         "rebound noncontiguous face-ID PMI must validate cleanly on imported B-Rep: {:?}",
         validation.violations
     );
+}
+
+#[test]
+fn step_ap242_scopes_face_ordinal_rebinding_strictly_to_exported_body() {
+    // Deliberate numeric face-ID collision: Body A has datum A on face ID 107, and exported
+    // Body B ALSO has a face numbered 107 (plus its own target face 205). Exporting Body B
+    // must rebind ONLY Body B's anchors and must NEVER emit Body B's face_ord for Body A's datum.
+    let mut body_b = build_holed_plate();
+    for (idx, face) in body_b.shells[0].faces.iter_mut().enumerate() {
+        face.id = EntityId::new(107 + (idx as u64) * 98);
+    }
+    let colliding_b_id = body_b.shells[0].faces[0].id.value();
+    assert_eq!(colliding_b_id, 107);
+    let b_top_orig = find_face_by_normal(&body_b, Vector3::new(0.0, 0.0, 1.0));
+    assert_ne!(b_top_orig, 107);
+
+    let pmi = PmiModel {
+        datums: vec![DatumFeature {
+            id: "datum_a".to_owned(),
+            label: 'A',
+            anchor: PmiAnchor::face("body_a", 107),
+            datum_kind: DatumGeometryKind::Plane,
+        }],
+        frames: vec![SemanticFeatureControlFrame {
+            id: "fcf_b_para".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Parallelism,
+            diameter_zone: false,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("body_b", b_top_orig),
+        }],
+    };
+
+    let step = step_text_with_semantic_pmi_for_body(
+        &body_b,
+        "body_b",
+        Unit::Millimetre,
+        Unit::Millimetre,
+        &pmi,
+    )
+    .expect("scoped single-body AP242 export");
+
+    // Verify STEP encoding marks body_a's datum external without any face_ord from body_b.
+    let datum_line = step
+        .lines()
+        .find(|line| line.contains("DATUM_FEATURE("))
+        .expect("DATUM_FEATURE line");
+    assert!(
+        datum_line.contains("body=body_a;face=107;external=1"),
+        "cross-body datum must carry external=1 without body_b's face_ord: {datum_line}"
+    );
+    assert!(
+        !datum_line.contains("face_ord="),
+        "cross-body datum must not carry body_b's face_ord: {datum_line}"
+    );
+
+    let (body_back, _report, mut imported) =
+        parse_step_with_imported_pmi(&step).expect("import scoped AP242 STEP");
+    let b_top_rebuilt = find_face_by_normal(&body_back, Vector3::new(0.0, 0.0, 1.0));
+
+    // Local frame rebinds to body_b's reconstructed face ID; external datum keeps body_a & face 107.
+    assert_eq!(imported.pmi.frames[0].target.face_id, Some(b_top_rebuilt));
+    assert!(imported.external_frame_ids.is_empty());
+    assert_eq!(imported.pmi.datums[0].anchor.body_id, "body_a");
+    assert_eq!(imported.pmi.datums[0].anchor.face_id, Some(107));
+    assert!(imported.external_datum_ids.contains("datum_a"));
+
+    // Session rebinding to a newly assigned imported feature ID rebinds ONLY local anchors.
+    imported.rebind_local_body("feature_9");
+    assert_eq!(imported.pmi.frames[0].target.body_id, "feature_9");
+    assert_eq!(imported.pmi.frames[0].target.face_id, Some(b_top_rebuilt));
+    assert_eq!(imported.pmi.datums[0].anchor.body_id, "body_a");
+    assert_eq!(imported.pmi.datums[0].anchor.face_id, Some(107));
+
+    // If the newly imported feature ID collides with the external source body ID,
+    // disambiguate the external anchor so it can never silently bind onto the imported body.
+    imported.rebind_local_body("body_a");
+    assert_eq!(imported.pmi.frames[0].target.body_id, "body_a");
+    assert_eq!(imported.pmi.datums[0].anchor.body_id, "external:body_a");
+    assert_eq!(imported.pmi.datums[0].anchor.face_id, Some(107));
 }

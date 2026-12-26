@@ -49,12 +49,13 @@ pub use pdf::{
     write_pdf_resolved_sheet_with_welds,
 };
 pub use step::{
-    Assembly, Instance, StepError, StepExportAssembly, StepImportReport, StepPartSpec,
-    StepSewingDiagnostic, parse_step_with_semantic_pmi, parse_step_with_semantic_pmi_as,
-    read_assembly, read_assembly_with_report, read_step, read_step_with_report,
-    read_step_with_semantic_pmi, read_step_with_semantic_pmi_as, read_surface, step_assembly_text,
-    step_text, step_text_with_semantic_pmi, write_step, write_step_assembly,
-    write_step_with_semantic_pmi, write_surface,
+    Assembly, ImportedStepPmi, Instance, StepError, StepExportAssembly, StepImportReport,
+    StepPartSpec, StepSewingDiagnostic, parse_step_with_imported_pmi, parse_step_with_semantic_pmi,
+    parse_step_with_semantic_pmi_as, read_assembly, read_assembly_with_report, read_step,
+    read_step_with_report, read_step_with_semantic_pmi, read_step_with_semantic_pmi_as,
+    read_surface, step_assembly_text, step_text, step_text_with_semantic_pmi,
+    step_text_with_semantic_pmi_for_body, write_step, write_step_assembly,
+    write_step_with_semantic_pmi, write_step_with_semantic_pmi_for_body, write_surface,
 };
 pub use stl::{StlError, read_ascii, read_binary, write_ascii, write_binary, write_triangles};
 pub use svg::{

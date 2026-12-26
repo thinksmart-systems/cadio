@@ -74,8 +74,10 @@ pub use assembly::{
     write_step_nested_assembly_in_unit,
 };
 pub use pmi_ap242::{
-    parse_step_with_semantic_pmi, parse_step_with_semantic_pmi_as, read_step_with_semantic_pmi,
-    read_step_with_semantic_pmi_as, step_text_with_semantic_pmi, write_step_with_semantic_pmi,
+    ImportedStepPmi, parse_step_with_imported_pmi, parse_step_with_semantic_pmi,
+    parse_step_with_semantic_pmi_as, read_step_with_semantic_pmi, read_step_with_semantic_pmi_as,
+    step_text_with_semantic_pmi, step_text_with_semantic_pmi_for_body,
+    write_step_with_semantic_pmi, write_step_with_semantic_pmi_for_body,
 };
 pub use products::{StepOccurrence, StepProducts, step_products};
 

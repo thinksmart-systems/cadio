@@ -222,18 +222,34 @@ fn valid_semantic_pmi_all_eight_characteristics_pass_and_project_deterministical
     let report_1 = validate_pmi(&bodies, &datums, &frames);
     let report_2 = validate_pmi(&bodies, &datums, &frames);
     assert_eq!(report_1, report_2, "K0 bit-identical repeat PMI validation");
-    assert!(
-        report_1.valid,
-        "all 8 GD&T characteristics should pass cleanly, got violations: {:?}",
-        report_1.violations
-    );
     assert_eq!(report_1.datums.len(), 3);
+    assert!(report_1.datums.iter().all(|d| d.valid));
     assert_eq!(report_1.frames.len(), 9);
+    // All 7 directly measurable GD&T kinds (8 frames) pass live B-Rep measurement cleanly,
+    // while `ProfileOfSurface` reports `Unsupported` rather than falsely certifying by self-projection.
     for fe in &report_1.frames {
-        assert_eq!(fe.status, PmiFrameStatus::Valid, "frame {}", fe.frame_id);
-        let dev = fe.measured_deviation_mm.expect("measured deviation");
-        assert!(dev.is_finite() && dev <= fe.tolerance_mm + 1e-9);
+        if matches!(fe.characteristic, SemanticGdtKind::ProfileOfSurface { .. }) {
+            assert_eq!(
+                fe.status,
+                PmiFrameStatus::Unsupported,
+                "ProfileOfSurface without nominal reference must report Unsupported"
+            );
+            assert!(fe.measured_deviation_mm.is_none());
+            assert!(
+                fe.violations
+                    .iter()
+                    .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
+            );
+        } else {
+            assert_eq!(fe.status, PmiFrameStatus::Valid, "frame {}", fe.frame_id);
+            let dev = fe.measured_deviation_mm.expect("measured deviation");
+            assert!(dev.is_finite() && dev <= fe.tolerance_mm + 1e-9);
+        }
     }
+    assert!(
+        !report_1.valid,
+        "report containing an unmeasured ProfileOfSurface must not certify valid=true"
+    );
 
     // Verify deterministic, finite, non-overlapping 2D projection.
     let proj_1 = project_pmi_to_view("front", ProjectionView::Front, &bodies, &datums, &frames);
@@ -700,5 +716,89 @@ fn trimmed_nurbs_face_ignores_discarded_carrier_curvature_outside_trim() {
         rep.frames[0].measured_deviation_mm.unwrap() < 1e-9,
         "trimmed planar NURBS flatness must be ~0.0 mm, got {:?}",
         rep.frames[0].measured_deviation_mm
+    );
+}
+
+#[test]
+fn profile_of_surface_reports_unsupported_instead_of_certifying_by_self_projection() {
+    // Displaced/tilted planar face + curved NURBS face: neither has an independent nominal
+    // reference surface, so ProfileOfSurface must report Unsupported (never Valid via self-projection),
+    // while semantic errors (e.g. unknown datum) still report Invalid upfront.
+    let plate = build_holed_plate();
+    let bot = find_face_by_normal(&plate, Vector3::new(0.0, 0.0, -1.0));
+    let top = find_face_by_normal(&plate, Vector3::new(0.0, 0.0, 1.0));
+
+    let datums = vec![DatumFeature {
+        id: "d_a".to_owned(),
+        label: 'A',
+        anchor: PmiAnchor::face("plate", bot),
+        datum_kind: DatumGeometryKind::Plane,
+    }];
+    let frames = vec![
+        SemanticFeatureControlFrame {
+            id: "prof_datum".to_owned(),
+            standard: PmiStandard::AsmeY14_5,
+            characteristic: SemanticGdtKind::ProfileOfSurface {
+                bilateral: true,
+                unequal_outer_mm: None,
+            },
+            diameter_zone: false,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("plate", top),
+        },
+        SemanticFeatureControlFrame {
+            id: "prof_unequal".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::ProfileOfSurface {
+                bilateral: false,
+                unequal_outer_mm: Some(0.02),
+            },
+            diameter_zone: false,
+            tolerance_mm: 0.08,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: Vec::new(),
+            target: PmiAnchor::face("plate", top),
+        },
+        SemanticFeatureControlFrame {
+            id: "prof_bad_datum".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::ProfileOfSurface {
+                bilateral: true,
+                unequal_outer_mm: None,
+            },
+            diameter_zone: false,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('Z')],
+            target: PmiAnchor::face("plate", top),
+        },
+    ];
+
+    let rep = validate_pmi(&[("plate", &plate)], &datums, &frames);
+    assert!(!rep.valid);
+    assert_eq!(rep.frames[0].status, PmiFrameStatus::Unsupported);
+    assert!(rep.frames[0].measured_deviation_mm.is_none());
+    assert!(
+        rep.frames[0]
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
+    );
+    assert_eq!(rep.frames[1].status, PmiFrameStatus::Unsupported);
+    assert!(rep.frames[1].measured_deviation_mm.is_none());
+    assert!(
+        rep.frames[1]
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
+    );
+    assert_eq!(rep.frames[2].status, PmiFrameStatus::Invalid);
+    assert!(
+        rep.frames[2]
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::UnknownDatumReference)
     );
 }

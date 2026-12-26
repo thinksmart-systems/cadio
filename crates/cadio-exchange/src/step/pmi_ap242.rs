@@ -11,7 +11,7 @@
 //!   `LEAST_MATERIAL_REQUIREMENT`, `DIAMETER`) and `UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE`,
 //! - Unit-safe tolerance scaling and lossless target anchor / standard tag round-tripping.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use cadio_model::{
@@ -64,6 +64,40 @@ pub(super) struct Ap242PmiStore {
     pub(super) tolerances: Vec<ParsedAp242Tolerance>,
 }
 
+/// Parsed AP242 semantic PMI model paired with external cross-body anchor provenance.
+///
+/// Anchors marked `external=1` belong to another body referenced by a single-part STEP export;
+/// their `body_id` and `face_id` are never rebound to the imported part's topology.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportedStepPmi {
+    pub pmi: PmiModel,
+    pub external_datum_ids: BTreeSet<String>,
+    pub external_frame_ids: BTreeSet<String>,
+}
+
+impl ImportedStepPmi {
+    /// Rebind all local (non-external) datum and frame anchors to `new_body_id`, leaving external
+    /// cross-body anchors untouched (and disambiguating any external anchor whose preserved
+    /// source body ID happens to collide with `new_body_id` so it can never silently bind onto
+    /// the newly imported part).
+    pub fn rebind_local_body(&mut self, new_body_id: &str) {
+        for datum in &mut self.pmi.datums {
+            if !self.external_datum_ids.contains(&datum.id) {
+                datum.anchor.body_id = new_body_id.to_owned();
+            } else if datum.anchor.body_id == new_body_id {
+                datum.anchor.body_id = format!("external:{}", datum.anchor.body_id);
+            }
+        }
+        for frame in &mut self.pmi.frames {
+            if !self.external_frame_ids.contains(&frame.id) {
+                frame.target.body_id = new_body_id.to_owned();
+            } else if frame.target.body_id == new_body_id {
+                frame.target.body_id = format!("external:{}", frame.target.body_id);
+            }
+        }
+    }
+}
+
 /// Write a body with full semantic ISO 10303-242 MBD/PMI annotations as STEP to `path`.
 pub fn write_step_with_semantic_pmi(
     path: &Path,
@@ -77,9 +111,67 @@ pub fn write_step_with_semantic_pmi(
         .map_err(|error| StepError::Io(format!("{}: {error}", path.display())))
 }
 
+/// Write a single body with full semantic ISO 10303-242 MBD/PMI annotations as STEP to `path`,
+/// scoping face-ordinal rebinding (`face_ord=S:F`) strictly to anchors belonging to
+/// `exported_body_id` and marking cross-body anchors `external=1`.
+pub fn write_step_with_semantic_pmi_for_body(
+    path: &Path,
+    body: &Body,
+    exported_body_id: &str,
+    document_unit: Unit,
+    file_unit: Unit,
+    pmi: &PmiModel,
+) -> Result<(), StepError> {
+    let text = step_text_with_semantic_pmi_for_body(
+        body,
+        exported_body_id,
+        document_unit,
+        file_unit,
+        pmi,
+    )?;
+    std::fs::write(path, text)
+        .map_err(|error| StepError::Io(format!("{}: {error}", path.display())))
+}
+
 /// Render a body with full semantic ISO 10303-242 MBD/PMI annotations as a Part 21 STEP string.
 pub fn step_text_with_semantic_pmi(
     body: &Body,
+    document_unit: Unit,
+    file_unit: Unit,
+    pmi: &PmiModel,
+) -> Result<String, StepError> {
+    // Only infer an owner body ID when every PMI anchor unambiguously targets one body;
+    // multi-body PMI models must use `step_text_with_semantic_pmi_for_body` so cross-body
+    // anchors are never bound to the wrong body's face ordinals.
+    let distinct: BTreeSet<&str> = pmi
+        .datums
+        .iter()
+        .map(|d| d.anchor.body_id.as_str())
+        .chain(pmi.frames.iter().map(|f| f.target.body_id.as_str()))
+        .collect();
+    let inferred_owner = if distinct.len() == 1 {
+        distinct.into_iter().next()
+    } else {
+        None
+    };
+    step_text_with_semantic_pmi_scoped(body, inferred_owner, document_unit, file_unit, pmi)
+}
+
+/// Render a single body with full semantic ISO 10303-242 MBD/PMI annotations as a Part 21 STEP
+/// string, scoping `face_ord=S:F` rebinding strictly to anchors on `exported_body_id`.
+pub fn step_text_with_semantic_pmi_for_body(
+    body: &Body,
+    exported_body_id: &str,
+    document_unit: Unit,
+    file_unit: Unit,
+    pmi: &PmiModel,
+) -> Result<String, StepError> {
+    step_text_with_semantic_pmi_scoped(body, Some(exported_body_id), document_unit, file_unit, pmi)
+}
+
+fn step_text_with_semantic_pmi_scoped(
+    body: &Body,
+    exported_body_id: Option<&str>,
     document_unit: Unit,
     file_unit: Unit,
     pmi: &PmiModel,
@@ -110,6 +202,7 @@ pub fn step_text_with_semantic_pmi(
             unit_ref,
             pmi_mm_to_file,
             pmi,
+            exported_body_id,
             &face_ordinals,
         )?;
     }
@@ -161,13 +254,22 @@ pub fn read_step_with_semantic_pmi_as(
     parse_step_with_semantic_pmi_as(&text, target_unit)
 }
 
+/// Parse STEP AP242 text into a `Body`, Stage 3 [`StepImportReport`], and full semantic
+/// [`ImportedStepPmi`] carrying external cross-body anchor provenance.
+pub fn parse_step_with_imported_pmi(
+    text: &str,
+) -> Result<(Body, StepImportReport, ImportedStepPmi), StepError> {
+    let part = Part21::parse(text)?;
+    let unit = part.unit.unwrap_or(Unit::Millimetre);
+    build_imported_pmi_result(&part, unit)
+}
+
 /// Parse STEP AP242 text into a `Body`, Stage 3 [`StepImportReport`], and full semantic [`PmiModel`].
 pub fn parse_step_with_semantic_pmi(
     text: &str,
 ) -> Result<(Body, StepImportReport, PmiModel), StepError> {
-    let part = Part21::parse(text)?;
-    let unit = part.unit.unwrap_or(Unit::Millimetre);
-    build_semantic_pmi_result(&part, unit)
+    let (body, report, imported) = parse_step_with_imported_pmi(text)?;
+    Ok((body, report, imported.pmi))
 }
 
 /// Parse STEP AP242 text into `target_unit` with full semantic [`PmiModel`].
@@ -176,15 +278,16 @@ pub fn parse_step_with_semantic_pmi_as(
     target_unit: Unit,
 ) -> Result<(Body, StepImportReport, PmiModel), StepError> {
     let part = Part21::parse(text)?;
-    build_semantic_pmi_result(&part, target_unit)
+    let (body, report, imported) = build_imported_pmi_result(&part, target_unit)?;
+    Ok((body, report, imported.pmi))
 }
 
-fn build_semantic_pmi_result(
+fn build_imported_pmi_result(
     part: &Part21,
     target_unit: Unit,
-) -> Result<(Body, StepImportReport, PmiModel), StepError> {
+) -> Result<(Body, StepImportReport, ImportedStepPmi), StepError> {
     let (body, diagnostic) = part.build_with_diagnostic(target_unit)?;
-    let pmi = extract_semantic_pmi(part, &body)?;
+    let imported = extract_imported_pmi(part, &body)?;
     let part_name = part.primary_part_name();
     let color_rgb = part.primary_color_rgb();
     Ok((
@@ -195,7 +298,7 @@ fn build_semantic_pmi_result(
             unit: target_unit,
             diagnostic,
         },
-        pmi,
+        imported,
     ))
 }
 
@@ -474,13 +577,21 @@ fn body_face_ordinals(body: &Body) -> BTreeMap<u64, (usize, usize)> {
     ordinals
 }
 
-fn encode_anchor_tag(anchor: &PmiAnchor, face_ordinals: &BTreeMap<u64, (usize, usize)>) -> String {
+fn encode_anchor_tag(
+    anchor: &PmiAnchor,
+    exported_body_id: Option<&str>,
+    face_ordinals: &BTreeMap<u64, (usize, usize)>,
+) -> String {
+    let belongs_to_exported = exported_body_id.is_some_and(|id| anchor.body_id == id);
     let mut parts = vec![format!("body={}", step_escape(&anchor.body_id))];
     if let Some(fid) = anchor.face_id {
         parts.push(format!("face={fid}"));
-        if let Some(&(s_idx, f_idx)) = face_ordinals.get(&fid) {
+        if belongs_to_exported && let Some(&(s_idx, f_idx)) = face_ordinals.get(&fid) {
             parts.push(format!("face_ord={s_idx}:{f_idx}"));
         }
+    }
+    if exported_body_id.is_some() && !belongs_to_exported {
+        parts.push("external=1".to_owned());
     }
     if let Some(aid) = anchor.anchor_id.as_deref() {
         parts.push(format!("anchor={}", step_escape(aid)));
@@ -493,7 +604,7 @@ fn encode_anchor_tag(anchor: &PmiAnchor, face_ordinals: &BTreeMap<u64, (usize, u
     parts.join(";")
 }
 
-fn decode_anchor_tag(tag: &str, fallback_body: &str, body: &Body) -> PmiAnchor {
+fn decode_anchor_tag(tag: &str, fallback_body: &str, body: &Body) -> (PmiAnchor, bool) {
     let mut body_id = if fallback_body.is_empty() {
         "part".to_owned()
     } else {
@@ -501,6 +612,7 @@ fn decode_anchor_tag(tag: &str, fallback_body: &str, body: &Body) -> PmiAnchor {
     };
     let mut face_id = None;
     let mut face_ord: Option<(usize, usize)> = None;
+    let mut is_external = false;
     let mut anchor_id = None;
     let mut selector: Option<FaceSelector> = None;
     let mut matched_kv = false;
@@ -527,6 +639,10 @@ fn decode_anchor_tag(tag: &str, fallback_body: &str, body: &Body) -> PmiAnchor {
                         matched_kv = true;
                     }
                 }
+                "external" => {
+                    is_external = v.trim() == "1" || v.trim().eq_ignore_ascii_case("true");
+                    matched_kv = true;
+                }
                 "anchor" if !v.trim().is_empty() => {
                     anchor_id = Some(v.trim().to_owned());
                     matched_kv = true;
@@ -547,7 +663,8 @@ fn decode_anchor_tag(tag: &str, fallback_body: &str, body: &Body) -> PmiAnchor {
         }
     }
 
-    if let Some((s_idx, f_idx)) = face_ord
+    if !is_external
+        && let Some((s_idx, f_idx)) = face_ord
         && let Some(rebuilt_id) = body
             .shells
             .get(s_idx)
@@ -574,12 +691,15 @@ fn decode_anchor_tag(tag: &str, fallback_body: &str, body: &Body) -> PmiAnchor {
         anchor_id = Some("face:0".to_owned());
     }
 
-    PmiAnchor {
-        body_id,
-        face_id,
-        anchor_id,
-        selector,
-    }
+    (
+        PmiAnchor {
+            body_id,
+            face_id,
+            anchor_id,
+            selector,
+        },
+        is_external,
+    )
 }
 
 fn decode_datum_kind(tag: &str) -> DatumGeometryKind {
@@ -640,6 +760,7 @@ pub(super) fn emit_semantic_pmi_entities(
     unit_ref: u64,
     pmi_mm_to_file: f64,
     pmi: &PmiModel,
+    exported_body_id: Option<&str>,
     face_ordinals: &BTreeMap<u64, (usize, usize)>,
 ) -> Result<(), StepError> {
     let mut datum_refs: BTreeMap<char, u64> = BTreeMap::new();
@@ -650,7 +771,7 @@ pub(super) fn emit_semantic_pmi_entities(
         let d_id = step_escape(&datum.id);
         let desc = format!(
             "{};kind={}",
-            encode_anchor_tag(&datum.anchor, face_ordinals),
+            encode_anchor_tag(&datum.anchor, exported_body_id, face_ordinals),
             datum.datum_kind.as_str()
         );
         entities.add("DATUM_FEATURE", format!("'{d_id}','{desc}',#{pds},.T."));
@@ -666,7 +787,7 @@ pub(super) fn emit_semantic_pmi_entities(
             .validate()
             .map_err(|err| StepError::Unsupported(err.to_string()))?;
         let f_id = step_escape(&frame.id);
-        let target_tag = encode_anchor_tag(&frame.target, face_ordinals);
+        let target_tag = encode_anchor_tag(&frame.target, exported_body_id, face_ordinals);
         let aspect = entities.add("SHAPE_ASPECT", format!("'{target_tag}','',#{pds},.T."));
 
         let scaled_tol = frame.tolerance_mm * pmi_mm_to_file;
@@ -1030,12 +1151,13 @@ fn parse_standard_from_desc(desc: &str) -> Option<PmiStandard> {
     None
 }
 
-fn extract_semantic_pmi(part: &Part21, body: &Body) -> Result<PmiModel, StepError> {
+fn extract_imported_pmi(part: &Part21, body: &Body) -> Result<ImportedStepPmi, StepError> {
     let fallback_body = part
         .primary_part_name()
         .unwrap_or_else(|| "part".to_owned());
 
     let mut datums = Vec::new();
+    let mut external_datum_ids = BTreeSet::new();
     for (name, desc, _of_shape, ident) in part.datums.values() {
         let Some(label) = ident
             .trim()
@@ -1050,7 +1172,10 @@ fn extract_semantic_pmi(part: &Part21, body: &Body) -> Result<PmiModel, StepErro
         } else {
             name.clone()
         };
-        let anchor = decode_anchor_tag(desc, &fallback_body, body);
+        let (anchor, is_external) = decode_anchor_tag(desc, &fallback_body, body);
+        if is_external {
+            external_datum_ids.insert(id.clone());
+        }
         let datum_kind = decode_datum_kind(desc);
         datums.push(DatumFeature {
             id,
@@ -1061,6 +1186,7 @@ fn extract_semantic_pmi(part: &Part21, body: &Body) -> Result<PmiModel, StepErro
     }
 
     let mut frames = Vec::new();
+    let mut external_frame_ids = BTreeSet::new();
     for parsed in &part.ap242_pmi.tolerances {
         let (raw_val, unit_ref) = part
             .length_measures
@@ -1075,11 +1201,11 @@ fn extract_semantic_pmi(part: &Part21, body: &Body) -> Result<PmiModel, StepErro
         let unit_mm = part.unit_scale_for_ref(unit_ref)?;
         let tolerance_mm = raw_val * unit_mm;
 
-        let target =
+        let (target, target_external) =
             if let Some((sa_name, _sa_desc, _)) = part.shape_aspects.get(&parsed.aspect_ref) {
                 decode_anchor_tag(sa_name, &fallback_body, body)
             } else {
-                PmiAnchor::named(&fallback_body, "face:0")
+                (PmiAnchor::named(&fallback_body, "face:0"), false)
             };
 
         let mut standard = parse_standard_from_desc(&parsed.description).unwrap_or_default();
@@ -1164,6 +1290,9 @@ fn extract_semantic_pmi(part: &Part21, body: &Body) -> Result<PmiModel, StepErro
         } else {
             parsed.id.clone()
         };
+        if target_external {
+            external_frame_ids.insert(id.clone());
+        }
 
         frames.push(SemanticFeatureControlFrame {
             id,
@@ -1177,5 +1306,9 @@ fn extract_semantic_pmi(part: &Part21, body: &Body) -> Result<PmiModel, StepErro
         });
     }
 
-    Ok(PmiModel { datums, frames })
+    Ok(ImportedStepPmi {
+        pmi: PmiModel { datums, frames },
+        external_datum_ids,
+        external_frame_ids,
+    })
 }

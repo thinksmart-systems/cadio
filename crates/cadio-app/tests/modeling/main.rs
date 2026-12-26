@@ -21,6 +21,7 @@ mod interop_and_drawing;
 mod linked_step_placements;
 mod mass_properties;
 mod mbd_pmi;
+mod mbd_pmi_step;
 mod mold_castings;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 #[path = "../support/native.rs"]

@@ -34,9 +34,10 @@ pub(super) fn run(
             cadio_exchange::write_step(Path::new(&path), &body, ctx.session.unit())
                 .map_err(|e| CommandError::Refused(e.to_string()))?;
         } else {
-            cadio_exchange::write_step_with_semantic_pmi(
+            cadio_exchange::write_step_with_semantic_pmi_for_body(
                 Path::new(&path),
                 &body,
+                &id,
                 ctx.session.unit(),
                 cadio_model::Unit::Millimetre,
                 &pmi,
