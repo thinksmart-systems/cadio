@@ -549,30 +549,206 @@ class PromoteReleaseTest(unittest.TestCase):
         # 4. Existing rolling_manifest still passes when unmodified.
         self.assertTrue(rolling_manifest.is_file())
 
-    def test_existing_local_and_remote_stable_tags_refused(self):
-        beta_dir, release_json, _ = self._build_beta_fixture("tag-exists")
+    def test_existing_tag_resume_vs_mismatch_and_published_release_refusal(self):
+        beta_dir, release_json, _ = self._build_beta_fixture("tag-resume")
 
-        # Local tag v0.1.0 exists -> refuse.
-        _git(self.repo, "tag", "v0.1.0", self.target_sha)
-        with self.assertRaisesRegex(promote_mod.PromotionError, "already exists locally"):
+        # Create a second distinct commit on main to test mismatched tag rejection.
+        (self.repo / "SECOND").write_text("second\n", encoding="utf-8")
+        _git(self.repo, "add", "SECOND")
+        _git(self.repo, "commit", "-m", "second commit on main")
+        other_sha = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "push", "origin", "main")
+
+        # 1. Local tag pointing to a DIFFERENT commit must be refused fail-closed.
+        _git(self.repo, "tag", "-a", "v0.1.0", other_sha, "-m", "Wrong commit tag")
+        with self.assertRaisesRegex(promote_mod.PromotionError, "already exists locally pointing to"):
             promote_mod.promote(
                 beta_dir=beta_dir,
-                output_dir=self.root / "out-local-tag",
+                output_dir=self.root / "out-local-mismatch",
                 repo_root=self.repo,
                 beta_release_json=release_json,
             )
 
-        # Push tag to origin, delete locally -> remote check still refuses.
+        # 2. Remote annotated tag pointing to a DIFFERENT commit must be refused even when absent locally.
         _git(self.repo, "push", "origin", "refs/tags/v0.1.0")
         _git(self.repo, "tag", "-d", "v0.1.0")
-        with self.assertRaisesRegex(promote_mod.PromotionError, "already exists on origin"):
+        with self.assertRaisesRegex(promote_mod.PromotionError, "already exists on origin pointing to"):
             promote_mod.promote(
                 beta_dir=beta_dir,
-                output_dir=self.root / "out-remote-tag",
+                output_dir=self.root / "out-remote-mismatch",
                 repo_root=self.repo,
                 beta_release_json=release_json,
                 check_remote_tags=True,
             )
+        _git(self.repo, "push", "origin", ":refs/tags/v0.1.0")
+
+        # 3. Annotated tag already pointing to exact target_sha (no release yet) resumes cleanly!
+        _git(self.repo, "tag", "-a", "v0.1.0", self.target_sha, "-m", "Cadio v0.1.0")
+        _git(self.repo, "push", "origin", "refs/tags/v0.1.0")
+        before_tag_obj = _git(self.repo, "rev-parse", "refs/tags/v0.1.0")
+        out_no_rel = self.root / "out-resume-no-release"
+        summary_no_rel = promote_mod.promote(
+            beta_dir=beta_dir,
+            output_dir=out_no_rel,
+            repo_root=self.repo,
+            beta_release_json=release_json,
+            require_release_digest=True,
+            check_remote_tags=True,
+            check_source_tag=True,
+        )
+        self.assertTrue(summary_no_rel["tag_exists_locally"])
+        self.assertTrue(summary_no_rel["tag_exists_remotely"])
+        self.assertFalse(summary_no_rel["resuming_draft"])
+        # Existing annotated tag object was never overwritten or force-moved.
+        self.assertEqual(_git(self.repo, "rev-parse", "refs/tags/v0.1.0"), before_tag_obj)
+
+        # 4. Matching tag + interrupted partially-uploaded draft resumes and publishes cleanly via publish-release.py.
+        interrupted_draft_json = self.root / "interrupted-draft.json"
+        interrupted_draft_json.write_text(
+            json.dumps(
+                {
+                    "tagName": "v0.1.0",
+                    "isDraft": True,
+                    "isPrerelease": False,
+                    "targetCommitish": self.target_sha,
+                    "assets": [
+                        {"name": "cadio-0.1.0-aarch64-apple-darwin.zip"},
+                        {"name": "install.sh"},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        out_resume_draft = self.root / "out-resume-draft"
+        summary_draft = promote_mod.promote(
+            beta_dir=beta_dir,
+            output_dir=out_resume_draft,
+            repo_root=self.repo,
+            beta_release_json=release_json,
+            stable_release_json=interrupted_draft_json,
+            require_release_digest=True,
+            check_remote_tags=True,
+            check_source_tag=True,
+        )
+        self.assertTrue(summary_draft["resuming_draft"])
+
+        # Verify publish-release.py resumes an interrupted draft (clobbering stale/partial assets) and publishes.
+        publish_test_spec = importlib.util.spec_from_file_location(
+            "test_release_publish_resume_mod", SCRIPTS_DIR / "tests" / "test_release_publish.py"
+        )
+        publish_test_mod = importlib.util.module_from_spec(publish_test_spec)
+        publish_test_spec.loader.exec_module(publish_test_mod)
+        fake_gh = publish_test_mod.FakeGithub()
+        fake_gh.tags["v0.1.0"] = self.target_sha
+        fake_gh.releases["v0.1.0"] = dict(
+            tagName="v0.1.0",
+            targetCommitish=self.target_sha,
+            isDraft=True,
+            isPrerelease=False,
+            assets={
+                "cadio-0.1.0-aarch64-apple-darwin.zip": b"interrupted-partial-bytes",
+                "install.sh": b"stale-install-sh",
+            },
+            body="Interrupted draft",
+        )
+        publish_mod.publish(fake_gh, out_resume_draft, "0.1.0", "stable", self.target_sha)
+        live = fake_gh.releases["v0.1.0"]
+        self.assertFalse(live["isDraft"])
+        self.assertEqual(
+            live["assets"]["cadio-0.1.0-aarch64-apple-darwin.zip"],
+            (out_resume_draft / "cadio-0.1.0-aarch64-apple-darwin.zip").read_bytes(),
+        )
+        self.assertEqual(
+            live["assets"]["install.sh"],
+            (out_resume_draft / "install.sh").read_bytes(),
+        )
+
+        # 5. Published (non-draft) Stable release must be refused fail-closed even when tag matches target_sha.
+        published_json = self.root / "published-stable.json"
+        published_json.write_text(
+            json.dumps(
+                {
+                    "tagName": "v0.1.0",
+                    "isDraft": False,
+                    "isPrerelease": False,
+                    "targetCommitish": self.target_sha,
+                    "assets": [{"name": "latest.json"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(promote_mod.PromotionError, "already published"):
+            promote_mod.promote(
+                beta_dir=beta_dir,
+                output_dir=self.root / "out-already-published",
+                repo_root=self.repo,
+                beta_release_json=release_json,
+                stable_release_json=published_json,
+                check_remote_tags=True,
+            )
+
+        # 6. Draft with unrecognized stray asset or wrong targetCommitish must be refused fail-closed.
+        bad_asset_draft = self.root / "bad-asset-draft.json"
+        bad_asset_draft.write_text(
+            json.dumps(
+                {
+                    "tagName": "v0.1.0",
+                    "isDraft": True,
+                    "isPrerelease": False,
+                    "targetCommitish": self.target_sha,
+                    "assets": [{"name": "unexpected-stray.bin"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(promote_mod.PromotionError, "unrecognized assets"):
+            promote_mod.promote(
+                beta_dir=beta_dir,
+                output_dir=self.root / "out-bad-asset-draft",
+                repo_root=self.repo,
+                beta_release_json=release_json,
+                stable_release_json=bad_asset_draft,
+                check_remote_tags=True,
+            )
+
+        wrong_sha_draft = self.root / "wrong-sha-draft.json"
+        wrong_sha_draft.write_text(
+            json.dumps(
+                {
+                    "tagName": "v0.1.0",
+                    "isDraft": True,
+                    "isPrerelease": False,
+                    "targetCommitish": other_sha,
+                    "assets": [{"name": "install.sh"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(promote_mod.PromotionError, "Existing non-empty draft release"):
+            promote_mod.promote(
+                beta_dir=beta_dir,
+                output_dir=self.root / "out-wrong-sha-draft",
+                repo_root=self.repo,
+                beta_release_json=release_json,
+                stable_release_json=wrong_sha_draft,
+                check_remote_tags=True,
+            )
+
+        # 7. Lightweight matching remote tag (without local tag) also resolves cleanly to target_sha.
+        _git(self.repo, "push", "origin", ":refs/tags/v0.1.0")
+        _git(self.repo, "tag", "-d", "v0.1.0")
+        _git(self.repo, "tag", "v0.1.0", self.target_sha)
+        _git(self.repo, "push", "origin", "refs/tags/v0.1.0")
+        _git(self.repo, "tag", "-d", "v0.1.0")
+        summary_lw = promote_mod.promote(
+            beta_dir=beta_dir,
+            output_dir=self.root / "out-resume-lightweight",
+            repo_root=self.repo,
+            beta_release_json=release_json,
+            check_remote_tags=True,
+        )
+        self.assertFalse(summary_lw["tag_exists_locally"])
+        self.assertTrue(summary_lw["tag_exists_remotely"])
 
     def test_unsafe_archive_entries_rejected(self):
         # Symlink inside macOS zip must be rejected.

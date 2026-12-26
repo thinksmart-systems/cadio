@@ -532,6 +532,100 @@ def verify_release_api_assets(
             )
 
 
+def resolve_remote_tag_commit(repo_root: Path, stable_tag: str) -> str | None:
+    """Resolve remote tag commit SHA (handling both annotated and lightweight tags)."""
+    probe = run_git(
+        repo_root,
+        [
+            "ls-remote",
+            "--tags",
+            "origin",
+            f"refs/tags/{stable_tag}",
+            f"refs/tags/{stable_tag}^{{}}",
+        ],
+    )
+    refs: dict[str, str] = {}
+    for raw_line in probe.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split("\t", 1)
+        if len(parts) != 2:
+            raise PromotionError(f"Unexpected git ls-remote output: {raw_line!r}")
+        refs[parts[1]] = parts[0]
+    if not refs:
+        return None
+    peeled = refs.get(f"refs/tags/{stable_tag}^{{}}")
+    if peeled is not None:
+        return peeled
+    return refs.get(f"refs/tags/{stable_tag}")
+
+
+def verify_existing_stable_release(
+    release_json_path: Path,
+    *,
+    stable_tag: str,
+    target_sha: str,
+    expected_files: set[str],
+) -> dict[str, object]:
+    """Fail closed on published or incompatible Stable releases; allow resuming compatible drafts."""
+    require_regular_file(release_json_path, "existing stable release metadata JSON")
+    try:
+        release_meta = json.loads(release_json_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise PromotionError(f"Invalid existing stable release metadata JSON: {exc}") from exc
+    if not isinstance(release_meta, dict):
+        raise PromotionError("Existing stable release metadata JSON must be an object")
+
+    if release_meta.get("tagName") != stable_tag:
+        raise PromotionError(
+            f"Existing stable release tag mismatch: expected {stable_tag!r}, "
+            f"got {release_meta.get('tagName')!r}"
+        )
+    if release_meta.get("isDraft") is not True:
+        raise PromotionError(
+            f"Stable GitHub Release {stable_tag} is already published "
+            f"(refusing to overwrite or mutate an immutable release)"
+        )
+    if release_meta.get("isPrerelease") is not False:
+        raise PromotionError(
+            f"Existing draft release {stable_tag} must not be marked as a prerelease"
+        )
+
+    raw_assets = release_meta.get("assets")
+    if not isinstance(raw_assets, list):
+        raise PromotionError("Existing stable release metadata JSON missing assets list")
+    present_names: set[str] = set()
+    for asset in raw_assets:
+        if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
+            raise PromotionError("Malformed asset entry in existing stable release metadata JSON")
+        present_names.add(asset["name"])
+
+    unexpected = present_names - expected_files
+    if unexpected:
+        raise PromotionError(
+            f"Existing draft release {stable_tag} contains unrecognized assets: {sorted(unexpected)}"
+        )
+
+    target_commitish = release_meta.get("targetCommitish")
+    if present_names:
+        if target_commitish != target_sha:
+            raise PromotionError(
+                f"Existing non-empty draft release {stable_tag} targets {target_commitish!r}, "
+                f"expected {target_sha!r}"
+            )
+    else:
+        if target_commitish not in ("", "main", target_sha):
+            raise PromotionError(
+                f"Existing draft release {stable_tag} targets incompatible revision {target_commitish!r}"
+            )
+
+    return {
+        "resuming_draft": True,
+        "existing_draft_assets": sorted(present_names),
+    }
+
+
 def load_publish_release_module():
     script_path = Path(__file__).resolve().parent / "publish-release.py"
     spec = importlib.util.spec_from_file_location("cadio_publish_release", script_path)
@@ -552,6 +646,7 @@ def promote(
     source_beta_version: str = "",
     main_ref: str = "origin/main",
     beta_release_json: Path | None = None,
+    stable_release_json: Path | None = None,
     rolling_beta_manifest: Path | None = None,
     require_release_digest: bool = False,
     check_remote_tags: bool = False,
@@ -759,21 +854,54 @@ def promote(
         )
 
     stable_tag = f"v{target_version}"
+    expected_stable_files = {
+        "latest.json",
+        "checksums.txt",
+        *INSTALLERS,
+        *AUDIT_PROOFS,
+        *(f"cadio-{target_version}-{target}{ext}" for target, ext in TARGETS.items()),
+    }
+
+    resuming_draft = False
+    if stable_release_json is not None:
+        draft_state = verify_existing_stable_release(
+            stable_release_json,
+            stable_tag=stable_tag,
+            target_sha=target_sha,
+            expected_files=expected_stable_files,
+        )
+        resuming_draft = bool(draft_state["resuming_draft"])
+
+    local_tag_exists = False
     local_tag_probe = run_git(
         repo_root, ["rev-parse", "-q", "--verify", f"refs/tags/{stable_tag}"], check=False
     )
     if local_tag_probe.returncode == 0:
-        raise PromotionError(
-            f"Target Stable tag {stable_tag} already exists locally (refusing to overwrite or force-tag)"
+        local_tag_commit = run_git(
+            repo_root,
+            ["rev-parse", "-q", "--verify", f"refs/tags/{stable_tag}^{{commit}}"],
+            check=False,
         )
-    if check_remote_tags:
-        remote_probe = run_git(
-            repo_root, ["ls-remote", "--tags", "origin", f"refs/tags/{stable_tag}"]
-        )
-        if remote_probe.stdout.strip():
+        resolved_local = local_tag_commit.stdout.strip() if local_tag_commit.returncode == 0 else ""
+        if resolved_local != target_sha:
             raise PromotionError(
-                f"Target Stable tag {stable_tag} already exists on origin (refusing to overwrite or force-tag)"
+                f"Target Stable tag {stable_tag} already exists locally pointing to "
+                f"{resolved_local or local_tag_probe.stdout.strip()!r}, expected {target_sha!r} "
+                f"(refusing to overwrite or force-tag)"
             )
+        local_tag_exists = True
+
+    remote_tag_exists = False
+    if check_remote_tags:
+        resolved_remote = resolve_remote_tag_commit(repo_root, stable_tag)
+        if resolved_remote is not None:
+            if resolved_remote != target_sha:
+                raise PromotionError(
+                    f"Target Stable tag {stable_tag} already exists on origin pointing to "
+                    f"{resolved_remote!r}, expected {target_sha!r} "
+                    f"(refusing to overwrite or force-tag)"
+                )
+            remote_tag_exists = True
 
     # Verify Apple notarization report and signing proof.
     notary_data = parse_notary_json(notary_json_path)
@@ -959,6 +1087,9 @@ def promote(
         "team_id": team_id,
         "notary_id": notary_id,
         "cf_bundle_version": macos_info["cf_bundle_version"],
+        "tag_exists_locally": local_tag_exists,
+        "tag_exists_remotely": remote_tag_exists,
+        "resuming_draft": resuming_draft,
         "targets": summary_targets,
     }
     if summary_out is not None:
@@ -976,6 +1107,7 @@ def main() -> None:
     parser.add_argument("--source-beta-version", default="")
     parser.add_argument("--main-ref", default="origin/main")
     parser.add_argument("--beta-release-json", type=Path)
+    parser.add_argument("--stable-release-json", type=Path)
     parser.add_argument("--rolling-beta-manifest", type=Path)
     parser.add_argument("--require-release-digest", action="store_true")
     parser.add_argument("--check-remote-tags", action="store_true")
@@ -993,6 +1125,7 @@ def main() -> None:
             source_beta_version=args.source_beta_version.strip(),
             main_ref=args.main_ref,
             beta_release_json=args.beta_release_json,
+            stable_release_json=args.stable_release_json,
             rolling_beta_manifest=args.rolling_beta_manifest,
             require_release_digest=args.require_release_digest,
             check_remote_tags=args.check_remote_tags,

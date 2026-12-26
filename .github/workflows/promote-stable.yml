@@ -99,6 +99,7 @@ jobs:
       - name: Verify provenance and assemble Stable bundle
         id: promote
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_SOURCE_BETA_VERSION: ${{ inputs.source_beta_version }}
           ROLLING_MANIFEST: ${{ steps.download.outputs.rolling_manifest }}
@@ -116,6 +117,23 @@ jobs:
           fi
           if [ -n "${ROLLING_MANIFEST:-}" ]; then
             extra_args+=(--rolling-beta-manifest "$ROLLING_MANIFEST")
+          fi
+
+          candidate_ver="${INPUT_VERSION:-$(jq -er '.version | split("-")[0]' "$work/beta-assets/beta.json")}"
+          if [[ "$candidate_ver" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            candidate_tag="v${candidate_ver}"
+            stderr_file="$work/stable-release.err"
+            if gh release view "$candidate_tag" --repo "$GITHUB_REPOSITORY" \
+              --json tagName,isDraft,isPrerelease,targetCommitish,assets \
+              > "$work/stable-release.json" 2> "$stderr_file"; then
+              extra_args+=(--stable-release-json "$work/stable-release.json")
+            else
+              rm -f "$work/stable-release.json"
+              if ! grep -qiE 'release not found|HTTP 404:' "$stderr_file"; then
+                cat "$stderr_file" >&2
+                exit 1
+              fi
+            fi
           fi
 
           python3 scripts/promote-release.py \
@@ -175,28 +193,62 @@ jobs:
             exit 1
           fi
 
-          # Refuse if tag already exists remotely or if a non-adoptable GitHub Release already exists.
-          if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
-            echo "error: remote tag $TAG already exists" >&2
-            exit 1
-          fi
-          if existing="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,targetCommitish,assets 2>/dev/null)"; then
-            jq -e --arg tag "$TAG" --arg sha "$TARGET_SHA" '
+          # Pre-flight existing GitHub Release check: refuse published releases or incompatible drafts,
+          # while allowing compatible Release Drafter drafts or interrupted promotion drafts to resume.
+          expected_names="$(printf '%s\n' release-assets/* | xargs -n1 basename | jq -R . | jq -s .)"
+          stderr_file="$(mktemp)"
+          readback=""
+          trap 'rm -rf "$stderr_file" "${readback:-}"' EXIT
+          if existing="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,targetCommitish,assets 2>"$stderr_file")"; then
+            jq -e --arg tag "$TAG" --arg sha "$TARGET_SHA" --argjson expected "$expected_names" '
               .tagName == $tag
               and .isDraft == true
               and .isPrerelease == false
-              and (.assets | length == 0)
-              and (.targetCommitish == "" or .targetCommitish == "main" or .targetCommitish == $sha)
+              and (([.assets[].name] - $expected) | length == 0)
+              and (
+                if (.assets | length == 0) then
+                  (.targetCommitish == "" or .targetCommitish == "main" or .targetCommitish == $sha)
+                else
+                  (.targetCommitish == $sha)
+                end
+              )
             ' <<< "$existing" >/dev/null || {
-              echo "error: existing GitHub Release $TAG cannot be safely adopted" >&2
+              echo "error: existing GitHub Release $TAG cannot be safely resumed or adopted" >&2
               exit 1
             }
+          elif ! grep -qiE 'release not found|HTTP 404:' "$stderr_file"; then
+            cat "$stderr_file" >&2
+            exit 1
           fi
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" "$TARGET_SHA" -m "Cadio $TAG (promoted from $PROMOTED_FROM)"
-          git push origin "refs/tags/$TAG"
+          # Create and push non-force tag if absent; if it already exists remotely, verify it points
+          # to the exact verified TARGET_SHA and skip tag push so interrupted promotions can resume.
+          remote_refs="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/${TAG}^{}")"
+          if [ -z "$remote_refs" ]; then
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then
+              local_sha="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}" 2>/dev/null || true)"
+              if [ "$local_sha" != "$TARGET_SHA" ]; then
+                echo "error: local tag $TAG points to '${local_sha:-non-commit}', expected '$TARGET_SHA'" >&2
+                exit 1
+              fi
+            else
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag -a "$TAG" "$TARGET_SHA" -m "Cadio $TAG (promoted from $PROMOTED_FROM)"
+            fi
+            git push origin "refs/tags/$TAG"
+          else
+            remote_commit="$(printf '%s\n' "$remote_refs" | awk -v peeled="refs/tags/${TAG}^{}" -v direct="refs/tags/${TAG}" '
+              $2 == peeled { p = $1 }
+              $2 == direct { d = $1 }
+              END { print (p != "" ? p : d) }
+            ')"
+            if [ "$remote_commit" != "$TARGET_SHA" ]; then
+              echo "error: remote tag $TAG already points to '$remote_commit', expected '$TARGET_SHA' (refusing to overwrite)" >&2
+              exit 1
+            fi
+            echo "Resuming promotion: remote tag $TAG already points to verified commit $TARGET_SHA; skipping tag push."
+          fi
 
           python3 scripts/publish-release.py release-assets \
             --repo "$GITHUB_REPOSITORY" \
@@ -224,7 +276,6 @@ jobs:
           fi
 
           readback="$(mktemp -d)"
-          trap 'rm -rf "$readback"' EXIT
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$readback" \
             --pattern latest.json --pattern checksums.txt
           cmp release-assets/latest.json "$readback/latest.json"
