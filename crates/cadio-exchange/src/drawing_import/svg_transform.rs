@@ -4,7 +4,13 @@
 //! `skewX`, `skewY`, `matrix`) and accumulates ancestor `<g transform="...">` stacks
 //! deterministically.
 
-use cadio_model::DrawingImportError;
+use std::f64::consts::TAU;
+
+use cadio_kernel::{
+    flatten_cubic_bezier_2d, flatten_quadratic_bezier_2d, sample_ellipse_arc_2d,
+    svg_arc_to_center_param,
+};
+use cadio_model::{DrawingImportError, ImportedCurve2D, Point2};
 
 /// Standard SVG 1.1 2D affine transform matrix `[a, b, c, d, e, f]`:
 /// `x' = a * x + c * y + e`, `y' = b * x + d * y + f`.
@@ -705,4 +711,338 @@ pub(super) fn extract_numeric_mm(text: &str) -> Option<f64> {
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect();
     cleaned.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Parse a single scalar `<tspan>` positioning attribute (`x`, `y`, `dx`, or `dy`) in local user
+/// units (supporting CSS units and `em` relative to `font_user_units`). Returns `Ok(None)` when
+/// the attribute is absent, or `Err(multi_list_reason)` when the attribute contains a per-glyph
+/// coordinate list or unsupported unit (`%`, `ex`, etc.).
+pub(super) fn parse_single_tspan_coord(
+    raw: Option<&String>,
+    font_user_units: f64,
+    line: usize,
+) -> Result<Option<f64>, String> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    let tokens: Vec<&str> = val
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Ok(None);
+    }
+    if tokens.len() > 1 {
+        return Err(format!("per-glyph coordinate list `{val}`"));
+    }
+    let tok = tokens[0];
+    if let Some(num) = tok.strip_suffix("em")
+        && let Ok(v) = num.trim().parse::<f64>()
+        && v.is_finite()
+    {
+        return Ok(Some(v * font_user_units));
+    }
+    parse_coord(Some(&tok.to_owned()), 1.0, 0.0, line)
+        .map(Some)
+        .map_err(|_| format!("unsupported coordinate `{tok}`"))
+}
+
+/// Parse an SVG `<path d="...">` into exact lines/arcs/polylines plus tolerance-bounded
+/// flattened Bézier and elliptical-arc polylines.
+pub(super) fn parse_svg_path_curves(
+    d: &str,
+    xform: Affine2D,
+    viewport: SvgViewport,
+    chord_tol_mm: f64,
+    line: usize,
+) -> Result<(Vec<ImportedCurve2D>, Option<f64>), DrawingImportError> {
+    let tokens = tokenize_path_d(d);
+    let mut i = 0usize;
+    let mut cur = [0.0_f64, 0.0_f64];
+    let mut start = [0.0_f64, 0.0_f64];
+    let mut cmd: Option<char> = None;
+    let mut curves = Vec::new();
+    let mut approx_err: Option<f64> = None;
+    let mut record_approx = |err_mm: f64| {
+        approx_err = Some(match approx_err {
+            Some(prev) => prev.max(err_mm),
+            None => err_mm,
+        });
+    };
+
+    let total = viewport.to_mm_affine().then(xform);
+    let map = |p: [f64; 2]| viewport.mm_down_to_sheet(total.apply(p));
+    let next_num = |idx: &mut usize| -> Result<f64, DrawingImportError> {
+        let tok = tokens
+            .get(*idx)
+            .ok_or_else(|| DrawingImportError::Malformed {
+                line,
+                what: "unexpected end of SVG path coordinates".to_owned(),
+            })?;
+        *idx += 1;
+        tok.parse::<f64>()
+            .map_err(|_| DrawingImportError::Malformed {
+                line,
+                what: format!("invalid SVG path number `{tok}`"),
+            })
+    };
+
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if tok.len() == 1 && tok.as_bytes()[0].is_ascii_alphabetic() {
+            cmd = tok.chars().next();
+            i += 1;
+        }
+        let Some(c) = cmd else {
+            return Err(DrawingImportError::Malformed {
+                line,
+                what: format!("SVG path missing command before `{tok}`"),
+            });
+        };
+        match c {
+            'M' | 'm' => {
+                let x = next_num(&mut i)?;
+                let y = next_num(&mut i)?;
+                cur = if c == 'm' {
+                    [cur[0] + x, cur[1] + y]
+                } else {
+                    [x, y]
+                };
+                start = cur;
+                cmd = Some(if c == 'm' { 'l' } else { 'L' });
+            }
+            'L' | 'l' => {
+                let x = next_num(&mut i)?;
+                let y = next_num(&mut i)?;
+                let next = if c == 'l' {
+                    [cur[0] + x, cur[1] + y]
+                } else {
+                    [x, y]
+                };
+                curves.push(ImportedCurve2D::Line {
+                    start: map(cur),
+                    end: map(next),
+                });
+                cur = next;
+            }
+            'H' | 'h' => {
+                let x = next_num(&mut i)?;
+                let next = if c == 'h' {
+                    [cur[0] + x, cur[1]]
+                } else {
+                    [x, cur[1]]
+                };
+                curves.push(ImportedCurve2D::Line {
+                    start: map(cur),
+                    end: map(next),
+                });
+                cur = next;
+            }
+            'V' | 'v' => {
+                let y = next_num(&mut i)?;
+                let next = if c == 'v' {
+                    [cur[0], cur[1] + y]
+                } else {
+                    [cur[0], y]
+                };
+                curves.push(ImportedCurve2D::Line {
+                    start: map(cur),
+                    end: map(next),
+                });
+                cur = next;
+            }
+            'C' | 'c' => {
+                let x1 = next_num(&mut i)?;
+                let y1 = next_num(&mut i)?;
+                let x2 = next_num(&mut i)?;
+                let y2 = next_num(&mut i)?;
+                let x3 = next_num(&mut i)?;
+                let y3 = next_num(&mut i)?;
+                let (p1, p2, p3) = if c == 'c' {
+                    (
+                        [cur[0] + x1, cur[1] + y1],
+                        [cur[0] + x2, cur[1] + y2],
+                        [cur[0] + x3, cur[1] + y3],
+                    )
+                } else {
+                    ([x1, y1], [x2, y2], [x3, y3])
+                };
+                let [m0, m1, m2, m3] = [map(cur), map(p1), map(p2), map(p3)];
+                let flat = flatten_cubic_bezier_2d(
+                    Point2::new(m0[0], m0[1]),
+                    Point2::new(m1[0], m1[1]),
+                    Point2::new(m2[0], m2[1]),
+                    Point2::new(m3[0], m3[1]),
+                    chord_tol_mm,
+                );
+                let pts: Vec<[f64; 2]> = flat.points.into_iter().map(|p| [p.x, p.y]).collect();
+                curves.push(ImportedCurve2D::Polyline {
+                    points: pts,
+                    closed: false,
+                });
+                cur = p3;
+                record_approx(flat.max_achieved_error);
+            }
+            'Q' | 'q' => {
+                let x1 = next_num(&mut i)?;
+                let y1 = next_num(&mut i)?;
+                let x2 = next_num(&mut i)?;
+                let y2 = next_num(&mut i)?;
+                let (p1, p2) = if c == 'q' {
+                    ([cur[0] + x1, cur[1] + y1], [cur[0] + x2, cur[1] + y2])
+                } else {
+                    ([x1, y1], [x2, y2])
+                };
+                let [m0, m1, m2] = [map(cur), map(p1), map(p2)];
+                let flat = flatten_quadratic_bezier_2d(
+                    Point2::new(m0[0], m0[1]),
+                    Point2::new(m1[0], m1[1]),
+                    Point2::new(m2[0], m2[1]),
+                    chord_tol_mm,
+                );
+                let pts: Vec<[f64; 2]> = flat.points.into_iter().map(|p| [p.x, p.y]).collect();
+                curves.push(ImportedCurve2D::Polyline {
+                    points: pts,
+                    closed: false,
+                });
+                cur = p2;
+                record_approx(flat.max_achieved_error);
+            }
+            'A' | 'a' => {
+                let rx = next_num(&mut i)?;
+                let ry = next_num(&mut i)?;
+                let rot_deg = next_num(&mut i)?;
+                let large_flag = next_num(&mut i)?;
+                let sweep_flag = next_num(&mut i)?;
+                let x = next_num(&mut i)?;
+                let y = next_num(&mut i)?;
+                let next = if c == 'a' {
+                    [cur[0] + x, cur[1] + y]
+                } else {
+                    [x, y]
+                };
+                if let Some(param) = svg_arc_to_center_param(
+                    Point2::new(cur[0], cur[1]),
+                    Point2::new(next[0], next[1]),
+                    rx,
+                    ry,
+                    rot_deg,
+                    large_flag != 0.0,
+                    sweep_flag != 0.0,
+                ) {
+                    let is_circle = (param.rx - param.ry).abs() <= 1e-6 * param.rx.max(1.0);
+                    if is_circle && let Some(uni_mm) = total.uniform_scale() {
+                        let center = map([param.center.x, param.center.y]);
+                        let p_start = map(cur);
+                        let mid_u = param.point_at(param.start_rad + 0.5 * param.sweep_rad);
+                        let p_mid = map([mid_u.x, mid_u.y]);
+                        let p_end = map(next);
+                        let a0 = (p_start[1] - center[1]).atan2(p_start[0] - center[0]);
+                        let am = (p_mid[1] - center[1]).atan2(p_mid[0] - center[0]);
+                        let a1 = (p_end[1] - center[1]).atan2(p_end[0] - center[0]);
+                        let ccw = |from: f64, to: f64| (to - from).rem_euclid(TAU);
+                        let (start_angle_rad, end_angle_rad) = if ccw(a0, am) <= ccw(a0, a1) + 1e-9
+                        {
+                            (a0, a0 + ccw(a0, a1))
+                        } else {
+                            (a1, a1 + ccw(a1, a0))
+                        };
+                        curves.push(ImportedCurve2D::Arc {
+                            center,
+                            radius: param.rx * uni_mm,
+                            start_angle_rad,
+                            end_angle_rad,
+                            ccw: true,
+                        });
+                    } else {
+                        let tol_user = (chord_tol_mm / total.max_linear_scale()).max(1e-9);
+                        let flat = sample_ellipse_arc_2d(
+                            param.center,
+                            param.rx,
+                            param.ry,
+                            param.rot_rad,
+                            param.start_rad,
+                            param.sweep_rad,
+                            tol_user,
+                        );
+                        let pts: Vec<[f64; 2]> =
+                            flat.points.into_iter().map(|p| map([p.x, p.y])).collect();
+                        curves.push(ImportedCurve2D::Polyline {
+                            points: pts,
+                            closed: false,
+                        });
+                        record_approx(flat.max_achieved_error * total.max_linear_scale());
+                    }
+                } else {
+                    curves.push(ImportedCurve2D::Line {
+                        start: map(cur),
+                        end: map(next),
+                    });
+                }
+                cur = next;
+            }
+            'Z' | 'z' => {
+                if (cur[0] - start[0]).hypot(cur[1] - start[1]) > 1e-9 {
+                    curves.push(ImportedCurve2D::Line {
+                        start: map(cur),
+                        end: map(start),
+                    });
+                }
+                cur = start;
+                cmd = None;
+            }
+            other => {
+                return Err(DrawingImportError::Malformed {
+                    line,
+                    what: format!("unsupported SVG path command `{other}`"),
+                });
+            }
+        }
+    }
+    Ok((curves, approx_err))
+}
+
+fn tokenize_path_d(d: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let bytes = d.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() || b == b',' {
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_alphabetic() {
+            tokens.push((b as char).to_string());
+            i += 1;
+            continue;
+        }
+        let start = i;
+        if b == b'+' || b == b'-' {
+            i += 1;
+        }
+        let mut saw_dot = false;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if c.is_ascii_digit() {
+                i += 1;
+            } else if c == b'.' && !saw_dot {
+                saw_dot = true;
+                i += 1;
+            } else if (c == b'e' || c == b'E') && i > start {
+                i += 1;
+                if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+                    i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        if i > start {
+            tokens.push(d[start..i].to_owned());
+        } else {
+            i += 1;
+        }
+    }
+    tokens
 }

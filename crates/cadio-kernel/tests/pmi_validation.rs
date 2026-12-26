@@ -1076,3 +1076,119 @@ fn eccentric_cylinder_runout_measures_exact_analytic_extrema_at_off_grid_angle()
         "tilted circular runout {circ_m} should be > 0.30 mm and <= total runout {tot_m}"
     );
 }
+
+#[test]
+fn nurbs_localized_bump_never_falsely_certifies_flatness_or_planar_datum() {
+    // 10x10x10 mm box with a degree-1 NURBS top face on [0, 1]^2 whose interior knots
+    // localize a narrow bump strictly inside u, v in (0.02, 0.12) (completely between the
+    // uniform 1/6..5/6 grid stations!).
+    let make_bumped_box = |bump_z: f64| -> (Body, u64) {
+        let mut bx = extrude(
+            &Profile::rectangle(10.0, 10.0),
+            Limit::offset(5.0),
+            Limit::offset(5.0),
+            Tolerance::default(),
+        )
+        .expect("box");
+        let top_id = find_face_by_normal(&bx, Vector3::new(0.0, 0.0, 1.0));
+        let xs = [-5.0, -4.8, -4.3, -3.8, 5.0];
+        let ys = [-5.0, -4.8, -4.3, -3.8, 5.0];
+        let mut control = Vec::with_capacity(xs.len());
+        for (i, &x) in xs.iter().enumerate() {
+            let mut row = Vec::with_capacity(ys.len());
+            for (j, &y) in ys.iter().enumerate() {
+                let z = if i == 2 && j == 2 { 5.0 + bump_z } else { 5.0 };
+                row.push(Point3::new(x, y, z));
+            }
+            control.push(row);
+        }
+        let knots = vec![0.0, 0.0, 0.02, 0.07, 0.12, 1.0, 1.0];
+        let patch = NurbsSurface::new(1, 1, control, vec![vec![1.0; 5]; 5], knots.clone(), knots)
+            .expect("localized bump NURBS");
+        let idx = bx.surfaces.len();
+        bx.surfaces.push(SurfaceDef::nurbs(patch));
+        for face in bx.shells[0].faces.iter_mut() {
+            if face.id.value() == top_id {
+                face.surface = cadio_model::SurfaceRef(idx);
+                face.domain = Some(cadio_model::Domain {
+                    u0: 0.0,
+                    u1: 1.0,
+                    v0: 0.0,
+                    v1: 1.0,
+                });
+            }
+        }
+        (bx, top_id)
+    };
+
+    // Case 1: 0.25 mm localized bump in (0.02, 0.12)^2 vs 0.05 mm flatness tolerance ->
+    // knot-span midpoint sampling witnesses the bump directly (`OutOfTolerance`) AND planar
+    // datum extraction rejects the non-planar NURBS face.
+    let (bumped, top_id) = make_bumped_box(0.25);
+    let datums = vec![DatumFeature {
+        id: "d_bump".to_owned(),
+        label: 'A',
+        anchor: PmiAnchor::face("b", top_id),
+        datum_kind: DatumGeometryKind::Plane,
+    }];
+    let frames = vec![SemanticFeatureControlFrame {
+        id: "f_bump_flat".to_owned(),
+        standard: PmiStandard::Iso1101,
+        characteristic: SemanticGdtKind::Flatness,
+        diameter_zone: false,
+        tolerance_mm: 0.05,
+        material_condition: MaterialCondition::Rfs,
+        datum_frame: Vec::new(),
+        target: PmiAnchor::face("b", top_id),
+    }];
+    let rep = validate_pmi(&[("b", &bumped)], &datums, &frames);
+    assert!(!rep.valid);
+    assert!(
+        !rep.datums[0].valid,
+        "localized bump NURBS must be rejected as a planar datum"
+    );
+    assert_eq!(rep.frames[0].status, PmiFrameStatus::OutOfTolerance);
+    assert!(
+        rep.frames[0].measured_deviation_mm.unwrap() > 0.05,
+        "knot-span sampling should witness bump deviation > 0.05 mm"
+    );
+
+    // Case 2: Tolerance lies strictly between sampled deviation (0.0625 mm at bilinear
+    // knot-span midpoints of a 0.25 mm apex) and the active control-net convex-hull upper
+    // bound (0.25 mm): MUST report `Unsupported`, NEVER falsely certify `Valid`!
+    let frames_hull = vec![SemanticFeatureControlFrame {
+        id: "f_bump_hull".to_owned(),
+        standard: PmiStandard::Iso1101,
+        characteristic: SemanticGdtKind::Flatness,
+        diameter_zone: false,
+        tolerance_mm: 0.10,
+        material_condition: MaterialCondition::Rfs,
+        datum_frame: Vec::new(),
+        target: PmiAnchor::face("b", top_id),
+    }];
+    let rep_hull = validate_pmi(&[("b", &bumped)], &[], &frames_hull);
+    assert!(!rep_hull.valid);
+    assert_eq!(rep_hull.frames[0].status, PmiFrameStatus::Unsupported);
+    assert!(rep_hull.frames[0].measured_deviation_mm.is_none());
+    assert!(
+        rep_hull.frames[0]
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
+    );
+
+    // Case 3: Tolerance >= active control-net hull bound (0.30 mm >= 0.25 mm) -> provably Valid.
+    let frames_provably_ok = vec![SemanticFeatureControlFrame {
+        id: "f_bump_ok".to_owned(),
+        standard: PmiStandard::Iso1101,
+        characteristic: SemanticGdtKind::Flatness,
+        diameter_zone: false,
+        tolerance_mm: 0.30,
+        material_condition: MaterialCondition::Rfs,
+        datum_frame: Vec::new(),
+        target: PmiAnchor::face("b", top_id),
+    }];
+    let rep_ok = validate_pmi(&[("b", &bumped)], &[], &frames_provably_ok);
+    assert!(rep_ok.valid);
+    assert_eq!(rep_ok.frames[0].status, PmiFrameStatus::Valid);
+}

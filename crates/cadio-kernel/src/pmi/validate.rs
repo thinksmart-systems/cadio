@@ -497,34 +497,35 @@ fn evaluate_frame(
     }
 
     // Measure live geometric deviation against the B-Rep and convert into millimetres.
-    let measured = match measure_frame_deviation(frame, body, face, surface, &datum_geoms) {
-        Ok(dev) => {
-            let dev_mm = dev * mm_per_unit;
-            if dev_mm.abs() < 1e-12 { 0.0 } else { dev_mm }
-        }
-        Err((kind, message)) => {
-            let status = if kind == PmiViolationKind::UnsupportedEvaluation {
-                PmiFrameStatus::Unsupported
-            } else {
-                PmiFrameStatus::Invalid
-            };
-            violations.push(PmiViolation {
-                entity_id: frame.id.clone(),
-                kind,
-                message,
-            });
-            return PmiFrameEvaluation {
-                frame_id: frame.id.clone(),
-                standard: frame.standard,
-                characteristic: frame.characteristic,
-                status,
-                tolerance_mm: frame.tolerance_mm,
-                measured_deviation_mm: None,
-                target_face_id,
-                violations,
-            };
-        }
-    };
+    let measured =
+        match measure_frame_deviation(frame, body, face, surface, &datum_geoms, mm_per_unit) {
+            Ok(dev) => {
+                let dev_mm = dev * mm_per_unit;
+                if dev_mm.abs() < 1e-12 { 0.0 } else { dev_mm }
+            }
+            Err((kind, message)) => {
+                let status = if kind == PmiViolationKind::UnsupportedEvaluation {
+                    PmiFrameStatus::Unsupported
+                } else {
+                    PmiFrameStatus::Invalid
+                };
+                violations.push(PmiViolation {
+                    entity_id: frame.id.clone(),
+                    kind,
+                    message,
+                });
+                return PmiFrameEvaluation {
+                    frame_id: frame.id.clone(),
+                    standard: frame.standard,
+                    characteristic: frame.characteristic,
+                    status,
+                    tolerance_mm: frame.tolerance_mm,
+                    measured_deviation_mm: None,
+                    target_face_id,
+                    violations,
+                };
+            }
+        };
 
     let status = if measured <= frame.tolerance_mm + 1e-9 {
         PmiFrameStatus::Valid
@@ -561,6 +562,7 @@ fn measure_frame_deviation(
     face: &Face,
     surface: &SurfaceDef,
     datums: &[ResolvedDatumGeom],
+    mm_per_unit: f64,
 ) -> Result<f64, (PmiViolationKind, String)> {
     let samples = sample_face_points(body, face, surface);
     if samples.is_empty() {
@@ -578,7 +580,7 @@ fn measure_frame_deviation(
                     format!("flatness target face `{}` has no surface normal", face.id),
                 )
             })?;
-            Ok(projection_span(&samples, normal))
+            certify_projection_span(frame, body, face, surface, &samples, normal, mm_per_unit)
         }
         SemanticGdtKind::Cylindricity => {
             let (origin, axis) = surface_axis(surface).ok_or_else(|| {
@@ -599,7 +601,7 @@ fn measure_frame_deviation(
                     "parallelism requires a primary datum".to_owned(),
                 )
             })?;
-            measure_parallelism(body, face, surface, &samples, primary)
+            measure_parallelism(frame, body, face, surface, &samples, primary, mm_per_unit)
         }
         SemanticGdtKind::Perpendicularity => {
             let primary = *datums.first().ok_or_else(|| {
@@ -608,7 +610,7 @@ fn measure_frame_deviation(
                     "perpendicularity requires a primary datum".to_owned(),
                 )
             })?;
-            measure_perpendicularity(body, face, surface, &samples, primary)
+            measure_perpendicularity(frame, body, face, surface, &samples, primary, mm_per_unit)
         }
         SemanticGdtKind::Concentricity => {
             let primary = *datums.first().ok_or_else(|| {
@@ -705,11 +707,13 @@ fn measure_frame_deviation(
 }
 
 fn measure_parallelism(
+    frame: &SemanticFeatureControlFrame,
     body: &Body,
     face: &Face,
     surface: &SurfaceDef,
     samples: &[Point3],
     primary: ResolvedDatumGeom,
+    mm_per_unit: f64,
 ) -> Result<f64, (PmiViolationKind, String)> {
     match primary {
         ResolvedDatumGeom::Plane { normal: d_n, .. }
@@ -718,7 +722,7 @@ fn measure_parallelism(
                 let span = projection_span(samples, t_dir);
                 Ok(span * t_dir.dot(d_n).abs())
             } else {
-                Ok(projection_span(samples, d_n))
+                certify_projection_span(frame, body, face, surface, samples, d_n, mm_per_unit)
             }
         }
         ResolvedDatumGeom::Axis { dir: d_dir, .. } => {
@@ -726,7 +730,12 @@ fn measure_parallelism(
                 let span = projection_span(samples, t_dir);
                 Ok(span * t_dir.cross(d_dir).length())
             } else if let Some(t_n) = face_unit_normal(body, face, surface) {
-                Ok(plane_parallel_to_axis_error(samples, t_n, d_dir))
+                let n_perp = t_n - d_dir * t_n.dot(d_dir);
+                if let Some(u) = n_perp.normalized() {
+                    certify_projection_span(frame, body, face, surface, samples, u, mm_per_unit)
+                } else {
+                    Ok(perpendicular_span(samples, d_dir))
+                }
             } else {
                 Err((
                     PmiViolationKind::IncompatibleTargetGeometry,
@@ -738,11 +747,13 @@ fn measure_parallelism(
 }
 
 fn measure_perpendicularity(
+    frame: &SemanticFeatureControlFrame,
     body: &Body,
     face: &Face,
     surface: &SurfaceDef,
     samples: &[Point3],
     primary: ResolvedDatumGeom,
+    mm_per_unit: f64,
 ) -> Result<f64, (PmiViolationKind, String)> {
     match primary {
         ResolvedDatumGeom::Plane { normal: d_n, .. }
@@ -753,7 +764,7 @@ fn measure_perpendicularity(
             } else if let Some(t_n) = face_unit_normal(body, face, surface) {
                 let perp_component = t_n - d_n * t_n.dot(d_n);
                 if let Some(u) = perp_component.normalized() {
-                    Ok(projection_span(samples, u))
+                    certify_projection_span(frame, body, face, surface, samples, u, mm_per_unit)
                 } else {
                     // Target plane is parallel to the datum plane (90° error from perpendicular).
                     Ok(bounding_diagonal(samples))
@@ -770,22 +781,50 @@ fn measure_perpendicularity(
                 let span = projection_span(samples, t_dir);
                 Ok(span * t_dir.dot(d_dir).abs())
             } else {
-                Ok(projection_span(samples, d_dir))
+                certify_projection_span(frame, body, face, surface, samples, d_dir, mm_per_unit)
             }
         }
     }
 }
 
-/// Exact departure of a planar face (with unit normal `t_n`) from a plane parallel to
-/// datum axis `d_dir`. When `t_n` is parallel to `d_dir` (90° violation), returns the
-/// face span perpendicular to `d_dir`.
-fn plane_parallel_to_axis_error(samples: &[Point3], t_n: Vector3, d_dir: Vector3) -> f64 {
-    let n_perp = t_n - d_dir * t_n.dot(d_dir);
-    if let Some(u) = n_perp.normalized() {
-        projection_span(samples, u)
-    } else {
-        perpendicular_span(samples, d_dir)
+/// Soundly evaluate projection span along `unit_dir`: if samples already witness a tolerance
+/// violation (`sampled > tol`), return `Ok(sampled)` (`OutOfTolerance`); if `surface` is a NURBS
+/// patch, certify `Valid` only when the active control-net convex-hull upper bound on the trimmed
+/// UV domain is also `<= tol`, otherwise return `UnsupportedEvaluation`.
+fn certify_projection_span(
+    frame: &SemanticFeatureControlFrame,
+    body: &Body,
+    face: &Face,
+    surface: &SurfaceDef,
+    samples: &[Point3],
+    unit_dir: Vector3,
+    mm_per_unit: f64,
+) -> Result<f64, (PmiViolationKind, String)> {
+    let sampled = projection_span(samples, unit_dir);
+    if sampled * mm_per_unit > frame.tolerance_mm + 1e-9 {
+        return Ok(sampled);
     }
+    if let Some(patch) = unwrap_nurbs_surface(surface) {
+        let hull_span =
+            nurbs_active_control_net_projection_span(body, face, patch, surface, unit_dir);
+        if hull_span * mm_per_unit > frame.tolerance_mm + 1e-9 {
+            return Err((
+                PmiViolationKind::UnsupportedEvaluation,
+                format!(
+                    "frame `{}` ({}) on NURBS face `{}` sampled {:.6} mm within tol {:.6} mm, \
+                     but active control-net convex-hull bound {:.6} mm exceeds tolerance; \
+                     refusing to certify without a tighter bound",
+                    frame.id,
+                    frame.characteristic.ascii_tag(),
+                    face.id,
+                    sampled * mm_per_unit,
+                    frame.tolerance_mm,
+                    hull_span * mm_per_unit
+                ),
+            ));
+        }
+    }
+    Ok(sampled)
 }
 
 /// Bounding diagonal of `points` projected into the plane perpendicular to unit axis `d_dir`.
@@ -896,10 +935,11 @@ fn extract_datum_geom(
                 return Ok(ResolvedDatumGeom::Plane { normal: oriented });
             }
             if let Some(n) = face_unit_normal(body, face, surface)
-                && matches!(surface, SurfaceDef::Nurbs(_))
+                && let Some(patch) = unwrap_nurbs_surface(surface)
             {
                 let pts = sample_face_points(body, face, surface);
-                if projection_span(&pts, n) * mm_per_unit <= 1e-4 {
+                let hull = nurbs_active_control_net_projection_span(body, face, patch, surface, n);
+                if projection_span(&pts, n) * mm_per_unit <= 1e-4 && hull * mm_per_unit <= 1e-4 {
                     return Ok(ResolvedDatumGeom::Plane { normal: n });
                 }
             }
@@ -919,7 +959,17 @@ fn extract_datum_geom(
         }
         DatumGeometryKind::CenterPlane => {
             if let Some(n) = face_unit_normal(body, face, surface) {
-                return Ok(ResolvedDatumGeom::CenterPlane { normal: n });
+                if let Some(patch) = unwrap_nurbs_surface(surface) {
+                    let pts = sample_face_points(body, face, surface);
+                    let hull =
+                        nurbs_active_control_net_projection_span(body, face, patch, surface, n);
+                    if projection_span(&pts, n) * mm_per_unit <= 1e-4 && hull * mm_per_unit <= 1e-4
+                    {
+                        return Ok(ResolvedDatumGeom::CenterPlane { normal: n });
+                    }
+                } else {
+                    return Ok(ResolvedDatumGeom::CenterPlane { normal: n });
+                }
             }
             if let Some((origin, dir)) = surface_axis(surface) {
                 return Ok(ResolvedDatumGeom::Axis { origin, dir });
@@ -1012,14 +1062,27 @@ fn face_unit_normal(body: &Body, face: &Face, surface: &SurfaceDef) -> Option<Ve
     })
 }
 
-/// Sample interior `(u, v)` coordinates of a trimmed NURBS face restricted to `face.domain`
-/// and `face.loops` (inside the outer trim loop and outside any internal hole loops).
-fn nurbs_trimmed_uv_samples(
+fn unwrap_nurbs_surface(surface: &SurfaceDef) -> Option<&cadio_model::NurbsSurface> {
+    match surface {
+        SurfaceDef::Nurbs(patch) => Some(patch),
+        SurfaceDef::Offset { base, .. } => unwrap_nurbs_surface(base),
+        _ => None,
+    }
+}
+
+struct NurbsUvTrim {
+    u: [f64; 2],
+    v: [f64; 2],
+    loops: Vec<(bool, Vec<[f64; 2]>)>,
+}
+
+/// Extract trimmed UV bounding box and UV trim loop polygons for a NURBS face.
+fn nurbs_trimmed_uv_bounds(
     body: &Body,
     face: &Face,
     patch: &cadio_model::NurbsSurface,
     surface: &SurfaceDef,
-) -> Vec<(f64, f64)> {
+) -> NurbsUvTrim {
     let ([dom_u0, dom_u1], [dom_v0, dom_v1]) = patch.domain();
     let tol = body.tolerance.linear().max(1e-7);
 
@@ -1062,12 +1125,17 @@ fn nurbs_trimmed_uv_samples(
         }
     }
 
-    let (u0, u1, v0, v1) = if let Some(fd) = face.domain {
-        let lo_u = fd.u0.min(fd.u1).clamp(dom_u0, dom_u1);
-        let hi_u = fd.u0.max(fd.u1).clamp(dom_u0, dom_u1);
-        let lo_v = fd.v0.min(fd.v1).clamp(dom_v0, dom_v1);
-        let hi_v = fd.v0.max(fd.v1).clamp(dom_v0, dom_v1);
-        (lo_u, hi_u, lo_v, hi_v)
+    let (u, v) = if let Some(fd) = face.domain {
+        (
+            [
+                fd.u0.min(fd.u1).clamp(dom_u0, dom_u1),
+                fd.u0.max(fd.u1).clamp(dom_u0, dom_u1),
+            ],
+            [
+                fd.v0.min(fd.v1).clamp(dom_v0, dom_v1),
+                fd.v0.max(fd.v1).clamp(dom_v0, dom_v1),
+            ],
+        )
     } else if let Some((_, outer)) = uv_loops
         .iter()
         .find(|(internal, _)| !internal)
@@ -1084,21 +1152,123 @@ fn nurbs_trimmed_uv_samples(
             hi_v = hi_v.max(v);
         }
         (
-            lo_u.clamp(dom_u0, dom_u1),
-            hi_u.clamp(dom_u0, dom_u1),
-            lo_v.clamp(dom_v0, dom_v1),
-            hi_v.clamp(dom_v0, dom_v1),
+            [lo_u.clamp(dom_u0, dom_u1), hi_u.clamp(dom_u0, dom_u1)],
+            [lo_v.clamp(dom_v0, dom_v1), hi_v.clamp(dom_v0, dom_v1)],
         )
     } else {
-        (dom_u0, dom_u1, dom_v0, dom_v1)
+        ([dom_u0, dom_u1], [dom_v0, dom_v1])
+    };
+    NurbsUvTrim {
+        u,
+        v,
+        loops: uv_loops,
+    }
+}
+
+/// Exact B-spline convex-hull upper bound on projection span along `unit_dir` over all control
+/// points whose basis functions have support overlapping the face's trimmed UV bounding box.
+fn nurbs_active_control_net_projection_span(
+    body: &Body,
+    face: &Face,
+    patch: &cadio_model::NurbsSurface,
+    surface: &SurfaceDef,
+    unit_dir: Vector3,
+) -> f64 {
+    let trim = nurbs_trimmed_uv_bounds(body, face, patch, surface);
+    let [u0, u1] = trim.u;
+    let [v0, v1] = trim.v;
+    let nu = patch.control.len();
+    let nv = patch.control.first().map_or(0, Vec::len);
+    if nu == 0 || nv == 0 {
+        return f64::INFINITY;
+    }
+    let active_indices = |knots: &[f64], n: usize, deg: usize, a: f64, b: f64| -> Vec<usize> {
+        let mut out = Vec::new();
+        let eps = if b > a + 1e-12 {
+            ((b - a) * 1e-9).min(1e-9)
+        } else {
+            -1e-12
+        };
+        for i in 0..n {
+            let Some(&k_lo) = knots.get(i) else {
+                continue;
+            };
+            let Some(&k_hi) = knots.get(i + deg + 1) else {
+                continue;
+            };
+            if b > a + 1e-12 {
+                if k_lo < b - eps && k_hi > a + eps {
+                    out.push(i);
+                }
+            } else if k_lo <= b + 1e-12 && k_hi >= a - 1e-12 {
+                out.push(i);
+            }
+        }
+        out
     };
 
+    let active_u = active_indices(&patch.knots_u, nu, patch.degree_u, u0, u1);
+    let active_v = active_indices(&patch.knots_v, nv, patch.degree_v, v0, v1);
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for &i in &active_u {
+        for &j in &active_v {
+            let d = Vector3::from(patch.control[i][j]).dot(unit_dir);
+            lo = lo.min(d);
+            hi = hi.max(d);
+        }
+    }
+    if lo.is_finite() && hi.is_finite() {
+        (hi - lo).max(0.0)
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// Sample interior `(u, v)` coordinates of a trimmed NURBS face restricted to `face.domain`
+/// and `face.loops` (uniform stations plus active knot-span midpoints, inside outer trim and
+/// outside any internal hole loops).
+fn nurbs_trimmed_uv_samples(
+    body: &Body,
+    face: &Face,
+    patch: &cadio_model::NurbsSurface,
+    surface: &SurfaceDef,
+) -> Vec<(f64, f64)> {
+    let ([dom_u0, dom_u1], [dom_v0, dom_v1]) = patch.domain();
+    let trim = nurbs_trimmed_uv_bounds(body, face, patch, surface);
+    let [u0, u1] = trim.u;
+    let [v0, v1] = trim.v;
+    let uv_loops = trim.loops;
+
+    let axis_stations = |knots: &[f64], a: f64, b: f64| -> Vec<f64> {
+        let mut pts = Vec::new();
+        for k in 1..=5 {
+            pts.push(a + (b - a) * (k as f64 / 6.0));
+        }
+        for pair in knots.windows(2) {
+            if pair[1] > pair[0] + 1e-12 {
+                let lo = pair[0].max(a);
+                let hi = pair[1].min(b);
+                if hi > lo + 1e-12 {
+                    pts.push(0.5 * (lo + hi));
+                }
+            }
+        }
+        pts.sort_by(f64::total_cmp);
+        pts.dedup_by(|x, y| (*x - *y).abs() <= 1e-12);
+        if pts.len() > 32 {
+            let stride = pts.len().div_ceil(32);
+            pts = pts.into_iter().step_by(stride).collect();
+        }
+        pts
+    };
+
+    let u_stations = axis_stations(&patch.knots_u, u0, u1);
+    let v_stations = axis_stations(&patch.knots_v, v0, v1);
     let has_outer_loop = uv_loops.iter().any(|(internal, _)| !internal) || !uv_loops.is_empty();
     let mut samples = Vec::new();
-    for iu in 1..=5 {
-        for iv in 1..=5 {
-            let u = u0 + (u1 - u0) * (iu as f64 / 6.0);
-            let v = v0 + (v1 - v0) * (iv as f64 / 6.0);
+    for &u in &u_stations {
+        for &v in &v_stations {
             if !has_outer_loop || uv_inside_face_loops([u, v], &uv_loops) {
                 samples.push((u, v));
             }

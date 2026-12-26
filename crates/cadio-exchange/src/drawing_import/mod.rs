@@ -365,4 +365,50 @@ mod tests {
         assert!(!imported.layers.contains_key("CLIPPED_GROUP"));
         assert!(!imported.layers.contains_key("MASKED_GROUP"));
     }
+
+    #[test]
+    fn svg_positioned_tspan_emits_separate_notes_and_reports_unresolvable_offsets() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES">
+    <text x="10" y="20" font-size="4">
+      <tspan x="10" y="20">DRILL</tspan>
+      <tspan x="10" dy="6">Ø10 THRU</tspan>
+      <tspan x="10" dy="1.5em">2 PLACES</tspan>
+    </text>
+    <text x="10" y="50" font-size="4">NOTE <tspan font-weight="bold">A</tspan></text>
+    <text x="10" y="70" font-size="4">PREFIX<tspan dx="5">SHIFTED</tspan><tspan x="10 20">LIST</tspan></text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("valid SVG with positioned and unpositioned tspans");
+        let imported = sheet.imported.as_ref().expect("imported content");
+
+        // Multi-line positioned tspans produce distinct notes at their resolved Y-up mm positions,
+        // unpositioned inline tspan concatenates cleanly, and unresolvable tspans are reported.
+        assert_eq!(imported.texts.len(), 5);
+        assert_eq!(imported.texts[0].text, "DRILL");
+        assert!((imported.texts[0].position_mm[0] - 10.0).abs() < 1e-6);
+        assert!((imported.texts[0].position_mm[1] - 80.0).abs() < 1e-6);
+
+        assert_eq!(imported.texts[1].text, "Ø10 THRU");
+        assert!((imported.texts[1].position_mm[0] - 10.0).abs() < 1e-6);
+        assert!((imported.texts[1].position_mm[1] - 74.0).abs() < 1e-6);
+
+        assert_eq!(imported.texts[2].text, "2 PLACES");
+        assert!((imported.texts[2].position_mm[0] - 10.0).abs() < 1e-6);
+        assert!((imported.texts[2].position_mm[1] - 68.0).abs() < 1e-6);
+
+        assert_eq!(imported.texts[3].text, "NOTE A");
+        assert_eq!(imported.texts[4].text, "PREFIX");
+
+        assert_eq!(report.unmapped_entities.len(), 2);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.entity_type == "<tspan>")
+        );
+    }
 }

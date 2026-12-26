@@ -598,6 +598,15 @@ fn body_face_ordinals(body: &Body) -> BTreeMap<u64, (usize, usize)> {
     ordinals
 }
 
+fn parse_face_anchor_id(anchor_id: &str) -> Option<u64> {
+    anchor_id
+        .trim()
+        .strip_prefix("face:")?
+        .trim()
+        .parse::<u64>()
+        .ok()
+}
+
 fn encode_anchor_tag(
     anchor: &PmiAnchor,
     exported_body_id: Option<&str>,
@@ -606,11 +615,17 @@ fn encode_anchor_tag(
 ) -> String {
     let belongs_to_exported = exported_body_id.is_some_and(|id| anchor.body_id == id);
     let mut parts = vec![format!("body={}", step_escape(&anchor.body_id))];
+    let effective_fid = anchor
+        .face_id
+        .or_else(|| anchor.anchor_id.as_deref().and_then(parse_face_anchor_id));
     if let Some(fid) = anchor.face_id {
         parts.push(format!("face={fid}"));
-        if belongs_to_exported && let Some(&(s_idx, f_idx)) = face_ordinals.get(&fid) {
-            parts.push(format!("face_ord={s_idx}:{f_idx}"));
-        }
+    }
+    if belongs_to_exported
+        && let Some(fid) = effective_fid
+        && let Some(&(s_idx, f_idx)) = face_ordinals.get(&fid)
+    {
+        parts.push(format!("face_ord={s_idx}:{f_idx}"));
     }
     if exported_body_id.is_some() && !belongs_to_exported {
         parts.push("external=1".to_owned());
@@ -699,7 +714,17 @@ fn decode_anchor_tag(
             .and_then(|shell| shell.faces.get(f_idx))
             .map(|face| face.id.value())
     {
-        face_id = Some(rebuilt_id);
+        let parsed_anchor_fid = anchor_id.as_deref().and_then(parse_face_anchor_id);
+        if face_id.is_some() {
+            if parsed_anchor_fid == face_id {
+                anchor_id = Some(format!("face:{rebuilt_id}"));
+            }
+            face_id = Some(rebuilt_id);
+        } else if parsed_anchor_fid.is_some() {
+            anchor_id = Some(format!("face:{rebuilt_id}"));
+        } else {
+            face_id = Some(rebuilt_id);
+        }
     }
 
     if !matched_kv {

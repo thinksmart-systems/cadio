@@ -10,10 +10,7 @@
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
-use cadio_kernel::{
-    flatten_cubic_bezier_2d, flatten_quadratic_bezier_2d, sample_ellipse_arc_2d,
-    svg_arc_to_center_param,
-};
+use cadio_kernel::sample_ellipse_arc_2d;
 use cadio_model::drawing::{
     AnnotationGeometry, DrawingAnnotation, DrawingSheet, DrawingViewSpec, LinetypeSemantic,
     Placement, StandardView,
@@ -27,8 +24,9 @@ use cadio_model::{
 use super::svg_transform::{
     Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, extract_numeric_mm, inline_css_prop,
     parse_coord, parse_css_len_mm, parse_hex_color, parse_points, parse_preserve_aspect_ratio,
-    parse_svg_transform, parse_view_box, resolve_svg_visibility_attrs, rounded_rect_path_d,
-    svg_text_scale_and_rotation, svg_unmapped_clip_or_mask,
+    parse_single_tspan_coord, parse_svg_path_curves, parse_svg_transform, parse_view_box,
+    resolve_svg_visibility_attrs, rounded_rect_path_d, svg_text_scale_and_rotation,
+    svg_unmapped_clip_or_mask,
 };
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
 
@@ -61,6 +59,109 @@ struct GroupContext {
 
 fn resolve_svg_visibility(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> (bool, bool) {
     resolve_svg_visibility_attrs(ctx.display_none, ctx.visible, attrs)
+}
+
+#[derive(Clone, Debug)]
+struct SvgTextRun {
+    layer: String,
+    pos_mm: [f64; 2],
+    font_user: f64,
+    font_mm: f64,
+    rot_deg: f64,
+    field_tag: Option<String>,
+    in_title_block: bool,
+    visible: bool,
+    has_non_ws_text: bool,
+    buf: String,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveTextState {
+    xform: Affine2D,
+    text_scale: f64,
+    cursor_user: [f64; 2],
+    has_emitted_text: bool,
+    runs: Vec<SvgTextRun>,
+    tspan_is_positioned: Vec<bool>,
+}
+
+fn emit_svg_text_run(
+    run: SvgTextRun,
+    content: &mut ImportedDrawingContent,
+    annotations: &mut Vec<DrawingAnnotation>,
+    report: &mut DrawingImportReport,
+) {
+    let trimmed = unescape_xml(run.buf.trim());
+    if trimmed.is_empty() {
+        return;
+    }
+    ensure_svg_layer(
+        &mut content.layers,
+        &run.layer,
+        classify_linetype(&run.layer, "", None),
+        run.visible,
+    );
+    if let Some(tag) = run.field_tag {
+        content.title_block.insert_tag(&tag, trimmed.clone());
+    } else if run.in_title_block {
+        if let Some((k, v)) = trimmed.split_once(':') {
+            content.title_block.insert_tag(k, v.to_owned());
+        } else if content.title_block.title.is_none() {
+            content.title_block.title = Some(trimmed.clone());
+        }
+    }
+    let ly_up = run.layer.to_ascii_uppercase();
+    if ly_up.contains("DIM") {
+        let parsed_val = extract_numeric_mm(&trimmed);
+        let kind = if trimmed.contains('\u{00D8}') || trimmed.starts_with('Ø') {
+            "diameter"
+        } else if trimmed.starts_with('R') {
+            "radius"
+        } else {
+            "linear"
+        }
+        .to_owned();
+        content.dimensions.push(ImportedDimension {
+            layer: run.layer,
+            kind,
+            text: trimmed.clone(),
+            measurement_mm: parsed_val,
+            def_points_mm: vec![run.pos_mm],
+        });
+        if run.visible {
+            annotations.push(DrawingAnnotation::new(AnnotationGeometry::LeaderNote {
+                anchor_mm: run.pos_mm,
+                knee_mm: [run.pos_mm[0] + 6.0, run.pos_mm[1] + 4.0],
+                text: trimmed,
+            }));
+        }
+        report.record_preserved("dimension_text");
+    } else if ly_up.contains("CALLOUT") || ly_up.contains("BALLOON") {
+        content.callouts.push(ImportedCallout {
+            layer: run.layer,
+            vertices_mm: vec![run.pos_mm],
+            text: Some(trimmed.clone()),
+            visible: run.visible,
+        });
+        if run.visible {
+            annotations.push(DrawingAnnotation::new(AnnotationGeometry::LeaderNote {
+                anchor_mm: run.pos_mm,
+                knee_mm: [run.pos_mm[0] + 6.0, run.pos_mm[1] + 4.0],
+                text: trimmed,
+            }));
+        }
+        report.record_preserved("callout_text");
+    } else {
+        content.texts.push(ImportedTextNote {
+            layer: run.layer,
+            position_mm: run.pos_mm,
+            height_mm: run.font_mm,
+            rotation_deg: run.rot_deg,
+            text: trimmed,
+            visible: run.visible,
+        });
+        report.record_preserved("text");
+    }
 }
 
 /// Parse an SVG 1.1 engineering drawing string into a neutral Cadio [`DrawingSheet`] and
@@ -113,16 +214,6 @@ pub fn import_svg_drawing_str(
     };
     let mut annotations: Vec<DrawingAnnotation> = Vec::new();
 
-    type ActiveTextState = (
-        String,
-        [f64; 2],
-        f64,
-        f64,
-        Option<String>,
-        bool,
-        bool,
-        String,
-    );
     let mut active_text: Option<ActiveTextState> = None;
     // Pending `<metadata>` child key capture.
     let mut active_meta_field: Option<(String, String)> = None;
@@ -670,26 +761,185 @@ pub fn import_svg_drawing_str(
                             .and_then(|s| inline_css_prop(s, "font-size"))
                             .map(str::to_owned)
                             .or_else(|| attrs.get("font-size").cloned());
-                        let font_mm = raw_font
+                        let font_user = raw_font
                             .as_ref()
                             .and_then(|s| parse_coord(Some(s), viewport.sy, 3.0, line).ok())
-                            .map(|u| (u * text_scale).max(0.5))
-                            .unwrap_or(3.0);
+                            .unwrap_or_else(|| {
+                                if text_scale > 1e-12 {
+                                    3.0 / text_scale
+                                } else {
+                                    3.0
+                                }
+                            });
+                        let font_mm = (font_user * text_scale).max(0.5);
                         let field_tag = attrs.get("data-field").cloned();
                         if !self_closing {
-                            active_text = Some((
-                                cur_ctx.layer.clone(),
-                                pos,
-                                font_mm,
-                                rot_deg,
-                                field_tag,
-                                cur_ctx.in_title_block,
-                                elem_effective_visible,
-                                String::new(),
-                            ));
+                            active_text = Some(ActiveTextState {
+                                xform: elem_xform,
+                                text_scale,
+                                cursor_user: [x, y],
+                                has_emitted_text: false,
+                                runs: vec![SvgTextRun {
+                                    layer: cur_ctx.layer.clone(),
+                                    pos_mm: pos,
+                                    font_user,
+                                    font_mm,
+                                    rot_deg,
+                                    field_tag,
+                                    in_title_block: cur_ctx.in_title_block,
+                                    visible: elem_effective_visible,
+                                    has_non_ws_text: false,
+                                    buf: String::new(),
+                                }],
+                                tspan_is_positioned: Vec::new(),
+                            });
                         }
                     }
-                    "tspan" => {}
+                    "tspan" => {
+                        let Some(state) = active_text.as_mut() else {
+                            report.record_unmapped(
+                                "<tspan>",
+                                cur_ctx.layer.clone(),
+                                format!("line:{line}"),
+                                "<tspan> outside <text> container is unmapped",
+                            );
+                            if !self_closing {
+                                skip_unmapped_depth = 1;
+                                tag_stack.push(local.to_owned());
+                            }
+                            continue;
+                        };
+                        let has_pos_attr = attrs.contains_key("x")
+                            || attrs.contains_key("y")
+                            || attrs.contains_key("dx")
+                            || attrs.contains_key("dy")
+                            || attrs.contains_key("rotate")
+                            || attrs.contains_key("transform");
+                        if !has_pos_attr {
+                            if !self_closing {
+                                state.tspan_is_positioned.push(false);
+                            }
+                        } else {
+                            let parent_run = state.runs.last().cloned();
+                            let Some(parent_run) = parent_run else {
+                                continue;
+                            };
+                            let raw_font = attrs
+                                .get("style")
+                                .and_then(|s| inline_css_prop(s, "font-size"))
+                                .map(str::to_owned)
+                                .or_else(|| attrs.get("font-size").cloned());
+                            let font_user = raw_font
+                                .as_ref()
+                                .and_then(|s| parse_coord(Some(s), viewport.sy, 3.0, line).ok())
+                                .unwrap_or(parent_run.font_user);
+                            let parsed_x =
+                                parse_single_tspan_coord(attrs.get("x"), font_user, line);
+                            let parsed_y =
+                                parse_single_tspan_coord(attrs.get("y"), font_user, line);
+                            let parsed_dx =
+                                parse_single_tspan_coord(attrs.get("dx"), font_user, line);
+                            let parsed_dy =
+                                parse_single_tspan_coord(attrs.get("dy"), font_user, line);
+                            let unresolvable_reason: Option<String> = if attrs
+                                .contains_key("rotate")
+                                || attrs.contains_key("transform")
+                            {
+                                Some(
+                                        "positioned <tspan> with rotate/transform is unsupported; skipped without silently merging"
+                                            .to_owned(),
+                                    )
+                            } else if let Err(e) = &parsed_x {
+                                Some(format!(
+                                    "positioned <tspan> x ({e}) cannot be resolved to a single text anchor; skipped"
+                                ))
+                            } else if let Err(e) = &parsed_y {
+                                Some(format!(
+                                    "positioned <tspan> y ({e}) cannot be resolved to a single text anchor; skipped"
+                                ))
+                            } else if let Err(e) = &parsed_dx {
+                                Some(format!(
+                                    "positioned <tspan> dx ({e}) cannot be resolved to a single text anchor; skipped"
+                                ))
+                            } else if let Err(e) = &parsed_dy {
+                                Some(format!(
+                                    "positioned <tspan> dy ({e}) cannot be resolved to a single text anchor; skipped"
+                                ))
+                            } else if parsed_x.as_ref().ok().copied().flatten().is_none()
+                                && (parent_run.has_non_ws_text || state.has_emitted_text)
+                            {
+                                Some(
+                                        "positioned <tspan> without explicit x after inline text depends on font glyph advance metrics; skipped without silently merging"
+                                            .to_owned(),
+                                    )
+                            } else {
+                                None
+                            };
+                            if let Some(reason) = unresolvable_reason {
+                                report.record_unmapped(
+                                    "<tspan>",
+                                    cur_ctx.layer.clone(),
+                                    format!("line:{line}"),
+                                    reason,
+                                );
+                                if !self_closing {
+                                    skip_unmapped_depth = 1;
+                                    tag_stack.push(local.to_owned());
+                                }
+                                continue;
+                            }
+                            let opt_x = parsed_x.ok().flatten();
+                            let opt_y = parsed_y.ok().flatten();
+                            let opt_dx = parsed_dx.ok().flatten();
+                            let opt_dy = parsed_dy.ok().flatten();
+                            // Flush any buffered prefix text on the enclosing run before switching
+                            // to the positioned `<tspan>` coordinates.
+                            if let Some(cur) = state.runs.last_mut()
+                                && !cur.buf.trim().is_empty()
+                            {
+                                let mut flushed = cur.clone();
+                                flushed.buf = std::mem::take(&mut cur.buf);
+                                cur.has_non_ws_text = false;
+                                emit_svg_text_run(
+                                    flushed,
+                                    &mut content,
+                                    &mut annotations,
+                                    &mut report,
+                                );
+                            }
+                            let new_x =
+                                opt_x.unwrap_or(state.cursor_user[0]) + opt_dx.unwrap_or(0.0);
+                            let new_y =
+                                opt_y.unwrap_or(state.cursor_user[1]) + opt_dy.unwrap_or(0.0);
+                            state.cursor_user = [new_x, new_y];
+                            let pos_mm = viewport.map_user_point(state.xform, [new_x, new_y]);
+                            let (_, tspan_vis) = resolve_svg_visibility_attrs(
+                                !parent_run.visible,
+                                parent_run.visible,
+                                &attrs,
+                            );
+                            let (tspan_disp_none, _) =
+                                resolve_svg_visibility_attrs(cur_ctx.display_none, true, &attrs);
+                            if !self_closing {
+                                state.runs.push(SvgTextRun {
+                                    layer: parent_run.layer.clone(),
+                                    pos_mm,
+                                    font_user,
+                                    font_mm: (font_user * state.text_scale).max(0.5),
+                                    rot_deg: parent_run.rot_deg,
+                                    field_tag: attrs
+                                        .get("data-field")
+                                        .cloned()
+                                        .or(parent_run.field_tag),
+                                    in_title_block: parent_run.in_title_block,
+                                    visible: !tspan_disp_none && tspan_vis,
+                                    has_non_ws_text: false,
+                                    buf: String::new(),
+                                });
+                                state.tspan_is_positioned.push(true);
+                            }
+                        }
+                    }
                     "defs" | "style" | "symbol" | "clipPath" | "mask" | "marker" | "pattern" => {
                         // Non-rendered SVG definition container: skip its entire subtree so
                         // uninstantiated primitives do not leak onto the imported sheet.
@@ -753,8 +1003,14 @@ pub fn import_svg_drawing_str(
                 if skip_unmapped_depth > 0 {
                     continue;
                 }
-                if let Some((_, _, _, _, _, _, _, ref mut buf)) = active_text {
-                    buf.push_str(&chunk);
+                if let Some(ref mut state) = active_text {
+                    if let Some(cur_run) = state.runs.last_mut() {
+                        cur_run.buf.push_str(&chunk);
+                        if !chunk.trim().is_empty() {
+                            cur_run.has_non_ws_text = true;
+                            state.has_emitted_text = true;
+                        }
+                    }
                 } else if let Some((_, ref mut buf)) = active_meta_field {
                     buf.push_str(&chunk);
                 }
@@ -781,84 +1037,20 @@ pub fn import_svg_drawing_str(
                     if group_stack.len() > 1 {
                         group_stack.pop();
                     }
-                } else if local == "text"
-                    && let Some((layer, pos, font_mm, rot_deg, field_tag, in_tb, text_visible, buf)) =
-                        active_text.take()
+                } else if local == "tspan"
+                    && let Some(ref mut state) = active_text
                 {
-                    let trimmed = unescape_xml(buf.trim());
-                    if !trimmed.is_empty() {
-                        ensure_svg_layer(
-                            &mut content.layers,
-                            &layer,
-                            classify_linetype(&layer, "", None),
-                            text_visible,
-                        );
-                        if let Some(tag) = field_tag {
-                            content.title_block.insert_tag(&tag, trimmed.clone());
-                        } else if in_tb {
-                            if let Some((k, v)) = trimmed.split_once(':') {
-                                content.title_block.insert_tag(k, v.to_owned());
-                            } else if content.title_block.title.is_none() {
-                                content.title_block.title = Some(trimmed.clone());
-                            }
-                        }
-                        let ly_up = layer.to_ascii_uppercase();
-                        if ly_up.contains("DIM") {
-                            let parsed_val = extract_numeric_mm(&trimmed);
-                            let kind = if trimmed.contains('\u{00D8}') || trimmed.starts_with('Ø')
-                            {
-                                "diameter"
-                            } else if trimmed.starts_with('R') {
-                                "radius"
-                            } else {
-                                "linear"
-                            }
-                            .to_owned();
-                            content.dimensions.push(ImportedDimension {
-                                layer: layer.clone(),
-                                kind,
-                                text: trimmed.clone(),
-                                measurement_mm: parsed_val,
-                                def_points_mm: vec![pos],
-                            });
-                            if text_visible {
-                                annotations.push(DrawingAnnotation::new(
-                                    AnnotationGeometry::LeaderNote {
-                                        anchor_mm: pos,
-                                        knee_mm: [pos[0] + 6.0, pos[1] + 4.0],
-                                        text: trimmed.clone(),
-                                    },
-                                ));
-                            }
-                            report.record_preserved("dimension_text");
-                        } else if ly_up.contains("CALLOUT") || ly_up.contains("BALLOON") {
-                            content.callouts.push(ImportedCallout {
-                                layer: layer.clone(),
-                                vertices_mm: vec![pos],
-                                text: Some(trimmed.clone()),
-                                visible: text_visible,
-                            });
-                            if text_visible {
-                                annotations.push(DrawingAnnotation::new(
-                                    AnnotationGeometry::LeaderNote {
-                                        anchor_mm: pos,
-                                        knee_mm: [pos[0] + 6.0, pos[1] + 4.0],
-                                        text: trimmed.clone(),
-                                    },
-                                ));
-                            }
-                            report.record_preserved("callout_text");
-                        } else {
-                            content.texts.push(ImportedTextNote {
-                                layer,
-                                position_mm: pos,
-                                height_mm: font_mm,
-                                rotation_deg: rot_deg,
-                                text: trimmed,
-                                visible: text_visible,
-                            });
-                            report.record_preserved("text");
-                        }
+                    if state.tspan_is_positioned.pop().unwrap_or(false)
+                        && state.runs.len() > 1
+                        && let Some(run) = state.runs.pop()
+                    {
+                        emit_svg_text_run(run, &mut content, &mut annotations, &mut report);
+                    }
+                } else if local == "text"
+                    && let Some(state) = active_text.take()
+                {
+                    for run in state.runs {
+                        emit_svg_text_run(run, &mut content, &mut annotations, &mut report);
                     }
                 } else if let Some((key, val)) = active_meta_field.take() {
                     content
@@ -1123,304 +1315,4 @@ fn ensure_svg_layer(
             visible,
             frozen: false,
         });
-}
-
-/// Parse an SVG `<path d="...">` into exact lines/arcs/polylines plus tolerance-bounded
-/// flattened Bézier and elliptical-arc polylines.
-fn parse_svg_path_curves(
-    d: &str,
-    xform: Affine2D,
-    viewport: SvgViewport,
-    chord_tol_mm: f64,
-    line: usize,
-) -> Result<(Vec<ImportedCurve2D>, Option<f64>), DrawingImportError> {
-    let tokens = tokenize_path_d(d);
-    let mut i = 0usize;
-    let mut cur = [0.0_f64, 0.0_f64];
-    let mut start = [0.0_f64, 0.0_f64];
-    let mut cmd: Option<char> = None;
-    let mut curves = Vec::new();
-    let mut approx_err: Option<f64> = None;
-    let mut record_approx = |err_mm: f64| {
-        approx_err = Some(match approx_err {
-            Some(prev) => prev.max(err_mm),
-            None => err_mm,
-        });
-    };
-
-    let total = viewport.to_mm_affine().then(xform);
-    let map = |p: [f64; 2]| viewport.mm_down_to_sheet(total.apply(p));
-    let next_num = |idx: &mut usize| -> Result<f64, DrawingImportError> {
-        let tok = tokens
-            .get(*idx)
-            .ok_or_else(|| DrawingImportError::Malformed {
-                line,
-                what: "unexpected end of SVG path coordinates".to_owned(),
-            })?;
-        *idx += 1;
-        tok.parse::<f64>()
-            .map_err(|_| DrawingImportError::Malformed {
-                line,
-                what: format!("invalid SVG path number `{tok}`"),
-            })
-    };
-
-    while i < tokens.len() {
-        let tok = &tokens[i];
-        if tok.len() == 1 && tok.as_bytes()[0].is_ascii_alphabetic() {
-            cmd = tok.chars().next();
-            i += 1;
-        }
-        let Some(c) = cmd else {
-            return Err(DrawingImportError::Malformed {
-                line,
-                what: format!("SVG path missing command before `{tok}`"),
-            });
-        };
-        match c {
-            'M' | 'm' => {
-                let x = next_num(&mut i)?;
-                let y = next_num(&mut i)?;
-                cur = if c == 'm' {
-                    [cur[0] + x, cur[1] + y]
-                } else {
-                    [x, y]
-                };
-                start = cur;
-                cmd = Some(if c == 'm' { 'l' } else { 'L' });
-            }
-            'L' | 'l' => {
-                let x = next_num(&mut i)?;
-                let y = next_num(&mut i)?;
-                let next = if c == 'l' {
-                    [cur[0] + x, cur[1] + y]
-                } else {
-                    [x, y]
-                };
-                curves.push(ImportedCurve2D::Line {
-                    start: map(cur),
-                    end: map(next),
-                });
-                cur = next;
-            }
-            'H' | 'h' => {
-                let x = next_num(&mut i)?;
-                let next = if c == 'h' {
-                    [cur[0] + x, cur[1]]
-                } else {
-                    [x, cur[1]]
-                };
-                curves.push(ImportedCurve2D::Line {
-                    start: map(cur),
-                    end: map(next),
-                });
-                cur = next;
-            }
-            'V' | 'v' => {
-                let y = next_num(&mut i)?;
-                let next = if c == 'v' {
-                    [cur[0], cur[1] + y]
-                } else {
-                    [cur[0], y]
-                };
-                curves.push(ImportedCurve2D::Line {
-                    start: map(cur),
-                    end: map(next),
-                });
-                cur = next;
-            }
-            'C' | 'c' => {
-                let x1 = next_num(&mut i)?;
-                let y1 = next_num(&mut i)?;
-                let x2 = next_num(&mut i)?;
-                let y2 = next_num(&mut i)?;
-                let x3 = next_num(&mut i)?;
-                let y3 = next_num(&mut i)?;
-                let (p1, p2, p3) = if c == 'c' {
-                    (
-                        [cur[0] + x1, cur[1] + y1],
-                        [cur[0] + x2, cur[1] + y2],
-                        [cur[0] + x3, cur[1] + y3],
-                    )
-                } else {
-                    ([x1, y1], [x2, y2], [x3, y3])
-                };
-                let [m0, m1, m2, m3] = [map(cur), map(p1), map(p2), map(p3)];
-                let flat = flatten_cubic_bezier_2d(
-                    Point2::new(m0[0], m0[1]),
-                    Point2::new(m1[0], m1[1]),
-                    Point2::new(m2[0], m2[1]),
-                    Point2::new(m3[0], m3[1]),
-                    chord_tol_mm,
-                );
-                let pts: Vec<[f64; 2]> = flat.points.into_iter().map(|p| [p.x, p.y]).collect();
-                curves.push(ImportedCurve2D::Polyline {
-                    points: pts,
-                    closed: false,
-                });
-                cur = p3;
-                record_approx(flat.max_achieved_error);
-            }
-            'Q' | 'q' => {
-                let x1 = next_num(&mut i)?;
-                let y1 = next_num(&mut i)?;
-                let x2 = next_num(&mut i)?;
-                let y2 = next_num(&mut i)?;
-                let (p1, p2) = if c == 'q' {
-                    ([cur[0] + x1, cur[1] + y1], [cur[0] + x2, cur[1] + y2])
-                } else {
-                    ([x1, y1], [x2, y2])
-                };
-                let [m0, m1, m2] = [map(cur), map(p1), map(p2)];
-                let flat = flatten_quadratic_bezier_2d(
-                    Point2::new(m0[0], m0[1]),
-                    Point2::new(m1[0], m1[1]),
-                    Point2::new(m2[0], m2[1]),
-                    chord_tol_mm,
-                );
-                let pts: Vec<[f64; 2]> = flat.points.into_iter().map(|p| [p.x, p.y]).collect();
-                curves.push(ImportedCurve2D::Polyline {
-                    points: pts,
-                    closed: false,
-                });
-                cur = p2;
-                record_approx(flat.max_achieved_error);
-            }
-            'A' | 'a' => {
-                let rx = next_num(&mut i)?;
-                let ry = next_num(&mut i)?;
-                let rot_deg = next_num(&mut i)?;
-                let large_flag = next_num(&mut i)?;
-                let sweep_flag = next_num(&mut i)?;
-                let x = next_num(&mut i)?;
-                let y = next_num(&mut i)?;
-                let next = if c == 'a' {
-                    [cur[0] + x, cur[1] + y]
-                } else {
-                    [x, y]
-                };
-                if let Some(param) = svg_arc_to_center_param(
-                    Point2::new(cur[0], cur[1]),
-                    Point2::new(next[0], next[1]),
-                    rx,
-                    ry,
-                    rot_deg,
-                    large_flag != 0.0,
-                    sweep_flag != 0.0,
-                ) {
-                    let is_circle = (param.rx - param.ry).abs() <= 1e-6 * param.rx.max(1.0);
-                    if is_circle && let Some(uni_mm) = total.uniform_scale() {
-                        let center = map([param.center.x, param.center.y]);
-                        let p_start = map(cur);
-                        let mid_u = param.point_at(param.start_rad + 0.5 * param.sweep_rad);
-                        let p_mid = map([mid_u.x, mid_u.y]);
-                        let p_end = map(next);
-                        let a0 = (p_start[1] - center[1]).atan2(p_start[0] - center[0]);
-                        let am = (p_mid[1] - center[1]).atan2(p_mid[0] - center[0]);
-                        let a1 = (p_end[1] - center[1]).atan2(p_end[0] - center[0]);
-                        let ccw = |from: f64, to: f64| (to - from).rem_euclid(TAU);
-                        let (start_angle_rad, end_angle_rad) = if ccw(a0, am) <= ccw(a0, a1) + 1e-9
-                        {
-                            (a0, a0 + ccw(a0, a1))
-                        } else {
-                            (a1, a1 + ccw(a1, a0))
-                        };
-                        curves.push(ImportedCurve2D::Arc {
-                            center,
-                            radius: param.rx * uni_mm,
-                            start_angle_rad,
-                            end_angle_rad,
-                            ccw: true,
-                        });
-                    } else {
-                        let tol_user = (chord_tol_mm / total.max_linear_scale()).max(1e-9);
-                        let flat = sample_ellipse_arc_2d(
-                            param.center,
-                            param.rx,
-                            param.ry,
-                            param.rot_rad,
-                            param.start_rad,
-                            param.sweep_rad,
-                            tol_user,
-                        );
-                        let pts: Vec<[f64; 2]> =
-                            flat.points.into_iter().map(|p| map([p.x, p.y])).collect();
-                        curves.push(ImportedCurve2D::Polyline {
-                            points: pts,
-                            closed: false,
-                        });
-                        record_approx(flat.max_achieved_error * total.max_linear_scale());
-                    }
-                } else {
-                    curves.push(ImportedCurve2D::Line {
-                        start: map(cur),
-                        end: map(next),
-                    });
-                }
-                cur = next;
-            }
-            'Z' | 'z' => {
-                if (cur[0] - start[0]).hypot(cur[1] - start[1]) > 1e-9 {
-                    curves.push(ImportedCurve2D::Line {
-                        start: map(cur),
-                        end: map(start),
-                    });
-                }
-                cur = start;
-                cmd = None;
-            }
-            other => {
-                return Err(DrawingImportError::Malformed {
-                    line,
-                    what: format!("unsupported SVG path command `{other}`"),
-                });
-            }
-        }
-    }
-    Ok((curves, approx_err))
-}
-
-fn tokenize_path_d(d: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let bytes = d.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() || b == b',' {
-            i += 1;
-            continue;
-        }
-        if b.is_ascii_alphabetic() {
-            tokens.push((b as char).to_string());
-            i += 1;
-            continue;
-        }
-        let start = i;
-        if b == b'+' || b == b'-' {
-            i += 1;
-        }
-        let mut saw_dot = false;
-        while i < bytes.len() {
-            let c = bytes[i];
-            if c.is_ascii_digit() {
-                i += 1;
-            } else if c == b'.' && !saw_dot {
-                saw_dot = true;
-                i += 1;
-            } else if (c == b'e' || c == b'E') && i > start {
-                i += 1;
-                if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
-                    i += 1;
-                }
-            } else {
-                break;
-            }
-        }
-        if i > start {
-            tokens.push(d[start..i].to_owned());
-        } else {
-            i += 1;
-        }
-    }
-    tokens
 }

@@ -612,6 +612,64 @@ fn step_ap242_rebinds_noncontiguous_face_ids_to_imported_topology() {
 }
 
 #[test]
+fn step_ap242_rebinds_named_face_anchor_id_on_sparse_topology() {
+    let mut body = build_holed_plate();
+    for (idx, face) in body.shells[0].faces.iter_mut().enumerate() {
+        face.id = EntityId::new(1_000 + (idx as u64) * 37);
+    }
+    let bot_orig = find_face_by_normal(&body, Vector3::new(0.0, 0.0, -1.0));
+    let top_orig = find_face_by_normal(&body, Vector3::new(0.0, 0.0, 1.0));
+    assert!(bot_orig >= 1_000 && top_orig >= 1_000);
+
+    let pmi = PmiModel {
+        datums: vec![DatumFeature {
+            id: "datum_named".to_owned(),
+            label: 'A',
+            anchor: PmiAnchor::named("plate", format!("face:{bot_orig}")),
+            datum_kind: DatumGeometryKind::Plane,
+        }],
+        frames: vec![SemanticFeatureControlFrame {
+            id: "fcf_named".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Parallelism,
+            diameter_zone: false,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::named("plate", format!("face:{top_orig}")),
+        }],
+    };
+
+    let step = step_text_with_semantic_pmi(&body, Unit::Millimetre, Unit::Millimetre, &pmi)
+        .expect("AP242 export with named face:<id> anchors");
+    let (body_back, _report, pmi_back) =
+        parse_step_with_semantic_pmi(&step).expect("AP242 import with named face:<id> anchors");
+
+    let bot_rebuilt = find_face_by_normal(&body_back, Vector3::new(0.0, 0.0, -1.0));
+    let top_rebuilt = find_face_by_normal(&body_back, Vector3::new(0.0, 0.0, 1.0));
+    assert_ne!(bot_rebuilt, bot_orig);
+    assert_ne!(top_rebuilt, top_orig);
+
+    assert_eq!(pmi_back.datums[0].anchor.face_id, None);
+    assert_eq!(
+        pmi_back.datums[0].anchor.anchor_id.as_deref(),
+        Some(format!("face:{bot_rebuilt}").as_str())
+    );
+    assert_eq!(pmi_back.frames[0].target.face_id, None);
+    assert_eq!(
+        pmi_back.frames[0].target.anchor_id.as_deref(),
+        Some(format!("face:{top_rebuilt}").as_str())
+    );
+
+    let validation = validate_pmi(&[("plate", &body_back)], &pmi_back.datums, &pmi_back.frames);
+    assert!(
+        validation.valid,
+        "rebound named face:<id> PMI anchors must validate cleanly: {:?}",
+        validation.violations
+    );
+}
+
+#[test]
 fn step_ap242_scopes_face_ordinal_rebinding_strictly_to_exported_body() {
     // Deliberate numeric face-ID collision: Body A has datum A on face ID 107, and exported
     // Body B ALSO has a face numbered 107 (plus its own target face 205). Exporting Body B
