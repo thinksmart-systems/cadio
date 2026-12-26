@@ -164,6 +164,7 @@ pub(super) fn blend_two_edge_miter_variable(
                 far_weights.push(w * local / r);
             }
             let end = if is_end { 0 } else { rib.qa_pts.len() - 1 };
+            let tip = v_corner_pt + dir * length;
             for (face, contact) in [
                 (&rib.face_a, rib.qa_pts[end]),
                 (&rib.face_b, rib.qb_pts[end]),
@@ -175,7 +176,6 @@ pub(super) fn blend_two_edge_miter_variable(
                 // A valid endpoint alone cannot prevent bridging a notch.
                 // The entire strip removed from this support must be free of
                 // any other edge or hole. The only cut boundary is the far end.
-                let tip = v_corner_pt + dir * length;
                 let strip = [v_corner_pt, tip, contact, seam[side]];
                 for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
                     let edge = body
@@ -202,9 +202,43 @@ pub(super) fn blend_two_edge_miter_variable(
                         {
                             return Err(refuse("miter reaches beyond a far support edge"));
                         }
-                    } else if !clear_of_strip(curve, strip, tol) {
+                    } else if !clear_of_trim(curve, &strip, tol) {
                         return Err(refuse("miter would consume another support boundary"));
                     }
+                }
+            }
+            // The far arc also removes a corner of the end face. Its two
+            // tangent lines and chord enclose the entire removed region.
+            let cap = index
+                .edges_of_vertex(far)
+                .iter()
+                .flat_map(|&eid| index.faces_of_edge(eid))
+                .find(|&&f| f != rib.face_a.id && f != rib.face_b.id)
+                .and_then(|&id| find_face(body, id))
+                .ok_or_else(|| refuse("missing miter end face"))?;
+            if index.edges_of_vertex(far).len() != 3 || frame_of(body, cap.id).is_none() {
+                return Err(refuse("miter requires a simple planar end face"));
+            }
+            for coedge in cap.loops.iter().flat_map(|l| &l.coedges) {
+                let edge = body
+                    .edge(coedge.edge)
+                    .ok_or_else(|| refuse("missing end edge"))?;
+                if edge.vertices.contains(&far) {
+                    continue;
+                }
+                let curve = body
+                    .curve(edge.curve)
+                    .ok_or_else(|| refuse("missing end curve"))?;
+                // A bore wholly inside the rolling circle stays on the
+                // retained side of the arc, even if it crosses the chord.
+                let centre = points[0] + (points[4] - tip);
+                if matches!(curve, CurveDef::Circle { centre: p, radius: r, .. }
+                    if p.distance(centre) + r < radius - tol)
+                {
+                    continue;
+                }
+                if !clear_of_trim(curve, &[tip, points[0], points[4]], tol) {
+                    return Err(refuse("miter would consume another end boundary"));
                 }
             }
             NurbsSurface::new(
@@ -242,20 +276,21 @@ pub(super) fn blend_two_edge_miter_variable(
 }
 
 // Reject a footprint that cannot be separated from an untouched trim.
-// For lines the two triangles cover the full setback, including its ends.
-// Bound curved trims by their convex hull or enclosing disk.
-fn clear_of_strip(curve: &CurveDef, strip: [Point3; 4], tol: f64) -> bool {
-    let [o, far, end, near] = strip;
+// Triangulate the setback for lines, bound curves by their hull or disk.
+fn clear_of_trim(curve: &CurveDef, strip: &[Point3], tol: f64) -> bool {
     if matches!(curve, CurveDef::Line { .. }) {
         let line = [curve.point_at(0.), curve.point_at(1.), curve.point_at(0.)];
-        return [[o, far, end], [o, end, near]]
-            .into_iter()
-            .all(|tri| !crate::spatial::tris_within_distance(tri, line, tol));
+        return strip[1..].windows(2).all(|pair| {
+            !crate::spatial::tris_within_distance([strip[0], pair[0], pair[1]], line, tol)
+        });
     }
-    let normal = (far - o).cross(end - o);
-    (0..4).any(|i| {
+    let normal = (strip[1] - strip[0]).cross(strip[2] - strip[0]);
+    (0..strip.len()).any(|i| {
         let from = strip[i];
-        let Some(out) = (strip[(i + 1) % 4] - from).cross(normal).normalized() else {
+        let Some(out) = (strip[(i + 1) % strip.len()] - from)
+            .cross(normal)
+            .normalized()
+        else {
             return false;
         };
         let gap = |p: Point3| (p - from).dot(out);
