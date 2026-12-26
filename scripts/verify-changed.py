@@ -14,6 +14,7 @@ import tempfile
 GLOBAL_FILES = {
     "Cargo.toml",
     "Cargo.lock",
+    "clippy.toml",
     "rust-toolchain.toml",
     "justfile",
     "deny.toml",
@@ -27,6 +28,20 @@ GLOBAL_PREFIXES = (
     "ast-grep/",
     "tools/",
     "fixtures/",
+)
+
+# External files/directories embedded via include_str!/include_bytes! or read by crate tests.
+# Checked before NON_CRATE_* so bundled inputs never skip Clippy or tests on their consumers.
+EXTERNAL_CRATE_INPUTS = (
+    ("examples/", ("cadio-app", "cadio-design")),
+    ("docs/evidence/", ("cadio-app",)),
+    ("docs/agent-workflow.md", ("cadio-app",)),
+    ("docs/architecture.md", ("cadio-app",)),
+    ("docs/roadmap.md", ("cadio-app",)),
+    ("docs/exchange/step-subset.md", ("cadio-exchange",)),
+    ("skills/", ("cadio-app",)),
+    ("fuzz/corpus/step_parser/", ("cadio-exchange",)),
+    ("fuzz/corpus/dsl_eval/", ("cadio-design",)),
 )
 
 NON_CRATE_FILES = {
@@ -50,8 +65,6 @@ NON_CRATE_PREFIXES = (
     "formal/",
     ".github/",
     ".githooks/",
-    "skills/",
-    "examples/",
 )
 
 
@@ -136,6 +149,16 @@ def compute_affected(changed_files, member_names, crate_dirs, rdeps, base_resolv
                 break
         if matched_crate is not None:
             direct.add(matched_crate)
+            continue
+        matched_external = False
+        for pattern, crates in EXTERNAL_CRATE_INPUTS:
+            if path.startswith(pattern) if pattern.endswith("/") else path == pattern:
+                if any(c not in crate_dirs for c in crates):
+                    return True, list(member_names), f"unmapped external input ({path})"
+                direct.update(crates)
+                matched_external = True
+                break
+        if matched_external:
             continue
         if path in NON_CRATE_FILES or path.startswith(NON_CRATE_PREFIXES):
             continue
