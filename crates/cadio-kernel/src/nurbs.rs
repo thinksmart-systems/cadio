@@ -498,15 +498,22 @@ fn parameter_coverage(surface: &NurbsSurface, points: &[Point3], tolerance: f64)
 /// net: the check is where the surface is used, and the words say so.
 pub fn folds(surface: &NurbsSurface) -> bool {
     let (domain_u, domain_v) = surface.domain();
-    let steps = 8;
+    // Two distant normals can be opposite simply because the patch
+    // turns. Include the knots so we compare local neighbours on long
+    // walls while retaining the interior probes of a single span.
+    let samples = |knots: &[f64], [lo, hi]: [f64; 2]| {
+        let mut positions: Vec<_> = (0..=8)
+            .map(|i| lo + (hi - lo) * f64::from(i) / 8.)
+            .collect();
+        positions.extend(knots.iter().copied().filter(|&t| t > lo && t < hi));
+        positions.sort_by(f64::total_cmp);
+        positions.dedup();
+        positions
+    };
+    let vs = samples(&surface.knots_v, domain_v);
     let mut previous_row: Vec<Option<Vector3>> = Vec::new();
-    for i in 0..=steps {
-        let u = domain_u[0] + (domain_u[1] - domain_u[0]) * i as f64 / steps as f64;
-        let mut row: Vec<Option<Vector3>> = Vec::new();
-        for j in 0..=steps {
-            let v = domain_v[0] + (domain_v[1] - domain_v[0]) * j as f64 / steps as f64;
-            row.push(normal(surface, u, v));
-        }
+    for u in samples(&surface.knots_u, domain_u) {
+        let row: Vec<_> = vs.iter().map(|&v| normal(surface, u, v)).collect();
         for pair in row.windows(2) {
             if let [Some(one), Some(other)] = pair
                 && one.dot(*other) < 0.0

@@ -12,8 +12,10 @@ pub(super) struct ChordalPatchSampler {
     max_depth: usize,
 }
 
-/// Hard cap on intervals per parameter direction.
+/// Budget for ordinary midpoint refinement.
 const MAX_PATCH_STEPS: usize = 64;
+/// Keep the tensor grid bounded even for imported surfaces with many knot spans.
+const MAX_SPAN_STEPS: usize = 1024;
 
 /// Deepest per-span midpoint recursion. A curved span that would need more than this falls back
 /// to the bounded uniform sampling below rather than growing without limit.
@@ -139,6 +141,38 @@ impl ChordalPatchSampler {
             }
             positions
         };
+
+        // A uniform grid can miss a complete turn between consecutive rows.
+        // Keep rows inside curved spans. Extra knots on a straight generator
+        // must not split just one side of a shared edge.
+        if knots.len() > MAX_PATCH_STEPS / 2 {
+            let spans = crate::nurbs::spans(knots, t0, t1);
+            let steps = 2 * spans.len();
+            if steps > MAX_PATCH_STEPS
+                && fixed_samples.iter().any(|&fixed| {
+                    let point = |t| {
+                        let (u, v) = if along_u { (t, fixed) } else { (fixed, t) };
+                        crate::nurbs::evaluate(surface, u, v).0
+                    };
+                    let (a, b) = (point(t0), point(t1));
+                    spans
+                        .iter()
+                        .any(|&(t, _)| point_to_segment_distance(point(t), a, b) > self.linear_tol)
+                })
+            {
+                positions = if steps <= MAX_SPAN_STEPS {
+                    spans
+                        .iter()
+                        .flat_map(|&(a, b)| [a, (a + b) * 0.5])
+                        .collect()
+                } else {
+                    uniform_positions([t0, t1], MAX_SPAN_STEPS)
+                };
+                if !closed {
+                    positions.push(t1);
+                }
+            }
+        }
 
         if closed {
             if positions.len() < 2 {

@@ -95,3 +95,65 @@ fn unsupported_sweep_preserves_instances_and_never_reports_partial_mass() {
             .contains("swept face")
     );
 }
+
+#[test]
+fn a_sweep_keeps_repeated_bends_through_reopen_and_step() {
+    let tmp = TempDirGuard::new("sweep-bends");
+    let doc = tmp.path("bends.cadio");
+    let live = tmp.path("live.step");
+    let reopened = tmp.path("reopened.step");
+    // Each cubic starts and ends at the same height with the same tangent.
+    let mut control = vec![[0., 0., 0.]];
+    let mut knots = vec![0.; 4];
+    for i in 0..12 {
+        let x = 18. * f64::from(i);
+        control.extend([[x + 6., 3., 0.], [x + 12., -3., 0.], [x + 18., 0., 0.]]);
+        knots.extend([f64::from(i + 1); 3]);
+    }
+    knots.push(12.);
+    let weights = vec![1.; control.len()];
+    let first = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_profile","params":{"points":[[-1,-1],[1,-1],[1,1],[-1,1]],
+                "below":0.5,"above":0.5,"plane":"xy","at":0}},
+            {"id":"doc.sweep","params":{"profile":"f1","spine":{
+                "kind":"nurbs","degree":3,"control":control,"weights":weights,"knots":knots}}},
+            {"id":"observe.report","params":{}},
+            {"id":"doc.save","params":{"path":doc}},
+            {"id":"doc.export_step","params":{"path":live}}
+        ]),
+    );
+    let second = run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":doc}},
+            {"id":"observe.report","params":{}},
+            {"id":"doc.export_step","params":{"path":reopened}}
+        ]),
+    );
+    // Integrate the speed (18, 9 - 54t(1-t), 0) of one bend independently.
+    let length = (0..10000)
+        .map(|i| {
+            let t = (f64::from(i) + 0.5) / 10000.;
+            18_f64.hypot(9. - 54. * t * (1. - t))
+        })
+        .sum::<f64>()
+        / 10000.;
+    let expected = 4. * 12. * length;
+    let check = |volume: f64| {
+        assert!(
+            (volume - expected).abs() < 1e-4 * expected,
+            "{volume} vs {expected}"
+        )
+    };
+    for report in [&first["steps"][2]["result"], &second["steps"][1]["result"]] {
+        assert_eq!(report["bodies"], 1);
+        check(report["volume"].as_f64().unwrap());
+    }
+    assert_eq!(fs::read(&live).unwrap(), fs::read(&reopened).unwrap());
+    if let Some(solids) = super::measure_solids(&reopened) {
+        assert_eq!(solids.len(), 1);
+        check(solids[0][12]);
+    }
+}
