@@ -416,7 +416,7 @@ fn read_cadio(
 }
 
 /// Imported definitions supply geometry to occurrences; an unplaced definition is not a loose part.
-pub(super) fn is_assembly_definition(feature: &Feature) -> bool {
+fn is_assembly_definition(feature: &Feature) -> bool {
     feature.recipe.as_ref().is_some_and(|r| {
         matches!(
             r.command.as_str(),

@@ -46,6 +46,45 @@ fn one_placed_body_exports_in_world_coordinates_unless_named() {
 }
 
 #[test]
+fn only_a_surviving_occurrence_requires_an_assembly_root() {
+    let tmp = super::super::support::TempDirGuard::new("step-cut-instance");
+    let saved = tmp.path("cut.cadio");
+    let part = tmp.path("cut.step");
+    let assembly = tmp.path("instance.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":10,"below":2,"above":2}},
+            {"id":"doc.create_cylinder","params":{"radius":1,"height":6}},
+            {"id":"doc.occurrence","params":{"definition":"f2","x":3}},
+            {"id":"doc.boolean","params":{"a":"f1","b":"f3","operation":"difference"}},
+            {"id":"doc.place","params":{"id":"f4","x":20}},
+            {"id":"doc.save","params":{"path":saved}}
+        ]),
+    );
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":saved}},
+            {"id":"doc.export_step","params":{"path":part}},
+            {"id":"doc.occurrence","params":{"definition":"f4","x":42}},
+            {"id":"doc.export_step","params":{"path":assembly}}
+        ]),
+    );
+
+    // The cutter was consumed. Its off-centre bore is part of the remaining plate.
+    assert_product_solid(&part);
+    let volume = 800. - 4. * PI;
+    let body = checked_step_solid(&part, 7, volume, 20. - 12. * PI / volume);
+    let [lo, hi] = cadio_kernel::facts::compile_body_facts(&body, Default::default()).bounds;
+    assert!((lo[0] - 10.).abs() < 1e-8 && (hi[0] - 30.).abs() < 1e-8);
+
+    let model = cadio_exchange::read_assembly(&assembly).unwrap();
+    assert_eq!(model.instances.len(), 1);
+    assert!((model.instances[0].placement.x - 42.).abs() < 1e-8);
+}
+
+#[test]
 fn drilled_rounds_follow_the_sketch_axis_when_the_plate_is_resized() {
     for plane in ["xz", "yz"] {
         let tmp = super::super::support::TempDirGuard::new("oriented-rounds");
