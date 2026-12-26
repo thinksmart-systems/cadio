@@ -2,7 +2,7 @@
 //! clicking the Bottom-Center `Live Measurement Strip` (`cadio.focus:measurement_detail_trigger`).
 //!
 //! Replaces the bulky Pro `metrics::body_card` Inspector section in Focus Mode with on-demand
-//! Volume, Surface Area, Faces/Edges/Vertices, Centroid, Principal Inertia, and Source File:Line
+//! Volume, Surface Area, Faces/Edges/Vertices, Centroid, Inertia (Ixx, Iyy, Izz), and Source File:Line
 //! provenance right above the live measurement readout.
 
 use cadio_viewer::PickKind;
@@ -201,14 +201,16 @@ fn collect_detail_snapshot(wb: &Workbench) -> Option<MeasureDetailSnapshot> {
         .iter()
         .map(|f| f.vertex_count().unwrap_or_default())
         .sum();
-    let total_vol: f64 = valid_features
-        .iter()
-        .filter_map(|f| session.feature_volume(f).or_else(|| f.volume()))
-        .sum();
-    let total_area: f64 = valid_features
-        .iter()
-        .filter_map(|f| session.feature_area(f).or_else(|| f.area()))
-        .sum();
+    let volume = aggregate_optional_sum(
+        valid_features
+            .iter()
+            .map(|f| session.feature_volume(f).or_else(|| f.volume())),
+    );
+    let area = aggregate_optional_sum(
+        valid_features
+            .iter()
+            .map(|f| session.feature_area(f).or_else(|| f.area())),
+    );
     let doc_name = super::controls::display_document_name(session);
     Some(MeasureDetailSnapshot {
         selection_key: format!("multi:{}", ids.join(",")),
@@ -218,8 +220,8 @@ fn collect_detail_snapshot(wb: &Workbench) -> Option<MeasureDetailSnapshot> {
         faces,
         edges,
         vertices,
-        volume: (total_vol > 0.0).then_some(total_vol),
-        area: (total_area > 0.0).then_some(total_area),
+        volume,
+        area,
         centroid: None,
         inertia: None,
         material: None,
@@ -625,4 +627,31 @@ pub(super) fn detail_card(
 
         pane(w, "focus:measure_detail_card", popover.bind_content(card))
     })
+}
+
+/// Sums optional per-body measurements, returning `None` if any constituent measurement is
+/// unavailable (e.g., sheet bodies in a multi-body selection) or if the aggregate is non-positive.
+fn aggregate_optional_sum(values: impl IntoIterator<Item = Option<f64>>) -> Option<f64> {
+    let mut has_any = false;
+    let mut total = 0.0_f64;
+    for value in values {
+        let v = value?;
+        has_any = true;
+        total += v;
+    }
+    (has_any && total > 0.0).then_some(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::aggregate_optional_sum;
+
+    #[test]
+    fn aggregate_optional_sum_invalidates_when_any_constituent_is_unavailable() {
+        assert_eq!(aggregate_optional_sum([Some(12.5), Some(7.5)]), Some(20.0));
+        assert_eq!(aggregate_optional_sum([Some(12.5), None]), None);
+        assert_eq!(aggregate_optional_sum([None, Some(7.5)]), None);
+        assert_eq!(aggregate_optional_sum([Some(0.0), Some(0.0)]), None);
+        assert_eq!(aggregate_optional_sum(std::iter::empty()), None);
+    }
 }
