@@ -612,6 +612,26 @@ pub(super) fn blend_connected_variable_component_with_continuity(
         );
     }
     if ordered.len() == 2 {
+        // The analytic miter joins two ruled circular rolls. Check the
+        // original law before subdivision can hide a narrow radius peak.
+        let linear = match law {
+            RadiusLaw::Constant(_) | RadiusLaw::Linear { .. } => true,
+            RadiusLaw::Smooth { start, end } => start == end,
+            RadiusLaw::Table(samples) => {
+                let joint = lengths[0] / total_len;
+                samples.iter().all(|&(s, r)| {
+                    let (lo, hi) = if s < joint { (0., joint) } else { (joint, 1.) };
+                    (r - (law.eval(lo) + (s - lo) / (hi - lo) * (law.eval(hi) - law.eval(lo))))
+                        .abs()
+                        <= tolerance.linear()
+                })
+            }
+        };
+        if !linear || continuity != BlendContinuity::G1Circular {
+            return Err(refuse(
+                "sharp miter requires a circular profile and linear radius on each edge",
+            ));
+        }
         return blend_two_edge_miter_variable(body, &ordered, &laws, chord_width, tolerance);
     }
     Err(refuse(
