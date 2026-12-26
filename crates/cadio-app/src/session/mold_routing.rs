@@ -194,13 +194,29 @@ impl Session {
         };
 
         self.checkpoint();
+        let mut reserved: BTreeSet<String> = BTreeSet::new();
+        if let Some(cid) = &params.core_id {
+            reserved.insert(cid.clone());
+        }
+        if let Some(cid) = &params.cavity_id {
+            reserved.insert(cid.clone());
+        }
+        let mut alloc_unique_id = |sess: &mut Self| -> String {
+            loop {
+                let candidate = sess.take_id();
+                if !reserved.contains(&candidate) && sess.document_feature(&candidate).is_none() {
+                    reserved.insert(candidate.clone());
+                    return candidate;
+                }
+            }
+        };
         let core_id = match &params.core_id {
             Some(cid) => cid.clone(),
-            None => self.take_id(),
+            None => alloc_unique_id(self),
         };
         let cavity_id = match &params.cavity_id {
             Some(cid) => cid.clone(),
-            None => self.take_id(),
+            None => alloc_unique_id(self),
         };
         let core_name = params
             .core_name
@@ -408,16 +424,16 @@ impl Session {
             if let Some(o) = params.origin {
                 f.origin = Point3::new(o[0], o[1], o[2]);
             }
-            if let Some(ti) = params.tangent_in {
-                f = JunctionFrame::new(
-                    f.origin,
-                    Vector3::new(ti[0], ti[1], ti[2]),
-                    params
-                        .tangent_out
-                        .map(|to| Vector3::new(to[0], to[1], to[2]))
-                        .or(f.tangent_out),
-                )
-                .map_err(|e| e.to_string())?;
+            if params.tangent_in.is_some() || params.tangent_out.is_some() {
+                let tin = params
+                    .tangent_in
+                    .map(|ti| Vector3::new(ti[0], ti[1], ti[2]))
+                    .unwrap_or(f.tangent_in);
+                let tout = params
+                    .tangent_out
+                    .map(|to| Vector3::new(to[0], to[1], to[2]))
+                    .or(f.tangent_out);
+                f = JunctionFrame::new(f.origin, tin, tout).map_err(|e| e.to_string())?;
             }
             f
         } else {

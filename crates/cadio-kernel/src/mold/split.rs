@@ -114,6 +114,19 @@ pub fn split_mold_block(
 
     // 3. Construct enclosing mold block and strictly verify positive clearance on all 6 faces.
     let part_aabb = body_tight_aabb(&part_scaled)?;
+    if let Some(z) = spec.parting_plane_z {
+        let (part_pull_min, part_pull_max) =
+            body_pull_extent_with_aabb(&part_scaled, &part_aabb, pull);
+        let z_tol = (tolerance.linear() * 100.0).max(1e-4);
+        if z < part_pull_min - z_tol || z > part_pull_max + z_tol {
+            return Err(KernelError::unsupported(
+                Capability::Boolean(BooleanOperation::Removal),
+                format!(
+                    "explicit parting_plane_z ({z:.4}) lies outside part pull extent [{part_pull_min:.4}, {part_pull_max:.4}]"
+                ),
+            ));
+        }
+    }
     let (mold_block, block_aabb, block_pull_min, block_pull_max) =
         build_and_verify_mold_block(&part_scaled, &part_aabb, pull, spec.block, tolerance)?;
 
@@ -387,6 +400,20 @@ fn reconcile_mold_halves(
     Ok((cavity, core))
 }
 
+fn body_pull_extent_with_aabb(body: &Body, aabb: &Aabb3, pull: Vector3) -> (f64, f64) {
+    let (mut z_min, mut z_max) = body_pull_extent(body, pull);
+    for x in [aabb.min.x, aabb.max.x] {
+        for y in [aabb.min.y, aabb.max.y] {
+            for z in [aabb.min.z, aabb.max.z] {
+                let pz = Vector3::new(x, y, z).dot(pull);
+                z_min = z_min.min(pz);
+                z_max = z_max.max(pz);
+            }
+        }
+    }
+    (z_min, z_max)
+}
+
 fn body_pull_extent(body: &Body, pull: Vector3) -> (f64, f64) {
     let mut z_min = f64::INFINITY;
     let mut z_max = f64::NEG_INFINITY;
@@ -420,7 +447,13 @@ fn split_into_shell_bodies(body: &Body, tolerance: Tolerance) -> Result<Vec<Body
             continue;
         }
         let sub = extract_single_shell(body, shell, tolerance)?;
-        let vol = mass::try_volume(&sub)?.abs();
+        let vol = mass::try_volume(&sub)?;
+        if vol < -min_vol {
+            return Err(KernelError::unsupported(
+                Capability::Boolean(BooleanOperation::Removal),
+                "mold split produced an enclosed negative-volume void shell inside a single mold half",
+            ));
+        }
         if vol > min_vol {
             out.push(sub);
         }

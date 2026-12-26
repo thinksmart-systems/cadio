@@ -152,6 +152,24 @@ impl WireSpec {
         }
     }
 
+    /// Set the cut-list strip/termination allowance in millimetres (`>= 0`).
+    pub fn with_strip_allowance(mut self, strip_allowance_mm: f64) -> Self {
+        self.strip_allowance_mm = strip_allowance_mm;
+        self
+    }
+
+    /// Set the conductor gauge designation (e.g. `"18 AWG"`).
+    pub fn with_gauge(mut self, conductor_gauge: impl Into<String>) -> Self {
+        self.conductor_gauge = Some(conductor_gauge.into());
+        self
+    }
+
+    /// Set the wire insulation color designation (e.g. `"red"`).
+    pub fn with_color(mut self, color: impl Into<String>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
+
     /// Validate wire ID, diameter, and strip allowance.
     pub fn validate(&self) -> Result<(), String> {
         if self.id.trim().is_empty() {

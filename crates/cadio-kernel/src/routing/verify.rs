@@ -245,7 +245,7 @@ pub fn verify_routing_bom(
             if id_a == id_b {
                 continue;
             }
-            if let Ok(Some(hit)) = exact_interference(body_a, body_b, tolerance)
+            if let Some(hit) = exact_interference(body_a, body_b, tolerance)?
                 && hit.overlap_volume > tolerance.linear().powi(3)
             {
                 let (a, b) = if id_a <= id_b {
@@ -267,7 +267,7 @@ pub fn verify_routing_bom(
             if id_r == obs.feature_id.as_str() {
                 continue;
             }
-            if let Ok(Some(hit)) = exact_interference(body_r, obs.body, tolerance)
+            if let Some(hit) = exact_interference(body_r, obs.body, tolerance)?
                 && hit.overlap_volume > tolerance.linear().powi(3)
             {
                 let (a, b) = if id_r <= obs.feature_id.as_str() {

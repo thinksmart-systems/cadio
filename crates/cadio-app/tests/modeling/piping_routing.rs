@@ -386,3 +386,89 @@ fn pipe_route_fittings_wire_harness_bom_clash_replay_undo_and_refusal() {
     assert_eq!(session.features().len(), snap_feats);
     assert_eq!(session.program().len(), snap_prog);
 }
+
+#[test]
+fn routing_fitting_on_sketch3d_honors_tangent_out_override_without_tangent_in() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let mut session = Session::new();
+
+    let sk = call(
+        &registry,
+        &mut session,
+        "doc.create_sketch_3d",
+        json!({ "name": "straight_run" }),
+    );
+    let sk_id = sk["id"].as_str().unwrap().to_owned();
+    call(
+        &registry,
+        &mut session,
+        "sketch3d.add_line",
+        json!({ "id": sk_id, "start": [0.0, 0.0, 0.0], "end": [100.0, 0.0, 0.0] }),
+    );
+
+    // Place a Tee on the straight +X sketch line with ONLY `tangent_out: [0, 0, 1]` (+Z branch).
+    let tee_z = call(
+        &registry,
+        &mut session,
+        "doc.add_routing_fitting",
+        json!({
+            "sketch_3d": sk_id,
+            "point_id": 0,
+            "tangent_out": [0.0, 0.0, 1.0],
+            "fitting": {
+                "kind": "tee",
+                "main_size_mm": 20.0,
+                "branch_size_mm": 14.0,
+                "run_length_mm": 50.0,
+                "branch_length_mm": 35.0
+            }
+        }),
+    );
+    // Place a second Tee with ONLY `tangent_out: [0, 1, 0]` (+Y branch).
+    let tee_y = call(
+        &registry,
+        &mut session,
+        "doc.add_routing_fitting",
+        json!({
+            "sketch_3d": sk_id,
+            "point_id": 0,
+            "tangent_out": [0.0, 1.0, 0.0],
+            "fitting": {
+                "kind": "tee",
+                "main_size_mm": 20.0,
+                "branch_size_mm": 14.0,
+                "run_length_mm": 50.0,
+                "branch_length_mm": 35.0
+            }
+        }),
+    );
+
+    let max_yz = |id: &str| -> (f64, f64) {
+        let b = session
+            .document_feature(id)
+            .and_then(|f| f.body.as_deref())
+            .expect("tee body");
+        validate(b).expect("valid tee");
+        let max_y = b
+            .vertices
+            .iter()
+            .map(|v| v.point.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let max_z = b
+            .vertices
+            .iter()
+            .map(|v| v.point.z)
+            .fold(f64::NEG_INFINITY, f64::max);
+        (max_y, max_z)
+    };
+    let (zy, zz) = max_yz(tee_z["id"].as_str().unwrap());
+    let (yy, yz) = max_yz(tee_y["id"].as_str().unwrap());
+    assert!(
+        zz > 30.0 && zy < 12.0,
+        "tangent_out=[0,0,1] should extend along +Z (got max_y={zy}, max_z={zz})"
+    );
+    assert!(
+        yy > 30.0 && yz < 12.0,
+        "tangent_out=[0,1,0] should extend along +Y (got max_y={yy}, max_z={yz})"
+    );
+}

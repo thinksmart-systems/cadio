@@ -343,6 +343,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         design_imports.push("PipeRoute");
         design_imports.push("RoutingFitting");
         design_imports.push("WireHarness");
+        design_imports.push("WireSpec");
     }
     if imports.placement {
         design_imports.push("Placement");

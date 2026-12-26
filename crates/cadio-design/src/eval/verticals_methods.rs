@@ -370,6 +370,21 @@ impl EvalCtx<'_> {
                             tout.map(|t| [t[0].value, t[1].value, t[2].value]),
                         );
                     }
+                    "origin" => {
+                        check_arity(method, args, 1, span, self.source)?;
+                        let o = expect_vec3(&args[0], arg_exprs[0].span(), self.source)?;
+                        *f = f.origin([o[0].value, o[1].value, o[2].value]);
+                    }
+                    "tangent_in" => {
+                        check_arity(method, args, 1, span, self.source)?;
+                        let ti = expect_vec3(&args[0], arg_exprs[0].span(), self.source)?;
+                        *f = f.tangent_in([ti[0].value, ti[1].value, ti[2].value]);
+                    }
+                    "tangent_out" => {
+                        check_arity(method, args, 1, span, self.source)?;
+                        let to = expect_vec3(&args[0], arg_exprs[0].span(), self.source)?;
+                        *f = f.tangent_out([to[0].value, to[1].value, to[2].value]);
+                    }
                     "named" => {
                         check_arity(method, args, 1, span, self.source)?;
                         let name = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
@@ -383,6 +398,32 @@ impl EvalCtx<'_> {
                     }
                 }
                 Ok(Value::Vertical(Box::new(VerticalValue::RoutingFitting(f))))
+            }
+            VerticalValue::WireSpec(mut ws) => {
+                match method {
+                    "with_strip_allowance" => {
+                        check_arity(method, args, 1, span, self.source)?;
+                        let mm = expect_into_mm(&args[0], arg_exprs[0].span(), self.source)?.value;
+                        ws = ws.with_strip_allowance(mm);
+                    }
+                    "with_gauge" => {
+                        check_arity(method, args, 1, span, self.source)?;
+                        let g = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                        ws = ws.with_gauge(g);
+                    }
+                    "with_color" => {
+                        check_arity(method, args, 1, span, self.source)?;
+                        let c = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                        ws = ws.with_color(c);
+                    }
+                    _ => {
+                        return Err(self.source.err(
+                            span,
+                            format!("unsupported method `.{method}` on `WireSpec`"),
+                        ));
+                    }
+                }
+                Ok(Value::Vertical(Box::new(VerticalValue::WireSpec(ws))))
             }
             other => Err(self.source.err(
                 span,

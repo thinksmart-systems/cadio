@@ -140,7 +140,26 @@ pub(super) fn emit_vertical_feature(
             let sk = strip_part_prefix(part_name, &p.sketch_3d);
             let mut expr = format!("WireHarness::new({})", fmt_f64(p.spec.min_bend_radius_mm));
             for wire in &p.spec.wires {
-                if wire.strip_allowance_mm.abs() > 1e-12 {
+                if wire.conductor_gauge.is_some() || wire.color.is_some() {
+                    let mut wexpr = format!(
+                        "WireSpec::new({}, {})",
+                        rust_str(&wire.id),
+                        fmt_f64(wire.outer_diameter_mm)
+                    );
+                    if wire.strip_allowance_mm.abs() > 1e-12 {
+                        wexpr.push_str(&format!(
+                            ".with_strip_allowance({})",
+                            fmt_f64(wire.strip_allowance_mm)
+                        ));
+                    }
+                    if let Some(g) = &wire.conductor_gauge {
+                        wexpr.push_str(&format!(".with_gauge({})", rust_str(g)));
+                    }
+                    if let Some(c) = &wire.color {
+                        wexpr.push_str(&format!(".with_color({})", rust_str(c)));
+                    }
+                    expr.push_str(&format!(".wire_spec({wexpr})"));
+                } else if wire.strip_allowance_mm.abs() > 1e-12 {
                     expr.push_str(&format!(
                         ".wire_with_allowance({}, {}, {})",
                         rust_str(&wire.id),
@@ -246,14 +265,31 @@ pub(super) fn emit_vertical_feature(
                     None => "None".to_owned(),
                 };
                 expr.push_str(&format!(".on_sketch_3d({}, {pid})", rust_str(local)));
-            }
-            if let Some(o) = p.origin {
-                let tin = p.tangent_in.unwrap_or([1.0, 0.0, 0.0]);
+                if let Some(o) = p.origin {
+                    expr.push_str(&format!(".origin({})", fmt_vec3(o)));
+                }
+                if let Some(tin) = p.tangent_in {
+                    expr.push_str(&format!(".tangent_in({})", fmt_vec3(tin)));
+                }
+                if let Some(tout) = p.tangent_out {
+                    expr.push_str(&format!(".tangent_out({})", fmt_vec3(tout)));
+                }
+            } else if let (Some(o), Some(tin)) = (p.origin, p.tangent_in) {
                 let tout = match p.tangent_out {
                     Some(t) => format!("Some({})", fmt_vec3(t)),
                     None => "None".to_owned(),
                 };
                 expr.push_str(&format!(".at({}, {}, {tout})", fmt_vec3(o), fmt_vec3(tin)));
+            } else {
+                if let Some(o) = p.origin {
+                    expr.push_str(&format!(".origin({})", fmt_vec3(o)));
+                }
+                if let Some(tin) = p.tangent_in {
+                    expr.push_str(&format!(".tangent_in({})", fmt_vec3(tin)));
+                }
+                if let Some(tout) = p.tangent_out {
+                    expr.push_str(&format!(".tangent_out({})", fmt_vec3(tout)));
+                }
             }
             if let Some(name) = &p.name {
                 expr.push_str(&format!(".named({})", rust_str(name)));

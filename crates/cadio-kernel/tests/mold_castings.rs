@@ -448,4 +448,26 @@ fn undercut_side_pocket_is_diagnosed_and_invalid_parameters_refuse_explicitly() 
             || protrude_err.to_string().contains("clearance"),
         "expected protrusion refusal, got: {protrude_err}"
     );
+
+    // Explicit `parting_plane_z` strictly outside the [0, 20] part pull extent must refuse upfront
+    // rather than producing an enclosed negative-volume void shell inside a single mold half.
+    for bad_z in [-5.0, 25.0] {
+        let z_err = split_mold_block(
+            &drafted,
+            &MoldSplitSpec {
+                pull_direction: [0.0, 0.0, 1.0],
+                min_draft_angle_deg: 2.0,
+                shrinkage: None,
+                shrinkage_origin: None,
+                block: MoldBlockSpec::padding(12.0, 12.0, 12.0),
+                parting_plane_z: Some(bad_z),
+            },
+            tol,
+        )
+        .expect_err("parting_plane_z outside part pull extent must refuse");
+        assert!(
+            z_err.to_string().contains("parting_plane_z"),
+            "expected parting_plane_z refusal for z={bad_z}, got: {z_err}"
+        );
+    }
 }

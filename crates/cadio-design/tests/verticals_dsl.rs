@@ -227,3 +227,157 @@ pub fn p() -> Part {
 "#;
     assert!(eval_rust_dsl(bad_harness_src).is_err());
 }
+
+#[test]
+fn cached_rebuild_tracks_sketch3d_edits_and_restores_both_mold_split_halves() {
+    let cache_dir =
+        std::env::temp_dir().join(format!("cadio-verticals-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let cache = cadio_design::cache::Cache::new(&cache_dir);
+
+    // 1. Sketch3D edit with identical sketch ID and routing params must invalidate cached pipe/harness.
+    let sk_short = Sketch3D::new()
+        .point([0.0, 0.0, 0.0])
+        .point([100.0, 0.0, 0.0])
+        .line_3d(0, 1);
+    let part_short = Part::new("cached_pipe")
+        .sketch_3d("path", sk_short)
+        .pipe_route("spool", "path", PipeRoute::new(20.0, 2.0, 25.0));
+    let build_short = part_short
+        .body_with(Some(&cache))
+        .expect("build short pipe with cache");
+    let vol_short = mass::try_volume(&build_short.body).unwrap();
+
+    let sk_long = Sketch3D::new()
+        .point([0.0, 0.0, 0.0])
+        .point([160.0, 0.0, 0.0])
+        .line_3d(0, 1);
+    let part_long = Part::new("cached_pipe")
+        .sketch_3d("path", sk_long)
+        .pipe_route("spool", "path", PipeRoute::new(20.0, 2.0, 25.0));
+    let build_long = part_long
+        .body_with(Some(&cache))
+        .expect("rebuild pipe after Sketch3D edit");
+    let vol_long = mass::try_volume(&build_long.body).unwrap();
+    assert!(
+        (vol_long / vol_short - 1.6).abs() < 1e-4,
+        "stale cache hit on Sketch3D edit: vol_short={vol_short}, vol_long={vol_long}"
+    );
+    assert_eq!(build_long.reused, 0);
+    assert_eq!(build_long.rebuilt, 1);
+
+    // Unchanged third build hits cache cleanly.
+    let build_long_hit = part_long
+        .body_with(Some(&cache))
+        .expect("cached pipe rebuild");
+    assert_eq!(build_long_hit.reused, 1);
+    assert_eq!(build_long_hit.rebuilt, 0);
+    assert_eq!(
+        vol_long.to_bits(),
+        mass::try_volume(&build_long_hit.body).unwrap().to_bits()
+    );
+
+    // 2. Cached `MOLD_SPLIT` must restore both `mold_core` and `mold_cavity` for downstream features.
+    let mold_part = Part::new("cached_mold")
+        .box_("base", 40.0, 30.0, 10.0, 10.0)
+        .mold_shrinkage("scaled", "base", ShrinkageSpec::isotropic(1.5))
+        .mold_split(
+            "mold",
+            "scaled",
+            Mold::split([0.0, 0.0, 1.0], 2.0).padding(12.0, 12.0, 12.0),
+        )
+        .mold_shrinkage("core_scaled", "mold_core", ShrinkageSpec::isotropic(0.5))
+        .mold_shrinkage(
+            "cavity_scaled",
+            "mold_cavity",
+            ShrinkageSpec::isotropic(0.5),
+        );
+
+    let first = mold_part
+        .body_with(Some(&cache))
+        .expect("first cached mold build");
+    let second = mold_part
+        .body_with(Some(&cache))
+        .expect("second cached mold build must restore both mold_core and mold_cavity");
+    assert_eq!(
+        second.rebuilt, 0,
+        "second build should reuse all cached features"
+    );
+    assert!(second.reused >= 5);
+    assert_eq!(
+        mass::try_volume(&first.body).unwrap().to_bits(),
+        mass::try_volume(&second.body).unwrap().to_bits()
+    );
+
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn lossless_lift_preserves_wire_metadata_and_sketch3d_fitting_overrides() {
+    let source = r#"
+use cadio_design::{Part, RoutingFitting, Sketch3D, WireHarness, WireSpec};
+
+pub fn metadata_routing() -> Part {
+    let sk = Sketch3D::new()
+        .point([0.0, 0.0, 0.0])
+        .point([100.0, 0.0, 0.0])
+        .line_3d(0, 1);
+
+    Part::new("metadata_routing")
+        .sketch_3d("run", sk)
+        .routing_fitting(
+            "tee_z",
+            RoutingFitting::tee(20.0, 14.0, 50.0, 25.0)
+                .on_sketch_3d("run", Some(0))
+                .tangent_out([0.0, 0.0, 1.0]),
+        )
+        .routing_fitting(
+            "flange_shifted",
+            RoutingFitting::flange(20.0, 70.0, 10.0, 4, 50.0, 8.0)
+                .on_sketch_3d("run", Some(0))
+                .origin([5.0, 0.0, 0.0]),
+        )
+        .wire_harness(
+            "bus",
+            "run",
+            WireHarness::new(25.0)
+                .wire_spec(
+                    WireSpec::new("CAN_H", 1.8)
+                        .with_strip_allowance(12.0)
+                        .with_gauge("20 AWG")
+                        .with_color("yellow"),
+                )
+                .wire_spec(
+                    WireSpec::new("CAN_L", 1.8)
+                        .with_gauge("20 AWG")
+                        .with_color("green"),
+                )
+                .jacket(1.0),
+        )
+}
+"#;
+
+    let eval = eval_rust_dsl(source).expect("eval metadata routing DSL");
+    let lifted = lift_document(&eval.document);
+    assert!(
+        lifted.is_complete(),
+        "unlifted records: {:?}",
+        lifted.unlifted
+    );
+    assert!(lifted.source.contains(".with_gauge(\"20 AWG\")"));
+    assert!(lifted.source.contains(".with_color(\"yellow\")"));
+    assert!(lifted.source.contains(".tangent_out("));
+    assert!(lifted.source.contains(".origin("));
+
+    let re_eval = eval_rust_dsl(&lifted.source).expect("re-eval lifted metadata routing");
+    assert_eq!(eval.document.program.len(), re_eval.document.program.len());
+    for (orig, rt) in eval
+        .document
+        .program
+        .iter()
+        .zip(re_eval.document.program.iter())
+    {
+        assert_eq!(orig.command, rt.command);
+        assert_eq!(orig.params, rt.params, "lossy lift on `{}`", orig.command);
+    }
+}

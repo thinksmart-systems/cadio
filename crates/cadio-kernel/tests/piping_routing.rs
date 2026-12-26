@@ -514,4 +514,30 @@ fn bend_radius_violations_tangent_overlaps_and_clashes_are_refused_or_reported()
         "expected frame_post vs pipe_a clash, got {:?}",
         clash_bom.clashes
     );
+
+    // 5. Interference query errors (e.g. degenerate empty-shell obstacle) MUST propagate as `Err`,
+    //    never silently swallowed into `passed: true`!
+    let mut invalid_obstacle = obstacle.clone();
+    invalid_obstacle.shells.clear();
+    let err = verify_routing_bom(
+        &[PipeRouteEntry {
+            route_id: "pipe_a".to_owned(),
+            sketch_3d_id: "sk_a".to_owned(),
+            sketch: &sk_a,
+            spec: &pipe_spec,
+            body: &pipe_a.body,
+        }],
+        &[],
+        &[],
+        &[ObstacleEntry {
+            feature_id: "degenerate_obstacle".to_owned(),
+            body: &invalid_obstacle,
+        }],
+        tol,
+    )
+    .expect_err("interference refusal must propagate instead of reporting passed=true");
+    assert!(
+        matches!(err, RoutingError::Kernel(_)),
+        "expected propagated Kernel interference error, got {err:?}"
+    );
 }

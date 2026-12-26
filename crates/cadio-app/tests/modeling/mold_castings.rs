@@ -270,3 +270,59 @@ fn mold_shrinkage_split_and_draft_analysis_replay_undo_and_refuse_atomically() {
     assert_eq!(session.features().len(), snap_feats);
     assert_eq!(session.program().len(), snap_prog);
 }
+
+#[test]
+fn mold_split_reserves_explicit_core_id_when_cavity_id_is_auto_allocated() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let mut session = Session::new();
+
+    // Creating f1 advances `next_feature` to 2 (so next auto ID would be `"f2"`).
+    let base = call(
+        &registry,
+        &mut session,
+        "doc.create_body",
+        json!({
+            "name": "block",
+            "width": 30.0,
+            "height": 20.0,
+            "below": 5.0,
+            "above": 5.0
+        }),
+    );
+    let base_id = base["id"].as_str().unwrap().to_owned();
+    assert_eq!(base_id, "f1");
+
+    // Passing explicit `core_id: "f2"` without `cavity_id` must reserve `"f2"` and allocate `"f3"`.
+    let split = call(
+        &registry,
+        &mut session,
+        "doc.mold_split",
+        json!({
+            "id": base_id,
+            "pull_direction": [0.0, 0.0, 1.0],
+            "min_draft_angle_deg": 2.0,
+            "core_id": "f2",
+            "block": {
+                "kind": "padding",
+                "pad_xy_mm": 10.0,
+                "pad_z_plus_mm": 10.0,
+                "pad_z_minus_mm": 10.0
+            }
+        }),
+    );
+    let core_id = split["core_id"].as_str().unwrap();
+    let cavity_id = split["cavity_id"].as_str().unwrap();
+    assert_eq!(core_id, "f2");
+    assert_ne!(core_id, cavity_id, "core_id and cavity_id must be distinct");
+    assert_eq!(cavity_id, "f3");
+    assert!(session.document_feature(core_id).is_some());
+    assert!(session.document_feature(cavity_id).is_some());
+    assert_eq!(session.features().len(), 3);
+
+    // Save/reload replay and single-step undo remain clean.
+    let saved = program::save(&session).to_text();
+    let reloaded = Document::parse(&saved).expect("parse saved .cadio");
+    let replayed = program::replay(&registry, &reloaded).expect("replay saved .cadio");
+    assert!(replayed.document_feature("f2").is_some());
+    assert!(replayed.document_feature("f3").is_some());
+}

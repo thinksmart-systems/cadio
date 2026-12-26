@@ -315,6 +315,24 @@ impl RoutingFitting {
         self
     }
 
+    /// Override the fitting junction origin explicitly in world coordinates.
+    pub fn origin(mut self, origin: [f64; 3]) -> Self {
+        self.origin = Some(origin);
+        self
+    }
+
+    /// Override the fitting incoming flow/axis tangent direction.
+    pub fn tangent_in(mut self, tangent_in: [f64; 3]) -> Self {
+        self.tangent_in = Some(tangent_in);
+        self
+    }
+
+    /// Override the fitting outgoing/branch tangent direction (`Elbow`, `Tee`).
+    pub fn tangent_out(mut self, tangent_out: [f64; 3]) -> Self {
+        self.tangent_out = Some(tangent_out);
+        self
+    }
+
     /// Set an explicit display name for the fitting feature.
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
@@ -579,18 +597,18 @@ pub(crate) fn eval_routing_feature(
                 if let Some(o) = params.origin {
                     f.origin = Point3::new(o[0], o[1], o[2]);
                 }
-                if let Some(ti) = params.tangent_in {
-                    f = cadio_kernel::routing::JunctionFrame::new(
-                        f.origin,
-                        Vector3::new(ti[0], ti[1], ti[2]),
-                        params
-                            .tangent_out
-                            .map(|to| Vector3::new(to[0], to[1], to[2]))
-                            .or(f.tangent_out),
-                    )
-                    .map_err(|e| {
-                        part.vertical_refusal(ADD_ROUTING_FITTING, feature, e.to_string())
-                    })?;
+                if params.tangent_in.is_some() || params.tangent_out.is_some() {
+                    let tin = params
+                        .tangent_in
+                        .map(|ti| Vector3::new(ti[0], ti[1], ti[2]))
+                        .unwrap_or(f.tangent_in);
+                    let tout = params
+                        .tangent_out
+                        .map(|to| Vector3::new(to[0], to[1], to[2]))
+                        .or(f.tangent_out);
+                    f = cadio_kernel::routing::JunctionFrame::new(f.origin, tin, tout).map_err(
+                        |e| part.vertical_refusal(ADD_ROUTING_FITTING, feature, e.to_string()),
+                    )?;
                 }
                 f
             } else {

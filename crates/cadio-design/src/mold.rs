@@ -321,12 +321,36 @@ impl PartBuilder {
     }
 }
 
-/// Evaluate a `doc.mold_shrinkage` or `doc.mold_split` feature inside `Part::eval_features`.
+/// Evaluate a `doc.mold_split` feature and return both `(core_body, cavity_body)` for multi-output
+/// caching and registration in `Part::eval_features`.
+pub(crate) fn eval_mold_split_bodies(
+    part: &Part,
+    feature: &Feature,
+    built: &BTreeMap<String, (Body, u64)>,
+) -> Result<(Body, Body), crate::rules::Refusal> {
+    let tol = Tolerance::default();
+    let params: MoldSplitParams = serde_json::from_value(feature.params.clone()).map_err(|e| {
+        part.vertical_refusal(
+            "params",
+            feature,
+            format!("`{}`: {e}", feature.id.qualified()),
+        )
+    })?;
+    let spec = params
+        .to_spec()
+        .map_err(|msg| part.vertical_refusal(MOLD_SPLIT, feature, msg))?;
+    let source = part.built_body_for_vertical(built, feature, &params.id)?;
+    let res = cadio_kernel::mold::split_mold_block(source, &spec, tol)
+        .map_err(|e| part.vertical_refusal(MOLD_SPLIT, feature, e.to_string()))?;
+    Ok((res.core_body, res.cavity_body))
+}
+
+/// Evaluate a `doc.mold_shrinkage` feature inside `Part::eval_features`.
 pub(crate) fn eval_mold_feature(
     part: &Part,
     feature: &Feature,
     built: &mut BTreeMap<String, (Body, u64)>,
-    key: u64,
+    _key: u64,
 ) -> Result<Body, crate::rules::Refusal> {
     let tol = Tolerance::default();
     match feature.command.as_str() {
@@ -347,29 +371,6 @@ pub(crate) fn eval_mold_feature(
             let res = cadio_kernel::mold::apply_shrinkage(source, params.shrinkage, origin, tol)
                 .map_err(|e| part.vertical_refusal(MOLD_SHRINKAGE, feature, e.to_string()))?;
             Ok(res.body)
-        }
-        MOLD_SPLIT => {
-            let params: MoldSplitParams =
-                serde_json::from_value(feature.params.clone()).map_err(|e| {
-                    part.vertical_refusal(
-                        "params",
-                        feature,
-                        format!("`{}`: {e}", feature.id.qualified()),
-                    )
-                })?;
-            let spec = params
-                .to_spec()
-                .map_err(|msg| part.vertical_refusal(MOLD_SPLIT, feature, msg))?;
-            let source = part.built_body_for_vertical(built, feature, &params.id)?;
-            let res = cadio_kernel::mold::split_mold_block(source, &spec, tol)
-                .map_err(|e| part.vertical_refusal(MOLD_SPLIT, feature, e.to_string()))?;
-            if let Some(core_id) = &params.core_id {
-                built.insert(core_id.clone(), (res.core_body.clone(), key));
-            }
-            if let Some(cavity_id) = &params.cavity_id {
-                built.insert(cavity_id.clone(), (res.cavity_body.clone(), key));
-            }
-            Ok(res.cavity_body)
         }
         other => Err(part.vertical_refusal(
             other,
