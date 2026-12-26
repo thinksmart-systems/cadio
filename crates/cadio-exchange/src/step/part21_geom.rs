@@ -229,7 +229,20 @@ impl Part21 {
             // file's unit, and `scale` is the factor between that unit and the millimetre the model states.
             points.push(self.point_at(*number, scale)?);
         }
-        let expanded = expand_knots(multiplicities, knots);
+        let Some(expected_knots) = points
+            .len()
+            .checked_add(degree)
+            .and_then(|n| n.checked_add(1))
+        else {
+            return Err(StepError::Unsupported(
+                "B_SPLINE_CURVE_WITH_KNOTS: control point count and degree overflow".to_owned(),
+            ));
+        };
+        let Some(expanded) = syntax::try_expand_knots(multiplicities, knots, expected_knots) else {
+            return Err(StepError::Unsupported(format!(
+                "B_SPLINE_CURVE_WITH_KNOTS: knot multiplicities do not match {expected_knots} expected knots"
+            )));
+        };
         let weights_vec = match weights {
             Some(w) => {
                 if w.len() != points.len() {
@@ -994,12 +1007,19 @@ impl Part21 {
                     Some(_) => return Ok(None),
                     None => vec![1.0; points.len()],
                 };
-                match cadio_model::NurbsCurve2::new(
-                    degree,
-                    points,
-                    weights,
-                    expand_knots(&multiplicities, &knots),
-                ) {
+                let Some(expected_knots) = points
+                    .len()
+                    .checked_add(degree)
+                    .and_then(|n| n.checked_add(1))
+                else {
+                    return Ok(None);
+                };
+                let Some(expanded) =
+                    syntax::try_expand_knots(&multiplicities, &knots, expected_knots)
+                else {
+                    return Ok(None);
+                };
+                match cadio_model::NurbsCurve2::new(degree, points, weights, expanded) {
                     Ok(spline) => PCurve::Nurbs2(spline),
                     Err(_) => return Ok(None),
                 }

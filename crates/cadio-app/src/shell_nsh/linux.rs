@@ -105,9 +105,9 @@ pub(super) fn run(root: Root, path: Option<String>, new_instance: bool) -> glib:
     });
     if !new_instance {
         if let Err(error) = app.register(gio::Cancellable::NONE) {
-            eprintln!("cadio: warning: could not register D-Bus application: {error}");
+            tracing::warn!(target: "cadio::linux", %error, "could not register D-Bus application");
         } else if app.is_remote() {
-            eprintln!("{}", forwarding_notice(path.as_deref()));
+            tracing::info!(target: "cadio::linux", "{}", forwarding_notice(path.as_deref()));
         }
     }
     let mut args = vec!["cadio".to_string()];

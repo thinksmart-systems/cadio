@@ -795,12 +795,11 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
                 }
                 if std::env::var_os("CADIO_TRACE_VIEW").is_some() {
                     let camera = ctx.session.view().camera();
-                    eprintln!(
-                        "VIEW {view:?} yaw {:.4} pitch {:.4} distance {:.3} target {:?}",
-                        camera.yaw(),
-                        camera.pitch(),
-                        camera.distance(),
-                        camera.target()
+                    tracing::debug!(
+                        target: "cadio::view",
+                        ?view, yaw = camera.yaw(), pitch = camera.pitch(),
+                        distance = camera.distance(), target = ?camera.target(),
+                        "VIEW"
                     );
                 }
                 Ok(view_info(ctx.session))

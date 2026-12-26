@@ -85,7 +85,9 @@ impl Drop for Guard {
         entry.0 += micros;
         entry.1 += 1;
         if entry.1.is_multiple_of(batch()) {
-            eprintln!(
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
                 "TRACE {} mean {:.0} us over the last {} calls",
                 self.label,
                 entry.0 / batch() as f64,
@@ -113,7 +115,9 @@ pub fn frame_gap() {
         state.1 += previous.elapsed().as_secs_f64() * 1000.0;
         state.2 += 1;
         if state.2.is_multiple_of(batch()) {
-            eprintln!(
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
                 "TRACE frame gap mean {:.1} ms over the last {} frames",
                 state.1 / batch() as f64,
                 batch()

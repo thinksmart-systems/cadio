@@ -79,7 +79,10 @@ pub(super) fn dispatch_pick_result(
         )
         .is_some();
     if request.click && std::env::var_os("CADIO_TRACE_VIEW").is_some() {
-        eprintln!("CADIO_VIEWPORT id-pick {:?} edge={edge}", hit);
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("CADIO_VIEWPORT id-pick {:?} edge={edge}\n", hit),
+        );
     }
     if !request.click && !edge {
         let preselect = s.view().selection().preselect();

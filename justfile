@@ -12,7 +12,10 @@ default:
     @just --list
 
 # Check repository structure and code without network access.
-check: deterministic-collections test-layout source-size arch-check governance-test fmt-check clippy deny test doc-check spec-check
+check: deterministic-collections test-layout source-size arch-check governance-test ast-check fmt-check clippy deny installer-check test doc-check spec-check
+
+# Fast inner-loop static, architectural, spec, governance, and AST checks.
+fast-check: static-checks governance-test spec-check ast-check
 
 fmt:
     {{cargo}} fmt --all
@@ -184,6 +187,11 @@ governance-test:
 # Audit dependency advisories, licenses, bans, and sources via cargo-deny.
 deny:
     cargo deny check
+
+# Gate the standalone `tools/cadio-installer` updater crate with clippy and cargo-deny.
+installer-check:
+    {{cargo}} clippy --manifest-path tools/cadio-installer/Cargo.toml --all-targets --offline --locked -- -D warnings
+    cargo deny --manifest-path tools/cadio-installer/Cargo.toml --config tools/cadio-installer/deny.toml check
 
 # Check standalone fuzz targets compile.
 fuzz-check:

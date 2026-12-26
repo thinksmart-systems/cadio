@@ -599,7 +599,7 @@ impl ModelRenderer {
 
 fn command(state: &Shared, changed: Signal<u64>, id: &str, params: Value) {
     if let Err(e) = state.borrow_mut().call(id, params) {
-        eprintln!("{id}: {e}");
+        tracing::warn!(target: "cadio::viewport", command = id, error = %e, "viewport command failed");
     }
     changed.update(|n| *n = n.wrapping_add(1));
 }
@@ -671,7 +671,10 @@ impl Interaction {
     fn result(&self, event: &NativeEvent) {
         if event.name.as_ref() == "ready" {
             if std::env::var_os("CADIO_TRACE_VIEW").is_some() {
-                eprintln!("CADIO_VIEWPORT native-gpu {}", event.data);
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!("CADIO_VIEWPORT native-gpu {}\n", event.data),
+                );
             }
             self.ready.set(true);
             return;
@@ -944,7 +947,7 @@ pub(super) fn viewport(
                     std::mem::replace(&mut m.interacting, false)
                 };
                 if let Err(err) = move_input.state.borrow_mut().end_viewport_gizmo() {
-                    eprintln!("viewport gizmo release: {err}");
+                    tracing::warn!(target: "cadio::viewport", %err, "viewport gizmo release failed");
                 }
                 if was_interacting
                     && move_input.state.borrow().session().view().render_mode()
@@ -957,7 +960,7 @@ pub(super) fn viewport(
                 .borrow_mut()
                 .move_viewport_gizmo(p, e.modifiers.shift)
             {
-                eprintln!("viewport gizmo drag: {err}");
+                tracing::warn!(target: "cadio::viewport", %err, "viewport gizmo drag failed");
             }
             changed.update(|n| *n = n.wrapping_add(1));
             return;
@@ -968,7 +971,7 @@ pub(super) fn viewport(
                 .borrow_mut()
                 .move_gizmo(cadio_viewer::Point2::new(p[0], p[1]), e.modifiers.shift)
             {
-                eprintln!("gizmo drag: {e}");
+                tracing::warn!(target: "cadio::viewport", error = %e, "gizmo drag failed");
             }
             changed.update(|n| *n = n.wrapping_add(1));
             return;
@@ -1006,7 +1009,7 @@ pub(super) fn viewport(
                     .borrow_mut()
                     .move_sketch_vertex_at(index, point)
                 {
-                    eprintln!("sketch drag: {e}");
+                    tracing::warn!(target: "cadio::viewport", error = %e, "sketch drag failed");
                 }
                 changed.update(|n| *n = n.wrapping_add(1));
             }
@@ -1115,14 +1118,14 @@ pub(super) fn viewport(
         }
         if input.state.borrow().viewport_gizmo_active() {
             if let Err(e) = input.state.borrow_mut().end_viewport_gizmo() {
-                eprintln!("viewport gizmo release: {e}");
+                tracing::warn!(target: "cadio::viewport", error = %e, "viewport gizmo release failed");
             }
             changed.update(|n| *n = n.wrapping_add(1));
             return;
         }
         if input.state.borrow().gizmo().drag.is_some() {
             if let Err(e) = input.state.borrow_mut().end_gizmo() {
-                eprintln!("gizmo release: {e}");
+                tracing::warn!(target: "cadio::viewport", error = %e, "gizmo release failed");
             }
             changed.update(|n| *n = n.wrapping_add(1));
             return;
@@ -1133,7 +1136,7 @@ pub(super) fn viewport(
             Some(Release::Vertex(index, point)) => {
                 let mut state = input.state.borrow_mut();
                 if let Err(e) = state.move_sketch_vertex_at(index, point) {
-                    eprintln!("sketch release: {e}");
+                    tracing::warn!(target: "cadio::viewport", error = %e, "sketch release failed");
                 }
                 state.end_sketch_vertex_drag();
                 drop(state);
@@ -1273,7 +1276,10 @@ pub(super) fn viewport(
                 && !traced_software.replace(true)
                 && std::env::var_os("CADIO_TRACE_VIEW").is_some()
             {
-                eprintln!("CADIO_VIEWPORT software {}x{}", size[0], size[1]);
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!("CADIO_VIEWPORT software {}x{}\n", size[0], size[1]),
+                );
             }
         }
         paint

@@ -20,8 +20,10 @@ pub mod journal;
 pub mod policy;
 pub mod transport;
 
-pub use ap_fs::CadioApFs;
+pub use ap_fs::{CadioApBackend, CadioApFs};
 pub use ap_server::{AP_SOCKET_NAME, ApClient, ApServer};
+#[cfg(unix)]
+pub use ap_server::{ApRpc, ApServerHandle};
 pub use channel::{Channel, Next};
 pub use host::{AgentCore, Decision, Host};
 pub use journal::{Entry, Journal};
@@ -316,4 +318,86 @@ pub struct AgentState {
     /// Structured spatial viewport pin annotations dispatched to the Agent channel (oldest first).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pin_annotations: Vec<PinAnnotation>,
+}
+
+/// Pure-Rust strict RFC 4648 standard base64 decoder shared across `cadio-app`.
+///
+/// Rejects non-multiple-of-4 lengths, invalid alphabet bytes, non-terminal padding (`=` before
+/// the final 4-character quantum), lone `=` in position 2 without `=` in position 3, and
+/// non-zero unused pad bits.
+pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Result<u8, String> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            other => Err(format!("invalid base64 byte: 0x{other:02x}")),
+        }
+    }
+
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !bytes.len().is_multiple_of(4) {
+        return Err("base64 length must be a multiple of 4".to_owned());
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    let (chunks, _) = bytes.as_chunks::<4>();
+    let last_idx = chunks.len().saturating_sub(1);
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let pad_c = chunk[2] == b'=';
+        let pad_d = chunk[3] == b'=';
+        if (pad_c || pad_d) && idx != last_idx {
+            return Err("base64 padding `=` is only allowed in the final quantum".to_owned());
+        }
+        if pad_c && !pad_d {
+            return Err(
+                "invalid base64 padding: `=` at position 2 requires `=` at position 3".to_owned(),
+            );
+        }
+        out.push((a << 2) | (b >> 4));
+        if pad_c {
+            if b & 0x0f != 0 {
+                return Err("non-zero canonical base64 pad bits".to_owned());
+            }
+        } else {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if pad_d {
+                if c & 0x03 != 0 {
+                    return Err("non-zero canonical base64 pad bits".to_owned());
+                }
+            } else {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod base64_tests {
+    use super::decode_base64;
+
+    #[test]
+    fn strict_decode_base64_validates_padding_alignment_and_alphabet() {
+        assert_eq!(decode_base64("").expect("empty"), b"");
+        assert_eq!(decode_base64("Zg==").expect("1 byte"), b"f");
+        assert_eq!(decode_base64("Zm8=").expect("2 bytes"), b"fo");
+        assert_eq!(decode_base64("Zm9v").expect("3 bytes"), b"foo");
+        assert_eq!(
+            decode_base64("  Zm9v\nYmFy  ").expect("whitespace ignored"),
+            b"foobar"
+        );
+        // Reject mid-stream padding, malformed alignment, lone pad, non-canonical bits, invalid bytes.
+        assert!(decode_base64("Zg==Zm9v").is_err());
+        assert!(decode_base64("Zm8=Zm9v").is_err());
+        assert!(decode_base64("abc").is_err());
+        assert!(decode_base64("Zg=A").is_err());
+        assert!(decode_base64("Zh==").is_err());
+        assert!(decode_base64("Zm9?").is_err());
+    }
 }

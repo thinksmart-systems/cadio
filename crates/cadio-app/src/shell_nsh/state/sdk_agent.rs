@@ -267,7 +267,7 @@ impl Workbench {
             }
             Decision::Apply => match self.call_with_policy(
                 &request.id,
-                request.params.clone(),
+                AgentCore::effective_params(&request),
                 Some(&Policy::new(request.allow_paths.clone())),
             ) {
                 Ok(out) => Response::ok(out.result),

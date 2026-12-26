@@ -245,11 +245,26 @@ fn serve_raw<R: BufRead, W: Write>(
                     let mut parameters = arguments.clone();
                     if let Some(map) = parameters.as_object_mut() {
                         map.remove("if_revision");
-                        map.remove("allow_paths");
+                        if name != "plan.run" {
+                            map.remove("allow_paths");
+                        }
                     }
                     let response =
                         match narrow_optional_allow_paths(allow, arguments.get("allow_paths")) {
                             Ok(allow_paths) => {
+                                if name == "plan.run"
+                                    && let Some(map) = parameters.as_object_mut()
+                                {
+                                    map.insert(
+                                        "allow_paths".to_owned(),
+                                        Value::Array(
+                                            allow_paths
+                                                .iter()
+                                                .map(|p| Value::String(p.display().to_string()))
+                                                .collect(),
+                                        ),
+                                    );
+                                }
                                 backend.call(&name, parameters, if_revision, allow_paths)
                             }
                             Err(message) => Response::refused("path_refused", message),
@@ -433,7 +448,7 @@ pub fn run(args: Vec<String>) {
             "--document" => document = args.next().map(PathBuf::from),
             "--allow" => allow.extend(args.next().map(PathBuf::from)),
             other => {
-                eprintln!("unknown option `{other}`");
+                let _ = writeln!(std::io::stderr(), "unknown option `{other}`");
                 std::process::exit(2);
             }
         }
@@ -451,7 +466,7 @@ pub fn run(args: Vec<String>) {
         match Backend::headless(document.as_deref(), allow.clone()) {
             Ok(backend) => backend,
             Err(message) => {
-                eprintln!("{message}");
+                let _ = writeln!(std::io::stderr(), "{message}");
                 std::process::exit(2);
             }
         }
@@ -459,7 +474,7 @@ pub fn run(args: Vec<String>) {
         match Backend::live() {
             Ok(backend) => backend,
             Err(message) => {
-                eprintln!("{message}");
+                let _ = writeln!(std::io::stderr(), "{message}");
                 std::process::exit(2);
             }
         }

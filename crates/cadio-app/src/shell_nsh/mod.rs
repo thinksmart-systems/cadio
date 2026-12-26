@@ -24,6 +24,8 @@ mod agent;
 pub use agent::request_agent_startup;
 pub mod agent_bar;
 mod alan_bar;
+#[cfg(unix)]
+pub mod co_use_ipc;
 mod controls;
 mod design;
 mod drawing;
@@ -70,9 +72,17 @@ pub fn native_workbench(
     changed: Signal<u64>,
 ) -> impl IntoElement {
     ely::install_cadio_ely_theme();
+    let agent_registry = nsh_ui_sdk::use_agent_root();
     let sdk_bridge = nsh_ui_sdk::use_live_agent_bridge().with_actor(cadio_agent_actor());
     let presence = nsh_ui_sdk::use_agent_presence();
     state.borrow_mut().attach_sdk_bridge(sdk_bridge.clone());
+    #[cfg(unix)]
+    {
+        let co_use_dir = state.borrow().agent_directory.clone();
+        co_use_ipc::mount(agent_registry, co_use_dir, changed);
+    }
+    #[cfg(not(unix))]
+    let _ = agent_registry;
     let detach_state = Rc::downgrade(&state);
     cleanup(move || {
         if let Some(state) = detach_state.upgrade() {
@@ -135,7 +145,7 @@ fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
         && let Err(error) = workbench.open_path(std::path::Path::new(path.as_str()))
     {
         let message = format!("Cannot open {path}: {error}");
-        eprintln!("{message}");
+        tracing::warn!(target: "cadio::shell", "{message}");
         workbench.status = message;
     }
     let state = Rc::new(RefCell::new(workbench));
@@ -151,7 +161,7 @@ fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
             for path in paths {
                 if let Err(e) = w.open_path(&path) {
                     let message = format!("Cannot open {}: {e}", path.display());
-                    eprintln!("{message}");
+                    tracing::warn!(target: "cadio::shell", "{message}");
                     w.status = message;
                 }
             }
@@ -228,7 +238,7 @@ pub fn launch(options: LaunchOptions) -> ExitCode {
     {
         Ok(path) => path,
         Err(_) => {
-            eprintln!("The document path must be UTF-8");
+            tracing::error!(target: "cadio::shell", "The document path must be UTF-8");
             return ExitCode::FAILURE;
         }
     };

@@ -666,15 +666,22 @@ fn worker_loop(
 
             if trace_rt {
                 let backend = tr.backend_name();
-                eprintln!(
-                    "CADIO_RT_TRACE offload t={:.2}s {}x{} (phys {}x{}) backend={backend} spp={sample_count}/{target_spp} batch={batch_spp} init={init_ms:.1}ms scene={scene_ms:.1}ms gpu={:.1}ms ({:.1}ms/spp)",
-                    job_started.elapsed().as_secs_f64(),
-                    job.width,
-                    job.height,
-                    job.phys_width,
-                    job.phys_height,
-                    elapsed_us as f64 / 1000.0,
-                    (elapsed_us as f64 / 1000.0) / f64::from(batch_spp.max(1)),
+                tracing::debug!(
+                    target: "cadio::studio_rt",
+                    elapsed_s = job_started.elapsed().as_secs_f64(),
+                    width = job.width,
+                    height = job.height,
+                    phys_width = job.phys_width,
+                    phys_height = job.phys_height,
+                    backend,
+                    spp = sample_count,
+                    target_spp,
+                    batch = batch_spp,
+                    init_ms,
+                    scene_ms,
+                    gpu_ms = elapsed_us as f64 / 1000.0,
+                    ms_per_spp = (elapsed_us as f64 / 1000.0) / f64::from(batch_spp.max(1)),
+                    "CADIO_RT_TRACE offload"
                 );
                 init_ms = 0.0;
                 scene_ms = 0.0;

@@ -1358,3 +1358,90 @@ fn view_capture_strips_base64_from_text_and_structured_content() {
         );
     }
 }
+
+#[test]
+fn raw_tools_plan_run_preserves_and_propagates_allow_paths_while_refusing_widening() {
+    let mut backend = owned();
+    let root = std::env::temp_dir().join(format!("cadio-mcp-raw-plan-{}", std::process::id()));
+    let sub = root.join("sub");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&sub).expect("mkdir sub");
+
+    let explicit_save = sub.join("explicit.cadio");
+    let inherited_save = root.join("inherited.cadio");
+
+    let answers = exchange(
+        &mut backend,
+        &[
+            // 1. Explicit narrowed allow_paths on raw-tools plan.run must NOT be stripped.
+            call_tool(
+                1,
+                "plan.run",
+                json!({
+                    "steps": [{
+                        "id": "doc.save",
+                        "params": { "path": explicit_save.display().to_string() }
+                    }],
+                    "allow_paths": [sub.display().to_string()],
+                }),
+            ),
+            // 2. Omitted allow_paths on raw-tools plan.run inherits the server ceiling.
+            call_tool(
+                2,
+                "plan.run",
+                json!({
+                    "steps": [{
+                        "id": "doc.save",
+                        "params": { "path": inherited_save.display().to_string() }
+                    }],
+                }),
+            ),
+            // 3. Widening allow_paths outside the server ceiling still fails closed.
+            call_tool(
+                3,
+                "plan.run",
+                json!({
+                    "steps": [{
+                        "id": "doc.save",
+                        "params": { "path": "/etc/cadio-raw-plan-escape.cadio" }
+                    }],
+                    "allow_paths": ["/etc"],
+                }),
+            ),
+        ],
+        std::slice::from_ref(&root),
+    );
+
+    assert_eq!(
+        answers[0]["result"]["isError"],
+        json!(false),
+        "{:?}",
+        answers[0]
+    );
+    assert!(
+        explicit_save.exists(),
+        "explicit narrowed raw-tools plan.run save must succeed"
+    );
+    assert_eq!(
+        answers[1]["result"]["isError"],
+        json!(false),
+        "{:?}",
+        answers[1]
+    );
+    assert!(
+        inherited_save.exists(),
+        "inherited raw-tools plan.run save must succeed"
+    );
+    assert_eq!(
+        answers[2]["result"]["isError"],
+        json!(true),
+        "{:?}",
+        answers[2]
+    );
+    assert_eq!(
+        answers[2]["result"]["structuredContent"]["kind"],
+        json!("path_refused")
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

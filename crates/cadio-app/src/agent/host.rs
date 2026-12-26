@@ -159,6 +159,37 @@ impl AgentCore {
         Decision::Apply
     }
 
+    /// Build the effective JSON parameters passed into the registry for `request`.
+    ///
+    /// For `plan.run`, when the plan omits `allow_paths` (or passes `null` / `[]`) while the
+    /// caller's `Request.allow_paths` is non-empty, inherit the caller's validated ceiling so
+    /// file-touching steps inside the plan can run without widening past `request.allow_paths`.
+    pub fn effective_params(request: &Request) -> serde_json::Value {
+        let mut params = request.params.clone();
+        if request.id == "plan.run"
+            && !request.allow_paths.is_empty()
+            && let Some(map) = params.as_object_mut()
+        {
+            let should_inherit = match map.get("allow_paths") {
+                None | Some(serde_json::Value::Null) => true,
+                Some(serde_json::Value::Array(items)) => items.is_empty(),
+                _ => false,
+            };
+            if should_inherit {
+                let inherited: Vec<serde_json::Value> = request
+                    .allow_paths
+                    .iter()
+                    .map(|p| serde_json::Value::String(p.display().to_string()))
+                    .collect();
+                map.insert(
+                    "allow_paths".to_owned(),
+                    serde_json::Value::Array(inherited),
+                );
+            }
+        }
+        params
+    }
+
     /// Answer one request with a session of this process's own, checks and all.
     pub fn answer(
         &mut self,
@@ -172,7 +203,8 @@ impl AgentCore {
         let response = match self.begin(session, registry, &request) {
             Decision::Refuse(response) => response,
             Decision::Apply => {
-                match registry.call(&request.id, request.params.clone(), session, &ui) {
+                let effective = Self::effective_params(&request);
+                match registry.call(&request.id, effective, session, &ui) {
                     Ok(outcome) => Response::ok(outcome.result),
                     Err(error) => Response::error(error.to_json_with_remediation(
                         registry,
@@ -288,6 +320,10 @@ impl Host {
 
     pub fn state(&self) -> Arc<Mutex<AgentState>> {
         self.core.state()
+    }
+
+    pub fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     pub fn session(&self) -> &Session {

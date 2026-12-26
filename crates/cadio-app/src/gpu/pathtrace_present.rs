@@ -336,7 +336,14 @@ impl Rgba8Readback {
         });
         // Wait with `submission_index: None` so `map_async` callbacks attached after a concurrent
         // thread's queue submission on the shared device are always pumped before returning.
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // Software adapters (Windows WARP / Linux lavapipe) run the full trace + GPU U-Net
+        // denoiser on CPU and can legitimately take >10s on loaded CI runners.
+        let readback_timeout = if super::is_software_adapter() {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_secs(10)
+        };
+        let deadline = Instant::now() + readback_timeout;
         let mut empty_polls: u32 = 0;
         while mapped_state.load(Ordering::Acquire) == 0 {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {

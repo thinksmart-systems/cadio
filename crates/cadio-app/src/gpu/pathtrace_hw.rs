@@ -516,8 +516,10 @@ impl HwTrace {
             cache: None,
         });
         if let Some(error) = pollster::block_on(scope.pop()) {
-            eprintln!(
-                "cadio-gpu: hardware ray query pipeline validation failed, falling back to software BVH: {error}"
+            tracing::warn!(
+                target: "cadio::gpu",
+                %error,
+                "hardware ray query pipeline validation failed, falling back to software BVH"
             );
             return None;
         }

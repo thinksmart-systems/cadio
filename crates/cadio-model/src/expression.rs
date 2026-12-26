@@ -544,6 +544,9 @@ enum Expr {
     },
 }
 
+/// Maximum recursive nesting depth permitted in `.cadio` parameter expressions.
+pub const MAX_EXPR_DEPTH: usize = 128;
+
 struct Parser {
     tokens: Vec<Token>,
     cursor: usize,
@@ -562,16 +565,30 @@ impl Parser {
         tok
     }
 
-    fn parse_additive(&mut self) -> Result<Expr, ExpressionError> {
-        let mut left = self.parse_multiplicative()?;
+    fn check_depth(&self, depth: usize) -> Result<(), ExpressionError> {
+        if depth > MAX_EXPR_DEPTH {
+            return Err(ExpressionError::Syntax {
+                position: self.peek().position,
+                reason: format!("expression nesting depth exceeds limit ({MAX_EXPR_DEPTH})"),
+            });
+        }
+        Ok(())
+    }
+
+    fn parse_additive(&mut self, depth: usize) -> Result<Expr, ExpressionError> {
+        self.check_depth(depth)?;
+        let mut left = self.parse_multiplicative(depth)?;
+        let mut chain_depth = depth;
         loop {
             let op = match self.peek().kind {
                 TokenKind::Plus => BinaryOp::Add,
                 TokenKind::Minus => BinaryOp::Sub,
                 _ => break,
             };
+            chain_depth += 1;
+            self.check_depth(chain_depth)?;
             self.advance();
-            let right = self.parse_multiplicative()?;
+            let right = self.parse_multiplicative(chain_depth)?;
             left = Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -581,16 +598,20 @@ impl Parser {
         Ok(left)
     }
 
-    fn parse_multiplicative(&mut self) -> Result<Expr, ExpressionError> {
-        let mut left = self.parse_unary()?;
+    fn parse_multiplicative(&mut self, depth: usize) -> Result<Expr, ExpressionError> {
+        self.check_depth(depth)?;
+        let mut left = self.parse_unary(depth)?;
+        let mut chain_depth = depth;
         loop {
             let op = match self.peek().kind {
                 TokenKind::Star => BinaryOp::Mul,
                 TokenKind::Slash => BinaryOp::Div,
                 _ => break,
             };
+            chain_depth += 1;
+            self.check_depth(chain_depth)?;
             self.advance();
-            let right = self.parse_unary()?;
+            let right = self.parse_unary(chain_depth)?;
             left = Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -600,11 +621,12 @@ impl Parser {
         Ok(left)
     }
 
-    fn parse_unary(&mut self) -> Result<Expr, ExpressionError> {
+    fn parse_unary(&mut self, depth: usize) -> Result<Expr, ExpressionError> {
+        self.check_depth(depth)?;
         match self.peek().kind {
             TokenKind::Plus => {
                 self.advance();
-                let expr = self.parse_unary()?;
+                let expr = self.parse_unary(depth + 1)?;
                 Ok(Expr::Unary {
                     op: UnaryOp::Plus,
                     expr: Box::new(expr),
@@ -612,17 +634,18 @@ impl Parser {
             }
             TokenKind::Minus => {
                 self.advance();
-                let expr = self.parse_unary()?;
+                let expr = self.parse_unary(depth + 1)?;
                 Ok(Expr::Unary {
                     op: UnaryOp::Minus,
                     expr: Box::new(expr),
                 })
             }
-            _ => self.parse_primary(),
+            _ => self.parse_primary(depth),
         }
     }
 
-    fn parse_primary(&mut self) -> Result<Expr, ExpressionError> {
+    fn parse_primary(&mut self, depth: usize) -> Result<Expr, ExpressionError> {
+        self.check_depth(depth)?;
         let tok = self.advance().clone();
         match tok.kind {
             TokenKind::Number(value) => Ok(Expr::Number(value)),
@@ -632,7 +655,7 @@ impl Parser {
                     let mut args = Vec::new();
                     if !matches!(self.peek().kind, TokenKind::RParen) {
                         loop {
-                            args.push(self.parse_additive()?);
+                            args.push(self.parse_additive(depth + 1)?);
                             match self.peek().kind {
                                 TokenKind::Comma => {
                                     self.advance();
@@ -657,7 +680,7 @@ impl Parser {
                 }
             }
             TokenKind::LParen => {
-                let inner = self.parse_additive()?;
+                let inner = self.parse_additive(depth + 1)?;
                 if !matches!(self.peek().kind, TokenKind::RParen) {
                     return Err(ExpressionError::Syntax {
                         position: self.peek().position,
@@ -678,7 +701,7 @@ impl Parser {
 fn parse_ast(input: &str) -> Result<Expr, ExpressionError> {
     let tokens = tokenize(input)?;
     let mut parser = Parser { tokens, cursor: 0 };
-    let expr = parser.parse_additive()?;
+    let expr = parser.parse_additive(0)?;
     if !matches!(parser.peek().kind, TokenKind::Eof) {
         return Err(ExpressionError::Syntax {
             position: parser.peek().position,
@@ -718,6 +741,20 @@ fn check_finite(value: f64) -> Result<f64, ExpressionError> {
 }
 
 fn eval_ast(expr: &Expr, vars: &BTreeMap<String, f64>) -> Result<f64, ExpressionError> {
+    eval_ast_depth(expr, vars, 0)
+}
+
+fn eval_ast_depth(
+    expr: &Expr,
+    vars: &BTreeMap<String, f64>,
+    depth: usize,
+) -> Result<f64, ExpressionError> {
+    if depth > MAX_EXPR_DEPTH {
+        return Err(ExpressionError::Syntax {
+            position: 0,
+            reason: format!("expression evaluation depth exceeds limit ({MAX_EXPR_DEPTH})"),
+        });
+    }
     match expr {
         Expr::Number(value) | Expr::Constant(value) => check_finite(*value),
         Expr::Ident(name) => match vars.get(name) {
@@ -725,15 +762,15 @@ fn eval_ast(expr: &Expr, vars: &BTreeMap<String, f64>) -> Result<f64, Expression
             None => Err(ExpressionError::UnknownIdentifier { name: name.clone() }),
         },
         Expr::Unary { op, expr } => {
-            let value = eval_ast(expr, vars)?;
+            let value = eval_ast_depth(expr, vars, depth + 1)?;
             match op {
                 UnaryOp::Plus => check_finite(value),
                 UnaryOp::Minus => check_finite(-value),
             }
         }
         Expr::Binary { op, left, right } => {
-            let lhs = eval_ast(left, vars)?;
-            let rhs = eval_ast(right, vars)?;
+            let lhs = eval_ast_depth(left, vars, depth + 1)?;
+            let rhs = eval_ast_depth(right, vars, depth + 1)?;
             match op {
                 BinaryOp::Add => check_finite(lhs + rhs),
                 BinaryOp::Sub => check_finite(lhs - rhs),
@@ -747,7 +784,7 @@ fn eval_ast(expr: &Expr, vars: &BTreeMap<String, f64>) -> Result<f64, Expression
                 }
             }
         }
-        Expr::Call { name, args } => eval_function(name, args, vars),
+        Expr::Call { name, args } => eval_function(name, args, vars, depth + 1),
     }
 }
 
@@ -755,6 +792,7 @@ fn eval_function(
     name: &str,
     args: &[Expr],
     vars: &BTreeMap<String, f64>,
+    depth: usize,
 ) -> Result<f64, ExpressionError> {
     let expected = match name {
         "abs" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "floor" | "ceil"
@@ -777,7 +815,7 @@ fn eval_function(
 
     let result = match expected {
         1 => {
-            let x = eval_ast(&args[0], vars)?;
+            let x = eval_ast_depth(&args[0], vars, depth)?;
             match name {
                 "abs" => x.abs(),
                 "sqrt" => x.sqrt(),
@@ -796,8 +834,8 @@ fn eval_function(
             }
         }
         2 => {
-            let a = eval_ast(&args[0], vars)?;
-            let b = eval_ast(&args[1], vars)?;
+            let a = eval_ast_depth(&args[0], vars, depth)?;
+            let b = eval_ast_depth(&args[1], vars, depth)?;
             match name {
                 "min" => a.min(b),
                 "max" => a.max(b),
@@ -810,4 +848,44 @@ fn eval_function(
     };
 
     check_finite(result)
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+
+    #[test]
+    fn deeply_nested_expressions_are_rejected_without_stack_overflow() {
+        let deep_parens = format!("{}1{}", "(".repeat(256), ")".repeat(256));
+        let err = parse_ast(&deep_parens).expect_err("deep parens must be rejected");
+        assert!(matches!(err, ExpressionError::Syntax { .. }), "{err}");
+
+        let deep_unary = format!("{}1", "-".repeat(256));
+        let err = parse_ast(&deep_unary).expect_err("deep unary must be rejected");
+        assert!(matches!(err, ExpressionError::Syntax { .. }), "{err}");
+
+        let deep_calls = format!("{}1{}", "abs(".repeat(256), ")".repeat(256));
+        let err = parse_ast(&deep_calls).expect_err("deep calls must be rejected");
+        assert!(matches!(err, ExpressionError::Syntax { .. }), "{err}");
+
+        let deep_chain = (0..256).map(|_| "1").collect::<Vec<_>>().join("+");
+        let err = parse_ast(&deep_chain).expect_err("deep binary chain must be rejected");
+        assert!(matches!(err, ExpressionError::Syntax { .. }), "{err}");
+
+        // Direct eval_ast depth guard rejects artificially constructed deep ASTs.
+        let mut ast = Expr::Number(1.0);
+        for _ in 0..(MAX_EXPR_DEPTH + 4) {
+            ast = Expr::Unary {
+                op: UnaryOp::Plus,
+                expr: Box::new(ast),
+            };
+        }
+        let err = eval_ast(&ast, &BTreeMap::new()).expect_err("deep AST eval must fail");
+        assert!(matches!(err, ExpressionError::Syntax { .. }), "{err}");
+
+        // Valid moderate nesting continues to evaluate normally.
+        let ok = format!("{}42{}", "(".repeat(32), ")".repeat(32));
+        let parsed = parse_ast(&ok).expect("moderate nesting succeeds");
+        assert_eq!(eval_ast(&parsed, &BTreeMap::new()).expect("eval"), 42.0);
+    }
 }

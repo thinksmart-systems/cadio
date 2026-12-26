@@ -593,7 +593,7 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
                 }) {
                     Ok(adapter) => adapter,
                     Err(error) => {
-                        eprintln!("cadio-gpu: no adapter available: {error}");
+                        tracing::warn!(target: "cadio::gpu", %error, "no adapter available");
                         return None;
                     }
                 };
@@ -606,18 +606,19 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
             base_limits.max_buffer_size = adapter_limits.max_buffer_size;
             base_limits.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d;
 
-            let request_device = |features: wgpu::Features,
-                                  required_limits: wgpu::Limits,
-                                  experimental_features: wgpu::ExperimentalFeatures| {
-                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                    label: Some("cadio"),
-                    required_features: features,
-                    required_limits,
-                    memory_hints: wgpu::MemoryHints::Performance,
-                    trace: wgpu::Trace::Off,
-                    experimental_features,
-                }))
-            };
+            let request_device =
+                |features: wgpu::Features,
+                 required_limits: wgpu::Limits,
+                 experimental_features: wgpu::ExperimentalFeatures| {
+                    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                        label: Some("cadio"),
+                        required_features: features,
+                        required_limits,
+                        memory_hints: wgpu::MemoryHints::Performance,
+                        trace: wgpu::Trace::Off,
+                        experimental_features,
+                    }))
+                };
 
             let supports_ray_query = adapter
                 .features()
@@ -630,17 +631,18 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
                 rt_limits.max_acceleration_structures_per_shader_stage =
                     adapter_limits.max_acceleration_structures_per_shader_stage;
                 // SAFETY: hardware ray-query support was verified on the adapter above.
-                let request = request_device(
-                    wgpu::Features::EXPERIMENTAL_RAY_QUERY,
-                    rt_limits,
-                    unsafe { wgpu::ExperimentalFeatures::enabled() },
-                );
+                let request =
+                    request_device(wgpu::Features::EXPERIMENTAL_RAY_QUERY, rt_limits, unsafe {
+                        wgpu::ExperimentalFeatures::enabled()
+                    });
                 match request {
                     Ok(pair) => Ok(pair),
                     Err(error) => {
-                        eprintln!(
-                            "cadio-gpu: hardware ray query device request failed on {:?}, falling back to software BVH: {error}",
-                            adapter.get_info()
+                        tracing::warn!(
+                            target: "cadio::gpu",
+                            adapter = ?adapter.get_info(),
+                            %error,
+                            "hardware ray query device request failed, falling back to software BVH"
                         );
                         request_device(
                             wgpu::Features::empty(),
@@ -659,16 +661,18 @@ fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
             let (device, queue) = match device_result {
                 Ok(pair) => pair,
                 Err(error) => {
-                    eprintln!(
-                        "cadio-gpu: device request failed on {:?}: {error}",
-                        adapter.get_info()
+                    tracing::warn!(
+                        target: "cadio::gpu",
+                        adapter = ?adapter.get_info(),
+                        %error,
+                        "device request failed"
                     );
                     return None;
                 }
             };
             // A validation error is a bug, not a warning: say so rather than drawing nothing.
             device.on_uncaptured_error(std::sync::Arc::new(|error| {
-                eprintln!("cadio-gpu: {error}");
+                tracing::error!(target: "cadio::gpu", %error, "uncaptured GPU error");
             }));
             Some((device, queue))
         })

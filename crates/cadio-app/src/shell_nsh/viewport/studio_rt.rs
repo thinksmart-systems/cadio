@@ -7,7 +7,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -47,7 +47,13 @@ const RAPID_ORBIT_WINDOW: Duration = Duration::from_millis(250);
 const RAPID_ORBIT_AUTO_SETTLE_MS: u64 = 180;
 
 pub(super) fn trace_rt_enabled() -> bool {
-    std::env::var_os("CADIO_RT_TRACE").is_some()
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("CADIO_RT_TRACE").is_some())
+}
+
+fn rt_full_res_enabled() -> bool {
+    static FULL_RES: OnceLock<bool> = OnceLock::new();
+    *FULL_RES.get_or_init(|| std::env::var("CADIO_RT_FULL_RES").as_deref() == Ok("1"))
 }
 
 fn interactive_raster_forced() -> bool {
@@ -720,16 +726,21 @@ impl StudioRtViewport {
 
         // Never queue multiple heavy RT batches concurrently: re-present the latest completed image
         // while the active GPU batch finishes, then let `on_gpu_done` wake the next batch immediately.
-        if !paint_changed
-            && !resized
-            && !needs_scene
-            && self.in_flight.load(Ordering::Acquire)
-            && self
+        if !paint_changed && !resized && !needs_scene && self.in_flight.load(Ordering::Acquire) {
+            if self
                 .in_flight_since
                 .is_some_and(|t| t.elapsed() < IN_FLIGHT_WATCHDOG)
-        {
-            tracer.encode_present(frame.encoder(), target, format);
-            return true;
+            {
+                tracer.encode_present(frame.encoder(), target, format);
+                return true;
+            }
+            // Watchdog expired: advance `active_gen` so the late `on_gpu_done` callback from the
+            // stalled batch cannot clear `in_flight` for the replacement submission.
+            retire_in_flight_generation(
+                &self.active_gen,
+                &self.in_flight,
+                &mut self.in_flight_since,
+            );
         }
 
         tracer.resize(width, height);
@@ -777,13 +788,19 @@ impl StudioRtViewport {
 
         let backend = tracer.backend_name();
         if let Some(t0) = t_frame {
-            eprintln!(
-                "CADIO_RT_TRACE submit {}x{} (phys {}x{}) backend={backend} spp={sample_count}/{MAX_PROGRESSIVE_RT_SPP} batch={batch_spp} scene={scene_ms:.1}ms encode={:.1}ms",
+            tracing::debug!(
+                target: "cadio::studio_rt",
                 width,
                 height,
                 phys_w,
                 phys_h,
-                t0.elapsed().as_secs_f64() * 1000.0
+                backend,
+                spp = sample_count,
+                target_spp = MAX_PROGRESSIVE_RT_SPP,
+                batch = batch_spp,
+                scene_ms,
+                encode_ms = t0.elapsed().as_secs_f64() * 1000.0,
+                "CADIO_RT_TRACE submit"
             );
         }
 
@@ -802,10 +819,13 @@ impl StudioRtViewport {
                 let elapsed_us =
                     u64::try_from(submitted_at.elapsed().as_micros()).unwrap_or(u64::MAX);
                 if trace_rt {
-                    eprintln!(
-                        "CADIO_RT_TRACE done spp={sample_count} batch={batch_spp} gpu={:.1}ms ({:.1}ms/spp)",
-                        elapsed_us as f64 / 1000.0,
-                        (elapsed_us as f64 / 1000.0) / f64::from(batch_spp.max(1)),
+                    tracing::debug!(
+                        target: "cadio::studio_rt",
+                        spp = sample_count,
+                        batch = batch_spp,
+                        gpu_ms = elapsed_us as f64 / 1000.0,
+                        ms_per_spp = (elapsed_us as f64 / 1000.0) / f64::from(batch_spp.max(1)),
+                        "CADIO_RT_TRACE done"
                     );
                 }
                 if active_gen.load(Ordering::Acquire) == generation {
@@ -818,6 +838,21 @@ impl StudioRtViewport {
         }
         true
     }
+
+    #[cfg(test)]
+    fn retire_in_flight_generation(&mut self) {
+        retire_in_flight_generation(&self.active_gen, &self.in_flight, &mut self.in_flight_since);
+    }
+}
+
+fn retire_in_flight_generation(
+    active_gen: &AtomicU64,
+    in_flight: &AtomicBool,
+    in_flight_since: &mut Option<Instant>,
+) {
+    active_gen.fetch_add(1, Ordering::AcqRel);
+    in_flight.store(false, Ordering::Release);
+    *in_flight_since = None;
 }
 
 /// Compute internal progressive Studio RT dimensions for a physical viewport `(width, height)`
@@ -832,10 +867,7 @@ pub(super) fn interactive_rt_dimensions(
 ) -> (u32, u32) {
     let w = width.max(1);
     let h = height.max(1);
-    if !scale.is_finite()
-        || scale <= 1.05
-        || std::env::var("CADIO_RT_FULL_RES").as_deref() == Ok("1")
-    {
+    if !scale.is_finite() || scale <= 1.05 || rt_full_res_enabled() {
         return (w, h);
     }
     let max_pixels = if hw_ray_query {
@@ -1009,6 +1041,32 @@ mod tests {
         assert!(!section_plane_active([0.0; 4]));
         assert!(!section_plane_active([0.0, 0.0, 0.0, 5.0]));
         assert!(section_plane_active([0.0, 0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn watchdog_retirement_advances_active_gen_so_stale_gpu_done_cannot_clear_in_flight() {
+        let mut ctrl = StudioRtViewport::new();
+        let batch1_gen = ctrl.active_gen.load(Ordering::Acquire);
+        ctrl.in_flight.store(true, Ordering::Release);
+        ctrl.in_flight_since =
+            Some(Instant::now() - IN_FLIGHT_WATCHDOG - Duration::from_millis(50));
+
+        // Watchdog retires batch 1 before batch 2 is submitted.
+        ctrl.retire_in_flight_generation();
+        let batch2_gen = ctrl.active_gen.load(Ordering::Acquire);
+        assert!(batch2_gen > batch1_gen);
+        assert!(!ctrl.in_flight.load(Ordering::Acquire));
+        assert!(ctrl.in_flight_since.is_none());
+
+        // Batch 2 marks in_flight=true; late batch 1 completion check must NOT clear it.
+        ctrl.in_flight.store(true, Ordering::Release);
+        if ctrl.active_gen.load(Ordering::Acquire) == batch1_gen {
+            ctrl.in_flight.store(false, Ordering::Release);
+        }
+        assert!(
+            ctrl.in_flight.load(Ordering::Acquire),
+            "stale batch1 callback must not clear batch2 in_flight flag"
+        );
     }
 
     #[test]

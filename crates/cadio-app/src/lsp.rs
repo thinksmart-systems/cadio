@@ -14,12 +14,17 @@ use cadio_design::{Context, DslTokenKind, Outcome, eval_rust_dsl, tokenize_rust_
 use cadio_model::{Body, Tolerance, Unit};
 use serde_json::{Value, json};
 
+/// Maximum `Content-Length` payload accepted by `cadio lsp` (16 MiB).
+pub const MAX_LSP_CONTENT_LENGTH: usize = 16 * 1024 * 1024;
+const MAX_LSP_HEADER_LINES: usize = 128;
+
 /// Read a single `Content-Length`-framed JSON-RPC message from `reader`.
 ///
 /// Returns `Ok(None)` on clean EOF before any header bytes are read.
 pub fn read_lsp_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
     let mut content_length: Option<usize> = None;
     let mut saw_header = false;
+    let mut header_lines = 0usize;
     let mut header_line = String::new();
 
     loop {
@@ -35,6 +40,13 @@ pub fn read_lsp_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>>
             ));
         }
         saw_header = true;
+        header_lines += 1;
+        if header_lines > MAX_LSP_HEADER_LINES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too many LSP header lines",
+            ));
+        }
         let trimmed = header_line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
@@ -55,6 +67,12 @@ pub fn read_lsp_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>>
     let len = content_length.ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "missing Content-Length header")
     })?;
+    if len > MAX_LSP_CONTENT_LENGTH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("LSP Content-Length {len} exceeds maximum {MAX_LSP_CONTENT_LENGTH} bytes"),
+        ));
+    }
     let mut body = vec![0u8; len];
     reader.read_exact(&mut body)?;
     let msg = serde_json::from_slice::<Value>(&body).map_err(|err| {
@@ -240,7 +258,10 @@ pub fn serve<R: BufRead, W: Write>(mut input: R, mut output: W) -> io::Result<i3
 /// CLI entry point for `cadio lsp`.
 pub fn run(args: Vec<String>) -> ! {
     if let Some(unexpected) = args.first() {
-        eprintln!("usage: cadio lsp (unexpected option `{unexpected}`)");
+        let _ = writeln!(
+            io::stderr(),
+            "usage: cadio lsp (unexpected option `{unexpected}`)"
+        );
         std::process::exit(2);
     }
     let stdin = io::stdin();
@@ -248,7 +269,7 @@ pub fn run(args: Vec<String>) -> ! {
     match serve(stdin.lock(), stdout.lock()) {
         Ok(code) => std::process::exit(code),
         Err(err) => {
-            eprintln!("cadio lsp error: {err}");
+            let _ = writeln!(io::stderr(), "cadio lsp error: {err}");
             std::process::exit(1);
         }
     }
@@ -1054,3 +1075,23 @@ const EXTRA_HOVER_DOCS: &[(&str, &str)] = &[
         "`Rule::Clearance { with, least }`: checks minimum separation distance from another part.",
     ),
 ];
+
+#[cfg(test)]
+mod framing_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_lsp_message_rejects_oversized_content_length_before_allocating() {
+        let oversized = format!("Content-Length: {}\r\n\r\n{{}}", MAX_LSP_CONTENT_LENGTH + 1);
+        let mut cursor = Cursor::new(oversized.into_bytes());
+        let err = read_lsp_message(&mut cursor).expect_err("oversized Content-Length must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("exceeds maximum"), "{err}");
+
+        let giant = b"Content-Length: 99999999999999\r\n\r\n";
+        let mut cursor = Cursor::new(giant.as_slice());
+        let err = read_lsp_message(&mut cursor).expect_err("giant Content-Length must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+}

@@ -1,0 +1,48 @@
+# Dependency license, source, and security policy for `tools/cadio-installer`.
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+all-features = false
+no-default-features = false
+
+[advisories]
+ignore = [
+    # `cadio-installer` compiles `zip = 6` with `default-features = false` (no `aes-crypto` or
+    # `legacy-zip`), never calls `ZipArchive::extract()` or `by_name_decrypt()`, explicitly rejects
+    # symlink entries via `by_index_raw`, and unpacks SHA-256 + codesign/spctl verified archives
+    # using `/usr/bin/ditto`. Track upgrading `zip >= 9.0.5` in a dedicated lockfile refresh PR.
+    { id = "RUSTSEC-2026-0367", reason = "cadio-installer never calls ZipArchive::extract(); uses by_index_raw validation + ditto on SHA-256 verified archive" },
+    { id = "RUSTSEC-2026-0368", reason = "cadio-installer never calls ZipArchive::extract() and explicitly rejects symlink entries before ditto" },
+    { id = "RUSTSEC-2026-0369", reason = "cadio-installer never calls ZipArchive::extract() and explicitly rejects symlink entries before ditto" },
+    { id = "RUSTSEC-2026-0429", reason = "cadio-installer never calls ZipArchive::extract() and explicitly rejects symlink entries before ditto" },
+    { id = "RUSTSEC-2026-0545", reason = "zip compiled with default-features = false (no aes-crypto) and never calls by_name_decrypt()" },
+    { id = "RUSTSEC-2026-0547", reason = "zip compiled with default-features = false (no legacy-zip)" },
+    { id = "RUSTSEC-2026-0548", reason = "cadio-installer verifies archive SHA-256 and bundle codesign/spctl; upgrade zip >=9.0.5 in dedicated lockfile update" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

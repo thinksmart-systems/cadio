@@ -7,6 +7,7 @@ note: >-
   streams (such as JSONL IPC or MCP stdio). Binary entrypoints (`src/main.rs`,
   `src/bin/**`) and test code are excluded.
 ignores:
+  - "**/build.rs"
   - "**/src/main.rs"
   - "**/src/bin/**"
   - "**/tests/**"
