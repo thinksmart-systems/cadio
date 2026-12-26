@@ -210,10 +210,7 @@ pub(super) fn mount(registry: AgentRegistry, directory: Option<PathBuf>, changed
         }
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
-        if let Ok(mut q) = dispatch_pending.lock() {
-            q.retain(|flag| !flag.load(Ordering::Relaxed));
-            q.push_back(Arc::clone(&cancelled));
-        }
+        let _tracking = PendingCancelRegistration::register(&dispatch_pending, &cancelled);
         if dispatch_tx
             .send_blocking(PendingUiRequest {
                 request: req,
@@ -303,4 +300,50 @@ pub(super) fn mount(registry: AgentRegistry, directory: Option<PathBuf>, changed
             }
         }
     });
+}
+
+struct PendingCancelRegistration<'a> {
+    queue: &'a Mutex<VecDeque<Arc<AtomicBool>>>,
+    flag: Arc<AtomicBool>,
+}
+
+impl<'a> PendingCancelRegistration<'a> {
+    fn register(queue: &'a Mutex<VecDeque<Arc<AtomicBool>>>, flag: &Arc<AtomicBool>) -> Self {
+        if let Ok(mut q) = queue.lock() {
+            q.retain(|entry| !entry.load(Ordering::Relaxed));
+            q.push_back(Arc::clone(flag));
+        }
+        Self {
+            queue,
+            flag: Arc::clone(flag),
+        }
+    }
+}
+
+impl Drop for PendingCancelRegistration<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.retain(|entry| !Arc::ptr_eq(entry, &self.flag) && !entry.load(Ordering::Relaxed));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_cancel_registration_removes_completed_entries_on_drop() {
+        let queue = Mutex::new(VecDeque::new());
+        for _ in 0..8 {
+            let flag = Arc::new(AtomicBool::new(false));
+            let reg = PendingCancelRegistration::register(&queue, &flag);
+            assert_eq!(queue.lock().expect("lock").len(), 1);
+            drop(reg);
+            assert!(
+                queue.lock().expect("lock").is_empty(),
+                "completed IPC request must not accumulate in pending_cancel"
+            );
+        }
+    }
 }
