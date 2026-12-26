@@ -472,3 +472,179 @@ fn routing_fitting_on_sketch3d_honors_tangent_out_override_without_tangent_in() 
         "tangent_out=[0,1,0] should extend along +Y (got max_y={yy}, max_z={yz})"
     );
 }
+
+#[test]
+fn observe_routing_bom_uses_snapshotted_centerline_after_sketch3d_edits_and_replay() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let mut session = Session::new();
+
+    // 1. Create a 100 mm straight Sketch3D centerline.
+    let sk = call(
+        &registry,
+        &mut session,
+        "doc.create_sketch_3d",
+        json!({ "name": "evolving_run" }),
+    );
+    let sk_id = sk["id"].as_str().unwrap().to_owned();
+    call(
+        &registry,
+        &mut session,
+        "sketch3d.add_line",
+        json!({ "id": sk_id, "start": [0.0, 0.0, 0.0], "end": [100.0, 0.0, 0.0] }),
+    );
+
+    // 2. Build a 100 mm pipe route (with steel density 7.85 g/cm3) and 100 mm wire harness on sk1.
+    let p1 = call(
+        &registry,
+        &mut session,
+        "doc.create_pipe_route",
+        json!({
+            "sketch_3d": sk_id,
+            "spec": {
+                "outer_diameter_mm": 20.0,
+                "wall_thickness_mm": 2.0,
+                "min_bend_radius_mm": 25.0,
+                "material_density_g_cm3": 7.85
+            }
+        }),
+    );
+    let p1_id = p1["id"].as_str().unwrap().to_owned();
+    let p1_expected_mass = p1["mass_kg"].as_f64().unwrap();
+
+    // Build a second Sketch3D offset in Y for a non-clashing harness.
+    let hsk = call(
+        &registry,
+        &mut session,
+        "doc.create_sketch_3d",
+        json!({ "name": "evolving_harness" }),
+    );
+    let hsk_id = hsk["id"].as_str().unwrap().to_owned();
+    call(
+        &registry,
+        &mut session,
+        "sketch3d.add_line",
+        json!({ "id": hsk_id, "start": [0.0, 80.0, 0.0], "end": [100.0, 80.0, 0.0] }),
+    );
+    let h1 = call(
+        &registry,
+        &mut session,
+        "doc.create_wire_harness",
+        json!({
+            "sketch_3d": hsk_id,
+            "spec": {
+                "wires": [{ "id": "W1", "outer_diameter_mm": 4.0, "strip_allowance_mm": 10.0 }],
+                "jacket_thickness_mm": 1.0,
+                "min_bend_radius_mm": 20.0
+            }
+        }),
+    );
+    let h1_id = h1["id"].as_str().unwrap().to_owned();
+
+    // 3. Extend BOTH sketches by another 100 mm AFTER creating p1 and h1 (live sketches are now 200 mm!).
+    call(
+        &registry,
+        &mut session,
+        "sketch3d.add_line",
+        json!({ "id": sk_id, "start": [100.0, 0.0, 0.0], "end": [200.0, 0.0, 0.0] }),
+    );
+    call(
+        &registry,
+        &mut session,
+        "sketch3d.add_line",
+        json!({ "id": hsk_id, "start": [100.0, 80.0, 0.0], "end": [200.0, 80.0, 0.0] }),
+    );
+
+    // 4. observe.routing_bom MUST still report 100 mm for p1 and h1 (matching their built 100 mm solids!).
+    let bom_after_edit = call(&registry, &mut session, "observe.routing_bom", json!({}));
+    assert_eq!(bom_after_edit["passed"], json!(true));
+    assert!(
+        (bom_after_edit["total_pipe_length_mm"].as_f64().unwrap() - 100.0).abs() <= 1e-4,
+        "pipe BOM drifted after sketch edit: {bom_after_edit}"
+    );
+    assert_eq!(bom_after_edit["pipes"][0]["route_id"], json!(p1_id));
+    assert!(
+        (bom_after_edit["pipes"][0]["total_length_mm"]
+            .as_f64()
+            .unwrap()
+            - 100.0)
+            .abs()
+            <= 1e-4
+    );
+    assert!(
+        (bom_after_edit["pipes"][0]["mass_kg"].as_f64().unwrap() - p1_expected_mass).abs() <= 1e-6
+    );
+    assert_eq!(bom_after_edit["harnesses"][0]["harness_id"], json!(h1_id));
+    assert!(
+        (bom_after_edit["harnesses"][0]["centerline_length_mm"]
+            .as_f64()
+            .unwrap()
+            - 100.0)
+            .abs()
+            <= 1e-4,
+        "harness BOM drifted after sketch edit: {bom_after_edit}"
+    );
+
+    // 5. Save and replay into a fresh Session: p1 and h1 must STILL report 100 mm after replay!
+    let saved_text = program::save(&session).to_text();
+    let parsed = Document::parse(&saved_text).expect("parse .cadio document");
+    let mut replayed =
+        program::replay(&registry, &parsed).expect("replay edited-sketch routing document");
+    let bom_replayed = call(&registry, &mut replayed, "observe.routing_bom", json!({}));
+    assert_eq!(bom_replayed["passed"], json!(true));
+    assert!(
+        (bom_replayed["pipes"][0]["total_length_mm"]
+            .as_f64()
+            .unwrap()
+            - 100.0)
+            .abs()
+            <= 1e-4,
+        "pipe BOM drifted after replay: {bom_replayed}"
+    );
+    assert!(
+        (bom_replayed["harnesses"][0]["centerline_length_mm"]
+            .as_f64()
+            .unwrap()
+            - 100.0)
+            .abs()
+            <= 1e-4,
+        "harness BOM drifted after replay: {bom_replayed}"
+    );
+
+    // 6. Create a second pipe p2 on the now-200 mm sketch, verify p1=100 mm & p2=200 mm, then undo p2.
+    let p2 = call(
+        &registry,
+        &mut session,
+        "doc.create_pipe_route",
+        json!({
+            "sketch_3d": sk_id,
+            "spec": {
+                "outer_diameter_mm": 16.0,
+                "wall_thickness_mm": 2.0,
+                "min_bend_radius_mm": 25.0
+            }
+        }),
+    );
+    let p2_id = p2["id"].as_str().unwrap().to_owned();
+    let bom_both = call(
+        &registry,
+        &mut session,
+        "observe.routing_bom",
+        json!({ "route_ids": [p1_id, p2_id] }),
+    );
+    assert_eq!(bom_both["pipes"].as_array().unwrap().len(), 2);
+    assert!((bom_both["pipes"][0]["total_length_mm"].as_f64().unwrap() - 100.0).abs() <= 1e-4);
+    assert!((bom_both["pipes"][1]["total_length_mm"].as_f64().unwrap() - 200.0).abs() <= 1e-4);
+
+    let undone = call(&registry, &mut session, "doc.undo", json!({}));
+    assert_eq!(undone["changed"], json!(true));
+    let bom_after_undo = call(&registry, &mut session, "observe.routing_bom", json!({}));
+    assert_eq!(bom_after_undo["pipes"].as_array().unwrap().len(), 1);
+    assert!(
+        (bom_after_undo["pipes"][0]["total_length_mm"]
+            .as_f64()
+            .unwrap()
+            - 100.0)
+            .abs()
+            <= 1e-4
+    );
+}

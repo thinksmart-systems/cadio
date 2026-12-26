@@ -313,12 +313,13 @@ impl Session {
             .document
             .sketches_3d
             .get(&sketch_id)
-            .ok_or_else(|| format!("unknown 3D sketch `{sketch_id}`"))?;
+            .ok_or_else(|| format!("unknown 3D sketch `{sketch_id}`"))?
+            .clone();
         let preview_id = self
             .expected_id
             .clone()
             .unwrap_or_else(|| format!("f{}", self.document.next_feature));
-        let res = build_pipe_route(&preview_id, sketch, &params.spec, Tolerance::default())
+        let res = build_pipe_route(&preview_id, &sketch, &params.spec, Tolerance::default())
             .map_err(|e| e.to_string())?;
 
         self.checkpoint();
@@ -333,7 +334,7 @@ impl Session {
         self.push_world_solid_feature(
             id.clone(),
             name,
-            Recipe::new(CREATE_PIPE_ROUTE, params_value),
+            Recipe::new(CREATE_PIPE_ROUTE, params_value).with_routing_sketch(sketch),
             res.body,
         );
         self.invalidate_caches();
@@ -365,12 +366,13 @@ impl Session {
             .document
             .sketches_3d
             .get(&sketch_id)
-            .ok_or_else(|| format!("unknown 3D sketch `{sketch_id}`"))?;
+            .ok_or_else(|| format!("unknown 3D sketch `{sketch_id}`"))?
+            .clone();
         let preview_id = self
             .expected_id
             .clone()
             .unwrap_or_else(|| format!("f{}", self.document.next_feature));
-        let res = build_wire_harness(&preview_id, sketch, &params.spec, Tolerance::default())
+        let res = build_wire_harness(&preview_id, &sketch, &params.spec, Tolerance::default())
             .map_err(|e| e.to_string())?;
 
         self.checkpoint();
@@ -385,7 +387,7 @@ impl Session {
         self.push_world_solid_feature(
             id.clone(),
             name,
-            Recipe::new(CREATE_WIRE_HARNESS, params_value),
+            Recipe::new(CREATE_WIRE_HARNESS, params_value).with_routing_sketch(sketch),
             res.body,
         );
         self.invalidate_caches();
@@ -503,9 +505,21 @@ impl Session {
             }
         }
 
-        let mut pipe_storage: Vec<(String, String, CreatePipeRouteParams, Body)> = Vec::new();
+        let mut pipe_storage: Vec<(
+            String,
+            String,
+            CreatePipeRouteParams,
+            Body,
+            Arc<cadio_model::Sketch3D>,
+        )> = Vec::new();
         let mut fitting_storage: Vec<(String, AddRoutingFittingParams, Body)> = Vec::new();
-        let mut harness_storage: Vec<(String, String, CreateWireHarnessParams, Body)> = Vec::new();
+        let mut harness_storage: Vec<(
+            String,
+            String,
+            CreateWireHarnessParams,
+            Body,
+            Arc<cadio_model::Sketch3D>,
+        )> = Vec::new();
         let mut routing_ids: BTreeSet<String> = BTreeSet::new();
 
         for feat in &self.document.features {
@@ -534,14 +548,40 @@ impl Session {
                 CREATE_PIPE_ROUTE => {
                     let p: CreatePipeRouteParams =
                         serde_json::from_value(recipe.params.clone()).map_err(|e| e.to_string())?;
-                    let sk_id = self.resolve_active_sketch3d_id(&p.sketch_3d)?;
-                    pipe_storage.push((feat.id.clone(), sk_id, p, placed));
+                    let (sk_id, sk) = if let Some(snap) = &recipe.routing_sketch {
+                        (
+                            self.resolve_feature_alias(&p.sketch_3d).to_owned(),
+                            Arc::clone(snap),
+                        )
+                    } else {
+                        let sk_id = self.resolve_active_sketch3d_id(&p.sketch_3d)?;
+                        let sk = self
+                            .document
+                            .sketches_3d
+                            .get(&sk_id)
+                            .ok_or_else(|| format!("unknown 3D sketch `{sk_id}`"))?;
+                        (sk_id, Arc::new(sk.clone()))
+                    };
+                    pipe_storage.push((feat.id.clone(), sk_id, p, placed, sk));
                 }
                 CREATE_WIRE_HARNESS => {
                     let p: CreateWireHarnessParams =
                         serde_json::from_value(recipe.params.clone()).map_err(|e| e.to_string())?;
-                    let sk_id = self.resolve_active_sketch3d_id(&p.sketch_3d)?;
-                    harness_storage.push((feat.id.clone(), sk_id, p, placed));
+                    let (sk_id, sk) = if let Some(snap) = &recipe.routing_sketch {
+                        (
+                            self.resolve_feature_alias(&p.sketch_3d).to_owned(),
+                            Arc::clone(snap),
+                        )
+                    } else {
+                        let sk_id = self.resolve_active_sketch3d_id(&p.sketch_3d)?;
+                        let sk = self
+                            .document
+                            .sketches_3d
+                            .get(&sk_id)
+                            .ok_or_else(|| format!("unknown 3D sketch `{sk_id}`"))?;
+                        (sk_id, Arc::new(sk.clone()))
+                    };
+                    harness_storage.push((feat.id.clone(), sk_id, p, placed, sk));
                 }
                 ADD_ROUTING_FITTING => {
                     let p: AddRoutingFittingParams =
@@ -577,21 +617,16 @@ impl Session {
             }
         }
 
-        let mut pipe_entries = Vec::with_capacity(pipe_storage.len());
-        for (route_id, sk_id, p, body) in &pipe_storage {
-            let sk = self
-                .document
-                .sketches_3d
-                .get(sk_id)
-                .ok_or_else(|| format!("unknown 3D sketch `{sk_id}`"))?;
-            pipe_entries.push(PipeRouteEntry {
+        let pipe_entries: Vec<PipeRouteEntry<'_>> = pipe_storage
+            .iter()
+            .map(|(route_id, sk_id, p, body, sk)| PipeRouteEntry {
                 route_id: route_id.clone(),
                 sketch_3d_id: sk_id.clone(),
-                sketch: sk,
+                sketch: sk.as_ref(),
                 spec: &p.spec,
                 body,
-            });
-        }
+            })
+            .collect();
         let fitting_entries: Vec<FittingEntry<'_>> = fitting_storage
             .iter()
             .map(|(fid, p, body)| FittingEntry {
@@ -600,21 +635,16 @@ impl Session {
                 body,
             })
             .collect();
-        let mut harness_entries = Vec::with_capacity(harness_storage.len());
-        for (hid, sk_id, p, body) in &harness_storage {
-            let sk = self
-                .document
-                .sketches_3d
-                .get(sk_id)
-                .ok_or_else(|| format!("unknown 3D sketch `{sk_id}`"))?;
-            harness_entries.push(HarnessEntry {
+        let harness_entries: Vec<HarnessEntry<'_>> = harness_storage
+            .iter()
+            .map(|(hid, sk_id, p, body, sk)| HarnessEntry {
                 harness_id: hid.clone(),
                 sketch_3d_id: sk_id.clone(),
-                sketch: sk,
+                sketch: sk.as_ref(),
                 spec: &p.spec,
                 body,
-            });
-        }
+            })
+            .collect();
         let obstacle_entries: Vec<ObstacleEntry<'_>> = obstacle_storage
             .iter()
             .map(|(fid, body)| ObstacleEntry {

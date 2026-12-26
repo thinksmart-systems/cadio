@@ -709,33 +709,7 @@ pub struct BomRow {
     pub mass_g: Option<f64>,
 }
 
-/// The command and parameters a feature is rebuilt from.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Recipe {
-    /// Runtime evidence travels with the candidate geometry, including undo
-    /// and dependent rebuilds. The program itself stores only the source path.
-    #[serde(skip)]
-    inputs: std::sync::Arc<[imports::Input]>,
-    pub command: String,
-    pub params: serde_json::Value,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    direct_edits: Vec<m5::DirectEdit>,
-}
-
-impl Recipe {
-    fn is_boolean(&self) -> bool {
-        matches!(self.command.as_str(), cadio_model::commands::BOOLEAN | CUT)
-    }
-
-    pub fn new(command: impl Into<String>, params: serde_json::Value) -> Self {
-        Self {
-            command: command.into(),
-            params,
-            inputs: Default::default(),
-            direct_edits: Vec::new(),
-        }
-    }
-}
+pub use recipes::Recipe;
 
 impl Feature {
     /// How many faces the feature has, when the kernel built it.

@@ -1,5 +1,44 @@
 use super::*;
 
+/// The command and parameters a feature is rebuilt from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recipe {
+    /// Runtime evidence travels with the candidate geometry, including undo
+    /// and dependent rebuilds. The program itself stores only the source path.
+    #[serde(skip)]
+    pub(super) inputs: std::sync::Arc<[imports::Input]>,
+    pub command: String,
+    pub params: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) direct_edits: Vec<m5::DirectEdit>,
+    /// Snapshot of the `Sketch3D` centerline used to construct a routed pipe or wire harness so
+    /// `observe.routing_bom` stays strictly consistent with the built body across later sketch
+    /// edits, undo/redo, and replay.
+    #[serde(skip)]
+    pub(super) routing_sketch: Option<std::sync::Arc<cadio_model::Sketch3D>>,
+}
+
+impl Recipe {
+    pub(super) fn is_boolean(&self) -> bool {
+        matches!(self.command.as_str(), cadio_model::commands::BOOLEAN | CUT)
+    }
+
+    pub fn new(command: impl Into<String>, params: serde_json::Value) -> Self {
+        Self {
+            command: command.into(),
+            params,
+            inputs: Default::default(),
+            direct_edits: Vec::new(),
+            routing_sketch: None,
+        }
+    }
+
+    pub(super) fn with_routing_sketch(mut self, sketch: cadio_model::Sketch3D) -> Self {
+        self.routing_sketch = Some(std::sync::Arc::new(sketch));
+        self
+    }
+}
+
 impl Session {
     /// Build a body from a recipe.
     ///

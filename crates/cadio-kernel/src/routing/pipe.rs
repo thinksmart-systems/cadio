@@ -100,7 +100,7 @@ pub fn check_sketch3d_bend_radii(
     let mut violations = Vec::new();
     for (&seg_id, curve) in spine.entity_ids.iter().zip(&spine.curves) {
         if let Some(r_min) = min_curve_radius(curve)
-            && r_min < min_bend_radius_mm - 1e-6
+            && (r_min <= 0.0 || r_min < min_bend_radius_mm - 1e-6)
         {
             violations.push(BendViolationEntry {
                 route_id: route_id.to_owned(),
@@ -174,7 +174,7 @@ pub fn prepare_routing_spine(
     let mut min_measured: Option<f64> = None;
     for (&seg_id, curve) in lowered.entity_ids.iter().zip(&lowered.curves) {
         if let Some(r_min) = min_curve_radius(curve) {
-            if r_min < min_bend_radius_mm - 1e-6 {
+            if r_min <= 0.0 || r_min < min_bend_radius_mm - 1e-6 {
                 return Err(RoutingError::BendRadiusViolation {
                     route_id: route_id.to_owned(),
                     segment_id: seg_id,
@@ -482,6 +482,26 @@ fn min_nurbs_bend_radius(nurbs: &NurbsCurve) -> Option<f64> {
     knots.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
     if knots.len() < 2 {
         knots = vec![lo, hi];
+    }
+
+    // Check one-sided G1 tangent continuity across every internal knot so degree-1 polylines and
+    // multi-knot C0 NURBS splines with sharp interior kinks report zero bend radius (`Some(0.0)`).
+    for j in 1..knots.len().saturating_sub(1) {
+        let w_left = knots[j] - knots[j - 1];
+        let w_right = knots[j + 1] - knots[j];
+        if w_left <= 1e-12 || w_right <= 1e-12 {
+            continue;
+        }
+        let eps_left = (w_left * 1e-6).min(0.25 * w_left);
+        let eps_right = (w_right * 1e-6).min(0.25 * w_right);
+        let d_left = evaluate_curve_d2(nurbs, knots[j] - eps_left).d1;
+        let d_right = evaluate_curve_d2(nurbs, knots[j] + eps_right).d1;
+        let (Some(t_left), Some(t_right)) = (d_left.normalized(), d_right.normalized()) else {
+            return Some(0.0);
+        };
+        if t_left.dot(t_right) < G1_JOIN_COS_TOL {
+            return Some(0.0);
+        }
     }
 
     let mut max_kappa = 0.0_f64;

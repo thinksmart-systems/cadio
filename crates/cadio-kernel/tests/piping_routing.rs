@@ -730,4 +730,66 @@ fn non_tangent_arc_and_spline_joins_are_refused_while_g1_joins_succeed() {
         ),
         "expected BendRadiusViolation at line-spline kink, got {sp_err:?}"
     );
+
+    // 5. Degree-1 Spline3D with a 90-degree interior kink at an internal knot MUST refuse
+    //    both in build_pipe_route and in check_sketch3d_bend_radii / verify_routing_bom!
+    let mut deg1_kink = Sketch3D::new();
+    let d0 = deg1_kink.add_point(Point3::new(0.0, 0.0, 0.0)).unwrap();
+    let d1 = deg1_kink.add_point(Point3::new(100.0, 0.0, 0.0)).unwrap();
+    let d2 = deg1_kink.add_point(Point3::new(100.0, 100.0, 0.0)).unwrap();
+    let deg1_eid = deg1_kink.add_spline(vec![d0, d1, d2], 1, false).unwrap();
+
+    let deg1_err = build_pipe_route("deg1_kink", &deg1_kink, &pipe_spec, tol)
+        .expect_err("degree-1 spline with 90-degree internal knot kink must be refused");
+    assert!(
+        matches!(
+            deg1_err,
+            RoutingError::BendRadiusViolation {
+                segment_id,
+                measured_radius_mm,
+                ..
+            } if segment_id == deg1_eid && measured_radius_mm == 0.0
+        ),
+        "expected BendRadiusViolation (R=0) for degree-1 spline kink, got {deg1_err:?}"
+    );
+    let deg1_viols =
+        cadio_kernel::routing::check_sketch3d_bend_radii("deg1_kink", &deg1_kink, 25.0, tol)
+            .expect("check_sketch3d_bend_radii on degree-1 kink");
+    assert_eq!(deg1_viols.len(), 1);
+    assert_eq!(deg1_viols[0].segment_id, deg1_eid);
+    assert_eq!(deg1_viols[0].measured_radius_mm, 0.0);
+
+    let deg1_bom = verify_routing_bom(
+        &[PipeRouteEntry {
+            route_id: "deg1_kink".to_owned(),
+            sketch_3d_id: "sk_deg1".to_owned(),
+            sketch: &deg1_kink,
+            spec: &pipe_spec,
+            body: &dummy_body,
+        }],
+        &[],
+        &[],
+        &[],
+        tol,
+    )
+    .expect("verify_routing_bom on degree-1 kink");
+    assert!(!deg1_bom.passed);
+    assert_eq!(deg1_bom.bend_violations.len(), 1);
+    assert_eq!(deg1_bom.pipes[0].min_measured_bend_radius_mm, Some(0.0));
+
+    // 6. Degree-1 collinear Spline3D (no angle change across internal knot) MUST succeed!
+    let mut deg1_straight = Sketch3D::new();
+    let l0 = deg1_straight.add_point(Point3::new(0.0, 0.0, 0.0)).unwrap();
+    let l1 = deg1_straight
+        .add_point(Point3::new(50.0, 0.0, 0.0))
+        .unwrap();
+    let l2 = deg1_straight
+        .add_point(Point3::new(100.0, 0.0, 0.0))
+        .unwrap();
+    deg1_straight
+        .add_spline(vec![l0, l1, l2], 1, false)
+        .unwrap();
+    let straight_res = build_pipe_route("deg1_straight", &deg1_straight, &pipe_spec, tol)
+        .expect("collinear degree-1 spline must build cleanly");
+    assert!((straight_res.spine.total_length_mm - 100.0).abs() <= 1e-4);
 }
