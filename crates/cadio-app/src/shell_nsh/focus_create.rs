@@ -2,7 +2,8 @@
 //! - Collapsed `32×32` `+` trigger button anchored on the mid-left edge (`left: 16px`,
 //!   vertically centered) when nothing is selected, keeping the top-center viewport bar pure;
 //! - Anchored floating Swiss Create popover opening cleanly to the right of `+` (`Sketch`,
-//!   `Box`, `Cylinder`, whisper hairline divider, `Import STEP`);
+//!   `Box`, `Cylinder`, whisper hairline divider, `Import STEP`, plus a quiet collapsible
+//!   `More features ▸` disclosure exposing remaining Pro Create / Modify / Arrange commands);
 //! - Quiet horizontal empty-document starter strip floating above the resting Agent Bar when
 //!   the active document has 0 solid bodies.
 
@@ -67,6 +68,89 @@ fn create_actions(wb: &Workbench) -> Vec<CreateAction> {
             divider_before: true,
         },
     ]
+}
+
+fn more_shape_actions(wb: &Workbench) -> Vec<CreateAction> {
+    let entries: [(&str, &str, &str, Value); 6] = [
+        (
+            "slot",
+            "Slot",
+            "ui.task",
+            json!({"command": "doc.create_slot"}),
+        ),
+        (
+            "revolve",
+            "Revolve",
+            "ui.task",
+            json!({"command": "doc.revolve"}),
+        ),
+        ("sweep", "Sweep", "ui.task", json!({"command": "doc.sweep"})),
+        ("loft", "Loft", "ui.begin_loft", json!({})),
+        (
+            "extrude_to_limit",
+            "Extrude to limit",
+            "ui.task",
+            json!({"command": "doc.extrude_to_limit"}),
+        ),
+        (
+            "datum_plane",
+            "Datum Plane",
+            "ui.task",
+            json!({"command": "doc.create_datum_plane"}),
+        ),
+    ];
+    entries
+        .into_iter()
+        .map(|(key, label, command, params)| CreateAction {
+            key,
+            label,
+            shortcut: "",
+            command,
+            enabled: wb.control_available(command, Some(&params)),
+            params,
+            divider_before: false,
+        })
+        .collect()
+}
+
+fn default_solid_body_id(wb: &Workbench) -> Option<String> {
+    wb.session()
+        .computed_features()
+        .iter()
+        .rev()
+        .find(|f| f.body.is_some() && !f.suppressed)
+        .map(|f| f.id.clone())
+}
+
+fn more_modify_arrange_actions(wb: &Workbench) -> Vec<CreateAction> {
+    let default_body = default_solid_body_id(wb);
+    let cut_hole_params = match &default_body {
+        Some(id) => json!({"command": "doc.cut_hole", "params": {"id": id}}),
+        None => json!({"command": "doc.cut_hole"}),
+    };
+    let occurrence_params = match &default_body {
+        Some(id) => json!({"command": "doc.occurrence", "params": {"definition": id}}),
+        None => json!({"command": "doc.occurrence"}),
+    };
+    let entries: [(&str, &str, &str, Value); 5] = [
+        ("cut_hole", "Cut Hole", "ui.task", cut_hole_params),
+        ("draft", "Draft", "ui.begin_draft", json!({})),
+        ("mirror", "Mirror", "ui.begin_mirror", json!({})),
+        ("pattern", "Pattern", "ui.begin_pattern", json!({})),
+        ("occurrence", "Occurrence", "ui.task", occurrence_params),
+    ];
+    entries
+        .into_iter()
+        .map(|(key, label, command, params)| CreateAction {
+            key,
+            label,
+            shortcut: "",
+            command,
+            enabled: wb.control_available(command, Some(&params)),
+            params,
+            divider_before: false,
+        })
+        .collect()
 }
 
 /// Whether the active document currently contains at least one non-suppressed solid body feature.
@@ -174,7 +258,7 @@ pub(super) fn left_trigger(w: Window) -> View {
     )
 }
 
-fn popover_row(w: Window, action: CreateAction) -> View {
+fn popover_row(w: Window, action: CreateAction, more_open: Signal<bool>, compact: bool) -> View {
     let t = w.colors();
     let name = format!("focus:create:{}", action.key);
     let command = action.command;
@@ -187,6 +271,7 @@ fn popover_row(w: Window, action: CreateAction) -> View {
                 if !enabled {
                     return Err("action unavailable".into());
                 }
+                let _ = more_open.try_set(false);
                 w.workbench_event(|s| {
                     s.focus_create = false;
                     Ok(())
@@ -202,7 +287,7 @@ fn popover_row(w: Window, action: CreateAction) -> View {
         .items_center()
         .justify_between()
         .w_full()
-        .h(px(28.))
+        .h(px(if compact { 25. } else { 28. }))
         .px(px(10.))
         .bg(AdaptiveColor::TRANSPARENT)
         .hover(move |v| {
@@ -227,8 +312,14 @@ fn popover_row(w: Window, action: CreateAction) -> View {
         })
         .child(
             text(action.label)
+                .truncate()
+                .min_w_0()
                 .text_size(px(t.text_caption))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(if compact {
+                    FontWeight::NORMAL
+                } else {
+                    FontWeight::MEDIUM
+                })
                 .text_color(move || {
                     if enabled {
                         crate::theme::nsh::foreground()
@@ -254,11 +345,89 @@ fn popover_row(w: Window, action: CreateAction) -> View {
     )
 }
 
+fn chevron_icon(expanded: bool, color: crate::theme::Rgba) -> View {
+    let markup = if expanded {
+        crate::icons::FocusIcon::ChevronDown.markup(color)
+    } else {
+        crate::icons::CadioIcon::ChevronRight
+            .svg()
+            .replace("currentColor", &crate::theme::rgba_hex(color))
+    };
+    view()
+        .w(px(11.))
+        .h(px(11.))
+        .flex_shrink_0()
+        .pointer_events(PointerEvents::None)
+        .child(
+            svg(nsh_core::element::ImageSrc::svg_markup(&markup))
+                .w_full()
+                .h_full(),
+        )
+}
+
+fn more_toggle_row(w: Window, more_open: Signal<bool>, expanded: bool) -> View {
+    let t = w.colors();
+    let label = "More features";
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        "cadio.focus:create:more_toggle",
+        label,
+        move || {
+            more_open.update(|v| *v = !*v);
+            Ok(())
+        },
+    ));
+    let row = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .h(px(26.))
+        .px(px(10.))
+        .bg(if expanded {
+            crate::theme::nsh::muted()
+        } else {
+            AdaptiveColor::TRANSPARENT
+        })
+        .hover(|v| v.bg(crate::theme::nsh::secondary))
+        .active(|v| v.bg(crate::theme::nsh::pressed))
+        .cursor(Cursor::Pointer)
+        .child(
+            text(label)
+                .text_size(px(t.text_caption))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(crate::theme::nsh::dim),
+        )
+        .child(chevron_icon(expanded, t.muted));
+    named(
+        w,
+        "focus:create:more_toggle".to_owned(),
+        None,
+        None,
+        parts.bind_trigger(row),
+    )
+}
+
+fn popover_section_label(t: crate::theme::Tokens, label: &'static str) -> View {
+    view().px(px(10.)).pt(px(6.)).pb(px(2.)).child(
+        text(label)
+            .text_size(px(t.text_micro))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(crate::theme::nsh::muted_foreground),
+    )
+}
+
 /// Anchored floating Swiss Create popover opening to the right of the mid-left `+` trigger.
 pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
     let state = computed(move || {
         w.changed.get();
         w.read(|s| (s.focus_create_open(), s.dark))
+    });
+    let more_open = signal(false);
+    effect(move || {
+        if !state.get().0 && more_open.get_untracked() {
+            let _ = more_open.try_set(false);
+        }
     });
     let popover = use_popover_parts(
         PopoverPartsConfig::new(
@@ -266,6 +435,9 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
             "Create",
             move || w.read(Workbench::focus_create_open),
             move |next| {
+                if !next {
+                    let _ = more_open.try_set(false);
+                }
                 w.workbench_event(|s| {
                     s.set_focus_create(next);
                     Ok(())
@@ -279,18 +451,31 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
         if !is_open {
             return view().hidden();
         }
+        let expanded = more_open.get();
         let t = w.colors();
-        let popover_w = 180.0_f32;
-        let popover_h = 128.0_f32;
-        let (x, y) = w.read(|s| {
+        let popover_w = if expanded { 196.0_f32 } else { 180.0_f32 };
+        let collapsed_h = 160.0_f32;
+        let expanded_natural_h = 496.0_f32;
+        let (x, y, max_popover_h) = w.read(|s| {
             let vp_h = s.session().view().viewport().height;
+            let avail_h = if vp_h > 32.0 {
+                (vp_h - 16.0).max(120.0)
+            } else {
+                expanded_natural_h
+            };
+            let target_h = if expanded {
+                expanded_natural_h.min(avail_h)
+            } else {
+                collapsed_h.min(avail_h)
+            };
             let min_y = t.app_bar_height + 8.0;
-            let max_y = if vp_h > popover_h + 16.0 {
-                t.app_bar_height + vp_h - popover_h - 8.0
+            let max_y = if vp_h > target_h + 16.0 {
+                t.app_bar_height + vp_h - target_h - 8.0
             } else {
                 min_y
             };
-            s.handles
+            let (px_x, px_y) = s
+                .handles
                 .get("focus:create_trigger")
                 .map(|h| {
                     let right_x = (h.x + h.width + 8.0)
@@ -305,14 +490,23 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
                         min_y
                     };
                     (16.0 + 32.0 + 8.0, fallback_y)
-                })
+                });
+            (px_x, px_y, avail_h)
         });
         let actions = w.read(create_actions);
+        let divider = || {
+            view()
+                .w_full()
+                .h(px(1.))
+                .my(px(3.))
+                .bg(crate::theme::nsh::border)
+        };
         let mut menu = view()
             .absolute()
             .left(px(x))
             .top(px(y))
             .w(px(popover_w))
+            .max_h(px(max_popover_h))
             .py(px(3.))
             .flex()
             .flex_col()
@@ -322,15 +516,31 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
             .border_color(crate::theme::nsh::border);
         for action in actions {
             if action.divider_before {
-                menu = menu.child(
-                    view()
-                        .w_full()
-                        .h(px(1.))
-                        .my(px(3.))
-                        .bg(crate::theme::nsh::border),
-                );
+                menu = menu.child(divider());
             }
-            menu = menu.child(popover_row(w, action));
+            menu = menu.child(popover_row(w, action, more_open, false));
+        }
+        menu = menu
+            .child(divider())
+            .child(more_toggle_row(w, more_open, expanded));
+        if expanded {
+            let shapes = w.read(more_shape_actions);
+            let modify_arrange = w.read(more_modify_arrange_actions);
+            let mut extra = view().flex().flex_col().w_full().pb(px(2.));
+            extra = extra.child(popover_section_label(t, "Shapes"));
+            for action in shapes {
+                extra = extra.child(popover_row(w, action, more_open, true));
+            }
+            extra = extra
+                .child(divider())
+                .child(popover_section_label(t, "Modify & Arrange"));
+            for action in modify_arrange {
+                extra = extra.child(popover_row(w, action, more_open, true));
+            }
+            let scroll_max_h = (max_popover_h - collapsed_h - 8.0).max(96.0);
+            menu = menu
+                .child(divider())
+                .child(scroll().max_h(px(scroll_max_h)).min_h(px(0.)).child(extra));
         }
         let card = popover.bind_content(menu);
         view()

@@ -28,6 +28,9 @@ pub(super) fn compass(w: Window) -> View {
         w.changed.get();
         w.read(|s| s.focus_mode() && s.sketch_open())
     });
+    let display_open = signal(false);
+    let display_popover = super::hud_display::use_display_popover(w, display_open);
+    let body_popover = display_popover.clone();
     view()
         .absolute()
         .left(px(0.))
@@ -38,7 +41,13 @@ pub(super) fn compass(w: Window) -> View {
         .child(dynamic(move || {
             dark.get();
             z_up.get();
-            compass_body(w, focus_mode.get(), hide_compass.get())
+            compass_body(
+                w,
+                focus_mode.get(),
+                hide_compass.get(),
+                display_open,
+                body_popover.clone(),
+            )
         }))
         .child(dynamic(move || {
             if focus_mode.get() {
@@ -63,7 +72,13 @@ fn hud_border(t: crate::theme::Tokens) -> crate::theme::Rgba {
     }
 }
 
-fn compass_body(w: Window, focus_mode: bool, hide_compass: bool) -> View {
+fn compass_body(
+    w: Window,
+    focus_mode: bool,
+    hide_compass: bool,
+    display_open: Signal<bool>,
+    display_popover: nsh_ui_sdk::PopoverParts,
+) -> View {
     let camera = computed(move || {
         w.changed.get();
         w.camera_rev.get();
@@ -562,6 +577,13 @@ fn compass_body(w: Window, focus_mode: bool, hide_compass: bool) -> View {
             );
             bar = bar.child(btn);
         }
+        bar = bar
+            .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
+            .child(super::hud_display::trigger(
+                w,
+                display_open,
+                display_popover.clone(),
+            ));
         bar
     } else {
         let mut bar = view()
@@ -718,18 +740,35 @@ fn compass_body(w: Window, focus_mode: bool, hide_compass: bool) -> View {
     if let Some(compass_pane) = compass_pane {
         overlay = overlay.child(pane(w, "viewport:compass", compass_pane));
     }
+    let top_bar = view()
+        .relative()
+        .flex()
+        .flex_col()
+        .pointer_events(nsh_core::PointerEvents::BoxNone)
+        .child(pane(w, "viewport:views", strip))
+        .child(if focus_mode {
+            super::hud_display::popover_card(w, display_open, display_popover.clone(), compact)
+        } else {
+            view().pointer_events(nsh_core::PointerEvents::None)
+        });
     overlay
+        .child(if focus_mode {
+            super::hud_display::backdrop_overlay(w, display_open, display_popover)
+        } else {
+            view().pointer_events(nsh_core::PointerEvents::None)
+        })
         .child(
             view()
                 .absolute()
                 .top(move || px(if compact.get() { 98. } else { 10. }))
                 .left(px(0.))
                 .right(px(0.))
+                .z_index(25)
                 .flex()
                 .flex_col()
                 .items_center()
                 .pointer_events(nsh_core::PointerEvents::BoxNone)
-                .child(pane(w, "viewport:views", strip))
+                .child(top_bar)
                 .child(super::focus_panels::hud_inspection_popover(w)),
         )
         .child(zoom.bottom(move || px(if compact.get() { 62. } else { 14. })))

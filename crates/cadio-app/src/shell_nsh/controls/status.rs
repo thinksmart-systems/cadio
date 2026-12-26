@@ -143,7 +143,54 @@ pub(super) fn strip(
                         .text_size(px(t.text_caption))
                 };
                 let field = || row().h(px(18.)).px(px(4.)).gap(px(4.));
+                let status_action = |name: &'static str,
+                                     caption: String,
+                                     command: &'static str,
+                                     params: Value,
+                                     tip: String| {
+                    let run_params = params.clone();
+                    let parts = use_button_parts(ButtonPartsConfig::new(
+                        format!("cadio.{name}"),
+                        caption.clone(),
+                        move || w.run(command, run_params.clone()),
+                    ));
+                    named(
+                        w,
+                        name.to_owned(),
+                        Some(command.to_owned()),
+                        Some(params),
+                        parts.bind_trigger(
+                            row()
+                                .h(px(18.))
+                                .px(px(4.))
+                                .gap(px(4.))
+                                .flex_shrink_0()
+                                .rounded(ely_nsh_base::tokens::radius::NONE)
+                                .bg(AdaptiveColor::TRANSPARENT)
+                                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                .active(|v| v.bg(crate::theme::nsh::pressed))
+                                .cursor(Cursor::Pointer)
+                                .tooltip(tooltip_text(t, tip))
+                                .child(label(caption)),
+                        ),
+                    )
+                };
+                let projection_label = match projection {
+                    cadio_viewer::Projection::Orthographic => "Orthographic",
+                    cadio_viewer::Projection::Perspective => "Perspective",
+                };
+                let projection_tip = format!(
+                    "Toggle Orthographic / Perspective  {}",
+                    super::super::shortcuts::label("p")
+                );
+                let unit_tip = format!("Document unit ({unit}) · chosen when creating a document");
                 if focus_mode {
+                    use cadio_viewer::PickFilter::*;
+                    let (filter_label, next_filter) = match filter {
+                        Both => ("Faces+Edges", "faces"),
+                        Faces => ("Faces", "edges"),
+                        Edges => ("Edges", "both"),
+                    };
                     let telemetry = if focus_summary.trim().is_empty() {
                         "Ready".to_owned()
                     } else {
@@ -165,16 +212,32 @@ pub(super) fn strip(
                             ),
                         )
                         .child(view().flex_1().min_w_0())
-                        .child(
-                            view()
-                                .child(label(match projection {
-                                    cadio_viewer::Projection::Orthographic => "Orthographic".into(),
-                                    cadio_viewer::Projection::Perspective => "Perspective".into(),
-                                }))
-                                .style_when(move || narrow, |v| v.hidden()),
-                        )
+                        .child(status_action(
+                            "status:filter",
+                            filter_label.to_owned(),
+                            "select.filter",
+                            json!({"filter": next_filter}),
+                            "Selection filter · click to cycle".to_owned(),
+                        ))
                         .child(separated().style_when(move || narrow, |v| v.hidden()))
-                        .child(pane(w, "status:unit", field().child(label(unit.into()))))
+                        .child(
+                            status_action(
+                                "status:projection",
+                                projection_label.to_owned(),
+                                "view.projection",
+                                json!({}),
+                                projection_tip,
+                            )
+                            .style_when(move || narrow, |v| v.hidden()),
+                        )
+                        .child(separated())
+                        .child(pane(
+                            w,
+                            "status:unit",
+                            field()
+                                .tooltip(tooltip_text(t, unit_tip))
+                                .child(label(unit.into())),
+                        ))
                         .child(separated())
                         .child(pane(
                             w,
@@ -251,15 +314,23 @@ pub(super) fn strip(
                     ))
                     .child(view().flex_1().min_w_0())
                     .child(
-                        view()
-                            .child(label(match projection {
-                                cadio_viewer::Projection::Orthographic => "Orthographic".into(),
-                                cadio_viewer::Projection::Perspective => "Perspective".into(),
-                            }))
-                            .style_when(move || narrow, |v| v.hidden()),
+                        status_action(
+                            "status:projection",
+                            projection_label.to_owned(),
+                            "view.projection",
+                            json!({}),
+                            projection_tip,
+                        )
+                        .style_when(move || narrow, |v| v.hidden()),
                     )
                     .child(separated().style_when(move || narrow, |v| v.hidden()))
-                    .child(pane(w, "status:unit", field().child(label(unit.into()))))
+                    .child(pane(
+                        w,
+                        "status:unit",
+                        field()
+                            .tooltip(tooltip_text(t, unit_tip))
+                            .child(label(unit.into())),
+                    ))
                     .child(separated())
                     .child(pane(
                         w,
