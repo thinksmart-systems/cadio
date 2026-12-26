@@ -1136,7 +1136,11 @@ fn trimmed_curve_on_polyline_and_composite_preserves_step_domains() {
          #48=POLYLINE('',(#10,#11,#15));\n\
          #46=OFFSET_CURVE_3D('',#48,1.,.U.,#14);\n\
          #47=TRIMMED_CURVE('',#46,(PARAMETER_VALUE(1.)),(PARAMETER_VALUE(2.)),.T.,.PARAMETER.);\n\
-         #50=GEOMETRIC_CURVE_SET('',(#21,#22,#23,#35,#36,#45,#47));\n\
+         #60=TRIMMED_CURVE('',#41,(PARAMETER_VALUE(4.)),(PARAMETER_VALUE(8.)),.T.,.PARAMETER.);\n\
+         #61=TRIMMED_CURVE('',#60,(PARAMETER_VALUE(5.)),(PARAMETER_VALUE(7.)),.T.,.PARAMETER.);\n\
+         #62=TRIMMED_CURVE('',#20,(PARAMETER_VALUE(0.5)),(PARAMETER_VALUE(2.5)),.T.,.PARAMETER.);\n\
+         #63=TRIMMED_CURVE('',#62,(PARAMETER_VALUE(1.)),(PARAMETER_VALUE(2.)),.T.,.PARAMETER.);\n\
+         #50=GEOMETRIC_CURVE_SET('',(#21,#22,#23,#35,#36,#45,#47,#61,#63));\n\
          ENDSEC;\nEND-ISO-10303-21;\n";
 
     let path = tmp.path().join("trimmed_poly_comp.step");
@@ -1144,7 +1148,7 @@ fn trimmed_curve_on_polyline_and_composite_preserves_step_domains() {
     let (wire, _) =
         read_step_with_report(&path).expect("import trimmed POLYLINE and COMPOSITE_CURVE");
     assert_eq!(wire.kind, BodyKind::Wire);
-    assert_eq!(wire.edges.len(), 7);
+    assert_eq!(wire.edges.len(), 9);
     validate(&wire).expect("trimmed polyline/composite wire validates");
 
     // 1. POLYLINE [1, 2] (.T.) => (10,0,0) -> (10,10,0)
@@ -1183,4 +1187,171 @@ fn trimmed_curve_on_polyline_and_composite_preserves_step_domains() {
     let p_off = wire.curve(wire.edges[6].curve).expect("offset poly [1,2]");
     assert!(p_off.point_at(0.0).distance(Point3::new(10.0, 1.0, 0.0)) < 1e-4);
     assert!(p_off.point_at(1.0).distance(Point3::new(20.0, 1.0, 0.0)) < 1e-4);
+
+    // 8. Nested TRIMMED_CURVE on non-zero-start [2, 10] B-spline -> [4, 8] -> [5, 7]:
+    //    #41 runs linearly from (10,10,0) at u=2 to (0,10,0) at u=10:
+    //    u=5 => x=6.25, u=7 => x=3.75.
+    let nested_bspline = wire
+        .curve(wire.edges[7].curve)
+        .expect("nested bspline [5,7]");
+    assert!(
+        nested_bspline
+            .point_at(0.0)
+            .distance(Point3::new(6.25, 10.0, 0.0))
+            < 1e-5
+    );
+    assert!(
+        nested_bspline
+            .point_at(1.0)
+            .distance(Point3::new(3.75, 10.0, 0.0))
+            < 1e-5
+    );
+
+    // 9. Nested TRIMMED_CURVE on 4-pt POLYLINE [0, 3] -> [0.5, 2.5] -> [1.0, 2.0] => (10,0)..(10,10)
+    let nested_poly = wire.curve(wire.edges[8].curve).expect("nested poly [1,2]");
+    assert!(
+        nested_poly
+            .point_at(0.0)
+            .distance(Point3::new(10.0, 0.0, 0.0))
+            < 1e-5
+    );
+    assert!(
+        nested_poly
+            .point_at(1.0)
+            .distance(Point3::new(10.0, 10.0, 0.0))
+            < 1e-5
+    );
+}
+
+#[test]
+fn edge_curve_subinterval_of_analytic_trimmed_curve() {
+    let tmp = TempDir::new("trimmed-subinterval-edge");
+    // Quarter-cylinder solid (r=5, z in [2, 8], theta in [0, pi/2], exact V = 37.5 * pi) whose
+    // EDGE_CURVEs reference wider analytic TRIMMED_CURVEs and bound them to edge vertices:
+    //   - vertical edge #77 (z in [2, 8]) uses a LINE TRIMMED_CURVE over [0, 12]
+    //   - bottom arc #71 ([0, pi/2]) uses a CCW CIRCLE TRIMMED_CURVE over [-pi/4, 3*pi/4]
+    //   - top arc #74 ([0, pi/2], same_sense=.F.) uses a CW CIRCLE TRIMMED_CURVE over [-pi/4, 3*pi/4]
+    let step = format!(
+        "ISO-10303-21;\nHEADER;\n\
+         FILE_DESCRIPTION(('EDGE_CURVE subinterval of analytic TRIMMED_CURVE'),'2;1');\n\
+         FILE_NAME('trimmed_subinterval.step','2026-12-26T00:00:00',('Cadio'),('Cadio'),'cadio','test','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n\
+         #3=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2))REPRESENTATION_CONTEXT('ctx','3D'));\n\
+         #10=CARTESIAN_POINT('',(0.,0.,2.));\n\
+         #11=CARTESIAN_POINT('',(5.,0.,2.));\n\
+         #12=CARTESIAN_POINT('',(0.,5.,2.));\n\
+         #13=CARTESIAN_POINT('',(0.,0.,8.));\n\
+         #14=CARTESIAN_POINT('',(5.,0.,8.));\n\
+         #15=CARTESIAN_POINT('',(0.,5.,8.));\n\
+         #16=CARTESIAN_POINT('',(5.,0.,0.));\n\
+         #20=VERTEX_POINT('',#10);\n\
+         #21=VERTEX_POINT('',#11);\n\
+         #22=VERTEX_POINT('',#12);\n\
+         #23=VERTEX_POINT('',#13);\n\
+         #24=VERTEX_POINT('',#14);\n\
+         #25=VERTEX_POINT('',#15);\n\
+         #30=DIRECTION('',(1.,0.,0.));\n\
+         #31=DIRECTION('',(0.,1.,0.));\n\
+         #32=DIRECTION('',(0.,0.,1.));\n\
+         #33=DIRECTION('',(-1.,0.,0.));\n\
+         #34=DIRECTION('',(0.,-1.,0.));\n\
+         #35=DIRECTION('',(0.,0.,-1.));\n\
+         #36=VECTOR('',#30,5.);\n\
+         #37=VECTOR('',#34,5.);\n\
+         #38=VECTOR('',#32,6.);\n\
+         #39=VECTOR('',#32,1.);\n\
+         #40=AXIS2_PLACEMENT_3D('',#10,#32,#30);\n\
+         #41=AXIS2_PLACEMENT_3D('',#13,#32,#30);\n\
+         #42=AXIS2_PLACEMENT_3D('',#10,#35,#30);\n\
+         #43=AXIS2_PLACEMENT_3D('',#10,#34,#30);\n\
+         #44=AXIS2_PLACEMENT_3D('',#10,#33,#31);\n\
+         #45=AXIS2_PLACEMENT_3D('',#13,#35,#30);\n\
+         #50=CIRCLE('',#40,5.);\n\
+         #51=CIRCLE('',#45,5.);\n\
+         #52=TRIMMED_CURVE('',#50,(PARAMETER_VALUE({})),(PARAMETER_VALUE({})),.T.,.PARAMETER.);\n\
+         #53=TRIMMED_CURVE('',#51,(PARAMETER_VALUE({})),(PARAMETER_VALUE({})),.T.,.PARAMETER.);\n\
+         #54=LINE('',#10,#36);\n\
+         #55=LINE('',#12,#37);\n\
+         #56=LINE('',#13,#36);\n\
+         #57=LINE('',#15,#37);\n\
+         #58=LINE('',#10,#38);\n\
+         #59=LINE('',#16,#39);\n\
+         #61=TRIMMED_CURVE('',#59,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(12.)),.T.,.PARAMETER.);\n\
+         #60=LINE('',#12,#38);\n\
+         #70=EDGE_CURVE('',#20,#21,#54,.T.);\n\
+         #71=EDGE_CURVE('',#21,#22,#52,.T.);\n\
+         #72=EDGE_CURVE('',#22,#20,#55,.T.);\n\
+         #73=EDGE_CURVE('',#23,#24,#56,.T.);\n\
+         #74=EDGE_CURVE('',#24,#25,#53,.F.);\n\
+         #75=EDGE_CURVE('',#25,#23,#57,.T.);\n\
+         #76=EDGE_CURVE('',#20,#23,#58,.T.);\n\
+         #77=EDGE_CURVE('',#21,#24,#61,.T.);\n\
+         #78=EDGE_CURVE('',#22,#25,#60,.T.);\n\
+         #80=PLANE('',#42);\n\
+         #81=PLANE('',#41);\n\
+         #82=PLANE('',#43);\n\
+         #83=PLANE('',#44);\n\
+         #84=CYLINDRICAL_SURFACE('',#40,5.);\n\
+         #100=ORIENTED_EDGE('',*,*,#72,.F.);\n\
+         #101=ORIENTED_EDGE('',*,*,#71,.F.);\n\
+         #102=ORIENTED_EDGE('',*,*,#70,.F.);\n\
+         #103=EDGE_LOOP('',(#100,#101,#102));\n\
+         #104=FACE_OUTER_BOUND('',#103,.T.);\n\
+         #105=ADVANCED_FACE('',(#104),#80,.T.);\n\
+         #110=ORIENTED_EDGE('',*,*,#73,.T.);\n\
+         #111=ORIENTED_EDGE('',*,*,#74,.T.);\n\
+         #112=ORIENTED_EDGE('',*,*,#75,.T.);\n\
+         #113=EDGE_LOOP('',(#110,#111,#112));\n\
+         #114=FACE_OUTER_BOUND('',#113,.T.);\n\
+         #115=ADVANCED_FACE('',(#114),#81,.T.);\n\
+         #120=ORIENTED_EDGE('',*,*,#70,.T.);\n\
+         #121=ORIENTED_EDGE('',*,*,#77,.T.);\n\
+         #122=ORIENTED_EDGE('',*,*,#73,.F.);\n\
+         #123=ORIENTED_EDGE('',*,*,#76,.F.);\n\
+         #124=EDGE_LOOP('',(#120,#121,#122,#123));\n\
+         #125=FACE_OUTER_BOUND('',#124,.T.);\n\
+         #126=ADVANCED_FACE('',(#125),#82,.T.);\n\
+         #130=ORIENTED_EDGE('',*,*,#72,.T.);\n\
+         #131=ORIENTED_EDGE('',*,*,#76,.T.);\n\
+         #132=ORIENTED_EDGE('',*,*,#75,.F.);\n\
+         #133=ORIENTED_EDGE('',*,*,#78,.F.);\n\
+         #134=EDGE_LOOP('',(#130,#131,#132,#133));\n\
+         #135=FACE_OUTER_BOUND('',#134,.T.);\n\
+         #136=ADVANCED_FACE('',(#135),#83,.T.);\n\
+         #140=ORIENTED_EDGE('',*,*,#71,.T.);\n\
+         #141=ORIENTED_EDGE('',*,*,#78,.T.);\n\
+         #142=ORIENTED_EDGE('',*,*,#74,.F.);\n\
+         #143=ORIENTED_EDGE('',*,*,#77,.F.);\n\
+         #144=EDGE_LOOP('',(#140,#141,#142,#143));\n\
+         #145=FACE_OUTER_BOUND('',#144,.T.);\n\
+         #146=ADVANCED_FACE('',(#145),#84,.T.);\n\
+         #150=CLOSED_SHELL('',(#105,#115,#126,#136,#146));\n\
+         #151=MANIFOLD_SOLID_BREP('trimmed_subinterval_wedge',#150);\n\
+         ENDSEC;\nEND-ISO-10303-21;\n",
+        -std::f64::consts::FRAC_PI_4,
+        3.0 * std::f64::consts::FRAC_PI_4,
+        -std::f64::consts::FRAC_PI_4,
+        3.0 * std::f64::consts::FRAC_PI_4,
+    );
+
+    let path = tmp.path().join("trimmed_subinterval.step");
+    fs::write(&path, step).expect("write trimmed_subinterval.step");
+    let (body, _) = read_step_with_report(&path).expect("import subinterval TRIMMED_CURVE solid");
+    validate(&body).expect("subinterval TRIMMED_CURVE solid validates");
+    let (healed, hrep) = heal_body(&body, HealOptions::industrial()).expect("heal solid");
+    assert_eq!(hrep.post_check.total(), 0, "{:?}", hrep.post_check);
+    let mesh = tessellate(&healed, healed.tolerance).expect("tessellate solid");
+    assert!(is_closed(&mesh), "subinterval solid must be watertight");
+    let expected_vol = 37.5 * PI;
+    let vol = mass::volume(&healed);
+    assert!(
+        (vol - expected_vol).abs() / expected_vol <= 1e-4,
+        "subinterval TRIMMED_CURVE volume {vol:.6} vs expected {expected_vol:.6}"
+    );
+    let rt_path = tmp.path().join("trimmed_subinterval_rt.step");
+    write_step(&rt_path, &healed, Unit::Millimetre).expect("re-export solid");
+    verify_occt_solid_readback(&rt_path, vol, "trimmed_subinterval", 1e-3)
+        .expect("OCCT check on subinterval analytic TRIMMED_CURVE solid");
 }
