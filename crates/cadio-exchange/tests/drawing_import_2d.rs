@@ -1446,3 +1446,40 @@ fn svg_rounded_rect_emits_corner_arcs_and_elliptical_approximation() {
         .collect();
     assert_eq!(stadium_ents.len(), 4);
 }
+
+#[test]
+fn dxf_group_60_visibility_and_non_pos_z_ocs_extrusion_are_honored() {
+    let dxf = concat!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+        "0\nSECTION\n2\nENTITIES\n",
+        "0\nLINE\n8\n0\n10\n0.0\n20\n0.0\n11\n20.0\n21\n0.0\n",
+        "0\nCIRCLE\n8\n0\n60\n1\n10\n10.0\n20\n10.0\n40\n5.0\n",
+        "0\nTEXT\n8\n0\n60\n1\n10\n5.0\n20\n5.0\n40\n3.0\n1\nINVISIBLE_G60\n",
+        "0\nDIMENSION\n8\n0\n60\n1\n70\n0\n13\n0.0\n23\n0.0\n14\n10.0\n24\n0.0\n10\n5.0\n20\n5.0\n42\n10.0\n",
+        "0\nCIRCLE\n8\nMIRROR\n10\n10.0\n20\n20.0\n40\n4.0\n210\n0.0\n220\n0.0\n230\n-1.0\n",
+        "0\nARC\n8\nMIRROR\n10\n10.0\n20\n20.0\n40\n4.0\n50\n0.0\n51\n90.0\n210\n0.0\n220\n0.0\n230\n-1.0\n",
+        "0\nENDSEC\n0\nEOF\n",
+    );
+    let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, Some(0.05))
+        .expect("import group 60 + non-+Z OCS DXF");
+    let content = sheet.imported.expect("imported content");
+    assert_eq!(content.entities.len(), 2);
+    assert!(content.entities[0].visible);
+    assert!(!content.entities[1].visible);
+    assert_eq!(content.texts.len(), 1);
+    assert!(!content.texts[0].visible);
+    assert!(sheet.annotations.values().flatten().next().is_none());
+    assert_eq!(report.unmapped_entities.len(), 2);
+    assert!(
+        report
+            .unmapped_entities
+            .iter()
+            .any(|u| u.entity_type == "CIRCLE" && u.reason.contains("OCS"))
+    );
+    assert!(
+        report
+            .unmapped_entities
+            .iter()
+            .any(|u| u.entity_type == "ARC" && u.reason.contains("OCS"))
+    );
+}

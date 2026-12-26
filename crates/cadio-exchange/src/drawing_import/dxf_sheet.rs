@@ -22,7 +22,10 @@ use cadio_model::{
 use crate::contour2d::segments_from_bulge;
 use crate::dxf::mm_per;
 
-use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
+use super::{
+    aci_to_rgb, classify_linetype, compute_dxf_sheet_size, dxf_has_non_pos_z_ocs,
+    dxf_skip_polyline_children, sheet_size_from_extents, validate_chord_tol,
+};
 
 /// Parse an ASCII DXF R12 (`AC1009`) or DXF R2010 (`AC1024`) drawing string into a neutral
 /// Cadio [`DrawingSheet`] and explicit provenance [`DrawingImportReport`].
@@ -144,6 +147,20 @@ pub fn import_dxf_drawing_str(
         let ent_ltype = field_str(fields, 6);
         let semantic = resolve_entity_linetype(&content.layers, &ltype_dashes, &layer, ent_ltype);
         ensure_layer(&mut content.layers, &layer, ent_ltype, semantic);
+        let ent_visible = field_i32(fields, 60).unwrap_or(0) == 0;
+        if dxf_has_non_pos_z_ocs(etype.as_str(), fields) {
+            if etype == "POLYLINE" {
+                dxf_skip_polyline_children(&raw_entities, &mut idx_ent);
+            }
+            report.record_unmapped(
+                etype,
+                &layer,
+                format!("line {start_line}"),
+                "DXF entity uses non-+Z OCS extrusion direction (210/220/230); recorded unmapped without silent misplacement",
+            );
+            idx_ent += 1;
+            continue;
+        }
 
         match etype.as_str() {
             "LINE" => {
@@ -158,7 +175,7 @@ pub fn import_dxf_drawing_str(
                         start: [x0, y0],
                         end: [x1, y1],
                     },
-                    visible: true,
+                    visible: ent_visible,
                 });
                 report.record_preserved("LINE");
             }
@@ -179,7 +196,7 @@ pub fn import_dxf_drawing_str(
                         center: [cx, cy],
                         radius: r,
                     },
-                    visible: true,
+                    visible: ent_visible,
                 });
                 report.record_preserved("CIRCLE");
             }
@@ -205,14 +222,21 @@ pub fn import_dxf_drawing_str(
                         end_angle_rad: a1,
                         ccw: true,
                     },
-                    visible: true,
+                    visible: ent_visible,
                 });
                 report.record_preserved("ARC");
             }
             "LWPOLYLINE" => {
                 let closed = (field_i32(fields, 70).unwrap_or(0) & 1) != 0;
                 let verts = parse_lwpolyline_vertices(fields, to_mm, *start_line)?;
-                emit_polyline_curves(&mut content.entities, &layer, semantic, &verts, closed);
+                emit_polyline_curves(
+                    &mut content.entities,
+                    &layer,
+                    semantic,
+                    &verts,
+                    closed,
+                    ent_visible,
+                );
                 report.record_preserved("LWPOLYLINE");
             }
             "POLYLINE" => {
@@ -234,7 +258,14 @@ pub fn import_dxf_drawing_str(
                         break;
                     }
                 }
-                emit_polyline_curves(&mut content.entities, &layer, semantic, &verts, closed);
+                emit_polyline_curves(
+                    &mut content.entities,
+                    &layer,
+                    semantic,
+                    &verts,
+                    closed,
+                    ent_visible,
+                );
                 report.record_preserved("POLYLINE");
             }
             "VERTEX" | "SEQEND" | "ATTRIB" => {
@@ -258,7 +289,7 @@ pub fn import_dxf_drawing_str(
                         points: pts,
                         closed,
                     },
-                    visible: true,
+                    visible: ent_visible,
                 });
                 report.record_approximated("ELLIPSE", achieved_err.max(chord_tol));
                 if achieved_err > chord_tol + 1e-6 {
@@ -283,7 +314,7 @@ pub fn import_dxf_drawing_str(
                             layer: layer.clone(),
                             linetype: semantic,
                             curve: ImportedCurve2D::Polyline { points, closed },
-                            visible: true,
+                            visible: ent_visible,
                         });
                         report.record_approximated("SPLINE", achieved_error_mm.max(chord_tol));
                         if achieved_error_mm > chord_tol + 1e-6 {
@@ -317,7 +348,7 @@ pub fn import_dxf_drawing_str(
                         height_mm: h,
                         rotation_deg: rot,
                         text: cleaned,
-                        visible: true,
+                        visible: ent_visible,
                     });
                     report.record_preserved(etype);
                 }
@@ -330,7 +361,7 @@ pub fn import_dxf_drawing_str(
                     .map(|l| l.visible && !l.frozen)
                     .unwrap_or(true);
                 if let Some(ann) = ann {
-                    if visible {
+                    if visible && ent_visible {
                         annotations.push(ann);
                     }
                     content.dimensions.push(dim);
@@ -348,7 +379,7 @@ pub fn import_dxf_drawing_str(
                 }
             }
             "LEADER" | "MLEADER" => {
-                let callout = parse_dxf_leader(&layer, fields, to_mm);
+                let callout = parse_dxf_leader(&layer, fields, to_mm, ent_visible);
                 if callout.vertices_mm.len() >= 2 {
                     content.callouts.push(callout);
                     report.record_preserved(etype);
@@ -872,6 +903,7 @@ fn emit_polyline_curves(
     linetype: LinetypeSemantic,
     verts: &[(f64, f64, f64)],
     closed: bool,
+    visible: bool,
 ) {
     if verts.len() < 2 {
         return;
@@ -885,7 +917,7 @@ fn emit_polyline_curves(
                 points: verts.iter().map(|v| [v.0, v.1]).collect(),
                 closed,
             },
-            visible: true,
+            visible,
         });
         return;
     }
@@ -920,7 +952,7 @@ fn emit_polyline_curves(
                     layer: layer.to_owned(),
                     linetype,
                     curve,
-                    visible: true,
+                    visible,
                 });
             }
         }
@@ -1365,7 +1397,12 @@ fn dimension_to_annotation(
     None
 }
 
-fn parse_dxf_leader(layer: &str, fields: &[(i32, String, usize)], to_mm: f64) -> ImportedCallout {
+fn parse_dxf_leader(
+    layer: &str,
+    fields: &[(i32, String, usize)],
+    to_mm: f64,
+    visible: bool,
+) -> ImportedCallout {
     let mut verts = Vec::new();
     let mut pending_x: Option<f64> = None;
     for (code, val, _) in fields {
@@ -1389,7 +1426,7 @@ fn parse_dxf_leader(layer: &str, fields: &[(i32, String, usize)], to_mm: f64) ->
         layer: layer.to_owned(),
         vertices_mm: verts,
         text,
-        visible: true,
+        visible,
     }
 }
 
@@ -1406,73 +1443,5 @@ fn maybe_extract_title_block_text(layer: &str, text: &str, tb: &mut ImportedTitl
         tb.title = Some(text.to_owned());
     } else if tb.drawing_number.is_none() {
         tb.drawing_number = Some(text.to_owned());
-    }
-}
-
-fn compute_dxf_sheet_size(
-    content: &ImportedDrawingContent,
-    lim_min: Option<[f64; 2]>,
-    lim_max: Option<[f64; 2]>,
-    ext_min: Option<[f64; 2]>,
-    ext_max: Option<[f64; 2]>,
-    to_mm: f64,
-) -> (f64, f64) {
-    if let (Some(lo), Some(hi)) = (lim_min, lim_max) {
-        let w = (hi[0] - lo[0]) * to_mm;
-        let h = (hi[1] - lo[1]) * to_mm;
-        if w > 10.0 && h > 10.0 {
-            return (w, h);
-        }
-    }
-    if let (Some(lo), Some(hi)) = (ext_min, ext_max) {
-        let w = (hi[0] - lo[0]) * to_mm;
-        let h = (hi[1] - lo[1]) * to_mm;
-        if w > 10.0 && h > 10.0 {
-            return (w, h);
-        }
-    }
-    let mut lo = [f64::INFINITY; 2];
-    let mut hi = [f64::NEG_INFINITY; 2];
-    let mut include = |p: [f64; 2]| {
-        lo[0] = lo[0].min(p[0]);
-        lo[1] = lo[1].min(p[1]);
-        hi[0] = hi[0].max(p[0]);
-        hi[1] = hi[1].max(p[1]);
-    };
-    for ent in &content.entities {
-        match &ent.curve {
-            ImportedCurve2D::Line { start, end } => {
-                include(*start);
-                include(*end);
-            }
-            ImportedCurve2D::Circle { center, radius }
-            | ImportedCurve2D::Arc { center, radius, .. } => {
-                include([center[0] - radius, center[1] - radius]);
-                include([center[0] + radius, center[1] + radius]);
-            }
-            ImportedCurve2D::Polyline { points, .. } => {
-                for p in points {
-                    include(*p);
-                }
-            }
-        }
-    }
-    if lo[0].is_finite() && hi[0].is_finite() {
-        ((hi[0] - lo[0]).max(20.0), (hi[1] - lo[1]).max(20.0))
-    } else {
-        (297.0, 210.0)
-    }
-}
-
-fn aci_to_rgb(aci: i32) -> [u8; 3] {
-    match aci {
-        1 => [255, 0, 0],
-        2 => [255, 255, 0],
-        3 => [0, 255, 0],
-        4 => [0, 255, 255],
-        5 => [0, 0, 255],
-        6 => [255, 0, 255],
-        8 | 9 => [128, 128, 128],
-        _ => [0, 0, 0],
     }
 }
