@@ -10,9 +10,10 @@ use cadio_kernel::extrude::{extrude, extrude_on};
 use cadio_kernel::hlr::ProjectionView;
 use cadio_kernel::pmi::{PmiFrameStatus, PmiViolationKind, project_pmi_to_view, validate_pmi};
 use cadio_model::{
-    Body, DatumFeature, DatumGeometryKind, DatumRefEntry, FaceSelector, MaterialCondition,
-    NurbsSurface, Plane, PmiAnchor, PmiStandard, Point3, Profile, SemanticFeatureControlFrame,
-    SemanticGdtKind, SurfaceDef, SurfaceKindFilter, Tolerance, Vector3,
+    Body, CurveDef, DatumFeature, DatumGeometryKind, DatumRefEntry, FaceSelector,
+    MaterialCondition, NurbsCurve, NurbsSurface, Plane, PmiAnchor, PmiStandard, Point3, Profile,
+    SemanticFeatureControlFrame, SemanticGdtKind, SurfaceDef, SurfaceKindFilter, Tolerance,
+    Vector3,
 };
 
 fn build_holed_plate() -> Body {
@@ -1191,4 +1192,164 @@ fn nurbs_localized_bump_never_falsely_certifies_flatness_or_planar_datum() {
     let rep_ok = validate_pmi(&[("b", &bumped)], &[], &frames_provably_ok);
     assert!(rep_ok.valid);
     assert_eq!(rep_ok.frames[0].status, PmiFrameStatus::Valid);
+}
+
+#[test]
+fn revolved_nurbs_narrow_shoulder_never_falsely_certifies_runout() {
+    // Revolved shaft face (`r = 10 mm`, z in [-10, 10]) backed by a degree-1 NURBS generator
+    // carrying a narrow 1.0 mm radial shoulder strictly inside `v in (0.020, 0.021)` (missed
+    // by fixed 17-station v sampling).
+    let datum_cyl = extrude(
+        &Profile::circle(5.0),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("datum cylinder");
+    let mut shaft = extrude(
+        &Profile::circle(10.0),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("target cylinder");
+    let datum_face = find_cylindrical_faces(&datum_cyl)[0].0;
+    let target_face = find_cylindrical_faces(&shaft)[0].0;
+
+    let generator = NurbsCurve::new(
+        1,
+        vec![
+            Point3::new(10.0, 0.0, -10.0),
+            Point3::new(10.0, 0.0, -9.6),
+            Point3::new(11.0, 0.0, -9.59),
+            Point3::new(10.0, 0.0, -9.58),
+            Point3::new(10.0, 0.0, 10.0),
+        ],
+        vec![1.0; 5],
+        vec![0.0, 0.0, 0.020, 0.0205, 0.021, 1.0, 1.0],
+    )
+    .expect("narrow-shoulder NURBS generator");
+    let rev_idx = shaft.surfaces.len();
+    shaft.surfaces.push(SurfaceDef::revolution(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        CurveDef::Nurbs(generator),
+    ));
+    for face in shaft.shells[0].faces.iter_mut() {
+        if face.id.value() == target_face {
+            face.surface = cadio_model::SurfaceRef(rev_idx);
+            face.domain = Some(cadio_model::Domain {
+                u0: 0.0,
+                u1: std::f64::consts::TAU,
+                v0: 0.0,
+                v1: 1.0,
+            });
+        }
+    }
+
+    let datums = vec![DatumFeature {
+        id: "d_rev".to_owned(),
+        label: 'A',
+        anchor: PmiAnchor::face("datum", datum_face),
+        datum_kind: DatumGeometryKind::Axis,
+    }];
+    let frames = vec![SemanticFeatureControlFrame {
+        id: "rev_tot_runout".to_owned(),
+        standard: PmiStandard::Iso1101,
+        characteristic: SemanticGdtKind::Runout { total: true },
+        diameter_zone: false,
+        tolerance_mm: 0.10,
+        material_condition: MaterialCondition::Rfs,
+        datum_frame: vec![DatumRefEntry::new('A')],
+        target: PmiAnchor::face("shaft", target_face),
+    }];
+
+    let rep = validate_pmi(
+        &[("datum", &datum_cyl), ("shaft", &shaft)],
+        &datums,
+        &frames,
+    );
+    assert!(!rep.valid, "1 mm shoulder must fail 0.1 mm total runout");
+    assert_eq!(rep.frames[0].status, PmiFrameStatus::OutOfTolerance);
+    assert!(
+        (rep.frames[0].measured_deviation_mm.unwrap() - 1.0).abs() < 1e-6,
+        "expected 1.0 mm shoulder runout, got {:?}",
+        rep.frames[0].measured_deviation_mm
+    );
+
+    // Rational degree-2 shoulder whose sampled peak is small (<= 0.50 mm) while its active
+    // control-polygon radial upper bound is 1.0 mm (> 0.50 mm): MUST report `Unsupported`,
+    // never falsely certify `Valid`; and when tol >= 1.05 mm, provably `Valid`.
+    let mut rational_shaft = extrude(
+        &Profile::circle(10.0),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("rational target");
+    let rat_face = find_cylindrical_faces(&rational_shaft)[0].0;
+    let rat_gen = NurbsCurve::new(
+        2,
+        vec![
+            Point3::new(10.0, 0.0, -10.0),
+            Point3::new(10.0, 0.0, -2.0),
+            Point3::new(11.0, 0.0, 2.0),
+            Point3::new(10.0, 0.0, 10.0),
+        ],
+        vec![1.0, 1.0, 0.1, 1.0],
+        vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+    )
+    .expect("low-weight rational shoulder");
+    let rat_idx = rational_shaft.surfaces.len();
+    rational_shaft.surfaces.push(SurfaceDef::revolution(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        CurveDef::Nurbs(rat_gen),
+    ));
+    for face in rational_shaft.shells[0].faces.iter_mut() {
+        if face.id.value() == rat_face {
+            face.surface = cadio_model::SurfaceRef(rat_idx);
+            face.domain = Some(cadio_model::Domain {
+                u0: 0.0,
+                u1: std::f64::consts::TAU,
+                v0: 0.0,
+                v1: 1.0,
+            });
+        }
+    }
+    let rat_frames = vec![
+        SemanticFeatureControlFrame {
+            id: "rat_unsup".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Runout { total: true },
+            diameter_zone: false,
+            tolerance_mm: 0.50,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("rat", rat_face),
+        },
+        SemanticFeatureControlFrame {
+            id: "rat_valid".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Runout { total: true },
+            diameter_zone: false,
+            tolerance_mm: 1.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("rat", rat_face),
+        },
+    ];
+    let rat_rep = validate_pmi(
+        &[("datum", &datum_cyl), ("rat", &rational_shaft)],
+        &datums,
+        &rat_frames,
+    );
+    assert_eq!(rat_rep.frames[0].status, PmiFrameStatus::Unsupported);
+    assert!(
+        rat_rep.frames[0]
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
+    );
+    assert_eq!(rat_rep.frames[1].status, PmiFrameStatus::Valid);
 }

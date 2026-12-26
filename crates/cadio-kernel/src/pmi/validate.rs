@@ -676,9 +676,18 @@ fn measure_frame_deviation(
                     ),
                 ));
             };
-            Ok(super::runout::measure_runout(
-                body, face, surface, &samples, d_orig, d_dir, total,
-            ))
+            super::runout::measure_runout(
+                &frame.id,
+                body,
+                face,
+                surface,
+                &samples,
+                d_orig,
+                d_dir,
+                total,
+                frame.tolerance_mm,
+                mm_per_unit,
+            )
         }
         SemanticGdtKind::ProfileOfSurface {
             bilateral,

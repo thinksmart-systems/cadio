@@ -83,6 +83,8 @@ struct ActiveTextState {
     has_emitted_text: bool,
     runs: Vec<SvgTextRun>,
     tspan_is_positioned: Vec<bool>,
+    /// Scoped `(display_none, visible)` stack across `<text>` and nested `<tspan>` elements.
+    visibility_stack: Vec<(bool, bool)>,
 }
 
 fn emit_svg_text_run(
@@ -792,6 +794,7 @@ pub fn import_svg_drawing_str(
                                     buf: String::new(),
                                 }],
                                 tspan_is_positioned: Vec::new(),
+                                visibility_stack: vec![(elem_display_none, elem_vis)],
                             });
                         }
                     }
@@ -809,6 +812,13 @@ pub fn import_svg_drawing_str(
                             }
                             continue;
                         };
+                        let (parent_disp_none, parent_vis) = state
+                            .visibility_stack
+                            .last()
+                            .copied()
+                            .unwrap_or((cur_ctx.display_none, cur_ctx.visible));
+                        let (span_disp_none, span_vis) =
+                            resolve_svg_visibility_attrs(parent_disp_none, parent_vis, &attrs);
                         let has_pos_attr = attrs.contains_key("x")
                             || attrs.contains_key("y")
                             || attrs.contains_key("dx")
@@ -818,6 +828,7 @@ pub fn import_svg_drawing_str(
                         if !has_pos_attr {
                             if !self_closing {
                                 state.tspan_is_positioned.push(false);
+                                state.visibility_stack.push((span_disp_none, span_vis));
                             }
                         } else {
                             let parent_run = state.runs.last().cloned();
@@ -913,13 +924,6 @@ pub fn import_svg_drawing_str(
                                 opt_y.unwrap_or(state.cursor_user[1]) + opt_dy.unwrap_or(0.0);
                             state.cursor_user = [new_x, new_y];
                             let pos_mm = viewport.map_user_point(state.xform, [new_x, new_y]);
-                            let (_, tspan_vis) = resolve_svg_visibility_attrs(
-                                !parent_run.visible,
-                                parent_run.visible,
-                                &attrs,
-                            );
-                            let (tspan_disp_none, _) =
-                                resolve_svg_visibility_attrs(cur_ctx.display_none, true, &attrs);
                             if !self_closing {
                                 state.runs.push(SvgTextRun {
                                     layer: parent_run.layer.clone(),
@@ -932,11 +936,12 @@ pub fn import_svg_drawing_str(
                                         .cloned()
                                         .or(parent_run.field_tag),
                                     in_title_block: parent_run.in_title_block,
-                                    visible: !tspan_disp_none && tspan_vis,
+                                    visible: !span_disp_none && span_vis,
                                     has_non_ws_text: false,
                                     buf: String::new(),
                                 });
                                 state.tspan_is_positioned.push(true);
+                                state.visibility_stack.push((span_disp_none, span_vis));
                             }
                         }
                     }
@@ -1004,11 +1009,21 @@ pub fn import_svg_drawing_str(
                     continue;
                 }
                 if let Some(ref mut state) = active_text {
+                    let (cur_disp_none, cur_vis) = state
+                        .visibility_stack
+                        .last()
+                        .copied()
+                        .unwrap_or((false, true));
+                    let in_span = state.visibility_stack.len() > 1;
                     if let Some(cur_run) = state.runs.last_mut() {
-                        cur_run.buf.push_str(&chunk);
-                        if !chunk.trim().is_empty() {
-                            cur_run.has_non_ws_text = true;
-                            state.has_emitted_text = true;
+                        let suppressed_hidden_span =
+                            in_span && (cur_disp_none || (!cur_vis && cur_run.visible));
+                        if !suppressed_hidden_span {
+                            cur_run.buf.push_str(&chunk);
+                            if !chunk.trim().is_empty() {
+                                cur_run.has_non_ws_text = true;
+                                state.has_emitted_text = true;
+                            }
                         }
                     }
                 } else if let Some((_, ref mut buf)) = active_meta_field {
@@ -1040,6 +1055,9 @@ pub fn import_svg_drawing_str(
                 } else if local == "tspan"
                     && let Some(ref mut state) = active_text
                 {
+                    if state.visibility_stack.len() > 1 {
+                        state.visibility_stack.pop();
+                    }
                     if state.tspan_is_positioned.pop().unwrap_or(false)
                         && state.runs.len() > 1
                         && let Some(run) = state.runs.pop()

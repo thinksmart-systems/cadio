@@ -411,4 +411,24 @@ mod tests {
                 .all(|u| u.entity_type == "<tspan>")
         );
     }
+
+    #[test]
+    fn svg_unpositioned_hidden_tspan_does_not_leak_into_visible_parent_text() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES">
+    <text x="10" y="20">DRILL<tspan display="none"> DO NOT USE</tspan></text>
+    <text x="10" y="30">REAM<tspan style="display: none"> SECRET</tspan> H7</text>
+    <text x="10" y="40">BORE<tspan visibility="hidden"> HIDDEN<tspan visibility="visible"> Ø12</tspan></tspan></text>
+    <text x="10" y="50">TAP<tspan display="none"> NO<tspan visibility="visible"> STILL NO</tspan></tspan></text>
+  </g>
+</svg>"##;
+
+        let (sheet, _report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("valid SVG with hidden tspans");
+        let imported = sheet.imported.as_ref().expect("imported content");
+        let texts: Vec<&str> = imported.texts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, vec!["DRILL", "REAM H7", "BORE Ø12", "TAP"]);
+        assert!(imported.texts.iter().all(|t| t.visible));
+    }
 }

@@ -7,9 +7,9 @@
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
-use cadio_model::{Body, CurveDef, Face, Point3, SurfaceDef, Vector3};
+use cadio_model::{Body, CurveDef, Face, NurbsCurve, Point3, SurfaceDef, Vector3};
 
-use super::validate::{radial_distance, radial_span};
+use super::validate::{PmiViolationKind, radial_distance, radial_span};
 use crate::surface_eval::SurfaceEval;
 
 const AXIS_PARALLEL_COS: f64 = 1.0 - 1e-12;
@@ -53,7 +53,14 @@ impl AngularDomain {
 
 /// Measure exact circular (`total == false`) or total (`total == true`) radial runout of `face`
 /// relative to datum axis `(datum_origin, datum_dir)` (assumed unit length).
+///
+/// Analytic axis-aligned cylinders and cones are solved in closed form / to machine precision.
+/// Non-analytic revolved or obliquely-trimmed faces sample generator knots and knot midpoints
+/// and refuse to certify `Valid` unless a certified active control-point radial upper bound
+/// is `<= tolerance_mm`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn measure_runout(
+    frame_id: &str,
     body: &Body,
     face: &Face,
     surface: &SurfaceDef,
@@ -61,9 +68,12 @@ pub(super) fn measure_runout(
     datum_origin: Point3,
     datum_dir: Vector3,
     total: bool,
-) -> f64 {
+    tolerance_mm: f64,
+    mm_per_unit: f64,
+) -> Result<f64, (PmiViolationKind, String)> {
     if let Some((c_orig, c_dir, radius)) = unwrap_cylinder(surface) {
         return measure_cylinder_runout(
+            frame_id,
             body,
             face,
             samples,
@@ -73,12 +83,15 @@ pub(super) fn measure_runout(
             datum_origin,
             datum_dir,
             total,
+            tolerance_mm,
+            mm_per_unit,
         );
     }
     if let SurfaceDef::Cone { apex, axis, slope } = surface
         && let Some(c_dir) = axis.normalized()
     {
         return measure_cone_runout(
+            frame_id,
             body,
             face,
             samples,
@@ -88,10 +101,23 @@ pub(super) fn measure_runout(
             datum_origin,
             datum_dir,
             total,
+            tolerance_mm,
+            mm_per_unit,
         );
     }
 
-    measure_general_revolved_runout(body, face, surface, samples, datum_origin, datum_dir, total)
+    measure_general_revolved_runout(
+        frame_id,
+        body,
+        face,
+        surface,
+        samples,
+        datum_origin,
+        datum_dir,
+        total,
+        tolerance_mm,
+        mm_per_unit,
+    )
 }
 
 fn unwrap_cylinder(surface: &SurfaceDef) -> Option<(Point3, Vector3, f64)> {
@@ -362,6 +388,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 fn measure_cylinder_runout(
+    frame_id: &str,
     body: &Body,
     face: &Face,
     samples: &[Point3],
@@ -371,23 +398,28 @@ fn measure_cylinder_runout(
     datum_origin: Point3,
     datum_dir: Vector3,
     total: bool,
-) -> f64 {
+    tolerance_mm: f64,
+    mm_per_unit: f64,
+) -> Result<f64, (PmiViolationKind, String)> {
     let (u, v, q, parallel) = canonical_axis_frame(c_dir, datum_dir);
     let (domain, aligned_caps) = analyze_revolved_face_bounds(body, face, c_orig, c_dir, u, v);
 
     let (s_min, s_max) = axial_span(samples, c_orig, c_dir);
     if !s_min.is_finite() || !s_max.is_finite() {
-        return 0.0;
+        return Ok(0.0);
     }
 
     if !aligned_caps {
-        return measure_trimmed_boundary_runout(
-            body,
+        let sampled =
+            measure_trimmed_boundary_runout(body, face, samples, datum_origin, datum_dir, total);
+        return certify_sampled_runout(
+            frame_id,
             face,
-            samples,
-            datum_origin,
-            datum_dir,
-            total,
+            sampled,
+            None,
+            tolerance_mm,
+            mm_per_unit,
+            "obliquely-trimmed cylindrical face",
         );
     }
 
@@ -396,9 +428,11 @@ fn measure_cylinder_runout(
 
     if parallel {
         let e_v = offset.dot(v);
-        return trig_quad_extrema(e_u, radius, e_v, radius, &domain, &[], |_| true)
-            .map(|(lo, hi)| (hi - lo).max(0.0))
-            .unwrap_or(0.0);
+        return Ok(
+            trig_quad_extrema(e_u, radius, e_v, radius, &domain, &[], |_| true)
+                .map(|(lo, hi)| (hi - lo).max(0.0))
+                .unwrap_or(0.0),
+        );
     }
 
     let y_0 = offset.dot(q);
@@ -442,11 +476,11 @@ fn measure_cylinder_runout(
                 }
             }
         }
-        return if r_min.is_finite() && r_max.is_finite() {
+        return Ok(if r_min.is_finite() && r_max.is_finite() {
             (r_max - r_min).max(0.0)
         } else {
             0.0
-        };
+        });
     }
 
     // Circular runout on a tilted cylinder: evaluate cross-sections perpendicular to `datum_dir`.
@@ -494,7 +528,7 @@ fn measure_cylinder_runout(
                 worst = worst.max((hi - lo).max(0.0));
             }
         }
-        worst
+        Ok(worst)
     } else {
         // Cylinder axis nearly perpendicular to datum axis: slices cut along generator lines.
         let r_vd = (radius * v_d).abs();
@@ -528,12 +562,13 @@ fn measure_cylinder_runout(
                 worst = worst.max((hi - lo).max(0.0));
             }
         }
-        worst
+        Ok(worst)
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn measure_cone_runout(
+    frame_id: &str,
     body: &Body,
     face: &Face,
     samples: &[Point3],
@@ -543,21 +578,26 @@ fn measure_cone_runout(
     datum_origin: Point3,
     datum_dir: Vector3,
     total: bool,
-) -> f64 {
+    tolerance_mm: f64,
+    mm_per_unit: f64,
+) -> Result<f64, (PmiViolationKind, String)> {
     let (u, v, q, parallel) = canonical_axis_frame(c_dir, datum_dir);
     let (domain, aligned_caps) = analyze_revolved_face_bounds(body, face, apex, c_dir, u, v);
     let (s_min, s_max) = axial_span(samples, apex, c_dir);
     if !s_min.is_finite() || !s_max.is_finite() {
-        return 0.0;
+        return Ok(0.0);
     }
     if !aligned_caps {
-        return measure_trimmed_boundary_runout(
-            body,
+        let sampled =
+            measure_trimmed_boundary_runout(body, face, samples, datum_origin, datum_dir, total);
+        return certify_sampled_runout(
+            frame_id,
             face,
-            samples,
-            datum_origin,
-            datum_dir,
-            total,
+            sampled,
+            None,
+            tolerance_mm,
+            mm_per_unit,
+            "obliquely-trimmed conical face",
         );
     }
 
@@ -590,7 +630,7 @@ fn measure_cone_runout(
                 worst_circ = worst_circ.max((hi - lo).max(0.0));
             }
         }
-        return if total {
+        return Ok(if total {
             if global_lo.is_finite() && global_hi.is_finite() {
                 (global_hi - global_lo).max(0.0)
             } else {
@@ -598,7 +638,7 @@ fn measure_cone_runout(
             }
         } else {
             worst_circ
-        };
+        });
     }
 
     let y_0 = offset.dot(q);
@@ -635,11 +675,11 @@ fn measure_cone_runout(
         if let Some((lo_int, _)) = refine_periodic_extrema(&domain, min_along_gen) {
             r_min = r_min.min(lo_int);
         }
-        return if r_min.is_finite() && r_max.is_finite() {
+        return Ok(if r_min.is_finite() && r_max.is_finite() {
             (r_max - r_min).max(0.0)
         } else {
             0.0
-        };
+        });
     }
 
     // Tilted cone circular runout: slice at planes perpendicular to `datum_dir`.
@@ -664,10 +704,12 @@ fn measure_cone_runout(
             worst = worst.max((hi - lo).max(0.0));
         }
     }
-    worst
+    Ok(worst)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn measure_general_revolved_runout(
+    frame_id: &str,
     body: &Body,
     face: &Face,
     surface: &SurfaceDef,
@@ -675,14 +717,24 @@ fn measure_general_revolved_runout(
     datum_origin: Point3,
     datum_dir: Vector3,
     total: bool,
-) -> f64 {
+    tolerance_mm: f64,
+    mm_per_unit: f64,
+) -> Result<f64, (PmiViolationKind, String)> {
     let base_span =
         measure_trimmed_boundary_runout(body, face, samples, datum_origin, datum_dir, total);
     if !matches!(
         surface,
         SurfaceDef::Torus { .. } | SurfaceDef::Revolution { .. }
     ) {
-        return base_span;
+        return certify_sampled_runout(
+            frame_id,
+            face,
+            base_span,
+            None,
+            tolerance_mm,
+            mm_per_unit,
+            "non-analytic revolved/offset surface",
+        );
     }
 
     // For `Torus` and `Revolution`, `u` is the angle of revolution around the surface's axis.
@@ -704,6 +756,8 @@ fn measure_general_revolved_runout(
         AngularDomain::Arcs(vec![(u0.rem_euclid(TAU), (u1 - u0).abs())])
     };
 
+    let v_stations = build_generator_v_stations(surface, v0, v1);
+
     let mut global_lo = f64::INFINITY;
     let mut global_hi = f64::NEG_INFINITY;
     let mut worst_circ = base_span;
@@ -711,8 +765,7 @@ fn measure_general_revolved_runout(
     let (z_min, z_max) = axial_span(samples, datum_origin, datum_dir);
     let z_span = (z_max - z_min).max(1e-9);
 
-    for iv in 0..=16 {
-        let v = v0 + (v1 - v0) * (iv as f64 / 16.0);
+    for &v in &v_stations {
         if let Some((lo, hi)) = refine_periodic_extrema(&domain, |u| {
             radial_distance(surface.eval(u, v).point, datum_origin, datum_dir)
         }) {
@@ -736,7 +789,7 @@ fn measure_general_revolved_runout(
             }
         }
     }
-    if total {
+    let sampled = if total {
         let surf_span = if global_lo.is_finite() && global_hi.is_finite() {
             (global_hi - global_lo).max(0.0)
         } else {
@@ -748,7 +801,183 @@ fn measure_general_revolved_runout(
             worst_circ = worst_circ.max((hi - lo).max(0.0));
         }
         worst_circ
+    };
+
+    let certified_upper =
+        revolution_certified_radial_upper_bound(surface, v0, v1, datum_origin, datum_dir);
+    let kind_label = match surface {
+        SurfaceDef::Revolution { .. } => "revolved surface",
+        SurfaceDef::Torus { .. } => "toroidal surface",
+        _ => "non-analytic surface",
+    };
+    certify_sampled_runout(
+        frame_id,
+        face,
+        sampled,
+        certified_upper,
+        tolerance_mm,
+        mm_per_unit,
+        kind_label,
+    )
+}
+
+fn certify_sampled_runout(
+    frame_id: &str,
+    face: &Face,
+    sampled: f64,
+    certified_upper: Option<f64>,
+    tolerance_mm: f64,
+    mm_per_unit: f64,
+    surface_desc: &str,
+) -> Result<f64, (PmiViolationKind, String)> {
+    if sampled * mm_per_unit > tolerance_mm + 1e-9 {
+        return Ok(sampled);
     }
+    if let Some(upper) = certified_upper
+        && upper * mm_per_unit <= tolerance_mm + 1e-9
+    {
+        return Ok(sampled);
+    }
+    let detail = match certified_upper {
+        Some(upper) => format!(
+            "certified control-polygon radial upper bound {:.6} mm exceeds tolerance {:.6} mm",
+            upper * mm_per_unit,
+            tolerance_mm
+        ),
+        None => "no closed-form/convex-hull radial upper bound is available".to_owned(),
+    };
+    Err((
+        PmiViolationKind::UnsupportedEvaluation,
+        format!(
+            "frame `{frame_id}` (RUNOUT) on {surface_desc} face `{}` sampled {:.6} mm within \
+             tol {:.6} mm, but {detail}; refusing to certify from fixed samples",
+            face.id,
+            sampled * mm_per_unit,
+            tolerance_mm
+        ),
+    ))
+}
+
+/// Build deterministic generator `v` sample stations covering uniform grid points plus every
+/// active NURBS generator knot breakpoint and knot-span midpoint inside `[v0, v1]`.
+fn build_generator_v_stations(surface: &SurfaceDef, v0: f64, v1: f64) -> Vec<f64> {
+    let mut stations = Vec::with_capacity(32);
+    for iv in 0..=16 {
+        stations.push(v0 + (v1 - v0) * (iv as f64 / 16.0));
+    }
+    if let SurfaceDef::Revolution { generator, .. } = surface
+        && let CurveDef::Nurbs(curve) = generator.as_ref()
+    {
+        let [k_dom0, k_dom1] = curve.domain();
+        let k_span = k_dom1 - k_dom0;
+        if k_span > 1e-12 {
+            let k_v0 = k_dom0 + k_span * v0;
+            let k_v1 = k_dom0 + k_span * v1;
+            for &k in &curve.knots {
+                if k >= k_v0 - 1e-12 && k <= k_v1 + 1e-12 {
+                    stations.push(((k - k_dom0) / k_span).clamp(v0, v1));
+                }
+            }
+            for pair in curve.knots.windows(2) {
+                if pair[1] > pair[0] + 1e-12 {
+                    let lo = pair[0].max(k_v0);
+                    let hi = pair[1].min(k_v1);
+                    if hi > lo + 1e-12 {
+                        let mid = 0.5 * (lo + hi);
+                        stations.push(((mid - k_dom0) / k_span).clamp(v0, v1));
+                    }
+                }
+            }
+        }
+    }
+    stations.sort_by(f64::total_cmp);
+    stations.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+    stations
+}
+
+/// Certified radial runout upper bound for a `SurfaceDef::Revolution` whose axis is parallel
+/// to `datum_dir`, derived via B-spline convexity (upper radius) and linear meridian projection
+/// (lower radius) over active generator control points on `[v0, v1]`.
+fn revolution_certified_radial_upper_bound(
+    surface: &SurfaceDef,
+    v0: f64,
+    v1: f64,
+    datum_origin: Point3,
+    datum_dir: Vector3,
+) -> Option<f64> {
+    let SurfaceDef::Revolution {
+        axis_origin,
+        axis_dir,
+        generator,
+    } = surface
+    else {
+        return None;
+    };
+    let c_dir = axis_dir.normalized()?;
+    if c_dir.dot(datum_dir).abs() < AXIS_PARALLEL_COS {
+        return None;
+    }
+    let e = radial_distance(*axis_origin, datum_origin, datum_dir);
+
+    let active_pts: Vec<Point3> = match generator.as_ref() {
+        CurveDef::Nurbs(curve) => active_nurbs_curve_control_points(curve, v0, v1),
+        CurveDef::Line { .. } => vec![generator.point_at(v0), generator.point_at(v1)],
+        _ => return None,
+    };
+    if active_pts.is_empty() {
+        return None;
+    }
+
+    let mut r_hi_gen = 0.0_f64;
+    let mut sum_rad = Vector3::ZERO;
+    for &pt in &active_pts {
+        let delta = pt - *axis_origin;
+        let rad = delta - c_dir * delta.dot(c_dir);
+        r_hi_gen = r_hi_gen.max(rad.length());
+        sum_rad = sum_rad + rad;
+    }
+    let r_lo_gen = if let Some(u_rad) = sum_rad.normalized() {
+        active_pts
+            .iter()
+            .map(|&pt| (pt - *axis_origin).dot(u_rad))
+            .fold(f64::INFINITY, f64::min)
+            .max(0.0)
+    } else {
+        0.0
+    };
+    let r_max = r_hi_gen + e;
+    let r_min = (r_lo_gen - e).max(0.0);
+    Some((r_max - r_min).max(0.0))
+}
+
+fn active_nurbs_curve_control_points(curve: &NurbsCurve, v0: f64, v1: f64) -> Vec<Point3> {
+    let [k_dom0, k_dom1] = curve.domain();
+    let k_span = k_dom1 - k_dom0;
+    let k_v0 = k_dom0 + k_span * v0;
+    let k_v1 = k_dom0 + k_span * v1;
+    let eps = if k_v1 > k_v0 + 1e-12 {
+        ((k_v1 - k_v0) * 1e-9).min(1e-9)
+    } else {
+        -1e-12
+    };
+    let mut out = Vec::new();
+    for (i, &pt) in curve.control.iter().enumerate() {
+        let Some(&k_lo) = curve.knots.get(i) else {
+            continue;
+        };
+        let Some(&k_hi) = curve.knots.get(i + curve.degree + 1) else {
+            continue;
+        };
+        let active = if k_v1 > k_v0 + 1e-12 {
+            k_lo < k_v1 - eps && k_hi > k_v0 + eps
+        } else {
+            k_lo <= k_v1 + 1e-12 && k_hi >= k_v0 - 1e-12
+        };
+        if active {
+            out.push(pt);
+        }
+    }
+    out
 }
 
 /// Refine radial extrema along every boundary edge curve of a trimmed face (64-step scan +
