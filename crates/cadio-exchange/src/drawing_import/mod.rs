@@ -839,4 +839,68 @@ mod tests {
         assert!(report.unmapped_entities[0].reason.contains("list"));
         assert!(report.unmapped_entities[1].reason.contains("rotate"));
     }
+
+    #[test]
+    fn dxf_mtext_splits_paragraph_breaks_along_rotated_baseline_normal() {
+        use super::import_dxf_drawing_str;
+
+        let dxf = "\
+0\nSECTION\n2\nENTITIES\n\
+0\nMTEXT\n8\nNOTES\n10\n20.0\n20\n50.0\n40\n3.0\n44\n1.0\n50\n0.0\n1\nDRILL\\P%%c10 THRU\n\
+0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n10.0\n40\n3.0\n50\n90.0\n1\nLINE1\\PLINE2\n\
+0\nENDSEC\n0\nEOF\n";
+
+        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
+            .expect("DXF with horizontal and rotated multi-paragraph MTEXT");
+        let imported = sheet.imported.as_ref().expect("imported content");
+        assert_eq!(report.preserved_counts.get("MTEXT"), Some(&2));
+        assert_eq!(imported.texts.len(), 4);
+
+        // Horizontal MTEXT (rot=0): line pitch = 3.0 * (5/3) = 5.0 mm downward (-Y).
+        assert_eq!(imported.texts[0].text, "DRILL");
+        assert!((imported.texts[0].position_mm[0] - 20.0).abs() < 1e-6);
+        assert!((imported.texts[0].position_mm[1] - 50.0).abs() < 1e-6);
+        assert_eq!(imported.texts[1].text, "Ø10 THRU");
+        assert!((imported.texts[1].position_mm[0] - 20.0).abs() < 1e-6);
+        assert!((imported.texts[1].position_mm[1] - 45.0).abs() < 1e-6);
+
+        // 90 deg CCW rotated MTEXT: baseline normal points along +X (+5.0 mm).
+        assert_eq!(imported.texts[2].text, "LINE1");
+        assert!((imported.texts[2].position_mm[0] - 10.0).abs() < 1e-6);
+        assert!((imported.texts[2].position_mm[1] - 10.0).abs() < 1e-6);
+        assert_eq!(imported.texts[3].text, "LINE2");
+        assert!((imported.texts[3].position_mm[0] - 15.0).abs() < 1e-6);
+        assert!((imported.texts[3].position_mm[1] - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn svg_non_similarity_text_transforms_report_unmapped_and_skip() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES">
+    <text x="10" y="20" transform="translate(5 5) rotate(30) scale(2)">UNIFORM</text>
+    <text x="10" y="40" transform="scale(2 1)">STRETCHED</text>
+    <text x="10" y="60" transform="skewX(20)">SHEARED</text>
+    <text x="10" y="80" transform="scale(-1 1)"><tspan>MIRRORED</tspan></text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with uniform, nonuniform, sheared, and reflected text transforms");
+        let imported = sheet.imported.as_ref().expect("imported content");
+        assert_eq!(imported.texts.len(), 1);
+        assert_eq!(imported.texts[0].text, "UNIFORM");
+        assert!((imported.texts[0].rotation_deg - (-30.0)).abs() < 1e-4);
+
+        assert_eq!(report.unmapped_entities.len(), 3);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.entity_type == "<text>")
+        );
+        assert!(report.unmapped_entities[0].reason.contains("nonuniform"));
+        assert!(report.unmapped_entities[1].reason.contains("sheared"));
+        assert!(report.unmapped_entities[2].reason.contains("reflected"));
+    }
 }

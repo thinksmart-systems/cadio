@@ -362,18 +362,35 @@ pub fn import_dxf_drawing_str(
                 let h = (field_opt_f64(fields, 40).unwrap_or(3.0) * to_mm).max(0.5);
                 let rot = field_opt_f64(fields, 50).unwrap_or(0.0);
                 let raw_text = collect_mtext_string(fields);
-                let cleaned = sanitize_mtext(&raw_text);
-                if !cleaned.is_empty() {
-                    maybe_extract_title_block_text(&layer, &cleaned, &mut content.title_block);
-                    content.texts.push(ImportedTextNote {
-                        layer: layer.clone(),
-                        position_mm: [x, y],
-                        height_mm: h,
-                        rotation_deg: rot,
-                        text_anchor,
-                        text: cleaned,
-                        visible: ent_visible,
-                    });
+                let lines: Vec<&str> = if etype == "MTEXT" {
+                    raw_text.split("\\P").collect()
+                } else {
+                    vec![raw_text.as_str()]
+                };
+                let spacing = field_opt_f64(fields, 44)
+                    .filter(|v| *v > 0.0)
+                    .unwrap_or(1.0);
+                let line_step = h * (5.0 / 3.0) * spacing;
+                let (sin_r, cos_r) = rot.to_radians().sin_cos();
+                let mut emitted = false;
+                for (line_idx, seg) in lines.into_iter().enumerate() {
+                    let cleaned = sanitize_mtext(seg);
+                    if !cleaned.is_empty() {
+                        let off = line_idx as f64 * line_step;
+                        maybe_extract_title_block_text(&layer, &cleaned, &mut content.title_block);
+                        content.texts.push(ImportedTextNote {
+                            layer: layer.clone(),
+                            position_mm: [x + sin_r * off, y - cos_r * off],
+                            height_mm: h,
+                            rotation_deg: rot,
+                            text_anchor: text_anchor.clone(),
+                            text: cleaned,
+                            visible: ent_visible,
+                        });
+                        emitted = true;
+                    }
+                }
+                if emitted {
                     report.record_preserved(etype);
                 }
             }

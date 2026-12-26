@@ -553,21 +553,87 @@ pub(super) fn rounded_rect_path_d(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f
 }
 
 /// Derive transformed text height scale (sheet mm per user unit) and counter-clockwise Y-up
-/// rotation angle (degrees) from the combined viewport + element affine transform.
-pub(super) fn svg_text_scale_and_rotation(total: Affine2D) -> (f64, f64) {
-    let y_scale = total.c.hypot(total.d);
-    let text_scale = if y_scale > 1e-12 {
-        y_scale
-    } else {
-        total.max_linear_scale()
-    };
+/// rotation angle (degrees) from the combined viewport + element affine transform, enforcing
+/// orientation-preserving similarity (equal column norms, orthogonal axes, positive determinant).
+pub(super) fn svg_text_scale_and_rotation(total: Affine2D) -> Result<(f64, f64), String> {
+    let sx = total.a.hypot(total.b);
+    let sy = total.c.hypot(total.d);
+    let det = total.a * total.d - total.b * total.c;
+    if !sx.is_finite() || !sy.is_finite() || !det.is_finite() || sx <= 1e-12 || sy <= 1e-12 {
+        return Err(
+            "degenerate <text> transform cannot be represented as a 2D CAD text note; skipped"
+                .to_owned(),
+        );
+    }
+    if det <= 0.0 {
+        return Err(
+            "reflected/mirrored <text> transform cannot be represented without altering glyph orientation; skipped"
+                .to_owned(),
+        );
+    }
+    let ortho_cos = (total.a * total.c + total.b * total.d).abs() / (sx * sy);
+    if ortho_cos > 1e-4 {
+        return Err(
+            "sheared/skewed <text> transform cannot be represented without losing glyph shear; skipped"
+                .to_owned(),
+        );
+    }
+    if (sx - sy).abs() > 1e-4 * sx.max(sy) {
+        return Err(format!(
+            "nonuniform <text> scale ({sx:.4} vs {sy:.4}) cannot be represented without losing glyph stretch; skipped"
+        ));
+    }
+    let text_scale = 0.5 * (sx + sy);
     let raw_rot = (-total.b).atan2(total.a).to_degrees();
     let rot_deg = if raw_rot.is_finite() && raw_rot.abs() > 1e-6 {
         raw_rot
     } else {
         0.0
     };
-    (text_scale, rot_deg)
+    Ok((text_scale, rot_deg))
+}
+
+pub(super) struct ResolvedSvgTextPlacement {
+    pub(super) text_scale: f64,
+    pub(super) rot_deg: f64,
+    pub(super) font_user: f64,
+    pub(super) font_mm: f64,
+    pub(super) cursor_user: [f64; 2],
+    pub(super) pos_mm: [f64; 2],
+    pub(super) text_anchor: Option<String>,
+}
+
+/// Validate and resolve a `<text>` element's similarity transform, font size, anchor, and
+/// scalar `(x, y, dx, dy)` placement in one pass.
+pub(super) fn resolve_svg_text_placement(
+    viewport: SvgViewport,
+    elem_xform: Affine2D,
+    attrs: &std::collections::BTreeMap<String, String>,
+    parent_font_user: Option<f64>,
+    parent_anchor: Option<&str>,
+    line: usize,
+) -> Result<ResolvedSvgTextPlacement, String> {
+    let (text_scale, rot_deg) =
+        svg_text_scale_and_rotation(viewport.to_mm_affine().then(elem_xform))?;
+    let default_font_user = if text_scale > 1e-12 {
+        3.0 / text_scale
+    } else {
+        3.0
+    };
+    let font_user =
+        resolve_svg_font_size(attrs, parent_font_user, line).unwrap_or(default_font_user);
+    let [opt_x, opt_y, opt_dx, opt_dy] = resolve_svg_text_offsets(attrs, font_user, line)?;
+    let ux = opt_x.unwrap_or(0.0) + opt_dx.unwrap_or(0.0);
+    let uy = opt_y.unwrap_or(0.0) + opt_dy.unwrap_or(0.0);
+    Ok(ResolvedSvgTextPlacement {
+        text_scale,
+        rot_deg,
+        font_user,
+        font_mm: (font_user * text_scale).max(0.5),
+        cursor_user: [ux, uy],
+        pos_mm: viewport.map_user_point(elem_xform, [ux, uy]),
+        text_anchor: resolve_svg_text_anchor(attrs, parent_anchor),
+    })
 }
 
 /// Return `Some((property, value))` when an SVG element carries an active (non-`"none"`)
