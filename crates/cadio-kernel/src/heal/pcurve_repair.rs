@@ -286,11 +286,33 @@ fn count_inverted_faces(body: &Body) -> usize {
     local_disagreements.max(sense_mismatches)
 }
 
-/// Compute the shell's signed loop-winding parity (`+1.0` if loops wind CCW around true outward
+/// True when every edge used in `shell` has exactly two coedge uses (no open boundary rims).
+pub(super) fn is_closed_shell(shell: &cadio_model::Shell) -> bool {
+    let mut uses: BTreeMap<EdgeId, (usize, usize)> = BTreeMap::new();
+    for face in &shell.faces {
+        for loop_ in &face.loops {
+            for coedge in &loop_.coedges {
+                let entry = uses.entry(coedge.edge_id()).or_default();
+                match coedge.sense {
+                    Sense::Forward => entry.0 += 1,
+                    Sense::Reversed => entry.1 += 1,
+                }
+            }
+        }
+    }
+    !uses.is_empty() && uses.values().all(|&(f, r)| f + r == 2)
+}
+
+/// Compute a closed shell's signed loop-winding parity (`+1.0` if loops wind CCW around true outward
 /// normals, `-1.0` if CW as in `extrude`), using the translation-invariant divergence flux
 /// `sum_f (centroid_f - mean_c) . loop_area_vec_f` (independent of `face.sense`).
+///
+/// Returns `None` for void shells, shells with fewer than three faces, or open shells/sheets
+/// (which have no volume-defined outward direction).
 pub(super) fn shell_loop_winding_sign(body: &Body, shell: &cadio_model::Shell) -> Option<f64> {
-    if matches!(shell.boundary, Some(cadio_model::SolidBoundary::Void(_))) || shell.faces.len() < 3
+    if matches!(shell.boundary, Some(cadio_model::SolidBoundary::Void(_)))
+        || shell.faces.len() < 3
+        || !is_closed_shell(shell)
     {
         return None;
     }

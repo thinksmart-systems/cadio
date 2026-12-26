@@ -489,3 +489,84 @@ fn heal_body_reports_structured_pre_and_post_defect_counts() {
         "remaining valid faces preserved"
     );
 }
+
+#[test]
+fn open_u_shaped_inward_sheet_is_not_flipped_by_heal() {
+    // Build a valid 3-face open U-shaped sheet (bottom z=0, left x=-10, right x=10, y in [-5, 5],
+    // z in [0, 10]) whose face normals all face *into* the U (consistent shared-edge traversal,
+    // negative divergence flux). Open sheets have no volume-defined outward direction, so neither
+    // `diagnose_defects` nor `heal_body` may flag or flip its faces.
+    let mut base = extrude(
+        &Profile::rectangle(20.0, 10.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("box");
+
+    // Keep only the 3 U-channel faces: z=-5 (bottom), x=-10 (left), x=10 (right), and turn all 3
+    // consistently inward (flip both sense and loops together so shared-edge traversal stays valid).
+    base.kind = BodyKind::Sheet;
+    let keep_u = |face: &Face| -> bool {
+        match base.surfaces.get(face.surface.0) {
+            Some(SurfaceDef::Plane { normal, .. }) => normal.z < -0.9 || normal.x.abs() > 0.9,
+            _ => false,
+        }
+    };
+    let mut u_faces: Vec<Face> = base.shells[0]
+        .faces
+        .iter()
+        .filter(|f| keep_u(f))
+        .cloned()
+        .collect();
+    assert_eq!(u_faces.len(), 3, "U-channel must have 3 planar faces");
+    for f in &mut u_faces {
+        f.sense = f.sense.flipped();
+        for l in &mut f.loops {
+            l.coedges.reverse();
+            for c in &mut l.coedges {
+                c.sense = c.sense.flipped();
+            }
+        }
+    }
+    base.shells[0].faces = u_faces;
+    // Prune unused edges/vertices so only the 10 edges of the 3-face U-sheet remain (2 shared + 8 open).
+    let used_edges: std::collections::BTreeSet<EntityId> = base.shells[0]
+        .faces
+        .iter()
+        .flat_map(|f| &f.loops)
+        .flat_map(|l| &l.coedges)
+        .map(|c| c.edge)
+        .collect();
+    base.edges.retain(|e| used_edges.contains(&e.id));
+    let used_verts: std::collections::BTreeSet<EntityId> =
+        base.edges.iter().flat_map(|e| e.vertices).collect();
+    base.vertices.retain(|v| used_verts.contains(&v.id));
+
+    let original_senses: Vec<Sense> = base.shells[0].faces.iter().map(|f| f.sense).collect();
+
+    for opts in [HealOptions::default(), HealOptions::industrial()] {
+        let pre = diagnose_defects(&base, opts);
+        assert_eq!(
+            pre.inverted_faces, 0,
+            "valid inward open U-sheet must not be diagnosed as inverted: {pre:?}"
+        );
+        assert_eq!(pre.open_edges, 8, "U-sheet has 8 open rim edges: {pre:?}");
+
+        let (healed, report) = heal_body(&base, opts).expect("heal open U-sheet");
+        assert_eq!(
+            report.flipped_faces, 0,
+            "heal_body must not flip valid inward open U-sheet faces: {report:?}"
+        );
+        assert_eq!(
+            report.post_check.inverted_faces, 0,
+            "post_check must report 0 inverted faces on open U-sheet: {:?}",
+            report.post_check
+        );
+        let healed_senses: Vec<Sense> = healed.shells[0].faces.iter().map(|f| f.sense).collect();
+        assert_eq!(
+            healed_senses, original_senses,
+            "every face sense on the open U-sheet must remain unchanged"
+        );
+    }
+}

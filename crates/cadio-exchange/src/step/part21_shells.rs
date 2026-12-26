@@ -232,19 +232,20 @@ impl Part21 {
                         distance,
                         ref_direction,
                     } => {
-                        let def = self.resolve_offset_curve_3d(
+                        let (def, needed) = self.resolve_edge_offset_curve_3d(
+                            edge.number,
                             root,
                             basis,
                             distance,
                             ref_direction,
+                            edge.same_sense,
+                            from,
+                            to,
                             scale,
-                            0,
+                            bounded_tol,
                         )?;
-                        if edge.same_sense {
-                            def
-                        } else {
-                            reverse_curve_def(&def, bounded_tol)?
-                        }
+                        curve_edge_tol = needed;
+                        def
                     }
                     CurveEntity::Parabola {
                         placement,

@@ -211,7 +211,11 @@ impl Part21 {
             | CurveEntity::Offset3d { .. }
             | CurveEntity::Trimmed { .. } => {
                 let basis_nurbs = self.curve_ref_to_nurbs_depth(inner, scale, depth + 1)?;
-                let trimmed = trim_nurbs_3d(item_ref, &basis_nurbs, trims, [p0, p1], sense)?;
+                let trimmed =
+                    cadio_kernel::nurbs_ops::trim_nurbs_curve(&basis_nurbs, trims, [p0, p1], sense)
+                        .map_err(|e| {
+                            StepError::Unsupported(format!("TRIMMED_CURVE #{item_ref}: {e}"))
+                        })?;
                 Ok(CurveDef::Nurbs(trimmed))
             }
             CurveEntity::Alias { .. } => unreachable!("aliases were unwrapped"),
@@ -259,6 +263,190 @@ impl Part21 {
             "EDGE_CURVE #{edge_number} TRIMMED_CURVE #{curve_ref} endpoints diverge from vertices \
              by {max_err:.6} (tolerance {bounded_tol:.6})"
         )))
+    }
+
+    /// Resolve an `OFFSET_CURVE_3D` used inside an `EDGE_CURVE`, bounding the resolved offset
+    /// curve to `[from, to]` vertex endpoints before applying edge orientation.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_edge_offset_curve_3d(
+        &self,
+        edge_number: u64,
+        curve_ref: u64,
+        basis: u64,
+        distance: f64,
+        ref_direction: u64,
+        same_sense: bool,
+        from: Point3,
+        to: Point3,
+        scale: f64,
+        bounded_tol: f64,
+    ) -> Result<(CurveDef, Option<f64>), StepError> {
+        let raw =
+            self.resolve_offset_curve_3d(curve_ref, basis, distance, ref_direction, scale, 0)?;
+        match raw {
+            CurveDef::Line {
+                origin,
+                direction,
+                length,
+            } => {
+                let Some(dir_u) = direction.normalized() else {
+                    return Err(StepError::Unsupported(format!(
+                        "EDGE_CURVE #{edge_number} OFFSET_CURVE_3D #{curve_ref}: degenerate offset LINE direction"
+                    )));
+                };
+                let mut max_residual = 0.0_f64;
+                for end in [from, to] {
+                    let rel = end - origin;
+                    let perp = (rel - dir_u * rel.dot(dir_u)).length();
+                    if perp > bounded_tol {
+                        return Err(StepError::Unsupported(format!(
+                            "EDGE_CURVE #{edge_number} OFFSET_CURVE_3D #{curve_ref}: vertex lies \
+                             {perp:.6} off offset LINE (tolerance {bounded_tol:.6})"
+                        )));
+                    }
+                    max_residual = max_residual.max(perp);
+                }
+                let def = if let Some(seg_dir) = (to - from).normalized() {
+                    CurveDef::Line {
+                        origin: from,
+                        direction: seg_dir,
+                        length: from.distance(to),
+                    }
+                } else if same_sense {
+                    CurveDef::Line {
+                        origin,
+                        direction: dir_u,
+                        length,
+                    }
+                } else {
+                    CurveDef::Line {
+                        origin: origin + dir_u * length,
+                        direction: dir_u * -1.0,
+                        length,
+                    }
+                };
+                let needed = (max_residual > 1e-6).then_some(max_residual * 1.1);
+                Ok((def, needed))
+            }
+            CurveDef::Circle {
+                centre,
+                normal,
+                radius,
+                span,
+                ..
+            } => {
+                let base_normal = if span >= 0.0 { normal } else { normal * -1.0 };
+                let arc_normal = if same_sense {
+                    base_normal
+                } else {
+                    base_normal * -1.0
+                };
+                let mut max_residual = 0.0_f64;
+                for end in [from, to] {
+                    let rel = end - centre;
+                    let plane_err = rel.dot(arc_normal).abs();
+                    let radial_err = (rel.length() - radius).abs();
+                    let residual = plane_err.max(radial_err);
+                    if residual > bounded_tol {
+                        return Err(StepError::Unsupported(format!(
+                            "EDGE_CURVE #{edge_number} OFFSET_CURVE_3D #{curve_ref}: vertex lies \
+                             {residual:.6} off offset CIRCLE (radius={radius}, tol={bounded_tol:.6})"
+                        )));
+                    }
+                    max_residual = max_residual.max(residual);
+                }
+                let def = CurveDef::arc_between(centre, arc_normal, radius, from, to, true);
+                let needed = (max_residual > 1e-6).then_some(max_residual * 1.1);
+                Ok((def, needed))
+            }
+            CurveDef::Ellipse {
+                centre,
+                normal,
+                x_axis,
+                major,
+                minor,
+                span,
+                ..
+            } => {
+                let base_normal = if span >= 0.0 { normal } else { normal * -1.0 };
+                let arc_normal = if same_sense {
+                    base_normal
+                } else {
+                    base_normal * -1.0
+                };
+                let y_axis = arc_normal.cross(x_axis);
+                let angle = |pt: Point3| {
+                    let offset = pt - centre;
+                    (y_axis.dot(offset) / minor).atan2(x_axis.dot(offset) / major)
+                };
+                let mut max_residual = 0.0_f64;
+                for end in [from, to] {
+                    let theta = angle(end);
+                    let on_ellipse =
+                        centre + x_axis * (major * theta.cos()) + y_axis * (minor * theta.sin());
+                    let residual = end.distance(on_ellipse);
+                    if residual > bounded_tol {
+                        return Err(StepError::Unsupported(format!(
+                            "EDGE_CURVE #{edge_number} OFFSET_CURVE_3D #{curve_ref}: vertex lies \
+                             {residual:.6} off offset ELLIPSE (tol={bounded_tol:.6})"
+                        )));
+                    }
+                    max_residual = max_residual.max(residual);
+                }
+                let start = angle(from);
+                let mut arc_span = angle(to) - start;
+                if from.distance(to) <= minor.abs().max(1.0) * 1e-9 {
+                    arc_span = std::f64::consts::TAU;
+                }
+                while arc_span <= 0.0 {
+                    arc_span += std::f64::consts::TAU;
+                }
+                let needed = (max_residual > 1e-6).then_some(max_residual * 1.1);
+                Ok((
+                    CurveDef::Ellipse {
+                        centre,
+                        normal: arc_normal,
+                        x_axis,
+                        major,
+                        minor,
+                        start,
+                        span: arc_span,
+                    },
+                    needed,
+                ))
+            }
+            CurveDef::Nurbs(nc) => {
+                let oriented = if same_sense {
+                    nc
+                } else {
+                    cadio_kernel::nurbs_ops::reverse_nurbs_curve(&nc).map_err(|e| {
+                        StepError::Unsupported(format!("OFFSET_CURVE_3D #{curve_ref}: {e}"))
+                    })?
+                };
+                let clamped =
+                    part21_geom::bounded_spline(oriented, from, to, bounded_tol, edge_number)?;
+                Ok((CurveDef::Nurbs(clamped), None))
+            }
+            other => {
+                let oriented = if same_sense {
+                    other
+                } else {
+                    reverse_curve_def(&other, bounded_tol)?
+                };
+                let max_err = oriented
+                    .point_at(0.0)
+                    .distance(from)
+                    .max(oriented.point_at(1.0).distance(to));
+                if max_err > bounded_tol {
+                    return Err(StepError::Unsupported(format!(
+                        "EDGE_CURVE #{edge_number} OFFSET_CURVE_3D #{curve_ref}: endpoints \
+                         diverge from vertices by {max_err:.6} (tolerance {bounded_tol:.6})"
+                    )));
+                }
+                let needed = (max_err > 1e-6).then_some(max_err * 1.1);
+                Ok((oriented, needed))
+            }
+        }
     }
 
     /// Resolve an `OFFSET_CURVE_3D` by displacing along `(T(u) x ref_direction).normalized() * d`.
@@ -416,15 +604,20 @@ impl Part21 {
                 .ok_or_else(|| Self::missing(seg_ref, "COMPOSITE_CURVE_SEGMENT"))?;
             let mut nc = self.curve_ref_to_nurbs_depth(parent_ref, scale, depth + 1)?;
             if !same_sense {
-                nc = nurbs_reverse(&nc);
+                nc = cadio_kernel::nurbs_ops::reverse_nurbs_curve(&nc).map_err(|e| {
+                    StepError::Unsupported(format!("COMPOSITE_CURVE #{number}: {e}"))
+                })?;
             }
             segments.push(nc);
         }
-        // Validate G0 continuity between consecutive ordered segments before joining.
+        // Validate G0 continuity between consecutive ordered segments using each NURBS segment's
+        // native knot `domain()` (since `NurbsCurve::point_at` evaluates in native knot space).
         let gap_tol = (0.05 / scale).clamp(1e-4, 0.5);
         for (idx, pair) in segments.windows(2).enumerate() {
-            let end_a = pair[0].point_at(1.0);
-            let start_b = pair[1].point_at(0.0);
+            let [_, end_u] = pair[0].domain();
+            let [start_u, _] = pair[1].domain();
+            let end_a = pair[0].point_at(end_u);
+            let start_b = pair[1].point_at(start_u);
             let gap = end_a.distance(start_b);
             if !gap.is_finite() || gap > gap_tol {
                 return Err(StepError::Unsupported(format!(
@@ -434,7 +627,7 @@ impl Part21 {
                 )));
             }
         }
-        let merged = concat_nurbs_general(&segments)
+        let merged = cadio_kernel::nurbs_ops::concatenate_nurbs_curves(&segments)
             .map_err(|e| StepError::Unsupported(format!("COMPOSITE_CURVE #{number}: {e}")))?;
         Ok(CurveDef::Nurbs(merged))
     }
@@ -822,9 +1015,14 @@ impl Part21 {
                     let q1 = pt2(trim_pts[1])
                         .map(|p| parameters::from_file(surface, p, scale))
                         .transpose()?;
-                    match trim_nurbs_2d(&spline, trims, [q0, q1], sense) {
-                        Some(trimmed) => trimmed,
-                        None => {
+                    match cadio_kernel::nurbs_ops::trim_nurbs_curve_2d(
+                        &spline,
+                        trims,
+                        [q0, q1],
+                        sense,
+                    ) {
+                        Ok(trimmed) => trimmed,
+                        Err(_) => {
                             return Ok(PcurveDecode::Fallback(
                                 "un-trimmable 2D NURBS pcurve bounds".to_owned(),
                             ));
@@ -916,389 +1114,4 @@ fn curve_tangent(curve: &CurveDef, t: f64) -> Option<Vector3> {
         return None;
     }
     ((curve.point_at(b) - curve.point_at(a)) * (1.0 / dt)).normalized()
-}
-
-/// Locate the knot parameter on a 3D `NurbsCurve` closest to `target`.
-fn project_point_on_nurbs_3d(curve: &cadio_model::NurbsCurve, target: Point3) -> f64 {
-    let u_min = curve.knots.first().copied().unwrap_or(0.0);
-    let u_max = curve.knots.last().copied().unwrap_or(1.0);
-    let samples = (curve.control.len() * 16).clamp(64, 512);
-    let mut best_t = 0.0_f64;
-    let mut best_d2 = f64::INFINITY;
-    for i in 0..=samples {
-        let t = i as f64 / samples as f64;
-        let d2 = curve.point_at(t).distance(target);
-        if d2 < best_d2 {
-            best_d2 = d2;
-            best_t = t;
-        }
-    }
-    // Golden-section refinement around `best_t`.
-    let step = 1.0 / samples as f64;
-    let mut lo = (best_t - step).max(0.0);
-    let mut hi = (best_t + step).min(1.0);
-    let phi = 0.5 * (3.0 - 5.0_f64.sqrt());
-    for _ in 0..48 {
-        let m1 = lo + phi * (hi - lo);
-        let m2 = hi - phi * (hi - lo);
-        if curve.point_at(m1).distance(target) < curve.point_at(m2).distance(target) {
-            hi = m2;
-        } else {
-            lo = m1;
-        }
-    }
-    let t = 0.5 * (lo + hi);
-    u_min + t * (u_max - u_min)
-}
-
-/// Trim a 3D `NurbsCurve` between parameter and/or point bounds, honoring `sense`.
-fn trim_nurbs_3d(
-    item_ref: u64,
-    curve: &cadio_model::NurbsCurve,
-    trims: [Option<f64>; 2],
-    points: [Option<Point3>; 2],
-    sense: bool,
-) -> Result<cadio_model::NurbsCurve, StepError> {
-    let u_min = curve.knots.first().copied().unwrap_or(0.0);
-    let u_max = curve.knots.last().copied().unwrap_or(1.0);
-    let span = u_max - u_min;
-    if !(span.is_finite() && span > 1e-12) {
-        return Err(StepError::Unsupported(format!(
-            "TRIMMED_CURVE #{item_ref}: basis NURBS has degenerate knot domain"
-        )));
-    }
-    let u0 = match (trims[0], points[0]) {
-        (Some(v), _) => v,
-        (None, Some(pt)) => project_point_on_nurbs_3d(curve, pt),
-        (None, None) => u_min,
-    };
-    let u1 = match (trims[1], points[1]) {
-        (Some(v), _) => v,
-        (None, Some(pt)) => project_point_on_nurbs_3d(curve, pt),
-        (None, None) => u_max,
-    };
-    if !u0.is_finite() || !u1.is_finite() {
-        return Err(StepError::Unsupported(format!(
-            "TRIMMED_CURVE #{item_ref}: non-finite trim parameter"
-        )));
-    }
-    let eps = span * 1e-6 + 1e-9;
-    if u0 < u_min - eps || u0 > u_max + eps || u1 < u_min - eps || u1 > u_max + eps {
-        return Err(StepError::Unsupported(format!(
-            "TRIMMED_CURVE #{item_ref}: trim parameters ({u0}, {u1}) lie outside basis knot \
-             domain [{u_min}, {u_max}]"
-        )));
-    }
-    let (lo, hi) = if u0 <= u1 {
-        (u0.clamp(u_min, u_max), u1.clamp(u_min, u_max))
-    } else {
-        (u1.clamp(u_min, u_max), u0.clamp(u_min, u_max))
-    };
-    if hi - lo <= 1e-12 * span.max(1.0) {
-        return Err(StepError::Unsupported(format!(
-            "TRIMMED_CURVE #{item_ref}: degenerate zero-length NURBS trim [{lo}, {hi}]"
-        )));
-    }
-    let mut sub = curve.clone();
-    if lo > u_min + 1e-12 * span {
-        let (_, right) = cadio_kernel::nurbs_ops::split_curve(&sub, lo).map_err(|e| {
-            StepError::Unsupported(format!("TRIMMED_CURVE #{item_ref} lower split failed: {e}"))
-        })?;
-        sub = right;
-    }
-    if hi < u_max - 1e-12 * span {
-        let (left, _) = cadio_kernel::nurbs_ops::split_curve(&sub, hi).map_err(|e| {
-            StepError::Unsupported(format!("TRIMMED_CURVE #{item_ref} upper split failed: {e}"))
-        })?;
-        sub = left;
-    }
-    if !sense {
-        sub = nurbs_reverse(&sub);
-    }
-    Ok(sub)
-}
-
-/// Insert a single knot `u` into a 2D rational B-spline (Boehm's algorithm in homogeneous coords).
-fn insert_knot_2d(curve: &cadio_model::NurbsCurve2, u: f64) -> Option<cadio_model::NurbsCurve2> {
-    let p = curve.degree;
-    let n = curve.control.len();
-    let knots = &curve.knots;
-    let mut k = p;
-    for i in p..n {
-        if knots[i] <= u && u < knots[i + 1] {
-            k = i;
-            break;
-        }
-    }
-    if k < p || k >= n {
-        return None;
-    }
-    let hw: Vec<[f64; 3]> = curve
-        .control
-        .iter()
-        .zip(&curve.weights)
-        .map(|(pt, &w)| [pt.x * w, pt.y * w, w])
-        .collect();
-    let mut new_hw = Vec::with_capacity(n + 1);
-    for i in 0..=n {
-        let q = if i <= k - p {
-            hw[i]
-        } else if i > k {
-            hw[i - 1]
-        } else {
-            let denom = knots[i + p] - knots[i];
-            let alpha = if denom.abs() <= 1e-15 {
-                0.0
-            } else {
-                (u - knots[i]) / denom
-            };
-            let a = hw[i - 1];
-            let b = hw[i];
-            [
-                (1.0 - alpha) * a[0] + alpha * b[0],
-                (1.0 - alpha) * a[1] + alpha * b[1],
-                (1.0 - alpha) * a[2] + alpha * b[2],
-            ]
-        };
-        new_hw.push(q);
-    }
-    let mut new_knots = Vec::with_capacity(knots.len() + 1);
-    new_knots.extend_from_slice(&knots[..=k]);
-    new_knots.push(u);
-    new_knots.extend_from_slice(&knots[k + 1..]);
-    let mut ctrl = Vec::with_capacity(new_hw.len());
-    let mut weights = Vec::with_capacity(new_hw.len());
-    for q in new_hw {
-        if !(q[2].is_finite() && q[2] > 0.0) {
-            return None;
-        }
-        ctrl.push(Point2::new(q[0] / q[2], q[1] / q[2]));
-        weights.push(q[2]);
-    }
-    cadio_model::NurbsCurve2::new(p, ctrl, weights, new_knots).ok()
-}
-
-/// Split a 2D `NurbsCurve2` at interior parameter `u` into `(left, right)`.
-fn split_nurbs_2d(
-    curve: &cadio_model::NurbsCurve2,
-    u: f64,
-) -> Option<(cadio_model::NurbsCurve2, cadio_model::NurbsCurve2)> {
-    let p = curve.degree;
-    let mut work = curve.clone();
-    let existing = work
-        .knots
-        .iter()
-        .filter(|&&k| (k - u).abs() <= 1e-12)
-        .count();
-    let need = p.saturating_sub(existing);
-    for _ in 0..need {
-        work = insert_knot_2d(&work, u)?;
-    }
-    let first = work.knots.iter().position(|&k| (k - u).abs() <= 1e-12)?;
-    let last = work.knots.iter().rposition(|&k| (k - u).abs() <= 1e-12)?;
-    let split_ctrl = last - p;
-    let mut left_knots = work.knots[..=last].to_vec();
-    left_knots.push(u);
-    let left_ctrl = work.control[..=split_ctrl].to_vec();
-    let left_w = work.weights[..=split_ctrl].to_vec();
-
-    let mut right_knots = vec![u];
-    right_knots.extend_from_slice(&work.knots[first..]);
-    let right_ctrl = work.control[split_ctrl..].to_vec();
-    let right_w = work.weights[split_ctrl..].to_vec();
-
-    let left = cadio_model::NurbsCurve2::new(p, left_ctrl, left_w, left_knots).ok()?;
-    let right = cadio_model::NurbsCurve2::new(p, right_ctrl, right_w, right_knots).ok()?;
-    Some((left, right))
-}
-
-/// Trim a 2D `NurbsCurve2` between parameter and/or 2D point bounds, honoring `sense`.
-fn trim_nurbs_2d(
-    curve: &cadio_model::NurbsCurve2,
-    trims: [Option<f64>; 2],
-    points: [Option<Point2>; 2],
-    sense: bool,
-) -> Option<cadio_model::NurbsCurve2> {
-    let u_min = curve.knots.first().copied()?;
-    let u_max = curve.knots.last().copied()?;
-    let span = u_max - u_min;
-    if !(span.is_finite() && span > 1e-12) {
-        return None;
-    }
-    let project_2d = |target: Point2| {
-        let samples = (curve.control.len() * 16).clamp(64, 256);
-        let mut best_t = 0.0_f64;
-        let mut best_d = f64::INFINITY;
-        for i in 0..=samples {
-            let t = i as f64 / samples as f64;
-            let p = curve.point_at(t);
-            let d = (p.x - target.x).hypot(p.y - target.y);
-            if d < best_d {
-                best_d = d;
-                best_t = t;
-            }
-        }
-        u_min + best_t * span
-    };
-    let u0 = trims[0]
-        .or_else(|| points[0].map(project_2d))
-        .unwrap_or(u_min);
-    let u1 = trims[1]
-        .or_else(|| points[1].map(project_2d))
-        .unwrap_or(u_max);
-    let eps = span * 1e-6 + 1e-9;
-    if u0 < u_min - eps || u0 > u_max + eps || u1 < u_min - eps || u1 > u_max + eps {
-        return None;
-    }
-    let (lo, hi) = if u0 <= u1 {
-        (u0.clamp(u_min, u_max), u1.clamp(u_min, u_max))
-    } else {
-        (u1.clamp(u_min, u_max), u0.clamp(u_min, u_max))
-    };
-    if hi - lo <= 1e-12 * span.max(1.0) {
-        return None;
-    }
-    let mut sub = curve.clone();
-    if lo > u_min + 1e-12 * span {
-        let (_, right) = split_nurbs_2d(&sub, lo)?;
-        sub = right;
-    }
-    if hi < u_max - 1e-12 * span {
-        let (left, _) = split_nurbs_2d(&sub, hi)?;
-        sub = left;
-    }
-    if !sense && let PCurve::Nurbs2(rev) = reverse_pcurve(&PCurve::Nurbs2(sub.clone())) {
-        sub = rev;
-    }
-    Some(sub)
-}
-
-/// Elevate a clamped rational 3D `NurbsCurve` by one degree exactly via Bezier decomposition.
-fn elevate_nurbs_by_one(
-    curve: &cadio_model::NurbsCurve,
-) -> Result<cadio_model::NurbsCurve, String> {
-    let p = curve.degree;
-    let u_min = *curve.knots.first().ok_or("empty knot vector")?;
-    let u_max = *curve.knots.last().ok_or("empty knot vector")?;
-    // Collect distinct interior breakpoints so we split into exact single-span Bezier pieces.
-    let mut breaks = Vec::new();
-    for &k in &curve.knots {
-        if k > u_min + 1e-12
-            && k < u_max - 1e-12
-            && breaks
-                .last()
-                .is_none_or(|&prev: &f64| (k - prev).abs() > 1e-12)
-        {
-            breaks.push(k);
-        }
-    }
-    let mut spans = Vec::with_capacity(breaks.len() + 1);
-    let mut rem = curve.clone();
-    for br in breaks {
-        let (left, right) = cadio_kernel::nurbs_ops::split_curve(&rem, br)
-            .map_err(|e| format!("degree elevation split failed: {e}"))?;
-        spans.push(left);
-        rem = right;
-    }
-    spans.push(rem);
-
-    let new_p = p + 1;
-    let mut elevated_spans = Vec::with_capacity(spans.len());
-    for span in &spans {
-        if span.control.len() != p + 1 {
-            return Err(format!(
-                "expected Bezier span with {} control points, found {}",
-                p + 1,
-                span.control.len()
-            ));
-        }
-        let hw: Vec<[f64; 4]> = span
-            .control
-            .iter()
-            .zip(&span.weights)
-            .map(|(pt, &w)| [pt.x * w, pt.y * w, pt.z * w, w])
-            .collect();
-        let mut ctrl = Vec::with_capacity(new_p + 1);
-        let mut weights = Vec::with_capacity(new_p + 1);
-        for i in 0..=new_p {
-            let alpha = i as f64 / new_p as f64;
-            let h = if i == 0 {
-                hw[0]
-            } else if i == new_p {
-                hw[p]
-            } else {
-                let a = hw[i - 1];
-                let b = hw[i];
-                [
-                    alpha * a[0] + (1.0 - alpha) * b[0],
-                    alpha * a[1] + (1.0 - alpha) * b[1],
-                    alpha * a[2] + (1.0 - alpha) * b[2],
-                    alpha * a[3] + (1.0 - alpha) * b[3],
-                ]
-            };
-            if !(h[3].is_finite() && h[3] > 0.0) {
-                return Err("degree elevation produced non-positive weight".to_owned());
-            }
-            ctrl.push(Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
-            weights.push(h[3]);
-        }
-        let mut knots = vec![0.0; new_p + 1];
-        knots.extend(std::iter::repeat_n(1.0, new_p + 1));
-        elevated_spans.push(
-            cadio_model::NurbsCurve::new(new_p, ctrl, weights, knots).map_err(|e| e.to_string())?,
-        );
-    }
-    concat_same_degree_nurbs(&elevated_spans, new_p)
-}
-
-/// Concatenate arbitrary-degree clamped `NurbsCurve` segments by elevating all segments to the
-/// highest degree before joining knots and control polygons.
-pub(super) fn concat_nurbs_general(
-    segments: &[cadio_model::NurbsCurve],
-) -> Result<cadio_model::NurbsCurve, String> {
-    if segments.is_empty() {
-        return Err("empty composite curve".to_owned());
-    }
-    if segments.len() == 1 {
-        return Ok(segments[0].clone());
-    }
-    let target_degree = segments.iter().map(|s| s.degree).max().unwrap_or(1);
-    let mut elevated = Vec::with_capacity(segments.len());
-    for seg in segments {
-        let mut cur = seg.clone();
-        while cur.degree < target_degree {
-            cur = elevate_nurbs_by_one(&cur)?;
-        }
-        elevated.push(cur);
-    }
-    concat_same_degree_nurbs(&elevated, target_degree)
-}
-
-fn concat_same_degree_nurbs(
-    segments: &[cadio_model::NurbsCurve],
-    degree: usize,
-) -> Result<cadio_model::NurbsCurve, String> {
-    if segments.len() == 1 {
-        return Ok(segments[0].clone());
-    }
-    let n_segs = segments.len();
-    let mut control = Vec::new();
-    let mut weights = Vec::new();
-    let mut knots = Vec::new();
-    for (idx, seg) in segments.iter().enumerate() {
-        let start = idx as f64 / n_segs as f64;
-        let end = (idx + 1) as f64 / n_segs as f64;
-        let seg_knots = nurbs_normalize_domain(seg, start, end);
-        if idx == 0 {
-            control.extend_from_slice(&seg.control);
-            weights.extend_from_slice(&seg.weights);
-            knots.extend_from_slice(&seg_knots[..seg_knots.len() - 1]);
-        } else {
-            control.extend_from_slice(&seg.control[1..]);
-            weights.extend_from_slice(&seg.weights[1..]);
-            knots.extend_from_slice(&seg_knots[degree + 1..seg_knots.len() - 1]);
-        }
-    }
-    knots.push(1.0);
-    cadio_model::NurbsCurve::new(degree, control, weights, knots).map_err(|e| e.to_string())
 }

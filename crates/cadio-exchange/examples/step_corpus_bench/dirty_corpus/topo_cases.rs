@@ -362,7 +362,7 @@ pub(super) fn gen_cat03_inverted_orient(
         cases,
         cat,
         "flipped_and_gapped_box",
-        flip_step_advanced_faces(&raw_gb, &[1, 3]),
+        flip_step_advanced_faces(&flip_step_face_bounds(&raw_gb, &[1]), &[3]),
         DirtyExpectation::RecoverableSolid {
             expected_vol: Some(22.0 * 10.0 * 8.0),
             vol_tol_rel: 2e-2,
