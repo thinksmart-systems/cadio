@@ -220,14 +220,19 @@ pub(crate) fn compute_tight_body_bounds(
                 }
             }
             _ => {
-                // Sample interior of curved faces tightly on their parameter domain (no 5% padding).
-                let ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
+                // A cut can leave the support's full domain on a much smaller face.
+                // Its rims above and only the retained interior contribute to the box.
+                let range @ ((u0, u1), (v0, v1)) = parameter_box(body, face, surface, tolerance);
+                let full = crate::wall::is_seam_full_face(body, face, surface, range);
+                let trim = crate::classify::PreparedFaceTrim::new(body, face, tolerance);
                 const GRID: usize = 12;
                 for iu in 0..=GRID {
                     let u = u0 + (u1 - u0) * (iu as f64) / (GRID as f64);
                     for iv in 0..=GRID {
                         let v = v0 + (v1 - v0) * (iv as f64) / (GRID as f64);
-                        push(surface.eval(u, v).point);
+                        if full || trim.as_ref().is_some_and(|t| t.contains_uv((u, v))) {
+                            push(surface.eval(u, v).point);
+                        }
                     }
                 }
             }
