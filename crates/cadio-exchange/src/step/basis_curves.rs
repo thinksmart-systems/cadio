@@ -950,10 +950,9 @@ impl Part21 {
                 }
                 Ok([0.0, total])
             }
-            CurveEntity::Nurbs { knots, .. } => {
-                let first = knots.first().copied().unwrap_or(0.0);
-                let last = knots.last().copied().unwrap_or(1.0);
-                Ok([first, last])
+            CurveEntity::Nurbs { .. } => {
+                let nc = self.curve_ref_to_nurbs_depth(id, scale, depth + 1)?;
+                Ok(nc.domain())
             }
             CurveEntity::Circle { .. } | CurveEntity::Ellipse { .. } => {
                 Ok([0.0, std::f64::consts::TAU / self.angle_scale()])

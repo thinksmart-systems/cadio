@@ -1197,3 +1197,72 @@ fn trimmed_composite_preserves_conic_angles_and_periodic_wrapped_arc_span() {
         line_mid
     );
 }
+
+#[test]
+fn unclamped_bspline_composite_uses_active_knot_domain_for_trims() {
+    // Degree-1 unclamped B-spline with controls at x = 0, 1, 2, 3 and knots [-1, 0, 1, 2, 3, 4]:
+    // its active domain is [0, 3] (span 3), NOT [-1, 4] (span 5).
+    // 1) One-segment COMPOSITE_CURVE trimmed to [0, 1] must end at x = 1.0 (NOT x = 0.6).
+    // 2) Two-segment COMPOSITE_CURVE (unclamped spline span 3 + vertical LINE span 1 = [0, 4])
+    //    trimmed to [3, 4] must select the vertical line (3,0,0) -> (3,10,0).
+    let step = "\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('Unclamped B-spline active knot domain composite trims'),'2;1');
+FILE_NAME('unclamped_comp.step','2026-12-26T00:00:00',('Cadio'),('Cadio'),'cadio','test','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#3=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2))REPRESENTATION_CONTEXT('ctx','3D'));
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=CARTESIAN_POINT('',(1.,0.,0.));
+#12=CARTESIAN_POINT('',(2.,0.,0.));
+#13=CARTESIAN_POINT('',(3.,0.,0.));
+#14=DIRECTION('',(0.,1.,0.));
+#15=VECTOR('',#14,10.);
+#20=B_SPLINE_CURVE_WITH_KNOTS('',1,(#10,#11,#12,#13),.UNSPECIFIED.,.F.,.F.,(1,1,1,1,1,1),(-1.,0.,1.,2.,3.,4.),.UNSPECIFIED.);
+#21=LINE('',#13,#15);
+#22=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#20);
+#23=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#21);
+#24=COMPOSITE_CURVE('',(#22),.F.);
+#25=TRIMMED_CURVE('',#24,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);
+#26=COMPOSITE_CURVE('',(#22,#23),.F.);
+#27=TRIMMED_CURVE('',#26,(PARAMETER_VALUE(3.)),(PARAMETER_VALUE(4.)),.T.,.PARAMETER.);
+#30=GEOMETRIC_CURVE_SET('',(#25,#27));
+ENDSEC;
+END-ISO-10303-21;
+";
+    let file = TempFile::new("unclamped_comp.step");
+    std::fs::write(file.path(), step).expect("write unclamped_comp.step");
+    let (wire, _) = read_step_with_report(file.path()).expect("import unclamped composite trims");
+    validate(&wire).expect("unclamped composite wire validates");
+    assert_eq!(wire.edges.len(), 2);
+
+    let sub1 = wire
+        .curve(wire.edges[0].curve)
+        .expect("1-seg unclamped trim");
+    assert!(
+        sub1.point_at(0.0).distance(Point3::new(0.0, 0.0, 0.0)) < 1e-9,
+        "sub1 start {:?}",
+        sub1.point_at(0.0)
+    );
+    assert!(
+        sub1.point_at(1.0).distance(Point3::new(1.0, 0.0, 0.0)) < 1e-9,
+        "sub1 end {:?} vs exact (1, 0, 0)",
+        sub1.point_at(1.0)
+    );
+
+    let sub2 = wire.curve(wire.edges[1].curve).expect("2-seg line trim");
+    assert!(
+        sub2.point_at(0.0).distance(Point3::new(3.0, 0.0, 0.0)) < 1e-9,
+        "sub2 start {:?}",
+        sub2.point_at(0.0)
+    );
+    assert!(
+        sub2.point_at(1.0).distance(Point3::new(3.0, 10.0, 0.0)) < 1e-9,
+        "sub2 end {:?}",
+        sub2.point_at(1.0)
+    );
+}

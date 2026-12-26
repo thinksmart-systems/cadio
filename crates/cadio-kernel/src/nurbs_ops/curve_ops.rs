@@ -292,8 +292,9 @@ pub fn trim_nurbs_curve_2d(
     Ok(sub)
 }
 
-/// Linearly remap a clamped 3D `NurbsCurve`'s knot vector onto `[new_start, new_end]` without
-/// altering its geometry.
+/// Linearly remap a 3D `NurbsCurve`'s knot vector so its active domain becomes
+/// `[new_start, new_end]` without altering its geometry (preserving exterior knots on unclamped
+/// splines via a pure affine transformation).
 pub fn reparameterize_nurbs_curve(
     curve: &NurbsCurve,
     new_start: f64,
@@ -313,10 +314,19 @@ pub fn reparameterize_nurbs_curve(
             "reparameterizing a NURBS curve with a degenerate domain",
         ));
     }
+    let eps = f64::EPSILON * old_span.max(1.0) * 8.0;
     let knots: Vec<f64> = curve
         .knots
         .iter()
-        .map(|&k| (new_start + ((k - u0) / old_span) * new_span).clamp(new_start, new_end))
+        .map(|&k| {
+            if (k - u0).abs() <= eps {
+                new_start
+            } else if (k - u1).abs() <= eps {
+                new_end
+            } else {
+                new_start + ((k - u0) / old_span) * new_span
+            }
+        })
         .collect();
     NurbsCurve::new(
         curve.degree,
@@ -327,35 +337,117 @@ pub fn reparameterize_nurbs_curve(
     .map_err(|_| refused("reparameterizing a NURBS curve produced an invalid knot vector"))
 }
 
-/// Concatenate arbitrary-degree clamped `NurbsCurve` segments into one clamped `NurbsCurve` on
-/// `[0, 1]`, elevating lower-degree segments via [`elevate_curve_degree`] and weighting each
-/// segment's knot share strictly in proportion to its own knot span.
+/// Clamp the start (`u0`) end of a potentially unclamped rational `NurbsCurve` using exact
+/// homogeneous Boehm knot insertion so the active geometry on `[u0, u1]` is unchanged.
+fn clamp_left_nurbs_curve(curve: &NurbsCurve) -> Result<NurbsCurve, KernelError> {
+    let p = curve.degree;
+    let [u0, u1] = curve.domain();
+    let eps = 1e-12 * (u1 - u0).abs().max(1.0);
+    if (0..=p).all(|i| (curve.knots[i] - u0).abs() <= eps) {
+        return Ok(curve.clone());
+    }
+    let mut knots = curve.knots.clone();
+    let mut ctrl: Vec<[f64; 4]> = curve
+        .control
+        .iter()
+        .zip(&curve.weights)
+        .map(|(pt, &w)| [pt.x * w, pt.y * w, pt.z * w, w])
+        .collect();
+    let count_u0 = |ks: &[f64]| ks.iter().filter(|&&k| (k - u0).abs() <= eps).count();
+    let times = p.saturating_sub(count_u0(&knots));
+    for _ in 0..times {
+        let existing = count_u0(&knots);
+        let mut span = p;
+        while span + 1 < ctrl.len() && knots[span + 1] <= u0 + eps {
+            span += 1;
+        }
+        let last = ctrl.len() - 1;
+        let mut next_knots = knots.clone();
+        next_knots.insert(span + 1, u0);
+        let mut next = vec![[0.0; 4]; ctrl.len() + 1];
+        for (i, slot) in next.iter_mut().enumerate().take(span - p + 1) {
+            *slot = ctrl[i];
+        }
+        let tail = span.saturating_sub(existing) + 1;
+        next[tail..=(last + 1)].copy_from_slice(&ctrl[(tail - 1)..=last]);
+        for i in (span - p + 1)..tail {
+            let denom = knots[i + p] - knots[i];
+            let alpha = if denom > 0.0 {
+                (u0 - knots[i]) / denom
+            } else {
+                0.0
+            };
+            for axis in 0..4 {
+                next[i][axis] = alpha * ctrl[i][axis] + (1.0 - alpha) * ctrl[i - 1][axis];
+            }
+        }
+        knots = next_knots;
+        ctrl = next;
+    }
+    let first_u0 = knots
+        .iter()
+        .position(|&k| (k - u0).abs() <= eps)
+        .ok_or_else(|| refused("unclamped NURBS curve missing domain start knot"))?;
+    let drop = first_u0.saturating_sub(1);
+    let kept = &ctrl[drop..];
+    let mut clamped_knots = Vec::with_capacity(kept.len() + p + 1);
+    clamped_knots.push(u0);
+    clamped_knots.extend_from_slice(&knots[first_u0..]);
+    let mut points = Vec::with_capacity(kept.len());
+    let mut weights = Vec::with_capacity(kept.len());
+    for h in kept {
+        if !(h[3].is_finite() && h[3] > 0.0) {
+            return Err(refused(
+                "clamping a NURBS curve produced a non-positive weight",
+            ));
+        }
+        points.push(Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
+        weights.push(h[3]);
+    }
+    NurbsCurve::new(p, points, weights, clamped_knots)
+        .map_err(|_| refused("clamping a NURBS curve produced an invalid knot vector"))
+}
+
+/// Convert a potentially unclamped 3D `NurbsCurve` into an equivalent clamped `NurbsCurve` on the
+/// same active domain `[u0, u1]` without altering its geometry.
+pub fn clamp_nurbs_curve(curve: &NurbsCurve) -> Result<NurbsCurve, KernelError> {
+    let left_clamped = clamp_left_nurbs_curve(curve)?;
+    let reversed = reverse_nurbs_curve(&left_clamped)?;
+    let both_clamped_rev = clamp_left_nurbs_curve(&reversed)?;
+    reverse_nurbs_curve(&both_clamped_rev)
+}
+
+/// Concatenate arbitrary-degree `NurbsCurve` segments into one clamped `NurbsCurve` on `[0, 1]`,
+/// clamping any unclamped ends, elevating lower-degree segments via [`elevate_curve_degree`], and
+/// weighting each segment's knot share strictly in proportion to its own knot span.
 pub fn concatenate_nurbs_curves(segments: &[NurbsCurve]) -> Result<NurbsCurve, KernelError> {
     if segments.is_empty() {
         return Err(refused("concatenating an empty list of NURBS curves"));
     }
     if segments.len() == 1 {
-        let [u0, u1] = segments[0].domain();
+        let clamped = clamp_nurbs_curve(&segments[0])?;
+        let [u0, u1] = clamped.domain();
         if u0.abs() <= 1e-12 && (u1 - 1.0).abs() <= 1e-12 {
-            return Ok(segments[0].clone());
+            return Ok(clamped);
         }
-        return reparameterize_nurbs_curve(&segments[0], 0.0, 1.0);
+        return reparameterize_nurbs_curve(&clamped, 0.0, 1.0);
     }
     let target_degree = segments.iter().map(|s| s.degree).max().unwrap_or(1);
     let mut elevated = Vec::with_capacity(segments.len());
     let mut spans = Vec::with_capacity(segments.len());
     let mut total_span = 0.0_f64;
     for seg in segments {
-        let [u0, u1] = seg.domain();
+        let clamped = clamp_nurbs_curve(seg)?;
+        let [u0, u1] = clamped.domain();
         let span = u1 - u0;
         if !(span.is_finite() && span > 0.0) {
             return Err(refused("a composite segment with a degenerate knot domain"));
         }
-        let delta = target_degree.saturating_sub(seg.degree);
+        let delta = target_degree.saturating_sub(clamped.degree);
         let cur = if delta == 0 {
-            seg.clone()
+            clamped
         } else {
-            elevate_curve_degree(seg, delta)?
+            elevate_curve_degree(&clamped, delta)?
         };
         elevated.push(cur);
         spans.push(span);
@@ -655,5 +747,100 @@ mod tests {
         let p2_end = trimmed2.point_at(1.0);
         assert!((p2_start.x - 0.0).hypot(p2_start.y - 100.0) < 1e-9);
         assert!((p2_end.x - 20.0).hypot(p2_end.y - 0.0) < 1e-9);
+    }
+
+    #[test]
+    fn unclamped_nurbs_reparameterize_clamp_and_concatenate_preserve_exact_geometry() {
+        use super::{clamp_nurbs_curve, concatenate_nurbs_curves, reparameterize_nurbs_curve};
+
+        // Unclamped uniform quadratic B-spline on active domain [0, 2] with exterior knots -2,-1,3,4.
+        let quad = NurbsCurve::new(
+            2,
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.0, 4.0, 0.0),
+                Point3::new(6.0, 4.0, 0.0),
+                Point3::new(8.0, 0.0, 0.0),
+            ],
+            vec![1.0, 1.5, 0.8, 1.0],
+            vec![-2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0],
+        )
+        .expect("unclamped rational quadratic");
+        assert_eq!(quad.domain(), [0.0, 2.0]);
+
+        let rep = reparameterize_nurbs_curve(&quad, 0.0, 1.0).expect("reparameterize unclamped");
+        assert_eq!(rep.domain(), [0.0, 1.0]);
+        for i in 0..=20 {
+            let t = i as f64 / 20.0;
+            let p_orig = quad.point_at(2.0 * t);
+            let p_rep = rep.point_at(t);
+            assert!(
+                p_orig.distance(p_rep) < 1e-11,
+                "reparameterized unclamped quadratic diverged at t={t}: {p_orig:?} vs {p_rep:?}"
+            );
+        }
+
+        let clamped = clamp_nurbs_curve(&quad).expect("clamp unclamped quadratic");
+        assert_eq!(clamped.domain(), [0.0, 2.0]);
+        assert!((clamped.knots[0] - 0.0).abs() < 1e-12);
+        assert!((*clamped.knots.last().expect("last knot") - 2.0).abs() < 1e-12);
+        for i in 0..=20 {
+            let u = 2.0 * (i as f64 / 20.0);
+            assert!(
+                quad.point_at(u).distance(clamped.point_at(u)) < 1e-11,
+                "clamped quadratic diverged at u={u}"
+            );
+        }
+
+        // Unclamped rational cubic on [0, 1] with knots [-3,-2,-1,0,1,2,3,4].
+        let cubic = NurbsCurve::new(
+            3,
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(3.0, 5.0, 1.0),
+                Point3::new(7.0, 5.0, 2.0),
+                Point3::new(10.0, 0.0, 0.0),
+            ],
+            vec![1.0, 1.4, 0.9, 1.2],
+            vec![-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0],
+        )
+        .expect("unclamped rational cubic");
+        let cubic_clamped = clamp_nurbs_curve(&cubic).expect("clamp unclamped cubic");
+        for i in 0..=20 {
+            let u = i as f64 / 20.0;
+            assert!(
+                cubic.point_at(u).distance(cubic_clamped.point_at(u)) < 1e-11,
+                "clamped cubic diverged at u={u}"
+            );
+        }
+
+        // Multi-segment concatenation with an unclamped quadratic + linear continuation.
+        let join_pt = quad.point_at(2.0);
+        let tail_line = NurbsCurve::new(
+            1,
+            vec![join_pt, Point3::new(join_pt.x + 5.0, join_pt.y, 0.0)],
+            vec![1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        )
+        .expect("tail line");
+        let combined =
+            concatenate_nurbs_curves(&[quad.clone(), tail_line]).expect("concat unclamped + line");
+        // Spans are 2.0 and 1.0 -> combined [0, 2/3] is quad, [2/3, 1] is line.
+        for i in 0..=10 {
+            let frac = i as f64 / 10.0;
+            let u_comb = frac * (2.0 / 3.0);
+            assert!(
+                quad.point_at(2.0 * frac)
+                    .distance(combined.point_at(u_comb))
+                    < 1e-10,
+                "combined unclamped segment diverged at frac={frac}"
+            );
+        }
+        assert!(
+            combined
+                .point_at(1.0)
+                .distance(Point3::new(join_pt.x + 5.0, join_pt.y, 0.0))
+                < 1e-10
+        );
     }
 }
