@@ -91,12 +91,22 @@ class WindowsPackagingMetadataTest(unittest.TestCase):
                 sha256_hex=sha,
                 size_bytes=len(raw),
                 commit="cd45adf",
+                target_sha="cd45adf" + "0" * 33,
             )
             self.assertEqual(manifest["schema_version"], 1)
             self.assertEqual(manifest["product"], "cadio")
             self.assertEqual(manifest["channel"], "stable")
             self.assertEqual(manifest["version"], "0.1.0")
             self.assertEqual(manifest["commit"], "cd45adf")
+            self.assertEqual(manifest["target_sha"], "cd45adf" + "0" * 33)
+            neutral_meta = mod.build_release_metadata(
+                "0.1.0-beta.20261225.1",
+                "x86_64-pc-windows-msvc",
+                commit="cd45adf",
+                channel_neutral=True,
+            )
+            self.assertEqual(neutral_meta["version"], "0.1.0")
+            self.assertEqual(neutral_meta["commit"], "cd45adf")
             entry = manifest["targets"]["x86_64-pc-windows-msvc"]
             self.assertTrue(entry["url"].startswith("https://github.com/thinksmart-systems/cadio/releases/download/v0.1.0/"))
             self.assertTrue(re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]))
@@ -384,6 +394,80 @@ class WindowsInstallDisposableHomeTest(unittest.TestCase):
 
         self._run_ps1("--manifest-url", feed_beta.as_uri())
         self.assertEqual(self._run_cli(cli), "cadio 0.1.2-beta.20261225.1")
+
+        # 7b. Channel-neutral beta -> byte-for-byte promoted stable upgrade.
+        neutral_dir = self.root / "rel-neutral-0.1.2"
+        neutral_bundle = neutral_dir / "stage" / "Cadio"
+        (neutral_bundle / "bin").mkdir(parents=True)
+        (neutral_bundle / "share" / "cadio").mkdir(parents=True)
+        self._build_fixture_exe("0.1.2", neutral_bundle / "bin" / "cadio.exe")
+        shutil.copy2(self.helper, neutral_bundle / "bin" / "cadio-installer.exe")
+        (neutral_bundle / "share" / "cadio" / "release.json").write_text(
+            json.dumps({"product": "cadio", "version": "0.1.2", "target": self.triple, "commit": "e1e932c"}),
+            encoding="utf-8",
+        )
+        neutral_zip = neutral_dir / f"cadio-0.1.2-beta.20261226.2-{self.triple}.zip"
+        self.pkg.create_windows_zip(neutral_bundle, neutral_zip)
+        neutral_raw = neutral_zip.read_bytes()
+        neutral_sha = hashlib.sha256(neutral_raw).hexdigest()
+        neutral_beta_feed = neutral_dir / "beta.json"
+        neutral_beta_feed.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "product": "cadio",
+                    "version": "0.1.2-beta.20261226.2",
+                    "channel": "beta",
+                    "commit": "e1e932c",
+                    "target_sha": "e1e932c8" + "0" * 32,
+                    "targets": {
+                        self.triple: {
+                            "url": neutral_zip.as_uri(),
+                            "sha256": neutral_sha,
+                            "size": len(neutral_raw),
+                        }
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self._run_installer("--installed-app", app, "--channel", "beta", "--manifest-url", neutral_beta_feed.as_uri())
+        self.assertEqual(self._run_cli(cli), "cadio 0.1.2")
+
+        promoted_stable_feed = neutral_dir / "latest.json"
+        promoted_stable_feed.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "product": "cadio",
+                    "version": "0.1.2",
+                    "channel": "stable",
+                    "commit": "e1e932c",
+                    "target_sha": "e1e932c8" + "0" * 32,
+                    "promoted_from": "0.1.2-beta.20261226.2",
+                    "targets": {
+                        self.triple: {
+                            "url": neutral_zip.as_uri(),
+                            "sha256": neutral_sha,
+                            "size": len(neutral_raw),
+                        }
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self._run_installer("--installed-app", app, "--channel", "stable", "--manifest-url", promoted_stable_feed.as_uri())
+        promoted_check = json.loads(
+            self._run_installer(
+                "--installed-app", app, "--channel", "stable", "--manifest-url", promoted_stable_feed.as_uri(), "--check", "--json"
+            )
+        )
+        self.assertFalse(promoted_check["available"])
+        self.assertEqual(promoted_check["version"], "0.1.2")
 
         # 8. User documents remain untouched throughout all transactions.
         self.assertEqual(self.user_doc.read_text(encoding="utf-8"), "# user-owned-cadio-doc\n")

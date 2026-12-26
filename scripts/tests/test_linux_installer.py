@@ -64,6 +64,52 @@ class LinuxInstall(unittest.TestCase):
             self.assertTrue(beta_check["available"])
             self.assertEqual(beta_check["version"],"0.1.2-beta.20261214.44")
 
+            # Channel-neutral beta -> byte-for-byte promoted stable upgrade.
+            neutral = bundle("0.1.2")
+            (neutral / "share/cadio/release.json").write_text(
+                json.dumps({"product": "cadio", "version": "0.1.2", "commit": "e1e932c"})
+            )
+            shutil.copy2(HELPER, neutral / "bin/cadio-installer")
+            neutral_archive = root / "neutral.tar.gz"
+            with tarfile.open(neutral_archive, "w:gz") as tar:
+                tar.add(neutral, arcname="Cadio")
+            neutral_sha = hashlib.sha256(neutral_archive.read_bytes()).hexdigest()
+            neutral_beta_feed = root / "beta-neutral.json"
+            neutral_beta_feed.write_text(json.dumps({
+                "product": "cadio",
+                "version": "0.1.2-beta.20261226.1",
+                "schema_version": 1,
+                "channel": "beta",
+                "commit": "e1e932c",
+                "target_sha": "e1e932c8" + "0" * 32,
+                "targets": {target: {"url": neutral_archive.as_uri(), "sha256": neutral_sha}},
+            }))
+            install("--installed-app", app, "--channel", "beta", "--manifest-url", neutral_beta_feed.as_uri())
+            self.assertEqual(subprocess.check_output([exe], text=True).strip(), "cadio 0.1.2")
+            same_beta = json.loads(
+                install("--installed-app", app, "--channel", "beta", "--manifest-url", neutral_beta_feed.as_uri(), "--check", "--json")
+            )
+            self.assertFalse(same_beta["available"])
+            self.assertEqual(same_beta["version"], "0.1.2-beta.20261226.1")
+
+            promoted_stable_feed = root / "stable-promoted.json"
+            promoted_stable_feed.write_text(json.dumps({
+                "product": "cadio",
+                "version": "0.1.2",
+                "schema_version": 1,
+                "channel": "stable",
+                "commit": "e1e932c",
+                "target_sha": "e1e932c8" + "0" * 32,
+                "promoted_from": "0.1.2-beta.20261226.1",
+                "targets": {target: {"url": neutral_archive.as_uri(), "sha256": neutral_sha}},
+            }))
+            install("--installed-app", app, "--channel", "stable", "--manifest-url", promoted_stable_feed.as_uri())
+            stable_check = json.loads(
+                install("--installed-app", app, "--channel", "stable", "--manifest-url", promoted_stable_feed.as_uri(), "--check", "--json")
+            )
+            self.assertFalse(stable_check["available"])
+            self.assertEqual(stable_check["version"], "0.1.2")
+
 
 if __name__ == "__main__":
     unittest.main()

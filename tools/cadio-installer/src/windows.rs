@@ -101,14 +101,20 @@ pub fn verify_pe_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn identity(bundle: &Path) -> Result<String> {
+pub fn identity(bundle: &Path) -> Result<BundleIdentity> {
     let info = read(&bundle.join("share").join("cadio").join("release.json"))?;
     ensure!(info["product"] == "cadio", "incorrect product identity");
     verify_pe_executable(&bundle.join(EXE))?;
-    Ok(info["version"]
+    let version = info["version"]
         .as_str()
         .context("missing release version")?
-        .to_owned())
+        .to_owned();
+    let commit = info["commit"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok(BundleIdentity { version, commit })
 }
 
 pub fn signature(_: &Path) -> Result<Option<String>> {
