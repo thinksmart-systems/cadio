@@ -323,17 +323,29 @@ pub fn import_dxf_drawing_str(
                 }
             }
             "DIMENSION" => {
-                let dim = parse_dxf_dimension(&layer, fields, to_mm);
+                let (dim, ann) = parse_dxf_dimension(&layer, fields, to_mm);
                 let visible = content
                     .layers
                     .get(&layer)
                     .map(|l| l.visible && !l.frozen)
                     .unwrap_or(true);
-                if visible && let Some(ann) = dimension_to_annotation(&dim) {
-                    annotations.push(ann);
+                if let Some(ann) = ann {
+                    if visible {
+                        annotations.push(ann);
+                    }
+                    content.dimensions.push(dim);
+                    report.record_preserved("DIMENSION");
+                } else {
+                    report.record_unmapped(
+                        "DIMENSION",
+                        &layer,
+                        format!("line {start_line}"),
+                        format!(
+                            "DXF {} DIMENSION could not be mapped into an exportable sheet annotation",
+                            dim.kind
+                        ),
+                    );
                 }
-                content.dimensions.push(dim);
-                report.record_preserved("DIMENSION");
             }
             "LEADER" | "MLEADER" => {
                 let callout = parse_dxf_leader(&layer, fields, to_mm);
@@ -1087,7 +1099,7 @@ fn parse_dxf_dimension(
     layer: &str,
     fields: &[(i32, String, usize)],
     to_mm: f64,
-) -> ImportedDimension {
+) -> (ImportedDimension, Option<DrawingAnnotation>) {
     let dim_type = field_i32(fields, 70).unwrap_or(0) & 0x0F;
     let kind = match dim_type {
         0 | 1 => "linear",
@@ -1098,30 +1110,139 @@ fn parse_dxf_dimension(
         _ => "linear",
     }
     .to_owned();
-    let measurement_mm = field_opt_f64(fields, 42).map(|m| m * to_mm);
+    let pt = |xc: i32, yc: i32| -> Option<[f64; 2]> {
+        let x = field_opt_f64(fields, xc)?;
+        let y = field_opt_f64(fields, yc)?;
+        Some([x * to_mm, y * to_mm])
+    };
+    let p13 = pt(13, 23);
+    let p14 = pt(14, 24);
+    let p15 = pt(15, 25);
+    let p10 = pt(10, 20);
+    let p11 = pt(11, 21);
+
     let mut def_points_mm = Vec::new();
-    for (xc, yc) in [(13, 23), (14, 24), (10, 20), (11, 21)] {
-        if let (Some(x), Some(y)) = (field_opt_f64(fields, xc), field_opt_f64(fields, yc)) {
-            def_points_mm.push([x * to_mm, y * to_mm]);
-        }
+    for p in [p13, p14, p10, p11, p15].into_iter().flatten() {
+        def_points_mm.push(p);
     }
+
+    // Group 42 carries radians for angular dimensions and drawing-unit lengths otherwise.
+    let raw_42 = field_opt_f64(fields, 42);
+    let measurement_mm = if kind == "angular" {
+        None
+    } else {
+        raw_42.map(|m| m * to_mm)
+    };
+
+    let angular_geom = if kind == "angular" {
+        resolve_dxf_angular_geometry(dim_type, p13, p14, p15, p10, raw_42)
+    } else {
+        None
+    };
+
     let raw_text = field_str(fields, 1).unwrap_or("").trim();
     let text = if raw_text.is_empty() || raw_text == "<>" {
-        match measurement_mm {
-            Some(m) if kind == "diameter" => format!("\u{00D8}{m:.2}"),
-            Some(m) if kind == "radius" => format!("R{m:.2}"),
-            Some(m) => format!("{m:.2}"),
-            None => "0.00".to_owned(),
+        if kind == "angular" {
+            let rad = angular_geom.map(|g| g.radians).or(raw_42).unwrap_or(0.0);
+            format!("{:.2}\u{00B0}", rad.to_degrees())
+        } else {
+            match measurement_mm {
+                Some(m) if kind == "diameter" => format!("\u{00D8}{m:.2}"),
+                Some(m) if kind == "radius" => format!("R{m:.2}"),
+                Some(m) => format!("{m:.2}"),
+                None => "0.00".to_owned(),
+            }
         }
     } else {
         sanitize_mtext(raw_text)
     };
-    ImportedDimension {
+
+    let dim = ImportedDimension {
         layer: layer.to_owned(),
         kind,
         text,
         measurement_mm,
         def_points_mm,
+    };
+    let ann = if let Some(g) = angular_geom {
+        Some(DrawingAnnotation::new(AnnotationGeometry::Angular {
+            vertex_mm: g.vertex,
+            start_mm: g.start,
+            end_mm: g.end,
+            value_radians: g.radians,
+            label: dim.text.clone(),
+        }))
+    } else {
+        dimension_to_annotation(&dim)
+    };
+    (dim, ann)
+}
+
+#[derive(Clone, Copy)]
+struct DxfAngularGeom {
+    vertex: [f64; 2],
+    start: [f64; 2],
+    end: [f64; 2],
+    radians: f64,
+}
+
+fn resolve_dxf_angular_geometry(
+    dim_type: i32,
+    p13: Option<[f64; 2]>,
+    p14: Option<[f64; 2]>,
+    p15: Option<[f64; 2]>,
+    p10: Option<[f64; 2]>,
+    raw_angle_rad: Option<f64>,
+) -> Option<DxfAngularGeom> {
+    let (vertex, start, end) = if dim_type == 5 {
+        // 3-point angular: 15/25 = vertex, 13/23 and 14/24 = arm endpoints.
+        (p15?, p13?, p14?)
+    } else {
+        // 2-line angular (dim_type == 2): line 1 = (13/23 -> 14/24), line 2 = (15/25 -> 10/20).
+        let (a1, a2, b1, b2) = (p13?, p14?, p15?, p10?);
+        let v = intersect_lines_2d(a1, a2, b1, b2)?;
+        let farther = |p: [f64; 2], q: [f64; 2]| {
+            let dp = (p[0] - v[0]).hypot(p[1] - v[1]);
+            let dq = (q[0] - v[0]).hypot(q[1] - v[1]);
+            if dp >= dq { p } else { q }
+        };
+        (v, farther(a1, a2), farther(b1, b2))
+    };
+    let v1 = [start[0] - vertex[0], start[1] - vertex[1]];
+    let v2 = [end[0] - vertex[0], end[1] - vertex[1]];
+    let l1 = v1[0].hypot(v1[1]);
+    let l2 = v2[0].hypot(v2[1]);
+    if l1 <= 1e-6 || l2 <= 1e-6 {
+        return None;
+    }
+    let computed = (v1[0] * v2[1] - v1[1] * v2[0])
+        .abs()
+        .atan2(v1[0] * v2[0] + v1[1] * v2[1]);
+    let radians = raw_angle_rad
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .unwrap_or(computed);
+    Some(DxfAngularGeom {
+        vertex,
+        start,
+        end,
+        radians,
+    })
+}
+
+fn intersect_lines_2d(a1: [f64; 2], a2: [f64; 2], b1: [f64; 2], b2: [f64; 2]) -> Option<[f64; 2]> {
+    let da = [a2[0] - a1[0], a2[1] - a1[1]];
+    let db = [b2[0] - b1[0], b2[1] - b1[1]];
+    let denom = da[0] * db[1] - da[1] * db[0];
+    if denom.abs() <= 1e-9 {
+        return None;
+    }
+    let diff = [b1[0] - a1[0], b1[1] - a1[1]];
+    let t = (diff[0] * db[1] - diff[1] * db[0]) / denom;
+    let p = [a1[0] + t * da[0], a1[1] + t * da[1]];
+    if p[0].is_finite() && p[1].is_finite() {
+        Some(p)
+    } else {
+        None
     }
 }
 

@@ -1286,3 +1286,90 @@ EOF
         report.unmapped_entities
     );
 }
+
+#[test]
+fn dxf_extreme_weight_rational_spline_and_angular_ordinate_dimensions() {
+    // 1. Extreme-weight rational DXF SPLINE: (0,0),(0,1e7),(1,0) with weights [1e-12, 1e-12, 1].
+    // 2. Well-formed 3-point angular (70=5) and 2-line angular (70=2) DIMENSIONs map to Angular
+    //    sheet annotations; ordinate (70=6) and incomplete angular DIMENSIONs report unmapped.
+    let dxf = concat!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+        "0\nSECTION\n2\nENTITIES\n",
+        "0\nSPLINE\n8\nEXTREME_RATIONAL\n70\n4\n71\n2\n72\n6\n73\n3\n",
+        "40\n0.0\n40\n0.0\n40\n0.0\n40\n1.0\n40\n1.0\n40\n1.0\n",
+        "10\n0.0\n20\n0.0\n41\n1e-12\n10\n0.0\n20\n1e7\n41\n1e-12\n10\n1.0\n20\n0.0\n41\n1.0\n",
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n5\n15\n0.0\n25\n0.0\n13\n20.0\n23\n0.0\n14\n0.0\n24\n20.0\n",
+        "42\n1.5707963267948966\n1\n90.0°\n",
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n2\n13\n0.0\n23\n0.0\n14\n20.0\n24\n0.0\n",
+        "15\n0.0\n25\n0.0\n10\n20.0\n20\n20.0\n42\n0.7853981633974483\n1\n45.0°\n",
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n6\n13\n15.0\n23\n0.0\n14\n15.0\n24\n10.0\n42\n15.0\n1\n15.00\n",
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n5\n13\n10.0\n23\n0.0\n14\n0.0\n24\n10.0\n1\nINCOMPLETE_ANG\n",
+        "0\nENDSEC\n0\nEOF\n",
+    );
+    let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, Some(0.05))
+        .expect("import extreme rational spline + angular/ordinate dims");
+    let content = sheet.imported.expect("imported content");
+
+    // Extreme-weight rational SPLINE must capture the ~10 mm peak within 0.05 mm chord tol.
+    let spline = content
+        .entities
+        .iter()
+        .find(|e| e.layer == "EXTREME_RATIONAL")
+        .expect("extreme rational spline polyline");
+    match &spline.curve {
+        ImportedCurve2D::Polyline { points, .. } => {
+            let max_y = points
+                .iter()
+                .map(|p| p[1])
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                max_y > 9.95 && max_y < 10.05,
+                "DXF extreme-weight rational spline must trace ~10 mm peak, got max_y={max_y}"
+            );
+        }
+        other => panic!("expected polyline, got {other:?}"),
+    }
+    assert!(
+        report.approximation_tolerance_mm.unwrap_or(f64::INFINITY) <= 0.05,
+        "extreme rational spline approximation must achieve <= 0.05 mm, got {:?}",
+        report.approximation_tolerance_mm
+    );
+
+    // Only the 2 well-formed angular DIMENSIONs are preserved and emitted as Angular annotations.
+    assert_eq!(report.preserved_counts.get("DIMENSION").copied(), Some(2));
+    assert_eq!(content.dimensions.len(), 2);
+    let angular_labels: Vec<&str> = sheet
+        .annotations
+        .values()
+        .flatten()
+        .filter_map(|a| match &a.geometry {
+            cadio_model::drawing::AnnotationGeometry::Angular { label, .. } => Some(label.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(angular_labels, vec!["90.0°", "45.0°"]);
+
+    // Ordinate and incomplete angular DIMENSIONs must be reported unmapped (not silently dropped).
+    assert_eq!(
+        report.unmapped_entities.len(),
+        2,
+        "expected ordinate + incomplete angular in unmapped_entities: {:?}",
+        report.unmapped_entities
+    );
+    assert!(
+        report
+            .unmapped_entities
+            .iter()
+            .any(|u| u.entity_type == "DIMENSION" && u.reason.contains("ordinate")),
+        "ordinate DIMENSION must report unmapped: {:?}",
+        report.unmapped_entities
+    );
+    assert!(
+        report
+            .unmapped_entities
+            .iter()
+            .any(|u| u.entity_type == "DIMENSION" && u.reason.contains("angular")),
+        "incomplete angular DIMENSION must report unmapped: {:?}",
+        report.unmapped_entities
+    );
+}

@@ -8,7 +8,7 @@ use cadio_model::{Point2, Segment};
 const MAX_BEZIER_DEPTH: usize = 12;
 const MAX_ARC_CHORD_STEPS: usize = 4096;
 const MAX_ELLIPSE_CHORD_STEPS: usize = 65_536;
-const MAX_NURBS_FLATTEN_DEPTH: usize = 16;
+const MAX_NURBS_FLATTEN_DEPTH: usize = 32;
 const MAX_NURBS_FLATTEN_POINTS: usize = 65_536;
 
 /// Result of sampling a 2D closed segment loop (lines + circular arcs) into a polygon.
@@ -380,12 +380,14 @@ pub fn sample_ellipse_arc_2d(
 }
 
 /// Deterministically flatten a planar (XY) [`cadio_model::NurbsCurve`] into polyline vertices
-/// using error-controlled adaptive subdivision until every chord's interior deviation
-/// (checked at quarter-points `0.25`, `0.50`, `0.75`) is `<= chord_tol`, or until the
-/// deterministic depth/vertex resource cap is reached.
+/// by exact homogeneous knot insertion to piecewise rational Bézier spans followed by
+/// weight-balanced rational De Casteljau subdivision bounded by the convex-hull distance of
+/// every interior control point to the span chord.
 ///
-/// Always reports the true worst-case measured interior chord deviation in
-/// [`FlattenedCurve2d::max_achieved_error`] so callers can detect cap saturation explicitly.
+/// Because every rational Bézier span with strictly positive weights lies inside the convex
+/// hull of its Euclidean control points and distance to a line segment is convex, the reported
+/// [`FlattenedCurve2d::max_achieved_error`] is a guaranteed upper bound on the true chord
+/// deviation across the entire curve (including extreme weight ratios and cap-saturated spans).
 pub fn flatten_nurbs_curve_2d(curve: &cadio_model::NurbsCurve, chord_tol: f64) -> FlattenedCurve2d {
     let tol = if chord_tol.is_finite() && chord_tol > 0.0 {
         chord_tol
@@ -405,60 +407,58 @@ pub fn flatten_nurbs_curve_2d(curve: &cadio_model::NurbsCurve, chord_tol: f64) -
         };
     }
 
-    // Collect distinct knot breaks inside [u0, u1] so C0/C1 corners are hit exactly.
-    let mut breaks = vec![u0];
-    for &k in &curve.knots {
-        if k > u0 + 1e-12
-            && k < u1 - 1e-12
-            && let Some(&prev) = breaks.last()
-            && (k - prev).abs() > 1e-12
-        {
-            breaks.push(k);
-        }
+    let Some(spans) = decompose_nurbs_to_rational_bezier_spans_2d(curve, u0, u1) else {
+        return FlattenedCurve2d {
+            points: vec![eval_2d(u0), eval_2d(u1)],
+            max_achieved_error: f64::INFINITY,
+        };
+    };
+    if spans.is_empty() {
+        let p = eval_2d(u0);
+        return FlattenedCurve2d {
+            points: vec![p],
+            max_achieved_error: 0.0,
+        };
     }
-    breaks.push(u1);
 
-    // Seed each knot span with `degree.max(2)` initial intervals to avoid S-curve aliasing.
-    let sub_per_span = curve.degree.max(2);
-    let mut stack: Vec<(f64, Point2, f64, Point2, usize)> = Vec::new();
-    let mut initial_spans = Vec::new();
-    for pair in breaks.windows(2) {
-        let a = pair[0];
-        let b = pair[1];
-        for s in 0..sub_per_span {
-            let ta = a + (b - a) * (s as f64 / sub_per_span as f64);
-            let tb = a + (b - a) * ((s + 1) as f64 / sub_per_span as f64);
-            initial_spans.push((ta, eval_2d(ta), tb, eval_2d(tb), 0usize));
-        }
-    }
-    // Push in reverse so LIFO popping emits points in strictly ascending parameter order.
-    for span in initial_spans.into_iter().rev() {
-        stack.push(span);
+    let mut stack: Vec<(Vec<[f64; 3]>, usize)> = Vec::with_capacity(spans.len());
+    let first_start = homogeneous_to_point2(spans[0][0]);
+    for span in spans.into_iter().rev() {
+        stack.push((span, 0usize));
     }
 
     let mut points = Vec::with_capacity(stack.len() + 1);
-    points.push(eval_2d(u0));
+    points.push(first_start);
     let mut max_achieved_error = 0.0_f64;
 
-    while let Some((ta, pa, tb, pb, depth)) = stack.pop() {
-        let t25 = ta + 0.25 * (tb - ta);
-        let t50 = 0.5 * (ta + tb);
-        let t75 = ta + 0.75 * (tb - ta);
-        let p25 = eval_2d(t25);
-        let p50 = eval_2d(t50);
-        let p75 = eval_2d(t75);
-        let err = point_to_segment_distance(p25, pa, pb)
-            .max(point_to_segment_distance(p50, pa, pb))
-            .max(point_to_segment_distance(p75, pa, pb));
+    while let Some((span, depth)) = stack.pop() {
+        let p = span.len().saturating_sub(1);
+        let p0 = homogeneous_to_point2(span[0]);
+        let pp = homogeneous_to_point2(span[p]);
 
-        let can_split = depth < MAX_NURBS_FLATTEN_DEPTH
+        // Convex-hull upper bound: for strictly positive weights, C(u) is a convex combination
+        // of {Q_0, ..., Q_p}, so dist(C(u), seg(Q_0, Q_p)) <= max_{1 <= i < p} dist(Q_i, seg).
+        let mut hull_err = 0.0_f64;
+        for h in &span[1..p] {
+            let q = homogeneous_to_point2(*h);
+            if !(q.x.is_finite() && q.y.is_finite()) {
+                hull_err = f64::INFINITY;
+                break;
+            }
+            hull_err = hull_err.max(point_to_segment_distance(q, p0, pp));
+        }
+
+        let can_split = p >= 2
+            && depth < MAX_NURBS_FLATTEN_DEPTH
             && points.len() + stack.len() + 2 <= MAX_NURBS_FLATTEN_POINTS;
-        if err > tol && can_split {
-            stack.push((t50, p50, tb, pb, depth + 1));
-            stack.push((ta, pa, t50, p50, depth + 1));
+        if hull_err > tol && can_split {
+            let split_u = weight_balanced_split_param(&span);
+            let (left, right) = de_casteljau_split_homogeneous_2d(&span, split_u);
+            stack.push((right, depth + 1));
+            stack.push((left, depth + 1));
         } else {
-            max_achieved_error = max_achieved_error.max(err);
-            points.push(pb);
+            max_achieved_error = max_achieved_error.max(hull_err);
+            points.push(pp);
         }
     }
 
@@ -466,6 +466,160 @@ pub fn flatten_nurbs_curve_2d(curve: &cadio_model::NurbsCurve, chord_tol: f64) -
         points,
         max_achieved_error,
     }
+}
+
+fn homogeneous_to_point2(h: [f64; 3]) -> Point2 {
+    Point2::new(h[0] / h[2], h[1] / h[2])
+}
+
+fn normalize_homogeneous_span(span: &mut [[f64; 3]]) {
+    let max_w = span.iter().map(|h| h[2]).fold(0.0_f64, f64::max);
+    if max_w.is_finite() && max_w > 0.0 {
+        let inv = 1.0 / max_w;
+        for h in span.iter_mut() {
+            h[0] *= inv;
+            h[1] *= inv;
+            h[2] *= inv;
+        }
+    }
+}
+
+/// Choose the exact rational shoulder-point split parameter `u* = r / (1 + r)` where
+/// `r = (w_0 / w_p)^(1/p)` when endpoint weights are strongly imbalanced, balancing
+/// `(1 - u*)^p * w_0 == (u*)^p * w_p` so extreme weight ratios converge in `O(log(L/tol))`.
+fn weight_balanced_split_param(span: &[[f64; 3]]) -> f64 {
+    let p = span.len().saturating_sub(1);
+    if p == 0 {
+        return 0.5;
+    }
+    let w0 = span[0][2];
+    let wp = span[p][2];
+    if w0 > 0.0 && wp > 0.0 {
+        let r = (w0 / wp).powf(1.0 / (p as f64));
+        if r.is_finite() && r > 0.0 && !(0.25..=4.0).contains(&r) {
+            return (r / (1.0 + r)).clamp(1e-12, 1.0 - 1e-12);
+        }
+    }
+    0.5
+}
+
+/// Split a homogeneous rational Bézier polygon at parameter `u in (0, 1)` via exact
+/// De Casteljau subdivision and normalize each child's homogeneous scale to prevent underflow.
+fn de_casteljau_split_homogeneous_2d(span: &[[f64; 3]], u: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let n = span.len();
+    let mut work = span.to_vec();
+    let mut left = Vec::with_capacity(n);
+    let mut right = vec![[0.0; 3]; n];
+    let om = 1.0 - u;
+    left.push(work[0]);
+    right[n - 1] = work[n - 1];
+    for r in 1..n {
+        for i in 0..(n - r) {
+            work[i] = [
+                om * work[i][0] + u * work[i + 1][0],
+                om * work[i][1] + u * work[i + 1][1],
+                om * work[i][2] + u * work[i + 1][2],
+            ];
+        }
+        left.push(work[0]);
+        right[n - 1 - r] = work[n - 1 - r];
+    }
+    normalize_homogeneous_span(&mut left);
+    normalize_homogeneous_span(&mut right);
+    (left, right)
+}
+
+/// Decompose a planar NURBS curve over `[u0, u1]` into exact piecewise homogeneous rational
+/// Bézier spans via Boehm knot insertion until every active knot breakpoint has multiplicity
+/// at least `degree`.
+fn decompose_nurbs_to_rational_bezier_spans_2d(
+    curve: &cadio_model::NurbsCurve,
+    u0: f64,
+    u1: f64,
+) -> Option<Vec<Vec<[f64; 3]>>> {
+    let p = curve.degree;
+    let n = curve.control.len();
+    if p == 0
+        || n <= p
+        || curve.weights.len() != n
+        || curve.knots.len() != n + p + 1
+        || !curve
+            .control
+            .iter()
+            .all(|pt| pt.x.is_finite() && pt.y.is_finite())
+        || !curve.weights.iter().all(|w| w.is_finite() && *w > 0.0)
+        || !curve.knots.iter().all(|k| k.is_finite())
+        || !curve.knots.windows(2).all(|w| w[0] <= w[1] + 1e-12)
+    {
+        return None;
+    }
+
+    let mut knots = curve.knots.clone();
+    let mut ctrl: Vec<[f64; 3]> = curve
+        .control
+        .iter()
+        .zip(curve.weights.iter())
+        .map(|(pt, &w)| [pt.x * w, pt.y * w, w])
+        .collect();
+
+    // Collect every distinct breakpoint in [u0, u1], including endpoints for unclamped splines.
+    let mut breaks = vec![u0];
+    for &k in &curve.knots[p..=n] {
+        if let Some(&prev) = breaks.last()
+            && k > prev + 1e-12
+            && k < u1 - 1e-12
+        {
+            breaks.push(k);
+        }
+    }
+    breaks.push(u1);
+
+    for u in breaks {
+        let mult = knots.iter().filter(|&&k| (k - u).abs() <= 1e-12).count();
+        let insertions = p.saturating_sub(mult);
+        for _ in 0..insertions {
+            let cur_n = ctrl.len();
+            // For the right domain boundary `u == u1`, locate the last active span `U[k] < u <= U[k+1]`;
+            // otherwise locate `U[k] <= u < U[k+1]`.
+            let k_opt = if (u - u1).abs() <= 1e-12 {
+                (p..cur_n).rfind(|&idx| knots[idx] < u - 1e-12 && u <= knots[idx + 1] + 1e-12)
+            } else {
+                (p..cur_n).rfind(|&idx| knots[idx] <= u + 1e-12 && u < knots[idx + 1] - 1e-12)
+            };
+            let k = k_opt?;
+
+            let mut next_ctrl = Vec::with_capacity(cur_n + 1);
+            next_ctrl.extend_from_slice(&ctrl[..=(k - p)]);
+            for i in (k - p + 1)..=k {
+                let denom = knots[i + p] - knots[i];
+                let alpha = if denom.abs() <= 1e-15 {
+                    0.0
+                } else {
+                    ((u - knots[i]) / denom).clamp(0.0, 1.0)
+                };
+                let om = 1.0 - alpha;
+                next_ctrl.push([
+                    om * ctrl[i - 1][0] + alpha * ctrl[i][0],
+                    om * ctrl[i - 1][1] + alpha * ctrl[i][1],
+                    om * ctrl[i - 1][2] + alpha * ctrl[i][2],
+                ]);
+            }
+            next_ctrl.extend_from_slice(&ctrl[k..]);
+            ctrl = next_ctrl;
+            knots.insert(k + 1, u);
+        }
+    }
+
+    let final_n = ctrl.len();
+    let mut spans = Vec::new();
+    for k in p..final_n {
+        if knots[k] >= u0 - 1e-12 && knots[k + 1] <= u1 + 1e-12 && knots[k + 1] - knots[k] > 1e-12 {
+            let mut span = ctrl[(k - p)..=k].to_vec();
+            normalize_homogeneous_span(&mut span);
+            spans.push(span);
+        }
+    }
+    Some(spans)
 }
 
 #[cfg(test)]
@@ -694,6 +848,97 @@ mod tests {
             sat.max_achieved_error > 0.05,
             "saturated NURBS flattening must report achieved error > 0.05, got {}",
             sat.max_achieved_error
+        );
+    }
+
+    #[test]
+    fn flatten_nurbs_curve_2d_bounds_extreme_weight_rational_and_unclamped_nurbs() {
+        // Extreme weight ratio [1e-12, 1e-12, 1.0]: curve spikes to y ≈ 10 mm near t = 1e-6.
+        // Quarter-point sampling (0.25/0.50/0.75) misses the spike completely; convex-hull
+        // rational De Casteljau subdivision must capture it within 0.01 mm chord tolerance.
+        let extreme = cadio_model::NurbsCurve::new(
+            2,
+            vec![
+                cadio_model::Point3::new(0.0, 0.0, 0.0),
+                cadio_model::Point3::new(0.0, 1.0e7, 0.0),
+                cadio_model::Point3::new(1.0, 0.0, 0.0),
+            ],
+            vec![1.0e-12, 1.0e-12, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+        .expect("extreme-weight rational NURBS");
+        let flat = flatten_nurbs_curve_2d(&extreme, 0.01);
+        assert!(
+            flat.max_achieved_error <= 0.01,
+            "extreme-weight rational NURBS must meet 0.01 mm bound, got {}",
+            flat.max_achieved_error
+        );
+        let max_y = flat
+            .points
+            .iter()
+            .map(|p| p.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            max_y > 9.98 && max_y < 10.02,
+            "flattened polyline must trace the ~10 mm peak near t=1e-6, got max_y={max_y}"
+        );
+        // Verify dense-sampled true deviation around the spike and across [0, 1] is <= 0.01 mm.
+        let dist_to_polyline = |pt: Point2| -> f64 {
+            flat.points
+                .windows(2)
+                .map(|w| point_to_segment_distance(pt, w[0], w[1]))
+                .fold(f64::INFINITY, f64::min)
+        };
+        for i in 0..=200 {
+            let t_spike = 1.0e-4 * (i as f64 / 200.0);
+            let p_spike = extreme.point_at(t_spike);
+            let err_spike = dist_to_polyline(Point2::new(p_spike.x, p_spike.y));
+            assert!(
+                err_spike <= 0.01 + 1e-9,
+                "true deviation at t={t_spike} exceeded 0.01 mm: {err_spike}"
+            );
+            let t_full = i as f64 / 200.0;
+            let p_full = extreme.point_at(t_full);
+            let err_full = dist_to_polyline(Point2::new(p_full.x, p_full.y));
+            assert!(
+                err_full <= 0.01 + 1e-9,
+                "true deviation at t={t_full} exceeded 0.01 mm: {err_full}"
+            );
+        }
+
+        // Unclamped uniform quadratic B-spline over domain [2.0, 4.0] must match endpoints & tol.
+        let unclamped = cadio_model::NurbsCurve::new(
+            2,
+            vec![
+                cadio_model::Point3::new(0.0, 0.0, 0.0),
+                cadio_model::Point3::new(10.0, 25.0, 0.0),
+                cadio_model::Point3::new(30.0, 25.0, 0.0),
+                cadio_model::Point3::new(40.0, 0.0, 0.0),
+            ],
+            vec![1.0, 2.0, 0.5, 1.0],
+            vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        )
+        .expect("unclamped rational B-spline");
+        let [u0, u1] = unclamped.domain();
+        let uflat = flatten_nurbs_curve_2d(&unclamped, 0.02);
+        assert!(uflat.max_achieved_error <= 0.02);
+        let start = unclamped.point_at(u0);
+        let end = unclamped.point_at(u1);
+        assert!(
+            uflat
+                .points
+                .first()
+                .expect("start")
+                .distance(Point2::new(start.x, start.y))
+                < 1e-9
+        );
+        assert!(
+            uflat
+                .points
+                .last()
+                .expect("end")
+                .distance(Point2::new(end.x, end.y))
+                < 1e-9
         );
     }
 }

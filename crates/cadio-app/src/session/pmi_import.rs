@@ -1123,13 +1123,48 @@ pub(super) fn resolve_imported_drawing_sheet(
     let mut emitted_note_keys: BTreeSet<(String, i64, i64)> = BTreeSet::new();
     let quant_pos = |p: [f64; 2]| ((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64);
     for ann in sheet.annotations.values().flatten() {
-        if let AnnotationGeometry::LeaderNote {
-            anchor_mm, text, ..
-        } = &ann.geometry
-        {
-            grow(*anchor_mm);
-            let (qx, qy) = quant_pos(*anchor_mm);
-            emitted_note_keys.insert((text.trim().to_owned(), qx, qy));
+        match &ann.geometry {
+            AnnotationGeometry::LeaderNote {
+                anchor_mm, text, ..
+            } => {
+                grow(*anchor_mm);
+                let (qx, qy) = quant_pos(*anchor_mm);
+                emitted_note_keys.insert((text.trim().to_owned(), qx, qy));
+            }
+            AnnotationGeometry::Linear {
+                start_mm,
+                end_mm,
+                offset_mm,
+                ..
+            } => {
+                grow(*start_mm);
+                grow(*end_mm);
+                grow(*offset_mm);
+            }
+            AnnotationGeometry::Angular {
+                vertex_mm,
+                start_mm,
+                end_mm,
+                ..
+            } => {
+                grow(*vertex_mm);
+                grow(*start_mm);
+                grow(*end_mm);
+            }
+            AnnotationGeometry::Diameter {
+                center_mm,
+                radius_mm,
+                ..
+            }
+            | AnnotationGeometry::Radius {
+                center_mm,
+                radius_mm,
+                ..
+            } => {
+                grow([center_mm[0] - radius_mm, center_mm[1] - radius_mm]);
+                grow([center_mm[0] + radius_mm, center_mm[1] + radius_mm]);
+            }
+            _ => {}
         }
         let datums = ann
             .datums

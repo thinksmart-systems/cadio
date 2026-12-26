@@ -782,3 +782,133 @@ fn svg_mixed_visible_and_hidden_groups_sharing_layer_honor_per_entity_visibility
         "hidden groups must be excluded in hidden-then-visible ordering: {exported_b}"
     );
 }
+
+#[test]
+fn dxf_angular_dimensions_export_and_ordinate_dimensions_report_unmapped() {
+    let tmp = TempDirGuard::new("dxf_ang_ord_export");
+    let mut session = Session::new();
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+
+    let dxf = "\
+0
+SECTION
+2
+HEADER
+9
+$ACADVER
+1
+AC1024
+9
+$INSUNITS
+70
+4
+0
+ENDSEC
+0
+SECTION
+2
+ENTITIES
+0
+LINE
+8
+OUTLINE
+10
+0.0
+20
+0.0
+11
+40.0
+21
+0.0
+0
+DIMENSION
+8
+DIMENSIONS
+70
+5
+15
+0.0
+25
+0.0
+13
+25.0
+23
+0.0
+14
+0.0
+24
+25.0
+42
+1.5707963267948966
+1
+90.0°
+0
+DIMENSION
+8
+DIMENSIONS
+70
+6
+13
+12.0
+23
+0.0
+14
+12.0
+24
+8.0
+42
+12.0
+1
+12.00_ORD
+0
+ENDSEC
+0
+EOF
+";
+    let dxf_path = tmp.path("ang_and_ord.dxf");
+    std::fs::write(&dxf_path, dxf).unwrap();
+
+    let import_out = registry
+        .call(
+            "doc.import_drawing",
+            json!({ "path": dxf_path.display().to_string(), "sheet_name": "ang_sheet" }),
+            &mut session,
+            &ui,
+        )
+        .expect("import DXF with angular + ordinate dimensions");
+    assert_eq!(
+        import_out.result["report"]["preserved_counts"]["DIMENSION"],
+        1
+    );
+    let unmapped = import_out.result["report"]["unmapped_entities"]
+        .as_array()
+        .expect("unmapped_entities array");
+    assert_eq!(unmapped.len(), 1);
+    assert_eq!(unmapped[0]["entity_type"], "DIMENSION");
+    assert!(
+        unmapped[0]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("ordinate")
+    );
+
+    let svg_out_path = tmp.path("ang_sheet.svg");
+    registry
+        .call(
+            "doc.export_drawing_sheet",
+            json!({ "sheet": "ang_sheet", "path": svg_out_path.display().to_string() }),
+            &mut session,
+            &ui,
+        )
+        .expect("export angular sheet SVG");
+    let svg = std::fs::read_to_string(&svg_out_path).unwrap();
+    assert!(
+        svg.contains("90.0°"),
+        "preserved angular DIMENSION must render into exported SVG: {svg}"
+    );
+    assert!(
+        !svg.contains("12.00_ORD"),
+        "unmapped ordinate DIMENSION must not appear as ghost text in exported SVG: {svg}"
+    );
+}
