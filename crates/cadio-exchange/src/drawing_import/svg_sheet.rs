@@ -26,6 +26,7 @@ use cadio_model::{
 
 use super::svg_transform::{
     Affine2D, PreserveAspectRatio, SvgViewport, parse_preserve_aspect_ratio, parse_svg_transform,
+    resolve_svg_visibility_attrs, rounded_rect_path_d,
 };
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
 
@@ -60,16 +61,7 @@ struct GroupContext {
 }
 
 fn resolve_svg_visibility(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> (bool, bool) {
-    let display_none = ctx.display_none
-        || attrs
-            .get("display")
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
-    let visible = match attrs.get("visibility").map(|v| v.trim()) {
-        Some(v) if v.eq_ignore_ascii_case("hidden") || v.eq_ignore_ascii_case("collapse") => false,
-        Some(v) if v.eq_ignore_ascii_case("visible") => true,
-        _ => ctx.visible,
-    };
-    (display_none, visible)
+    resolve_svg_visibility_attrs(ctx.display_none, ctx.visible, attrs)
 }
 
 /// Parse an SVG 1.1 engineering drawing string into a neutral Cadio [`DrawingSheet`] and
@@ -164,6 +156,19 @@ pub fn import_svg_drawing_str(
 
                 match local {
                     "svg" => {
+                        if seen_svg {
+                            report.record_unmapped(
+                                "<svg>",
+                                cur_ctx.layer.clone(),
+                                format!("line:{line}"),
+                                "nested <svg> viewport container is unmapped on 2D engineering import",
+                            );
+                            if !self_closing {
+                                skip_unmapped_depth = 1;
+                                tag_stack.push(local.to_owned());
+                            }
+                            continue;
+                        }
                         seen_svg = true;
                         let w = attrs
                             .get("width")
@@ -335,38 +340,7 @@ pub fn import_svg_drawing_str(
                             elem_effective_visible,
                         );
                         if rx > 1e-9 && ry > 1e-9 {
-                            // W3C SVG 1.1 Section 9.2 rounded rectangle path decomposition.
-                            let mut d = format!("M {:.12} {:.12}", x + rx, y);
-                            let sides = [
-                                (
-                                    w - 2.0 * rx > 1e-9,
-                                    format!(" H {:.12}", x + w - rx),
-                                    x + w,
-                                    y + ry,
-                                ),
-                                (
-                                    h - 2.0 * ry > 1e-9,
-                                    format!(" V {:.12}", y + h - ry),
-                                    x + w - rx,
-                                    y + h,
-                                ),
-                                (
-                                    w - 2.0 * rx > 1e-9,
-                                    format!(" H {:.12}", x + rx),
-                                    x,
-                                    y + h - ry,
-                                ),
-                                (h - 2.0 * ry > 1e-9, format!(" V {:.12}", y + ry), x + rx, y),
-                            ];
-                            for (has_edge, edge_cmd, ax, ay) in sides {
-                                if has_edge {
-                                    d.push_str(&edge_cmd);
-                                }
-                                d.push_str(&format!(
-                                    " A {rx:.12} {ry:.12} 0 0 1 {ax:.12} {ay:.12}"
-                                ));
-                            }
-                            d.push_str(" Z");
+                            let d = rounded_rect_path_d(x, y, w, h, rx, ry);
                             let (curves, approx_err) =
                                 parse_svg_path_curves(&d, elem_xform, viewport, chord_tol, line)?;
                             for curve in curves {

@@ -459,3 +459,89 @@ impl SvgViewport {
         0.5 * (self.sx + self.sy)
     }
 }
+
+/// Extract a CSS property value from an inline `style="..."` attribute, honoring last-wins
+/// cascade order and `!important` precedence.
+pub(super) fn inline_css_prop<'a>(style: &'a str, target_prop: &str) -> Option<&'a str> {
+    let mut normal: Option<&'a str> = None;
+    let mut important: Option<&'a str> = None;
+    for decl in style.split(';') {
+        let Some((key, raw_val)) = decl.split_once(':') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case(target_prop) {
+            continue;
+        }
+        let trimmed = raw_val.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(pos) = lower.rfind("!important") {
+            let val = trimmed[..pos].trim();
+            if !val.is_empty() {
+                important = Some(val);
+            }
+        } else if !trimmed.is_empty() {
+            normal = Some(trimmed);
+        }
+    }
+    important.or(normal)
+}
+
+/// Resolve effective `(display_none, visible)` flags for an SVG element, giving inline CSS
+/// `style` declarations precedence over presentation attributes and preserving `display:none`
+/// subtree inheritance.
+pub(super) fn resolve_svg_visibility_attrs(
+    parent_display_none: bool,
+    parent_visible: bool,
+    attrs: &std::collections::BTreeMap<String, String>,
+) -> (bool, bool) {
+    let style = attrs.get("style").map(String::as_str);
+    let display = style
+        .and_then(|s| inline_css_prop(s, "display"))
+        .or_else(|| attrs.get("display").map(String::as_str));
+    let display_none =
+        parent_display_none || display.is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
+
+    let visibility = style
+        .and_then(|s| inline_css_prop(s, "visibility"))
+        .or_else(|| attrs.get("visibility").map(String::as_str));
+    let visible = match visibility.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("hidden") || v.eq_ignore_ascii_case("collapse") => false,
+        Some(v) if v.eq_ignore_ascii_case("visible") => true,
+        _ => parent_visible,
+    };
+    (display_none, visible)
+}
+
+/// Build the W3C SVG 1.1 Section 9.2 path `d` string for a rounded `<rect>`.
+pub(super) fn rounded_rect_path_d(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64) -> String {
+    let mut d = format!("M {:.12} {:.12}", x + rx, y);
+    let sides = [
+        (
+            w - 2.0 * rx > 1e-9,
+            format!(" H {:.12}", x + w - rx),
+            x + w,
+            y + ry,
+        ),
+        (
+            h - 2.0 * ry > 1e-9,
+            format!(" V {:.12}", y + h - ry),
+            x + w - rx,
+            y + h,
+        ),
+        (
+            w - 2.0 * rx > 1e-9,
+            format!(" H {:.12}", x + rx),
+            x,
+            y + h - ry,
+        ),
+        (h - 2.0 * ry > 1e-9, format!(" V {:.12}", y + ry), x + rx, y),
+    ];
+    for (has_edge, edge_cmd, ax, ay) in sides {
+        if has_edge {
+            d.push_str(&edge_cmd);
+        }
+        d.push_str(&format!(" A {rx:.12} {ry:.12} 0 0 1 {ax:.12} {ay:.12}"));
+    }
+    d.push_str(" Z");
+    d
+}

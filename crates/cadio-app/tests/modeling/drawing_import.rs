@@ -912,3 +912,100 @@ EOF
         "unmapped ordinate DIMENSION must not appear as ghost text in exported SVG: {svg}"
     );
 }
+
+#[test]
+fn svg_nested_svg_reports_unmapped_without_corrupting_viewport_and_honors_inline_css_visibility() {
+    let tmp = TempDirGuard::new("svg_nested_and_inline_css");
+    let mut session = Session::new();
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+
+    let svg_in = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 200 100">
+  <g data-layer="OUTLINE">
+    <line x1="0" y1="20" x2="100" y2="20" />
+    <svg x="10" y="10" width="20mm" height="10mm" viewBox="0 0 20 10">
+      <rect x="0" y="0" width="20" height="10" />
+    </svg>
+    <line x1="10" y1="30" x2="190" y2="30" />
+  </g>
+  <g style="display: none !important; display: inline">
+    <circle cx="40" cy="40" r="8" style="visibility: visible" />
+    <text x="15" y="45">CSS_DISPLAY_NONE_HIDDEN</text>
+  </g>
+  <g visibility="visible" style="visibility: hidden !important; visibility: visible">
+    <text x="15" y="60">CSS_VIS_HIDDEN_IMPORTANT</text>
+  </g>
+  <g style="visibility: hidden">
+    <text x="15" y="75" style="visibility: visible">CSS_CHILD_OVERRIDE_VISIBLE</text>
+  </g>
+</svg>"#;
+    let svg_path = tmp.path("nested_and_css.svg");
+    std::fs::write(&svg_path, svg_in).unwrap();
+
+    let import_out = registry
+        .call(
+            "doc.import_drawing",
+            json!({ "path": svg_path.display().to_string(), "sheet_name": "nested_css" }),
+            &mut session,
+            &ui,
+        )
+        .expect("import SVG with nested <svg> and inline CSS visibility");
+    let unmapped = import_out.result["report"]["unmapped_entities"]
+        .as_array()
+        .expect("unmapped_entities");
+    assert_eq!(unmapped.len(), 1);
+    assert_eq!(unmapped[0]["entity_type"], "<svg>");
+
+    // Verify root sheet dimensions stayed 200x100 mm (not overwritten to 20x10 mm by nested <svg>)
+    // and the second line after </svg> stayed at y = 100 - 30 = 70 mm, x = 10..190 mm.
+    let sheet = session
+        .drawing_sheet("nested_css")
+        .expect("nested_css sheet");
+    let dims = sheet.size.dimensions_mm();
+    assert!(
+        (dims[0] - 200.0).abs() < 1e-6 && (dims[1] - 100.0).abs() < 1e-6,
+        "nested <svg> must not overwrite root viewport size: {:?}",
+        sheet.size
+    );
+    let content = sheet.imported.as_ref().expect("imported content");
+    let line_entities: Vec<_> = content
+        .entities
+        .iter()
+        .filter(|e| e.layer == "OUTLINE")
+        .collect();
+    assert_eq!(
+        line_entities.len(),
+        2,
+        "nested <svg> child <rect> must be skipped while both root <line>s stay intact"
+    );
+    match line_entities[1].curve {
+        cadio_model::ImportedCurve2D::Line { start, end } => {
+            assert!((start[0] - 10.0).abs() < 1e-6 && (start[1] - 70.0).abs() < 1e-6);
+            assert!((end[0] - 190.0).abs() < 1e-6 && (end[1] - 70.0).abs() < 1e-6);
+        }
+        ref other => panic!("expected root <line>, got {other:?}"),
+    }
+
+    // Export SVG and verify inline CSS display:none and visibility:hidden !important exclude
+    // hidden content while child style="visibility: visible" overrides parent visibility:hidden.
+    let out_path = tmp.path("nested_css_out.svg");
+    registry
+        .call(
+            "doc.export_drawing_sheet",
+            json!({ "sheet": "nested_css", "path": out_path.display().to_string() }),
+            &mut session,
+            &ui,
+        )
+        .expect("export nested_css sheet");
+    let exported = std::fs::read_to_string(&out_path).unwrap();
+    assert!(
+        exported.contains("CSS_CHILD_OVERRIDE_VISIBLE"),
+        "child style=visibility:visible must render: {exported}"
+    );
+    assert!(
+        !exported.contains("CSS_DISPLAY_NONE_HIDDEN")
+            && !exported.contains("CSS_VIS_HIDDEN_IMPORTANT")
+            && !exported.contains("<circle"),
+        "inline CSS display:none and visibility:hidden !important must be excluded: {exported}"
+    );
+}
