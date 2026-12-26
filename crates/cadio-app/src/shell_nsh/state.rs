@@ -80,6 +80,8 @@ pub struct Workbench {
     pub(super) focus_parts_tab: FocusPartsTab,
     pub(super) focus_history_tab: FocusHistoryTab,
     pub(super) focus_params_tab: FocusParamsTab,
+    pub(super) focus_clash_result: Option<(u64, u64, usize, Value)>,
+    pub(super) focus_lint_result: Option<(u64, u64, usize, Value)>,
     pub(super) menu: Option<super::inspector::Menu>,
     pub(super) dock_split: bool,
     pub(super) metrics_collapsed: bool,
@@ -159,6 +161,8 @@ impl Workbench {
             focus_parts_tab: FocusPartsTab::Parts,
             focus_history_tab: FocusHistoryTab::Timeline,
             focus_params_tab: FocusParamsTab::Params,
+            focus_clash_result: None,
+            focus_lint_result: None,
             menu: None,
             dock_split: false,
             metrics_collapsed: false,
@@ -1377,7 +1381,22 @@ impl Workbench {
                 self.on_focus_design_opened();
             }
         }
-        if result.is_ok() {
+        if let Ok(ref out) = result {
+            if id == "observe.clash" {
+                self.focus_clash_result = Some((
+                    self.active_tab_id(),
+                    self.session().revision(),
+                    self.session().rollback(),
+                    out.result.clone(),
+                ));
+            } else if id == "observe.lint" {
+                self.focus_lint_result = Some((
+                    self.active_tab_id(),
+                    self.session().revision(),
+                    self.session().rollback(),
+                    out.result.clone(),
+                ));
+            }
             if let Some(key) = pending_key {
                 self.tabs[self.active].pending_inputs.remove(&key);
             }

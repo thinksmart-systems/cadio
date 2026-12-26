@@ -290,15 +290,19 @@ fn focus_parts_history_parameters_tabs_dissolve_inspector() {
         "BOM tab must list assembly occurrences"
     );
 
-    // Switching to `Check` tab mounts geometry summary + Interference & Connectivity checks.
+    // Switching to `Check` tab mounts geometry summary + socket-dispatchable Interference & Connectivity checks.
     a.click("focus:parts:tab:check");
     assert!(a.has("focus:parts:check_panel"));
     assert!(a.has("focus:parts:check:clash"));
     assert!(a.has("focus:parts:check:lint"));
     assert!(a.text_count("Volume") > 0 && a.text_count("Surface area") > 0);
-    a.click("focus:parts:check:clash");
+    a.press("focus:parts:check:clash")
+        .expect("system.press focus:parts:check:clash must run observe.clash");
+    a.frame();
     assert!(a.has("focus:parts:check:clash_result"));
-    a.click("focus:parts:check:lint");
+    a.press("focus:parts:check:lint")
+        .expect("system.press focus:parts:check:lint must run observe.lint");
+    a.frame();
     assert!(a.has("focus:parts:check:lint_result"));
 
     // 2. `History` card: `Timeline | Diff | Agent` tabs.

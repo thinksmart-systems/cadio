@@ -457,6 +457,7 @@ fn swiss_outline_button(
     w: Window,
     handle: &'static str,
     label: &'static str,
+    command: Option<(&'static str, serde_json::Value)>,
     on_press: impl Fn() -> Result<(), String> + Send + Sync + 'static,
 ) -> View {
     let t = w.colors();
@@ -486,7 +487,11 @@ fn swiss_outline_button(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(crate::theme::nsh::foreground),
         );
-    named(w, handle.to_owned(), None, None, parts.bind_trigger(btn))
+    let (cmd, params) = match command {
+        Some((c, p)) => (Some(c.to_owned()), Some(p)),
+        None => (None, None),
+    };
+    named(w, handle.to_owned(), cmd, params, parts.bind_trigger(btn))
 }
 
 fn kv_row(t: crate::theme::Tokens, key: &'static str, value: String) -> View {
@@ -541,12 +546,84 @@ fn stat_cell(t: crate::theme::Tokens, label: &'static str, value: usize, border_
     )
 }
 
+fn parse_clash_outcome(raw: &(u64, u64, usize, serde_json::Value)) -> CheckOutcome {
+    let (tab, revision, rollback, result) = raw;
+    let count = result["clashes"].as_array().map_or(0, Vec::len);
+    let details = result["clashes"]
+        .as_array()
+        .map(|pairs| {
+            pairs
+                .iter()
+                .take(4)
+                .map(|p| {
+                    let a = p["a"].as_str().unwrap_or("?");
+                    let b = p["b"].as_str().unwrap_or("?");
+                    format!("{} ↔ {}", clean_name(a, a), clean_name(b, b))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    CheckOutcome {
+        tab: *tab,
+        revision: *revision,
+        rollback: *rollback,
+        ok: count == 0,
+        headline: if count == 0 {
+            "No interference detected".into()
+        } else {
+            format!(
+                "{count} interfering pair{}",
+                if count == 1 { "" } else { "s" }
+            )
+        },
+        details,
+    }
+}
+
+fn parse_lint_outcome(raw: &(u64, u64, usize, serde_json::Value)) -> CheckOutcome {
+    let (tab, revision, rollback, result) = raw;
+    let parsed: Option<crate::session::builtin::LintResult> =
+        serde_json::from_value(result.clone()).ok();
+    let (ok, headline, details) = match parsed {
+        Some(lint) if lint.clean => (true, "All assembly checks passed".into(), Vec::new()),
+        Some(lint) => {
+            let count = lint.findings.len();
+            let details = lint
+                .findings
+                .into_iter()
+                .take(5)
+                .map(|f| f.message)
+                .collect();
+            (
+                false,
+                format!("{count} finding{}", if count == 1 { "" } else { "s" }),
+                details,
+            )
+        }
+        None => (true, "Check complete".into(), Vec::new()),
+    };
+    CheckOutcome {
+        tab: *tab,
+        revision: *revision,
+        rollback: *rollback,
+        ok,
+        headline,
+        details,
+    }
+}
+
 /// Clean Swiss Assembly & Geometry Check view inside the Focus `Parts` card (`Check` tab).
 /// Zero pink pills, zero ALL-CAPS headers, zero truncation.
 pub(super) fn parts_check_body(w: Window, max_h: Memo<f32>) -> View {
     let t = w.colors();
-    let clash_result: Signal<Option<CheckOutcome>> = signal(None);
-    let lint_result: Signal<Option<CheckOutcome>> = signal(None);
+    let clash_result = computed(move || {
+        w.changed.get();
+        w.read(|s| s.focus_clash_result.as_ref().map(parse_clash_outcome))
+    });
+    let lint_result = computed(move || {
+        w.changed.get();
+        w.read(|s| s.focus_lint_result.as_ref().map(parse_lint_outcome))
+    });
 
     let summary = computed(move || {
         w.command_context.get();
@@ -708,6 +785,7 @@ pub(super) fn parts_check_body(w: Window, max_h: Memo<f32>) -> View {
                         w,
                         "focus:parts:check:heal",
                         "Heal",
+                        Some(("doc.heal", json!({"id": target}))),
                         move || w.run("doc.heal", json!({"id": target_for_run})),
                     ));
                 }
@@ -736,93 +814,20 @@ pub(super) fn parts_check_body(w: Window, max_h: Memo<f32>) -> View {
                 }
 
                 // Explicit assembly check controls (never run geometric queries during redraw).
-                let run_clash =
-                    swiss_outline_button(w, "focus:parts:check:clash", "Interference", move || {
-                        let mut outcome = None;
-                        w.workbench_event(|s| {
-                            let res = s.call("observe.clash", json!({}))?;
-                            let count = res.result["clashes"].as_array().map_or(0, Vec::len);
-                            let details = res.result["clashes"]
-                                .as_array()
-                                .map(|pairs| {
-                                    pairs
-                                        .iter()
-                                        .take(4)
-                                        .map(|p| {
-                                            let a = p["a"].as_str().unwrap_or("?");
-                                            let b = p["b"].as_str().unwrap_or("?");
-                                            format!("{} ↔ {}", clean_name(a, a), clean_name(b, b))
-                                        })
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            outcome = Some(CheckOutcome {
-                                tab: s.active_tab_id(),
-                                revision: s.session().revision(),
-                                rollback: s.session().rollback(),
-                                ok: count == 0,
-                                headline: if count == 0 {
-                                    "No interference detected".into()
-                                } else {
-                                    format!(
-                                        "{count} interfering pair{}",
-                                        if count == 1 { "" } else { "s" }
-                                    )
-                                },
-                                details,
-                            });
-                            Ok(())
-                        });
-                        if let Some(res) = outcome {
-                            clash_result.set(Some(res));
-                        }
-                        Ok(())
-                    });
-                let run_lint =
-                    swiss_outline_button(w, "focus:parts:check:lint", "Connectivity", move || {
-                        let mut outcome = None;
-                        w.workbench_event(|s| {
-                            let res = s.call("observe.lint", json!({}))?;
-                            let parsed: Option<crate::session::builtin::LintResult> =
-                                serde_json::from_value(res.result.clone()).ok();
-                            let (ok, headline, details) = match parsed {
-                                Some(lint) if lint.clean => {
-                                    (true, "All assembly checks passed".into(), Vec::new())
-                                }
-                                Some(lint) => {
-                                    let count = lint.findings.len();
-                                    let details = lint
-                                        .findings
-                                        .into_iter()
-                                        .take(5)
-                                        .map(|f| f.message)
-                                        .collect();
-                                    (
-                                        false,
-                                        format!(
-                                            "{count} finding{}",
-                                            if count == 1 { "" } else { "s" }
-                                        ),
-                                        details,
-                                    )
-                                }
-                                None => (true, "Check complete".into(), Vec::new()),
-                            };
-                            outcome = Some(CheckOutcome {
-                                tab: s.active_tab_id(),
-                                revision: s.session().revision(),
-                                rollback: s.session().rollback(),
-                                ok,
-                                headline,
-                                details,
-                            });
-                            Ok(())
-                        });
-                        if let Some(res) = outcome {
-                            lint_result.set(Some(res));
-                        }
-                        Ok(())
-                    });
+                let run_clash = swiss_outline_button(
+                    w,
+                    "focus:parts:check:clash",
+                    "Interference",
+                    Some(("observe.clash", json!({}))),
+                    move || w.run("observe.clash", json!({})),
+                );
+                let run_lint = swiss_outline_button(
+                    w,
+                    "focus:parts:check:lint",
+                    "Connectivity",
+                    Some(("observe.lint", json!({}))),
+                    move || w.run("observe.lint", json!({})),
+                );
 
                 let mut check_block = view()
                     .flex()

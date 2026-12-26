@@ -376,7 +376,7 @@ fn choose_diff_file(
     } else {
         "diff:choose_doc.patch"
     };
-    swiss_outline_button(w, handle, title, move || {
+    swiss_outline_button(w, handle, title, None, move || {
         if let Err(reason) = crate::shell_nsh::native_panel::guard_open_panel() {
             error.set(reason.clone());
             return Err(reason);
