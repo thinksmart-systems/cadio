@@ -512,6 +512,7 @@ impl BRepGougeChecker {
         let center_inside = self.is_strictly_inside(center, tol);
         let mut min_dist = f64::INFINITY;
         let mut min_face = self.tris[0].face_id;
+        let mut min_cp = center;
 
         for tri in &self.tris {
             if !tri.aabb.intersects(&sphere_aabb) && !center_inside {
@@ -522,6 +523,7 @@ impl BRepGougeChecker {
             if d < min_dist {
                 min_dist = d;
                 min_face = tri.face_id;
+                min_cp = cp;
             }
         }
 
@@ -529,10 +531,10 @@ impl BRepGougeChecker {
             let pen = r + if min_dist.is_finite() { min_dist } else { 0.0 };
             worst = Some((min_face, pen));
         } else if min_dist < r - tol * 0.5 {
-            // Refine against exact analytic surface if available on `min_face`.
-            let refined_dist = self
-                .refine_analytic_distance(min_face, center, min_dist)
-                .min(min_dist);
+            // Refine curved faces against exact B-Rep `SurfaceEval::closest_point` so concave
+            // tessellation chord sagitta never triggers false positives while convex surfaces
+            // measure exact penetration.
+            let refined_dist = self.refine_analytic_distance(min_face, center, min_cp, min_dist);
             let pen = (r - refined_dist).max(0.0);
             if worst.is_none_or(|(_, p)| pen > p) {
                 worst = Some((min_face, pen));
@@ -662,10 +664,18 @@ impl BRepGougeChecker {
         worst
     }
 
-    fn refine_analytic_distance(&self, face_id: FaceId, point: Point3, fallback: f64) -> f64 {
+    fn refine_analytic_distance(
+        &self,
+        face_id: FaceId,
+        point: Point3,
+        tri_cp: Point3,
+        fallback: f64,
+    ) -> f64 {
         if let Some((_, surface)) = self.face_surfaces.iter().find(|(id, _)| *id == face_id)
+            && !matches!(surface, SurfaceDef::Plane { .. })
             && let Some(proj) = surface.closest_point(point, None, 1e-7)
-            && (proj.distance - fallback).abs() < 0.5
+            && (proj.distance - fallback).abs() < 0.1
+            && proj.point.distance(tri_cp) < 0.5
         {
             return proj.distance;
         }

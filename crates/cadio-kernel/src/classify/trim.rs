@@ -130,6 +130,11 @@ impl<'a> PreparedFaceTrim<'a> {
         })
     }
 
+    /// Tight `(u, v)` parameter bounding box derived from the face's actual trimmed loops.
+    pub(crate) fn range(&self) -> ((f64, f64), (f64, f64)) {
+        self.chart.range
+    }
+
     /// Bound a two-sided probe by the local chart clearance. A sample on the
     /// actual rim must not acquire two inside neighbours by shrinking into
     /// the boundary tolerance, even if the sampled chords leave a small gap.

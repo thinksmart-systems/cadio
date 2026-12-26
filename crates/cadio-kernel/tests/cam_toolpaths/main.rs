@@ -1,7 +1,6 @@
-//! Integration tests for exact B-Rep multi-axis CAM toolpaths, closed-form scallop height
-//! bounds, gouge detection, and negative-control refusals.
-
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod nurbs_trim;
 
 use cadio_kernel::cam::{
     CamError, CamRequest, analytical_stepover_mm, generate_toolpath, verify_toolpath,

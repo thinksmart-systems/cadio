@@ -526,3 +526,89 @@ fn streaming_cache_bounds_frame_bank_under_overflow_and_reacts_to_view_state_cha
         "ui.unisolate must immediately restore all 10,000 occurrences without revision bump"
     );
 }
+
+#[test]
+fn streaming_cache_refines_fine_lod_on_zoom_in_without_stale_cache_poisoning() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = cadio_app::session::UiSnapshot::default();
+    let mut session = cadio_app::session::Session::new();
+
+    // Single curved cylinder (`R = 10 mm`, `H = 20 mm`) so `LodTier::Fine` chord density grows
+    // measurably when zooming in from moderate close-up (`~160 px`) to macro zoom (`~900 px`).
+    let cyl = registry
+        .call(
+            "doc.create_cylinder",
+            json!({ "name": "fine_roller", "radius": 10.0, "height": 20.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create curved cylinder");
+    let def_id = DefinitionId::new(cyl.result["id"].as_str().unwrap());
+
+    let cache_dir = TempStreamDir::new("fine_zoom");
+    let mut streamer =
+        StreamingSessionCache::new(&cache_dir.0, 2 * 1024 * 1024).expect("init streaming cache");
+    let viewport = Viewport::new(1280.0, 720.0);
+
+    // 1. Moderate close-up: projected diameter > 120 px (`LodTier::Fine`, lower resolution bucket).
+    let mut cam_mid_fine = CameraState::new(Vec3::new(0.0, 0.0, 0.0), 180.0);
+    cam_mid_fine.set_z_up(true);
+    cam_mid_fine.set_orbit(0.6, 0.4);
+    let frame_mid = streamer
+        .stream_frame(&session, &cam_mid_fine, viewport, LodPolicy::default())
+        .expect("stream mid-fine frame");
+    assert_eq!(frame_mid.scene.instances.len(), 1);
+    assert_eq!(frame_mid.scene.instances[0].lod, LodTier::Fine);
+    let digest_mid = streamer
+        .digest_for(&def_id, LodTier::Fine)
+        .expect("mid fine digest");
+    let verts_mid = frame_mid
+        .scene
+        .bank
+        .get(&def_id, LodTier::Fine)
+        .expect("mid fine mesh")
+        .face_vertices
+        .len();
+
+    // 2. Macro zoom-in: still `LodTier::Fine`, but higher resolution bucket -> MUST NOT reuse
+    //    the coarser cached `Fine` mesh from RAM or disk!
+    let mut cam_macro_fine = CameraState::new(Vec3::new(0.0, 0.0, 0.0), 35.0);
+    cam_macro_fine.set_z_up(true);
+    cam_macro_fine.set_orbit(0.6, 0.4);
+    let frame_macro = streamer
+        .stream_frame(&session, &cam_macro_fine, viewport, LodPolicy::default())
+        .expect("stream macro-fine frame");
+    assert_eq!(frame_macro.scene.instances.len(), 1);
+    assert_eq!(frame_macro.scene.instances[0].lod, LodTier::Fine);
+    let digest_macro = streamer
+        .digest_for(&def_id, LodTier::Fine)
+        .expect("macro fine digest");
+    let macro_mesh = frame_macro
+        .scene
+        .bank
+        .get(&def_id, LodTier::Fine)
+        .expect("macro fine mesh")
+        .clone();
+    let verts_macro = macro_mesh.face_vertices.len();
+
+    assert_ne!(
+        digest_macro, digest_mid,
+        "zooming in within LodTier::Fine must use a distinct resolution-bucket cache digest"
+    );
+    assert!(
+        verts_macro > verts_mid,
+        "zooming in within LodTier::Fine must refine curved tessellation ({verts_macro} <= {verts_mid})"
+    );
+
+    // 3. Evict RAM cache and reload macro zoom from disk -> must return exact refined mesh.
+    streamer.disk_cache_mut().evict_all_unpinned();
+    let frame_reload = streamer
+        .stream_frame(&session, &cam_macro_fine, viewport, LodPolicy::default())
+        .expect("reload macro-fine from disk");
+    assert!(frame_reload.cache_stats.cache_hit_disk_count >= 1);
+    assert_eq!(
+        frame_reload.scene.bank.get(&def_id, LodTier::Fine),
+        Some(&macro_mesh),
+        "disk cache reload must preserve the refined Fine tessellation bit-for-bit"
+    );
+}

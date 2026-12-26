@@ -10,6 +10,7 @@ use cadio_model::{
     Body, Face, FaceId, Point2, Point3, Sense, SurfaceDef, ToolSpec, ToolpathMove, Vector3,
 };
 
+use crate::classify::PreparedFaceTrim;
 use crate::surface_eval::SurfaceEval;
 
 use super::{CamError, body_aabb, face_surface, find_face, sample_loop_3d};
@@ -184,10 +185,13 @@ fn finish_single_face(
         Sense::Reversed => -1.0,
     };
 
-    // Determine exact parameter bounds `(u_min..u_max, v_min..v_max)` from the face's outer loop!
-    let (u_min, u_max, v_min, v_max, uv_poly) = face_parameter_domain(body, face, surface)?;
+    // Determine exact trimmed parameter bounds `(u_min..u_max, v_min..v_max)` and outer + internal
+    // hole inclusion predicate from the face's actual trim loops (including trimmed/holed NURBS).
+    let trim = resolve_face_trim(body, face, surface)?;
+    let (u_min, u_max, v_min, v_max) = (trim.u_min, trim.u_max, trim.v_min, trim.v_max);
 
-    // Sample surface grid to measure physical arc lengths along u/v and peak convex curvature.
+    // Sample surface grid to measure physical arc lengths along u/v and peak convex curvature
+    // strictly inside the trimmed face (ignoring discarded carrier regions and internal holes).
     let probe_n = 9usize;
     let mut max_convex_k = 0.0_f64;
     let mut min_concave_k = 0.0_f64;
@@ -202,14 +206,18 @@ fn finish_single_face(
         for iu in 0..=probe_n {
             let u = u_min + (u_max - u_min) * (iu as f64 / probe_n as f64);
             let s = surface.eval(u, v);
-            let n = s.normal * sense_sign;
-            if n.z > 0.05 {
-                accessible_samples += 1;
-            }
             if let Some(pp) = prev_p {
                 row_len += pp.distance(s.point);
             }
             prev_p = Some(s.point);
+
+            if !trim.contains(u, v) {
+                continue;
+            }
+            let n = s.normal * sense_sign;
+            if n.z > 0.05 {
+                accessible_samples += 1;
+            }
 
             let curv = surface.curvature(u, v);
             for k_raw in curv.principal {
@@ -318,11 +326,12 @@ fn finish_single_face(
         0.2
     };
 
-    type PassSample = (usize, f64, f64, Point3, Point3);
+    type PassSample = (Option<usize>, f64, f64, Point3, Point3);
+    let max_chord_err = (gouge_tol * 0.25).max(1e-5);
     let mut pass_segments: Vec<(usize, Vec<PassSample>)> = Vec::with_capacity(n_passes + 1);
     for ip in 0..=n_passes {
         let tp = ip as f64 / n_passes as f64;
-        let mut current_seg = Vec::with_capacity(n_along + 1);
+        let mut current_seg: Vec<PassSample> = Vec::with_capacity(n_along + 1);
         for ia in 0..=n_along {
             let ta = ia as f64 / n_along as f64;
             let (u, v) = if step_across_u {
@@ -330,9 +339,7 @@ fn finish_single_face(
             } else {
                 (u_min + (u_max - u_min) * ta, v_min + (v_max - v_min) * tp)
             };
-            let inside_uv = uv_poly
-                .as_ref()
-                .is_none_or(|poly| point_in_or_on_uv_poly(Point2::new(u, v), poly));
+            let inside_uv = trim.contains(u, v);
             let s = surface.eval(u, v);
             let valid_n = (s.normal * sense_sign)
                 .normalized()
@@ -340,7 +347,21 @@ fn finish_single_face(
             if inside_uv && let Some(n) = valid_n {
                 let ball_center = s.point + n * r;
                 let cl = Point3::new(ball_center.x, ball_center.y, ball_center.z - r);
-                current_seg.push((ia, u, v, ball_center, cl));
+                if let Some(&(_, pu, pv, p_center, _)) = current_seg.last() {
+                    refine_ball_chord(
+                        surface,
+                        &trim,
+                        sense_sign,
+                        min_nz,
+                        r,
+                        max_chord_err,
+                        (pu, pv, p_center),
+                        (u, v, ball_center),
+                        0,
+                        &mut current_seg,
+                    );
+                }
+                current_seg.push((Some(ia), u, v, ball_center, cl));
             } else if !current_seg.is_empty() {
                 pass_segments.push((ip, std::mem::take(&mut current_seg)));
             }
@@ -373,16 +394,26 @@ fn finish_single_face(
             let mut ia_pos = 0usize;
             let mut ib_pos = 0usize;
             while ia_pos < row_a.len() && ib_pos < row_b.len() {
-                let (ka, ua, va, ca, _) = row_a[ia_pos];
-                let (kb, ub, vb, cb, _) = row_b[ib_pos];
+                let (ka_opt, ua, va, ca, _) = row_a[ia_pos];
+                let Some(ka) = ka_opt else {
+                    ia_pos += 1;
+                    continue;
+                };
+                let (kb_opt, ub, vb, cb, _) = row_b[ib_pos];
+                let Some(kb) = kb_opt else {
+                    ib_pos += 1;
+                    continue;
+                };
                 if ka == kb {
                     let u_mid = 0.5 * (ua + ub);
                     let v_mid = 0.5 * (va + vb);
-                    let mid_s = surface.eval(u_mid, v_mid);
-                    if let Some(mid_n) = (mid_s.normal * sense_sign).normalized() {
-                        let h = measure_scallop_height_mm(mid_s.point, mid_n, ca, cb, r);
-                        if h > max_measured {
-                            max_measured = h;
+                    if trim.contains(u_mid, v_mid) {
+                        let mid_s = surface.eval(u_mid, v_mid);
+                        if let Some(mid_n) = (mid_s.normal * sense_sign).normalized() {
+                            let h = measure_scallop_height_mm(mid_s.point, mid_n, ca, cb, r);
+                            if h > max_measured {
+                                max_measured = h;
+                            }
                         }
                     }
                     ia_pos += 1;
@@ -404,20 +435,22 @@ fn finish_single_face(
         });
     }
 
-    // Emit zig-zag CL moves with safe retract when jumping across disconnected segments.
+    // Emit zig-zag CL moves with safe retract when jumping across holes/trim gaps or distant rows.
     let mut moves = Vec::new();
     let mut forward = true;
     let mut prev_end: Option<Point3> = None;
-    for (_, row) in &pass_segments {
+    let mut prev_ip: Option<usize> = None;
+    for &(ip, ref row) in &pass_segments {
         let ordered: Vec<Point3> = if forward {
             row.iter().map(|(_, _, _, _, cl)| *cl).collect()
         } else {
             row.iter().rev().map(|(_, _, _, _, cl)| *cl).collect()
         };
         let first = ordered[0];
+        let split_across_gap = prev_ip == Some(ip);
         let needs_retract = match prev_end {
             None => true,
-            Some(pe) => pe.distance(first) > stepover * 2.5,
+            Some(pe) => split_across_gap || pe.distance(first) > stepover * 2.5,
         };
         if needs_retract {
             if let Some(pe) = prev_end {
@@ -445,6 +478,7 @@ fn finish_single_face(
             });
         }
         prev_end = ordered.last().copied();
+        prev_ip = Some(ip);
         forward = !forward;
     }
     if let Some(pe) = prev_end {
@@ -456,16 +490,144 @@ fn finish_single_face(
     Ok((moves, stepover, max_measured))
 }
 
-type FaceUvDomain = (f64, f64, f64, f64, Option<Vec<Point2>>);
+/// Adaptively bisect a ball-end CL chord in UV whenever surface curvature or boundary normal twist
+/// causes the linear ball-center chord to deviate from the exact offset surface beyond `max_err`.
+#[allow(clippy::too_many_arguments)]
+fn refine_ball_chord(
+    surface: &SurfaceDef,
+    trim: &FaceUvTrim<'_>,
+    sense_sign: f64,
+    min_nz: f64,
+    r: f64,
+    max_err: f64,
+    start: (f64, f64, Point3),
+    end: (f64, f64, Point3),
+    depth: usize,
+    out: &mut Vec<(Option<usize>, f64, f64, Point3, Point3)>,
+) {
+    if depth >= 6 {
+        return;
+    }
+    let um = 0.5 * (start.0 + end.0);
+    let vm = 0.5 * (start.1 + end.1);
+    if !trim.contains(um, vm) {
+        return;
+    }
+    let sm = surface.eval(um, vm);
+    let Some(nm) = (sm.normal * sense_sign)
+        .normalized()
+        .filter(|n| n.z > min_nz)
+    else {
+        return;
+    };
+    let cm = sm.point + nm * r;
+    let chord_mid = Point3::new(
+        0.5 * (start.2.x + end.2.x),
+        0.5 * (start.2.y + end.2.y),
+        0.5 * (start.2.z + end.2.z),
+    );
+    if chord_mid.distance(cm) <= max_err {
+        return;
+    }
+    let mid = (um, vm, cm);
+    refine_ball_chord(
+        surface,
+        trim,
+        sense_sign,
+        min_nz,
+        r,
+        max_err,
+        start,
+        mid,
+        depth + 1,
+        out,
+    );
+    let cl_m = Point3::new(cm.x, cm.y, cm.z - r);
+    out.push((None, um, vm, cm, cl_m));
+    refine_ball_chord(
+        surface,
+        trim,
+        sense_sign,
+        min_nz,
+        r,
+        max_err,
+        mid,
+        end,
+        depth + 1,
+        out,
+    );
+}
 
-fn face_parameter_domain(
-    body: &Body,
+struct FaceUvTrim<'a> {
+    u_min: f64,
+    u_max: f64,
+    v_min: f64,
+    v_max: f64,
+    prepared: Option<PreparedFaceTrim<'a>>,
+    fallback_outer: Option<Vec<Point2>>,
+}
+
+impl FaceUvTrim<'_> {
+    fn contains(&self, u: f64, v: f64) -> bool {
+        if let Some(prepared) = &self.prepared {
+            return prepared.contains_uv((u, v));
+        }
+        self.fallback_outer
+            .as_ref()
+            .is_none_or(|poly| point_in_or_on_uv_poly(Point2::new(u, v), poly))
+    }
+}
+
+fn resolve_face_trim<'a>(
+    body: &'a Body,
     face: &Face,
     surface: &SurfaceDef,
-) -> Result<FaceUvDomain, CamError> {
+) -> Result<FaceUvTrim<'a>, CamError> {
+    // Primary exact path: kernel `PreparedFaceTrim` handles outer loops, internal hole loops,
+    // `PCurve`s, 3D inversion fallback, periodic bands, and trimmed NURBS patches uniformly.
+    if let Some(prepared) = PreparedFaceTrim::new(body, face, body.tolerance) {
+        let ((mut u_min, mut u_max), (mut v_min, mut v_max)) = prepared.range();
+        if let SurfaceDef::Nurbs(nurbs) = surface {
+            let ([nu0, nu1], [nv0, nv1]) = nurbs.domain();
+            u_min = u_min.max(nu0);
+            u_max = u_max.min(nu1);
+            v_min = v_min.max(nv0);
+            v_max = v_max.min(nv1);
+        }
+        if matches!(surface, SurfaceDef::Cylinder { .. }) && (u_max - u_min) < std::f64::consts::PI
+        {
+            u_min = 0.0;
+            u_max = std::f64::consts::TAU;
+        }
+        if u_min.is_finite()
+            && u_max.is_finite()
+            && v_min.is_finite()
+            && v_max.is_finite()
+            && (u_max - u_min) > 1e-9
+            && (v_max - v_min) > 1e-9
+        {
+            return Ok(FaceUvTrim {
+                u_min,
+                u_max,
+                v_min,
+                v_max,
+                prepared: Some(prepared),
+                fallback_outer: None,
+            });
+        }
+    }
+
+    // Fallback when a face lacks a buildable trim chart (e.g., synthetic untrimmed test face).
     if let SurfaceDef::Nurbs(nurbs) = surface {
         let ([u0, u1], [v0, v1]) = nurbs.domain();
-        return Ok((u0, u1, v0, v1, None));
+        return Ok(FaceUvTrim {
+            u_min: u0,
+            u_max: u1,
+            v_min: v0,
+            v_max: v1,
+            prepared: None,
+            fallback_outer: None,
+        });
     }
     let outer = face
         .outer_loop()
@@ -487,7 +649,6 @@ fn face_parameter_domain(
             uv_pts.push(Point2::new(proj.u, proj.v));
         }
     }
-    // For full closed cylinders whose seam collapses `u` samples, scan full `[0, 2*pi]`.
     if matches!(surface, SurfaceDef::Cylinder { .. }) && (u_max - u_min) < std::f64::consts::PI {
         u_min = 0.0;
         u_max = std::f64::consts::TAU;
@@ -505,7 +666,14 @@ fn face_parameter_domain(
         });
     }
     let use_poly = matches!(surface, SurfaceDef::Plane { .. }) && uv_pts.len() >= 3;
-    Ok((u_min, u_max, v_min, v_max, use_poly.then_some(uv_pts)))
+    Ok(FaceUvTrim {
+        u_min,
+        u_max,
+        v_min,
+        v_max,
+        prepared: None,
+        fallback_outer: use_poly.then_some(uv_pts),
+    })
 }
 
 fn point_in_or_on_uv_poly(p: Point2, poly: &[Point2]) -> bool {

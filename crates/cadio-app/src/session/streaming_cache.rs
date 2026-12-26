@@ -8,7 +8,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use cadio_viewer::instancing::{
     DefinitionId, DefinitionMesh, DefinitionMeshBank, InstanceRecord, InstancedScene,
@@ -20,7 +19,7 @@ use cadio_viewer::streaming::{
     LodPolicy, MeshCacheKey, StreamingBvh, VisibleOccurrence, hash_scene_entity,
     mesh_resident_bytes,
 };
-use cadio_viewer::{Bounds, CameraState, Emphasis, EntityId, SceneEntity, Vec3, Viewport};
+use cadio_viewer::{Bounds, CameraState, Emphasis, EntityId, Vec3, Viewport};
 
 use super::display_instancing::placement_to_model_matrix;
 use super::{Feature, Placement, Session, display, links};
@@ -29,15 +28,20 @@ use super::{Feature, Placement, Session, display, links};
 pub const DEFAULT_STREAMING_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 
 struct LocalDefinitionTemplate {
-    entity: Arc<SceneEntity>,
+    /// Lightweight feature ID in `Session` used to materialize local display geometry transiently
+    /// on demand during a RAM+disk cache miss (zero `SceneEntity` triangle vectors retained!).
+    source_feature_id: String,
     bounds: Bounds,
     closed: bool,
-    /// Content digest per [`LodTier`] computed deterministically from the local B-Rep entity.
+    /// Base content digest per [`LodTier`] computed deterministically from the local B-Rep entity.
     digests: BTreeMap<LodTier, ContentDigest>,
+    /// Last active content digest stored on disk per [`LodTier`] (incorporating resolution bucket
+    /// for projection-driven [`LodTier::Fine`] meshes).
+    active_digests: BTreeMap<LodTier, ContentDigest>,
     /// Medium-LOD mesh footprint measured once during indexing for eager-RAM baseline & budget hints.
     medium_bytes: usize,
-    /// Cached exact resident byte footprint per [`LodTier`] once observed.
-    known_lod_bytes: BTreeMap<LodTier, usize>,
+    /// Cached exact resident byte footprint per `(LodTier, resolution_bucket_px)` once observed.
+    known_lod_bytes: BTreeMap<(LodTier, u32), usize>,
 }
 
 /// One streamed viewport frame produced by [`StreamingSessionCache::stream_frame`].
@@ -139,11 +143,15 @@ impl StreamingSessionCache {
         self.eager_expansion_bytes
     }
 
-    /// Content digest for `(definition_id, lod)` if indexed.
+    /// Active content digest for `(definition_id, lod)` if indexed (incorporating the most recent
+    /// resolution bucket for projection-driven [`LodTier::Fine`] meshes).
     pub fn digest_for(&self, definition_id: &DefinitionId, lod: LodTier) -> Option<ContentDigest> {
-        self.templates
-            .get(definition_id)
-            .and_then(|tpl| tpl.digests.get(&lod).copied())
+        self.templates.get(definition_id).and_then(|tpl| {
+            tpl.active_digests
+                .get(&lod)
+                .or_else(|| tpl.digests.get(&lod))
+                .copied()
+        })
     }
 
     /// Synchronize the spatial BVH and unique local definition templates with `session`.
@@ -209,7 +217,10 @@ impl StreamingSessionCache {
                 };
 
                 let template = self.templates.entry(def_id.clone()).or_insert_with(|| {
-                    let local = Arc::new(display::entity(body, "", true, Placement::default()));
+                    // Build local display geometry transiently to compute bounds, digests, and
+                    // baseline Medium byte footprint, then drop immediately so `templates` retains
+                    // zero off-screen triangle buffers!
+                    let local = display::entity(body, "", true, Placement::default());
                     let bounds = local
                         .bounds()
                         .unwrap_or_else(|| Bounds::new(Vec3::ZERO, Vec3::ZERO));
@@ -226,11 +237,12 @@ impl StreamingSessionCache {
                     );
                     let medium_bytes = mesh_resident_bytes(&sample);
                     let mut known_lod_bytes = BTreeMap::new();
-                    known_lod_bytes.insert(LodTier::Medium, medium_bytes);
+                    known_lod_bytes.insert((LodTier::Medium, 0), medium_bytes);
                     LocalDefinitionTemplate {
+                        source_feature_id: feature.id.clone(),
                         closed: local.closed,
-                        entity: local,
                         bounds,
+                        active_digests: digests.clone(),
                         digests,
                         medium_bytes,
                         known_lod_bytes,
@@ -336,11 +348,11 @@ impl StreamingSessionCache {
         let mut deferred_definition_count = 0usize;
 
         let n_defs = prioritized.len();
-        for (idx, (def_id, requested_lod, _px)) in prioritized.into_iter().enumerate() {
-            let Some((entity_arc, bounds, closed, digests, known_bytes)) =
+        for (idx, (def_id, requested_lod, px)) in prioritized.into_iter().enumerate() {
+            let Some((source_feature_id, bounds, closed, digests, known_bytes)) =
                 self.templates.get(&def_id).map(|t| {
                     (
-                        Arc::clone(&t.entity),
+                        t.source_feature_id.clone(),
                         t.bounds,
                         t.closed,
                         t.digests.clone(),
@@ -360,6 +372,7 @@ impl StreamingSessionCache {
                 .saturating_sub(frame_retained_bytes)
                 .saturating_sub(min_reserve_for_rest);
 
+            let fine_bucket = fine_resolution_bucket_px(px);
             let ladder: &[LodTier] = match requested_lod {
                 LodTier::Fine => &[LodTier::Fine, LodTier::Medium, LodTier::Coarse],
                 LodTier::Medium => &[LodTier::Medium, LodTier::Coarse],
@@ -368,40 +381,64 @@ impl StreamingSessionCache {
 
             let mut loaded_mesh: Option<(LodTier, DefinitionMesh, usize)> = None;
             for &candidate_lod in ladder {
+                let res_bucket = if candidate_lod == LodTier::Fine {
+                    fine_bucket
+                } else {
+                    0
+                };
                 // Skip tiers already known to exceed either the cache cap or remaining frame cap
                 // so we never trigger transient overshoots above `max_total_budget_bytes`.
-                if let Some(&known) = known_bytes.get(&candidate_lod)
+                if let Some(&known) = known_bytes.get(&(candidate_lod, res_bucket))
                     && (known > self.cache_budget_bytes || known > allowed_for_def)
                 {
                     continue;
                 }
                 if candidate_lod == LodTier::Fine
-                    && let Some(&med) = known_bytes.get(&LodTier::Medium)
+                    && let Some(&med) = known_bytes.get(&(LodTier::Medium, 0))
                     && (med > self.cache_budget_bytes || med > allowed_for_def)
                 {
                     continue;
                 }
 
-                let digest = digests
-                    .get(&candidate_lod)
-                    .copied()
-                    .unwrap_or_else(|| hash_scene_entity(&def_id, candidate_lod, &entity_arc));
+                let Some(&base_digest) = digests.get(&candidate_lod) else {
+                    continue;
+                };
+                let digest = digest_for_bucket(base_digest, candidate_lod, res_bucket);
                 let key = MeshCacheKey::new(def_id.clone(), digest, candidate_lod);
-                let entity_for_build = Arc::clone(&entity_arc);
                 let (mesh_cloned, mesh_bytes) = {
                     let mesh = self.disk_cache.get_or_load(&key, || {
-                        DefinitionMesh::from_local_entity(
-                            def_id.clone(),
-                            candidate_lod,
-                            &entity_for_build,
-                            camera,
-                            viewport,
-                        )
+                        // Materialize local display geometry transiently ONLY on a RAM+disk miss
+                        // and drop immediately once tessellated into `DefinitionMesh`.
+                        match resolve_definition_body(session, &source_feature_id) {
+                            Some(body) => {
+                                let local = display::entity(body, "", true, Placement::default());
+                                let (ref_cam, ref_vp) = if candidate_lod == LodTier::Fine {
+                                    fine_reference_camera(bounds, res_bucket)
+                                } else {
+                                    (*camera, viewport)
+                                };
+                                DefinitionMesh::from_local_entity(
+                                    def_id.clone(),
+                                    candidate_lod,
+                                    &local,
+                                    &ref_cam,
+                                    ref_vp,
+                                )
+                            }
+                            None => bounding_box_proxy_mesh(
+                                def_id.clone(),
+                                candidate_lod,
+                                bounds,
+                                closed,
+                            ),
+                        }
                     })?;
                     (mesh.clone(), mesh_resident_bytes(mesh))
                 };
                 if let Some(tpl) = self.templates.get_mut(&def_id) {
-                    tpl.known_lod_bytes.insert(candidate_lod, mesh_bytes);
+                    tpl.known_lod_bytes
+                        .insert((candidate_lod, res_bucket), mesh_bytes);
+                    tpl.active_digests.insert(candidate_lod, digest);
                 }
 
                 if mesh_bytes <= self.cache_budget_bytes && mesh_bytes <= allowed_for_def {
@@ -495,6 +532,73 @@ impl StreamingSessionCache {
             peak_resident_ratio,
         })
     }
+}
+
+/// Resolve the underlying local-space B-Rep [`cadio_model::Body`] for `source_feature_id` from
+/// `session` without retaining display triangle buffers inside [`StreamingSessionCache`].
+fn resolve_definition_body<'a>(
+    session: &'a Session,
+    source_feature_id: &str,
+) -> Option<&'a cadio_model::Body> {
+    let feature = session
+        .computed_features()
+        .iter()
+        .find(|f| f.id == source_feature_id)?;
+    if let Some(placed) = links::placed_body(session, feature, |f| f.placement) {
+        return Some(placed.body.as_ref());
+    }
+    feature.body.as_deref()
+}
+
+/// Quantize projected screen diameter into deterministic power-of-two resolution buckets
+/// (`128..=4096` px) for projection-driven [`LodTier::Fine`] meshes so zooming in or enlarging the
+/// viewport refines curved geometry instead of serving a stale far-zoom cache entry.
+fn fine_resolution_bucket_px(projected_diameter_px: f32) -> u32 {
+    if !projected_diameter_px.is_finite() || projected_diameter_px <= 128.0 {
+        return 128;
+    }
+    let mut bucket = 128u32;
+    while (bucket as f32) < projected_diameter_px && bucket < 4096 {
+        bucket = bucket.saturating_mul(2);
+    }
+    bucket.min(4096)
+}
+
+/// Mix a quantized screen-resolution bucket into the SHA-256 content digest for [`LodTier::Fine`].
+fn digest_for_bucket(base: ContentDigest, lod: LodTier, px_bucket: u32) -> ContentDigest {
+    if lod != LodTier::Fine {
+        return base;
+    }
+    let mut buf = [0u8; 40];
+    buf[..4].copy_from_slice(b"FINE");
+    buf[4..8].copy_from_slice(&px_bucket.to_le_bytes());
+    buf[8..40].copy_from_slice(&base.0);
+    ContentDigest::sha256(&buf)
+}
+
+/// Build a canonical local-space isometric camera and viewport where `bounds` projects to
+/// `px_bucket` pixels, ensuring [`LodTier::Fine`] tessellation scales strictly with `px_bucket`
+/// regardless of world-space occurrence translation or viewing angle.
+fn fine_reference_camera(bounds: Bounds, px_bucket: u32) -> (CameraState, Viewport) {
+    let center = Vec3::new(
+        0.5 * (bounds.min.x + bounds.max.x),
+        0.5 * (bounds.min.y + bounds.max.y),
+        0.5 * (bounds.min.z + bounds.max.z),
+    );
+    let diag = Vec3::new(
+        bounds.max.x - bounds.min.x,
+        bounds.max.y - bounds.min.y,
+        bounds.max.z - bounds.min.z,
+    )
+    .length()
+    .max(1e-3);
+    let half_tan = (cadio_viewer::FIELD_OF_VIEW_Y * 0.5).tan();
+    let dist = (diag / half_tan).max(1e-2);
+    let mut cam = CameraState::new(center, dist);
+    cam.set_z_up(true);
+    cam.set_orbit(std::f32::consts::FRAC_PI_4, 0.615_479_7);
+    let side = (px_bucket as f32).max(128.0) * 2.0;
+    (cam, Viewport::new(side, side))
 }
 
 /// Build a compact deterministic 12-triangle axis-aligned bounding-box proxy [`DefinitionMesh`]
