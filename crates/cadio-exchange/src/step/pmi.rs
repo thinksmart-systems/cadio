@@ -1,8 +1,10 @@
 use super::*;
 
 pub(super) enum DefinitionShape {
-    Shells(u64, Vec<u64>, bool),
-    Wire(u64, Vec<u64>),
+    /// `(owning_rep_id, geometry_cache_key, shell_refs, force_sheet)`
+    Shells(u64, u64, Vec<u64>, bool),
+    /// `(owning_rep_id, geometry_cache_key, wire_item_refs)`
+    Wire(u64, u64, Vec<u64>),
 }
 
 pub(super) type RigidTransform = ([f64; 3], [[f64; 3]; 3], u64);
@@ -261,29 +263,6 @@ impl Part21 {
 
         Ok(StepPmiData { datums, tolerances })
     }
-}
-
-pub(super) fn nurbs_reverse(curve: &cadio_model::NurbsCurve) -> cadio_model::NurbsCurve {
-    let mut control = curve.control.clone();
-    control.reverse();
-    let mut weights = curve.weights.clone();
-    weights.reverse();
-    let k_min = curve.knots.first().copied().unwrap_or(0.0);
-    let k_max = curve.knots.last().copied().unwrap_or(1.0);
-    let mut knots: Vec<f64> = curve
-        .knots
-        .iter()
-        .rev()
-        .map(|&k| k_min + k_max - k)
-        .collect();
-    // Ensure monotonic non-decreasing in case of floating-point rounding.
-    for i in 1..knots.len() {
-        if knots[i] < knots[i - 1] {
-            knots[i] = knots[i - 1];
-        }
-    }
-    cadio_model::NurbsCurve::new(curve.degree, control, weights, knots)
-        .unwrap_or_else(|_| curve.clone())
 }
 
 pub(super) fn nurbs_normalize_domain(

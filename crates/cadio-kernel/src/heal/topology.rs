@@ -419,7 +419,8 @@ impl Repair {
         // A closed solid whose faces all agree can still be inside out. Closure is a fact the
         // topology states — every edge used once each way — because a weld this pass made may leave
         // the mesh ajar by less than the tolerance it just widened; the signed mesh volume then says
-        // which way the material lies.
+        // which way the material lies. Run this before sense-parity alignment so an inside-out
+        // closed shell flips cleanly back to its original winding rather than masking `invert`.
         let mut invert = false;
         if matches!(body.kind, BodyKind::Solid | BodyKind::Sheet)
             && topologically_closed(body)
@@ -435,9 +436,35 @@ impl Repair {
                 invert = true;
             }
         }
+        // Align any analytic face whose `face.sense` disagrees with its shell's (now-harmonized
+        // and outward-oriented) loop-winding orientation — e.g. STEP `ADVANCED_FACE(..., .F.)` or
+        // flipped `FACE_OUTER_BOUND` where coedge sharing is consistent while `face.sense` points
+        // inward.
+        let mut sense_flipped = vec![false; count];
+        let snapshot = body.clone();
+        let shell_signs: Vec<Option<f64>> = snapshot
+            .shells
+            .iter()
+            .map(|shell_snap| super::pcurve_repair::shell_loop_winding_sign(&snapshot, shell_snap))
+            .collect();
+        for (index, &(s_idx, f_idx)) in places.iter().enumerate() {
+            let Some(s_loop) = shell_signs[s_idx] else {
+                continue;
+            };
+            let face_ref = &snapshot.shells[s_idx].faces[f_idx];
+            if let Some(parity) = super::pcurve_repair::face_sense_loop_parity(&snapshot, face_ref)
+                && parity * s_loop < 0.0
+            {
+                let f = &mut body.shells[s_idx].faces[f_idx];
+                f.sense = f.sense.flipped();
+                sense_flipped[index] = true;
+            }
+        }
         // The report states the faces whose orientation changed, not the flips performed: a face the
         // neighbour pass turned and the volume pass turned back is where it started.
-        let turned = flipped.iter().filter(|flipped| **flipped != invert).count();
+        let turned = (0..count)
+            .filter(|&i| (flipped[i] != invert) || sense_flipped[i])
+            .count();
         if turned > 0 {
             self.flipped_faces += turned;
             self.modified = true;

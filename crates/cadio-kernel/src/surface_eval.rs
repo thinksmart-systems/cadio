@@ -14,6 +14,9 @@
 use cadio_model::{CurveDef, Domain, NurbsSurface, Point3, SurfaceDef, Vector3};
 use std::f64::consts::TAU;
 
+mod domain;
+pub use domain::infer_revolution_face_domain;
+
 /// A point on a surface, framed by the two partial derivatives there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceSample {

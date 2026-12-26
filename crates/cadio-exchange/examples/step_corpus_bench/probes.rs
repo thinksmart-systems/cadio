@@ -12,6 +12,8 @@ use cadio_exchange::step::{
 };
 use cadio_kernel::blend::fillet_edges;
 use cadio_kernel::direct::offset_faces;
+use cadio_kernel::error::KernelError;
+use cadio_kernel::heal::{HealOptions, HealReport, diagnose_defects, heal_body};
 use cadio_kernel::shell::shell;
 use cadio_kernel::validate::validate;
 use cadio_kernel::{Hole, cut_through_hole, is_closed, mass, tessellate};
@@ -405,7 +407,7 @@ pub(crate) fn evaluate_file(path: &Path, max_file_mb: Option<f64>) -> FileResult
 }
 
 fn evaluate_file_inner(path: &Path, path_str: &str, file_bytes: u64) -> FileResult {
-    let (bodies, report, is_assembly) = match import_step_bodies(path) {
+    let (mut bodies, report, is_assembly) = match import_step_bodies(path) {
         Ok(ok) => ok,
         Err(err) => {
             let cluster = classify_cluster("import", &err);
@@ -436,16 +438,31 @@ fn evaluate_file_inner(path: &Path, path_str: &str, file_bytes: u64) -> FileResu
         }
     };
 
+    let mut open_edges = report.diagnostic.open_edges;
+    let mut diag_closed = report.diagnostic.closed;
+    let mut heal_failures: Vec<(String, String)> = Vec::new();
+    if !bodies.is_empty()
+        && (!diag_closed
+            || bodies
+                .iter()
+                .any(|b| b.kind != BodyKind::Wire && validate(b).is_err()))
+    {
+        let (rem_open, closed_after, failures) =
+            heal_bodies_with_accounting(&mut bodies, HealOptions::industrial(), heal_body);
+        open_edges = rem_open;
+        diag_closed = closed_after;
+        heal_failures = failures;
+    }
+
     let body_count = bodies.len();
     let body_kinds: Vec<String> = bodies
         .iter()
         .map(|b| body_kind_label(b.kind).to_string())
         .collect();
-    let open_edges = report.diagnostic.open_edges;
 
     let mut all_validate = !bodies.is_empty();
     let mut all_tessellate = !bodies.is_empty();
-    let mut all_watertight = !bodies.is_empty() && report.diagnostic.closed;
+    let mut all_watertight = !bodies.is_empty() && diag_closed;
     let mut total_triangles = 0usize;
     let mut first_diag: Option<String> = None;
     let mut clusters: BTreeSet<String> = BTreeSet::new();
@@ -460,6 +477,11 @@ fn evaluate_file_inner(path: &Path, path_str: &str, file_bytes: u64) -> FileResu
         }
         clusters.insert(cluster);
     };
+
+    for (cluster, diag) in heal_failures {
+        all_watertight = false;
+        record_failure(cluster, diag);
+    }
 
     for (idx, body) in bodies.iter().enumerate() {
         match catch_unwind(AssertUnwindSafe(|| validate(body))) {
@@ -526,7 +548,7 @@ fn evaluate_file_inner(path: &Path, path_str: &str, file_bytes: u64) -> FileResu
         }
     }
 
-    if !report.diagnostic.closed {
+    if !diag_closed {
         record_failure(
             "sewing: open_edges".to_string(),
             format!(
@@ -620,5 +642,95 @@ fn evaluate_file_inner(path: &Path, path_str: &str, file_bytes: u64) -> FileResu
         failure_cluster: primary_cluster,
         failure_clusters: clusters.into_iter().collect(),
         diagnostic: first_diag,
+    }
+}
+
+/// Run industrial healing across non-wire bodies while preserving open-edge counts and explicit
+/// failure diagnostics whenever healing returns an error or panics.
+fn heal_bodies_with_accounting<F>(
+    bodies: &mut [Body],
+    opts: HealOptions,
+    heal_fn: F,
+) -> (usize, bool, Vec<(String, String)>)
+where
+    F: Fn(&Body, HealOptions) -> Result<(Body, HealReport), KernelError>,
+{
+    let mut remaining_open = 0usize;
+    let mut heal_failed = false;
+    let mut failures = Vec::new();
+    for (idx, body) in bodies.iter_mut().enumerate() {
+        if body.kind == BodyKind::Wire {
+            continue;
+        }
+        match catch_unwind(AssertUnwindSafe(|| heal_fn(body, opts))) {
+            Ok(Ok((healed, hrep))) => {
+                remaining_open += hrep.post_check.open_edges;
+                *body = healed;
+            }
+            Ok(Err(err)) => {
+                heal_failed = true;
+                remaining_open += diagnose_defects(body, opts).open_edges;
+                failures.push((
+                    classify_cluster("heal", &err.to_string()),
+                    format!("body[{idx}] heal: {err}"),
+                ));
+            }
+            Err(payload) => {
+                heal_failed = true;
+                remaining_open += diagnose_defects(body, opts).open_edges;
+                let pmsg = panic_to_string(payload);
+                failures.push((
+                    classify_cluster("heal", &format!("panic: {pmsg}")),
+                    format!("body[{idx}] heal panic: {pmsg}"),
+                ));
+            }
+        }
+    }
+    let diag_closed =
+        !heal_failed && remaining_open == 0 && bodies.iter().all(|b| b.kind == BodyKind::Solid);
+    (remaining_open, diag_closed, failures)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadio_kernel::{Limit, extrude};
+    use cadio_model::{Profile, Tolerance};
+
+    #[test]
+    fn heal_failure_and_panic_retain_open_edge_counts() {
+        let mut open_box = extrude(
+            &Profile::rectangle(20.0, 10.0),
+            Limit::offset(5.0),
+            Limit::offset(5.0),
+            Tolerance::default(),
+        )
+        .expect("box");
+        open_box.shells[0].faces.pop();
+        open_box.kind = BodyKind::Sheet;
+        let expected_open = diagnose_defects(&open_box, HealOptions::industrial()).open_edges;
+        assert!(expected_open >= 4, "open box has >= 4 open edges");
+
+        let mut bodies = vec![open_box.clone()];
+        let (open, closed, failures) =
+            heal_bodies_with_accounting(&mut bodies, HealOptions::industrial(), |_, _| {
+                panic!("simulated heal panic");
+            });
+        assert_eq!(open, expected_open, "panic must retain open-edge count");
+        assert!(!closed, "panic must keep diag_closed=false");
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].1.contains("heal panic"), "{failures:?}");
+
+        let mut bodies_err = vec![open_box];
+        let (open_e, closed_e, failures_e) =
+            heal_bodies_with_accounting(&mut bodies_err, HealOptions::industrial(), |_, _| {
+                Err(KernelError::Degenerate {
+                    what: "simulated heal error",
+                })
+            });
+        assert_eq!(open_e, expected_open, "error must retain open-edge count");
+        assert!(!closed_e);
+        assert_eq!(failures_e.len(), 1);
+        assert!(failures_e[0].1.contains("simulated heal error"));
     }
 }

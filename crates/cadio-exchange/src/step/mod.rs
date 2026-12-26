@@ -42,6 +42,8 @@
 
 mod assembly;
 mod assembly_reader;
+mod basis_curves;
+mod basis_curves_bounds;
 mod import_scope;
 mod parameters;
 mod part21_build;
@@ -52,6 +54,7 @@ mod pmi;
 mod product;
 mod products;
 mod syntax;
+mod units;
 
 use assembly::*;
 use part21_build::*;

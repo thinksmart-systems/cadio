@@ -1,5 +1,5 @@
 use super::*;
-use crate::face_split::{FaceSplitError, FaceSplitResult, SplitCurve, split_face};
+use crate::face_split::{FaceSplitError, FaceSplitResult, SplitCurve};
 use crate::ssi::{SsiOutcome, intersect_surfaces};
 use crate::surface_eval::SurfaceEval;
 use cadio_model::PCurve;
@@ -264,7 +264,8 @@ impl PartingContext {
         Some(PCurve::Nurbs2(nurbs2))
     }
 
-    /// Relimit `face_id` along `splits` using `face_split::split_face`.
+    /// Relimit `face_id` along `splits` using `face_split::split_face`, preserving untouched
+    /// internal hole loops verbatim.
     pub(super) fn relimit_face(
         &self,
         body: &Body,
@@ -272,6 +273,6 @@ impl PartingContext {
         splits: &[SplitCurve],
         tolerance: Tolerance,
     ) -> Result<FaceSplitResult, FaceSplitError> {
-        split_face(body, face_id, splits, tolerance)
+        imported_fillet::relimit_face_preserving_holes(body, face_id, splits, tolerance)
     }
 }

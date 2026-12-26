@@ -174,3 +174,17 @@ pub(super) fn torus_band(
         cadio_model::Domain::new(lo, hi, 0., TAU)
     })
 }
+
+/// Infer the parameter domain of a trimmed `Torus` band or partial-turn `Revolution` face from
+/// its boundary loops so mass integrals and tessellation cover only the trimmed patch.
+pub(super) fn face_domain(
+    body: &Body,
+    surface: SurfaceRef,
+    loops: &[Loop],
+    forward: bool,
+) -> Option<cadio_model::Domain> {
+    if let Some(domain) = torus_band(body, surface, loops, forward) {
+        return Some(domain);
+    }
+    cadio_kernel::surface_eval::infer_revolution_face_domain(body, surface, loops)
+}

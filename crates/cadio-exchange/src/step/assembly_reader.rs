@@ -120,9 +120,6 @@ impl Part21 {
             ));
         }
 
-        // A placement's point is a file number too, so it crosses the same unit boundary as every
-        // other coordinate: the model's numbers per file number.
-        let per_file = 1.0 / (millimetres_per(unit) / self.length_unit()?);
         let mut products = BTreeMap::new();
         let mut claimed = BTreeSet::new();
         for pd in child_nodes.iter().copied().chain(roots.iter().copied()) {
@@ -134,7 +131,7 @@ impl Part21 {
             }
             products.insert(pd, product);
         }
-        let mut part_cache: BTreeMap<u64, (Body, StepSewingDiagnostic)> = BTreeMap::new();
+        let mut part_cache: BTreeMap<(u64, u64), (Body, StepSewingDiagnostic)> = BTreeMap::new();
         let mut total_edges = 0usize;
         let mut paired_edges = 0usize;
         let mut open_edges = 0usize;
@@ -149,17 +146,16 @@ impl Part21 {
         struct WalkCtx<'a> {
             part: &'a Part21,
             unit: Unit,
-            per_file: f64,
             children_by_parent: &'a BTreeMap<u64, Vec<(u64, u64, String)>>,
             owners: &'a RepresentationOwners,
             products: &'a BTreeMap<u64, (String, String)>,
-            part_cache: &'a mut BTreeMap<u64, (Body, StepSewingDiagnostic)>,
+            part_cache: &'a mut BTreeMap<(u64, u64), (Body, StepSewingDiagnostic)>,
             total_edges: &'a mut usize,
             paired_edges: &'a mut usize,
             open_edges: &'a mut usize,
             all_closed: &'a mut bool,
             warnings: &'a mut Vec<String>,
-            seen_parts: &'a mut BTreeSet<u64>,
+            seen_parts: &'a mut BTreeSet<(u64, u64)>,
             instances: &'a mut Vec<Instance>,
         }
 
@@ -175,26 +171,38 @@ impl Part21 {
             let (product_id, name) = &ctx.products[&node_pd];
             if let Some(shape) = ctx.part.definition_shape(node_pd) {
                 let body = {
-                    let cache_key = match &shape {
-                        DefinitionShape::Shells(key, _, _) => *key,
-                        DefinitionShape::Wire(key, _) => *key,
+                    let (rep_id, cache_key) = match &shape {
+                        DefinitionShape::Shells(rep_id, key, _, _) => (*rep_id, *key),
+                        DefinitionShape::Wire(rep_id, key, _) => (*rep_id, *key),
                     };
-                    if let Some((cached, _)) = ctx.part_cache.get(&cache_key) {
+                    let part_key = (rep_id, cache_key);
+                    if let Some((cached, _)) = ctx.part_cache.get(&part_key) {
                         cached.clone()
                     } else {
+                        let rep_scale =
+                            millimetres_per(ctx.unit) / ctx.part.rep_length_unit(rep_id)?;
                         let (built_body, diag) = match shape {
-                            DefinitionShape::Shells(_, shell_refs, false) => {
-                                match ctx.part.build_solid_shells(ctx.unit, &shell_refs) {
-                                    Ok(valid_body) => {
-                                        let d = diagnose_body(&valid_body);
+                            DefinitionShape::Shells(_, _, shell_refs, false) => {
+                                match ctx.part.build_solid_shells_with_scale(
+                                    ctx.unit,
+                                    rep_scale,
+                                    &shell_refs,
+                                ) {
+                                    Ok((valid_body, import_warnings)) => {
+                                        let mut d = diagnose_body(&valid_body);
+                                        d.warnings.extend(import_warnings);
                                         (valid_body, d)
                                     }
                                     Err(_) => {
-                                        let mut raw = ctx
-                                            .part
-                                            .build_shells_unchecked(ctx.unit, &shell_refs)?;
+                                        let (mut raw, import_warnings) =
+                                            ctx.part.build_shells_with_scale_and_warnings(
+                                                ctx.unit,
+                                                rep_scale,
+                                                &shell_refs,
+                                            )?;
                                         prune_unused_entities(&mut raw);
                                         let mut d = diagnose_body(&raw);
+                                        d.warnings.extend(import_warnings);
                                         if d.open_edges > 0 {
                                             raw.kind = BodyKind::Sheet;
                                         }
@@ -203,32 +211,37 @@ impl Part21 {
                                     }
                                 }
                             }
-                            DefinitionShape::Shells(_, shell_refs, true) => {
-                                let mut raw =
-                                    ctx.part.build_shells_unchecked(ctx.unit, &shell_refs)?;
+                            DefinitionShape::Shells(_, _, shell_refs, true) => {
+                                let (mut raw, import_warnings) =
+                                    ctx.part.build_shells_with_scale_and_warnings(
+                                        ctx.unit,
+                                        rep_scale,
+                                        &shell_refs,
+                                    )?;
                                 prune_unused_entities(&mut raw);
                                 raw.kind = BodyKind::Sheet;
                                 let mut d = diagnose_body(&raw);
+                                d.warnings.extend(import_warnings);
                                 d.closed = false;
                                 (raw, d)
                             }
-                            DefinitionShape::Wire(_, item_refs) => {
+                            DefinitionShape::Wire(_, _, item_refs) => {
                                 let (raw, import_warnings) = ctx
                                     .part
-                                    .build_wire_unchecked_with_warnings(ctx.unit, &item_refs)?;
+                                    .build_wire_with_scale_and_warnings(rep_scale, &item_refs)?;
                                 let mut d = diagnose_body(&raw);
                                 d.warnings.extend(import_warnings);
                                 (raw, d)
                             }
                         };
-                        if ctx.seen_parts.insert(cache_key) {
+                        if ctx.seen_parts.insert(part_key) {
                             *ctx.total_edges += diag.total_edges;
                             *ctx.paired_edges += diag.paired_edges;
                             *ctx.open_edges += diag.open_edges;
                             *ctx.all_closed &= diag.closed;
                             ctx.warnings.extend(diag.warnings.clone());
                         }
-                        ctx.part_cache.insert(cache_key, (built_body.clone(), diag));
+                        ctx.part_cache.insert(part_key, (built_body.clone(), diag));
                         built_body
                     }
                 };
@@ -261,9 +274,9 @@ impl Part21 {
             let Some(edges) = children else { return Ok(()) };
             for (usage, child, usage_id) in edges {
                 usage_path.push(usage_id.clone());
-                let (local_pos, local_rot, transform_id) =
-                    ctx.part
-                        .transform_of(*usage, node_pd, *child, ctx.owners, ctx.per_file)?;
+                let (local_pos, local_rot, transform_id) = ctx
+                    .part
+                    .transform_of(*usage, node_pd, *child, ctx.owners, ctx.unit)?;
                 let world_rot = multiply(parent_rot, local_rot);
                 let world_pos = [
                     parent_pos[0]
@@ -311,7 +324,6 @@ impl Part21 {
         let mut walk_ctx = WalkCtx {
             part: self,
             unit,
-            per_file,
             children_by_parent: &children_by_parent,
             owners: &self.representation_owners(),
             products: &products,

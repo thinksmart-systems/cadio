@@ -7,6 +7,7 @@
 //! `watertight`, `secondary_edit`, `offset_faces_ok`, `shell_ok`, and `roundtrip_ok`) and outputs
 //! a Markdown or JSON scorecard with ranked Top Failure Clusters.
 
+mod dirty_corpus;
 mod probes;
 mod report;
 mod synth_corpus;
@@ -35,6 +36,7 @@ enum OutputFormat {
 struct CliArgs {
     corpus_dirs: Vec<PathBuf>,
     synthetic_out: Option<PathBuf>,
+    dirty_out: Option<PathBuf>,
     max_file_mb: Option<f64>,
     dedup_bytes: bool,
     dedup_stem: bool,
@@ -128,6 +130,7 @@ Usage: step_corpus_bench [--corpus-dir <PATH> ...] [--synthetic-out <DIR>] [opti
 Options:
   --corpus-dir <PATH>   Directory to scan recursively for .step / .stp files (repeatable)
   --synthetic-out <DIR> Generate 45+ self-authored synthetic STEP files into <DIR> (outside repo)
+  --dirty-out <DIR>     Generate 110 clean-provenance dirty STEP cases across 10 categories (outside repo)
   --max-file-mb <F64>   Skip files larger than <F64> MiB with status 'skipped_size_limit'
   --dedup-bytes         Deduplicate byte-identical STEP files via SHA-256
   --dedup-stem          Deduplicate copy-suffixed stems (e.g. 'foo (1).step' vs 'foo.step')
@@ -144,6 +147,7 @@ fn take_arg_val(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<S
 fn parse_args() -> Result<CliArgs, String> {
     let mut corpus_dirs = Vec::new();
     let mut synthetic_out: Option<PathBuf> = None;
+    let mut dirty_out: Option<PathBuf> = None;
     let mut max_file_mb: Option<f64> = None;
     let mut dedup_bytes = false;
     let mut dedup_stem = false;
@@ -168,6 +172,13 @@ fn parse_args() -> Result<CliArgs, String> {
                 return Err("--synthetic-out= requires a non-empty path".to_string());
             }
             synthetic_out = Some(PathBuf::from(val));
+        } else if arg == "--dirty-out" {
+            dirty_out = Some(PathBuf::from(take_arg_val(&mut args, "--dirty-out")?));
+        } else if let Some(val) = arg.strip_prefix("--dirty-out=") {
+            if val.is_empty() {
+                return Err("--dirty-out= requires a non-empty path".to_string());
+            }
+            dirty_out = Some(PathBuf::from(val));
         } else if arg == "--max-file-mb" {
             max_file_mb = Some(parse_positive_f64(&take_arg_val(
                 &mut args,
@@ -188,13 +199,17 @@ fn parse_args() -> Result<CliArgs, String> {
         }
     }
 
-    if corpus_dirs.is_empty() && synthetic_out.is_none() {
-        return Err("at least one --corpus-dir <PATH> or --synthetic-out <DIR> is required".into());
+    if corpus_dirs.is_empty() && synthetic_out.is_none() && dirty_out.is_none() {
+        return Err(
+            "at least one --corpus-dir <PATH>, --synthetic-out <DIR>, or --dirty-out <DIR> is required"
+                .into(),
+        );
     }
 
     Ok(CliArgs {
         corpus_dirs,
         synthetic_out,
+        dirty_out,
         max_file_mb,
         dedup_bytes,
         dedup_stem,
@@ -558,6 +573,25 @@ fn main() {
             }
             Err(err) => {
                 eprintln!("error generating synthetic corpus: {err}");
+                process::exit(1);
+            }
+        }
+    }
+
+    if let Some(ref dirty_dir) = args.dirty_out {
+        if let Err(err) = ensure_synthetic_outside_repo(dirty_dir) {
+            eprintln!("error: {err}");
+            process::exit(1);
+        }
+        match dirty_corpus::generate_dirty_corpus(dirty_dir) {
+            Ok(cases) => {
+                synthetic_generated += cases.len();
+                for c in cases {
+                    all_paths.insert(c.path);
+                }
+            }
+            Err(err) => {
+                eprintln!("error generating dirty corpus: {err}");
                 process::exit(1);
             }
         }

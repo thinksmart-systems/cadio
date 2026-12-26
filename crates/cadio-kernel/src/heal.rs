@@ -12,11 +12,13 @@
 
 mod closure;
 mod loops;
+pub mod pcurve_repair;
 mod pcurve_surface;
 mod small_geometry;
 mod topology;
 
 pub use loops::heal_inverted_inner_loops;
+pub use pcurve_repair::{HealDefectCounts, diagnose_defects};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -131,6 +133,12 @@ pub struct HealReport {
     /// Per-rule Check -> Clean statistics keyed by rule name.
     #[serde(default)]
     pub rule_stats: BTreeMap<String, HealRuleStats>,
+    /// Defect counts measured before Clean passes run.
+    #[serde(default)]
+    pub pre_check: HealDefectCounts,
+    /// Defect counts measured after all Clean passes finish.
+    #[serde(default)]
+    pub post_check: HealDefectCounts,
 }
 
 /// Repair `body` under `options`, returning the healed body and what the repair did.
@@ -157,6 +165,7 @@ pub fn heal_body(body: &Body, options: HealOptions) -> Result<(Body, HealReport)
     }
     let original = body.clone();
     let mut work = body.clone();
+    let pre_check = pcurve_repair::diagnose_defects(&work, options);
     let mut repair = Repair {
         options,
         rep: BTreeMap::new(),
@@ -218,6 +227,7 @@ pub fn heal_body(body: &Body, options: HealOptions) -> Result<(Body, HealReport)
             inflation = inflation.max(pcurve_inflation);
         }
     }
+    let post_check = pcurve_repair::diagnose_defects(&healed, options);
     let report = HealReport {
         sewn_edges: repair.sewn_edges,
         collapsed_micro_edges: repair.collapsed_micro_edges,
@@ -228,6 +238,8 @@ pub fn heal_body(body: &Body, options: HealOptions) -> Result<(Body, HealReport)
         journal: repair.journal,
         notes: repair.notes,
         rule_stats: repair.rule_stats,
+        pre_check,
+        post_check,
     };
     Ok((healed, report))
 }

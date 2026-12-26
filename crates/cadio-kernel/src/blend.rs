@@ -63,6 +63,7 @@ mod conics;
 mod corners;
 mod end_caps;
 mod face_pair;
+mod imported_fillet;
 mod miter;
 mod overflow;
 mod parting;
@@ -665,8 +666,13 @@ fn blend(
         });
     }
     let stated = stated(body, tolerance);
+    let normalized = imported_fillet::normalize_imported_for_blend(body, edges, stated);
+    let body = &normalized;
     let index = body.index();
     let is_analytic_rim_pair = |id: EntityId| -> bool {
+        if !imported_fillet::is_closed_circular_rim(body, id) {
+            return false;
+        }
         let faces = index.faces_of_edge(id);
         if faces.len() != 2 {
             return false;
