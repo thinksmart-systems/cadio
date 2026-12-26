@@ -111,6 +111,28 @@ impl Part {
                     })?;
                 body_names.extend(params.bodies);
             }
+            cadio_model::commands::SHEET_EDGE_FLANGE => {
+                let params: cadio_model::commands::SheetEdgeFlangeParams =
+                    serde_json::from_value(feature.params.clone()).map_err(|error| {
+                        self.refusal(
+                            "params",
+                            feature,
+                            format!("`{}`: {error}", feature.id.qualified()),
+                        )
+                    })?;
+                body_names.push(params.id);
+            }
+            cadio_model::commands::SHEET_CORNER_RELIEF => {
+                let params: cadio_model::commands::SheetCornerReliefParams =
+                    serde_json::from_value(feature.params.clone()).map_err(|error| {
+                        self.refusal(
+                            "params",
+                            feature,
+                            format!("`{}`: {error}", feature.id.qualified()),
+                        )
+                    })?;
+                body_names.push(params.id);
+            }
             FILLET => {
                 let params: FilletParams =
                     serde_json::from_value(feature.params.clone()).map_err(|error| {
@@ -133,7 +155,7 @@ impl Part {
                     })?;
                 body_names.push(params.id);
             }
-            FILLET_VARIABLE | FILLET_TRITANGENT => {
+            FILLET_VARIABLE | FILLET_TRITANGENT | FILLET_FACE_TO_FACE | FILLET_VERTEX_SETBACK => {
                 if let Some(id) = feature.params.get("id").and_then(Value::as_str) {
                     body_names.push(id.to_owned());
                 }
@@ -505,6 +527,7 @@ impl Part {
         params: &SweepParams,
         profiles: &BTreeMap<String, (Profile, cadio_model::Plane)>,
         datum_planes: &BTreeMap<String, cadio_model::Plane>,
+        sketches_3d: &BTreeMap<String, cadio_model::Sketch3D>,
     ) -> Result<Body, crate::rules::Refusal> {
         let (profile, default_plane) = if let Some(source) = &params.source {
             profile_from_recipe(&source.command, &source.params, datum_planes, &self.name)
@@ -555,7 +578,10 @@ impl Part {
         let options = cadio_kernel::loft::SweepOptions {
             twist_radians,
             end_scale: params.end_scale,
+            twist_law: params.twist_law.clone(),
+            scale_law: params.scale_law.clone(),
         };
+        let has_non_trivial_law = !options.is_trivial();
         let sweep_curve = |curve: &cadio_model::CurveDef| -> Result<Body, crate::rules::Refusal> {
             if let Some(inner_radius) = params.inner_radius {
                 let outer_radius = cadio_kernel::loft::circular_profile_radius(&profile)
@@ -571,7 +597,7 @@ impl Part {
                     outer_radius,
                     inner_radius * scale,
                     curve,
-                    options,
+                    options.clone(),
                     Tolerance::default(),
                 )
                 .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))
@@ -579,12 +605,31 @@ impl Part {
                 cadio_kernel::loft::sweep_along_curve(
                     &profile,
                     curve,
-                    options,
+                    options.clone(),
                     Tolerance::default(),
                 )
                 .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))
             }
         };
+
+        if let Some(sk_id) = &params.spine_sketch_3d {
+            let sketch = sketches_3d
+                .get(&self.resolve(sk_id))
+                .or_else(|| sketches_3d.get(sk_id))
+                .ok_or_else(|| {
+                    self.refusal(
+                        &feature.command,
+                        feature,
+                        format!("unknown 3D sketch `{sk_id}` referenced by sweep"),
+                    )
+                })?;
+            let spine =
+                cadio_kernel::sketch3d_wire::lower_sketch3d_spine(sketch, Tolerance::default())
+                    .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?;
+            let curve = scale_curve_def(&spine.composite, scale)
+                .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+            return sweep_curve(&curve);
+        }
 
         if let Some(spine) = &params.spine {
             let curve = spine
@@ -632,11 +677,11 @@ impl Part {
                                 .to_owned(),
                         ));
                     }
-                    if twist_radians != 0.0 || (params.end_scale - 1.0).abs() > 1e-12 {
+                    if has_non_trivial_law {
                         return Err(self.refusal(
                             &feature.command,
                             feature,
-                            "twist and end_scale require a 2-point line or analytic/NURBS spine curve"
+                            "twist, end_scale, and sweep laws require a 2-point line or analytic/NURBS spine curve"
                                 .to_owned(),
                         ));
                     }
@@ -662,11 +707,11 @@ impl Part {
                             .to_owned(),
                     ));
                 }
-                if twist_radians != 0.0 || (params.end_scale - 1.0).abs() > 1e-12 {
+                if has_non_trivial_law {
                     return Err(self.refusal(
                         &feature.command,
                         feature,
-                        "twist and end_scale require a 3D spine curve".to_owned(),
+                        "twist, end_scale, and sweep laws require a 3D spine curve".to_owned(),
                     ));
                 }
                 let pts = parse_sweep_text_path(text, &plane, scale)

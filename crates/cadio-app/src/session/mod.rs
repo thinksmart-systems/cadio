@@ -16,8 +16,10 @@ mod custom_features;
 pub mod design;
 mod design_source;
 pub mod display;
+pub mod display_instancing;
 mod document;
 pub mod drawing;
+pub mod drawing_polish;
 pub mod driver;
 mod features;
 mod finishes;
@@ -52,8 +54,12 @@ mod scene;
 pub mod program;
 pub(crate) mod projection;
 pub mod rebuild;
+pub mod rebuild_cache;
+pub mod sheet_metal;
+pub mod sketch3d;
 pub mod sketch_constraints;
 mod stress_overlay;
+mod surface_diagnostics;
 pub mod weldment;
 
 pub use builtin::builtin;
@@ -75,8 +81,13 @@ pub use rebuild::{
     RebuildProgress, RebuildScheduler, RebuildSink, replay_document_cancellable,
 };
 use selection::apply_radial_explode;
+pub use sketch3d::*;
 pub use snapshot::*;
 pub use stress_overlay::{StressHeatmapOverlay, StressHeatmapVertex};
+pub use surface_diagnostics::{
+    CurvatureCombConfig, CurvatureCombMetric, CurvatureCombOverlay, CurvatureCombSamplePoint,
+    CurvatureCombStrandOverlay, ZebraAxis, ZebraConfig,
+};
 
 /// What the document's content came from. The desktop shell reads this to label
 /// the document honestly: fixture geometry is labelled as such, and a kernel body
@@ -869,6 +880,9 @@ struct Document {
     weld_callouts: Vec<cadio_model::WeldCallout>,
     /// Tracks which ends `(start_is_butt, end_is_butt)` of a structural member were butt-trimmed.
     weld_butt_ends: std::collections::BTreeMap<String, (bool, bool)>,
+    /// Persisted sheet metal flange/bend graphs keyed by feature ID (part of undo snapshots).
+    sheet_metals: std::collections::BTreeMap<String, cadio_model::SheetMetalModel>,
+    sketches_3d: std::collections::BTreeMap<String, cadio_model::Sketch3D>,
 }
 
 impl Default for Document {
@@ -902,6 +916,8 @@ impl Default for Document {
             entity_materials: std::collections::BTreeMap::new(),
             weld_callouts: Vec::new(),
             weld_butt_ends: std::collections::BTreeMap::new(),
+            sheet_metals: std::collections::BTreeMap::new(),
+            sketches_3d: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -973,6 +989,7 @@ pub struct Session {
     beside: Option<String>,
     /// Persistent per-feature B-Rep topological lineage scope backed by `CellTracker`.
     brep_scope: brep_scope::BRepScope,
+    rebuild_cache: rebuild_cache::IncrementalRebuildCache,
     location: program::ReplayLocation,
 }
 
@@ -1090,6 +1107,8 @@ pub struct ViewState {
     /// Transient display-only FEA stress heatmap overlay from `observe.stress_estimate`.
     stress_heatmap: Option<std::sync::Arc<StressHeatmapOverlay>>,
     next_stress_heatmap_generation: u64,
+    /// Display-only Zebra stripes and Curvature Comb surface quality diagnostics.
+    surface_diagnostics: surface_diagnostics::SurfaceDiagnosticsState,
 }
 
 impl Default for ViewState {
@@ -1116,6 +1135,7 @@ impl Default for ViewState {
             clash_entities: Vec::new(),
             stress_heatmap: None,
             next_stress_heatmap_generation: 1,
+            surface_diagnostics: surface_diagnostics::SurfaceDiagnosticsState::default(),
         }
     }
 }
@@ -1305,6 +1325,7 @@ impl ViewState {
         self.clash_highlight = false;
         self.clash_entities.clear();
         self.stress_heatmap = None;
+        self.surface_diagnostics.reset();
     }
 }
 

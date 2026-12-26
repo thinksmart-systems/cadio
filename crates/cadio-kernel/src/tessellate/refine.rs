@@ -369,39 +369,98 @@ pub(super) fn refine_nurbs_parameter_mesh(
     let linear_tol = tolerance.linear().max(1e-12);
     let angular_tol =
         crate::tessellate::grid::tessellation_angular_tolerance(tolerance, linear_tol);
-    let max_total = (triangles.len() + MAX_REFINE_TRIANGLES).min(16_384);
+    let max_total = (triangles.len() + MAX_REFINE_TRIANGLES * 2).min(16_384);
+
+    let edge_key = |one: Point3, two: Point3| -> RimEdge {
+        let (a, b) = (parameter_key(one.x, one.y), parameter_key(two.x, two.y));
+        if a < b { (a, b) } else { (b, a) }
+    };
+
+    // Lock every rim edge and every edge of any collinear (zero-UV-area) boundary triangle so
+    // refinement never splits a boundary chord onto an existing rim vertex and creates duplicate
+    // degenerate triangles (`count > 2` in `is_closed`).
+    let mut locked = rim.clone();
+    let mut locked_vertices: BTreeSet<(i64, i64)> = BTreeSet::new();
+    for &(a, b) in rim {
+        locked_vertices.insert(a);
+        locked_vertices.insert(b);
+    }
+    for tri in &triangles {
+        let area2 = ((tri[1].x - tri[0].x) * (tri[2].y - tri[0].y)
+            - (tri[2].x - tri[0].x) * (tri[1].y - tri[0].y))
+            .abs();
+        if area2 <= 1e-16 {
+            locked.insert(edge_key(tri[0], tri[1]));
+            locked.insert(edge_key(tri[1], tri[2]));
+            locked.insert(edge_key(tri[2], tri[0]));
+        }
+    }
+
     let mut mesh = triangles;
-    for _ in 0..5 {
+    const MAX_PASSES: usize = 10;
+    for pass in 0..MAX_PASSES {
         if mesh.is_empty() || mesh.len() >= max_total {
             break;
         }
-        let mut any_split = false;
-        let next = split_interior_edges_where(&mesh, rim, |one, two| {
-            let (p1, du1, dv1) =
-                eval_nurbs_param(surface, one.x, one.y, unwrapped, u_start, period);
-            let (p2, du2, dv2) =
-                eval_nurbs_param(surface, two.x, two.y, unwrapped, u_start, period);
-            // Narrow-region isolation: skip edges already shorter than the linear tolerance.
-            if p1.distance(p2) <= linear_tol * 2.0 {
-                return false;
+        // Score every unlockable interior edge by its 3D chordal sag and normal turn so huge
+        // low-subdivision outer triangles always refine before tiny dense-hole slivers exhaust
+        // `max_total`.
+        let mut edge_scores: BTreeMap<RimEdge, f64> = BTreeMap::new();
+        for corners in &mesh {
+            for index in 0..3 {
+                let (one, two) = (corners[index], corners[(index + 1) % 3]);
+                let key = edge_key(one, two);
+                if locked.contains(&key) || edge_scores.contains_key(&key) {
+                    continue;
+                }
+                let mid_u = 0.5 * (one.x + two.x);
+                let mid_v = 0.5 * (one.y + two.y);
+                if locked_vertices.contains(&parameter_key(mid_u, mid_v)) {
+                    continue;
+                }
+                let (p1, du1, dv1) =
+                    eval_nurbs_param(surface, one.x, one.y, unwrapped, u_start, period);
+                let (p2, du2, dv2) =
+                    eval_nurbs_param(surface, two.x, two.y, unwrapped, u_start, period);
+                let edge_len = p1.distance(p2);
+                if edge_len <= linear_tol * 2.0 {
+                    continue;
+                }
+                let (pm, dum, dvm) =
+                    eval_nurbs_param(surface, mid_u, mid_v, unwrapped, u_start, period);
+                let sag = point_to_segment_distance(pm, p1, p2);
+                let angle = max_normal_turn((du1, dv1), (dum, dvm), (du2, dv2));
+                if sag > linear_tol || angle > angular_tol {
+                    // Prioritize physical 3D sag * edge_length (proportional to triangle volume
+                    // error) so coarse outer dome spans converge across all passes before tiny
+                    // dense-rim slivers consume the budget.
+                    let score = sag * edge_len + (angle * edge_len * edge_len * 1e-3);
+                    edge_scores.insert(key, score);
+                }
             }
-            let (pm, dum, dvm) = eval_nurbs_param(
-                surface,
-                0.5 * (one.x + two.x),
-                0.5 * (one.y + two.y),
-                unwrapped,
-                u_start,
-                period,
-            );
-            let sag = point_to_segment_distance(pm, p1, p2);
-            let angle = max_normal_turn((du1, dv1), (dum, dvm), (du2, dv2));
-            let split = sag > linear_tol || angle > angular_tol;
-            if split {
-                any_split = true;
+        }
+        if edge_scores.is_empty() {
+            break;
+        }
+        let passes_left = MAX_PASSES - pass;
+        let per_pass_budget = (max_total.saturating_sub(mesh.len()) / (2 * passes_left)).max(32);
+        let allowed: BTreeSet<RimEdge> = if edge_scores.len() <= per_pass_budget
+            && mesh.len() + edge_scores.len() * 2 <= max_total
+        {
+            edge_scores.keys().copied().collect()
+        } else {
+            let room = per_pass_budget.min(max_total.saturating_sub(mesh.len()) / 2);
+            if room == 0 {
+                break;
             }
-            split
+            let mut ranked: Vec<(RimEdge, f64)> = edge_scores.into_iter().collect();
+            ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            ranked.into_iter().take(room).map(|(k, _)| k).collect()
+        };
+        let next = split_interior_edges_where(&mesh, &locked, |one, two| {
+            allowed.contains(&edge_key(one, two))
         });
-        if !any_split {
+        if next.len() == mesh.len() {
             break;
         }
         mesh = next;

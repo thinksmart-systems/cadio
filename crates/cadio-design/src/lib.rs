@@ -11,6 +11,7 @@
 
 pub mod anchor;
 pub mod assembly;
+pub mod assembly_advanced;
 pub mod assembly_build;
 pub mod body;
 pub mod cache;
@@ -30,8 +31,11 @@ pub mod placement;
 pub mod preview;
 pub mod rules;
 pub mod selector;
+pub mod sheet_metal;
 pub mod sketch;
+pub mod sketch3d;
 pub mod source;
+pub mod standard;
 pub mod stdlib;
 pub mod unit;
 pub mod weldment;
@@ -50,9 +54,11 @@ pub use cadio_exchange::ProfileImportReport;
 pub use cadio_model::commands::{
     DefeatureMode, DirectionRef, ExplicitPlane, PlaneRef, ReplaceSurface, SweepCurve,
 };
+pub use cadio_model::commands::{SweepLaw, VertexEdgeSetbackParam};
 pub use cadio_model::{
-    AssemblyMate, EdgeSelector, FaceSelector, MateDofKind, MateError, MateKind, SolvedMateTree,
-    SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,
+    AssemblyMate, Axis3D, CamProfile, CamSegment, EdgeSelector, FaceSelector, MateDofKind,
+    MateError, MateKind, SolvedMateTree, SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind,
+    WeldStandard,
 };
 pub use config::{
     Configuration, ConfigurationBomRow, ConfigurationError, ConfigurationOutcome, PartMetrics,
@@ -91,10 +97,16 @@ pub use rules::{Context, Exit, Process, Refusal, Rule, Status};
 pub use selector::{
     EdgeQuery, FaceQuery, edges, faces, format_edge_selector, format_face_selector,
 };
+pub use sheet_metal::{
+    BaseFlangeSpec, BendDirection, BendLine, BendSpec, BendTableRow, CornerReliefKind,
+    CornerReliefSpec, FlatPattern, FlatSegment, ReliefContour, ReliefEnd, ReliefKind, SheetMetal,
+    SheetMetalError, SheetMetalModel,
+};
 pub use sketch::{
     ArcTarget, ConstraintBuilder, ConstraintKind, ExtrudedSketch, IntoMm, Plane, Sketch,
     SketchConstraint,
 };
+pub use sketch3d::{Sketch3D, Sketch3DDesignError, Sketch3DEntityOp, Sketch3DRef};
 pub use source::{
     EditError, SourcePlacement, SourceStatement, append_feature, features, literal_ranges, locate,
     locate_statements, remove_feature, rename_identity, replace_literal, replace_literal_at,
@@ -123,14 +135,22 @@ pub mod prelude {
     pub use crate::placement::Placement;
     pub use crate::rules::{Process, Rule};
     pub use crate::selector::{EdgeQuery, FaceQuery, edges, faces};
+    pub use crate::sheet_metal::{
+        BendDirection, CornerReliefKind, CornerReliefSpec, ReliefEnd, ReliefKind, SheetMetal,
+        SheetMetalError,
+    };
     pub use crate::sketch::{IntoMm, Plane, Sketch};
+    pub use crate::sketch3d::{Sketch3D, Sketch3DDesignError, Sketch3DRef};
     pub use crate::unit::{
         Angle, AngleExt, IntoDeg, Length, LengthExt, centimetres, deg, inches, metres, mm, rad,
     };
     pub use crate::weldment::{JointKind, MemberRef, Weldment, WeldmentBuilder};
     pub use cadio_exchange::ProfileImportReport;
     pub use cadio_model::commands::SweepCurve;
-    pub use cadio_model::{MateKind, TopologyAnchor, WeldCallout, WeldKind, WeldStandard};
+    pub use cadio_model::{
+        Axis3D, CamProfile, CamSegment, MateKind, TopologyAnchor, WeldCallout, WeldKind,
+        WeldStandard,
+    };
 }
 
 use cadio_model::{Document, DocumentId, Record};
@@ -213,6 +233,11 @@ pub(crate) fn definition_of_part(part: &Part) -> Option<String> {
                 cadio_model::commands::DIMENSION
                     | cadio_model::commands::DATUM_PLANE
                     | cadio_model::commands::DATUM_AXIS
+                    | cadio_model::commands::CREATE_SKETCH_3D
+                    | cadio_model::commands::SKETCH3D_ADD_LINE
+                    | cadio_model::commands::SKETCH3D_ADD_ARC
+                    | cadio_model::commands::SKETCH3D_ADD_SPLINE
+                    | cadio_model::commands::SKETCH3D_CONSTRAIN
                     | SET_CONSTRAINTS
                     | SET_HIDDEN
             )

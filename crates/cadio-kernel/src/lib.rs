@@ -24,6 +24,7 @@ pub mod conformance;
 pub mod constraint;
 pub mod contact;
 pub mod csg;
+pub mod curvature_comb;
 pub mod dfm;
 pub mod direct;
 pub mod draft;
@@ -39,6 +40,7 @@ pub mod fillet_top;
 pub mod fillet_variable;
 pub mod fuse;
 pub mod gap;
+pub mod gear;
 pub mod heal;
 pub mod hlr;
 pub mod interference;
@@ -57,7 +59,9 @@ pub mod profiles;
 pub mod recognition;
 pub mod revolve;
 pub mod selector;
+pub mod sheet_metal;
 pub mod shell;
+pub mod sketch3d_wire;
 pub mod sketch_edit;
 pub mod solid_boolean;
 mod solid_boundary;
@@ -68,12 +72,13 @@ pub mod surface_eval;
 pub mod sweep;
 pub mod swept;
 pub mod tessellate;
+pub mod thread;
+pub mod tnp_bench;
 pub mod torus;
 pub mod trim;
 pub mod validate;
 pub mod wall;
 pub mod weldment;
-pub mod zone;
 
 pub use bezier2d::{
     FlattenedCurve2d, SampledLoop2d, flatten_cubic_bezier_2d, flatten_quadratic_bezier_2d,
@@ -86,6 +91,10 @@ pub use capability::{
 };
 pub use cell_tracker::{
     CellKind, CellSignature, CellTracker, CurveKind, SurfaceKind, signatures_of,
+};
+pub use curvature_comb::{
+    CombSample, CombStrand, CombStrandKind, CurvatureComb, CurvatureCombOptions, CurvatureMetric,
+    sample_body_comb, sample_edge_comb, sample_face_comb,
 };
 pub use error::KernelError;
 pub use extrude::{extrude, extrude_on};

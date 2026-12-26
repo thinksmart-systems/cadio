@@ -179,6 +179,7 @@ const ENTITY_ID_PARAM_KEYS: &[&str] = &[
     "face_a",
     "face_b",
     "face_c_remove",
+    "vertex",
     "vertex_id",
     "vertex_ids",
     "entity_id",
@@ -238,6 +239,13 @@ fn collect_referenced_entity_ids(
                         }
                     }
                     _ => {}
+                }
+            }
+            if let Some(serde_json::Value::Array(edge_setbacks)) = obj.get("edge_setbacks") {
+                for spec in edge_setbacks {
+                    if let Some(eid) = spec.get("edge").and_then(serde_json::Value::as_u64) {
+                        referenced.insert((feature_id.to_owned(), eid));
+                    }
                 }
             }
         }
@@ -355,11 +363,15 @@ pub fn data_dir() -> std::path::PathBuf {
     if let Some(dir) = std::env::var_os("CADIO_DATA_HOME") {
         return std::path::PathBuf::from(dir);
     }
-    std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share"))
-        })
+    if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
+        return std::path::PathBuf::from(dir).join("cadio");
+    }
+    #[cfg(windows)]
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        return std::path::PathBuf::from(dir).join("cadio");
+    }
+    std::env::var_os("HOME")
+        .map(|home| std::path::PathBuf::from(home).join(".local/share"))
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("cadio")
 }
@@ -1136,13 +1148,16 @@ mod tests {
             data.display()
         );
         assert!(
-            path.ends_with("documents/untitled-document.cadio"),
+            std::path::Path::new(&path)
+                .ends_with(std::path::Path::new("documents").join("untitled-document.cadio")),
             "and it is named after the document: {path}"
         );
         let elsewhere = default_path_in(std::path::Path::new("/tmp/elsewhere"), &session);
         assert_eq!(
-            elsewhere,
-            "/tmp/elsewhere/documents/untitled-document.cadio"
+            std::path::PathBuf::from(elsewhere),
+            std::path::Path::new("/tmp/elsewhere")
+                .join("documents")
+                .join("untitled-document.cadio")
         );
     }
 

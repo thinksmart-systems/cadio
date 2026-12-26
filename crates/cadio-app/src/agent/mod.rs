@@ -1,11 +1,12 @@
-//! The agent channel: the commands a person's click runs, reached over a Unix socket.
+//! The agent channel: the commands a person's click runs, reached over a local IPC endpoint.
 //!
 //! One surface, not a second vocabulary. A request names a command id and its parameters; the answer
 //! is that command's result, or its refusal as a value. Everything else here is the boundary: who may
 //! call (`token`), from where (`allow_paths`), what it may touch, and what record it leaves.
 //!
-//! The socket is a Unix domain socket in `$XDG_RUNTIME_DIR/cadio/`, mode `0600`, so the boundary is the
-//! kernel's and the filesystem's rather than a port's. See
+//! On Unix the endpoint is a `0600` Unix domain socket in `$XDG_RUNTIME_DIR/cadio/`; on Windows it
+//! is an ephemeral `127.0.0.1` loopback TCP listener advertised in `%LOCALAPPDATA%\cadio\run` with
+//! per-session bearer-token authentication. See
 //! `docs/adr/0032-the-agent-reaches-the-registry-over-a-socket.md`.
 
 use std::path::PathBuf;
@@ -17,13 +18,17 @@ pub mod channel;
 pub mod host;
 pub mod journal;
 pub mod policy;
+pub mod transport;
 
 pub use ap_fs::{CadioApBackend, CadioApFs};
-pub use ap_server::{AP_SOCKET_NAME, ApClient, ApRpc, ApServer, ApServerHandle};
+pub use ap_server::{AP_SOCKET_NAME, ApClient, ApServer};
+#[cfg(unix)]
+pub use ap_server::{ApRpc, ApServerHandle};
 pub use channel::{Channel, Next};
 pub use host::{AgentCore, Decision, Host};
 pub use journal::{Entry, Journal};
 pub use policy::Policy;
+pub use transport::{EndpointPath, LocalListener, LocalStream};
 
 /// One request on the channel.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]

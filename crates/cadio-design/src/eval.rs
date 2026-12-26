@@ -11,10 +11,11 @@ use std::fmt;
 use cadio_model::commands::{
     BlendContinuityMode, BooleanParams, ChamferParams, Command, CreateBodyParams, DatumAxisParams,
     DatumPlaneParams, DefeatureMode, DefeatureParams, DeleteFacesParams, DimensionParams,
-    DirectionRef, DraftParams, ExplicitPlane, FilletParams, FilletRadiusLaw, FilletVariableParams,
-    HealParams, LoftParams, LoftSectionSpec, MATE, MIRROR, MateParams, MirrorParams,
-    MoveFacesParams, OffsetFacesParams, PartitionKeepMode, PartitionParams, PlaneRef, ProfileArc,
-    ReplaceFaceParams, ReplaceSurface, ShellParams, SweepCurve, SweepParams, SweepPath,
+    DirectionRef, DraftParams, ExplicitPlane, FilletFaceToFaceParams, FilletParams,
+    FilletRadiusLaw, FilletVariableParams, FilletVertexSetbackParams, HealParams, LoftParams,
+    LoftSectionSpec, MATE, MIRROR, MateParams, MirrorParams, MoveFacesParams, OffsetFacesParams,
+    PartitionKeepMode, PartitionParams, PlaneRef, ProfileArc, ReplaceFaceParams, ReplaceSurface,
+    ShellParams, SweepCurve, SweepLaw, SweepParams, SweepPath, VertexEdgeSetbackParam,
     default_min_edge_length, default_sew_tolerance,
 };
 use cadio_model::{
@@ -33,6 +34,7 @@ use crate::sketch::{ArcTarget, ConstraintBuilder, ExtrudedSketch, Plane, Sketch}
 use crate::unit::mm;
 
 mod arguments;
+mod assembly_advanced_methods;
 mod assembly_methods;
 mod calls;
 mod expressions;
@@ -44,7 +46,10 @@ mod methods;
 mod part_methods;
 mod primitive_methods;
 mod selector_methods;
+mod sheet_metal_methods;
+mod sketch3d_methods;
 mod sketch_methods;
+mod standard_methods;
 mod tracked;
 mod weldment_methods;
 use arguments::{
@@ -55,11 +60,11 @@ use arguments::{
     expect_opt_vec3, expect_partition_keep_mode, expect_plane, expect_plane_ref, expect_point2,
     expect_point2_list, expect_point3, expect_replace_surface, expect_scalar, expect_sense,
     expect_str, expect_str_list, expect_struct_scalar, expect_surface_kind, expect_sweep_curve,
-    expect_sweep_path, expect_sweep_spine_input, expect_tracked_edge_query,
+    expect_sweep_law, expect_sweep_path, expect_sweep_spine_input, expect_tracked_edge_query,
     expect_tracked_face_query, expect_u32, expect_u64, expect_u64_list, expect_usize,
-    expect_usize_list, expect_vec3, expect_vec3_list, expect_vector3, format_value,
-    join_model_binop, law_endpoint_radii, mark_value_from_loop, path_or_type_name, path_string,
-    strip_mate_prefix, value_kind_name,
+    expect_usize_list, expect_vec3, expect_vec3_list, expect_vector3,
+    expect_vertex_edge_setback_list, format_value, join_model_binop, law_endpoint_radii,
+    mark_value_from_loop, path_or_type_name, path_string, strip_mate_prefix, value_kind_name,
 };
 use assembly_methods::{
     ActiveAssemblyBuilder, TrackedAnchor, TrackedInstanceRef, TrackedPendingJoint,
@@ -68,6 +73,7 @@ use assembly_methods::{
 use helpers::{UserStructDef, eval_comparison, expect_into_deg, parse_material_path};
 use lowering::{build_evaluated_design, locked_placement_meta};
 use selector_methods::{TrackedEdgeQuery, TrackedFaceQuery};
+use sheet_metal_methods::TrackedSheetMetal;
 use tracked::{
     TrackedArcTarget, TrackedCommand, TrackedConstraint, TrackedDirectionRef,
     TrackedExtrudedSketch, TrackedLoftSection, TrackedModelPlane, TrackedPlaneRef,
@@ -326,6 +332,7 @@ pub(crate) fn evaluate_source(
             if is_pub {
                 match classify_return_type(&item_fn.sig.output, &index)? {
                     FnReturnKind::Part => part_fns.push(item_fn),
+                    FnReturnKind::SheetMetal => part_fns.push(item_fn),
                     FnReturnKind::Weldment => part_fns.push(item_fn),
                     FnReturnKind::Assembly | FnReturnKind::ResultAssembly => {
                         assembly_fns.push(item_fn);
@@ -336,7 +343,9 @@ pub(crate) fn evaluate_source(
                 && let Ok(kind) = classify_return_type(&item_fn.sig.output, &index)
             {
                 match kind {
-                    FnReturnKind::Part | FnReturnKind::Weldment => part_fns.push(item_fn),
+                    FnReturnKind::Part | FnReturnKind::SheetMetal | FnReturnKind::Weldment => {
+                        part_fns.push(item_fn);
+                    }
                     FnReturnKind::Assembly | FnReturnKind::ResultAssembly => {
                         assembly_fns.push(item_fn);
                     }
@@ -573,6 +582,27 @@ enum TrackedMateKind {
     },
     FreeRevolute,
     FreeSlider,
+    Gear {
+        ratio: TrackedScalar,
+        reverse: bool,
+    },
+    RackAndPinion {
+        pitch_radius: TrackedScalar,
+        reverse: bool,
+    },
+    CamFollower {
+        profile: Box<cadio_model::CamProfile>,
+        follower_radius: TrackedScalar,
+        contact_sense: TrackedScalar,
+    },
+    LimitDistance {
+        min: TrackedScalar,
+        max: TrackedScalar,
+    },
+    LimitAngle {
+        min_deg: TrackedScalar,
+        max_deg: TrackedScalar,
+    },
 }
 
 impl TrackedMateKind {
@@ -596,6 +626,7 @@ impl TrackedMateKind {
             },
             TrackedMateKind::FreeRevolute => MateKind::FreeRevolute,
             TrackedMateKind::FreeSlider => MateKind::FreeSlider,
+            other => other.advanced_to_mate_kind(),
         }
     }
 
@@ -626,6 +657,7 @@ impl TrackedMateKind {
                 }
                 out
             }
+            other => other.advanced_fields(active_loop),
         }
     }
 }
@@ -695,6 +727,8 @@ enum Value {
     SweepCurve(Box<TrackedSweepCurve>),
     SweepPath(TrackedSweepPath),
     SweepOptions(TrackedSweepOptions),
+    SweepLaw(SweepLaw),
+    VertexEdgeSetbackParam(VertexEdgeSetbackParam),
     LoftSection(Box<TrackedLoftSection>),
     DefeatureMode(DefeatureMode),
     PartitionKeepMode(PartitionKeepMode),
@@ -711,9 +745,14 @@ enum Value {
     Placement(TrackedPlacement),
     TopologyAnchor(Box<TrackedTopologyAnchor>),
     MateKind(TrackedMateKind),
+    CamProfile(Box<cadio_model::CamProfile>),
+    CamSegment(cadio_model::CamSegment),
     ArcTarget(TrackedArcTarget),
     Sketch(TrackedSketch),
     ExtrudedSketch(TrackedExtrudedSketch),
+    Sketch3D(Box<crate::Sketch3D>),
+    Sketch3DRef(crate::Sketch3DRef),
+    Axis3D(cadio_model::Axis3D),
     Command(TrackedCommand),
     Rule(Rule),
     Process(Process),
@@ -726,6 +765,11 @@ enum Value {
     WeldStandard(cadio_model::WeldStandard),
     WeldKind(cadio_model::WeldKind),
     WeldCallout(weldment_methods::TrackedWeldCallout),
+    SheetMetal(TrackedSheetMetal),
+    ReliefKind(cadio_model::CornerReliefKind),
+    BendDirection(cadio_model::BendDirection),
+    StandardEnum(standard_methods::StandardEnumValue),
+    StandardBuilder(Box<standard_methods::StandardBuilderValue>),
     ConstraintBuilderRef,
     DefaultMarker,
 }
@@ -1042,6 +1086,21 @@ impl<'a> EvalCtx<'a> {
                     .insert(func.sig.ident.to_string(), part.part.name().to_owned());
                 self.parts.push(part);
             }
+            (FnReturnKind::SheetMetal, Value::SheetMetal(tracked)) => {
+                let tp = self.lower_sheet_metal_to_tracked_part(tracked, func.block.span())?;
+                self.part_fn_to_name
+                    .insert(func.sig.ident.to_string(), tp.part.name().to_owned());
+                self.parts.push(tp);
+            }
+            (FnReturnKind::SheetMetal, _) => {
+                return Err(self.source.err(
+                    func.block.span(),
+                    format!(
+                        "function `{}` must evaluate to a `SheetMetal`",
+                        func.sig.ident
+                    ),
+                ));
+            }
             (FnReturnKind::Assembly | FnReturnKind::ResultAssembly, Value::Assembly(asm)) => {
                 self.assemblies.push(asm);
             }
@@ -1305,6 +1364,7 @@ impl<'a> EvalCtx<'a> {
 
 enum FnReturnKind {
     Part,
+    SheetMetal,
     Assembly,
     ResultAssembly,
     Weldment,
@@ -1328,6 +1388,7 @@ fn classify_return_type(
     };
     match last.ident.to_string().as_str() {
         "Part" => Ok(FnReturnKind::Part),
+        "SheetMetal" => Ok(FnReturnKind::SheetMetal),
         "Weldment" => Ok(FnReturnKind::Weldment),
         "Assembly" => Ok(FnReturnKind::Assembly),
         "Result" => {

@@ -154,6 +154,21 @@ impl EvalCtx<'_> {
                 self.eval_loft_section_method(*sec, &method, &args, &m.args, span)
             }
             Value::Sketch(sk) => self.eval_sketch_method(sk, &method, &args, &m.args, line, span),
+            Value::Sketch3D(sk) => self.eval_sketch3d_method(*sk, &method, &args, &m.args, span),
+            Value::Sketch3DRef(r) => match method.as_str() {
+                "id" | "as_str" | "to_owned" | "to_string" | "into" => {
+                    check_arity(&method, &args, 0, span, self.source)?;
+                    Ok(Value::Str(r.id().to_owned()))
+                }
+                "clone" => {
+                    check_arity(&method, &args, 0, span, self.source)?;
+                    Ok(Value::Sketch3DRef(r))
+                }
+                _ => Err(self.source.err(
+                    span,
+                    format!("unsupported method `.{method}` on `Sketch3DRef`"),
+                )),
+            },
             Value::ImportedProfile(profile) => {
                 self.eval_imported_profile_method(*profile, &method, &args, &m.args, line, span)
             }
@@ -161,6 +176,12 @@ impl EvalCtx<'_> {
                 self.eval_constraint_builder_method(&method, &args, &m.args, span)
             }
             Value::Part(tp) => self.eval_part_method(tp, &method, &args, &m.args, line, span),
+            Value::SheetMetal(sm) => {
+                self.eval_sheet_metal_method(sm, &method, &args, &m.args, line, span)
+            }
+            Value::StandardBuilder(sb) => {
+                self.eval_standard_builder_method(*sb, &method, &args, &m.args, line, span)
+            }
             Value::Assembly(ta) => {
                 self.eval_assembly_method(ta, &method, &args, &m.args, line, span)
             }
@@ -394,6 +415,25 @@ impl EvalCtx<'_> {
         span: Span,
     ) -> Result<Value, DslEvalError> {
         check_arity(method, args, 1, span, self.source)?;
+        match method {
+            "twist_law" => {
+                opts.twist_law = Some(expect_sweep_law(
+                    &args[0],
+                    arg_exprs[0].span(),
+                    self.source,
+                )?);
+                return Ok(Value::SweepOptions(opts));
+            }
+            "scale_law" => {
+                opts.scale_law = Some(expect_sweep_law(
+                    &args[0],
+                    arg_exprs[0].span(),
+                    self.source,
+                )?);
+                return Ok(Value::SweepOptions(opts));
+            }
+            _ => {}
+        }
         let val = expect_scalar(&args[0], arg_exprs[0].span(), self.source)?;
         match method {
             "twist_degrees" => {
@@ -733,10 +773,7 @@ impl EvalCtx<'_> {
                 }
                 Ok(Value::Assembly(ta))
             }
-            _ => Err(self.source.err(
-                span,
-                format!("unsupported method `.{method}` on `Assembly`"),
-            )),
+            _ => self.eval_assembly_advanced_method(ta, method, args, arg_exprs, line, span),
         }
     }
 

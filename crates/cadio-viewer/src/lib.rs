@@ -14,6 +14,7 @@
 mod camera;
 mod frame;
 mod grid;
+pub mod instancing;
 mod maths;
 mod pick;
 mod select;
@@ -29,6 +30,10 @@ pub use frame::{
     boundary_rings, wound_outward,
 };
 pub use grid::ground_grid;
+pub use instancing::{
+    DefinitionId, DefinitionMesh, DefinitionMeshBank, InstanceRecord, InstancedScene,
+    LocalEdgeSegment, LocalFaceVertex, LodTier, projected_pixel_diameter, select_lod_tier,
+};
 pub use maths::{Bounds, Point2, Vec3, normal};
 pub use pick::{MarqueeMode, Pick, PickFilter, PickKind};
 pub use select::Selection;

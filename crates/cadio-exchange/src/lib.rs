@@ -21,13 +21,15 @@ pub mod weld_symbol;
 
 pub use contour2d::{DEFAULT_PROFILE_CHORD_TOLERANCE_MM, ProfileImportReport};
 pub use dxf::{
-    DxfDrawing, DxfEntity, DxfError, DxfLayer, DxfPolylineVertex, DxfSheetError, LAYER_CALLOUT,
-    LAYER_CENTER, LAYER_DIMENSIONS, LAYER_GDT, LAYER_HATCH, LAYER_HIDDEN, LAYER_PROFILE,
-    LAYER_SHEET, LAYER_SILHOUETTE, LAYER_VISIBLE, dxf_profile_text, dxf_projection_text,
-    dxf_resolved_sheet_text, dxf_sheet_text, dxf_to_profiles, dxf_to_profiles_with_report,
-    layer_for_linetype, read_dxf, read_dxf_profiles, read_dxf_profiles_with_report,
-    read_dxf_profiles_with_unit, read_dxf_str, write_dxf_profile, write_dxf_projection,
-    write_dxf_resolved_sheet, write_dxf_sheet,
+    DxfDrawing, DxfEntity, DxfError, DxfLayer, DxfPolylineVertex, DxfSheetError,
+    FlatPatternDxfOutput, LAYER_BEND_DOWN, LAYER_BEND_UP, LAYER_CALLOUT, LAYER_CENTER,
+    LAYER_DIMENSIONS, LAYER_GDT, LAYER_HATCH, LAYER_HIDDEN, LAYER_OUTER_CUT, LAYER_PROFILE,
+    LAYER_RELIEF_CUT, LAYER_SHEET, LAYER_SILHOUETTE, LAYER_VISIBLE, dxf_flat_pattern_output,
+    dxf_flat_pattern_text, dxf_profile_text, dxf_projection_text, dxf_resolved_sheet_text,
+    dxf_sheet_text, dxf_to_profiles, dxf_to_profiles_with_report, layer_for_linetype, read_dxf,
+    read_dxf_profiles, read_dxf_profiles_with_report, read_dxf_profiles_with_unit, read_dxf_str,
+    write_dxf_flat_pattern, write_dxf_profile, write_dxf_projection, write_dxf_resolved_sheet,
+    write_dxf_sheet,
 };
 pub use gltf::{
     GltfError, GltfMaterial, GltfMeshObject, GltfNode, GltfSummary, read_glb_summary,

@@ -340,6 +340,7 @@ dependencies = [
  "cadio-viewer",
  "dispatch2",
  "ely-nsh-base",
+ "getrandom",
  "image",
  "nsh-agent-mcp",
  "nsh-base",
@@ -347,6 +348,7 @@ dependencies = [
  "nsh-gpu",
  "nsh-platform-linux",
  "nsh-platform-macos",
+ "nsh-platform-windows",
  "nsh-ui-agent",
  "nsh-ui-sdk",
  "objc2-quartz-core",
@@ -2277,6 +2279,27 @@ dependencies = [
  "rustc-hash 2.1.4",
  "serde_json",
  "unicode-bidi",
+]
+
+[[package]]
+name = "nsh-platform-windows"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "284c5b95833ae3dc81a8bd19579da5c2649fe59919dad9bd1fdc3e84cf9efe8f"
+dependencies = [
+ "crossbeam-channel",
+ "image",
+ "log",
+ "nsh-base",
+ "nsh-core",
+ "nsh-engine",
+ "rustc-hash 2.1.4",
+ "serde_json",
+ "skrifa",
+ "url",
+ "windows",
+ "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

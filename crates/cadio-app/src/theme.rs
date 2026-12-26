@@ -173,6 +173,20 @@ pub fn stress_heatmap_color(t: f32) -> Rgba {
     }
 }
 
+/// Curvature comb overlay colours derived strictly from theme tokens:
+/// `(positive_quill, negative_quill, envelope, baseline)`.
+pub fn curvature_comb_colors(dark_theme: bool) -> (Rgba, Rgba, Rgba, Rgba) {
+    let t = tokens(dark_theme);
+    (t.accent, t.axis_z, t.warning, t.ok)
+}
+
+/// 3D sketch overlay colours derived strictly from theme tokens:
+/// `(line, arc, spline, constraint_glyph)`.
+pub fn sketch3d_overlay_colors(dark_theme: bool) -> (Rgba, Rgba, Rgba, Rgba) {
+    let t = tokens(dark_theme);
+    (t.ok, t.accent, t.axis_z, t.warning)
+}
+
 /// Row and control metrics. Dense on purpose: a person working all day needs
 /// more on screen than they need air around each item.
 #[cfg(feature = "nsh-workbench")]

@@ -127,6 +127,8 @@ const EXPORT_SVG_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1
 const EXPORT_PDF_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2 H9.5 L12.5 5 V13 A1 1 0 0 1 11.5 14 H4.5 A1 1 0 0 1 3.5 13 V3 A1 1 0 0 1 4.5 2 Z"/><rect x="5" y="7" width="6" height="4" rx="0.5"/></svg>"#;
 const PLUS_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><g><line x1="8" y1="3.75" x2="8" y2="12.25"/><line x1="3.75" y1="8" x2="12.25" y2="8"/></g></svg>"#;
 const CLOSE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><g><line x1="4.5" y1="4.5" x2="11.5" y2="11.5"/><line x1="11.5" y1="4.5" x2="4.5" y2="11.5"/></g></svg>"#;
+const ZEBRA_STRIPES_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.75"/><path d="M3.2 5.2 C6 4.2 10 6.2 12.8 5.2"/><path d="M2.4 8 C5.8 6.8 10.2 9.2 13.6 8"/><path d="M3.2 10.8 C6 9.8 10 11.8 12.8 10.8"/></svg>"#;
+const CURVATURE_COMB_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2.25 12.5 Q8 6.5 13.75 12.5"/><path d="M3.25 9.25 Q8 2.25 12.75 9.25"/><line x1="4.5" y1="10.7" x2="3.6" y2="8.8"/><line x1="8" y1="9.5" x2="8" y2="4.2"/><line x1="11.5" y1="10.7" x2="12.4" y2="8.8"/></svg>"#;
 
 // --- Independent 64x64 multi-tone semantic CAD icons (`docs/design/icon-style-guide.md`) ---
 
@@ -522,6 +524,10 @@ pub enum CadioIcon {
     Plus,
     /// `close` (generic): ui.close_tab (×).
     Close,
+    /// `zebra-stripes` (wave2a): view.zebra reflection-stripe surface diagnostic.
+    ZebraStripes,
+    /// `curvature-comb` (wave2a): view.curvature_comb exact differential curvature overlay.
+    CurvatureComb,
 }
 
 impl CadioIcon {
@@ -646,6 +652,8 @@ impl CadioIcon {
         Self::ExportPdf,
         Self::Plus,
         Self::Close,
+        Self::ZebraStripes,
+        Self::CurvatureComb,
     ];
 
     /// Rendering contract (`Monochrome` 16x16 chrome vs `Semantic` 64x64 multi-tone CAD icon).
@@ -857,6 +865,8 @@ impl CadioIcon {
             Self::ExportPdf => EXPORT_PDF_SVG,
             Self::Plus => PLUS_SVG,
             Self::Close => CLOSE_SVG,
+            Self::ZebraStripes => ZEBRA_STRIPES_SVG,
+            Self::CurvatureComb => CURVATURE_COMB_SVG,
         }
     }
 
@@ -982,6 +992,8 @@ impl CadioIcon {
             Self::ExportPdf => "export-pdf",
             Self::Plus => "plus",
             Self::Close => "close",
+            Self::ZebraStripes => "zebra-stripes",
+            Self::CurvatureComb => "curvature-comb",
         }
     }
 }
@@ -1076,6 +1088,17 @@ fn tile_glyph(id: &str, params: &Value) -> CadioIcon {
         ("doc.export_stl", _) => CadioIcon::ExportStl,
         ("doc.export_3mf", _) => CadioIcon::ExportStl,
         ("doc.export_dxf", _) => CadioIcon::Projection,
+        (cadio_model::commands::EXPORT_FLAT_PATTERN_DXF, _) => CadioIcon::Projection,
+        (cadio_model::commands::SHEET_BASE_FLANGE, _) => CadioIcon::ExtrudeBody,
+        (cadio_model::commands::SHEET_EDGE_FLANGE, _) => CadioIcon::Direct,
+        (cadio_model::commands::SHEET_CORNER_RELIEF, _) => CadioIcon::Chamfer,
+        (cadio_model::commands::OBSERVE_SHEET_METAL, _) => CadioIcon::BomTable,
+        (cadio_model::commands::CREATE_SKETCH_3D, _) => CadioIcon::AxisTriad,
+        (cadio_model::commands::SKETCH3D_ADD_LINE, _) => CadioIcon::Direct,
+        (cadio_model::commands::SKETCH3D_ADD_ARC, _) => CadioIcon::Revolve,
+        (cadio_model::commands::SKETCH3D_ADD_SPLINE, _) => CadioIcon::CurvatureComb,
+        (cadio_model::commands::SKETCH3D_CONSTRAIN, _) => CadioIcon::FitTolerance,
+        (cadio_model::commands::OBSERVE_SKETCH_3D, _) => CadioIcon::InspectDocument,
         ("doc.export_svg", _) => CadioIcon::SourceCode,
         ("doc.export_pdf", _) => CadioIcon::InspectDocument,
         ("ui.begin_mirror", _) => CadioIcon::DiffCompare,
@@ -1101,6 +1124,8 @@ fn tile_glyph(id: &str, params: &Value) -> CadioIcon {
         ("view.projection", _) => CadioIcon::Projection,
         ("view.normal_to", _) => CadioIcon::NormalTo,
         ("view.section", _) => CadioIcon::SectionPlane,
+        ("view.zebra", _) => CadioIcon::ZebraStripes,
+        ("view.curvature_comb", _) => CadioIcon::CurvatureComb,
         ("view.explode", _) => CadioIcon::ExplodeView,
         ("view.zoom_feature", _) => CadioIcon::ZoomIn,
         ("ui.isolate", _) => CadioIcon::Isolate,
@@ -1155,7 +1180,9 @@ pub(crate) fn ribbon_tile_icon(id: &str, params: &Value) -> CadioIcon {
         ("ui.begin_mirror", _) => CadioIcon::Mirror,
         ("ui.begin_pattern", _) => CadioIcon::Pattern,
         ("doc.extrude_to_limit", _) => CadioIcon::ExtrudeBody,
-        ("doc.fillet_tritangent", _) => CadioIcon::Fillet,
+        ("doc.fillet_tritangent", _)
+        | ("doc.fillet_face_to_face", _)
+        | ("doc.fillet_vertex_setback", _) => CadioIcon::Fillet,
         ("sketch.tool", "line") => CadioIcon::SketchLine,
         ("sketch.tool", "rect") => CadioIcon::SketchRect,
         ("sketch.tool", "center_rect") => CadioIcon::SketchCenterRect,
@@ -1184,6 +1211,7 @@ pub(crate) fn ribbon_tile_icon(id: &str, params: &Value) -> CadioIcon {
         ("sketch.constrain", "radius") => CadioIcon::ConstrainRadius,
         ("sketch.solve", _) => CadioIcon::SketchSolve,
         ("doc.export_dxf", _) => CadioIcon::ExportDxf,
+        (cadio_model::commands::EXPORT_FLAT_PATTERN_DXF, _) => CadioIcon::ExportDxf,
         ("doc.export_svg", _) => CadioIcon::ExportSvg,
         ("doc.export_pdf", _) => CadioIcon::ExportPdf,
         _ => tile_glyph(id, params),
@@ -1212,6 +1240,7 @@ pub(crate) enum FocusIcon {
     ViewTop,
     ViewFront,
     ViewFit,
+    Plus,
     ZoomPlus,
     ZoomMinus,
     Explode,
@@ -1274,6 +1303,9 @@ impl FocusIcon {
             }
             Self::ViewFit => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.25 5.25 L2.25 2.25 L5.25 2.25"/><path d="M10.75 2.25 L13.75 2.25 L13.75 5.25"/><path d="M2.25 10.75 L2.25 13.75 L5.25 13.75"/><path d="M10.75 13.75 L13.75 13.75 L13.75 10.75"/><path d="M8 6.25 L9.75 8 L8 9.75 L6.25 8 Z"/></g></svg>"#
+            }
+            Self::Plus => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="square" stroke-linejoin="miter"><g><line x1="8" y1="3.25" x2="8" y2="12.75"/><line x1="3.25" y1="8" x2="12.75" y2="8"/></g></svg>"#
             }
             Self::ZoomPlus => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><g><line x1="8" y1="3.5" x2="8" y2="12.5"/><line x1="3.5" y1="8" x2="12.5" y2="8"/></g></svg>"#

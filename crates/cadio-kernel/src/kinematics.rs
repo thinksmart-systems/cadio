@@ -3,7 +3,22 @@
 //! kinematic drag/sweep evaluation.
 
 mod closed_loop;
+pub mod coupled_solver;
+pub mod flexible;
+pub mod over_constraint;
 pub use closed_loop::solve_kinematic_assembly;
+pub use coupled_solver::{
+    CoupledSolveOptions, CoupledSolveOutcome, analyze_coupled_snapshot, solve_coupled_assembly,
+    solve_coupled_assembly_tree, solve_coupled_assembly_with_seed, validate_coupled_inputs,
+};
+pub use flexible::{
+    PromotedAssembly, PromotedSubAssemblyInfo, SubAssemblyInstance, promote_sub_assemblies,
+    solve_coupled_assembly_with_sub_assemblies,
+};
+pub use over_constraint::{
+    ActiveLimitDiagnostic, MateDiagnostic, OccurrencePartDof, OverConstraintReport,
+    SingularValuesSummary, analyze_over_constraint,
+};
 
 use std::collections::BTreeMap;
 

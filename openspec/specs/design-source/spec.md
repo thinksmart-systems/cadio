@@ -1188,3 +1188,70 @@ An occurrence SHALL record its placement relative to the immediate parent. Each 
 
 - **WHEN** a `Weldment::build` design declares four mitered perimeter square tubes, two coped cross-braces, corner gussets, and end caps
 - **THEN** `cadio eval --strict-interference --strict-connectivity` exits `0` with `interference_count == 0`, `component_count == 1`, and `floating_count == 0`
+
+### Requirement: Built-in standard-parts library constructs deterministic ISO fasteners, helical threads, gears, bearings, and extrusions
+
+`cadio-design::standard` SHALL provide typed, deterministic Rust builders for ISO metric fasteners (hex bolts, SHCS, hex nuts, washers), true helical and schematic cosmetic threads, involute spur and helical gears, rolling bearings, and aluminum T-slot extrusions usable directly in `eval_rust_dsl` without any plugin runtime. Existing `cadio-design::stdlib` entry points SHALL stay compatible, and invalid dimensions SHALL refuse upfront with a typed error.
+
+#### Scenario: ISO M8 hex bolt with true helical thread and matching hex nut build deterministically
+
+- **WHEN** a design source constructs an ISO `M8 × 25 mm` hex bolt (ISO 4017, `pitch = 1.25 mm`, `ThreadMode::TrueHelical`, `lead_in_turns = 0.5`) and an ISO `M8` hex nut (ISO 4032, `across_flats = 13.0 mm`, `height = 6.8 mm`) via `cadio_design::standard`
+- **THEN** both parts lower to deterministic `.cadio` commands, build as closed validated manifold solids (`validate()`), match ISO 4017/4032 across-flats and pitch/minor-diameter bounds within `1e-3 mm`, and produce byte-identical topology and `EntityId` sequences on repeat evaluation
+- **AND** switching the bolt to `ThreadMode::Cosmetic` yields a lighter schematic shank carrying the exact `M8×1.25` thread specification metadata
+
+#### Scenario: Involute spur and helical gears match closed-form pitch, base, and tooth-thickness geometry
+
+- **WHEN** a design source constructs a spur gear (`m = 2.0 mm`, `z = 20`, `alpha = 20°`, `backlash = 0.1 mm`, `face_width = 10.0 mm`, `bore = 10.0 mm`, `keyway = 3.0 × 1.4 mm`) and a helical gear (`beta = 15°`) via `cadio_design::standard`
+- **THEN** both gears lower and evaluate in pure Rust as closed validated solids whose pitch diameter equals `m * z = 40.0 mm`, base diameter equals `m * z * cos(20°) ≈ 37.5877 mm`, and pitch-circle tooth thickness equals `pi * m / 2 - backlash` within `1e-3 mm`
+
+#### Scenario: Rolling bearings and aluminum T-slot extrusions evaluate directly in `eval_rust_dsl`
+
+- **WHEN** a Rust DSL script invokes standard `608` rolling bearing (`8 × 22 × 7 mm`) and `2020` aluminum T-slot extrusion (`length = 200.0 mm`) builders inside `eval_rust_dsl`
+- **THEN** both parts compile and evaluate cleanly without any external plugin host or Wasm runtime, matching exact nominal bounding envelopes and deterministic `EntityId` assignments
+
+#### Scenario: Invalid standard-part dimensions refuse upfront with typed diagnostics
+
+- **WHEN** a caller requests a fastener with `pitch_mm <= 0.0` or `pitch_mm >= 0.5 * nominal_diameter_mm`, a gear with `z < 5`, `module_mm <= 0.0`, or a bore plus keyway that cuts through the root diameter, a bearing with `outer_dia_mm <= bore_dia_mm`, or an extrusion with non-positive size or length
+- **THEN** `cadio-design::standard` refuses with a typed error naming the component and offending parameter without emitting partial document records
+
+### Requirement: Design sources declare parametric sheet metal parts and gate flat-pattern DXF delivery
+
+`cadio-design::sheet_metal` SHALL provide a typed `SheetMetal` fluent builder (usable in Rust source and `eval_rust_dsl`) for constant-thickness base flanges, edge bend flanges (bend angle, length, inside radius, K-factor or bend allowance/deduction), and corner bend reliefs (`Rectangular`, `Obround`, `Tear`). Sheet metal parts SHALL participate in `Checked` rule verification and rule-gated flat-pattern DXF export.
+
+#### Scenario: Sheet metal U-channel authored in Rust DSL lowers cleanly and passes gated flat-pattern export
+
+- **WHEN** a design source defines a `2.0 mm` aluminum U-channel with `SheetMetal::base_flange`, two opposing `90°` `edge_flange` calls (`inside_radius = 3.0 mm`, `k_factor = 0.40`), and `corner_relief(ReliefKind::Rectangular)` and checks it via `Checked`
+- **THEN** the design lowers deterministically to `.cadio` sheet metal commands, validates as a closed 3D solid, and exports a layered flat-pattern DXF whose unfolded span matches the closed-form K-factor bend allowance formula within `1e-3 mm`
+
+#### Scenario: Invalid sheet metal DSL parameters or failing design rules block lowering and export
+
+- **WHEN** a sheet metal design declares a K-factor outside `(0.0, 1.0]`, a non-positive thickness, an unresolved edge selector, or fails an attached engineering `Rule` (such as minimum wall or clearance)
+- **THEN** invalid declarations refuse before lowering with a typed error naming the feature and parameter, and rule-failing sheet metal parts are refused at `Checked` flat-pattern DXF export with no partial DXF written
+
+### Requirement: Design sources declare gear, rack-and-pinion, cam-follower, limit-contact mates, and flexible sub-assemblies with lossless lifting
+
+`cadio-design::assembly` SHALL provide typed Rust DSL builders and `eval_rust_dsl` support for `Gear`, `RackAndPinion`, `CamFollower`, `LimitDistance`, and `LimitAngle` mates plus `flexible(true)` sub-assembly mounts. Lowered assembly programs containing these mates and flexible sub-assemblies SHALL round-trip losslessly through `lift_document` with zero unlifted records.
+
+#### Scenario: Coupled gear-and-limit mechanism authored in Rust DSL lowers, evaluates, and lifts losslessly
+
+- **WHEN** a Rust design source declares a parent assembly mounting a `flexible(true)` sub-assembly and binds occurrences with `gear_mate`, `rack_and_pinion_mate`, `cam_follower_mate`, `limit_distance_mate`, and `limit_angle_mate`
+- **THEN** `eval_rust_dsl` lowers the source deterministically to `.cadio` commands, evaluates converged placements matching the kernel solver within `1e-9`, and `lift_document` produces valid Rust DSL with `unlifted.is_empty()` whose re-evaluation reproduces identical placements
+
+#### Scenario: Invalid advanced mate DSL parameters refuse before lowering
+
+- **WHEN** a design source declares a `gear_mate` with `ratio = 0.0`, a `rack_and_pinion_mate` with `pitch_radius <= 0.0`, or a `limit_distance_mate` with `min > max`
+- **THEN** `cadio-design` refuses before emitting document commands with a typed error naming the mate ID and offending parameter
+
+### Requirement: Design sources author constrained 3D sketches for sweeps, hollow tubes, and spatial weldments with lossless lifting
+
+`cadio-design::sketch3d` SHALL provide typed fluent Rust builders (`Sketch3D`, `line_3d`, `arc_3d`, `spline_3d`, and all 10 3D constraint methods) usable in compiled Rust sources and `eval_rust_dsl`. Solved `Sketch3D` handles SHALL feed directly into `Part::sweep`, `sweep_hollow_tube`, and `Weldment::build` spatial frames, and lowered `.cadio` programs containing `Sketch3D` commands SHALL round-trip losslessly through `lift_document`.
+
+#### Scenario: Spatial 3D sketch weldment frame and swept hollow tube round-trip through eval_rust_dsl and lift_document
+
+- **WHEN** a Rust design source constructs a constrained `Sketch3D` (combining `line_3d`, `arc_3d`, `spline_3d` with `fixed`, `coincident`, `along_axis`, `distance`, `parallel`, `perpendicular`, `tangent`, `equal_length`, `on_plane`, and `angle` constraints) and uses it to drive both a `sweep_hollow_tube` part and a `Weldment::build` frame
+- **THEN** `eval_rust_dsl` evaluates closed validated B-Rep solids with exact swept/cut-list lengths, `lift_document` lifts all `Sketch3D` and downstream commands with `unlifted.is_empty()`, and re-evaluating the lifted source yields identical geometry
+
+#### Scenario: Invalid 3D sketch constraints or unresolved entity names in DSL refuse upfront
+
+- **WHEN** a Rust design source adds a `Sketch3D` constraint referencing an undeclared point/entity ID or a non-positive `distance` / out-of-range `angle`
+- **THEN** `cadio-design::sketch3d` refuses before lowering with a typed error naming the sketch feature and offending constraint argument

@@ -162,12 +162,23 @@ impl Install {
         ensure!(digest(archive)? == expected, "archive checksum mismatch");
         platform::unpack(archive, scratch)?;
         let app = scratch.join(platform::APP);
-        use std::os::unix::fs::PermissionsExt;
-        let helper = app.join(platform::EXE).with_file_name("cadio-installer");
-        ensure!(
-            regular(&helper) && helper.metadata()?.permissions().mode() & 0o111 != 0,
-            "release lacks native installer"
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let helper = app.join(platform::EXE).with_file_name("cadio-installer");
+            ensure!(
+                regular(&helper) && helper.metadata()?.permissions().mode() & 0o111 != 0,
+                "release lacks native installer"
+            );
+        }
+        #[cfg(windows)]
+        {
+            let helper = app
+                .join(platform::EXE)
+                .with_file_name(platform::HELPER_NAME);
+            ensure!(regular(&helper), "release lacks native installer");
+            platform::verify_pe_executable(&helper)?;
+        }
         ensure!(
             inspect(&app)?.0 == raw,
             "bundle version does not match manifest"

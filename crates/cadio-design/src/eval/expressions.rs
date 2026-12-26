@@ -18,7 +18,10 @@ impl EvalCtx<'_> {
             syn::Expr::Binary(b) => self.eval_binary(b),
             syn::Expr::Cast(c) => self.eval_cast(c),
             syn::Expr::Path(p) => self.eval_path(p),
-            syn::Expr::Call(c) => self.eval_call(c),
+            syn::Expr::Call(c) => match self.try_eval_advanced_assembly_call(c)? {
+                Some(val) => Ok(val),
+                None => self.eval_call(c),
+            },
             syn::Expr::MethodCall(m) => self.eval_method_call(m),
             syn::Expr::Field(f) => self.eval_field_access(f),
             syn::Expr::Struct(s) => self.eval_struct(s),
@@ -601,6 +604,15 @@ impl EvalCtx<'_> {
             "Plane::XY" | "cadio_design::Plane::XY" => return Ok(Value::Plane(Plane::XY)),
             "Plane::XZ" | "cadio_design::Plane::XZ" => return Ok(Value::Plane(Plane::XZ)),
             "Plane::YZ" | "cadio_design::Plane::YZ" => return Ok(Value::Plane(Plane::YZ)),
+            "Axis3D::X" | "cadio_design::Axis3D::X" | "cadio_model::Axis3D::X" => {
+                return Ok(Value::Axis3D(cadio_model::Axis3D::X));
+            }
+            "Axis3D::Y" | "cadio_design::Axis3D::Y" | "cadio_model::Axis3D::Y" => {
+                return Ok(Value::Axis3D(cadio_model::Axis3D::Y));
+            }
+            "Axis3D::Z" | "cadio_design::Axis3D::Z" | "cadio_model::Axis3D::Z" => {
+                return Ok(Value::Axis3D(cadio_model::Axis3D::Z));
+            }
             "None" | "Option::None" | "std::option::Option::None" => {
                 return Ok(Value::Option(None));
             }
@@ -734,6 +746,9 @@ impl EvalCtx<'_> {
         if let Some(material) = parse_material_path(&joined) {
             return Ok(Value::Material(material.as_str().to_owned()));
         }
+        if let Some(standard_val) = self.try_eval_standard_path(&joined) {
+            return Ok(standard_val);
+        }
         match strip_mate_prefix(&joined) {
             "MateKind::Coincident" => return Ok(Value::MateKind(TrackedMateKind::Coincident)),
             "MateKind::Concentric" => return Ok(Value::MateKind(TrackedMateKind::Concentric)),
@@ -784,6 +799,39 @@ impl EvalCtx<'_> {
             }
             "WeldKind::Seam" | "cadio_design::WeldKind::Seam" | "cadio_model::WeldKind::Seam" => {
                 return Ok(Value::WeldKind(cadio_model::WeldKind::Seam));
+            }
+            "ReliefKind::Rectangular"
+            | "CornerReliefKind::Rectangular"
+            | "cadio_design::ReliefKind::Rectangular"
+            | "cadio_design::CornerReliefKind::Rectangular"
+            | "cadio_model::CornerReliefKind::Rectangular" => {
+                return Ok(Value::ReliefKind(
+                    cadio_model::CornerReliefKind::Rectangular,
+                ));
+            }
+            "ReliefKind::Obround"
+            | "CornerReliefKind::Obround"
+            | "cadio_design::ReliefKind::Obround"
+            | "cadio_design::CornerReliefKind::Obround"
+            | "cadio_model::CornerReliefKind::Obround" => {
+                return Ok(Value::ReliefKind(cadio_model::CornerReliefKind::Obround));
+            }
+            "ReliefKind::Tear"
+            | "CornerReliefKind::Tear"
+            | "cadio_design::ReliefKind::Tear"
+            | "cadio_design::CornerReliefKind::Tear"
+            | "cadio_model::CornerReliefKind::Tear" => {
+                return Ok(Value::ReliefKind(cadio_model::CornerReliefKind::Tear));
+            }
+            "BendDirection::Up"
+            | "cadio_design::BendDirection::Up"
+            | "cadio_model::BendDirection::Up" => {
+                return Ok(Value::BendDirection(cadio_model::BendDirection::Up));
+            }
+            "BendDirection::Down"
+            | "cadio_design::BendDirection::Down"
+            | "cadio_model::BendDirection::Down" => {
+                return Ok(Value::BendDirection(cadio_model::BendDirection::Down));
             }
             _ => {}
         }

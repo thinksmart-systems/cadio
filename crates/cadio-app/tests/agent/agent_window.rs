@@ -302,6 +302,7 @@ fn sdk_act_enforces_allow_paths_and_refuses_reentrant_workbench_call() {
     ui.call("agent.close", json!({})).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn mounted_window_exposes_default_on_nsh_agent_socket_app_json_and_concurrent_ap_socket() {
     use cadio_app::agent::ApClient;

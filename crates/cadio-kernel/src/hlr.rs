@@ -26,13 +26,17 @@ use crate::tessellate::{Triangle, rings_of, tessellate_faces};
 
 mod occlusion;
 use occlusion::OccludingFace;
+mod balloon;
 mod bounds;
+mod break_view;
 mod classify;
 mod extract;
 mod section;
 mod sheet;
 
+pub use balloon::*;
 use bounds::*;
+pub use break_view::*;
 use classify::*;
 use extract::*;
 use section::*;

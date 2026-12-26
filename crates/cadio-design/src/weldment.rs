@@ -330,6 +330,32 @@ impl WeldmentBuilder {
         MemberRef { id }
     }
 
+    /// Add structural members along every solved `Line3D` segment of a constrained [`crate::Sketch3D`].
+    pub fn frame_from_sketch_3d(
+        &mut self,
+        prefix: impl Into<String>,
+        profile: &Profile<Closed>,
+        sketch: &crate::Sketch3D,
+    ) -> Result<Vec<MemberRef>, crate::Sketch3DDesignError> {
+        self.frame_from_sketch_3d_internal(&prefix.into(), profile, sketch, None)
+    }
+
+    pub(crate) fn frame_from_sketch_3d_internal(
+        &mut self,
+        prefix: &str,
+        profile: &Profile<Closed>,
+        sketch: &crate::Sketch3D,
+        at: Option<SourceLocation>,
+    ) -> Result<Vec<MemberRef>, crate::Sketch3DDesignError> {
+        let lines = sketch.solved_weldment_lines(prefix)?;
+        let mut refs = Vec::with_capacity(lines.len());
+        for (eid, start, end) in lines {
+            let member_id = format!("{prefix}_{eid}");
+            refs.push(self.member_internal(member_id, profile, start, end, 0.0, at.clone()));
+        }
+        Ok(refs)
+    }
+
     /// Trim `member` against `target` using a miter, butt, or saddle-cope joint.
     pub fn trim(
         &mut self,

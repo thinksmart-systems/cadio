@@ -12,9 +12,11 @@ pub mod custom_feature;
 pub mod diff;
 pub mod document;
 pub mod drawing;
+pub mod drawing_polish;
 pub mod expression;
 pub mod geometry;
 pub mod mate;
+pub mod mate_advanced;
 pub mod merge;
 pub mod nurbs;
 pub mod occurrence;
@@ -22,7 +24,9 @@ pub mod orientation;
 pub mod pcurve;
 pub mod plane;
 pub mod selector;
+pub mod sheet_metal;
 pub mod sketch;
+pub mod sketch3d;
 pub mod surface;
 pub mod tolerance;
 pub mod topology;
@@ -34,6 +38,7 @@ pub mod index;
 #[cfg(kani)]
 mod kani_proofs;
 
+pub use commands::SweepLaw;
 pub use curve::CurveDef;
 pub use custom_feature::{
     CustomFeatureInstance, CustomFeatureParam, CustomFeatureParamError, CustomFeatureParamKind,
@@ -45,9 +50,10 @@ pub use document::{
     DocumentId, Record, SCHEMA, SignatureAnchor, SourceLocation, Unit,
 };
 pub use drawing::{
-    AnnotationGeometry, AssociativeTarget, DatumSymbol, DetailCrop, DrawingAnnotation,
-    DrawingError, DrawingSheet, DrawingViewSpec, FeatureId, LinetypeSemantic, Placement, SheetSize,
-    StandardView, ToleranceSpec,
+    AnnotationGeometry, AssociativeTarget, BreakInterval, BreakOrientation, BreakStyle,
+    BreakViewSpec, DatumSymbol, DetailCrop, DrawingAnnotation, DrawingError, DrawingSheet,
+    DrawingViewSpec, FeatureId, LinetypeSemantic, Placement, SheetSize, StandardView,
+    ToleranceSpec,
 };
 pub use expression::{
     ExpressionError, apply_binding, evaluate_expression, evaluate_parameters, is_valid_identifier,
@@ -59,6 +65,7 @@ pub use mate::{
     AssemblyMate, MateDofKind, MateError, MateKind, SolvedMateInfo, SolvedMateTree, TopologyAnchor,
     WorldFrame, anchor_world_frame, apply_mate_value, solve_mate_tree,
 };
+pub use mate_advanced::{CamProfile, CamSegment, validate_advanced_mate_kind};
 pub use nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 pub use occurrence::{
     AssemblyFrame, DocumentLink, ExternalLink, Occurrence, OccurrenceError, OccurrencePlacement,
@@ -68,7 +75,16 @@ pub use occurrence::{
 pub use pcurve::{NurbsCurve2, PCurve};
 pub use plane::Plane;
 pub use selector::{EdgeSelector, FaceSelector, SurfaceKindFilter};
+pub use sheet_metal::{
+    BaseFlangeSpec, BendDirection, BendSpec, BendTableRow, CornerReliefKind, CornerReliefSpec,
+    DEFAULT_INSIDE_RADIUS_MM, DEFAULT_K_FACTOR, ReliefEnd, SheetMetalModel,
+};
 pub use sketch::{Profile, ProfileError, ProjectedEdgeLink, Segment, SketchSpline, Turn};
+pub use sketch3d::{
+    Arc3DGeometry, Axis3D, Sketch3D, Sketch3DConstraint, Sketch3DEntity, Sketch3DEntityId,
+    Sketch3DError, Sketch3DPointId, Sketch3DSolveStatus, Sketch3DSolveSummary,
+    compute_arc3d_geometry,
+};
 pub use surface::SurfaceDef;
 pub use tolerance::Tolerance;
 pub use topology::{

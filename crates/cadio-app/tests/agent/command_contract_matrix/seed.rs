@@ -375,6 +375,42 @@ pub fn plate() -> Part {
         SeedKind::WithCustomFeature => {
             crate::custom_feature_contracts::seed(registry, &mut session)
         }
+        SeedKind::WithSheetMetal => {
+            let base = run(
+                "doc.sheet_base_flange",
+                json!({
+                    "width_mm": 100.0,
+                    "height_mm": 50.0,
+                    "thickness_mm": 2.0,
+                    "k_factor": 0.40,
+                    "inside_radius_mm": 3.0,
+                    "name": "bracket"
+                }),
+            );
+            ctx.body_id = base["id"].as_str().unwrap().to_owned();
+            run(
+                "doc.sheet_edge_flange",
+                json!({
+                    "id": ctx.body_id,
+                    "bend_id": "b1",
+                    "edge": "pos_x",
+                    "angle_deg": 90.0,
+                    "length_mm": 40.0
+                }),
+            );
+        }
+        SeedKind::WithSketch3D => {
+            let sk = run("doc.create_sketch_3d", json!({ "name": "seed_sketch_3d" }));
+            ctx.body_id = sk["id"].as_str().unwrap().to_owned();
+            run(
+                "sketch3d.add_line",
+                json!({
+                    "id": ctx.body_id,
+                    "start": [0.0, 0.0, 0.0],
+                    "end": [100.0, 0.0, 0.0]
+                }),
+            );
+        }
     }
 
     (session, core, handles)

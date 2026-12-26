@@ -49,13 +49,17 @@ struct PtUniforms {
     prev_cam_forward: vec4<f32>,
 };
 
-struct GpuTriGeom {
-    v0: vec3<f32>,
-    _pad0: u32,
-    e1: vec3<f32>,
-    _pad1: u32,
-    e2: vec3<f32>,
-    _pad2: u32,
+struct GpuInstance {
+    tri_offset: u32,
+    tri_count: u32,
+    material_index: u32,
+    body_id: u32,
+    model_row0: vec4<f32>,
+    model_row1: vec4<f32>,
+    model_row2: vec4<f32>,
+    cur_to_prev_row0: vec4<f32>,
+    cur_to_prev_row1: vec4<f32>,
+    cur_to_prev_row2: vec4<f32>,
 };
 
 struct GpuTriShade {
@@ -64,7 +68,7 @@ struct GpuTriShade {
     n1: vec3<f32>,
     body_id: u32,
     n2: vec3<f32>,
-    _pad2: u32,
+    geom_n_oct: u32,
 };
 
 struct GpuMaterial {
@@ -82,10 +86,11 @@ struct GpuMaterial {
     _pad: f32,
 };
 
-// --- Path trace pass bindings (0..9, 15..18) ---
+// --- Path trace pass bindings (0..10, 15..19) ---
+// Strictly 3 read-only storage buffers (instances, materials, tri_shade) and 4 storage textures.
 @group(0) @binding(0) var<uniform> pt: PtUniforms;
 @group(0) @binding(1) var acc_struct: acceleration_structure;
-@group(0) @binding(2) var<storage, read> tri_geom: array<GpuTriGeom>;
+@group(0) @binding(2) var<storage, read> instances: array<GpuInstance>;
 @group(0) @binding(3) var<storage, read> materials: array<GpuMaterial>;
 @group(0) @binding(4) var accum_in: texture_2d<f32>;
 @group(0) @binding(5) var accum_out: texture_storage_2d<rgba32float, write>;
@@ -93,6 +98,7 @@ struct GpuMaterial {
 @group(0) @binding(7) var prev_guide_in: texture_2d<f32>;
 @group(0) @binding(8) var albedo_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(9) var prev_albedo_in: texture_2d<f32>;
+@group(0) @binding(10) var restir_direct_in: texture_2d<f32>;
 // Rasterized primary G-buffer (hybrid first-bounce path, bindings 15..17).
 @group(0) @binding(15) var gbuf_pos_t: texture_2d<f32>;
 @group(0) @binding(16) var gbuf_norm_mat_t: texture_2d<f32>;
@@ -534,7 +540,7 @@ fn eval_micro_surface(
 }
 
 
-// --- Hardware Ray-Query Traversal ---
+// --- Hardware Ray-Query Traversal (Two-Level TLAS/BLAS Instancing) ---
 struct HitInfo {
     hit: bool,
     t: f32,
@@ -542,10 +548,30 @@ struct HitInfo {
     geom_normal: vec3<f32>,
     material_index: u32,
     body_id: u32,
+    instance_index: u32,
 };
 
 fn miss_hit() -> HitInfo {
-    return HitInfo(false, T_MAX, vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), 0u, 0u);
+    return HitInfo(false, T_MAX, vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), 0u, 0u, 0u);
+}
+
+fn oct_decode_normal(packed: u32) -> vec3<f32> {
+    let fx = f32(packed & 0xffffu) * (2.0 / 65535.0) - 1.0;
+    let fy = f32((packed >> 16u) & 0xffffu) * (2.0 / 65535.0) - 1.0;
+    var n = vec3<f32>(fx, fy, 1.0 - abs(fx) - abs(fy));
+    let t = max(-n.z, 0.0);
+    n.x = n.x + select(t, -t, n.x >= 0.0);
+    n.y = n.y + select(t, -t, n.y >= 0.0);
+    return normalize(n);
+}
+
+fn transform_dir_3x4(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, d: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(r0.xyz, d), dot(r1.xyz, d), dot(r2.xyz, d));
+}
+
+fn transform_point_3x4(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, p: vec3<f32>) -> vec3<f32> {
+    let p4 = vec4<f32>(p, 1.0);
+    return vec3<f32>(dot(r0, p4), dot(r1, p4), dot(r2, p4));
 }
 
 fn pack_surface_id(body_id: u32, material_index: u32) -> f32 {
@@ -639,7 +665,9 @@ fn query_gbuffer(center: vec2<i32>) -> GbufQuery {
             q.hit.normal = normalize(cn.xyz);
             q.hit.geom_normal = normalize(cg.xyz);
             q.hit.material_index = u32(round(cn.w));
-            q.hit.body_id = u32(round(max(cg.w, 0.0)));
+            let body_id = u32(round(max(cg.w, 0.0)));
+            q.hit.body_id = body_id;
+            q.hit.instance_index = select(0u, body_id - 1u, body_id > 0u);
         }
     }
     return q;
@@ -653,6 +681,7 @@ fn intersect_bvh(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> HitInfo {
     result.geom_normal = vec3<f32>(0.0, 1.0, 0.0);
     result.material_index = 0u;
     result.body_id = 0u;
+    result.instance_index = 0u;
 
     if pt.dims.w == 0u {
         return result;
@@ -669,22 +698,37 @@ fn intersect_bvh(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> HitInfo {
     if intersection.kind != RAY_QUERY_INTERSECTION_TRIANGLE {
         return result;
     }
-    let tri_index = intersection.primitive_index;
+    let inst_idx = intersection.instance_custom_data;
+    if inst_idx >= arrayLength(&instances) {
+        return result;
+    }
+    let inst = instances[inst_idx];
+    let local_tri = intersection.primitive_index;
+    if local_tri >= inst.tri_count {
+        return result;
+    }
+    let tri_index = inst.tri_offset + local_tri;
     if tri_index >= pt.dims.w {
         return result;
     }
-    let geom = tri_geom[tri_index];
     let shade = tri_shade[tri_index];
     let bary = intersection.barycentrics;
     let u = bary.x;
     let v = bary.y;
     let w = 1.0 - u - v;
+    let n_local = shade.n0 * w + shade.n1 * u + shade.n2 * v;
+    let gn_local = oct_decode_normal(shade.geom_n_oct);
+    let n_world = transform_dir_3x4(inst.model_row0, inst.model_row1, inst.model_row2, n_local);
+    let gn_world = transform_dir_3x4(inst.model_row0, inst.model_row1, inst.model_row2, gn_local);
+    let n_len = length(n_world);
+    let gn_len = length(gn_world);
     result.hit = true;
     result.t = intersection.t;
-    result.normal = normalize(shade.n0 * w + shade.n1 * u + shade.n2 * v);
-    result.geom_normal = normalize(cross(geom.e1, geom.e2));
-    result.material_index = shade.material_index;
-    result.body_id = shade.body_id;
+    result.normal = select(vec3<f32>(0.0, 1.0, 0.0), n_world / n_len, n_len > 1.0e-8);
+    result.geom_normal = select(result.normal, gn_world / gn_len, gn_len > 1.0e-8);
+    result.material_index = inst.material_index;
+    result.body_id = inst.body_id;
+    result.instance_index = inst_idx;
     return result;
 }
 
@@ -1084,11 +1128,24 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             // Denoiser guide uses the smooth unperturbed (pre-micro) shading normal and primary
             // depth; high-frequency micro-normal detail stays shading-only so brushed faces denoise.
+            // Reproject primary hits through `cur_to_prev` for exact per-instance kinematic motion.
             if bounce == 0u {
                 guide = vec4<f32>(n, hit.t);
                 surface_id = pack_surface_id(hit.body_id, hit.material_index);
                 let motion_uv = select(ray_uv, screen_uv, use_gbuf_hit_pos);
-                motion = compute_motion(hit_pos, motion_uv, hit.t);
+                var prev_world_pos = hit_pos;
+                if hit.instance_index < arrayLength(&instances) {
+                    let inst = instances[hit.instance_index];
+                    if inst.body_id == hit.body_id {
+                        prev_world_pos = transform_point_3x4(
+                            inst.cur_to_prev_row0,
+                            inst.cur_to_prev_row1,
+                            inst.cur_to_prev_row2,
+                            hit_pos,
+                        );
+                    }
+                }
+                motion = compute_motion(prev_world_pos, motion_uv, hit.t);
             }
 
             path_len = path_len + hit.t;
@@ -1146,10 +1203,23 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let p_spec_eff = base_prob * (p_dielectric * f_diel_v + opaque_weight * p_spec_opaque);
             let p_diff_eff = base_prob * opaque_weight * (1.0 - p_spec_opaque);
 
-            // Next Event Estimation: evaluate unoccluded BSDF + softbox contribution BEFORE tracing
-            // the shadow ray so glossy/metallic rays pointing away from the specular lobe skip
-            // occlusion traversal completely when their unoccluded contribution is < 1e-3.
-            if front_face || t_weight <= 0.0 {
+            // Next Event Estimation: on bounce 0 when ReSTIR DI ran for this dispatch, consume
+            // its spatiotemporal reservoir direct lighting directly (preserving exact MIS energy
+            // conservation with bounce-1+ BSDF continuation). Otherwise run single-sample NEE.
+            let use_restir_di = bounce == 0u && ((pt.batch_info.w & 2u) != 0u);
+            var restir_consumed = false;
+            if use_restir_di && (front_face || t_weight <= 0.0) {
+                let rd = textureLoad(restir_direct_in, coord, 0);
+                if rd.a > 0.5 {
+                    radiance = radiance + clamp(
+                        throughput * rd.rgb,
+                        vec3<f32>(0.0),
+                        vec3<f32>(INDIRECT_CLAMP),
+                    );
+                    restir_consumed = true;
+                }
+            }
+            if !restir_consumed && (front_face || t_weight <= 0.0) {
                 let wi_nee = sample_softbox_dir(&rng);
                 let ndotl_nee = dot(n, wi_nee);
                 if ndotl_nee > 1.0e-4 && dot(geom_n, wi_nee) > 0.0 {
@@ -1456,7 +1526,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    let fresh_frame = pt.batch_info.w != 0u || sample_idx == 0u;
+    let fresh_frame = ((pt.batch_info.w & 1u) != 0u) || sample_idx == 0u;
     var accumulated: vec4<f32>;
     if fresh_frame {
         accumulated = vec4<f32>(

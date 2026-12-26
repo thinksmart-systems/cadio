@@ -83,6 +83,7 @@ enum Step<'a> {
         at: At,
         fields: BTreeMap<&'a str, &'a str>,
         quantity: i64,
+        flexible: bool,
         sources: Vec<(usize, &'a Record)>,
     },
 }
@@ -101,6 +102,7 @@ impl Step<'_> {
                 at,
                 fields,
                 quantity,
+                flexible,
                 sources,
             } => {
                 let value = |key: &str, n| {
@@ -109,8 +111,9 @@ impl Step<'_> {
                         .map_or_else(|| fmt_f64(n), |expr| format_rust_expr(expr))
                 };
                 let line = w.current_line();
+                let place_method = if flexible { "place_flexible" } else { "place" };
                 w.push_str(&format!(
-                    "    assembly = assembly.place({}, Placement::at(mm({}), mm({}), mm({}))",
+                    "    assembly = assembly.{place_method}({}, Placement::at(mm({}), mm({}), mm({}))",
                     rust_str(&definition),
                     value("x", at.x),
                     value("y", at.y),
@@ -140,6 +143,7 @@ impl Step<'_> {
                 at: p,
                 fields: left,
                 quantity: n,
+                flexible: fa,
                 ..
             },
             Self::Place {
@@ -147,6 +151,7 @@ impl Step<'_> {
                 at: q,
                 fields: right,
                 quantity: m,
+                flexible: fb,
                 ..
             },
         ) = (self, other)
@@ -157,6 +162,7 @@ impl Step<'_> {
         a == b
             && left == right
             && n == m
+            && fa == fb
             && [d.x, d.y, d.z, d.spin, d.tilt, d.roll]
                 .iter()
                 .all(|v| v.abs() < 1e-9)
@@ -236,6 +242,7 @@ fn collect<'a>(
                         at: frame.placement,
                         fields: mount_fields.clone(),
                         quantity: frame.quantity,
+                        flexible: false,
                         sources: Vec::new(),
                     });
                 }
@@ -275,6 +282,7 @@ fn collect<'a>(
             definition,
             at,
             quantity,
+            flexible: p.flexible,
             fields: local,
             sources: vec![(index, r)],
         });

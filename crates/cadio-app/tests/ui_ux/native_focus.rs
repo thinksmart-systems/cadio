@@ -727,14 +727,13 @@ fn adaptive_context_rail_filters_by_selection_and_live_measurement_strip_updates
         .unwrap()
         .to_owned();
 
-    // Enter Focus mode with nothing selected: starter rail is present, measurement strip is absent.
+    // Enter Focus mode with nothing selected on a non-empty document:
+    // left Adaptive Context Rail and empty-doc starter strip are both absent; `+` trigger is shown.
     a.click("workspace:focus");
     assert!(a.state.borrow().focus_mode());
-    assert!(a.has("focus:adaptive_rail"));
-    assert!(a.has("focus:rail:sketch"));
-    assert!(a.has("focus:rail:box"));
-    assert!(a.has("focus:rail:cylinder"));
-    assert!(a.has("focus:rail:import_step"));
+    assert!(!a.has("focus:adaptive_rail"));
+    assert!(!a.has("focus:empty_starter"));
+    assert!(a.has("focus:create_trigger"));
     assert!(!a.has("focus:rail:extrude"));
     assert!(!a.has("focus:measurement_strip"));
 
@@ -907,20 +906,29 @@ fn focus_progressive_full_feature_micro_bar_parts_history_and_starter_rail() {
     let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
     assert!(a.state.borrow().focus_mode());
 
-    // 1. Blank-document Starter Rail is visible in Focus mode and can start a Box task in 1 click.
-    assert!(a.has("focus:adaptive_rail"));
-    assert!(a.has("focus:rail:sketch"));
-    assert!(a.has("focus:rail:box"));
-    assert!(a.has("focus:rail:cylinder"));
-    assert!(a.has("focus:rail:import_step"));
-    a.click("focus:rail:box");
+    // 1. Blank document (0 bodies) hides left Adaptive Context Rail, shows quiet bottom starter
+    //    strip and mid-left `+` Create trigger, and starts a Box task in 1 click.
+    assert!(!a.has("focus:adaptive_rail"));
+    assert!(a.has("focus:create_trigger"));
+    assert!(a.has("focus:empty_starter"));
+    assert!(a.has("focus:empty_starter:sketch"));
+    assert!(a.has("focus:empty_starter:box"));
+    assert!(a.has("focus:empty_starter:cylinder"));
+    assert!(a.has("focus:empty_starter:import_step"));
+    a.click("focus:empty_starter:box");
     assert!(
         a.has("focus:task_card"),
-        "clicking Box in Starter Rail must open the Focus Task Card without switching to Pro"
+        "clicking Box in empty-doc starter strip must open the Focus Task Card without switching to Pro"
     );
+    assert!(!a.has("focus:empty_starter"));
     assert!(a.state.borrow().focus_mode());
     a.call("ui.task_commit", json!({})).unwrap();
     a.frame();
+    assert!(
+        !a.has("focus:empty_starter"),
+        "empty-doc starter strip must disappear once a body exists"
+    );
+    assert!(!a.has("focus:adaptive_rail"));
     let second = a
         .call(
             "doc.create_cylinder",

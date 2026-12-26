@@ -33,6 +33,7 @@ impl Session {
             deferred_mates_pending: false,
             beside: None,
             brep_scope: brep_scope::BRepScope::default(),
+            rebuild_cache: rebuild_cache::IncrementalRebuildCache::default(),
             location: Default::default(),
             editing: false,
             edit_snapshot: false,
@@ -235,6 +236,8 @@ impl Session {
             entity_materials: evaluated.entity_materials,
             weld_callouts: evaluated.weld_callouts,
             weld_butt_ends: evaluated.weld_butt_ends,
+            sheet_metals: evaluated.sheet_metals,
+            sketches_3d: evaluated.sketches_3d,
         };
         self.apply_document_state(document, evaluated.program, *evaluated.brep_scope);
     }
@@ -285,6 +288,7 @@ impl Session {
         self.rollback = 0;
         self.program.clear();
         self.brep_scope.clear();
+        self.rebuild_cache.clear();
         self.path = None;
         self.revision = 0;
         self.dirty = false;

@@ -43,6 +43,9 @@ pub struct OccurrenceParams {
     /// Whether this occurrence is explicitly grounded as a fixed kinematic root.
     #[serde(default, skip_serializing_if = "is_false")]
     pub grounded: bool,
+    /// Whether this occurrence belongs to a flexible sub-assembly promoted into the parent solver.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flexible: bool,
 }
 
 fn is_false(value: &bool) -> bool {

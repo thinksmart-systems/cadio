@@ -344,9 +344,57 @@ jobs:
             dist/native/checksums.txt
           if-no-files-found: error
 
+  package-windows:
+    name: Build & Package (x86_64-pc-windows-msvc)
+    needs: [offline-checks, qualify]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_sha || github.sha }}
+
+      - uses: dtolnay/rust-toolchain@1.99.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-x86_64-pc-windows-msvc
+
+      - name: Assemble and exercise the Windows native package
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          extra_flags=()
+          if [ -n "${COMMIT_SHA:-}" ]; then
+            extra_flags+=(--commit "$COMMIT_SHA")
+          fi
+          python scripts/package-windows.py \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            "${extra_flags[@]}" \
+            --out dist/native
+          cp scripts/install.ps1 dist/native/install.ps1
+          (cd dist/native && sha256sum install.ps1 >> checksums.txt)
+          TEST_INSTALLER="$PWD/dist/native/Cadio/bin/cadio-installer.exe" python scripts/tests/test_windows_installer.py
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-windows-distribution
+          path: |
+            dist/native/*.json
+            dist/native/install.ps1
+            dist/native/*.zip
+            dist/native/checksums.txt
+          if-no-files-found: error
+
   publish:
     name: Merge Manifest & Publish Release
-    needs: [package-macos, package-linux]
+    needs: [package-macos, package-linux, package-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -374,27 +422,29 @@ jobs:
             file=beta.json
           fi
 
-          for os in linux macos; do
+          for os in linux macos windows; do
             (cd "inputs/native-$os-distribution" && sha256sum -c checksums.txt)
           done
 
           mac=inputs/native-macos-distribution
           linux=inputs/native-linux-distribution
+          win=inputs/native-windows-distribution
 
           jq -es \
             --arg channel "$CHANNEL" \
             --arg version "$VERSION" \
             --argjson require_sign "$REQUIRE_SIGN_MACOS" '
-            if (length == 2
+            if (length == 3
                 and all(.product == "cadio" and .schema_version == 1 and .channel == $channel and .version == $version)
                 and (.[0].targets | keys == ["aarch64-apple-darwin"])
                 and (.[1].targets | keys == ["x86_64-unknown-linux-gnu"])
+                and (.[2].targets | keys == ["x86_64-pc-windows-msvc"])
                 and (if $require_sign then (.[0].targets["aarch64-apple-darwin"].notarized == true and .[0].targets["aarch64-apple-darwin"].signed == true) else true end))
-            then .[0] + {targets: (.[0].targets + .[1].targets)}
+            then .[0] + {targets: (.[0].targets + .[1].targets + .[2].targets)}
             else error("Mismatching or unsigned release manifests") end
-          ' "$mac/$file" "$linux/$file" > "dist/$file"
+          ' "$mac/$file" "$linux/$file" "$win/$file" > "dist/$file"
 
-          cp "$mac"/*.zip "$mac/install.sh" "$linux"/*.tar.gz dist/
+          cp "$mac"/*.zip "$mac/install.sh" "$linux"/*.tar.gz "$win"/*.zip "$win/install.ps1" dist/
           if [ -f "$mac/signing-proof-aarch64-apple-darwin.txt" ]; then
             cp "$mac/signing-proof-aarch64-apple-darwin.txt" dist/
           fi
@@ -413,7 +463,7 @@ jobs:
             python3 -c 'import json, pathlib, sys; raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"); data = json.loads(raw[raw.find("{"):]); sys.exit(0 if data.get("status") == "Accepted" else "Apple notarization report was not accepted")' "$notary"
           fi
 
-          cat "$mac/checksums.txt" "$linux/checksums.txt" > dist/checksums.txt
+          cat "$mac/checksums.txt" "$linux/checksums.txt" "$win/checksums.txt" > dist/checksums.txt
           (cd dist && sha256sum -c checksums.txt)
           cat "dist/$file"
           cat dist/checksums.txt

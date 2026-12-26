@@ -38,9 +38,23 @@ struct GpuTriShade {
     _pad2: u32,
 };
 
+struct GpuInstance {
+    tri_offset: u32,
+    tri_count: u32,
+    material_index: u32,
+    body_id: u32,
+    model_row0: vec4<f32>,
+    model_row1: vec4<f32>,
+    model_row2: vec4<f32>,
+    cur_to_prev_row0: vec4<f32>,
+    cur_to_prev_row1: vec4<f32>,
+    cur_to_prev_row2: vec4<f32>,
+};
+
 @group(0) @binding(0) var<uniform> pt: PtUniforms;
 @group(0) @binding(1) var<storage, read> tri_geom: array<GpuTriGeom>;
 @group(0) @binding(2) var<storage, read> tri_shade: array<GpuTriShade>;
+@group(0) @binding(3) var<storage, read> instances: array<GpuInstance>;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -101,6 +115,71 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VsOut {
     out.geom_n = normalize(cross(geom.e1, geom.e2));
     out.material_index = shade.material_index;
     out.body_id = shade.body_id;
+    return out;
+}
+
+@vertex
+fn vs_main_instanced(
+    @builtin(vertex_index) vertex_index: u32,
+    @builtin(instance_index) instance_index: u32,
+) -> VsOut {
+    var out: VsOut;
+    if instance_index >= arrayLength(&instances) {
+        out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        out.world_pos = vec3<f32>(0.0);
+        out.smooth_n = vec3<f32>(0.0, 1.0, 0.0);
+        out.geom_n = vec3<f32>(0.0, 1.0, 0.0);
+        out.material_index = 0u;
+        out.body_id = 0u;
+        return out;
+    }
+    let inst = instances[instance_index];
+    let local_tri = vertex_index / 3u;
+    if local_tri >= inst.tri_count {
+        out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        out.world_pos = vec3<f32>(0.0);
+        out.smooth_n = vec3<f32>(0.0, 1.0, 0.0);
+        out.geom_n = vec3<f32>(0.0, 1.0, 0.0);
+        out.material_index = 0u;
+        out.body_id = 0u;
+        return out;
+    }
+    let tri_index = inst.tri_offset + local_tri;
+    let geom = tri_geom[tri_index];
+    let shade = tri_shade[tri_index];
+    let corner = vertex_index % 3u;
+    var local_pos = geom.v0;
+    var local_n = shade.n0;
+    if corner == 1u {
+        local_pos = geom.v0 + geom.e1;
+        local_n = shade.n1;
+    } else if corner == 2u {
+        local_pos = geom.v0 + geom.e2;
+        local_n = shade.n2;
+    }
+    let p4 = vec4<f32>(local_pos, 1.0);
+    let world_pos = vec3<f32>(
+        dot(inst.model_row0, p4),
+        dot(inst.model_row1, p4),
+        dot(inst.model_row2, p4),
+    );
+    let gn_local = normalize(cross(geom.e1, geom.e2));
+    let smooth_n = vec3<f32>(
+        dot(inst.model_row0.xyz, local_n),
+        dot(inst.model_row1.xyz, local_n),
+        dot(inst.model_row2.xyz, local_n),
+    );
+    let geom_n = vec3<f32>(
+        dot(inst.model_row0.xyz, gn_local),
+        dot(inst.model_row1.xyz, gn_local),
+        dot(inst.model_row2.xyz, gn_local),
+    );
+    out.clip_pos = camera_clip(world_pos);
+    out.world_pos = world_pos;
+    out.smooth_n = smooth_n;
+    out.geom_n = geom_n;
+    out.material_index = inst.material_index;
+    out.body_id = inst.body_id;
     return out;
 }
 

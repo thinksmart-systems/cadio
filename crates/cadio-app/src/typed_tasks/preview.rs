@@ -20,6 +20,8 @@ pub(crate) fn preview_tone(command: &str, params: &Value) -> Option<PreviewTone>
         cadio_model::commands::FILLET
         | cadio_model::commands::FILLET_VARIABLE
         | cadio_model::commands::FILLET_TRITANGENT
+        | cadio_model::commands::FILLET_FACE_TO_FACE
+        | cadio_model::commands::FILLET_VERTEX_SETBACK
         | cadio_model::commands::PARTITION
         | cadio_model::commands::CHAMFER
         | cadio_model::commands::SHELL

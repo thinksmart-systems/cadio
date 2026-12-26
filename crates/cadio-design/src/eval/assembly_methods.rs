@@ -1113,15 +1113,12 @@ impl EvalCtx<'_> {
                 ab.ta.fit_metas.push(FeatureMeta { line, fields });
                 Ok(Value::AssemblyBuilderRef(builder_idx))
             }
-            _ => Err(self.source.err(
-                span,
-                format!("unsupported method `.{method}` on `AssemblyBuilder`"),
-            )),
+            _ => self.eval_adv_builder(builder_idx, method, args, arg_exprs, line, span),
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_builder_mate(
+    pub(super) fn push_builder_mate(
         &mut self,
         builder_idx: usize,
         id: String,
@@ -1443,10 +1440,7 @@ impl EvalCtx<'_> {
                 check_arity(method, args, 0, span, self.source)?;
                 Ok(Value::Str(sub.name))
             }
-            _ => Err(self.source.err(
-                span,
-                format!("unsupported method `.{method}` on `SubAssemblyRef`"),
-            )),
+            _ => self.eval_adv_sub(sub, method, args, arg_exprs, line, span),
         }
     }
 

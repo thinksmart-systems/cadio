@@ -96,6 +96,8 @@ pub struct EvaluatedDocument {
     pub entity_materials: std::collections::BTreeMap<String, String>,
     pub weld_callouts: Vec<cadio_model::WeldCallout>,
     pub weld_butt_ends: std::collections::BTreeMap<String, (bool, bool)>,
+    pub sheet_metals: std::collections::BTreeMap<String, cadio_model::SheetMetalModel>,
+    pub sketches_3d: std::collections::BTreeMap<String, cadio_model::Sketch3D>,
 }
 
 impl EvaluatedDocument {
@@ -117,6 +119,8 @@ impl EvaluatedDocument {
             && self.entity_materials == live.entity_materials
             && self.weld_callouts == live.weld_callouts
             && self.weld_butt_ends == live.weld_butt_ends
+            && self.sheet_metals == live.sheet_metals
+            && self.sketches_3d == live.sketches_3d
             && self.feature_aliases == live.feature_aliases
             && self.features == live.features
     }
@@ -150,6 +154,8 @@ impl EvaluatedDocument {
             entity_materials: session.document.entity_materials,
             weld_callouts: session.document.weld_callouts,
             weld_butt_ends: session.document.weld_butt_ends,
+            sheet_metals: session.document.sheet_metals,
+            sketches_3d: session.document.sketches_3d,
         }
     }
 }

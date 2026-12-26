@@ -404,13 +404,15 @@ pub(super) fn occurrences(commands: &mut Vec<Command>) {
                 let at = params.world_placement();
                 let feature = ctx
                     .session
-                    .occurrence_inner(
+                    .occurrence_inner_opts(
                         &params.definition,
                         Placement::from_degrees(at.x, at.y, at.z, at.spin, at.tilt, at.roll),
                         params.quantity,
                         params.unit.as_deref(),
                         true,
                         &params.assembly_path,
+                        params.grounded,
+                        params.flexible,
                     )
                     .map_err(CommandError::Refused)?
                     .clone();

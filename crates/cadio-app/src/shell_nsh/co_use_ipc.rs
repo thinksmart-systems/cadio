@@ -21,8 +21,9 @@ use nsh_ui_agent::ipc::{
 use nsh_ui_agent::{AgentActionRequest, AgentRegistry, AllowDecision, with_agent_actor};
 use serde::Serialize;
 
-use crate::agent::ap_server::{ensure_private_dir, validate_socket_path_len};
+use crate::agent::ap_server::validate_socket_path_len;
 use crate::agent::channel;
+use crate::agent::transport::{DirPolicy, ensure_private_dir};
 use crate::session::program::atomic_write_private;
 
 /// Filename of Cadio's default-on `nsh-agent/0.3` control socket inside `channel::run_dir()`.
@@ -169,7 +170,7 @@ pub(super) fn mount(registry: AgentRegistry, directory: Option<PathBuf>, changed
             }
         },
     };
-    if let Err(err) = ensure_private_dir(&dir) {
+    if let Err(err) = ensure_private_dir(&dir, DirPolicy::RequireExistingPrivate) {
         tracing::warn!(
             target: "cadio::co_use_ipc",
             dir = %dir.display(),

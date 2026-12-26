@@ -1,6 +1,5 @@
-//! End-to-end Unix domain socket tests for Cadio's `/mnt/cadio` `aP` FileServer (`cadio.ap.sock`).
+//! End-to-end local IPC tests for Cadio's `/mnt/cadio` `aP` FileServer (`cadio.ap.sock`).
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -27,19 +26,23 @@ fn unix_socket_exports_cadio_ap_tree_enforces_ro_and_preserves_stale_revision() 
         Some(AP_SOCKET_NAME)
     );
 
-    // Socket must be 0600 inside a 0700 private directory.
-    let dir_mode = std::fs::metadata(&dir)
-        .expect("dir meta")
-        .permissions()
-        .mode()
-        & 0o777;
-    let sock_mode = std::fs::metadata(&sock_path)
-        .expect("sock meta")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(dir_mode, 0o700);
-    assert_eq!(sock_mode, 0o600);
+    // Socket must be 0600 inside a 0700 private directory on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(&dir)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        let sock_mode = std::fs::metadata(&sock_path)
+            .expect("sock meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(sock_mode, 0o600);
+    }
 
     let handle = thread::spawn(move || {
         let mut fs = CadioApFs::new(Host::new());
@@ -374,6 +377,7 @@ fn unix_socket_ap_enforces_root_allow_ceiling_on_ctl_and_plan_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn concurrent_ap_unix_server_isolates_fids_across_multiple_clients_and_proxies_stdio() {
     use cadio_app::agent::ap_server::{proxy_ap_stdio, serve_ap_stdio};
@@ -489,7 +493,7 @@ fn concurrent_ap_unix_server_isolates_fids_across_multiple_clients_and_proxies_s
     )
     .expect("encode clunk");
 
-    let live_stream = std::os::unix::net::UnixStream::connect(&sock_path).expect("connect proxy");
+    let live_stream = cadio_app::agent::LocalStream::connect(&sock_path).expect("connect proxy");
     let (mut client_to_proxy, proxy_stdin) =
         std::os::unix::net::UnixStream::pair().expect("stdin pair");
     let (proxy_stdout, client_from_proxy) =

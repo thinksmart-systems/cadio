@@ -149,13 +149,17 @@ impl fmt::Display for ConstraintError {
 impl std::error::Error for ConstraintError {}
 
 mod assembly3;
+pub mod assembly3_advanced;
 mod assembly3_rows;
 mod decomp;
 mod linalg;
 mod qr;
 mod sketch2;
 mod sketch2_rows;
+mod sketch3;
+mod sketch3_rows;
 mod solver;
+pub mod svd;
 #[cfg(test)]
 mod tests;
 
@@ -178,7 +182,9 @@ pub use sketch2::{
     SketchCircleId, SketchConstraint2, SketchConstraint2Kind, SketchLineId, SketchPointId,
     SketchSystem2,
 };
+pub use sketch3::{SketchSystem3, summary_from_report};
 pub use solver::{
     ConstraintState, apply_euclidean_increment, apply_rotation_increment, drag_solve,
     rotation_increment, solve, solve_constraints,
 };
+pub use svd::{ThinSvd, default_svd_rel_tol, thin_svd};

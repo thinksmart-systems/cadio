@@ -140,6 +140,9 @@ pub struct ImportSubassemblyParams {
     /// Degrees about y, applied last.
     #[serde(default)]
     pub roll: f64,
+    /// When `true`, promote internal sub-assembly mates into the parent coupled solver.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flexible: bool,
 }
 
 impl ImportSubassemblyParams {

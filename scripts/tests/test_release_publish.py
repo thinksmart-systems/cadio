@@ -58,7 +58,7 @@ class FakeGithub:
         live = self.releases[tag]
         assert live["isDraft"]
         if tag == "beta":
-            assert set(live["assets"]) == {"beta.json", "install.sh"}
+            assert set(live["assets"]) == {"beta.json", "install.sh", "install.ps1"}
         else:
             expected = {
                 frozenset(release.names(tag[1:], channel)),
@@ -90,13 +90,17 @@ class ReleaseTest(unittest.TestCase):
         folder.mkdir()
         manifest = dict(schema_version=1, product="cadio", channel=channel, version=version, targets={})
         (folder/"install.sh").write_text("install "+version)
-        checks = {"install.sh":release.digest(folder/"install.sh")}
+        (folder/"install.ps1").write_text("# install "+version)
+        checks = {
+            "install.sh": release.digest(folder/"install.sh"),
+            "install.ps1": release.digest(folder/"install.ps1"),
+        }
         for target,ext in release.TARGETS.items():
             name = f"cadio-{version}-{target}{ext}"
-            (folder/name).write_bytes((target+version+(stamp if ext==".zip" else "")).encode())
+            (folder/name).write_bytes((target+version+(stamp if target=="aarch64-apple-darwin" else "")).encode())
             checks[name] = release.digest(folder/name)
             manifest["targets"][target] = {"url":f"https://github.com/{self.server.repo}/releases/download/v{version}/{name}", "sha256":checks[name]}
-            if ext == ".zip":
+            if target == "aarch64-apple-darwin":
                 manifest["targets"][target]["signed"] = True
                 manifest["targets"][target]["notarized"] = True
         if with_proofs:
@@ -169,7 +173,7 @@ class ReleaseTest(unittest.TestCase):
         self.server.tags.clear()
         self.publish(candidate)
         published = self.server.releases["v"+v]["assets"]
-        published[next(n for n in published if n.endswith(".zip"))] = b"wrong"
+        published[next(n for n in published if n.endswith("-aarch64-apple-darwin.zip"))] = b"wrong"
         old = copy.deepcopy(self.server.releases)
         self.server.uploads.clear()
         with self.assertRaisesRegex(ValueError,"checksum conflict"):
@@ -183,7 +187,7 @@ class ReleaseTest(unittest.TestCase):
         package = self.candidate(v)
         self.publish(package)
         live = self.server.releases["v"+v]["assets"]
-        archive = next(n for n in live if n.endswith(".zip"))
+        archive = next(n for n in live if n.endswith("-aarch64-apple-darwin.zip"))
         del live[archive]
         self.server.uploads.clear()
         with self.assertRaisesRegex(ValueError,"checksum conflict"):
@@ -221,7 +225,7 @@ class ReleaseTest(unittest.TestCase):
         self.publish(first)
         self.assertIn(release.SIGNING_PROOF, self.server.releases["v"+v1]["assets"])
         self.assertIn(release.NOTARY_JSON, self.server.releases["v"+v1]["assets"])
-        self.assertEqual(set(self.server.releases["beta"]["assets"]), {"beta.json", "install.sh"})
+        self.assertEqual(set(self.server.releases["beta"]["assets"]), {"beta.json", "install.sh", "install.ps1"})
         self.publish(second)
         self.assertEqual(
             json.loads(self.server.releases["beta"]["assets"]["beta.json"])["version"],
@@ -258,7 +262,11 @@ class ReleaseTest(unittest.TestCase):
         scripts_dir = Path(__file__).resolve().parents[1]
         sys.path.insert(0, str(scripts_dir))
         self.addCleanup(lambda: sys.path.remove(str(scripts_dir)))
-        for mod_name, filename in [("pkg_macos", "package-macos.py"), ("pkg_linux", "package-linux.py")]:
+        for mod_name, filename in [
+            ("pkg_macos", "package-macos.py"),
+            ("pkg_linux", "package-linux.py"),
+            ("pkg_windows", "package-windows.py"),
+        ]:
             spec = importlib.util.spec_from_file_location(mod_name, scripts_dir / filename)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)

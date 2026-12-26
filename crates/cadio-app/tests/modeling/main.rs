@@ -6,9 +6,11 @@
 
 mod body;
 mod bore;
+mod coupled_assembly_mates;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod curved_boolean;
 mod custom_features;
+mod drawing_polish;
 mod example_delivery;
 mod four_edge;
 mod happy_path;
@@ -29,6 +31,8 @@ mod rollback;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod selection;
 mod semantic_selectors;
+mod sheet_metal;
+mod sketch3d;
 mod sketch_arcs_and_projection;
 mod sketch_constraint_solver;
 mod sketch_constraints_persistence;
@@ -48,6 +52,7 @@ mod wave25_solvers_and_drawing_ui;
 mod wave27_kernel_wiring;
 mod wave28_kernel_wiring;
 mod wave29_tnp_and_kinematics;
+mod wave2b_blends_and_sweep_laws;
 mod wave30_partition_and_kinematics;
 mod wave31_tnp_reattach;
 mod wave34_signature_anchors;

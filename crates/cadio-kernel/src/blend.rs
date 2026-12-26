@@ -89,7 +89,11 @@ use corners::{
     solve4, terminal,
 };
 use end_caps::{build_setback_leg_split, build_triangular_setback_cap_face};
-use face_pair::{face_to_face_rolling_ball, pick_relimit_subface, point_distance_to_curve};
+pub use face_pair::BlendIntentReport;
+use face_pair::{
+    face_to_face_rolling_ball_with_report, pick_relimit_subface, point_distance_to_curve,
+    shared_edge_face_pair_with_report,
+};
 use miter::{blend_two_edge_miter_variable, blend_variable_corner_component};
 use overflow::tangent_away;
 pub use overflow::{fillet_edges_with_overflow, propagate_tangent_chain};
@@ -117,7 +121,8 @@ use ribbon::{
 use rims::{rims, split_tangent_seam_faces};
 use rolling_ball::{PartedRibbon, part_ribbon};
 use ruled::{Cutter, Piece, PieceUse, Sink, loop_domain, ruled, wind_outward};
-use setback::{finalize_blend_body, vertex_setback_blend};
+pub use setback::VertexEdgeSetback;
+use setback::{finalize_blend_body, vertex_setback_blend, vertex_setback_blend_per_edge};
 use stitch::rolling_ball_nurbs_blend_law_with_continuity;
 pub use tritangent::fillet_tritangent;
 use variable::{
@@ -279,8 +284,9 @@ pub fn fillet_faces(
 }
 
 /// Face-to-face rolling-ball fillet closure between `face_a` and `face_b` at `radius`.
-/// Delegates shared-edge pairs to [`fillet_edges`]; solves offset-surface intersection for
-/// chamfer/bridge faces and refuses unsupported configurations via `KernelError::unsupported`.
+/// Delegates shared-edge pairs to [`fillet_edges`] with strict intent checks; solves
+/// offset-surface intersection for chamfer/bridge faces and refuses unsupported configurations
+/// via `KernelError::unsupported` without silently shrinking `radius`.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn fillet_face_to_face(
     body: &Body,
@@ -289,6 +295,19 @@ pub fn fillet_face_to_face(
     radius: f64,
     tolerance: Tolerance,
 ) -> Result<EdgeBlendResult, KernelError> {
+    fillet_face_to_face_with_report(body, face_a, face_b, radius, tolerance).map(|(res, _)| res)
+}
+
+/// Face-to-face rolling-ball fillet closure returning both the validated solid and structured
+/// [`BlendIntentReport`] (strict radius bounds, G1 rail tangency, and signed rib contact land).
+#[tracing::instrument(level = "debug", skip_all)]
+pub fn fillet_face_to_face_with_report(
+    body: &Body,
+    face_a: EntityId,
+    face_b: EntityId,
+    radius: f64,
+    tolerance: Tolerance,
+) -> Result<(EdgeBlendResult, BlendIntentReport), KernelError> {
     if body.kind != BodyKind::Solid {
         return Err(refuse(
             "a blend rebuilds the closed boundary of a solid, and this body is not one",
@@ -320,9 +339,9 @@ pub fn fillet_face_to_face(
         .map(|edge| edge.id)
         .collect();
     if !shared.is_empty() {
-        return fillet_edges(body, &shared, radius, tolerance);
+        return shared_edge_face_pair_with_report(body, face_a, face_b, &shared, radius, tolerance);
     }
-    face_to_face_rolling_ball(body, face_a, face_b, radius, tolerance)
+    face_to_face_rolling_ball_with_report(body, face_a, face_b, radius, tolerance)
 }
 
 /// A radius law `r(s)` parameterized by normalized edge parameter `s in [0, 1]`.
@@ -567,8 +586,9 @@ pub fn fillet_edges_variable_with_continuity(
     multi_ribbon_blend_with_continuity(body, &unique_edges, &law, None, continuity, stated)
 }
 
-/// Fillet all `N >= 3` edges converging at `vertex` with `radius`, trimming each ribbon back by
-/// `setback` from `vertex` and closing the `2N`-edge setback loop with `nurbs_ops::fill_n_sided_patch`.
+/// Fillet all `N >= 3` edges converging at `vertex` with uniform `radius` and `setback` (`> radius`),
+/// trimming each ribbon back by `setback` from `vertex` and closing the `2N`-edge setback loop with
+/// G1-continuous biquartic NURBS corner patches across convex, concave, or mixed-valence corners.
 pub fn fillet_vertex_setback(
     body: &Body,
     vertex: EntityId,
@@ -588,6 +608,29 @@ pub fn fillet_vertex_setback(
     }
     let tol = stated(body, tolerance);
     vertex_setback_blend(body, vertex, radius, setback, tol)
+}
+
+/// Fillet all `N >= 3` edges converging at `vertex` with explicit per-edge radii and setbacks
+/// (`setback > radius` for every incident edge), supporting asymmetric setbacks and mixed
+/// convex/concave edge valences with G1 corner continuity.
+pub fn fillet_vertex_setback_per_edge(
+    body: &Body,
+    vertex: EntityId,
+    specs: &[VertexEdgeSetback],
+    tolerance: Tolerance,
+) -> Result<BlendResult, KernelError> {
+    if body.kind != BodyKind::Solid {
+        return Err(refuse(
+            "a blend rebuilds the closed boundary of a solid, and this body is not one",
+        ));
+    }
+    if specs.len() < 3 {
+        return Err(refuse(
+            "a per-edge vertex setback blend requires at least 3 incident edge specifications",
+        ));
+    }
+    let tol = stated(body, tolerance);
+    vertex_setback_blend_per_edge(body, vertex, specs, tol)
 }
 
 /// How a blend behaves when it encounters a keep-edge or overflows a support face.

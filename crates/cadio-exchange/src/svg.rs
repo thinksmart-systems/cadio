@@ -10,6 +10,7 @@
 //! with CSS physical unit scaling (`mm`/`cm`/`m`/`in`/`pt`/`pc`/`px` & `viewBox`)
 //! and Y-down to Y-up coordinate conversion into closed `Profile`s.
 
+mod drawing_polish;
 mod reader;
 mod render;
 mod resolved_sheet;

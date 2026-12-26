@@ -936,3 +936,103 @@ Blind cylindrical pockets via `doc.cut` SHALL succeed uniformly on pristine and 
 - **WHEN** a weldment document declares a single continuous round crossbar coped at both ends against two round upright posts and is evaluated, saved, and reopened
 - **THEN** evaluation succeeds with zero volumetric interference, a single connected structural component, and one continuous cut-list member entry
 - **AND** reopening reproduces identical topology, mass properties, and weld callout associations
+
+### Requirement: Sheet metal features, bend-table observation, and layered flat-pattern DXF export persist and replay deterministically
+
+The Document Program SHALL support `doc.sheet_base_flange`, `doc.sheet_edge_flange`, and `doc.sheet_corner_relief` with deterministic `.cadio` replay and undo/redo, read-only `observe.sheet_metal` bend-table inspection without mutating document revision, and `doc.export_flat_pattern_dxf` emitting 7-bit ASCII DXF R12 (`AC1009`) separated into `OUTER_CUT`, `BEND_UP`, `BEND_DOWN`, `RELIEF_CUT`, and `DIMENSIONS` layers.
+
+#### Scenario: Sheet metal bracket replays identically and answers `observe.sheet_metal` read-only
+
+- **WHEN** a document constructs a `2.0 mm` sheet metal bracket using `doc.sheet_base_flange`, `doc.sheet_edge_flange` (`angle = 90°`, `inside_radius = 3.0 mm`, `k_factor = 0.40`), and `doc.sheet_corner_relief`, saves to `.cadio`, reloads, and calls `observe.sheet_metal`
+- **THEN** the replayed 3D solid matches the live solid's volume, face count, and bend table bit-for-bit, `observe.sheet_metal` reports thickness, K-factor, flat bounding dimensions, unfolded area, and every bend row (`bend_id`, `angle_deg`, `inside_radius_mm`, `k_factor`, `bend_allowance_mm`, `bend_deduction_mm`, `direction`), and document revision remains unchanged after `observe.sheet_metal`
+
+#### Scenario: Flat-pattern DXF R12 export writes distinct bend-up, bend-down, relief, and outer-cut layers
+
+- **WHEN** `doc.export_flat_pattern_dxf` exports a validated Z-bracket containing one upward bend, one downward bend, and corner relief cuts
+- **THEN** the written DXF R12 (`AC1009`) file contains closed outer perimeter entities on layer `OUTER_CUT`, the upward bend centerline on `BEND_UP`, the downward bend centerline on `BEND_DOWN`, and relief cutout contours on `RELIEF_CUT`, with overall flat span matching closed-form bend allowance math within `1e-3 mm`
+
+#### Scenario: Sheet metal observation or DXF export on non-sheet or unflattenable bodies refuses atomically
+
+- **WHEN** `observe.sheet_metal` or `doc.export_flat_pattern_dxf` targets a solid without valid developable sheet metal topology (such as a sphere, forged prism, or self-intersecting bend) or a path outside allowed output directories
+- **THEN** the command returns `CommandError::Refused` naming the entity and reason, leaves document revision intact, and creates no partial DXF file on disk
+
+### Requirement: Associative BOM callout balloons and orthographic break views persist on drawing sheets and export across SVG, PDF, and DXF
+
+`cadio-model::drawing` and drawing commands SHALL persist associative `BomBalloon` annotations and orthographic `BreakViewSpec` intervals on named drawing sheets. Resolved balloons SHALL synchronize item numbers dynamically with `observe.bom`, associative dimensions across breaks SHALL retain true unshortened B-Rep values, and SVG 1.1, Vector PDF 1.4, and DXF R12 exports SHALL render identical balloons, break lines, and dimensions.
+
+#### Scenario: Assembly BOM balloons stay synchronized with `observe.bom` across edits and exports
+
+- **WHEN** an assembly drawing sheet adds associative BOM balloons for three distinct component definitions, exports to SVG, Vector PDF, and DXF, and then adds a fourth component occurrence that shifts canonical BOM ordering
+- **THEN** re-resolving and re-exporting the sheet updates every balloon's item number automatically to match the new `observe.bom` table with zero manual balloon edits, and SVG, PDF, and DXF outputs contain the exact matching item numbers and leader lines
+
+#### Scenario: Orthographic break view persists across `.cadio` save/reload and preserves true dimension text across formats
+
+- **WHEN** a drawing sheet attaches a horizontal `Zigzag` break interval removing the middle `360.0 mm` of a `600.0 mm` beam alongside an associative overall length dimension, saves to `.cadio`, reloads, and exports to SVG, PDF, and DXF
+- **THEN** all three exported formats draw the shortened beam with crisp break-line geometry and display the exact unshortened B-Rep dimension `"600.00"` (never the shortened paper span)
+
+#### Scenario: Invalid break specifications or dangling balloon targets refuse without mutating the sheet
+
+- **WHEN** a command attempts to attach overlapping or out-of-range break intervals, apply a break to an isometric view, or attach a BOM balloon to a nonexistent or deleted occurrence
+- **THEN** the command refuses atomically with `CommandError::Refused` naming the view or occurrence while leaving the drawing sheet and document revision unchanged
+
+### Requirement: Document commands expose simultaneous multi-body Booleans, face-to-face blends, vertex setbacks, and sweep laws with deterministic replay
+
+The Document Program and `cadio-design` lowering SHALL expose simultaneous multi-body `doc.boolean`/`doc.partition` (`N >= 3`), `doc.fillet_face_to_face`, `doc.fillet_vertex_setback`, and structured `twist_law`/`scale_law` fields on `doc.sweep` (preserving backward compatibility for scalar options). Every command SHALL replay byte-identically with `BRepScope` lineage preserved and roll back atomically on refusal.
+
+#### Scenario: Simultaneous N-body Boolean, face-to-face blend, and vertex setback replay identically with preserved lineage
+
+- **WHEN** a `.cadio` document unites three mutually intersecting solids in one `doc.boolean` command, applies `doc.fillet_face_to_face` across two bridged faces, and applies `doc.fillet_vertex_setback` at a 3-edge corner, then saves and reloads
+- **THEN** the replayed document matches the live solid's volume, face count, and `observe.brep_scope` lineage deterministically, and a single undo step reverts each feature cleanly
+
+#### Scenario: `doc.sweep` with structured twist and scale laws round-trips through `.cadio` and DSL lifting
+
+- **WHEN** a document records `doc.sweep` with a `smooth_step` twist law and `piecewise_linear` scale law along a 3D spline spine, saves to `.cadio`, reloads, and runs `lift_document`
+- **THEN** replay produces bit-identical mass properties and `lift_document` emits valid Rust DSL with zero unlifted sweep records
+
+#### Scenario: Kernel refusal on Wave 2B commands rolls back atomically and names the refusal cause
+
+- **WHEN** a caller invokes `doc.boolean` on three pairwise-overlapping bodies with an empty 3-way intersection, `doc.fillet_face_to_face` with an infeasible radius, `doc.fillet_vertex_setback` with an excess setback, or `doc.sweep` with a non-positive scale law
+- **THEN** the session returns `CommandError::Refused` quoting the typed kernel refusal, leaving document revision, geometry, and undo history completely unchanged
+
+### Requirement: Incremental dirty-dependency rebuild cache evaluates only affected definitions while preserving full-replay parity
+
+The evaluation runtime (`session/rebuild_cache.rs`) SHALL track deterministic `! param` -> definition -> occurrence dependencies so localized edits rebuild only affected definitions. Cached rebuilds MUST match clean full replay bit-for-bit on BOM, bounds, and clash results, and MUST fall back safely on invalid cache keys.
+
+#### Scenario: Localized parameter edit rebuilds only affected definitions and preserves exact BOM, bounds, and clash parity
+
+- **WHEN** a multi-definition assembly document containing `>= 15` unique definitions and `>= 500` occurrences updates a single `! param` driving one definition via `doc.set_params`
+- **THEN** `RebuildStats` reports at least a `3.0x` reduction in evaluated definitions compared to a cold build (`evaluated_definitions <= 2` while `cached_definitions >= 13`)
+- **AND** `observe.bom`, world AABB bounds, and interference check results match a cold full-document replay of the same `.cadio` text bit-for-bit
+
+#### Scenario: Corrupted or mismatched cache entries trigger safe deterministic recomputation
+
+- **WHEN** an `EvalKey` entry in the incremental rebuild cache is invalidated by a kernel version change, upstream parameter mutation, or missing upstream dependency key
+- **THEN** the runtime treats the entry as a cache miss, recomputes the affected definition cleanly from the Document Program, and produces identical geometry and `EntityId` assignments without silently reusing stale geometry
+
+### Requirement: Advanced mechanical mates, flexible sub-assemblies, and read-only over-constraint diagnostics persist and observe cleanly
+
+The Document Program SHALL persist `Gear`, `RackAndPinion`, `CamFollower`, `LimitDistance`, and `LimitAngle` mates plus `flexible: bool` sub-assembly declarations (`#[serde(default)]`) in `.cadio` with deterministic replay and undo/redo. Read-only `observe.assembly_constraints` SHALL return `OverConstraintReport` without mutating document revision.
+
+#### Scenario: Coupled gear and limit-contact assembly persists, replays, and answers `observe.assembly_constraints` read-only
+
+- **WHEN** a document defines a coupled gear and bounded-slider mechanism with a `flexible: true` sub-assembly, saves to `.cadio`, reloads, and invokes `observe.assembly_constraints`
+- **THEN** the replayed occurrence placements match the live document within `1e-9`, `observe.assembly_constraints` reports exact remaining DOF, zero conflicts, and active/inactive limit states, and `session.revision()` and undo history remain unchanged
+
+#### Scenario: Legacy `.cadio` assemblies without `flexible` or advanced mate fields replay identically
+
+- **WHEN** an existing Wave 1 or Wave 2 `.cadio` assembly document omitting the `flexible` field and using only prior `MateKind` variants is loaded and replayed
+- **THEN** every sub-assembly defaults to rigid (`flexible == false`) and replays identically to baseline behavior with zero schema deserialization errors
+
+### Requirement: Constrained 3D Sketch commands persist, replay, observe read-only, and bind directly to sweeps and weldments
+
+The Document Program SHALL support `doc.create_sketch_3d`, `sketch3d.add_line`, `sketch3d.add_arc`, `sketch3d.add_spline`, `sketch3d.constrain`, and read-only `observe.sketch_3d` with deterministic `.cadio` replay and undo/redo. Solved `Sketch3D` IDs SHALL bind directly as spines for `doc.sweep`, hollow tubes, and spatial weldments.
+
+#### Scenario: Constrained 3D sketch tube spine replays identically and answers `observe.sketch_3d` read-only
+
+- **WHEN** a document creates a `Sketch3D` via `doc.create_sketch_3d`, adds `Line3D`, `Arc3D`, and `Spline3D` entities via `sketch3d.add_line`, `sketch3d.add_arc`, and `sketch3d.add_spline`, constrains them via `sketch3d.constrain`, sweeps a circular profile along the 3D sketch via `doc.sweep`, saves to `.cadio`, reloads, and calls `observe.sketch_3d`
+- **THEN** the replayed swept solid matches the live solid's volume, area, and topology bit-for-bit, `observe.sketch_3d` reports solved 3D coordinates, entity list, DOF, rank, and constraint status without changing document revision, and undoing the sweep or last constraint restores prior state atomically
+
+#### Scenario: Invalid 3D sketch references, unsolvable constraints, or disconnected sweep spines refuse atomically
+
+- **WHEN** a caller invokes `sketch3d.constrain` with an unknown entity ID or conflicting constraint, or invokes `doc.sweep` against an empty or disconnected `Sketch3D`
+- **THEN** the command returns `CommandError::Refused` naming the sketch or entity ID while leaving document revision and prior valid geometry intact

@@ -368,6 +368,27 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: false,
         },
         ContractSpec {
+            id: "observe.assembly_constraints",
+            seed: WithAssemblyMates,
+            undo: ReadOnly,
+            valid_params: empty,
+            invalid_params: bogus,
+            expect_result_keys: &[
+                "status",
+                "total_dof",
+                "jacobian_rank",
+                "residual",
+                "singular_values_summary",
+                "redundant_mates",
+                "conflicting_mates",
+                "active_limits",
+                "part_dofs",
+                "flexible_occurrences",
+            ],
+            result_check: Some(|r| r["mate_count"] == json!(1)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
             id: "observe.brep_scope",
             seed: ExtrudedBox,
             undo: ReadOnly,
@@ -495,6 +516,52 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             invalid_params: |_| json!({ "axis": "invalid_axis" }),
             expect_result_keys: &["enabled", "axis", "offset", "flip"],
             result_check: Some(|r| r["enabled"] == json!(true)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "view.zebra",
+            seed: ExtrudedBox,
+            undo: NaUiOrStaging,
+            valid_params: |_| {
+                json!({
+                    "enabled": true,
+                    "stripe_count": 16,
+                    "orientation_deg": 15.0,
+                    "axis": "view"
+                })
+            },
+            invalid_params: |_| json!({ "stripe_count": 0 }),
+            expect_result_keys: &["enabled", "stripe_count", "orientation_deg", "axis"],
+            result_check: Some(|r| r["enabled"] == json!(true) && r["stripe_count"] == json!(16)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "view.curvature_comb",
+            seed: BoxAndCylinder,
+            undo: NaUiOrStaging,
+            valid_params: |_| {
+                json!({
+                    "enabled": true,
+                    "metric": "mean",
+                    "scale": 10.0,
+                    "samples": 24
+                })
+            },
+            invalid_params: |_| json!({ "scale": 0.0 }),
+            expect_result_keys: &[
+                "enabled",
+                "metric",
+                "scale",
+                "samples",
+                "iso_curves",
+                "strand_count",
+                "quill_count",
+            ],
+            result_check: Some(|r| {
+                r["enabled"] == json!(true)
+                    && r["metric"] == json!("mean")
+                    && r["non_zero_quill_count"].as_u64().unwrap_or(0) > 0
+            }),
             needs_allow_paths: false,
         },
         ContractSpec {
@@ -930,6 +997,37 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: true,
         },
         ContractSpec {
+            id: "doc.export_flat_pattern_dxf",
+            seed: WithSheetMetal,
+            undo: FileIoOrLifecycle,
+            valid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "path": c.tmp.path("flat_pattern.dxf").display().to_string()
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "id": "missing",
+                    "path": c.tmp.path("bad_flat_pattern.dxf").display().to_string()
+                })
+            },
+            expect_result_keys: &[
+                "id",
+                "path",
+                "flat_width_mm",
+                "flat_height_mm",
+                "bend_count",
+                "relief_count",
+                "layers",
+                "bytes",
+            ],
+            result_check: Some(|r| {
+                r["bend_count"] == json!(1) && r["bytes"].as_u64().unwrap_or(0) > 100
+            }),
+            needs_allow_paths: true,
+        },
+        ContractSpec {
             id: "doc.export_svg",
             seed: ExtrudedBox,
             undo: FileIoOrLifecycle,
@@ -1034,6 +1132,77 @@ pub(super) fn specs() -> Vec<ContractSpec> {
                 r["body"].as_str().is_some_and(|body| !body.is_empty())
                     && r["value_mm"].as_f64().is_some_and(|value| value > 0.0)
                     && r["datums"] == json!(["A"])
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.add_drawing_break",
+            seed: WithDrawingSheet,
+            undo: DocUndo,
+            valid_params: |_| {
+                json!({
+                    "sheet": "sheet1",
+                    "view": "front",
+                    "orientation": "horizontal",
+                    "start_mm": -4.0,
+                    "end_mm": 4.0,
+                    "gap_mm": 2.0,
+                    "style": "zigzag",
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "sheet": "sheet1",
+                    "view": "front",
+                    "orientation": "horizontal",
+                    "start_mm": 4.0,
+                    "end_mm": -4.0,
+                    "gap_mm": 2.0,
+                })
+            },
+            expect_result_keys: &[
+                "sheet",
+                "view",
+                "orientation",
+                "style",
+                "start_mm",
+                "end_mm",
+                "gap_mm",
+                "break_count",
+                "shortened_width_mm",
+                "shortened_height_mm",
+            ],
+            result_check: Some(|r| {
+                r["break_count"] == json!(1)
+                    && r["shortened_width_mm"]
+                        .as_f64()
+                        .is_some_and(|w| (w - 14.0).abs() < 1e-3)
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.add_drawing_balloons",
+            seed: WithDrawingSheet,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "sheet": "sheet1",
+                    "view": "front",
+                    "occurrences": [c.body_id],
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "sheet": "sheet1",
+                    "view": "front",
+                    "occurrences": ["missing_occurrence"],
+                })
+            },
+            expect_result_keys: &["sheet", "view", "balloons"],
+            result_check: Some(|r| {
+                r["balloons"].as_array().is_some_and(|balloons| {
+                    balloons.len() == 1 && balloons[0]["item_number"] == json!(1)
+                })
             }),
             needs_allow_paths: false,
         },

@@ -33,7 +33,9 @@ pub(in crate::shell_nsh) mod joint_gizmo;
 mod pin;
 mod studio_rt;
 mod studio_rt_offload;
+mod surface_diagnostics;
 pub(in crate::shell_nsh) mod tag_input;
+use diagnostics::displayed_scene_with_rt;
 use diagnostics::{
     Diagnostics, FrameBudgetRecorder, MeshLodKey, geometry_caption, patch_tint, software_model,
     source_tint,
@@ -44,6 +46,8 @@ struct Geometry {
     key: u64,
     reference: bool,
     scene: Arc<Vec<Arc<SceneEntity>>>,
+    rt_scene: Arc<gpu::pathtrace_instancing::RtScene>,
+    rt_structure_sig: u64,
     ids: Vec<EntityId>,
     id_strings: Vec<String>,
 }
@@ -72,12 +76,14 @@ struct Snapshot {
     paint_revision: u64,
     epoch: u64,
     rt_scene_rev: u64,
+    rt_material_rev: u64,
     geometry: Arc<Geometry>,
     view: CameraView,
     highlights: Vec<gpu::Highlight>,
     gizmos: Vec<gpu::GizmoPrimitive>,
     ghost_preview: Vec<gpu::GhostPreviewEntry>,
     stress_heatmap: Option<Arc<crate::session::StressHeatmapOverlay>>,
+    surface_diag: surface_diagnostics::SurfaceDiagnosticsSnapshot,
     display: DisplayStyle,
     render_mode: RenderMode,
     material: MaterialPreset,
@@ -113,7 +119,8 @@ impl Snapshot {
             })
             .map(|s| s.geometry.clone())
             .unwrap_or_else(|| {
-                let scene = displayed_scene_shared(wb);
+                let (scene, rt_scene) = displayed_scene_with_rt(wb);
+                let rt_structure_sig = rt_scene.structure_signature();
                 let ids: Vec<EntityId> = scene
                     .iter()
                     .filter(|e| gpu::drawn(e))
@@ -124,6 +131,8 @@ impl Snapshot {
                     key,
                     reference,
                     scene,
+                    rt_scene,
+                    rt_structure_sig,
                     ids,
                     id_strings,
                 })
@@ -250,16 +259,22 @@ impl Snapshot {
         };
         let unit_scale_mm = session.unit().millimetres_per_unit() as f32;
         let render_mode = v.render_mode();
+        let rt_material_changed = old.is_some_and(|s| {
+            s.display != v.display()
+                || s.material != v.material()
+                || s.material_override != material_override
+                || materials_changed
+                || packs_changed
+                || s.dark != dark
+                || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits()
+        });
+        let rt_material_rev = old.map_or(1, |s| {
+            s.rt_material_rev
+                .wrapping_add(u64::from(rt_material_changed))
+        });
         let rt_scene_rev = old.map_or(1, |s| {
             s.rt_scene_rev.wrapping_add(u64::from(
-                !Arc::ptr_eq(&s.geometry, &geometry)
-                    || s.display != v.display()
-                    || s.material != v.material()
-                    || s.material_override != material_override
-                    || materials_changed
-                    || packs_changed
-                    || s.dark != dark
-                    || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits(),
+                !Arc::ptr_eq(&s.geometry, &geometry) || rt_material_changed,
             ))
         });
         let stress_heatmap = v.active_stress_heatmap(session.revision()).cloned();
@@ -271,6 +286,8 @@ impl Snapshot {
                     .as_ref()
                     .map(|h| (h.generation, h.document_revision))
         });
+        let surface_diag = surface_diagnostics::SurfaceDiagnosticsSnapshot::capture(session);
+        let surface_diag_changed = old.is_some_and(|s| surface_diag.changed_since(&s.surface_diag));
         let paint_revision = old.map_or(1, |s| {
             s.paint_revision.wrapping_add(u64::from(
                 s.view != view
@@ -285,6 +302,7 @@ impl Snapshot {
                     || materials_changed
                     || packs_changed
                     || stress_heatmap_changed
+                    || surface_diag_changed
                     || s.unit_scale_mm.to_bits() != unit_scale_mm.to_bits(),
             ))
         });
@@ -298,8 +316,10 @@ impl Snapshot {
             gizmos,
             ghost_preview,
             stress_heatmap,
+            surface_diag,
             epoch,
             rt_scene_rev,
+            rt_material_rev,
             geometry,
             view,
             highlights,
@@ -409,6 +429,7 @@ impl ModelRenderer {
             && !snapshot.display.see_through()
             && snapshot.ghost_preview.is_empty()
             && snapshot.stress_heatmap.is_none()
+            && !snapshot.surface_diag.blocks_studio_rt()
             && (!interacting
                 || self
                     .studio_rt
@@ -525,6 +546,7 @@ impl ModelRenderer {
                 renderer.set_studio_backdrop(snapshot.render_mode == RenderMode::StudioRt);
                 renderer.set_highlights(&snapshot.highlights);
                 renderer.set_stress_heatmap(snapshot.stress_heatmap.as_deref());
+                snapshot.surface_diag.apply(renderer);
                 renderer.set_ghost_preview(&snapshot.ghost_preview, camera, vp);
                 renderer.set_gizmos(&snapshot.gizmos);
                 renderer.encode_display(&cached.mesh, matrix, &target, format, frame.encoder());
@@ -1335,6 +1357,7 @@ pub(super) fn viewport(
     let joint_tag = joint_gizmo::tag_overlay(rt_caption_state.clone(), changed, camera_rev, bounds);
     let direct_tag =
         direct_gizmo::tag_overlay(rt_caption_state.clone(), changed, camera_rev, bounds);
+    let surface_diag_hud = surface_diagnostics::overlay(rt_caption_state.clone(), changed);
     view()
         .flex_1()
         .relative()
@@ -1345,6 +1368,7 @@ pub(super) fn viewport(
         .child(marker)
         .child(joint_tag)
         .child(direct_tag)
+        .child(surface_diag_hud)
         .child(
             view()
                 .absolute()

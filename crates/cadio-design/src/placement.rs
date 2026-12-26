@@ -168,6 +168,7 @@ impl Placement {
             assembly_path: Vec::new(),
             unit: None,
             grounded: false,
+            flexible: false,
         }
     }
 

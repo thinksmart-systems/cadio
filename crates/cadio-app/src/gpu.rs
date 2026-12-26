@@ -20,14 +20,18 @@
 //! look faceted; that is its geometry, and the CPU path drew it the same way.
 
 pub mod bvh;
+mod curvature_comb;
 mod environment;
 mod geometry;
 pub mod ghost_preview;
+pub mod instanced;
 pub mod pathtrace;
 mod pathtrace_gbuffer;
 mod pathtrace_hw;
+pub mod pathtrace_instancing;
 pub mod pathtrace_oidn;
 pub(crate) mod pathtrace_present;
+pub mod pathtrace_restir;
 pub mod pathtrace_svgf;
 pub mod pathtrace_unet;
 pub mod pbr;
@@ -36,13 +40,16 @@ mod pbr_table;
 mod pipeline;
 mod presentation;
 mod render;
+mod sketch3d_overlay;
 mod stress_heatmap;
 mod studio;
 mod transmission;
 mod upload;
+mod zebra;
 
 use crate::session::Capture;
 pub use ghost_preview::{GhostDeltaKind, GhostPreviewEntry};
+pub use instanced::{GpuInstanceRecord, InstancedMemoryReport, InstancedMesh};
 pub use pathtrace::render_studio_rt;
 pub use pbr::{MaterialPreset, PbrPackManifest, PbrTexturePack, load_pbr_pack_from_dir};
 use presentation::{Presentation, SCENE_FORMAT, Targets};
@@ -318,6 +325,9 @@ pub struct Renderer {
     ghost_edges: wgpu::RenderPipeline,
     ghost_preview: wgpu::RenderPipeline,
     stress_heatmap: wgpu::RenderPipeline,
+    curvature_comb: wgpu::RenderPipeline,
+    sketch3d_overlay: wgpu::RenderPipeline,
+    zebra: zebra::ZebraPass,
     edges: wgpu::RenderPipeline,
     highlight_faces: wgpu::RenderPipeline,
     highlight_lines: wgpu::RenderPipeline,
@@ -349,6 +359,8 @@ pub struct Renderer {
     gizmos: std::cell::RefCell<GizmoBuffers>,
     ghost_preview_buf: std::cell::RefCell<ghost_preview::GhostPreviewBuffers>,
     stress_heatmap_buf: std::cell::RefCell<stress_heatmap::StressHeatmapBuffers>,
+    curvature_comb_buf: std::cell::RefCell<curvature_comb::CurvatureCombBuffers>,
+    sketch3d_overlay_buf: std::cell::RefCell<sketch3d_overlay::Sketch3DOverlayBuffers>,
     section_cap_buffer: wgpu::Buffer,
     pick_cache: std::cell::RefCell<Option<PickCache>>,
     pick_readback: std::cell::RefCell<Option<wgpu::Buffer>>,

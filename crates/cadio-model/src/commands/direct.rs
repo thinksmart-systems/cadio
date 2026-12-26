@@ -94,6 +94,60 @@ pub struct FilletTritangentParams {
     pub name: Option<String>,
 }
 
+/// A constant-radius rolling-ball fillet between two faces (`doc.fillet_face_to_face`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FilletFaceToFaceParams {
+    /// Target body or feature identity.
+    pub id: String,
+    /// First support face entity ID or 0-based face index.
+    pub face_a: u64,
+    /// Second support face entity ID or 0-based face index.
+    pub face_b: u64,
+    /// Strict rolling-ball fillet radius (`> 0.0`).
+    #[schemars(title = "Radius", range(min = 0.01, max = 100.0))]
+    pub radius: f64,
+    /// Optional name for the resulting body feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Per-edge radius and setback specification for `doc.fillet_vertex_setback`.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VertexEdgeSetbackParam {
+    /// Incident edge entity ID (`EntityId::value()`) or 0-based edge index.
+    pub edge: u64,
+    /// Rolling-ball fillet radius along this edge (`> 0.0`).
+    pub radius: f64,
+    /// Setback distance from the vertex along this edge (`> radius`).
+    pub setback: f64,
+}
+
+/// A mixed-valence `N >= 3` vertex setback corner blend (`doc.fillet_vertex_setback`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FilletVertexSetbackParams {
+    /// Target body or feature identity.
+    pub id: String,
+    /// Target vertex entity ID (`EntityId::value()`) or 0-based vertex index.
+    pub vertex: u64,
+    /// Uniform fillet radius (`> 0.0`, used when `edge_setbacks` is empty).
+    #[serde(default)]
+    #[schemars(title = "Radius", range(min = 0.0, max = 100.0))]
+    pub radius: f64,
+    /// Uniform setback distance from the vertex (`> radius`, used when `edge_setbacks` is empty).
+    #[serde(default)]
+    #[schemars(title = "Setback", range(min = 0.0, max = 200.0))]
+    pub setback: f64,
+    /// Optional per-edge radii and setbacks (overrides uniform `radius`/`setback` when non-empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edge_setbacks: Vec<VertexEdgeSetbackParam>,
+    /// Optional name for the resulting body feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 /// Selected faces pushed or pulled along their outward surface normals (`doc.offset_faces`).
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]

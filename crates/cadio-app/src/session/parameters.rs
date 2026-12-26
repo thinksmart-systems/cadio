@@ -607,12 +607,20 @@ impl Session {
         let eval_bindings = doc.resolve_bindings().map_err(|err| err.to_string())?;
 
         if doc.program != self.program {
-            if self.try_fast_placement_update(&doc, &eval_params, &eval_bindings, true)? {
+            if self.try_fast_placement_update(&doc, &eval_params, &eval_bindings, true)?
+                || self.try_incremental_document_rebuild(
+                    registry,
+                    &doc,
+                    &eval_params,
+                    &eval_bindings,
+                )?
+            {
                 return Ok(EvaluatedParameters {
                     parameters: eval_params,
                     bindings: eval_bindings,
                 });
             }
+            let started = std::time::Instant::now();
             let mut replayed =
                 program::rebuild(registry, &doc, self).map_err(|err| err.to_string())?;
             replayed.document.parameters = doc.parameters;
@@ -624,6 +632,7 @@ impl Session {
             self.retain_declared_params_into(&mut replayed);
             replayed.program = doc.program;
             self.replace_with(replayed);
+            self.record_full_replay_fallback(started.elapsed().as_secs_f64() * 1000.0);
         } else {
             self.checkpoint();
             self.document.parameters = doc.parameters;

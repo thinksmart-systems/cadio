@@ -9,18 +9,29 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+#[cfg(unix)]
 use std::thread;
 
+#[cfg(unix)]
 use alan_app_sdk::{AlanRuntime, AlanRuntimeConfig, AppEvent, MountAccess};
 use nsh_core::element::{Signal, cleanup, effect, spawn};
+#[cfg(unix)]
 use tokio::sync::mpsc;
 
 use super::state::Workbench;
+use crate::agent::AgentCore;
+#[cfg(any(unix, test))]
 use crate::agent::ap_fs::{CadioApBackend, CadioApFs, serialize_catalog_json};
+#[cfg(unix)]
 use crate::agent::ap_server::{AP_SOCKET_NAME, ApRpc, ApServer, ApServerHandle};
+#[cfg(any(unix, test))]
 use crate::agent::ap_wire::ErrorCode;
+#[cfg(unix)]
+use crate::agent::channel;
+#[cfg(any(unix, test))]
 use crate::agent::journal::Entry;
-use crate::agent::{AgentCore, Request, Response, channel};
+#[cfg(any(unix, test))]
+use crate::agent::{Request, Response};
 
 /// Lifecycle phase of the lightweight `⌘K` Alan command bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,6 +45,7 @@ pub(super) enum AlanBarPhase {
 }
 
 /// Incremental status event streamed from the background `AlanRuntime` worker to the UI thread.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AlanBarUpdate {
     Connected,
@@ -282,24 +294,32 @@ fn truncate(text: &str, max_chars: usize) -> String {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 enum WorkerCommand {
-    Submit { prompt: String, revision: u64 },
+    Submit {
+        prompt: String,
+        revision: u64,
+    },
     Stop,
+    #[cfg(unix)]
     Shutdown,
 }
 
 /// Live `Workbench` backend adapter for the single shared [`CadioApFs`].
+#[cfg(any(unix, test))]
 struct WindowApBackend {
     workbench: Rc<RefCell<Workbench>>,
     core: Rc<RefCell<AgentCore>>,
 }
 
+#[cfg(any(unix, test))]
 impl WindowApBackend {
     fn new(workbench: Rc<RefCell<Workbench>>, core: Rc<RefCell<AgentCore>>) -> Self {
         Self { workbench, core }
     }
 }
 
+#[cfg(any(unix, test))]
 impl CadioApBackend for WindowApBackend {
     fn revision(&self) -> u64 {
         self.workbench.borrow().session().revision()
@@ -378,6 +398,7 @@ impl CadioApBackend for WindowApBackend {
     }
 }
 
+#[cfg(unix)]
 struct AlanWorker {
     /// Fallback per-window socket listener when the shared `cadio.ap.sock` could not be bound.
     /// Dropped BEFORE joining `thread` so in-flight `/mnt/cadio` calls unblock immediately instead
@@ -387,6 +408,22 @@ struct AlanWorker {
     thread: Option<thread::JoinHandle<()>>,
 }
 
+#[cfg(not(unix))]
+struct AlanWorker {
+    cmd_tx: async_channel::Sender<WorkerCommand>,
+}
+
+#[cfg(not(unix))]
+impl AlanWorker {
+    fn spawn(_update_tx: async_channel::Sender<AlanBarUpdate>) -> std::io::Result<Self> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "embedded Alan host runtime is currently available on Unix only; use `cadio agent` or `cadio mcp` on Windows",
+        ))
+    }
+}
+
+#[cfg(unix)]
 impl AlanWorker {
     fn spawn(
         ap_socket: PathBuf,
@@ -502,6 +539,7 @@ impl AlanWorker {
     }
 }
 
+#[cfg(unix)]
 impl Drop for AlanWorker {
     fn drop(&mut self) {
         // Close any owned aP socket listener FIRST so in-flight `/mnt/cadio` RPCs immediately
@@ -515,6 +553,7 @@ impl Drop for AlanWorker {
     }
 }
 
+#[cfg(unix)]
 fn spawn_ap_pump(
     mut rpc_rx: mpsc::Receiver<ApRpc>,
     ap_fs: Rc<RefCell<CadioApFs<WindowApBackend>>>,
@@ -529,6 +568,7 @@ fn spawn_ap_pump(
     });
 }
 
+#[cfg(unix)]
 fn open_fallback_window_ap(
     ap_fs: Rc<RefCell<CadioApFs<WindowApBackend>>>,
     changed: Signal<u64>,
@@ -552,6 +592,9 @@ pub(super) fn mount(
 ) {
     let (update_tx, update_rx) = async_channel::unbounded::<AlanBarUpdate>();
     let worker: Rc<RefCell<Option<AlanWorker>>> = Rc::new(RefCell::new(None));
+    #[cfg(not(unix))]
+    let _ = core;
+    #[cfg(unix)]
     let ap_fs = Rc::new(RefCell::new(CadioApFs::with_backend(WindowApBackend::new(
         workbench.clone(),
         core,
@@ -560,25 +603,29 @@ pub(super) fn mount(
     // Expose the live desktop window at `channel::run_dir()/cadio.ap.sock` (or the test
     // workbench's isolated `agent_directory`) by default so external `alan` and internal `⌘K`
     // can share `/mnt/cadio` concurrently.
+    #[cfg(unix)]
     let shared_listener: Rc<RefCell<Option<ApServerHandle>>> = Rc::new(RefCell::new(None));
-    let ap_dir = workbench
-        .borrow()
-        .agent_directory
-        .clone()
-        .or_else(|| channel::run_dir().ok());
-    if let Some(dir) = ap_dir {
-        match ApServer::spawn_channel_in(&dir) {
-            Ok((handle, rpc_rx)) => {
-                spawn_ap_pump(rpc_rx, ap_fs.clone(), changed);
-                *shared_listener.borrow_mut() = Some(handle);
-            }
-            Err(err) => {
-                tracing::warn!(
-                    target: "cadio::alan_bar",
-                    path = %dir.join(AP_SOCKET_NAME).display(),
-                    %err,
-                    "could not bind discoverable cadio.ap.sock on startup"
-                );
+    #[cfg(unix)]
+    {
+        let ap_dir = workbench
+            .borrow()
+            .agent_directory
+            .clone()
+            .or_else(|| channel::run_dir().ok());
+        if let Some(dir) = ap_dir {
+            match ApServer::spawn_channel_in(&dir) {
+                Ok((handle, rpc_rx)) => {
+                    spawn_ap_pump(rpc_rx, ap_fs.clone(), changed);
+                    *shared_listener.borrow_mut() = Some(handle);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        target: "cadio::alan_bar",
+                        path = %dir.join(AP_SOCKET_NAME).display(),
+                        %err,
+                        "could not bind discoverable cadio.ap.sock on startup"
+                    );
+                }
             }
         }
     }
@@ -597,9 +644,11 @@ pub(super) fn mount(
 
     // CRITICAL shutdown ordering (Finding #4): shut down the shared `aP` listener FIRST so any
     // in-flight `/mnt/cadio` request unblocks immediately before `AlanWorker::drop` joins.
+    #[cfg(unix)]
     let close_shared = shared_listener.clone();
     let close_worker = worker.clone();
     cleanup(move || {
+        #[cfg(unix)]
         close_shared.borrow_mut().take();
         close_worker.borrow_mut().take();
     });
@@ -626,15 +675,20 @@ pub(super) fn mount(
                 *slot = None;
             }
             if slot.is_none() {
-                let target = if let Some(shared) = shared_listener.borrow().as_ref() {
-                    Ok((shared.socket().to_path_buf(), None))
-                } else {
-                    open_fallback_window_ap(ap_fs.clone(), changed)
-                        .map(|(sock, handle)| (sock, Some(handle)))
+                #[cfg(unix)]
+                let spawned = {
+                    let target = if let Some(shared) = shared_listener.borrow().as_ref() {
+                        Ok((shared.socket().to_path_buf(), None))
+                    } else {
+                        open_fallback_window_ap(ap_fs.clone(), changed)
+                            .map(|(sock, handle)| (sock, Some(handle)))
+                    };
+                    target
+                        .and_then(|(sock, owned)| AlanWorker::spawn(sock, owned, update_tx.clone()))
                 };
-                match target
-                    .and_then(|(sock, owned)| AlanWorker::spawn(sock, owned, update_tx.clone()))
-                {
+                #[cfg(not(unix))]
+                let spawned = AlanWorker::spawn(update_tx.clone());
+                match spawned {
                     Ok(w) => *slot = Some(w),
                     Err(err) => {
                         let mut wb = workbench.borrow_mut();
@@ -671,12 +725,14 @@ pub(super) fn mount(
     });
 }
 
+#[cfg(unix)]
 fn bundled_alan_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
     bundled_alan_path_for_exe(&resolved)
 }
 
+#[cfg(any(unix, test))]
 fn bundled_alan_path_for_exe(exe: &Path) -> Option<PathBuf> {
     let macos_dir = exe.parent()?;
     let contents_dir = macos_dir.parent()?;
@@ -861,6 +917,7 @@ mod tests {
         assert_eq!(bar.target_origin, Some(origin_a));
     }
 
+    #[cfg(unix)]
     #[test]
     fn alan_worker_drop_closes_ap_listener_before_joining_thread_and_removes_temp_dir() {
         let dir = Path::new("/tmp").join(format!("cadio-ap-drop-test-{}", std::process::id()));
@@ -902,9 +959,12 @@ mod tests {
         let exe = PathBuf::from("/Applications/Cadio.app/Contents/MacOS/cadio");
         assert_eq!(
             bundled_alan_path_for_exe(&exe),
-            Some(PathBuf::from(
-                "/Applications/Cadio.app/Contents/Resources/bin/alan"
-            ))
+            Some(
+                PathBuf::from("/Applications/Cadio.app/Contents")
+                    .join("Resources")
+                    .join("bin")
+                    .join("alan")
+            )
         );
     }
 }

@@ -3,6 +3,7 @@
 
 mod agent;
 mod assembly;
+mod assembly_constraints;
 mod custom_features;
 mod design;
 mod document;
@@ -17,7 +18,9 @@ mod patch;
 mod primitives;
 mod review;
 mod review_sheet;
+mod sheet_metal;
 mod sketch;
+mod sketch3d;
 mod sketch_edit;
 mod sketch_pointer;
 mod source;
@@ -25,11 +28,13 @@ mod step_export;
 mod tools;
 mod topology;
 mod view;
+mod view_diagnostics;
 mod weldment;
 mod workbench;
 
 pub use agent::*;
 pub use assembly::*;
+pub use assembly_constraints::*;
 pub use custom_features::*;
 pub use design::*;
 pub use document::*;
@@ -46,6 +51,7 @@ pub use sketch::*;
 pub use source::*;
 pub use tools::*;
 pub use view::*;
+pub use view_diagnostics::*;
 pub use weldment::*;
 pub use workbench::*;
 
@@ -61,12 +67,13 @@ pub use cadio_model::commands::{
     ActivateConfigurationParams, BooleanParams, ChamferParams, ConcatenateSurfacesParams,
     CreateBodyParams, CreateProfileParams, DatumAxisParams, DatumPlaneParams, DefeatureParams,
     DeleteFacesParams, DimensionParams, DirectionRef, DraftParams, DragDofParams,
-    ExtrudeToLimitParams, FillNSidedParams, FilletParams, FilletTritangentParams,
-    FilletVariableParams, HealParams, ImportSubassemblyParams, LoftParams, LoftSectionSpec,
-    MirrorParams, MoveFacesParams, OccurrenceParams, OffsetFacesParams, PartitionParams,
-    PatternCircularParams, PatternLinearParams, ProfileArc, ProfileDimension,
-    RemoveConfigurationParams, ReplaceFaceParams, SetConfigurationParams, SweepParams,
-    default_depth, default_height, default_operation, default_width,
+    ExtrudeToLimitParams, FillNSidedParams, FilletFaceToFaceParams, FilletParams,
+    FilletTritangentParams, FilletVariableParams, FilletVertexSetbackParams, HealParams,
+    ImportSubassemblyParams, LoftParams, LoftSectionSpec, MirrorParams, MoveFacesParams,
+    OccurrenceParams, OffsetFacesParams, PartitionParams, PatternCircularParams,
+    PatternLinearParams, ProfileArc, ProfileDimension, RemoveConfigurationParams,
+    ReplaceFaceParams, SetConfigurationParams, SweepParams, default_depth, default_height,
+    default_operation, default_width,
 };
 
 use cadio_viewer::{NamedView, PickFilter, Projection};
@@ -126,6 +133,7 @@ pub fn builtin() -> Vec<Command> {
     drawing::observe(&mut commands);
     modeling::observe_topology(&mut commands);
     view::navigation(&mut commands);
+    view_diagnostics::surface_diagnostics(&mut commands);
     view::selection(&mut commands);
     primitives::pending(&mut commands);
     observe::reports(&mut commands);
@@ -161,9 +169,12 @@ pub fn builtin() -> Vec<Command> {
     tools::begin(&mut commands);
     modeling::booleans(&mut commands);
     assembly::mates(&mut commands);
+    assembly_constraints::register_assembly_constraints(&mut commands);
     modeling::operations(&mut commands);
     custom_features::custom_features(&mut commands);
     weldment::commands(&mut commands);
+    sheet_metal::commands(&mut commands);
+    sketch3d::commands(&mut commands);
     document::history(&mut commands);
     commands
 }

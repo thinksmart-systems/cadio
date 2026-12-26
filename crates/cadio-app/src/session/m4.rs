@@ -20,6 +20,7 @@ use super::{Feature, Placement, Recipe, Session};
 
 pub(super) use sweep_loft::{
     build_extrude_to_limit_standalone, build_loft_standalone, build_sweep_standalone,
+    build_sweep_standalone_with_spine,
 };
 
 /// Resolved non-solid construction datum geometry stored on a [`Feature`].

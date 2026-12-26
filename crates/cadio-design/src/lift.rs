@@ -16,13 +16,14 @@ use cadio_model::commands::{
     BOOLEAN, BlendContinuityMode, BooleanParams, CHAMFER, CREATE_BODY, CREATE_PROFILE, CUT,
     ChamferParams, CreateBodyParams, CreateProfileParams, CutBodiesParams, DATUM_AXIS, DATUM_PLANE,
     DEFEATURE, DELETE_FACES, DIMENSION, DRAFT, DatumAxisParams, DatumPlaneParams, DefeatureMode,
-    DefeatureParams, DeleteFacesParams, DimensionParams, DirectionRef, FILLET, FILLET_VARIABLE,
-    FIT, FilletParams, FilletRadiusLaw, FilletVariableParams, FitParams, HEAL, HealParams, LOFT,
-    LoftParams, MATE, MIRROR, MOVE_FACES, MateParams, MirrorParams, MoveFacesParams, OCCURRENCE,
-    OFFSET_FACES, OccurrenceParams, OffsetFacesParams, PARTITION, PATTERN_CIRCULAR, PATTERN_LINEAR,
-    PartitionKeepMode, PartitionParams, PatternCircularParams, PatternLinearParams, PlaneRef,
-    REPLACE_FACE, ReplaceFaceParams, ReplaceSurface, SHELL, SWEEP, SweepCurve, SweepParams,
-    SweepPath, boolean_word,
+    DefeatureParams, DeleteFacesParams, DimensionParams, DirectionRef, FILLET, FILLET_FACE_TO_FACE,
+    FILLET_VARIABLE, FILLET_VERTEX_SETBACK, FIT, FilletFaceToFaceParams, FilletParams,
+    FilletRadiusLaw, FilletVariableParams, FilletVertexSetbackParams, FitParams, HEAL, HealParams,
+    LOFT, LoftParams, MATE, MIRROR, MOVE_FACES, MateParams, MirrorParams, MoveFacesParams,
+    OCCURRENCE, OFFSET_FACES, OccurrenceParams, OffsetFacesParams, PARTITION, PATTERN_CIRCULAR,
+    PATTERN_LINEAR, PartitionKeepMode, PartitionParams, PatternCircularParams, PatternLinearParams,
+    PlaneRef, REPLACE_FACE, ReplaceFaceParams, ReplaceSurface, SHELL, SWEEP, SweepCurve, SweepLaw,
+    SweepParams, SweepPath, VertexEdgeSetbackParam, boolean_word,
 };
 use cadio_model::{Document, MateKind, Record, Sense, TopologyAnchor};
 
@@ -127,15 +128,25 @@ impl LiftedDesign {
 #[derive(Default)]
 struct UsedImports {
     sketch: bool,
+    sketch3d: bool,
+    axis3d: bool,
+    profile: bool,
+    weldment: bool,
+    joint_kind: bool,
+    weld_callout: bool,
     plane: bool,
     arc_target: bool,
     placement: bool,
     mm: bool,
     assembly: bool,
     mate: bool,
+    cam_profile: bool,
+    cam_segment: bool,
     loft_section: bool,
     sweep_options: bool,
+    sweep_law: bool,
     sweep_curve: bool,
+    vertex_edge_setback_param: bool,
     plane_ref: bool,
     direction_ref: bool,
     explicit_plane: bool,
@@ -227,6 +238,17 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
             .get(part_name)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
+        if sketch3d::is_weldment_group(items) {
+            sketch3d::emit_weldment_fn(
+                &mut body,
+                &mut imports,
+                document,
+                part_name,
+                &fn_name,
+                items,
+            );
+            continue;
+        }
         let chosen_ids = chosen_ids_by_part.remove(part_name).unwrap_or_default();
         let let_names = part_params
             .get(part_name.as_str())
@@ -289,6 +311,15 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     if imports.assembly {
         design_imports.push("Assembly");
     }
+    if imports.axis3d {
+        design_imports.push("Axis3D");
+    }
+    if imports.cam_profile {
+        design_imports.push("CamProfile");
+    }
+    if imports.cam_segment {
+        design_imports.push("CamSegment");
+    }
     if imports.direction_ref {
         design_imports.push("DirectionRef");
     }
@@ -311,14 +342,38 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     if imports.plane_ref {
         design_imports.push("PlaneRef");
     }
+    if imports.profile {
+        design_imports.push("Profile");
+    }
     if imports.sketch {
         design_imports.push("Sketch");
+    }
+    if imports.sketch3d {
+        design_imports.push("Sketch3D");
+        design_imports.push("Sketch3DRef");
+    }
+    if imports.joint_kind {
+        design_imports.push("JointKind");
+    }
+    if imports.weldment {
+        design_imports.push("Weldment");
+    }
+    if imports.weld_callout {
+        design_imports.push("WeldCallout");
+        design_imports.push("WeldKind");
+        design_imports.push("WeldStandard");
     }
     if imports.sweep_curve {
         design_imports.push("SweepCurve");
     }
+    if imports.sweep_law {
+        design_imports.push("SweepLaw");
+    }
     if imports.sweep_options {
         design_imports.push("SweepOptions");
+    }
+    if imports.vertex_edge_setback_param {
+        design_imports.push("VertexEdgeSetbackParam");
     }
     if imports.mate {
         design_imports.push("TopologyAnchor");
@@ -398,6 +453,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     }
 }
 
+mod assembly_advanced;
 mod emit_helpers;
 mod expr;
 mod features;
@@ -408,6 +464,7 @@ mod outline;
 mod pattern;
 mod project;
 mod selectors;
+mod sketch3d;
 
 use emit_helpers::*;
 use expr::*;
@@ -466,13 +523,17 @@ fn emit_part_body(
         }
     }
 
+    let (grouped_sketch3d, consumed_sketch3d) =
+        sketch3d::group_sketch3d_records(part_name, items, chosen_ids);
+
     let mut last_created_id: Option<String> = None;
     let mut known_datums: BTreeSet<String> = BTreeSet::new();
     let mut deferred_unlifted: Vec<(usize, &Record, String, Vec<String>)> = Vec::new();
     let mut emitted = BTreeSet::new();
 
     for &(record_index, record, _) in items {
-        if consumed_constraints.contains(&record_index) {
+        if consumed_constraints.contains(&record_index) || consumed_sketch3d.contains(&record_index)
+        {
             continue;
         }
         let feature_id = chosen_ids
@@ -482,20 +543,33 @@ fn emit_part_body(
         let entity_ids = collect_entity_ids(record);
         let paired = paired_constraints.get(&record_index);
 
-        match emit_part_feature(
-            w,
-            imports,
-            bindings,
-            part_name,
-            record_index,
-            record,
-            feature_id,
-            &entity_ids,
-            paired,
-            last_created_id.as_deref(),
-            &known_datums,
-            &emitted,
-        ) {
+        let emit_result = if record.command == cadio_model::commands::CREATE_SKETCH_3D {
+            sketch3d::emit_sketch3d_feature(
+                w,
+                imports,
+                record_index,
+                record,
+                feature_id,
+                &entity_ids,
+                grouped_sketch3d.get(&record_index),
+            )
+        } else {
+            emit_part_feature(
+                w,
+                imports,
+                bindings,
+                part_name,
+                record_index,
+                record,
+                feature_id,
+                &entity_ids,
+                paired,
+                last_created_id.as_deref(),
+                &known_datums,
+                &emitted,
+            )
+        };
+        match emit_result {
             Ok(created_target) => {
                 if let Some(previous) = record.resolved.get("beside").and_then(|ids| ids.first()) {
                     let local = strip_part_prefix(part_name, previous);

@@ -6,6 +6,7 @@
 //! line is what the source editor reports as the place to change (`crates/cadio-design/src/
 //! source.rs`), because one statement builds one feature per iteration.
 
+mod blend_builders;
 mod build;
 mod builders;
 mod eval;
@@ -40,13 +41,14 @@ use cadio_model::commands::{
     CreateProfileParams, CutBodiesParams, DATUM_AXIS, DATUM_PLANE, DEFEATURE, DELETE_FACES, DRAFT,
     DatumAxisParams, DatumPlaneParams, DefeatureMode, DefeatureParams, DeleteFacesParams,
     DimensionParams, DirectionRef, DraftParams, EXTRUDE_TO_LIMIT, ExtrudeToLimitParams,
-    FILL_N_SIDED, FILLET, FILLET_TRITANGENT, FILLET_VARIABLE, FillNSidedParams, FilletParams,
-    FilletRadiusLaw, FilletTritangentParams, FilletVariableParams, HEAL, HealParams, LOFT,
-    LimitKind, LoftParams, LoftSectionSpec, MIRROR, MOVE_FACES, MirrorParams, MoveFacesParams,
-    NurbsCurveSpec, NurbsSurfaceSpec, OCCURRENCE, OFFSET_FACES, OccurrenceParams,
+    FILL_N_SIDED, FILLET, FILLET_FACE_TO_FACE, FILLET_TRITANGENT, FILLET_VARIABLE,
+    FILLET_VERTEX_SETBACK, FillNSidedParams, FilletFaceToFaceParams, FilletParams, FilletRadiusLaw,
+    FilletTritangentParams, FilletVariableParams, FilletVertexSetbackParams, HEAL, HealParams,
+    LOFT, LimitKind, LoftParams, LoftSectionSpec, MIRROR, MOVE_FACES, MirrorParams,
+    MoveFacesParams, NurbsCurveSpec, NurbsSurfaceSpec, OCCURRENCE, OFFSET_FACES, OccurrenceParams,
     OffsetFacesParams, OverflowMode, PARTITION, PartitionKeepMode, PartitionParams, PlaneRef,
     ProfileArc, REPLACE_FACE, ReplaceFaceParams, SWEEP, ShellParams, SweepParams, SweepPath,
-    SweepSourceRecipe,
+    SweepSourceRecipe, VertexEdgeSetbackParam,
 };
 use cadio_model::{
     Body, CustomFeatureInstance, Document, DocumentId, NurbsCurve, NurbsSurface, Profile, Record,
@@ -327,6 +329,21 @@ impl Part {
     }
 
     #[track_caller]
+    pub(crate) fn push_sketch3d_record(
+        self,
+        id: &str,
+        command: &str,
+        params: Value,
+        target: Option<String>,
+    ) -> Result<Self, FeatureError> {
+        self.push_feature(id, command, params, target)
+    }
+
+    pub(crate) fn resolve_qualified(&self, id: &str) -> String {
+        self.resolve(id)
+    }
+
+    #[track_caller]
     fn push_infallible(
         self,
         id: &str,
@@ -342,6 +359,43 @@ impl Part {
     pub(crate) fn push_command(self, id: &str, command: Command) -> Self {
         self.feature(id, command)
             .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    pub(crate) fn push_raw_feature(
+        mut self,
+        id: &str,
+        command: &str,
+        params: Value,
+        target: Option<String>,
+        at: SourceLocation,
+    ) -> Result<Self, FeatureError> {
+        let identity = FeatureId::new(self.name.clone(), id).map_err(|reason| {
+            FeatureError::Duplicate(Box::new(Duplicate {
+                part: self.name.clone(),
+                feature: id.to_owned(),
+                first: None,
+                second: Some(at.clone()),
+                reason,
+            }))
+        })?;
+        if let Some(first) = self.features.iter().find(|feature| feature.id == identity) {
+            return Err(FeatureError::Duplicate(Box::new(Duplicate {
+                part: self.name.clone(),
+                feature: id.to_owned(),
+                first: Some(first.at.clone()),
+                second: Some(at),
+                reason: String::from("an id is unique within its part"),
+            })));
+        }
+        self.features.push(Feature {
+            id: identity,
+            command: command.to_owned(),
+            params,
+            at,
+            target,
+            beside: None,
+        });
+        Ok(self)
     }
 
     pub(crate) fn has_datum_plane(&self, name: &str) -> bool {

@@ -95,6 +95,8 @@ impl Mounted {
             window: size(px(width), px(height)),
             os: if cfg!(target_os = "macos") {
                 nsh_core::platform::Os::MacOs
+            } else if cfg!(target_os = "windows") {
+                nsh_core::platform::Os::Windows
             } else {
                 nsh_core::platform::Os::Linux
             },
@@ -431,8 +433,14 @@ impl Mounted {
         self.commit();
     }
     pub(crate) fn keyboard_chord(&mut self, chord: &str) -> bool {
+        self.keyboard_chord_with_editing(chord, false)
+    }
+    pub(crate) fn keyboard_chord_editing(&mut self, chord: &str) -> bool {
+        self.keyboard_chord_with_editing(chord, true)
+    }
+    fn keyboard_chord_with_editing(&mut self, chord: &str, editing: bool) -> bool {
         let chord = Keystroke::parse_with(chord, cfg!(target_os = "macos")).unwrap();
-        match self.keys.find(chord, false, false) {
+        match self.keys.find(chord, editing, false) {
             KeyMatch::Fire(id) | KeyMatch::Notify(id) => {
                 self.core.component_event(
                     ROOT_ID,

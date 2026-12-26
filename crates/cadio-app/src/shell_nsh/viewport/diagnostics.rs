@@ -424,6 +424,28 @@ pub(in crate::shell_nsh) fn displayed_scene_shared(wb: &Workbench) -> Arc<Vec<Ar
     Arc::new(scene.into_iter().map(Arc::new).collect())
 }
 
+pub(super) fn displayed_scene_with_rt(
+    wb: &Workbench,
+) -> (
+    Arc<Vec<Arc<SceneEntity>>>,
+    Arc<crate::gpu::pathtrace_instancing::RtScene>,
+) {
+    if wb.review().rollback_preview.is_none()
+        && wb.review().pending.is_none()
+        && wb.source_preview_scene().is_none()
+        && wb.gizmo_preview_scene().is_none()
+        && wb.task_preview_scene().is_none()
+        && wb.sweep_scene().is_none()
+    {
+        return (wb.session().scene_shared(), wb.session().rt_scene_shared());
+    }
+    let shared = displayed_scene_shared(wb);
+    let rt_scene = Arc::new(crate::gpu::pathtrace_instancing::RtScene::from_flat_shared(
+        &shared,
+    ));
+    (shared, rt_scene)
+}
+
 fn displayed_scene_base(wb: &Workbench) -> Cow<'_, [SceneEntity]> {
     if let Some(p) = &wb.review().rollback_preview {
         return Cow::Borrowed(&p.scene);

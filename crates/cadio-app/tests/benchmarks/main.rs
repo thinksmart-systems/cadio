@@ -6,6 +6,8 @@
 
 mod enclosure_edits;
 mod mechanical_benchmarks;
+mod mid_scale_assembly;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 #[path = "../support/native.rs"]
 mod native;
+mod tnp_survival;

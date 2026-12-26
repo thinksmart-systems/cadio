@@ -261,3 +261,267 @@ A cellular Boolean SHALL NOT weld coedges from one operand onto an already-close
 
 - **WHEN** `cut` is invoked on a pristine rectangular plate with a non-cylinder box tool, an outside tool that removes nothing, a tool tangent to a side wall, or a conical tool outside the intersection closure
 - **THEN** the kernel refuses with the documented typed `KernelError::Unsupported` reason without altering existing admission contracts
+
+### Requirement: Single-part linear-elastic stress estimation is deterministic and explicitly scoped as early-warning only
+
+`cadio-kernel` SHALL provide a pure-Rust deterministic linear-elastic static stress estimator (`solve_static_stress`) for a single closed, manifold isotropic solid body with declared fixed faces and loads. Every result SHALL carry an explicit `early_warning_only` disclaimer flag, peak von Mises stress, maximum displacement, and deterministic per-node values. Assemblies, open/non-manifold bodies, and under-constrained boundary conditions (rigid-body modes) SHALL be refused by name.
+
+#### Scenario: Cantilever beam under tip load agrees with closed-form beam theory within mesh tolerance
+
+- **WHEN** a rectangular cantilever beam fixed on one end face is loaded with a downward tip force on the opposite end face
+- **THEN** `solve_static_stress` succeeds deterministically with `early_warning_only == true`, maximum deflection and root bending stress matching analytical beam theory within stated mesh tolerance, and identical outputs across repeated runs
+
+#### Scenario: Unconstrained body or open shell is refused explicitly
+
+- **WHEN** `solve_static_stress` is invoked with no fixed boundary faces or on an open sheet body
+- **THEN** evaluation fails with a named `FeaError` refusal rather than returning NaN or fabricated stresses
+
+### Requirement: Kernel constructs exact helical thread and involute gear B-Rep solids
+
+`cadio-kernel` SHALL construct deterministic B-Rep solids for exact helical threads (`cadio_kernel::thread`, plus schematic cosmetic cylinder mode) and exact involute spur and helical gears (`cadio_kernel::gear`). Generated solids SHALL pass geometric and topological `validate()`, mesh watertightly, obey K0 byte-identical determinism, and refuse degenerate or self-intersecting parameters with typed `KernelError`.
+
+#### Scenario: External helical metric thread matches ISO 68-1 pitch and flank geometry
+
+- **WHEN** `cadio_kernel::thread` builds a right-handed external `M10 × 1.5` helical thread (`nominal_diameter = 10.0 mm`, `pitch = 1.5 mm`, `length = 15.0 mm`, `lead_in_turns = 0.5`, `lead_out_turns = 0.5`)
+- **THEN** the returned `Body` passes `validate()` as a closed manifold solid, meshes watertightly, exhibits axial crest spacing equal to `1.500 ± 1e-4 mm`, major diameter `10.000 ± 1e-3 mm`, and minor diameter matching `d - 2 * (5/8) * (sqrt(3)/2 * P) ≈ 8.3763 mm` within `1e-2 mm`
+- **AND** building the same thread specification twice yields byte-identical vertex, edge, face, and `EntityId` order
+
+#### Scenario: Involute spur and helical gears satisfy exact involute flank and twist mathematics
+
+- **WHEN** `cadio_kernel::gear` builds a spur gear (`m = 2.0 mm`, `z = 20`, `alpha = 20°`, `profile_shift = 0.0`, `backlash = 0.1 mm`, `root_fillet = 0.4 mm`, `face_width = 10.0 mm`, `bore_diameter = 10.0 mm`, `keyway = Some(3.0, 1.4)`) and a helical gear (`helix_angle = 15°`)
+- **THEN** both bodies pass `validate()` as closed manifold solids with watertight meshes, every active tooth flank lies on the exact involute curve `r(phi) = r_b * [cos(phi) + phi*sin(phi), sin(phi) - phi*cos(phi)]` within `1e-3 mm`, pitch-circle circular tooth thickness equals `pi * m / 2 - backlash` within `1e-3 mm`, and the helical gear end-to-end phase twist equals `2 * face_width * tan(15°) / (m * z)` within `1e-4 rad`
+
+#### Scenario: Degenerate thread or gear inputs refuse cleanly without self-intersecting shells
+
+- **WHEN** a caller requests a thread with non-positive pitch or length, thread depth leaving a non-positive core diameter, or a gear with `z < 5`, non-positive module or face width, pressure angle outside `(0°, 45°)`, `|helix_angle| >= 60°`, or a bore/keyway intersecting the root fillet circle
+- **THEN** the kernel refuses with `KernelError::Degenerate` or `KernelError::Unsupported` naming the violated geometric bound rather than emitting an open or self-intersecting shell
+
+### Requirement: Kernel models constant-thickness sheet metal flanges and unfolds exact 2D flat patterns
+
+`cadio-kernel::sheet_metal` SHALL construct constant-thickness planar base flanges, cylindrical edge bend flanges, and corner bend reliefs (`Rectangular`, `Obround`, `Tear`), extract ordered bend tables, and unfold exact 2D flat patterns satisfying `BA = (pi / 180) * |theta| * (R_i + K * t)` and `BD = 2 * (R_i + t) * tan(|theta| / 2) - BA`. Non-developable faces, invalid K-factors, and self-intersecting bends SHALL refuse explicitly.
+
+#### Scenario: 90-degree L-bracket unfolds to exact closed-form K-factor bend allowance
+
+- **WHEN** a `100.0 × 50.0 mm` base flange of thickness `t = 2.0 mm` receives a `90.0°` upward edge flange of outer leg length `40.0 mm` with inside bend radius `R_i = 3.0 mm` and `K = 0.40`
+- **THEN** the folded 3D solid passes `validate()` with closed manifold topology and exact cylindrical inner (`R = 3.0 mm`) and outer (`R = 5.0 mm`) bend walls
+- **AND** unfolding produces a closed 2D outer contour with zero self-intersection whose total unfolded length equals `(100.0 - 5.0) + (pi / 2) * (3.0 + 0.40 * 2.0) + (40.0 - 5.0) = 135.969026... mm` within `1e-4 mm`
+- **AND** the bend table reports `BA = 5.969026... mm`, `BD = 4.030974... mm`, `direction = Up`, and the exact `BEND_UP` centerline coordinates
+
+#### Scenario: Corner relief cuts and multi-direction Z-bend separate bend-up and bend-down layers cleanly
+
+- **WHEN** a sheet metal part combines two adjacent perpendicular `90°` flanges with `Rectangular` (or `Obround`) corner relief cuts and a third opposite-direction `-90°` flange (Z-bend)
+- **THEN** both the folded 3D solid and unfolded 2D flat pattern pass geometric validation with zero flange-to-flange overlap, explicit relief cutouts on the relief contour set, and distinct `BEND_UP` and `BEND_DOWN` centerline entries in deterministic bend-ID order
+
+#### Scenario: Non-developable faces, invalid K-factors, or self-intersecting bends refuse explicitly
+
+- **WHEN** sheet metal construction or unfolding receives a doubly curved non-developable surface (such as a sphere or free-form saddle), a variable-thickness solid, a K-factor outside `(0.0, 1.0]`, a negative inside radius, a bend angle equal to `0°` or `|theta_deg| >= 180°`, or a flange whose folded solid or unfolded flat pattern self-intersects
+- **THEN** `cadio-kernel::sheet_metal` refuses with `KernelError::Unsupported` or `KernelError::Degenerate` naming the exact geometric failure rather than emitting a distorted or overlapping flat pattern
+
+### Requirement: Kernel projects orthographic break views and lays out collision-free associative BOM balloons
+
+`cadio-kernel::hlr` SHALL shorten orthographic projections across declared break intervals (`hlr::break_view`) with `Zigzag` or `SCurve` break lines while keeping associative B-Rep dimensions at their true unshortened values, and SHALL anchor and lay out collision-free associative BOM balloons (`hlr::balloon`) on visible occurrence geometry matching canonical BOM item numbers.
+
+#### Scenario: Orthographic break view shortens a long shaft while preserving true B-Rep length dimension
+
+- **WHEN** an orthographic front HLR projection of a `600.0 mm × Ø20.0 mm` shaft applies a horizontal break interval `[120.0, 480.0]` with `gap_mm = 8.0` and `BreakStyle::Zigzag` (or `BreakStyle::SCurve`)
+- **THEN** the projected view width shrinks from `600.0 mm` to `248.0 mm` within `1e-4 mm`, every clipped shaft silhouette edge terminates cleanly on the pair of generated break-line curves with zero stray segments inside the collapsed gap, and an associative overall linear dimension across the shaft ends retains the exact unshortened B-Rep value `600.00 mm`
+
+#### Scenario: Multi-occurrence assembly places collision-free BOM balloons on visible geometry
+
+- **WHEN** `hlr::balloon` lays out associative BOM balloons for a 6-occurrence mechanical assembly on an orthographic or isometric HLR view
+- **THEN** every balloon displays the exact 1-based item number matching the canonical BOM row for its occurrence's definition, every leader anchor point lies on a visible projected segment/region owned by that occurrence (never an occluded back face), every pair of balloon circles maintains non-overlapping clearance (`center_distance >= r_a + r_b + min_clearance`), and repeated runs produce byte-identical coordinates
+
+#### Scenario: Invalid break intervals or occluded/unknown balloon targets refuse explicitly
+
+- **WHEN** a break specification supplies `start_mm >= end_mm`, overlapping break intervals, a break that removes an entire view span, `gap_mm <= 0.0`, or targets a non-orthographic (`Isometric`, `Detail`, `Auxiliary`) view, OR when a BOM balloon targets an unknown or 100%-occluded occurrence
+- **THEN** the kernel refuses with a typed `KernelError::Degenerate` or `DrawingError` naming the invalid break or unanchorable occurrence rather than guessing an anchor or truncating a dimension
+
+### Requirement: Kernel evaluates exact B-Rep edge and surface curvature combs from analytic and NURBS derivatives
+
+`cadio-kernel::curvature_comb` SHALL sample exact differential curvature along B-Rep edges (via analytic formulas or `evaluate_curve_d2`) and face isoparametric curves strictly via `SurfaceEval::curvature` (Gaussian, mean, and principal curvatures). Comb sampling SHALL NOT finite-difference display meshes and SHALL emit deterministic, finite quill geometry.
+
+#### Scenario: Analytic cylinder, sphere, and plane faces match closed-form Gaussian, mean, and principal curvatures
+
+- **WHEN** `curvature_comb` evaluates a cylindrical face of radius `R = 10.0 mm`, a spherical face of radius `R = 10.0 mm`, and a planar face
+- **THEN** the cylinder reports `K == 0.0`, `|H| == 0.05` (`1 / (2R)`), and principal magnitudes `{0.0, 0.1}` within `1e-9`; the sphere reports `K == 0.01` (`1 / R^2`) and `|H| == 0.1` (`1 / R`) within `1e-9`; and the planar face reports identically zero curvature and zero-length quills
+
+#### Scenario: Free-form NURBS edge and surface combs produce smooth deterministic quills
+
+- **WHEN** `curvature_comb` evaluates a cubic NURBS curve edge and a smooth NURBS loft/fillet face with `samples = 32` and positive `scale`
+- **THEN** every returned sample point and quill endpoint is finite, quills orient along the exact surface/curve normal scaled proportionally to the requested curvature metric, and two consecutive evaluations produce bit-identical output
+
+#### Scenario: Invalid comb parameters or missing entities refuse explicitly without NaN propagation
+
+- **WHEN** a caller requests curvature comb sampling with `samples < 2`, non-positive or non-finite `scale`, or an entity ID absent from the body
+- **THEN** the kernel refuses with `KernelError::Degenerate` naming the invalid parameter or entity, and any isolated parametric singularity (such as a sphere pole) is skipped cleanly without emitting `NaN` or `Inf` quill coordinates
+
+### Requirement: All solid Booleans route exclusively through the unified cellular fuse pipeline with zero fallback assemblers
+
+`cadio-kernel` SHALL complete M3 Boolean consolidation (`#143`) so every solid Boolean routes solely through `cadio_kernel::fuse` with zero fallback assemblers. Obsolete `zone.rs` SHALL be removed, `solid_boolean.rs` and `boolean.rs` SHALL remain thin admission/merge facades over `fuse`, and all closed-form precision, `TopologyJournal` lineage, K0 determinism, and `KernelError::Unsupported` refusal contracts SHALL remain intact.
+
+#### Scenario: Unified Boolean facades deliver identical closed-form precision and lineage through `fuse`
+
+- **WHEN** `boolean::cut_journalled`, `boolean::combine_cylinder`, `solid_boolean::combine_bodies`, and `fuse::general_fuse` are exercised across planar boxes, orthogonal/oblique cylindrical drills, blind pockets, and spherical/conical solids
+- **THEN** every operation routes exclusively through `fuse`, produces validated closed manifold solids matching exact closed-form volumes within `1e-6` relative error, emits complete `TopologyJournal` evolution records, and yields byte-identical `EntityId` sequences on repeated builds
+
+#### Scenario: Obsolete legacy patch assembler modules are removed from `cadio-kernel`
+
+- **WHEN** inspecting `crates/cadio-kernel/src/` after `#143` retirement
+- **THEN** `zone.rs` and `assemble.rs` are absent, and no solid Boolean path outside `fuse/` constructs or welds Boolean solid shells
+
+#### Scenario: Failed cellular operations refuse directly without invoking a second assembler
+
+- **WHEN** a Boolean receives a non-solid operand (`Sheet`/`Wire`), a zero-thickness tangent cut web, an unsupported surface intersection, or a `boolean::cut` plate-drilling violation (such as a non-cylinder box tool on a pristine rectangular plate)
+- **THEN** the kernel immediately returns the documented typed `KernelError::Unsupported` without executing any fallback assembler and leaves all input bodies unmodified
+
+### Requirement: Multi-body cellular Booleans perform simultaneous N-body decomposition without pairwise chaining drift
+
+`fuse::general_fuse_many` (for `N >= 3` mutually intersecting solids) SHALL execute simultaneous N-body cellular decomposition: global BVH face-pair discovery, unified multi-operand SSI and shared triple-vertex imprinting before cell extraction, single-pass N-way cell classification (`Union`, `Intersection`, `Removal`, partition), and composed `TopologyJournal` lineage. Symmetric operations SHALL be geometrically invariant to operand permutation.
+
+#### Scenario: Three mutually intersecting cylinders and three corner-sharing boxes decompose simultaneously
+
+- **WHEN** `general_fuse_many` unites or intersects three mutually intersecting equal cylinders (`R = 10.0 mm`, axes along X, Y, Z forming a tri-axial Steinmetz intersection of exact volume `8 * (2 - sqrt(2)) * 10^3 ≈ 4686.2915 mm³`) or three overlapping boxes sharing a common coincident plane and triple vertex
+- **THEN** simultaneous cellular decomposition builds one shared imprinted complex without pairwise intermediate sliver drift, passes `validate()` as a closed manifold solid, matches the exact closed-form volume within `1e-4` relative error, and produces identical volume across all 6 operand permutations
+
+#### Scenario: Simultaneous multi-tool removal subtracts overlapping cutters in one cellular pass
+
+- **WHEN** `general_fuse_many` applies `BooleanOperation::Removal` with one stock solid and three mutually overlapping cylindrical or prismatic tool solids
+- **THEN** the kernel imprints all three cutters simultaneously, removes their union cleanly in a single cellular selection pass, passes `validate()` with exact analytic volume, and records unified `TopologyJournal` split/delete lineage from stock faces to output faces
+
+#### Scenario: Empty N-body intersection, non-solid operand, or 3-way non-manifold pinch refuses cleanly
+
+- **WHEN** `general_fuse_many` executes `Intersection` on three pairwise-overlapping solids whose 3-way common volume is empty, receives a non-solid (`Sheet`/`Wire`) operand or non-positive tolerance, or encounters a 3-way zero-thickness tangent pinch
+- **THEN** the kernel refuses with typed `KernelError::Unsupported` or `KernelError::Degenerate` naming the empty intersection or degenerate contact rather than emitting an open or multi-use non-manifold shell
+
+### Requirement: NURBS-NURBS surface intersections fit synchronized curves and trim free-form faces into watertight solids
+
+`cadio-kernel::ssi`, `face_split`, and `fuse` SHALL solve regular NURBS–NURBS surface intersections via BVH patch-subdivision seeding, curvature-adaptive bidirectional marching with boundary-constrained termination, synchronized 3D `CurveDef::Nurbs` + paired `PCurve::Nurbs2` fitting (`max_error <= tol(E)`), and UV-space face trimming for both boundary-to-boundary cuts and closed internal hole loops.
+
+#### Scenario: Intersecting free-form NURBS solids trim watertightly across Union, Intersection, and Removal
+
+- **WHEN** two intersecting solids bounded by rational or bicubic `SurfaceDef::Nurbs` faces (including two offset NURBS hemisphere solids forming a two-sphere lens of exact volume `5*pi/12 * R^3` and two intersecting sculpted NURBS wave blocks) are combined via `general_fuse` under `Union`, `Intersection`, and `Removal`
+- **THEN** every NURBS–NURBS intersection branch fits a 3D `CurveDef::Nurbs` synchronized with paired `PCurve::Nurbs2` curves within `tol(E)`, trims both NURBS faces cleanly in UV space with `0` open edges, passes full geometric and topological `validate()`, meshes watertightly, and matches exact or converged quadrature volume within `1e-4` relative error
+
+#### Scenario: Closed NURBS-NURBS intersection forms a validated internal hole loop on a free-form face
+
+- **WHEN** a curved NURBS tool solid passes cleanly through the interior of a sculpted bicubic NURBS slab without touching its outer boundary
+- **THEN** UV trimming inserts a closed `Loop::internal = true` spline boundary with synchronized `PCurve::Nurbs2` onto the NURBS face, producing a closed validated manifold solid with watertight triangulation and accurate volume
+
+#### Scenario: Degenerate NURBS overlap, invalid control net, or unresolvable tangent cusp refuses explicitly
+
+- **WHEN** a NURBS–NURBS intersection receives an invalid or self-intersecting NURBS patch, encounters a singular surface-patch tangent overlap, or exceeds the curve-fitting/tracing precision budget
+- **THEN** the kernel refuses cleanly with `SsiError` / `KernelError::Unsupported` or `KernelError::Degenerate` naming the failure rather than emitting unshared open edges or silently relaxing tolerance
+
+### Requirement: Rolling-ball face-to-face blends span arbitrary analytic and NURBS support pairs with explicit intent separation
+
+`blend::fillet_face_to_face` SHALL roll a ball of radius `R` across arbitrary analytic and `SurfaceDef::Nurbs` support face pairs—with or without a shared sharp edge—solving offset-surface spines, contact rails, and intervening-face overflow trimming into validated closed solids. Consistent with `evaluate-blend-intent`, strict radius compliance and signed contact separation SHALL stay explicit without silently clamping `R`.
+
+#### Scenario: Non-adjacent faces separated by an intervening bridge or chamfer blend cleanly
+
+- **WHEN** `fillet_face_to_face` is invoked with radius `R` on two primary planar or cylindrical faces separated by an intervening chamfer or bridge face whose offset surfaces intersect cleanly over the support domains
+- **THEN** the kernel constructs a rolling-ball blend surface tangent to both support faces along its contact rails (normal deviation within angular tolerance), consumes or trims the intervening bridge face cleanly, passes `validate()`, and matches analytical added/removed volume within `1e-4` relative error
+
+#### Scenario: Analytic-to-NURBS face-to-face blend and rib contact separation preserve G1 tangency
+
+- **WHEN** `fillet_face_to_face` blends a planar or cylindrical support face against an adjacent or bridged `SurfaceDef::Nurbs` face (or rolls along a two-rib section with positive remaining land between adjacent contacts)
+- **THEN** the resulting solid passes `validate()` with G1 normal alignment along both contact rails (`<= 1.0°`), synchronized `PCurve`s, watertight mesh closure, and deterministic signed contact separation measurement
+
+#### Scenario: Infeasible radius, crossed rib contacts, or disjoint offset surfaces refuse explicitly
+
+- **WHEN** `fillet_face_to_face` is requested with a radius `R` larger than a concave support radius, whose offset surfaces fail to intersect over the support face domains, or that causes adjacent rib contacts to cross in strict mode
+- **THEN** the kernel refuses with `KernelError::Unsupported` or `KernelError::Degenerate` naming the geometric obstruction without silently shrinking `R` or returning an open shell
+
+### Requirement: Complex vertex setback blends close N-edge mixed-convexity corners with G1 continuity
+
+`blend::fillet_vertex_setback` SHALL build G1-continuous N-sided corner patches at solid vertices of valence `N >= 3` across uniform or per-edge radii/setbacks and all-convex, all-concave, or mixed convex/concave edge combinations. Incident blend ribbons SHALL terminate at their declared setback distances and stitch watertightly with valid Euler characteristic, synchronized `PCurve`s, and K0 determinism.
+
+#### Scenario: Mixed convex/concave 3-edge saddle vertex and 4-edge apex vertex close with G1 continuity
+
+- **WHEN** `fillet_vertex_setback` is applied at a 3-edge mixed-convexity vertex (2 convex + 1 concave incident edges) and at a 4-edge vertex (`N = 4`) with valid radii and setback distances
+- **THEN** both outputs pass geometric and topological `validate()` as closed manifold solids, every boundary between the N-sided corner patch and adjacent blend ribbons/support faces achieves G1 normal continuity (`<= 1.0°`), setback transitions land at the declared distances within `1e-3 mm`, and repeated runs produce byte-identical topology
+
+#### Scenario: Asymmetric per-edge setback distances produce a deterministic smooth corner patch
+
+- **WHEN** `fillet_vertex_setback` is invoked on a 3-edge box corner with distinct valid per-edge setbacks `(s_1, s_2, s_3)` (`s_i > R`)
+- **THEN** each incident edge ribbon stops at its exact declared `s_i` within `1e-3 mm`, the asymmetric corner patch meets all three ribbons smoothly (`<= 1.0°`), and the solid passes `validate()`
+
+#### Scenario: Excess setback, low-valence vertex, or non-manifold vertex refuses explicitly
+
+- **WHEN** `fillet_vertex_setback` receives a setback distance greater than or equal to any incident edge's length, a non-positive radius or setback, a vertex with fewer than 3 incident edges, or a non-manifold pinched vertex
+- **THEN** the kernel refuses with `KernelError::Unsupported` or `KernelError::Degenerate` naming the vertex and offending edge without emitting a broken shell
+
+### Requirement: 3D RMF sweeps evaluate continuous twist and scale laws along open and closed spines
+
+`loft::sweep_along_curve` (via `SweepLaw` on `SweepOptions`) SHALL modulate 3D rotation-minimizing frames with continuous twist laws `theta(s)` and strictly positive scale laws `sigma(s)` (`Constant`, `Linear`, `SmoothStep`, `PiecewiseLinear`, `CubicSpline`) over normalized arc length `s in [0, 1]`. Swept solids SHALL pass `validate()`, mesh watertightly, and refuse non-positive scales or fold-backs explicitly.
+
+#### Scenario: Open 3D spine with SmoothStep twist and linear taper matches exact station and frustum invariants
+
+- **WHEN** a rounded profile is swept along a straight spine of length `L = 60.0 mm` with `SweepLaw::Linear { start: 1.0, end: 0.5 }` scale and `SweepLaw::SmoothStep { start: 0.0, end: pi/2 }` twist, and along a 3D curved spline spine with the same laws
+- **THEN** both sweeps pass `validate()` as closed manifold solids with watertight meshes, start and end cap orientations match `0.0 rad` and `pi/2 rad` within `1e-4 rad`, end cross-section scales by `0.500 ± 1e-4`, and the straight-spine tapered volume matches the exact frustum closed form `(L / 3) * A_0 * (1 + 0.5 + 0.25)` within `1e-4` relative error
+
+#### Scenario: Closed 3D spine with periodic scale law and integer-turn twist closes seamlessly
+
+- **WHEN** a smooth closed profile is swept along a closed circular or periodic spline spine with a periodic `CubicSpline` scale law (`sigma(0) == sigma(1) > 0`) and an integer-turn twist (`theta(1) - theta(0) = 2 * pi`)
+- **THEN** the sweep closes into a cap-free validated closed manifold solid with zero seam gap and watertight triangulation
+
+#### Scenario: Non-positive scale, closed-spine law mismatch, or curvature fold-back refuses explicitly
+
+- **WHEN** a sweep specifies a scale law reaching `<= 0.0` anywhere on `[0, 1]`, non-finite or non-monotone piecewise knots, a closed spine with `sigma(0) != sigma(1)` or non-integer-turn twist, or a scaled profile radius exceeding local spine radius of curvature
+- **THEN** `sweep_along_curve` refuses with `KernelError::Degenerate` or `KernelError::Unsupported` naming the violated law or self-intersection constraint rather than emitting a folded shell
+
+### Requirement: Quantified TNP survival benchmark gates topological identity rebinding with zero silent jumps
+
+`cadio-kernel::tnp_bench` SHALL evaluate deterministic topological naming persistence across `TopologyJournal`, `CellTracker`, and semantic selectors over at least 25 B-Rep mutation scenarios spanning face splits, coplanar merges, hole insertions, parameter resizes, and boolean cuts. It SHALL report per-family survival rates, MUST enforce `silent_wrong_jumps == 0`, and MUST refuse ambiguous or deleted targets explicitly.
+
+#### Scenario: Positive upstream mutation scenarios achieve quantified TNP survival without silent jumps
+
+- **WHEN** `cadio_kernel::tnp_bench` runs the full suite of `>= 25` deterministic scenarios spanning upstream face splits, coplanar face merges, through/blind hole insertions, parameter resizes, and boolean cuts
+- **THEN** the returned `TnpSurvivalReport` records `silent_wrong_jumps == 0`, overall positive-case survival `>= 90%`, `100%` survival on parameter resizes and non-destructive hole insertions, and bit-identical report counts across two consecutive runs
+
+#### Scenario: Symmetric face splits and full-target deletions refuse explicitly instead of jumping references
+
+- **WHEN** an upstream operation splits a referenced planar face into two geometrically identical equidistant twin faces or completely removes a referenced face via a full-width cut
+- **THEN** `CellTracker` / `BRepScope` returns an explicit ambiguous or unresolved refusal (`RebindMethod::Unresolved`) naming the origin entity rather than silently rebinding to an unintended sibling or neighboring face
+
+### Requirement: Kernel solves coupled multi-loop gear, rack-and-pinion, cam-follower, and limit-contact assemblies with SVD over-constraint diagnostics
+
+`cadio-kernel::kinematics` SHALL solve coupled multi-loop rigid-body assemblies (including `flexible: true` sub-assemblies) combining `Gear`, `RackAndPinion`, `CamFollower`, `LimitDistance`, and `LimitAngle` mates via a pure-Rust damped nonlinear active-set solver. `kinematics::over_constraint` SHALL run pure-Rust Jacobian SVD rank/nullspace analysis returning an `OverConstraintReport` naming conflicting vs. redundant mate IDs and remaining DOF.
+
+#### Scenario: Coupled gear train, rack-and-pinion, and cam-follower converge to closed-form kinematics
+
+- **WHEN** an assembly couples an input revolute shaft (`theta_a = 30.0°`) via a `Gear` mate (`ratio = 2.0`, `reverse = true`), a `RackAndPinion` mate (`pitch_radius = 15.0 mm`), and an eccentric circular `CamFollower` (`eccentricity = 5.0 mm`, `base_radius = 20.0 mm`, `follower_radius = 4.0 mm`) in a multi-loop mechanism
+- **THEN** the coupled solver converges with residual `<= 1e-9`, the driven gear rotates by `-60.0° ± 1e-6°`, the rack translates by `15.0 * (60° in rad) ± 1e-6 mm`, the follower maintains tangent contact distance `4.0 ± 1e-6 mm` to the cam profile, and repeat solves produce bit-identical body poses
+
+#### Scenario: Bounded LimitDistance and LimitAngle mates clamp at stops and release inside the feasible interval
+
+- **WHEN** a sliding actuator constrained by `LimitDistance { min: 10.0, max: 40.0 }` or a hinge constrained by `LimitAngle { min_deg: -45.0, max_deg: 45.0 }` is driven inside `(min, max)` and then driven beyond `max`
+- **THEN** interior poses keep the limit inactive without consuming mechanism DOF, poses driven past `max` clamp deterministically to `40.0 ± 1e-6 mm` or `45.0° ± 1e-6°` with the active limit recorded in `OverConstraintReport`, and reversing drive direction releases the limit smoothly
+
+#### Scenario: Jacobian SVD OverConstraintReport separates redundant mates from conflicting mates and propagates flexible sub-assemblies
+
+- **WHEN** an assembly contains either (a) a consistent redundant parallel mate alongside an already-constrained closed loop, (b) an inconsistent pair of conflicting distance mates (`distance = 20.0 mm` vs. `distance = 25.0 mm`) on the same grounded pair, or (c) a sub-assembly marked `flexible: true` whose internal slider connects to a parent lever
+- **THEN** case (a) reports `ConstraintStatus::OverConstrained` naming the exact redundant mate ID with zero residual, case (b) reports `ConstraintStatus::Inconsistent` naming the minimal conflicting mate IDs and non-zero residual magnitudes, and case (c) solves the parent lever and sub-assembly internal slider simultaneously in one coupled Jacobian
+
+#### Scenario: Invalid gear, rack, cam, or limit parameters refuse upfront with typed diagnostics
+
+- **WHEN** a caller constructs a `Gear` mate with `ratio == 0.0` or non-finite ratio, a `RackAndPinion` mate with `pitch_radius <= 0.0`, a `CamFollower` with `follower_radius < 0.0` or an open/degenerate profile, or a `LimitDistance`/`LimitAngle` with `min > max`
+- **THEN** the kernel refuses upfront with a typed `ConstraintError` or `MateError` naming the mate and invalid parameter rather than solving a singular system
+
+### Requirement: Pure-Rust SketchSystem3 solves constrained 3D sketches and drives sweeps, hollow tubes, and spatial weldments
+
+`cadio-kernel::constraint::sketch3` SHALL solve constrained 3D sketches (`Line3D`, `Arc3D`, `Spline3D` / `CurveDef::Nurbs`) under `Fixed`, `Coincident`, `AlongAxis`, `Distance`, `Parallel`, `Perpendicular`, `Tangent`, `EqualLength`, `OnPlane`, and `Angle` constraints with exact DOF and conflict diagnostics. `sketch3d_wire` SHALL feed solved connected chains directly into 3D sweeps, hollow tubes, and spatial weldments.
+
+#### Scenario: Constrained 3D space-frame and tangent bend-tube centerline solve to exact closed-form coordinates and DOF
+
+- **WHEN** `SketchSystem3` solves a 3D tube centerline combining three orthogonal `Line3D` runs (`AlongAxis` X/Y/Z, `Distance` lengths, `EqualLength`, `Perpendicular`, `OnPlane`), two connecting `Arc3D` bends constrained `Tangent` at shared `Coincident` join points, and a `Spline3D` transition segment constrained `Angle` and `Tangent` to the outlet
+- **THEN** the solver converges with residual `<= 1e-9`, all lengths, angles, tangencies, and plane memberships hold within `1e-6`, collinearity constraints (`AlongAxis`, `Parallel`, `Tangent`) consume exactly 2 Jacobian rows without false over-constraint, and repeat solves are K0 bit-identical
+
+#### Scenario: Solved Sketch3D feeds sweep_along_curve, sweep_hollow_tube, and spatial weldments directly
+
+- **WHEN** a solved connected `Sketch3D` containing `Line3D`, `Arc3D`, and `Spline3D` segments is passed as the spine to `sweep_along_curve`, `sweep_hollow_tube`, and a multi-member spatial weldment frame
+- **THEN** each downstream operation produces a closed manifold solid passing `validate()` with watertight tessellation and exact swept/member length matching the solved 3D sketch curves
+
+#### Scenario: Conflicting 3D constraints, collinear 3-point arcs, or disconnected sweep chains refuse explicitly
+
+- **WHEN** `SketchSystem3` receives mutually inconsistent 3D constraints (such as conflicting `Distance` bounds on a fixed segment), an `Arc3D` defined by three collinear points, or `sketch3d_wire` receives a disconnected or zero-length 3D sketch chain for sweeping
+- **THEN** `SketchSystem3` reports `ConstraintStatus::Inconsistent` naming the exact conflicting constraint indices, and degenerate arcs or disconnected chains refuse with `KernelError::Degenerate` naming the offending entity

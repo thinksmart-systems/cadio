@@ -155,6 +155,18 @@ pub fn drag_assembly_dof_with_grounded(
         return Err(MateSolverError::Mate(MateError::NonFinite));
     }
 
+    if super::coupled::has_coupled_mates(mates) {
+        return super::coupled::drag_coupled_assembly_dof(
+            base_placements,
+            current_placements,
+            mates,
+            target,
+            delta,
+            value,
+            explicit_grounded,
+        );
+    }
+
     let graph = inspect_mate_graph_with_grounded(base_placements, mates, explicit_grounded)?;
     let mut seed = base_placements.clone();
     for (id, placement) in current_placements {

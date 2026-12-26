@@ -1,41 +1,55 @@
-//! Unix domain socket and stdio transports for Cadio's `aP` FileServer (`cadio.ap.sock`).
+//! Cross-platform local IPC and stdio transports for Cadio's `aP` FileServer (`cadio.ap.sock`).
 //!
 //! Speaks raw framed `aP` v1 (`WireRequestFrame` / `WireResponseFrame` newline-delimited
-//! JSON, matching `alan_ap::export_file_server`) over a same-user `0600` Unix socket
-//! inside a `0700` private directory, with zero `unsafe` code in `cadio-app`.
+//! JSON, matching `alan_ap::export_file_server`) over a same-user `0600` Unix socket inside a
+//! `0700` private directory on Unix, or a `127.0.0.1` loopback TCP descriptor on Windows, with
+//! zero `unsafe` code in `cadio-app`.
 //!
-//! Concurrent multi-client serving delegates to `alan_app_sdk::serve_fileserver_unix`,
+//! On Unix, concurrent multi-client serving delegates to `alan_app_sdk::serve_fileserver_unix`,
 //! providing per-connection FID table isolation (`ConnectionScopedFileServer`), fail-closed
 //! kernel peer-UID verification (`LOCAL_PEERCRED` / `SO_PEERCRED`), macOS/Linux `sun_path`
 //! length validation, and `(dev, ino)` inode-verified cleanup.
 
+#[cfg(unix)]
 use std::future::Future;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::pin::Pin;
 use std::sync::Arc;
 use std::thread;
 
+#[cfg(unix)]
 use alan_app_sdk::alan_ap;
+#[cfg(unix)]
 use tokio::sync::{mpsc, oneshot};
 
 use super::ap_fs::{CadioApBackend, CadioApFs};
 use super::ap_wire::{
-    ApRequest, ApResponse, ErrorCode, Fid, FileKind, Offset, OpenMode, Qid, Stat, WireError,
-    WireRequestFrame, WireResponseFrame, read_request_frame, read_response_frame,
-    write_request_frame, write_response_frame,
+    ApRequest, ApResponse, ErrorCode, Fid, OpenMode, Stat, WireError, WireRequestFrame,
+    WireResponseFrame, read_request_frame, read_response_frame, write_request_frame,
+    write_response_frame,
 };
+#[cfg(unix)]
+use super::ap_wire::{FileKind, Offset, Qid};
 use super::channel;
+#[cfg(unix)]
+use super::transport::ensure_private_dir;
+use super::transport::{DirPolicy, LocalListener, LocalStream};
 
-/// Default filename for Cadio's `aP` FileServer socket inside `channel::run_dir()`.
+/// Default filename for Cadio's `aP` FileServer endpoint inside `channel::run_dir()`.
 pub const AP_SOCKET_NAME: &str = "cadio.ap.sock";
 
 /// One `aP` operation forwarded from a concurrent socket connection to the single-owner
 /// [`CadioApFs`] thread (headless CLI worker or NSH UI thread).
+#[cfg(unix)]
 pub struct ApRpc {
     pub request: ApRequest,
     pub reply: oneshot::Sender<Result<ApResponse, ErrorCode>>,
@@ -43,6 +57,7 @@ pub struct ApRpc {
 
 /// Validate that `socket` fits within the platform's `sockaddr_un.sun_path` byte limit
 /// (103 bytes on macOS/BSD, 107 bytes on Linux).
+#[cfg(unix)]
 pub fn validate_socket_path_len(socket: &Path) -> io::Result<()> {
     let byte_len = socket.as_os_str().as_bytes().len();
     #[cfg(target_os = "macos")]
@@ -61,9 +76,10 @@ pub fn validate_socket_path_len(socket: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Validate and prepare `socket` for binding: absolute path resolution, `sun_path` limit,
-/// private `0700` same-UID directory (never mutating an existing non-private directory),
+/// Validate and prepare `socket` for binding on Unix: absolute path resolution, `sun_path`
+/// limit, private `0700` same-UID directory (never mutating an existing non-private directory),
 /// refusal of symlinks/regular files/live sockets, and removal of stale sockets.
+#[cfg(unix)]
 fn prepare_ap_socket_path(socket: &Path) -> io::Result<PathBuf> {
     let abs = if socket.is_absolute() {
         socket.to_path_buf()
@@ -77,7 +93,7 @@ fn prepare_ap_socket_path(socket: &Path) -> io::Result<PathBuf> {
             "aP socket path must have a parent directory",
         )
     })?;
-    ensure_private_dir(dir)?;
+    ensure_private_dir(dir, DirPolicy::RequireExistingPrivate)?;
 
     if let Ok(meta) = std::fs::symlink_metadata(&abs) {
         if meta.file_type().is_symlink() {
@@ -103,6 +119,7 @@ fn prepare_ap_socket_path(socket: &Path) -> io::Result<PathBuf> {
     Ok(abs)
 }
 
+#[cfg(unix)]
 fn unlink_socket_if_identity_matches(socket: &Path, expected_identity: (u64, u64)) {
     if let Ok(meta) = std::fs::symlink_metadata(socket)
         && meta.file_type().is_socket()
@@ -115,6 +132,7 @@ fn unlink_socket_if_identity_matches(socket: &Path, expected_identity: (u64, u64
 /// Running concurrent multi-client `aP` Unix socket server backed by
 /// `alan_app_sdk::serve_fileserver_unix` (per-connection FID isolation, kernel peer-UID
 /// verification, `0600` permissions, and inode-verified unlink).
+#[cfg(unix)]
 pub struct ApServerHandle {
     socket: PathBuf,
     owned_dir: Option<PathBuf>,
@@ -122,6 +140,7 @@ pub struct ApServerHandle {
     thread: Option<thread::JoinHandle<()>>,
 }
 
+#[cfg(unix)]
 impl ApServerHandle {
     /// Absolute path of the bound `cadio.ap.sock` Unix domain socket.
     pub fn socket(&self) -> &Path {
@@ -149,17 +168,19 @@ impl ApServerHandle {
     }
 }
 
+#[cfg(unix)]
 impl Drop for ApServerHandle {
     fn drop(&mut self) {
         self.shutdown();
     }
 }
 
-/// Unix domain socket listener serving a [`CadioApFs`] over framed `aP` v1.
+/// Local IPC listener serving a [`CadioApFs`] over framed `aP` v1.
 pub struct ApServer {
     socket: PathBuf,
+    #[cfg(unix)]
     socket_identity: (u64, u64),
-    listener: UnixListener,
+    listener: LocalListener,
 }
 
 impl ApServer {
@@ -173,16 +194,26 @@ impl ApServer {
         Self::open_at(&dir.join(AP_SOCKET_NAME))
     }
 
-    /// Open an `aP` Unix socket at an explicit path, enforcing private directory, `sun_path`
-    /// length, and `0600` socket permissions without following symlinks.
+    /// Open an `aP` local IPC endpoint at an explicit path, enforcing private directory checks,
+    /// Unix `sun_path` length validation, and refusing symlinks/reparse points or regular files.
     pub fn open_at(socket: &Path) -> io::Result<Self> {
-        let abs = prepare_ap_socket_path(socket)?;
-        let listener = UnixListener::bind(&abs)?;
-        std::fs::set_permissions(&abs, std::fs::Permissions::from_mode(0o600))?;
-        let meta = std::fs::symlink_metadata(&abs)?;
+        let abs = if socket.is_absolute() {
+            socket.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(socket)
+        };
+        #[cfg(unix)]
+        validate_socket_path_len(&abs)?;
+        let listener = LocalListener::bind(&abs, DirPolicy::RequireExistingPrivate, true)?;
+        #[cfg(unix)]
+        let socket_identity = {
+            let meta = std::fs::symlink_metadata(&abs)?;
+            (meta.dev(), meta.ino())
+        };
         Ok(Self {
             socket: abs,
-            socket_identity: (meta.dev(), meta.ino()),
+            #[cfg(unix)]
+            socket_identity,
             listener,
         })
     }
@@ -193,6 +224,7 @@ impl ApServer {
     /// isolated with its own per-connection FID table via `alan_app_sdk::serve_fileserver_unix`.
     /// Requests arrive on the returned [`mpsc::Receiver<ApRpc>`] for deterministic execution on
     /// the owner thread.
+    #[cfg(unix)]
     pub fn spawn_channel(socket: &Path) -> io::Result<(ApServerHandle, mpsc::Receiver<ApRpc>)> {
         let abs = prepare_ap_socket_path(socket)?;
         let (rpc_tx, rpc_rx) = mpsc::channel::<ApRpc>(128);
@@ -255,54 +287,80 @@ impl ApServer {
     }
 
     /// Spawn a concurrent multi-client `aP` Unix socket server at `dir/cadio.ap.sock`.
+    #[cfg(unix)]
     pub fn spawn_channel_in(dir: &Path) -> io::Result<(ApServerHandle, mpsc::Receiver<ApRpc>)> {
         Self::spawn_channel(&dir.join(AP_SOCKET_NAME))
     }
 
-    /// Bind `socket` and concurrently serve `fs` until shutdown or transport error.
+    /// Bind `socket` and serve `fs` until shutdown or transport error.
     pub fn serve_host_at<B: CadioApBackend>(
         socket: &Path,
-        mut fs: CadioApFs<B>,
+        fs: CadioApFs<B>,
         on_ready: impl FnOnce(&Path),
     ) -> io::Result<()> {
-        let (handle, mut rx) = Self::spawn_channel(socket)?;
-        on_ready(handle.socket());
-        while let Some(rpc) = rx.blocking_recv() {
-            let result = fs.handle(rpc.request);
-            let _ = rpc.reply.send(result);
+        #[cfg(unix)]
+        {
+            let mut fs = fs;
+            let (handle, mut rx) = Self::spawn_channel(socket)?;
+            on_ready(handle.socket());
+            while let Some(rpc) = rx.blocking_recv() {
+                let result = fs.handle(rpc.request);
+                let _ = rpc.reply.send(result);
+            }
+            drop(handle);
+            Ok(())
         }
-        drop(handle);
-        Ok(())
+        #[cfg(not(unix))]
+        {
+            let server = Self::open_at(socket)?;
+            on_ready(server.socket());
+            server.serve(fs)
+        }
     }
 
-    /// Path of the bound Unix socket.
+    /// Path of the bound local endpoint.
     pub fn socket(&self) -> &Path {
         &self.socket
     }
 
-    /// Accept one raw Unix stream connection on this `aP` listener.
-    pub fn accept(&self) -> io::Result<UnixStream> {
-        self.listener.accept().map(|(stream, _)| stream)
+    /// Accept one raw local stream connection on this `aP` listener.
+    pub fn accept(&self) -> io::Result<LocalStream> {
+        self.listener.accept()
     }
 
     /// Accept and serve a single client connection until EOF or transport error.
     pub fn serve_one<B: CadioApBackend>(&self, fs: &mut CadioApFs<B>) -> Result<(), WireError> {
-        let (stream, _) = self.listener.accept()?;
+        let stream = self.listener.accept()?;
         let result = serve_stream(stream, fs);
         fs.reset_fids();
         result
     }
 
-    /// Serve `fs` concurrently over `self.socket()` until shutdown.
+    /// Serve `fs` over `self.socket()` until shutdown or listener failure.
     pub fn serve<B: CadioApBackend>(self, fs: CadioApFs<B>) -> io::Result<()> {
-        let socket = self.socket.clone();
-        drop(self);
-        Self::serve_host_at(&socket, fs, |_| {})
+        #[cfg(unix)]
+        {
+            let socket = self.socket.clone();
+            drop(self);
+            Self::serve_host_at(&socket, fs, |_| {})
+        }
+        #[cfg(not(unix))]
+        {
+            let mut fs = fs;
+            loop {
+                let stream = self.listener.accept()?;
+                let _ = serve_stream(stream, &mut fs);
+                fs.reset_fids();
+            }
+        }
     }
 
-    /// Remove the socket file on shutdown only if its `(dev, ino)` still matches what we bound.
+    /// Remove the endpoint file on shutdown (inode-verified on Unix).
     pub fn close(&self) {
+        #[cfg(unix)]
         unlink_socket_if_identity_matches(&self.socket, self.socket_identity);
+        #[cfg(not(unix))]
+        self.listener.close();
     }
 }
 
@@ -313,7 +371,7 @@ impl Drop for ApServer {
 }
 
 fn serve_stream<B: CadioApBackend>(
-    mut stream: UnixStream,
+    mut stream: LocalStream,
     fs: &mut CadioApFs<B>,
 ) -> Result<(), WireError> {
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -336,11 +394,11 @@ pub fn serve_ap_stdio<R: BufRead, W: Write, B: CadioApBackend>(
 }
 
 /// Transparently proxy LF-delimited JSON `aP` v1 frames between `reader`/`writer` (stdio)
-/// and an existing live `cadio.ap.sock` Unix domain socket.
+/// and an existing live `cadio.ap.sock` local IPC endpoint.
 pub fn proxy_ap_stdio<R, W>(
     mut reader: R,
     mut writer: W,
-    mut stream: UnixStream,
+    mut stream: LocalStream,
 ) -> Result<(), WireError>
 where
     R: BufRead,
@@ -404,7 +462,7 @@ where
     })();
 
     if req_result.is_ok() {
-        // Wait for replies to all forwarded requests before half-closing the Unix socket;
+        // Wait for replies to all forwarded requests before half-closing the local IPC stream;
         // `alan_ap::export_file_server` stops servicing the connection as soon as it sees EOF.
         let (lock, cvar) = &*state;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -422,10 +480,12 @@ where
 
 /// Adapter implementing `alan_ap::FileServer` over an [`mpsc::Sender<ApRpc>`] channel with zero
 /// `async-trait` or `unsafe` dependencies.
+#[cfg(unix)]
 struct ChannelApFileServer {
     tx: mpsc::Sender<ApRpc>,
 }
 
+#[cfg(unix)]
 impl ChannelApFileServer {
     fn new(tx: mpsc::Sender<ApRpc>) -> Self {
         Self { tx }
@@ -448,10 +508,12 @@ impl ChannelApFileServer {
     }
 }
 
+#[cfg(unix)]
 fn to_wire_fid(fid: alan_ap::Fid) -> Fid {
     Fid(fid.0)
 }
 
+#[cfg(unix)]
 fn to_wire_open_mode(mode: alan_ap::OpenMode) -> OpenMode {
     match mode {
         alan_ap::OpenMode::Read => OpenMode::Read,
@@ -461,6 +523,7 @@ fn to_wire_open_mode(mode: alan_ap::OpenMode) -> OpenMode {
     }
 }
 
+#[cfg(unix)]
 fn to_wire_file_kind(kind: alan_ap::FileKind) -> FileKind {
     match kind {
         alan_ap::FileKind::Dir => FileKind::Dir,
@@ -470,6 +533,7 @@ fn to_wire_file_kind(kind: alan_ap::FileKind) -> FileKind {
     }
 }
 
+#[cfg(unix)]
 fn to_alan_file_kind(kind: FileKind) -> alan_ap::FileKind {
     match kind {
         FileKind::Dir => alan_ap::FileKind::Dir,
@@ -479,6 +543,7 @@ fn to_alan_file_kind(kind: FileKind) -> alan_ap::FileKind {
     }
 }
 
+#[cfg(unix)]
 fn to_alan_qid(qid: Qid) -> alan_ap::Qid {
     alan_ap::Qid {
         kind: to_alan_file_kind(qid.kind),
@@ -487,6 +552,7 @@ fn to_alan_qid(qid: Qid) -> alan_ap::Qid {
     }
 }
 
+#[cfg(unix)]
 fn to_alan_stat(stat: Stat) -> alan_ap::Stat {
     alan_ap::Stat {
         name: stat.name,
@@ -497,6 +563,7 @@ fn to_alan_stat(stat: Stat) -> alan_ap::Stat {
     }
 }
 
+#[cfg(unix)]
 fn to_alan_error(code: ErrorCode) -> alan_ap::ErrorCode {
     match code {
         ErrorCode::NotFound => alan_ap::ErrorCode::NotFound,
@@ -510,6 +577,7 @@ fn to_alan_error(code: ErrorCode) -> alan_ap::ErrorCode {
     }
 }
 
+#[cfg(unix)]
 impl alan_ap::FileServer for ChannelApFileServer {
     fn walk<'life0, 'life1, 'async_trait>(
         &'life0 self,
@@ -744,79 +812,18 @@ impl alan_ap::FileServer for ChannelApFileServer {
     }
 }
 
-pub(crate) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "aP socket directory must not be a symbolic link",
-                ));
-            }
-            if !meta.is_dir() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "aP socket directory path must be a directory",
-                ));
-            }
-            if meta.mode() & 0o077 != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "existing aP socket directory must have 0700 permissions",
-                ));
-            }
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            std::fs::create_dir_all(dir)?;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        }
-        Err(err) => return Err(err),
-    }
-    let dir_meta = std::fs::symlink_metadata(dir)?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "aP socket directory must be a private directory",
-        ));
-    }
-    if dir_meta.mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "aP socket directory must not be accessible to group or others",
-        ));
-    }
-    // Verify the directory owner matches current effective UID using safe std::fs metadata.
-    let probe = dir.join(format!(".ap-owner-probe.{}", std::process::id()));
-    let _ = std::fs::remove_file(&probe);
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&probe)?;
-    let owner_matches = file.metadata()?.uid() == dir_meta.uid();
-    drop(file);
-    let _ = std::fs::remove_file(&probe);
-    if !owner_matches {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "aP socket directory must be owned by the current user",
-        ));
-    }
-    Ok(())
-}
-
-/// Synchronous `aP` v1 client over a Unix domain socket (used by integration tests and probes).
+/// Synchronous `aP` v1 client over a local IPC stream (used by integration tests and probes).
 pub struct ApClient {
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
+    stream: LocalStream,
+    reader: BufReader<LocalStream>,
     next_tag: u64,
     next_fid: u64,
 }
 
 impl ApClient {
-    /// Connect to an exported `aP` Unix domain socket.
+    /// Connect to an exported `aP` local IPC endpoint.
     pub fn connect(socket: &Path) -> io::Result<Self> {
-        let stream = UnixStream::connect(socket)?;
+        let stream = LocalStream::connect(socket)?;
         let reader = BufReader::new(stream.try_clone()?);
         Ok(Self {
             stream,
@@ -990,10 +997,14 @@ mod tests {
 
     #[test]
     fn open_at_refuses_existing_regular_file_without_deleting_it() {
-        let dir = Path::new("/tmp").join(format!("cadio-ap-regfile-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cadio-ap-regfile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        }
         let existing = dir.join("important.cadio");
         std::fs::write(&existing, b"keep me").expect("write");
 
@@ -1009,9 +1020,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn open_at_refuses_existing_non_private_directory_without_changing_its_mode() {
-        let dir = Path::new("/tmp").join(format!("cadio-ap-shared-dir-{}", std::process::id()));
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("cadio-ap-shared-dir-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -1030,6 +1044,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn open_at_rejects_overlong_unix_socket_path() {
         let overlong = PathBuf::from(format!("/tmp/{}/cadio.ap.sock", "a".repeat(120)));

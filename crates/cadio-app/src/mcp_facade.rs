@@ -11,6 +11,12 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
+#[cfg(not(unix))]
+use crate::mcp_catalog_fallback::{
+    CatalogMcpServer, CatalogServerConfig, CatalogToolMode, CustomToolDefinition,
+    CustomToolHandler, McpContentBlock, McpToolResult,
+};
+#[cfg(unix)]
 use nsh_agent_mcp::{
     CatalogMcpServer, CatalogServerConfig, CatalogToolMode, CustomToolDefinition,
     CustomToolHandler, McpContentBlock, McpToolResult,

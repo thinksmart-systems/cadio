@@ -151,7 +151,10 @@ enum RtBackend {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SceneEpochKey {
-    rt_scene_rev: u64,
+    /// Structural/definition topology signature — stays invariant across placement-only kinematic
+    /// updates so scrubbing `crank_deg` or Motion playback never flashes back to the rasterizer.
+    rt_structure_sig: u64,
+    rt_material_rev: u64,
     section_plane: [u32; 4],
     unit_scale_mm: u32,
     dark: bool,
@@ -160,7 +163,8 @@ struct SceneEpochKey {
 impl SceneEpochKey {
     fn from_snapshot(snapshot: &Snapshot) -> Self {
         Self {
-            rt_scene_rev: snapshot.rt_scene_rev,
+            rt_structure_sig: snapshot.geometry.rt_structure_sig,
+            rt_material_rev: snapshot.rt_material_rev,
             section_plane: snapshot.view.plane.map(f32::to_bits),
             unit_scale_mm: snapshot.unit_scale_mm.to_bits(),
             dark: snapshot.dark,
@@ -201,6 +205,7 @@ pub(super) struct StudioRtViewport {
     scene_epoch: u64,
     presented_scene_epoch: u64,
     last_camera_pose: Option<CameraPoseKey>,
+    last_rt_scene_rev: Option<u64>,
     last_camera_change: Option<Instant>,
     rapid_orbit_active: bool,
     last_explicit_interacting: bool,
@@ -224,6 +229,7 @@ impl StudioRtViewport {
             scene_epoch: 0,
             presented_scene_epoch: 0,
             last_camera_pose: None,
+            last_rt_scene_rev: None,
             last_camera_change: None,
             rapid_orbit_active: false,
             last_explicit_interacting: false,
@@ -276,22 +282,33 @@ impl StudioRtViewport {
             self.scene_epoch_key = Some(key);
             self.rapid_orbit_active = false;
             self.last_camera_change = None;
+            self.last_rt_scene_rev = None;
         }
         self.scene_epoch
     }
 
-    fn update_motion_state(&mut self, camera: &CameraState, explicit_interacting: bool) -> bool {
+    fn update_motion_state(
+        &mut self,
+        camera: &CameraState,
+        rt_scene_rev: u64,
+        explicit_interacting: bool,
+    ) -> bool {
         let pose = CameraPoseKey::from_camera(camera);
         let camera_changed = self.last_camera_pose.is_some_and(|prev| prev != pose);
+        let kinematic_changed = self
+            .last_rt_scene_rev
+            .is_some_and(|prev| prev != rt_scene_rev);
+        let pose_changed = camera_changed || kinematic_changed;
         self.last_camera_pose = Some(pose);
+        self.last_rt_scene_rev = Some(rt_scene_rev);
         if explicit_interacting {
             self.rapid_orbit_active = false;
-            if camera_changed {
+            if pose_changed {
                 self.last_camera_change = Some(Instant::now());
             }
             return true;
         }
-        if camera_changed {
+        if pose_changed {
             let now = Instant::now();
             if self
                 .last_camera_change
@@ -318,6 +335,7 @@ impl StudioRtViewport {
         self.rapid_orbit_active = false;
         self.last_explicit_interacting = false;
         self.last_camera_pose = None;
+        self.last_rt_scene_rev = None;
         self.last_camera_change = None;
         self.active_gen.fetch_add(1, Ordering::AcqRel);
         self.in_flight.store(false, Ordering::SeqCst);
@@ -428,7 +446,8 @@ impl StudioRtViewport {
     ) -> bool {
         let scene_epoch = self.sync_scene_epoch(snapshot);
         let can_orbit = self.supports_interactive_orbit(frame.device(), snapshot);
-        let in_motion = self.update_motion_state(camera, explicit_interacting);
+        let in_motion =
+            self.update_motion_state(camera, snapshot.rt_scene_rev, explicit_interacting);
         let interactive_orbit = can_orbit && in_motion;
         let released_drag = self.last_explicit_interacting && !explicit_interacting;
         self.last_explicit_interacting = explicit_interacting;
@@ -468,7 +487,7 @@ impl StudioRtViewport {
                 generation: 0,
                 scene_epoch,
                 rt_scene_rev: snapshot.rt_scene_rev,
-                scene: Arc::clone(&geometry.scene),
+                rt_scene: Arc::clone(&geometry.rt_scene),
                 camera: *camera,
                 width,
                 height,
@@ -495,7 +514,17 @@ impl StudioRtViewport {
         }
 
         if let Some(ready) = worker.take_ready_for_scene(scene_epoch) {
+            let t_up = trace_rt_enabled().then(Instant::now);
             worker.upload_frame(frame.device(), frame.queue(), &ready);
+            if let Some(t0) = t_up {
+                eprintln!(
+                    "CADIO_RT_TRACE upload {}x{} interactive={} upload={:.2}ms",
+                    ready.width,
+                    ready.height,
+                    ready.interactive,
+                    t0.elapsed().as_secs_f64() * 1000.0
+                );
+            }
             let spp = ready.spp;
             let is_interactive = ready.interactive;
             let ready_gen = ready.generation;
@@ -539,7 +568,8 @@ impl StudioRtViewport {
     ) -> bool {
         let scene_epoch = self.sync_scene_epoch(snapshot);
         let can_orbit = self.supports_interactive_orbit(frame.device(), snapshot);
-        let in_motion = self.update_motion_state(camera, explicit_interacting);
+        let in_motion =
+            self.update_motion_state(camera, snapshot.rt_scene_rev, explicit_interacting);
         let interactive_orbit = can_orbit && in_motion;
         let released_drag = self.last_explicit_interacting && !explicit_interacting;
         self.last_explicit_interacting = explicit_interacting;
@@ -596,8 +626,8 @@ impl StudioRtViewport {
                 render_mode: RenderMode::StudioRt,
                 spp: MAX_PROGRESSIVE_RT_SPP,
             };
-            tracer.update_scene_shared(
-                &geometry.scene,
+            let _ = tracer.update_scene_instanced(
+                Arc::clone(&geometry.rt_scene),
                 camera,
                 rt_vp,
                 &full_style,

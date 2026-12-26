@@ -506,9 +506,8 @@ impl BRepScope {
         let raw_id = origin_id.value();
         let has_prior_seed = scope.prior_signatures.contains_key(&raw_id);
         let tracker_eq = scope.tracker.equivalent_cells(origin_id);
-        let explicitly_deleted = (scope.deleted_cells.contains(&raw_id)
-            || (scope.step_count > 0 && tracker_eq.is_empty()))
-            && !has_prior_seed;
+        let explicitly_deleted = scope.deleted_cells.contains(&raw_id)
+            || (scope.step_count > 0 && tracker_eq.is_empty() && !has_prior_seed);
 
         if explicitly_deleted {
             return (Vec::new(), RebindMethod::Unresolved);

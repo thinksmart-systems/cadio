@@ -487,6 +487,7 @@ fn formal_sheet_resolves_orthographic_detail_and_auxiliary_views() {
             DrawingViewSpec::Orthographic {
                 view: StandardView::Front,
                 placement: Placement::new([20.0, 20.0], 1.0),
+                breaks: Vec::new(),
             },
         )
         .with_view(
@@ -494,6 +495,7 @@ fn formal_sheet_resolves_orthographic_detail_and_auxiliary_views() {
             DrawingViewSpec::Orthographic {
                 view: StandardView::Top,
                 placement: Placement::new([20.0, 90.0], 1.0),
+                breaks: Vec::new(),
             },
         )
         .with_view(
@@ -648,6 +650,7 @@ fn laid_out_sheet_keeps_views_from_overlapping() {
             DrawingViewSpec::Orthographic {
                 view: StandardView::Front,
                 placement: Placement::default(),
+                breaks: Vec::new(),
             },
         )
         .with_view(
@@ -655,6 +658,7 @@ fn laid_out_sheet_keeps_views_from_overlapping() {
             DrawingViewSpec::Orthographic {
                 view: StandardView::Top,
                 placement: Placement::default(),
+                breaks: Vec::new(),
             },
         )
         .with_view(
@@ -662,6 +666,7 @@ fn laid_out_sheet_keeps_views_from_overlapping() {
             DrawingViewSpec::Orthographic {
                 view: StandardView::Right,
                 placement: Placement::default(),
+                breaks: Vec::new(),
             },
         )
         .with_view(
@@ -752,6 +757,7 @@ fn section_and_auxiliary_views_share_one_resolved_sheet() {
             DrawingViewSpec::Orthographic {
                 view: StandardView::Front,
                 placement: Placement::new([20.0, 20.0], 1.0),
+                breaks: Vec::new(),
             },
         )
         .with_view(
@@ -832,6 +838,7 @@ fn sheet_resolution_rejects_a_diameter_on_a_straight_edge() {
             DrawingViewSpec::Orthographic {
                 view: StandardView::Top,
                 placement: Placement::new([0.0, 0.0], 1.0),
+                breaks: Vec::new(),
             },
         )
         .with_annotations("top", [diameter]);

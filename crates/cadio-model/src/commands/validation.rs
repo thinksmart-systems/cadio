@@ -185,6 +185,12 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
         FILLET_TRITANGENT => Command::FilletTritangent(
             serde_json::from_value(params.clone()).map_err(|error| error.to_string())?,
         ),
+        FILLET_FACE_TO_FACE => Command::FilletFaceToFace(
+            serde_json::from_value(params.clone()).map_err(|error| error.to_string())?,
+        ),
+        FILLET_VERTEX_SETBACK => Command::FilletVertexSetback(
+            serde_json::from_value(params.clone()).map_err(|error| error.to_string())?,
+        ),
         CONCATENATE_SURFACES => Command::ConcatenateSurfaces(
             serde_json::from_value(params.clone()).map_err(|error| error.to_string())?,
         ),
@@ -217,6 +223,46 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
             let callout: crate::WeldCallout =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
             return validate_weld_callout(&callout);
+        }
+        SHEET_BASE_FLANGE => {
+            let base: SheetBaseFlangeParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return base.validate();
+        }
+        SHEET_EDGE_FLANGE => {
+            let edge: SheetEdgeFlangeParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return edge.validate();
+        }
+        SHEET_CORNER_RELIEF => {
+            let relief: SheetCornerReliefParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return relief.validate();
+        }
+        CREATE_SKETCH_3D => {
+            let sk: CreateSketch3DParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return sk.validate();
+        }
+        SKETCH3D_ADD_LINE => {
+            let line: Sketch3DAddLineParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return line.validate();
+        }
+        SKETCH3D_ADD_ARC => {
+            let arc: Sketch3DAddArcParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return arc.validate();
+        }
+        SKETCH3D_ADD_SPLINE => {
+            let spline: Sketch3DAddSplineParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return spline.validate();
+        }
+        SKETCH3D_CONSTRAIN => {
+            let c: Sketch3DConstrainParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return c.validate();
         }
         SHELL => {
             let shell: ShellParams =
@@ -772,8 +818,13 @@ pub(super) fn validate_sweep(params: &SweepParams) -> Result<(), String> {
             "a sweep names the profile or outline it carries, and this one names none".to_owned(),
         );
     }
-    if params.path.is_none() && params.spine.is_none() {
-        return Err("a sweep needs a `path` or `spine` curve".to_owned());
+    if params.path.is_none() && params.spine.is_none() && params.spine_sketch_3d.is_none() {
+        return Err("a sweep needs a `path`, `spine`, or `spine_sketch_3d`".to_owned());
+    }
+    if let Some(sk_id) = params.spine_sketch_3d.as_deref()
+        && sk_id.trim().is_empty()
+    {
+        return Err("sweep `spine_sketch_3d` reference must not be empty".to_owned());
     }
     if let Some(path) = &params.path {
         match path {
@@ -823,6 +874,38 @@ pub(super) fn validate_sweep(params: &SweepParams) -> Result<(), String> {
             "`end_scale` is {}; end scale must be finite and positive",
             params.end_scale
         ));
+    }
+    if let Some(law) = &params.twist_law {
+        law.validate("sweep `twist_law`")?;
+    }
+    if let Some(law) = &params.scale_law {
+        let closed_spine = params
+            .spine
+            .as_deref()
+            .or(match &params.path {
+                Some(SweepPath::Curve(c)) => Some(c.as_ref()),
+                _ => None,
+            })
+            .is_some_and(|curve| match curve {
+                SweepCurve::Circle { span, .. } | SweepCurve::Ellipse { span, .. } => {
+                    span.abs() >= std::f64::consts::TAU - 1e-5
+                }
+                SweepCurve::Nurbs { control, .. } => {
+                    control.len() >= 2
+                        && Point3::new(control[0][0], control[0][1], control[0][2]).distance(
+                            Point3::new(
+                                control[control.len() - 1][0],
+                                control[control.len() - 1][1],
+                                control[control.len() - 1][2],
+                            ),
+                        ) <= 1e-5
+                }
+                SweepCurve::Line { .. } => false,
+            });
+        let periodic = closed_spine
+            && matches!(law, SweepLaw::CubicSpline { knots }
+                if knots.len() >= 2 && (knots[0].1 - knots[knots.len() - 1].1).abs() <= 1e-6);
+        law.validate_positive("sweep `scale_law`", periodic)?;
     }
     if let Some(inner_radius) = params.inner_radius
         && (!inner_radius.is_finite() || inner_radius <= 0.0)
@@ -1095,6 +1178,72 @@ pub(super) fn validate_fillet_tritangent(params: &FilletTritangentParams) -> Res
         );
     }
     validate_optional_name("fillet_tritangent", params.name.as_deref())
+}
+
+pub(super) fn validate_fillet_face_to_face(params: &FilletFaceToFaceParams) -> Result<(), String> {
+    validate_target_id("fillet_face_to_face", &params.id)?;
+    if params.face_a == params.face_b {
+        return Err(
+            "fillet_face_to_face requires two distinct faces (`face_a` and `face_b`)".to_owned(),
+        );
+    }
+    if !params.radius.is_finite() || params.radius <= 0.0 || params.radius > 100.0 {
+        return Err(format!(
+            "`radius` is {}; fillet_face_to_face radius must be finite and in (0, 100]",
+            params.radius
+        ));
+    }
+    validate_optional_name("fillet_face_to_face", params.name.as_deref())
+}
+
+pub(super) fn validate_fillet_vertex_setback(
+    params: &FilletVertexSetbackParams,
+) -> Result<(), String> {
+    validate_target_id("fillet_vertex_setback", &params.id)?;
+    if params.edge_setbacks.is_empty() {
+        if !params.radius.is_finite() || params.radius <= 0.0 || params.radius > 100.0 {
+            return Err(format!(
+                "`radius` is {}; fillet_vertex_setback radius must be finite and in (0, 100]",
+                params.radius
+            ));
+        }
+        if !params.setback.is_finite() || params.setback <= params.radius || params.setback > 200.0
+        {
+            return Err(format!(
+                "`setback` is {}; fillet_vertex_setback setback must be finite, strictly greater than radius ({}), and <= 200",
+                params.setback, params.radius
+            ));
+        }
+    } else {
+        if params.edge_setbacks.len() < 3 {
+            return Err(
+                "fillet_vertex_setback `edge_setbacks` requires at least 3 incident edges"
+                    .to_owned(),
+            );
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for spec in &params.edge_setbacks {
+            if !seen.insert(spec.edge) {
+                return Err(format!(
+                    "duplicate edge {} in fillet_vertex_setback `edge_setbacks`",
+                    spec.edge
+                ));
+            }
+            if !spec.radius.is_finite() || spec.radius <= 0.0 || spec.radius > 100.0 {
+                return Err(format!(
+                    "edge {} `radius` is {}; must be finite and in (0, 100]",
+                    spec.edge, spec.radius
+                ));
+            }
+            if !spec.setback.is_finite() || spec.setback <= spec.radius || spec.setback > 200.0 {
+                return Err(format!(
+                    "edge {} `setback` is {}; must be finite, strictly greater than radius ({}), and <= 200",
+                    spec.edge, spec.setback, spec.radius
+                ));
+            }
+        }
+    }
+    validate_optional_name("fillet_vertex_setback", params.name.as_deref())
 }
 
 pub(super) fn validate_concatenate_surfaces(

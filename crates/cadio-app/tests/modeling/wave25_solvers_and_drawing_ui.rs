@@ -425,6 +425,7 @@ fn wave25_import_subassembly_cadio_step_policy_and_scoped_allowlist() {
         "doc.export_3mf",
         "doc.export_drawing_sheet",
         "doc.export_dxf",
+        "doc.export_flat_pattern_dxf",
         "doc.export_gltf",
         "doc.export_pdf",
         "doc.export_step",

@@ -2265,3 +2265,101 @@ The desktop shell SHALL provide a `Share` popover dedicated to visual showcase o
 
 - **WHEN** a user generates a 360-degree `crank_deg` section-cutaway GIF from the `Share` popover
 - **THEN** a valid GIF89a file is written to the chosen path while the live document revision, active `crank_deg` value, and undo history remain unchanged after rendering completes
+
+### Requirement: Viewport pin annotations bind user comments to persistent topology and source locations
+
+The desktop shell SHALL provide a Pin annotation action that resolves a 3D viewport pick via the GPU ID buffer to a persistent `(entity_id, face_id)` pair, joins it with the owning feature's `SourceLocation` when authored in a Rust design source, and delivers a structured annotation payload to the active Agent channel. Clicking empty viewport background SHALL NOT fabricate a topology target and SHALL report an explicit miss.
+
+#### Scenario: Pinning a face on an assembly occurrence resolves topology and source line
+
+- **WHEN** a user activates Pin mode and clicks a face on an occurrence in a 477-body assembly authored in Rust DSL
+- **THEN** the GPU ID buffer resolves the exact `(entity_id, face_id)` without running CPU full-scene projection, attaches the owning `.rs` file and line number, and populates the Agent request with the user's comment
+
+#### Scenario: Pinning empty background is refused cleanly
+
+- **WHEN** a user clicks empty background space in Pin mode
+- **THEN** no annotation payload is dispatched to the Agent and the shell reports that no geometry was hit
+
+### Requirement: Ranged design parameters render as live bidirectional sliders
+
+Any numeric parameter declared with `#[param(range = lo..hi)]` SHALL surface as an interactive slider in the desktop shell bounded to `[lo, hi]`. Dragging the slider SHALL update the 3D viewport through the zero-rebuild fast path without pushing intermediate undo checkpoints or rebuilding the sidebar tree; releasing the slider SHALL commit a single undo step and write back the updated literal to the owning `.rs` source when AST ownership permits.
+
+#### Scenario: Dragging and releasing a ranged parameter updates geometry and writes back source
+
+- **WHEN** a user drags `#[param(range = 0.0..360.0)] const crank_deg: f64 = 0.0;` to `90.0` and releases the slider
+- **THEN** the viewport updates smoothly via the placement/kinematic fast path during drag, exactly one undo step is recorded on release, and the `.rs` declaration is rewritten in place to `90.0`
+
+#### Scenario: Formula-locked parameter refuses silent source overwrite
+
+- **WHEN** a parameter or binding is classified as `FormulaLocked` or `LoopLocked`
+- **THEN** the slider indicates read-only / non-rewritable provenance and SHALL NOT corrupt hand-authored control flow in the `.rs` file
+
+### Requirement: Driven kinematic joints can be dragged directly in the 3D viewport
+
+The desktop shell SHALL allow users to drag a driven `Revolute` or `Slider` joint handle directly in the 3D viewport. Dragging SHALL project pointer motion onto the joint's active degree of freedom, update the closed-loop mechanism through the zero-rebuild motion fast path without stalling input events, and commit a single undo step on mouse release.
+
+#### Scenario: Dragging a crank revolute handle drives the closed-loop pistons smoothly
+
+- **WHEN** a user grabs the `crank_drive` revolute handle in the 3D viewport and drags across 90 degrees before releasing
+- **THEN** the crankshaft, master rod, link rods, and pistons update continuously via `try_set_motion_parameter` and `viewport_event`, and releasing the mouse commits exactly one undo checkpoint
+
+### Requirement: Interactive 2D drawing workbench displays synchronized BOM balloons and orthographic break views
+
+The native 2D drawing workbench (`cadio-app`) SHALL render resolved drawing sheets containing associative BOM callout balloons and orthographic Break Views using the same kernel-resolved projection as SVG, PDF, and DXF exports. Upstream parameter or assembly edits SHALL refresh balloon item numbers, leader anchors, break-line strokes, and true unshortened dimension text automatically.
+
+#### Scenario: Interactive 2D drawing view updates break-view dimensions and BOM balloons live after a model edit
+
+- **WHEN** a user opens an assembly drawing sheet containing associative BOM balloons and a broken shaft orthographic view in the 2D drawing workbench and then increases the shaft length parameter from `600.0 mm` to `750.0 mm`
+- **THEN** the rendered 2D drawing displays the numbered BOM balloons, `Zigzag`/`SCurve` break boundaries, and the updated true unshortened B-Rep length `"750.00"` matching the exported SVG sheet
+
+#### Scenario: Stale BOM balloon association surfaces an explicit refusal diagnostic in the drawing workbench
+
+- **WHEN** an occurrence targeted by a persisted BOM balloon is removed from the document while the drawing sheet is open
+- **THEN** the drawing workbench displays a clear refusal banner naming the missing occurrence rather than rendering a stale or misnumbered balloon
+
+### Requirement: Viewport provides real-time wgpu Zebra reflection-stripe and Curvature Comb surface quality diagnostics
+
+The desktop viewport and command surface (`view.zebra`, `view.curvature_comb`) SHALL provide display-only real-time `wgpu` Zebra reflection-stripe shading (adjustable stripe count, orientation, and view/world axis) and exact `SurfaceEval`-backed 3D Curvature Comb overlays (Gaussian, mean, principal, or edge curvature). Toggling or tuning either mode SHALL NOT mutate document revision or undo history, and comb buffers SHALL invalidate automatically on revision changes.
+
+#### Scenario: Enabling Zebra reflection stripes shades curved surfaces with adjustable reflection bands and zero revision change
+
+- **WHEN** a caller invokes `view.zebra` with `enabled: true`, `stripe_count: 16`, `orientation_deg: 0.0`, and `axis: "view"` on a filleted solid in the `wgpu` viewport
+- **THEN** the rendered GPU frame displays alternating light/dark reflection stripes across the curved fillet and cylinder surfaces (verifiable by multiple luminance polarity crossings across the curved wall), changing `stripe_count` or `orientation_deg` updates the rendered bands on the next frame, and `session.revision()` and the undo stack remain unchanged
+
+#### Scenario: Enabling Curvature Comb renders exact SurfaceEval quills and refreshes when geometry changes
+
+- **WHEN** a caller invokes `view.curvature_comb` with `enabled: true`, `metric: "mean"`, `scale: 10.0`, and `samples: 24` on a document containing a cylindrical face and a planar face
+- **THEN** the GPU overlay uploads non-zero comb line vertices on the cylindrical face whose quill lengths match `|1 / (2R)| * scale` while emitting zero-length quills on the planar face, `session.revision()` remains unchanged, and editing the cylinder radius invalidates and updates the uploaded comb vertices automatically
+
+#### Scenario: Out-of-range Zebra or Curvature Comb parameters refuse cleanly without mutating viewport or document state
+
+- **WHEN** a caller invokes `view.zebra` with `stripe_count: 0`, `stripe_count: 256`, or non-finite `orientation_deg`, OR invokes `view.curvature_comb` with `scale <= 0.0`, `samples < 2`, an unknown metric name, or a nonexistent entity ID
+- **THEN** the command returns `CommandError::Refused` naming the offending parameter while preserving the previous viewport diagnostic settings and document revision
+
+### Requirement: Viewport renders assemblies via shared DefinitionId GPU instancing, screen-size LOD tiers, and virtualized assembly tree state
+
+`cadio-viewer::instancing` and `cadio-app/src/gpu/instanced.rs` SHALL share one local-space mesh per `(DefinitionId, LodTier)` across repeated occurrences with deterministic screen-size LOD bucketing and exact per-pixel `(occurrence_id, face_owner)` GPU picking. `tree_virtual.rs` SHALL virtualize assembly trees to visible viewport slices.
+
+#### Scenario: 1,000-occurrence assembly reduces GPU vertex memory by at least 85% while preserving exact GPU picking
+
+- **WHEN** the GPU renderer uploads a 1,000-occurrence assembly instantiating `<= 25` unique part definitions across mixed camera distances
+- **THEN** total uploaded shared vertex buffer bytes are `<= 15%` of uninstanced per-occurrence vertex bytes (`>= 6.5x` memory reduction), distant small fasteners select `LodTier::Coarse` while foreground parts select `LodTier::Fine`, and GPU ID-buffer picking over sampled instanced faces returns the exact `(occurrence_id, face_owner)` matching non-instanced picking
+
+#### Scenario: Virtualized assembly tree windows a 2,000-occurrence hierarchy in O(viewport_rows)
+
+- **WHEN** `tree_virtual` holds a 2,000-occurrence nested assembly with a viewport height of `30` rows and scrolls across top, middle, and bottom offsets while expanding and collapsing sub-assemblies
+- **THEN** `visible_window(scroll_row, 30)` returns at most `38` rows (`viewport_rows + overscan`) in deterministic pre-order, preserves exact indentation depth and selection state, and clamps out-of-range scroll offsets cleanly without panicking
+
+#### Scenario: Deterministic 500–2,000+ occurrence mid-scale assembly benchmark suite gates build, rebuild, memory, and parity budgets
+
+- **WHEN** `crates/cadio-app/tests/benchmarks/mid_scale_assembly.rs` runs its 500-occurrence CI tier and 2,000-occurrence scale tier benchmarks
+- **THEN** both tiers pass deterministically, verifying incremental parameter rebuild evaluation reduction (`>= 3.0x` fewer definitions built), shared instanced GPU vertex memory ratio (`<= 0.15`), virtualized tree window size bound, and bit-identical BOM, world AABB, and clash parity against full replay
+
+### Requirement: Desktop shell and typed command surface expose and render constrained 3D sketches with full agent parity
+
+The desktop shell, `gpu/sketch3d_overlay.rs`, and command registry (`doc.create_sketch_3d`, `sketch3d.add_line`, `sketch3d.add_arc`, `sketch3d.add_spline`, `sketch3d.constrain`, `observe.sketch_3d`) SHALL expose identical closed-schema 3D Sketch operations across UI, CLI, socket agent, and MCP using theme-token overlays with read-only observation.
+
+#### Scenario: 3D Sketch commands register in command_contract_matrix and render in the 3D viewport
+
+- **WHEN** a session creates and constrains a `Sketch3D` containing `Line3D`, `Arc3D`, and `Spline3D` entities via the command registry
+- **THEN** all six commands (`doc.create_sketch_3d`, `sketch3d.add_line`, `sketch3d.add_arc`, `sketch3d.add_spline`, `sketch3d.constrain`, `observe.sketch_3d`) pass 1-to-1 `command_contract_matrix` schema/dispatch verification, the 3D viewport overlay uploads finite wireframe vertices for every solved 3D curve using theme-token colors (`just ui-tokens`), and `observe.sketch_3d` leaves `session.revision()` unchanged

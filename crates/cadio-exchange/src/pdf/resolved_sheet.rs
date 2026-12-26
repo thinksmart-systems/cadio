@@ -6,6 +6,7 @@ use std::path::Path;
 use cadio_kernel::hlr::{ResolvedAnnotation, ResolvedSheet};
 use cadio_model::drawing::{AnnotationGeometry, DrawingError, LinetypeSemantic};
 
+use super::drawing_polish::emit_bom_balloon_pdf;
 use super::render::{emit_curve_pdf, emit_diameter_dim_pdf, emit_linear_dim_pdf};
 use super::{PT_PER_MM, assemble_pdf_14, encode_pdf_winansi, fmt_pt};
 use crate::weld_symbol::{PlacedWeldSymbol, emit_weld_symbol_pdf};
@@ -346,6 +347,21 @@ fn emit_pdf_resolved_annotation(
                 [k[0] + text_h * 0.5, k[1] + text_h * 0.4],
                 text_h,
                 text,
+            );
+        }
+        AnnotationGeometry::BomBalloon {
+            anchor_mm,
+            center_mm,
+            radius_mm,
+            item_number,
+            ..
+        } => {
+            emit_bom_balloon_pdf(
+                &mut ops.dimensions,
+                map(*anchor_mm),
+                map(*center_mm),
+                radius_mm * scale,
+                *item_number,
             );
         }
     }

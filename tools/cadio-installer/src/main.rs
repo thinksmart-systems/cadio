@@ -19,6 +19,9 @@ mod platform;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod platform;
+#[cfg(target_os = "windows")]
+#[path = "windows.rs"]
+mod platform;
 mod transaction;
 
 #[derive(Parser)]
@@ -93,17 +96,74 @@ fn run(cmd: &mut Command) -> Result<()> {
     );
     Ok(())
 }
+fn is_symlink_entry(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        platform::is_symlink_or_reparse(path)
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_symlink()
+    }
+}
+
+fn user_home() -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        env::var_os("USERPROFILE")
+            .or_else(|| env::var_os("HOME"))
+            .map(PathBuf::from)
+            .context("USERPROFILE missing")
+    }
+    #[cfg(not(windows))]
+    {
+        env::var_os("HOME")
+            .map(PathBuf::from)
+            .context("HOME missing")
+    }
+}
+
+fn default_bin_dir(home: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        platform::default_bin_dir(home)
+    }
+    #[cfg(not(windows))]
+    {
+        home.join(".local/bin")
+    }
+}
+
+fn cli_name() -> &'static str {
+    #[cfg(windows)]
+    {
+        platform::CLI_NAME
+    }
+    #[cfg(not(windows))]
+    {
+        "cadio"
+    }
+}
+
 fn regular(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) && !is_symlink_entry(path)
 }
 fn inspect(bundle: &Path) -> Result<(String, String)> {
-    use std::os::unix::fs::PermissionsExt;
     let exe = bundle.join(platform::EXE);
+    #[cfg(unix)]
+    let executable_ok = {
+        use std::os::unix::fs::PermissionsExt;
+        exe.metadata()?.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(windows)]
+    let executable_ok = exe
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
     ensure!(
-        !bundle.is_symlink()
+        !is_symlink_entry(bundle)
             && bundle.is_dir()
             && regular(&exe)
-            && exe.metadata()?.permissions().mode() & 0o111 != 0
+            && executable_ok
             && exe.canonicalize()?.starts_with(bundle.canonicalize()?),
         "invalid Cadio executable"
     );
@@ -136,7 +196,7 @@ impl Install {
     fn open(args: &Args, home: &Path) -> Result<Self> {
         let dir = if let Some(app) = &args.installed_app {
             ensure!(
-                !app.is_symlink() && app.file_name() == Some(platform::APP.as_ref()),
+                !is_symlink_entry(app) && app.file_name() == Some(platform::APP.as_ref()),
                 "unexpected installed application path"
             );
             app.canonicalize()?
@@ -160,7 +220,7 @@ impl Install {
             args.bin_dir
                 .clone()
                 .or_else(|| prior["bin_dir"].as_str().map(PathBuf::from))
-                .unwrap_or_else(|| home.join(".local/bin")),
+                .unwrap_or_else(|| default_bin_dir(home)),
         )?;
         ensure!(
             prior.is_null() || prior["bin_dir"] == bin.to_str().context("invalid CLI path")?,
@@ -178,7 +238,7 @@ impl Install {
         );
         let this = Self {
             app: dir.join(platform::APP),
-            cli: bin.join("cadio"),
+            cli: bin.join(cli_name()),
             receipt,
             prior,
             channel,
@@ -187,7 +247,10 @@ impl Install {
         Ok(this)
     }
     fn record(path: &Path) -> Result<Value> {
-        ensure!(!path.is_symlink(), "refusing symlinked installation record");
+        ensure!(
+            !is_symlink_entry(path),
+            "refusing symlinked installation record"
+        );
         if !path.try_exists()? {
             return Ok(Value::Null);
         }
@@ -208,7 +271,7 @@ impl Install {
         );
         let managed = !self.prior.is_null();
         ensure!(
-            !self.app.is_symlink() && self.app.try_exists()? == managed,
+            !is_symlink_entry(&self.app) && self.app.try_exists()? == managed,
             "refusing to replace an unowned or missing app"
         );
         if managed {
@@ -218,6 +281,7 @@ impl Install {
                 "installed app differs from receipt"
             );
         }
+        #[cfg(unix)]
         if self.cli.is_symlink() || self.cli.try_exists()? {
             ensure!(
                 managed
@@ -226,12 +290,19 @@ impl Install {
                 "refusing to replace an unowned CLI"
             );
         }
+        #[cfg(windows)]
+        platform::verify_cli(
+            &self.cli,
+            &self.app.join(platform::EXE),
+            managed,
+            &self.prior,
+        )?;
         Ok(())
     }
 }
 
 fn execute(args: Args) -> Result<()> {
-    let home = PathBuf::from(env::var_os("HOME").context("HOME missing")?);
+    let home = user_home()?;
     let install = Install::open(&args, &home)?;
     if !args.command.is_empty() {
         ensure!(

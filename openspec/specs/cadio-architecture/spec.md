@@ -1092,3 +1092,54 @@ The STEP reader SHALL interpret finite nonzero DIRECTION ratios as a unit orient
 
 - **WHEN** a DIRECTION has only zero components or contains a non-finite component
 - **THEN** import reports a malformed direction
+
+### Requirement: Core modeling crates compile cleanly to `wasm32-unknown-unknown`
+
+`cadio-model`, `cadio-kernel`, and `cadio-design` SHALL compile cleanly for `--target wasm32-unknown-unknown` without windowing, GPU, or mandatory host-OS filesystem dependencies, enabling deterministic browser-side evaluation and interactive parameter-slider previews while preserving the native desktop shell as the primary workstation.
+
+#### Scenario: Core crates pass offline wasm32 check
+
+- **WHEN** `cargo check --target wasm32-unknown-unknown -p cadio-model -p cadio-kernel -p cadio-design --no-default-features` is executed
+- **THEN** compilation succeeds with zero errors and zero `unsafe` blocks
+
+### Requirement: Wave 2A workbenches preserve pure-Rust crate layering, wasm32 compilation, and GPU isolation
+
+Wave 2A tracks SHALL preserve `docs/architecture.md` crate ownership: neutral schemas in `cadio-model`, exact algorithms (`thread`, `gear`, `sheet_metal`, `hlr`, `curvature_comb`) in `cadio-kernel`, DXF/SVG/PDF codecs in `cadio-exchange`, plugin-free `standard` and `sheet_metal` DSL in `cadio-design`, and `wgpu`/NSH rendering exclusively in `cadio-app`. Core crates SHALL stay `wasm32`-clean (`just wasm-check`), `unsafe`-free, `BTreeMap`/`BTreeSet`-only, and `<= 1,500` lines per file.
+
+#### Scenario: All Wave 2A crates pass workspace architecture, layering, determinism, size, and wasm32 gates
+
+- **WHEN** `just arch-check`, `just ui-layering`, `just deterministic-collections`, `just source-size`, `just test-layout`, and `just wasm-check` run after all four Wave 2A tracks land
+- **THEN** every gate exits with status `0` and zero warnings or violations
+
+#### Scenario: Core crate GPU leakage, non-deterministic maps, or file-size overrun is rejected by static gates
+
+- **WHEN** a Wave 2A change introduces `wgpu` or host-windowing imports outside `cadio-app`, `HashMap`/`HashSet` in crate `src/`, host-only `std::fs` calls without feature gating in `cadio-model`/`cadio-kernel`/`cadio-design`, or a Rust file exceeding `1,500` lines
+- **THEN** the corresponding static gate (`ui-layering`, `deterministic-collections`, `wasm-check`, or `source-size`) fails immediately before merge
+
+### Requirement: Wave 2B kernel consolidation enforces single-assembler Booleans, R5 source-size health, and wasm32 compatibility
+
+Wave 2B SHALL maintain `cadio-kernel::fuse` as the sole solid Boolean assembler (`#143`, `zone.rs` removed), keep every Rust file `<= 1,500` lines (`just source-size`) across cohesive non-overlapping submodules (`fuse/nbody/`, `ssi/nurbs_pair.rs`, `face_split/nurbs_trim.rs`, `blend/face_pair/`, `blend/setback/`, `loft/laws.rs`), preserve `BTreeMap`/`BTreeSet` K0 determinism and `unsafe_code = "deny"`, and pass `just wasm-check`.
+
+#### Scenario: All Wave 2B kernel modules pass static, ratchet, wasm32, and kernel-eval gates
+
+- **WHEN** `just arch-check`, `just source-size`, `just deterministic-collections`, `just ui-layering`, `just wasm-check`, and `just kernel-eval` run after Tracks 2B-1, 2B-2, and 2B-3 land
+- **THEN** every gate passes with zero errors, zero files exceed `1,500` lines, and `crates/cadio-kernel/src/zone.rs` no longer exists
+
+#### Scenario: Re-introducing a fallback Boolean assembler, non-deterministic map, or oversized file fails workspace gates
+
+- **WHEN** a change adds `HashMap`/`HashSet` or `unsafe` in `cadio-kernel/src/`, breaks `wasm32-unknown-unknown` feature gating, or grows a kernel file past `1,500` lines
+- **THEN** the workspace static gates (`deterministic-collections`, `wasm-check`, `source-size`, `clippy`) reject the change before merge
+
+### Requirement: Wave 3A–3C tracks preserve crate layering, K0 determinism, wasm32 compatibility, GPU isolation, and source-size ratchets
+
+Wave 3A–3C tracks SHALL preserve `docs/architecture.md` crate ownership (neutral schemas in `cadio-model`, solvers/TNP in `cadio-kernel`, host-neutral instancing/LOD in `cadio-viewer`, DSL in `cadio-design`, GPU/UI in `cadio-app`). Crate `src/` SHALL stay `BTreeMap`/`BTreeSet`-only, `unsafe`-free, `wasm32`-clean (`just wasm-check`), `<= 1,500` lines per file, and inside 6 app test suites.
+
+#### Scenario: All Wave 3A–3C static, architecture, wasm32, and layout gates pass cleanly
+
+- **WHEN** `just fmt-check`, `just source-size`, `just arch-check`, `just deterministic-collections`, `just ui-tokens`, `just ui-type`, `just ui-layering`, `just test-layout`, `just wasm-check`, and `just spec-check` run after Tracks 3A, 3B, and 3C land
+- **THEN** every gate exits with status `0` and zero violations
+
+#### Scenario: GPU leakage into cadio-viewer, non-deterministic maps, or file-size overruns fail static gates
+
+- **WHEN** any Wave 3A–3C change introduces `wgpu` or NSH imports outside `cadio-app`, adds `HashMap`/`HashSet` in crate `src/`, introduces non-`wasm32` dependencies into `cadio-model`/`cadio-kernel`/`cadio-design`, adds a stray top-level test file under `crates/cadio-app/tests/`, or grows a Rust file past `1,500` lines
+- **THEN** the corresponding static gate (`ui-layering`, `arch-check`, `deterministic-collections`, `wasm-check`, `test-layout`, or `source-size`) fails immediately before merge

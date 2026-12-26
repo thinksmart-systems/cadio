@@ -8,13 +8,22 @@ mod agent_ap;
 mod agent_channel;
 mod agent_mcp;
 mod agent_presence;
-#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "nsh",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 mod agent_window;
-#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "nsh",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 mod agent_window_coedit;
 mod bench_manifest;
 mod capability_report;
-#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "nsh",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 mod channel_equivalence;
 mod command_contract_matrix;
 mod custom_feature_contracts;
@@ -54,8 +63,14 @@ impl Drop for TempDirGuard {
     }
 }
 
-#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "nsh",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 #[path = "../support/native.rs"]
 mod native;
-#[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "nsh",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 mod window;

@@ -7,6 +7,8 @@
 //! outer CCW and nested CW holes.
 
 mod annotations;
+mod drawing_polish;
+mod flat_pattern;
 mod gdt;
 mod reader;
 mod writer;
@@ -18,6 +20,9 @@ use cadio_model::{Point2, Unit};
 
 pub use crate::contour2d::{DEFAULT_PROFILE_CHORD_TOLERANCE_MM, ProfileImportReport};
 pub use annotations::{DxfSheetError, dxf_resolved_sheet_text, write_dxf_resolved_sheet};
+pub use flat_pattern::{
+    FlatPatternDxfOutput, dxf_flat_pattern_output, dxf_flat_pattern_text, write_dxf_flat_pattern,
+};
 pub use gdt::{
     DatumSymbol, DimensionalTolerance, DrawingGdtOverlay, FeatureControlFrame, GdtCharacteristic,
     TolerancedDimension, ViewGdtAnnotations,
@@ -52,6 +57,14 @@ pub const LAYER_GDT: &str = "GDT";
 pub const LAYER_CALLOUT: &str = "CALLOUT";
 /// DXF R12 layer name for the drawing border and the title block.
 pub const LAYER_SHEET: &str = "SHEET";
+/// DXF R12 layer name for sheet metal flat-pattern closed outer perimeter and interior cut loops.
+pub const LAYER_OUTER_CUT: &str = "OUTER_CUT";
+/// DXF R12 layer name for sheet metal corner bend relief cutout contours.
+pub const LAYER_RELIEF_CUT: &str = "RELIEF_CUT";
+/// DXF R12 layer name for sheet metal upward bend centerlines.
+pub const LAYER_BEND_UP: &str = "BEND_UP";
+/// DXF R12 layer name for sheet metal downward bend centerlines.
+pub const LAYER_BEND_DOWN: &str = "BEND_DOWN";
 
 /// The DXF layer a linetype semantic is drawn on.
 pub fn layer_for_linetype(linetype: LinetypeSemantic) -> &'static str {

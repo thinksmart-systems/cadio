@@ -451,6 +451,8 @@ pub(super) struct TrackedSweepOptions {
     pub(super) end_scale: TrackedScalar,
     pub(super) has_twist: bool,
     pub(super) has_end_scale: bool,
+    pub(super) twist_law: Option<SweepLaw>,
+    pub(super) scale_law: Option<SweepLaw>,
 }
 
 impl TrackedSweepOptions {
@@ -470,6 +472,8 @@ impl TrackedSweepOptions {
             ),
             has_twist: false,
             has_end_scale: false,
+            twist_law: None,
+            scale_law: None,
         }
     }
 
@@ -477,6 +481,8 @@ impl TrackedSweepOptions {
         SweepOptions {
             twist_radians: self.twist_radians.value,
             end_scale: self.end_scale.value,
+            twist_law: self.twist_law.clone(),
+            scale_law: self.scale_law.clone(),
         }
     }
 }

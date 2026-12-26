@@ -63,6 +63,53 @@ pub(super) fn format_fillet_radius_law(law: &FilletRadiusLaw) -> String {
     }
 }
 
+pub(super) fn format_sweep_law(law: &SweepLaw) -> String {
+    match law {
+        SweepLaw::Constant { value } => {
+            format!("SweepLaw::Constant {{ value: {} }}", fmt_f64(*value))
+        }
+        SweepLaw::Linear { start, end } => {
+            format!(
+                "SweepLaw::Linear {{ start: {}, end: {} }}",
+                fmt_f64(*start),
+                fmt_f64(*end)
+            )
+        }
+        SweepLaw::SmoothStep { start, end } => {
+            format!(
+                "SweepLaw::SmoothStep {{ start: {}, end: {} }}",
+                fmt_f64(*start),
+                fmt_f64(*end)
+            )
+        }
+        SweepLaw::PiecewiseLinear { knots } => {
+            let items = knots
+                .iter()
+                .map(|(s, v)| format!("({}, {})", fmt_f64(*s), fmt_f64(*v)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("SweepLaw::PiecewiseLinear {{ knots: vec![{items}] }}")
+        }
+        SweepLaw::CubicSpline { knots } => {
+            let items = knots
+                .iter()
+                .map(|(s, v)| format!("({}, {})", fmt_f64(*s), fmt_f64(*v)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("SweepLaw::CubicSpline {{ knots: vec![{items}] }}")
+        }
+    }
+}
+
+pub(super) fn format_vertex_edge_setback(spec: &VertexEdgeSetbackParam) -> String {
+    format!(
+        "VertexEdgeSetbackParam {{ edge: {}, radius: {}, setback: {} }}",
+        spec.edge,
+        fmt_f64(spec.radius),
+        fmt_f64(spec.setback)
+    )
+}
+
 pub(super) fn format_partition_keep_mode(keep: &PartitionKeepMode) -> String {
     match keep {
         PartitionKeepMode::AllVolumes => "PartitionKeepMode::AllVolumes".to_owned(),

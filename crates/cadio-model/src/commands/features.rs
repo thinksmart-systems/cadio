@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::sweep_law::SweepLaw;
 use super::validation::{validate_finite_vec3, validate_nonzero_vec3};
 use super::{
     BlendContinuityMode, ProfileArc, default_end_scale, default_full_turn, is_false, is_one_f64,
@@ -576,6 +577,9 @@ pub struct SweepParams {
     /// Explicit 3D spine curve (`SweepCurve`), when `path` is omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spine: Option<Box<SweepCurve>>,
+    /// Feature ID of a solved `Sketch3D` providing the 3D sweep spine chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spine_sketch_3d: Option<String>,
     /// Optional plane or datum plane name for interpreting 2D paths or profiles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plane: Option<PlaneRef>,
@@ -589,6 +593,12 @@ pub struct SweepParams {
     #[serde(default = "default_end_scale", skip_serializing_if = "is_one_f64")]
     #[schemars(title = "End scale", range(min = 0.01, max = 100.0))]
     pub end_scale: f64,
+    /// Optional continuous twist law `theta(s)` in radians over normalized spine arc length `s in [0, 1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twist_law: Option<SweepLaw>,
+    /// Optional continuous strictly-positive cross-section scale law `sigma(s)` over `s in [0, 1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_law: Option<SweepLaw>,
     /// Optional inner bore radius for a hollow circular tube sweep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(title = "Inner radius", range(min = 0.01, max = 500.0))]
@@ -609,10 +619,13 @@ impl Default for SweepParams {
             source: None,
             path: None,
             spine: None,
+            spine_sketch_3d: None,
             plane: None,
             twist_degrees: None,
             twist_radians: None,
             end_scale: default_end_scale(),
+            twist_law: None,
+            scale_law: None,
             inner_radius: None,
             name: None,
             unit: None,

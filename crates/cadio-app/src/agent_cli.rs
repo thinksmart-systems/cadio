@@ -5,11 +5,10 @@
 //! sends one command, `journal` reads what has been carried.
 
 use std::io::Write as _;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use crate::agent::ap_server::{proxy_ap_stdio, serve_ap_stdio};
-use crate::agent::{AP_SOCKET_NAME, ApServer, CadioApFs, Host, Request, channel};
+use crate::agent::{AP_SOCKET_NAME, ApServer, CadioApFs, Host, LocalStream, Request, channel};
 
 pub fn run(args: Vec<String>) {
     let mut args = args.into_iter();
@@ -414,7 +413,7 @@ fn serve_ap(args: Vec<String>) {
                 .clone()
                 .or_else(|| channel::run_dir().ok().map(|dir| dir.join(AP_SOCKET_NAME)));
             if let Some(live_sock) = candidate
-                && let Ok(stream) = UnixStream::connect(&live_sock)
+                && let Ok(stream) = LocalStream::connect(&live_sock)
             {
                 let stdin = std::io::stdin();
                 let stdout = std::io::stdout();

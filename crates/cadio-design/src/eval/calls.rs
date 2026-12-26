@@ -55,6 +55,16 @@ impl EvalCtx<'_> {
                     tracked_anchors: BTreeMap::new(),
                 }))
             }
+            "SheetMetal::base_flange"
+            | "cadio_design::SheetMetal::base_flange"
+            | "cadio_design::sheet_metal::SheetMetal::base_flange" => {
+                self.eval_sheet_metal_base_flange(&args, &c.args, line, span)
+            }
+            "SheetMetal::base_polygon"
+            | "cadio_design::SheetMetal::base_polygon"
+            | "cadio_design::sheet_metal::SheetMetal::base_polygon" => {
+                self.eval_sheet_metal_base_polygon(&args, &c.args, line, span)
+            }
             "faces" | "cadio_design::faces" | "cadio_design::selector::faces" => {
                 check_arity(&fn_name, &args, 0, span, self.source)?;
                 Ok(Value::FaceQuery(TrackedFaceQuery::new(faces())))
@@ -155,6 +165,30 @@ impl EvalCtx<'_> {
             "Sketch::yz" | "cadio_design::Sketch::yz" => {
                 check_arity(&fn_name, &args, 0, span, self.source)?;
                 Ok(Value::Sketch(empty_sketch(Plane::YZ, line)))
+            }
+            "Sketch3D::new"
+            | "cadio_design::Sketch3D::new"
+            | "cadio_design::sketch3d::Sketch3D::new" => {
+                check_arity(&fn_name, &args, 0, span, self.source)?;
+                Ok(Value::Sketch3D(Box::new(crate::Sketch3D::new())))
+            }
+            "Sketch3DRef::new"
+            | "cadio_design::Sketch3DRef::new"
+            | "cadio_design::sketch3d::Sketch3DRef::new" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let id = expect_str(&args[0], c.args[0].span(), self.source)?;
+                Ok(Value::Sketch3DRef(crate::Sketch3DRef::new(id)))
+            }
+            "Axis3D::direction"
+            | "cadio_design::Axis3D::direction"
+            | "cadio_model::Axis3D::direction" => {
+                check_arity(&fn_name, &args, 1, span, self.source)?;
+                let dir = expect_vec3(&args[0], c.args[0].span(), self.source)?;
+                Ok(Value::Axis3D(cadio_model::Axis3D::direction([
+                    dir[0].value,
+                    dir[1].value,
+                    dir[2].value,
+                ])))
             }
             "Placement::origin" | "cadio_design::Placement::origin" => {
                 check_arity(&fn_name, &args, 0, span, self.source)?;
@@ -689,6 +723,10 @@ impl EvalCtx<'_> {
             | "cadio_model::commands::Command::Chamfer"
             | "Command::FilletVariable"
             | "cadio_model::commands::Command::FilletVariable"
+            | "Command::FilletFaceToFace"
+            | "cadio_model::commands::Command::FilletFaceToFace"
+            | "Command::FilletVertexSetback"
+            | "cadio_model::commands::Command::FilletVertexSetback"
             | "Command::Partition"
             | "cadio_model::commands::Command::Partition"
             | "Command::Draft"
@@ -873,6 +911,23 @@ impl EvalCtx<'_> {
                     self.active_loop(),
                 )))
             }
+            "SweepLaw::constant"
+            | "cadio_model::commands::SweepLaw::constant"
+            | "cadio_design::SweepLaw::constant"
+            | "SweepLaw::linear"
+            | "cadio_model::commands::SweepLaw::linear"
+            | "cadio_design::SweepLaw::linear"
+            | "SweepLaw::smooth_step"
+            | "cadio_model::commands::SweepLaw::smooth_step"
+            | "cadio_design::SweepLaw::smooth_step"
+            | "SweepLaw::piecewise_linear"
+            | "cadio_model::commands::SweepLaw::piecewise_linear"
+            | "cadio_design::SweepLaw::piecewise_linear"
+            | "SweepLaw::cubic_spline"
+            | "cadio_model::commands::SweepLaw::cubic_spline"
+            | "cadio_design::SweepLaw::cubic_spline" => {
+                self.eval_sweep_law_call(&fn_name, &args, &c.args, span)
+            }
             "Some" | "Option::Some" | "std::option::Option::Some" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
                 let arg = args
@@ -948,6 +1003,9 @@ impl EvalCtx<'_> {
                 }
             }
             other => {
+                if let Some(res) = self.try_eval_standard_call(other, &args, &c.args, span)? {
+                    return Ok(res);
+                }
                 let short = other.strip_prefix("f64::").unwrap_or(other);
                 if let Some(res) = self.try_eval_math_fn(short, &args, &c.args, span)? {
                     return Ok(res);

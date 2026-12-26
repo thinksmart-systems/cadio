@@ -148,6 +148,68 @@ pub(super) fn resolve_face_selector(
     ))
 }
 
+/// Resolve a single vertex selector (matching live entity ID first, then persistent `BRepScope`
+/// re-attachment, then 0-based vertex index) deterministically in body vertex order.
+pub(super) fn resolve_vertex_selector(
+    body: &Body,
+    selector: u64,
+    brep_scope: &super::brep_scope::BRepScope,
+    feature_id: &str,
+    consumer_feature: &str,
+    rebinds: &mut Vec<super::brep_scope::RebindRecord>,
+) -> Result<EntityId, String> {
+    if let Some(vertex) = brep_scope.edit_target(
+        feature_id,
+        EntityId::new(selector),
+        super::brep_scope::EntityCategory::Vertex,
+        body,
+        consumer_feature,
+        rebinds,
+    )? {
+        return Ok(vertex);
+    }
+    if let Ok(idx) = usize::try_from(selector)
+        && let Some(vertex) = body.vertices.get(idx)
+    {
+        return Ok(vertex.id);
+    }
+    Err(format!(
+        "vertex selector {selector} does not match a vertex id or index ({} vertices)",
+        body.vertices.len()
+    ))
+}
+
+/// Resolve a single edge selector (matching live entity ID first, then persistent `BRepScope`
+/// re-attachment, then 0-based edge index) deterministically in body edge order.
+pub(super) fn resolve_edge_selector(
+    body: &Body,
+    selector: u64,
+    brep_scope: &super::brep_scope::BRepScope,
+    feature_id: &str,
+    consumer_feature: &str,
+    rebinds: &mut Vec<super::brep_scope::RebindRecord>,
+) -> Result<EntityId, String> {
+    if let Some(edge) = brep_scope.edit_target(
+        feature_id,
+        EntityId::new(selector),
+        super::brep_scope::EntityCategory::Edge,
+        body,
+        consumer_feature,
+        rebinds,
+    )? {
+        return Ok(edge);
+    }
+    if let Ok(idx) = usize::try_from(selector)
+        && let Some(edge) = body.edges.get(idx)
+    {
+        return Ok(edge.id);
+    }
+    Err(format!(
+        "edge selector {selector} does not match an edge id or index ({} edges)",
+        body.edges.len()
+    ))
+}
+
 /// Resolve a non-empty list of face selectors deterministically, deduplicating in order.
 pub(super) fn resolve_face_selectors(
     body: &Body,

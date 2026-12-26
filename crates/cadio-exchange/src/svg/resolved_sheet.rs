@@ -9,6 +9,7 @@ use cadio_model::drawing::{AnnotationGeometry, DrawingError, LinetypeSemantic};
 use crate::threemf::escape_xml;
 use crate::weld_symbol::{PlacedWeldSymbol, render_weld_symbol_svg};
 
+use super::drawing_polish::render_bom_balloon_svg;
 use super::render::{
     fmt_num, push_layer, render_curve_svg, render_diameter_dim_svg, render_linear_dim_svg,
     svg_header,
@@ -99,6 +100,7 @@ pub fn svg_resolved_sheet_with_welds(
     let mut callout = Vec::new();
     let mut dimensions = Vec::new();
     let mut gdt = Vec::new();
+    let mut balloons = Vec::new();
 
     for view in &sheet.views {
         for curve in &view.curves {
@@ -151,6 +153,7 @@ pub fn svg_resolved_sheet_with_welds(
                 &mut dimensions,
                 &mut centerline,
                 &mut gdt,
+                &mut balloons,
             );
         }
     }
@@ -186,6 +189,9 @@ pub fn svg_resolved_sheet_with_welds(
     );
     push_layer(&mut out, "dimensions", None, "#1E3A8A", "0.22", &dimensions);
     push_layer(&mut out, "gdt", None, "#1E3A8A", "0.24", &gdt);
+    if !balloons.is_empty() {
+        push_layer(&mut out, "bom-balloons", None, "#1E3A8A", "0.24", &balloons);
+    }
     if !weld_symbols.is_empty() {
         let mut weld_elems = Vec::new();
         for ws in weld_symbols {
@@ -217,6 +223,7 @@ fn render_resolved_annotation_svg(
     dimensions: &mut Vec<String>,
     centerline: &mut Vec<String>,
     gdt: &mut Vec<String>,
+    balloons: &mut Vec<String>,
 ) {
     let label =
         cadio_kernel::hlr::annotation_label(&annotation.geometry, annotation.tolerance, true);
@@ -370,6 +377,23 @@ fn render_resolved_annotation_svg(
                 fmt_num(text_h),
                 escape_xml(text)
             ));
+        }
+        AnnotationGeometry::BomBalloon {
+            anchor_mm,
+            center_mm,
+            radius_mm,
+            item_number,
+            ..
+        } => {
+            render_bom_balloon_svg(
+                *anchor_mm,
+                *center_mm,
+                *radius_mm,
+                *item_number,
+                flip,
+                &radius,
+                balloons,
+            );
         }
     }
     let _ = scale;

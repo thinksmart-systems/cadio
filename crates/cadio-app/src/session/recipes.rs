@@ -38,6 +38,23 @@ impl Session {
             let source = self.operand(&params.id)?;
             return self.evaluate_shell(&source, &params).map(|(body, _)| body);
         }
+        if recipe.command == cadio_model::commands::SWEEP {
+            let params: cadio_model::commands::SweepParams =
+                serde_json::from_value(recipe.params.clone()).map_err(|error| error.to_string())?;
+            if let Some(sketch_id) = params.spine_sketch_3d.as_deref() {
+                let resolved = self.lower_sketch3d_spine_curve(sketch_id)?;
+                let datum_planes = self.datum_planes_map();
+                let datum_axes = self.datum_axes_map();
+                let unavailable = self.unavailable_datums_map();
+                return m4::build_sweep_standalone_with_spine(
+                    &params,
+                    Some(&resolved),
+                    &datum_planes,
+                    &datum_axes,
+                    &unavailable,
+                );
+            }
+        }
         let datum_planes = self.datum_planes_map();
         // The program retains the authored name. The working recipe must use
         // the same datum on later edits, even after rename and name reuse.
@@ -224,6 +241,12 @@ impl Session {
                     serde_json::from_value(recipe.params.clone())
                         .map_err(|error| error.to_string())?;
                 return super::weldment::build_weld_member_body(&params);
+            }
+            cadio_model::commands::SHEET_BASE_FLANGE => {
+                let params: cadio_model::commands::SheetBaseFlangeParams =
+                    serde_json::from_value(recipe.params.clone())
+                        .map_err(|error| error.to_string())?;
+                return super::sheet_metal::build_sheet_base_flange_body(&params);
             }
             cadio_model::commands::SWEEP => {
                 let params: cadio_model::commands::SweepParams =
@@ -449,6 +472,7 @@ impl Session {
         let fillet = self.document.features[index].fillet.clone();
         let top = self.document.features[index].top_fillet;
         let four = self.document.features[index].four_edge;
+        let started = std::time::Instant::now();
         let body = self.rounded_body(&mut next_recipe, fillet, top, four, false)?;
 
         let updated = self.commit_body_edit(index, body, None, |feature| {
@@ -462,6 +486,8 @@ impl Session {
         })?;
         self.revision += 1;
         self.dirty = true;
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        self.record_direct_feature_edit(id, elapsed_ms);
         Ok(updated)
     }
 

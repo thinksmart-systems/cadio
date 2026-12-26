@@ -53,6 +53,9 @@ mod native_drawing_links;
 mod native_focus;
 
 #[cfg(feature = "nsh-workbench")]
+mod native_focus_create;
+
+#[cfg(feature = "nsh-workbench")]
 mod native_focus_slider;
 
 #[cfg(feature = "nsh-workbench")]
@@ -74,4 +77,10 @@ mod native_pin_to_agent;
 mod native_print_preview;
 
 #[cfg(feature = "nsh-workbench")]
+mod drawing_polish;
+
+#[cfg(feature = "nsh-workbench")]
 mod native_stress_heatmap;
+
+#[cfg(feature = "nsh-workbench")]
+mod surface_diagnostics;
