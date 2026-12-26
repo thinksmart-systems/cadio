@@ -310,6 +310,7 @@ fn focus_sketch_single_row_bar_auto_ortho_plane_chip_and_contextual_constraint_r
         "focus:sketch_bar",
         "focus:sketch:line",
         "focus:sketch:rect",
+        "focus:sketch:tool:center_rect",
         "focus:sketch:circle",
         "focus:sketch:arc",
         "focus:sketch:tool:slot",
@@ -329,6 +330,15 @@ fn focus_sketch_single_row_bar_auto_ortho_plane_chip_and_contextual_constraint_r
             "Single-row Focus Sketch bar must expose `{handle}` inline on 1440px viewport"
         );
     }
+    // Verify wide-viewport `C-Rect` switches active tool to `center_rect` cleanly.
+    a.click("focus:sketch:tool:center_rect");
+    a.frame();
+    assert_eq!(
+        a.call("observe.sketch", json!({})).unwrap()["tool"],
+        "center_rect"
+    );
+    a.click("focus:sketch:line");
+    a.frame();
     let bar_rect = a.handle("focus:sketch_bar");
     assert!(
         bar_rect.height <= 34.0,
@@ -770,7 +780,7 @@ fn focus_face_body_semantic_rail_material_popover_and_clickable_measurement_deta
         "Volume",
         "Surface area",
         "Centroid",
-        "Principal inertia",
+        "Inertia (Ixx, Iyy, Izz)",
         "Source",
     ] {
         assert!(
@@ -778,6 +788,11 @@ fn focus_face_body_semantic_rail_material_popover_and_clickable_measurement_deta
             "Physical Properties micro-card must display `{label}`"
         );
     }
+    assert_eq!(
+        a.text_count("Principal inertia"),
+        0,
+        "Centroidal diagonal inertia moments must not be mislabeled as Principal inertia"
+    );
 
     // Escape closes ONLY Physical Properties card while keeping body selected.
     assert!(a.keyboard_chord("escape"));

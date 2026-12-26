@@ -516,7 +516,7 @@ pub(super) fn detail_card(
             ));
         }
         if let Some(inertia) = snap.inertia {
-            rows = rows.child(kv_row(&t, "Principal inertia", format_vec3(inertia)));
+            rows = rows.child(kv_row(&t, "Inertia (Ixx, Iyy, Izz)", format_vec3(inertia)));
         }
         if let Some(mat) = snap.material.as_ref() {
             rows = rows.child(kv_row(&t, "Material", mat.clone()));

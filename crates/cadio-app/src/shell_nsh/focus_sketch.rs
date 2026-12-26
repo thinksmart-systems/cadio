@@ -740,7 +740,22 @@ pub(in crate::shell_nsh) fn sketch_toolbar(w: Window) -> View {
                             "sketch.tool",
                             |wb| wb.sketch_draft().is_some_and(|d| d.active_tool() == "rect"),
                             |wb| wb.sketch_open().then(|| json!({"tool": "rect"})),
-                        ))
+                        ));
+                    if !s.narrow {
+                        bar = bar.child(reactive_bar_btn(
+                            w,
+                            "focus:sketch:tool:center_rect",
+                            "C-Rect",
+                            false,
+                            "sketch.tool",
+                            |wb| {
+                                wb.sketch_draft()
+                                    .is_some_and(|d| d.active_tool() == "center_rect")
+                            },
+                            |wb| wb.sketch_open().then(|| json!({"tool": "center_rect"})),
+                        ));
+                    }
+                    bar = bar
                         .child(reactive_bar_btn(
                             w,
                             "focus:sketch:circle",
