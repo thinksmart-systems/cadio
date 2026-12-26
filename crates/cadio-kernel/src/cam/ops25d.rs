@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use cadio_model::{Body, CurveDef, EdgeId, FaceId, Point2, SurfaceDef, ToolSpec, ToolpathMove};
+use cadio_model::{
+    Body, CurveDef, EdgeId, FaceId, Point2, Sense, SurfaceDef, ToolSpec, ToolpathMove,
+};
 
 use super::{CamError, body_aabb, face_outward_normal, face_surface, find_face, sample_loop_3d};
 
@@ -470,6 +472,14 @@ pub(crate) fn generate_drill_cycle(
                 reason: "target hole face must be cylindrical".to_owned(),
             });
         };
+        if face.sense != Sense::Reversed {
+            return Err(CamError::InaccessibleFeature {
+                operation: "drill_cycle".to_owned(),
+                face_id: Some(fid),
+                reason: "target cylindrical face is an exterior convex wall, not an interior concave bore"
+                    .to_owned(),
+            });
+        }
         let axis_u = axis
             .normalized()
             .ok_or_else(|| CamError::UnsupportedGeometry {

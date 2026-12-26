@@ -3,7 +3,9 @@
 //! Verifies every cutting move against all faces of the closed target solid `Body`, reporting exact
 //! penetration depth and offending `FaceId` whenever a cutter violates `gouge_tolerance_mm`.
 
-use cadio_model::{Body, FaceId, Point3, SurfaceDef, ToolKind, ToolSpec, ToolpathMove, Vector3};
+use cadio_model::{
+    Body, FaceId, Point3, Sense, SurfaceDef, ToolKind, ToolSpec, ToolpathMove, Vector3,
+};
 
 use crate::spatial::Aabb3;
 use crate::surface_eval::SurfaceEval;
@@ -42,6 +44,9 @@ struct CylinderHoleInfo {
     origin: Point3,
     axis: Vector3,
     radius: f64,
+    z_min: f64,
+    z_max: f64,
+    chord_sagitta: f64,
 }
 
 /// Precomputed exact B-Rep + solid containment query engine for CAM gouge verification.
@@ -100,26 +105,47 @@ impl BRepGougeChecker {
             for face in &shell.faces {
                 if let Some(surface) = body.surfaces.get(face.surface.0) {
                     face_surfaces.push((face.face_id(), surface.clone()));
-                    if let SurfaceDef::Cylinder {
-                        origin,
-                        axis,
-                        radius,
-                    } = surface
+                    // Only interior concave bores (`face.sense == Sense::Reversed`) are holes;
+                    // exterior convex cylinder walls (`Sense::Forward`) bound solid material!
+                    if face.sense == Sense::Reversed
+                        && let SurfaceDef::Cylinder {
+                            origin,
+                            axis,
+                            radius,
+                        } = surface
+                        && let Some(unit_axis) = axis.normalized()
                     {
                         let mut z_min = f64::INFINITY;
                         let mut z_max = f64::NEG_INFINITY;
+                        let mut max_sagitta = 0.0_f64;
                         for tri in tris.iter().filter(|t| t.face_id == face.face_id()) {
                             for p in [tri.a, tri.b, tri.c] {
                                 z_min = z_min.min(p.z);
                                 z_max = z_max.max(p.z);
                             }
+                            for (p0, p1) in [(tri.a, tri.b), (tri.b, tri.c), (tri.c, tri.a)] {
+                                let mid = Point3::new(
+                                    0.5 * (p0.x + p1.x),
+                                    0.5 * (p0.y + p1.y),
+                                    0.5 * (p0.z + p1.z),
+                                );
+                                let rel = mid - *origin;
+                                let perp = rel - unit_axis * rel.dot(unit_axis);
+                                let sagitta = (*radius - perp.length()).max(0.0);
+                                if sagitta > max_sagitta {
+                                    max_sagitta = sagitta;
+                                }
+                            }
                         }
-                        if z_min.is_finite() && z_max.is_finite() {
+                        if z_min.is_finite() && z_max.is_finite() && z_max > z_min {
                             cylindrical_holes.push(CylinderHoleInfo {
                                 face_id: face.face_id(),
                                 origin: *origin,
-                                axis: axis.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0)),
+                                axis: unit_axis,
                                 radius: *radius,
+                                z_min,
+                                z_max,
+                                chord_sagitta: max_sagitta.min((*radius * 0.15).max(0.0)),
                             });
                         }
                     }
@@ -317,9 +343,15 @@ impl BRepGougeChecker {
         tol: f64,
     ) -> Option<(FaceId, f64)> {
         let tool_r = tool.radius_mm();
-        // Match against an existing vertical cylindrical hole on the solid.
+        let mut worst: Option<(FaceId, f64)> = None;
+        let mut matched_holes: Vec<&CylinderHoleInfo> = Vec::new();
+
+        // 1. Analytic radial clearance check against every overlapping vertical concave bore.
         for hole in &self.cylindrical_holes {
             if hole.axis.z.abs() < 0.999 {
+                continue;
+            }
+            if r_plane <= hole.z_min + tol || z_bottom >= hole.z_max - tol {
                 continue;
             }
             let dist_xy = (xy[0] - hole.origin.x).hypot(xy[1] - hole.origin.y);
@@ -328,25 +360,78 @@ impl BRepGougeChecker {
                 if radial_over > tol {
                     return Some((hole.face_id, radial_over));
                 }
-                // Check drill tip doesn't plunge strictly into solid below a blind hole floor.
-                let tip_probe = Point3::new(xy[0], xy[1], z_bottom);
-                if self.is_strictly_inside(tip_probe, tol) {
-                    let (d, fid) = self.nearest_surface(tip_probe);
-                    if d > tol {
-                        return Some((fid, d));
-                    }
+                if worst.is_none_or(|(_, p)| radial_over.max(0.0) > p) {
+                    worst = Some((hole.face_id, radial_over.max(0.0)));
                 }
-                return Some((hole.face_id, radial_over.max(0.0)));
+                matched_holes.push(hole);
             }
         }
-        // Not aligned with any modeled hole: probe mid-bore for solid collision!
-        let mid_z = 0.5 * (z_bottom + r_plane.min(self.body_bounds.max.z));
-        let probe = Point3::new(xy[0], xy[1], mid_z);
-        if self.is_strictly_inside(probe, tol) {
-            let (d, fid) = self.nearest_surface(probe);
-            return Some((fid, d + tool_r));
+
+        // 2. Always verify solid interior clearance along the full swept drill depth
+        //    `[z_bottom, r_plane]` (catches solid cylinders, blind-hole floor punch-through,
+        //    roof overhangs, coaxial pins, and partial concave arcs).
+        let z_lo_probe = z_bottom.max(self.body_bounds.min.z);
+        let z_hi_probe = r_plane.min(self.body_bounds.max.z);
+        if z_hi_probe >= z_lo_probe {
+            let z_step = (tool_r * 0.5).clamp(0.1, 1.0);
+            let steps = ((z_hi_probe - z_lo_probe) / z_step).ceil().max(4.0) as usize;
+            for s in 0..=steps {
+                let z = z_lo_probe + (z_hi_probe - z_lo_probe) * (s as f64 / steps as f64);
+                let center = Point3::new(xy[0], xy[1], z);
+                if self.is_strictly_inside(center, tol) {
+                    let (d, fid) = self.nearest_surface(center);
+                    return Some((fid, d));
+                }
+
+                // Inside a matched concave bore's axial span, inset rim probes by its exact
+                // tessellation chord sagitta so exact-diameter drills never false-positive.
+                let mut covered = false;
+                let mut max_sagitta = 0.0_f64;
+                for hole in &matched_holes {
+                    if z >= hole.z_min - tol && z <= hole.z_max + tol {
+                        covered = true;
+                        max_sagitta = max_sagitta.max(hole.chord_sagitta);
+                    }
+                }
+                let rim_r = if covered {
+                    (tool_r - max_sagitta - tol).max(0.0)
+                } else {
+                    (tool_r - tol * 0.5).max(0.0)
+                };
+                if rim_r > 1e-6 {
+                    for k in 0..8 {
+                        let ang = (k as f64) * std::f64::consts::FRAC_PI_4;
+                        let pt =
+                            Point3::new(xy[0] + rim_r * ang.cos(), xy[1] + rim_r * ang.sin(), z);
+                        if self.is_strictly_inside(pt, tol) {
+                            let (d, fid) = self.nearest_surface(pt);
+                            return Some((fid, d));
+                        }
+                    }
+                }
+            }
         }
-        None
+
+        // 3. Swept-cylinder triangle check against all non-bore faces (catches off-center walls,
+        //    protruding bosses, and solid surfaces encroaching on the drill envelope).
+        let z_env_lo = z_bottom + tol;
+        let z_env_hi = r_plane.min(self.body_bounds.max.z + tol);
+        if z_env_hi > z_env_lo
+            && let Some(hit) = self.check_cylinder_envelope_filtered(
+                xy[0],
+                xy[1],
+                tool_r,
+                z_env_lo,
+                z_env_hi,
+                tol,
+                &matched_holes,
+            )
+            && worst.is_none_or(|(_, p)| hit.1 > p)
+        {
+            worst = Some(hit);
+        }
+
+        worst
     }
 
     /// Check cutter envelope at cutter-location tip `cl` against the closed solid `body`.
@@ -475,6 +560,20 @@ impl BRepGougeChecker {
         z_hi: f64,
         tol: f64,
     ) -> Option<(FaceId, f64)> {
+        self.check_cylinder_envelope_filtered(cx, cy, r, z_lo, z_hi, tol, &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_cylinder_envelope_filtered(
+        &self,
+        cx: f64,
+        cy: f64,
+        r: f64,
+        z_lo: f64,
+        z_hi: f64,
+        tol: f64,
+        analytic_bores: &[&CylinderHoleInfo],
+    ) -> Option<(FaceId, f64)> {
         let cyl_aabb = Aabb3::new(
             Point3::new(cx - r - tol, cy - r - tol, z_lo),
             Point3::new(cx + r + tol, cy + r + tol, z_hi),
@@ -482,6 +581,9 @@ impl BRepGougeChecker {
         let mut worst: Option<(FaceId, f64)> = None;
         for tri in &self.tris {
             if !tri.aabb.intersects(&cyl_aabb) {
+                continue;
+            }
+            if analytic_bores.iter().any(|h| h.face_id == tri.face_id) {
                 continue;
             }
             // Test triangle vertices and centroid clipped into `[z_lo, z_hi]`, plus closest point on
@@ -500,6 +602,15 @@ impl BRepGougeChecker {
                 }
                 let radial = (cp.x - cx).hypot(cp.y - cy);
                 if radial < r - tol * 0.25 {
+                    let is_bore_mouth_chord = analytic_bores.iter().any(|h| {
+                        let near_cap =
+                            (cp.z - h.z_min).abs() <= tol || (cp.z - h.z_max).abs() <= tol;
+                        let r_from_bore = (cp.x - h.origin.x).hypot(cp.y - h.origin.y);
+                        near_cap && r_from_bore >= h.radius - h.chord_sagitta - tol * 2.0
+                    });
+                    if is_bore_mouth_chord {
+                        continue;
+                    }
                     let radial_pen = r - radial;
                     let z_pen = (cp.z - (z_lo - tol)).max(0.0);
                     let pen = radial_pen.min(z_pen);

@@ -442,3 +442,160 @@ fn inch_document_cam_normalizes_geometry_to_mm_for_generation_verification_and_g
     let text_replayed = fs::read_to_string(&out_replayed).expect("read replayed G20");
     assert_eq!(text, text_replayed);
 }
+
+#[test]
+fn export_gcode_refuses_stale_and_gouging_toolpaths_after_body_placement_change() {
+    let reg = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // 60 x 40 x 20 mm block (`z in [-10, +10]`).
+    let b = reg
+        .call(
+            "doc.create_body",
+            json!({ "width": 60.0, "height": 40.0, "below": 10.0, "above": 10.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create block");
+    let body_id = b.result["id"].as_str().unwrap().to_owned();
+
+    let flat_tool = json!({
+        "tool_number": 1,
+        "kind": "flat_end_mill",
+        "diameter_mm": 6.0,
+        "flute_length_mm": 25.0,
+        "corner_radius_mm": 0.0,
+        "spindle_rpm": 12000.0,
+        "feed_mm_min": 800.0,
+        "plunge_mm_min": 250.0
+    });
+    reg.call(
+        "doc.generate_toolpath",
+        json!({
+            "body_id": body_id,
+            "name": "Top Face",
+            "tool": flat_tool,
+            "operation": {
+                "kind": "facing",
+                "stock_z_top_mm": 12.0,
+                "target_z_mm": 10.0,
+                "stepover_mm": 4.0,
+                "axial_depth_mm": 1.0
+            }
+        }),
+        &mut session,
+        &ui,
+    )
+    .expect("generate clean facing toolpath");
+
+    // Baseline export succeeds while body matches toolpath.
+    let dir = TempGcodeDir::new("stale_check");
+    let fresh_out = dir.0.join("fresh.nc");
+    reg.call(
+        "doc.export_gcode",
+        json!({ "path": fresh_out.display().to_string(), "program_number": 1 }),
+        &mut session,
+        &ui,
+    )
+    .expect("export fresh gcode");
+    let fresh_text = fs::read_to_string(&fresh_out).expect("read fresh gcode");
+
+    // 1. Move the faced block UPWARD by +5 mm via `doc.place`: old facing passes at z=10 now cut
+    //    strictly inside the relocated solid (`z in [-5, +15]`)!
+    reg.call(
+        "doc.place",
+        json!({ "id": body_id, "x": 0.0, "y": 0.0, "z": 5.0 }),
+        &mut session,
+        &ui,
+    )
+    .expect("move block upward");
+
+    let verify_gouge = reg
+        .call("observe.cam_verify", json!({}), &mut session, &ui)
+        .expect("observe.cam_verify after upward move");
+    assert_eq!(verify_gouge.result["all_passed"], json!(false));
+    assert_eq!(verify_gouge.result["entries"][0]["gouge_count"], json!(1));
+
+    let gouge_out = dir.0.join("must_not_exist_gouge.nc");
+    let gouge_export_err = reg
+        .call(
+            "doc.export_gcode",
+            json!({ "path": gouge_out.display().to_string(), "program_number": 1 }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("doc.export_gcode must refuse gouging toolpath after upward doc.place");
+    assert!(
+        gouge_export_err.to_string().contains("gouge"),
+        "expected live gouge error on export, got: {gouge_export_err}"
+    );
+    assert!(
+        !gouge_out.exists(),
+        "refused G-code export must not create output file on disk"
+    );
+
+    // 2. Undo upward move and shift block SIDEWAYS by +100 mm: old facing passes cut empty air
+    //    (0 gouges), yet are stale relative to the relocated body -> must still refuse export!
+    reg.call("doc.undo", json!({}), &mut session, &ui)
+        .expect("undo upward move");
+    reg.call(
+        "doc.place",
+        json!({ "id": body_id, "x": 100.0, "y": 0.0, "z": 0.0 }),
+        &mut session,
+        &ui,
+    )
+    .expect("move block sideways");
+
+    let verify_stale = reg
+        .call("observe.cam_verify", json!({}), &mut session, &ui)
+        .expect("observe.cam_verify after sideways move");
+    assert_eq!(verify_stale.result["all_passed"], json!(false));
+    assert!(
+        verify_stale.result["entries"][0]["failure_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("stale"),
+        "expected stale reason from observe.cam_verify, got: {}",
+        verify_stale.result
+    );
+
+    let stale_out = dir.0.join("must_not_exist_stale.nc");
+    let stale_export_err = reg
+        .call(
+            "doc.export_gcode",
+            json!({ "path": stale_out.display().to_string(), "program_number": 1 }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("doc.export_gcode must refuse stale toolpath after sideways doc.place");
+    assert!(
+        stale_export_err.to_string().contains("stale"),
+        "expected stale refusal on export, got: {stale_export_err}"
+    );
+    assert!(
+        !stale_out.exists(),
+        "refused stale G-code export must not create output file on disk"
+    );
+
+    // 3. Undo sideways move restores exact source geometry -> verify & export succeed identically.
+    reg.call("doc.undo", json!({}), &mut session, &ui)
+        .expect("undo sideways move");
+    let verify_restored = reg
+        .call("observe.cam_verify", json!({}), &mut session, &ui)
+        .expect("observe.cam_verify after undo");
+    assert_eq!(verify_restored.result["all_passed"], json!(true));
+
+    let restored_out = dir.0.join("restored.nc");
+    reg.call(
+        "doc.export_gcode",
+        json!({ "path": restored_out.display().to_string(), "program_number": 1 }),
+        &mut session,
+        &ui,
+    )
+    .expect("export gcode after restoring body placement");
+    assert_eq!(
+        fresh_text,
+        fs::read_to_string(&restored_out).expect("read restored gcode")
+    );
+}

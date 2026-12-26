@@ -188,6 +188,7 @@ impl Session {
         };
         let mut toolpath =
             generate_toolpath(placed_body.as_ref(), &req).map_err(|e| e.to_string())?;
+        let source_fingerprint = body_geometry_fingerprint(placed_body.as_ref());
 
         // Persist canonically in one atomic undoable step.
         let mut canonical_params = params.clone();
@@ -201,6 +202,9 @@ impl Session {
         let result = result_from_toolpath(&toolpath);
 
         self.document.cam_toolpaths.insert(id.clone(), toolpath);
+        self.document
+            .cam_toolpath_sources
+            .insert(id.clone(), source_fingerprint);
         self.document.features.push(Feature {
             id,
             name,
@@ -231,6 +235,29 @@ impl Session {
         let selected = self.select_active_toolpaths(params.id.as_deref(), &params.toolpath_ids)?;
         if selected.is_empty() {
             return Err("no active CAM toolpaths to export to RS-274 G-code".to_owned());
+        }
+
+        // Re-verify every selected toolpath against its live mm-normalized body and reject stale
+        // or gouging programs BEFORE serializing any RS-274 G-code.
+        for tp in &selected {
+            let (_, placed_body) = self
+                .resolve_single_solid_body_mm(Some(&tp.body_id))
+                .map_err(|err| format!("cannot export CAM toolpath `{}`: {err}", tp.id))?;
+            verify_toolpath(placed_body.as_ref(), tp, tp.gouge_tolerance_mm).map_err(|err| {
+                format!(
+                    "refusing G-code export for CAM toolpath `{}`: live B-Rep verification failed: {err}",
+                    tp.id
+                )
+            })?;
+            if let Some(&recorded_fp) = self.document.cam_toolpath_sources.get(&tp.id) {
+                let live_fp = body_geometry_fingerprint(placed_body.as_ref());
+                if live_fp != recorded_fp {
+                    return Err(format!(
+                        "refusing G-code export for stale CAM toolpath `{}`: source body `{}` changed after toolpath generation; regenerate the toolpath before exporting",
+                        tp.id, tp.body_id
+                    ));
+                }
+            }
         }
 
         let units = match params.unit.as_deref() {
@@ -278,14 +305,30 @@ impl Session {
         for tp in selected {
             let tol = params.gouge_tolerance_mm.unwrap_or(tp.gouge_tolerance_mm);
             let (_, placed_body) = self.resolve_single_solid_body_mm(Some(&tp.body_id))?;
+            let is_stale =
+                self.document
+                    .cam_toolpath_sources
+                    .get(&tp.id)
+                    .is_some_and(|&recorded| {
+                        recorded != body_geometry_fingerprint(placed_body.as_ref())
+                    });
             match verify_toolpath(placed_body.as_ref(), tp, tol) {
                 Ok(summary) => {
+                    let failure_reason = if is_stale {
+                        all_passed = false;
+                        Some(format!(
+                            "stale CAM toolpath `{}`: source body `{}` changed after toolpath generation; regenerate before export",
+                            tp.id, tp.body_id
+                        ))
+                    } else {
+                        None
+                    };
                     entries.push(CamVerifyEntry {
                         id: tp.id.clone(),
                         name: tp.name.clone(),
                         body_id: tp.body_id.clone(),
                         operation: tp.operation.kind_label().to_owned(),
-                        passed: true,
+                        passed: !is_stale,
                         gouge_count: summary.gouge_count,
                         max_gouge_mm: summary.max_gouge_mm,
                         gouge_tolerance_mm: summary.gouge_tolerance_mm,
@@ -296,7 +339,7 @@ impl Session {
                         total_cutting_length_mm: summary.total_cutting_length_mm,
                         estimated_cycle_time_sec: summary.estimated_cycle_time_sec,
                         indexed_rotary_deg: summary.indexed_rotary_deg,
-                        failure_reason: None,
+                        failure_reason,
                     });
                 }
                 Err(err) => {
@@ -535,5 +578,251 @@ fn result_from_toolpath(tp: &Toolpath) -> GenerateToolpathResult {
         total_cutting_length_mm: tp.verification.total_cutting_length_mm,
         estimated_cycle_time_sec: tp.verification.estimated_cycle_time_sec,
         indexed_rotary_deg: tp.verification.indexed_rotary_deg,
+    }
+}
+
+/// Deterministic FNV-1a 64-bit fingerprint of a mm-normalized placed solid [`cadio_model::Body`].
+///
+/// Captures every vertex, curve, surface, and face sense so any body move (`doc.place`), edit,
+/// boolean modification, or unit change invalidates stale CAM toolpaths cleanly.
+fn body_geometry_fingerprint(body: &cadio_model::Body) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    hash_bytes(&mut h, &[body.kind as u8]);
+    hash_u64(&mut h, body.vertices.len() as u64);
+    for v in &body.vertices {
+        hash_u64(&mut h, v.id.value());
+        hash_pt(&mut h, v.point);
+    }
+    hash_u64(&mut h, body.surfaces.len() as u64);
+    for s in &body.surfaces {
+        hash_surface(&mut h, s);
+    }
+    hash_u64(&mut h, body.curves.len() as u64);
+    for c in &body.curves {
+        hash_curve(&mut h, c);
+    }
+    hash_u64(&mut h, body.shells.len() as u64);
+    for shell in &body.shells {
+        hash_u64(&mut h, shell.faces.len() as u64);
+        for face in &shell.faces {
+            hash_u64(&mut h, face.face_id().value());
+            hash_u64(&mut h, face.surface.0 as u64);
+            hash_bytes(
+                &mut h,
+                &[u8::from(matches!(face.sense, cadio_model::Sense::Reversed))],
+            );
+        }
+    }
+    h
+}
+
+#[inline]
+fn hash_bytes(h: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *h ^= u64::from(b);
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+}
+
+#[inline]
+fn hash_u64(h: &mut u64, v: u64) {
+    hash_bytes(h, &v.to_le_bytes());
+}
+
+#[inline]
+fn hash_f64(h: &mut u64, v: f64) {
+    let bits = if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    };
+    hash_u64(h, bits);
+}
+
+#[inline]
+fn hash_pt(h: &mut u64, p: cadio_model::Point3) {
+    hash_f64(h, p.x);
+    hash_f64(h, p.y);
+    hash_f64(h, p.z);
+}
+
+#[inline]
+fn hash_vec(h: &mut u64, v: cadio_model::Vector3) {
+    hash_f64(h, v.x);
+    hash_f64(h, v.y);
+    hash_f64(h, v.z);
+}
+
+fn hash_curve(h: &mut u64, curve: &cadio_model::CurveDef) {
+    use cadio_model::CurveDef;
+    match curve {
+        CurveDef::Line {
+            origin,
+            direction,
+            length,
+        } => {
+            hash_bytes(h, &[1]);
+            hash_pt(h, *origin);
+            hash_vec(h, *direction);
+            hash_f64(h, *length);
+        }
+        CurveDef::Circle {
+            centre,
+            normal,
+            radius,
+            start,
+            span,
+        } => {
+            hash_bytes(h, &[2]);
+            hash_pt(h, *centre);
+            hash_vec(h, *normal);
+            hash_f64(h, *radius);
+            hash_f64(h, *start);
+            hash_f64(h, *span);
+        }
+        CurveDef::Ellipse {
+            centre,
+            normal,
+            x_axis,
+            major,
+            minor,
+            start,
+            span,
+        } => {
+            hash_bytes(h, &[3]);
+            hash_pt(h, *centre);
+            hash_vec(h, *normal);
+            hash_vec(h, *x_axis);
+            hash_f64(h, *major);
+            hash_f64(h, *minor);
+            hash_f64(h, *start);
+            hash_f64(h, *span);
+        }
+        CurveDef::CylinderSeam {
+            first_origin,
+            first_axis,
+            second_origin,
+            second_axis,
+            radius,
+            branch,
+            start,
+            span,
+        } => {
+            hash_bytes(h, &[4]);
+            hash_pt(h, *first_origin);
+            hash_vec(h, *first_axis);
+            hash_pt(h, *second_origin);
+            hash_vec(h, *second_axis);
+            hash_f64(h, *radius);
+            hash_bytes(h, &[u8::from(*branch)]);
+            hash_f64(h, *start);
+            hash_f64(h, *span);
+        }
+        CurveDef::Nurbs(c) => {
+            hash_bytes(h, &[5]);
+            hash_u64(h, c.degree as u64);
+            hash_u64(h, c.control.len() as u64);
+            for &p in &c.control {
+                hash_pt(h, p);
+            }
+            hash_u64(h, c.weights.len() as u64);
+            for &w in &c.weights {
+                hash_f64(h, w);
+            }
+            hash_u64(h, c.knots.len() as u64);
+            for &k in &c.knots {
+                hash_f64(h, k);
+            }
+        }
+    }
+}
+
+fn hash_surface(h: &mut u64, surface: &cadio_model::SurfaceDef) {
+    use cadio_model::SurfaceDef;
+    match surface {
+        SurfaceDef::Plane { origin, normal } => {
+            hash_bytes(h, &[1]);
+            hash_pt(h, *origin);
+            hash_vec(h, *normal);
+        }
+        SurfaceDef::Cylinder {
+            origin,
+            axis,
+            radius,
+        } => {
+            hash_bytes(h, &[2]);
+            hash_pt(h, *origin);
+            hash_vec(h, *axis);
+            hash_f64(h, *radius);
+        }
+        SurfaceDef::Cone { apex, axis, slope } => {
+            hash_bytes(h, &[3]);
+            hash_pt(h, *apex);
+            hash_vec(h, *axis);
+            hash_f64(h, *slope);
+        }
+        SurfaceDef::Sphere { centre, radius } => {
+            hash_bytes(h, &[4]);
+            hash_pt(h, *centre);
+            hash_f64(h, *radius);
+        }
+        SurfaceDef::Torus {
+            centre,
+            axis,
+            major_radius,
+            minor_radius,
+        } => {
+            hash_bytes(h, &[5]);
+            hash_pt(h, *centre);
+            hash_vec(h, *axis);
+            hash_f64(h, *major_radius);
+            hash_f64(h, *minor_radius);
+        }
+        SurfaceDef::Extrusion {
+            generator,
+            direction,
+        } => {
+            hash_bytes(h, &[6]);
+            hash_curve(h, generator);
+            hash_vec(h, *direction);
+        }
+        SurfaceDef::Revolution {
+            axis_origin,
+            axis_dir,
+            generator,
+        } => {
+            hash_bytes(h, &[7]);
+            hash_pt(h, *axis_origin);
+            hash_vec(h, *axis_dir);
+            hash_curve(h, generator);
+        }
+        SurfaceDef::Nurbs(n) => {
+            hash_bytes(h, &[8]);
+            hash_u64(h, n.degree_u as u64);
+            hash_u64(h, n.degree_v as u64);
+            hash_u64(h, n.control.len() as u64);
+            for row in &n.control {
+                hash_u64(h, row.len() as u64);
+                for &p in row {
+                    hash_pt(h, p);
+                }
+            }
+            for row in &n.weights {
+                for &w in row {
+                    hash_f64(h, w);
+                }
+            }
+            for &k in &n.knots_u {
+                hash_f64(h, k);
+            }
+            for &k in &n.knots_v {
+                hash_f64(h, k);
+            }
+        }
+        SurfaceDef::Offset { base, distance } => {
+            hash_bytes(h, &[9]);
+            hash_surface(h, base);
+            hash_f64(h, *distance);
+        }
     }
 }

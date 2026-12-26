@@ -829,3 +829,157 @@ fn long_cutting_move_detects_narrow_raised_boss_gouge_without_step_cap_skip() {
         "expected GougeDetected on narrow raised boss, got {err:?}"
     );
 }
+
+#[test]
+fn drill_cycle_refuses_convex_exterior_cylinder_and_detects_solid_shaft_and_blind_floor_gouges() {
+    let tol = Tolerance::default();
+    let drill6 = ToolSpec::drill(3, 6.0, 30.0, 3_500.0, 200.0);
+
+    // 1. Solid cylinder (`R = 10 mm`, `z in [0, 20]`, exterior wall has `Sense::Forward`):
+    //    `generate_toolpath` MUST refuse targeting the exterior wall even with a smaller 6 mm drill.
+    let solid_cyl = extrude(
+        &Profile::circle(10.0),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        tol,
+    )
+    .expect("solid cylinder")
+    .translated([0.0, 0.0, 10.0]);
+    let cyl_faces = find_cylindrical_faces(&solid_cyl);
+    assert!(!cyl_faces.is_empty());
+
+    let gen_err = generate_toolpath(
+        &solid_cyl,
+        &CamRequest {
+            id: "bad_ext_cyl".to_owned(),
+            name: "Exterior Cylinder Drill".to_owned(),
+            body_id: "b_cyl".to_owned(),
+            tool: drill6.clone(),
+            operation: CamOperation::DrillCycle {
+                hole_face_ids: vec![cyl_faces[0].value()],
+                peck_depth_mm: None,
+                retract_z_mm: 22.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect_err("DrillCycle on a convex exterior cylinder wall must refuse");
+    assert!(
+        matches!(gen_err, CamError::InaccessibleFeature { .. }),
+        "expected InaccessibleFeature for convex cylinder exterior wall, got {gen_err:?}"
+    );
+
+    // 2. Direct `verify_toolpath` of a forged `Drill` move through the center of the solid cylinder
+    //    with `z_bottom = 0.0` (on the bottom boundary!) MUST detect a solid-shaft gouge.
+    let forged_solid_drill = cadio_model::Toolpath {
+        id: "forged_cyl_drill".to_owned(),
+        name: "Forged Solid Cylinder Drill".to_owned(),
+        body_id: "b_cyl".to_owned(),
+        tool: drill6,
+        operation: CamOperation::DrillCycle {
+            hole_face_ids: vec![cyl_faces[0].value()],
+            peck_depth_mm: None,
+            retract_z_mm: 22.0,
+        },
+        unit: cadio_model::CamUnit::Millimetre,
+        safe_z_mm: 10.0,
+        gouge_tolerance_mm: 0.005,
+        moves: vec![
+            ToolpathMove::Rapid {
+                to: [0.0, 0.0, 30.0],
+            },
+            ToolpathMove::Drill {
+                xy: [0.0, 0.0],
+                z_bottom: 0.0,
+                r_plane: 22.0,
+                peck_depth_mm: None,
+                feed_mm_min: 200.0,
+            },
+            ToolpathMove::Rapid {
+                to: [0.0, 0.0, 30.0],
+            },
+        ],
+        verification: cadio_model::CamVerificationSummary {
+            gouge_count: 0,
+            max_gouge_mm: 0.0,
+            gouge_tolerance_mm: 0.005,
+            max_measured_scallop_mm: None,
+            target_scallop_mm: None,
+            computed_stepover_mm: None,
+            cutting_move_count: 1,
+            total_cutting_length_mm: 22.0,
+            estimated_cycle_time_sec: 7.0,
+            indexed_rotary_deg: None,
+        },
+    };
+    let verify_err = verify_toolpath(&solid_cyl, &forged_solid_drill, 0.005)
+        .expect_err("drilling through a solid cylinder must trigger GougeDetected");
+    assert!(
+        matches!(verify_err, CamError::GougeDetected { .. }),
+        "expected GougeDetected on solid cylinder shaft, got {verify_err:?}"
+    );
+
+    // 3. Blind concave cylindrical bore (`R = 4 mm`, `z in [10, 20]`, solid floor `z in [0, 10]`):
+    //    (a) Exact-diameter 8 mm drill stopping at `z = 10` succeeds cleanly with 0 gouges;
+    //    (b) Forged drill plunging completely through the solid floor to `z_bottom = -2.0`
+    //        (outside body bounds at tip!) MUST trigger `GougeDetected`.
+    let stock = make_box_z_0_to(50.0, 50.0, 20.0);
+    let blind_plane = Plane::new(
+        Point3::new(0.0, 0.0, 16.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let blind_plug = extrude_on(
+        &Profile::circle(4.0),
+        blind_plane,
+        Limit::offset(6.0),
+        Limit::offset(6.0),
+        tol,
+    )
+    .expect("blind hole plug");
+    let blind_part = cadio_kernel::solid_boolean::combine_bodies(
+        &stock,
+        &blind_plug,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut blind bore");
+    let bore_faces = find_cylindrical_faces(&blind_part);
+    assert!(!bore_faces.is_empty());
+
+    let drill8 = ToolSpec::drill(4, 8.0, 30.0, 3_000.0, 180.0);
+    let mut exact_blind_tp = generate_toolpath(
+        &blind_part,
+        &CamRequest {
+            id: "exact_blind".to_owned(),
+            name: "Exact Blind Bore".to_owned(),
+            body_id: "b_blind".to_owned(),
+            tool: drill8,
+            operation: CamOperation::DrillCycle {
+                hole_face_ids: vec![bore_faces[0].value()],
+                peck_depth_mm: Some(5.0),
+                retract_z_mm: 22.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("exact-diameter drill in concave blind bore must succeed");
+    assert_eq!(exact_blind_tp.verification.gouge_count, 0);
+
+    // Perturb `z_bottom` to `-2.0` (punching completely through the 10 mm solid floor below bore).
+    for mv in &mut exact_blind_tp.moves {
+        if let ToolpathMove::Drill { z_bottom, .. } = mv {
+            *z_bottom = -2.0;
+        }
+    }
+    let floor_err = verify_toolpath(&blind_part, &exact_blind_tp, 0.005)
+        .expect_err("drilling through blind hole solid floor must trigger GougeDetected");
+    assert!(
+        matches!(floor_err, CamError::GougeDetected { .. }),
+        "expected GougeDetected for blind-hole floor punch-through, got {floor_err:?}"
+    );
+}

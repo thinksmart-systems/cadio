@@ -34,6 +34,7 @@ impl Default for Document {
             sheet_metals: std::collections::BTreeMap::new(),
             sketches_3d: std::collections::BTreeMap::new(),
             cam_toolpaths: std::collections::BTreeMap::new(),
+            cam_toolpath_sources: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -277,6 +278,7 @@ impl Session {
             sheet_metals: evaluated.sheet_metals,
             sketches_3d: evaluated.sketches_3d,
             cam_toolpaths: evaluated.cam_toolpaths,
+            cam_toolpath_sources: evaluated.cam_toolpath_sources,
         };
         self.apply_document_state(document, evaluated.program, *evaluated.brep_scope);
     }

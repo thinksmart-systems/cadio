@@ -861,6 +861,9 @@ struct Document {
     sheet_metals: std::collections::BTreeMap<String, cadio_model::SheetMetalModel>,
     sketches_3d: std::collections::BTreeMap<String, cadio_model::Sketch3D>,
     cam_toolpaths: std::collections::BTreeMap<String, cadio_model::Toolpath>,
+    /// Deterministic geometry fingerprints of each CAM toolpath's mm-normalized source body at
+    /// generation time, used to reject stale G-code exports if the source body moves or changes.
+    cam_toolpath_sources: std::collections::BTreeMap<String, u64>,
 }
 
 pub struct Session {
