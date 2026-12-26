@@ -583,8 +583,12 @@ impl Session {
     ) -> Result<NurbsToSubdReply, String> {
         let params_value = serde_json::to_value(params).map_err(|e| e.to_string())?;
         validate_record(NURBS_TO_SUBD, &params_value)?;
-        let (_, target_body) = self.feature_body_index(&params.id, "extract Sub-D cage from")?;
-        let extracted = nurbs_to_subd_cage(&target_body).map_err(|e| e.to_string())?;
+        let (target_idx, target_body) =
+            self.feature_body_index(&params.id, "extract Sub-D cage from")?;
+        let world_body = self.document.features[target_idx]
+            .placement
+            .apply_body(&target_body);
+        let extracted = nurbs_to_subd_cage(&world_body).map_err(|e| e.to_string())?;
         let tol = Tolerance::default();
         let wire = subd_cage_to_wire_body(&extracted.cage, tol).map_err(|e| e.to_string())?;
         let cage_spec = SubdCageSpec::from_subd_cage(&extracted.cage);

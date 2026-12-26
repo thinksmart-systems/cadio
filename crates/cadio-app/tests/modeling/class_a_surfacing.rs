@@ -505,4 +505,63 @@ fn body_mode_fair_curve_placed_match_inline_observe_and_open_subd_watertight_par
     assert_eq!(obs["g1_pass"], json!(true));
     assert_eq!(obs["g2_pass"], json!(true));
     assert_eq!(session.revision(), rev_obs);
+
+    // 5. Placed solid extracted via `doc.nurbs_to_subd` must preserve world-space placement in
+    //    both the returned `cage` vertices and the newly created wire body.
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": solid_id, "x": 50.0, "y": -20.0, "z": 30.0, "spin": 90.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("place solid_hull in world space");
+    let placed_ext = registry
+        .call(
+            "doc.nurbs_to_subd",
+            json!({ "id": solid_id, "name": "placed_cage" }),
+            &mut session,
+            &ui,
+        )
+        .expect("doc.nurbs_to_subd on placed solid")
+        .result;
+    let cage_id = placed_ext["id"].as_str().unwrap().to_owned();
+    let verts = placed_ext["cage"]["vertices"].as_array().unwrap();
+    assert!(!verts.is_empty());
+    let n = verts.len() as f64;
+    let (mut cx, mut cy, mut cz) = (0.0, 0.0, 0.0);
+    for v in verts {
+        cx += v[0].as_f64().unwrap();
+        cy += v[1].as_f64().unwrap();
+        cz += v[2].as_f64().unwrap();
+    }
+    assert!((cx / n - 50.0).abs() < 1e-6, "cage centroid x={}", cx / n);
+    assert!(
+        (cy / n - (-20.0)).abs() < 1e-6,
+        "cage centroid y={}",
+        cy / n
+    );
+    assert!((cz / n - 30.0).abs() < 1e-6, "cage centroid z={}", cz / n);
+
+    let cage_wire = session
+        .features()
+        .iter()
+        .find(|f| f.id == cage_id)
+        .and_then(|f| f.body.as_ref())
+        .expect("extracted cage wire body");
+    validate(cage_wire).expect("placed extracted cage wire must validate");
+    let wn = cage_wire.vertices.len() as f64;
+    let (mut wx, mut wy, mut wz) = (0.0, 0.0, 0.0);
+    for v in &cage_wire.vertices {
+        wx += v.point.x;
+        wy += v.point.y;
+        wz += v.point.z;
+    }
+    assert!((wx / wn - 50.0).abs() < 1e-6, "wire centroid x={}", wx / wn);
+    assert!(
+        (wy / wn - (-20.0)).abs() < 1e-6,
+        "wire centroid y={}",
+        wy / wn
+    );
+    assert!((wz / wn - 30.0).abs() < 1e-6, "wire centroid z={}", wz / wn);
 }
