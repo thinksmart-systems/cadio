@@ -1355,3 +1355,99 @@ fn edge_curve_subinterval_of_analytic_trimmed_curve() {
     verify_occt_solid_readback(&rt_path, vol, "trimmed_subinterval", 1e-3)
         .expect("OCCT check on subinterval analytic TRIMMED_CURVE solid");
 }
+
+#[test]
+fn nested_trimmed_circle_and_ellipse_preserve_analytic_angle_parameterization() {
+    let tmp = TempDir::new("nested-analytic-trims");
+    let pi_2 = std::f64::consts::FRAC_PI_2;
+    let pi_8 = std::f64::consts::FRAC_PI_8;
+    // Nested TRIMMED_CURVE on CIRCLE [0, pi/2] -> [0, pi/8], ELLIPSE [0, pi/2] -> [0, pi/8],
+    // plus reversed inner sense CIRCLE [pi/2 -> 0, .F.] -> [pi/8 -> 0, .T.].
+    let step = format!(
+        "ISO-10303-21;\nHEADER;\n\
+         FILE_DESCRIPTION(('Nested analytic TRIMMED_CURVE on CIRCLE and ELLIPSE'),'2;1');\n\
+         FILE_NAME('nested_analytic.step','2026-12-26T00:00:00',('Cadio'),('Cadio'),'cadio','test','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n\
+         #3=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2))REPRESENTATION_CONTEXT('ctx','3D'));\n\
+         #10=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #11=DIRECTION('',(0.,0.,1.));\n\
+         #12=DIRECTION('',(1.,0.,0.));\n\
+         #13=AXIS2_PLACEMENT_3D('',#10,#11,#12);\n\
+         #20=CIRCLE('',#13,10.);\n\
+         #21=TRIMMED_CURVE('',#20,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({pi_2})),.T.,.PARAMETER.);\n\
+         #22=TRIMMED_CURVE('',#21,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({pi_8})),.T.,.PARAMETER.);\n\
+         #30=ELLIPSE('',#13,12.,6.);\n\
+         #31=TRIMMED_CURVE('',#30,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({pi_2})),.T.,.PARAMETER.);\n\
+         #32=TRIMMED_CURVE('',#31,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({pi_8})),.T.,.PARAMETER.);\n\
+         #41=TRIMMED_CURVE('',#20,(PARAMETER_VALUE({pi_2})),(PARAMETER_VALUE(0.)),.F.,.PARAMETER.);\n\
+         #42=TRIMMED_CURVE('',#41,(PARAMETER_VALUE({pi_8})),(PARAMETER_VALUE(0.)),.T.,.PARAMETER.);\n\
+         #50=GEOMETRIC_CURVE_SET('',(#22,#32,#42));\n\
+         ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+
+    let path = tmp.path().join("nested_analytic.step");
+    fs::write(&path, step).expect("write nested_analytic.step");
+    let (wire, _) =
+        read_step_with_report(&path).expect("import nested analytic TRIMMED_CURVE wire");
+    assert_eq!(wire.kind, BodyKind::Wire);
+    assert_eq!(wire.edges.len(), 3);
+    validate(&wire).expect("nested analytic TRIMMED_CURVE wire validates");
+
+    let c_arc = wire.curve(wire.edges[0].curve).expect("nested circle arc");
+    assert!(matches!(c_arc, cadio_model::CurveDef::Circle { .. }));
+    let c_end = c_arc.point_at(1.0);
+    let expected_c_end = Point3::new(10.0 * pi_8.cos(), 10.0 * pi_8.sin(), 0.0);
+    assert!(
+        c_end.distance(expected_c_end) < 1e-9,
+        "nested CIRCLE end {:?} vs exact pi/8 {:?}",
+        c_end,
+        expected_c_end
+    );
+    assert!((c_end.y.atan2(c_end.x) - pi_8).abs() < 1e-9);
+
+    let e_arc = wire.curve(wire.edges[1].curve).expect("nested ellipse arc");
+    assert!(matches!(e_arc, cadio_model::CurveDef::Ellipse { .. }));
+    let e_end = e_arc.point_at(1.0);
+    let expected_e_end = Point3::new(12.0 * pi_8.cos(), 6.0 * pi_8.sin(), 0.0);
+    assert!(
+        e_end.distance(expected_e_end) < 1e-9,
+        "nested ELLIPSE end {:?} vs exact pi/8 {:?}",
+        e_end,
+        expected_e_end
+    );
+
+    let rev_arc = wire
+        .curve(wire.edges[2].curve)
+        .expect("reversed nested circle arc");
+    assert!(matches!(rev_arc, cadio_model::CurveDef::Circle { .. }));
+    assert!(rev_arc.point_at(0.0).distance(expected_c_end) < 1e-9);
+    assert!(rev_arc.point_at(1.0).distance(Point3::new(10.0, 0.0, 0.0)) < 1e-9);
+
+    // Out-of-range outer trim [0, pi] on inner [0, pi/2] must be refused cleanly.
+    let oob_step = format!(
+        "ISO-10303-21;\nHEADER;\n\
+         FILE_DESCRIPTION(('Out-of-range nested TRIMMED_CURVE'),'2;1');\n\
+         FILE_NAME('nested_oob.step','2026-12-26T00:00:00',('Cadio'),('Cadio'),'cadio','test','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n\
+         #3=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2))REPRESENTATION_CONTEXT('ctx','3D'));\n\
+         #10=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #11=DIRECTION('',(0.,0.,1.));\n\
+         #12=DIRECTION('',(1.,0.,0.));\n\
+         #13=AXIS2_PLACEMENT_3D('',#10,#11,#12);\n\
+         #20=CIRCLE('',#13,10.);\n\
+         #21=TRIMMED_CURVE('',#20,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({pi_2})),.T.,.PARAMETER.);\n\
+         #22=TRIMMED_CURVE('',#21,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({PI})),.T.,.PARAMETER.);\n\
+         #50=GEOMETRIC_CURVE_SET('',(#22));\n\
+         ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    let oob_path = tmp.path().join("nested_oob.step");
+    fs::write(&oob_path, oob_step).expect("write nested_oob.step");
+    assert!(
+        read_step_with_report(&oob_path).is_err(),
+        "nested TRIMMED_CURVE outside inner arc must refuse cleanly"
+    );
+}

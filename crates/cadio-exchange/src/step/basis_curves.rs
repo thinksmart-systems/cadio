@@ -231,9 +231,25 @@ impl Part21 {
                         })?;
                 Ok(CurveDef::Nurbs(trimmed))
             }
-            CurveEntity::Polyline { .. }
-            | CurveEntity::CompositeCurve { .. }
-            | CurveEntity::Trimmed { .. } => {
+            CurveEntity::Trimmed {
+                basis: inner_basis,
+                trims: inner_trims,
+                trim_points: inner_trim_points,
+                sense: inner_sense,
+            } => self.resolve_nested_trimmed_curve_3d(
+                item_ref,
+                inner,
+                inner_basis,
+                inner_trims,
+                inner_trim_points,
+                inner_sense,
+                trims,
+                trim_points,
+                sense,
+                scale,
+                depth,
+            ),
+            CurveEntity::Polyline { .. } | CurveEntity::CompositeCurve { .. } => {
                 let basis_nurbs = self.curve_ref_to_nurbs_depth(inner, scale, depth + 1)?;
                 let [u_min, u_max] = self.step_curve_param_domain(inner, scale, depth + 1)?;
                 let [b_min, b_max] = basis_nurbs.domain();
@@ -250,6 +266,197 @@ impl Part21 {
             }
             CurveEntity::Alias { .. } => unreachable!("aliases were unwrapped"),
         }
+    }
+
+    /// Resolve a nested `TRIMMED_CURVE` whose basis is itself a `TRIMMED_CURVE` by validating
+    /// outer parameter bounds against the inner trimmed domain and composing directly onto the
+    /// underlying basis curve so analytic (`CIRCLE`, `ELLIPSE`, `LINE`, `PARABOLA`), offset, and
+    /// spline parameterizations are preserved exactly.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_nested_trimmed_curve_3d(
+        &self,
+        item_ref: u64,
+        inner_ref: u64,
+        inner_basis: u64,
+        inner_trims: [Option<f64>; 2],
+        inner_trim_points: [Option<u64>; 2],
+        inner_sense: bool,
+        trims: [Option<f64>; 2],
+        trim_points: [Option<u64>; 2],
+        sense: bool,
+        scale: f64,
+        depth: usize,
+    ) -> Result<CurveDef, StepError> {
+        let [base_lo, base_hi] = self.step_curve_param_domain(inner_basis, scale, depth + 1)?;
+        let a0 = self.resolve_trim_bound_param(
+            inner_basis,
+            base_lo,
+            base_hi,
+            inner_trims[0],
+            inner_trim_points[0],
+            base_lo,
+            scale,
+            depth + 1,
+        )?;
+        let a1 = self.resolve_trim_bound_param(
+            inner_basis,
+            base_lo,
+            base_hi,
+            inner_trims[1],
+            inner_trim_points[1],
+            base_hi,
+            scale,
+            depth + 1,
+        )?;
+        let periodic = self.root_periodic_period(inner_basis, depth + 1);
+        for v in trims.into_iter().flatten() {
+            if !v.is_finite() {
+                return Err(StepError::Unsupported(format!(
+                    "TRIMMED_CURVE #{item_ref} on TRIMMED_CURVE #{inner_ref}: non-finite trim \
+                     parameter"
+                )));
+            }
+            if let Some(period) = periodic {
+                let eps = period * 1e-6 + 1e-9;
+                let (mut span, off) = if inner_sense {
+                    ((a1 - a0).rem_euclid(period), (v - a0).rem_euclid(period))
+                } else {
+                    ((a0 - a1).rem_euclid(period), (a0 - v).rem_euclid(period))
+                };
+                if span <= 1e-9 {
+                    span = period;
+                }
+                if off > span + eps && off < period - eps {
+                    return Err(StepError::Unsupported(format!(
+                        "TRIMMED_CURVE #{item_ref} on TRIMMED_CURVE #{inner_ref}: trim parameter \
+                         {v} outside inner periodic arc [{a0}, {a1}]"
+                    )));
+                }
+            } else {
+                let (lo, hi) = if a0 <= a1 { (a0, a1) } else { (a1, a0) };
+                let eps = (hi - lo).max(1.0) * 1e-6 + 1e-9;
+                if v < lo - eps || v > hi + eps {
+                    return Err(StepError::Unsupported(format!(
+                        "TRIMMED_CURVE #{item_ref} on TRIMMED_CURVE #{inner_ref}: trim parameter \
+                         {v} outside inner domain [{lo}, {hi}]"
+                    )));
+                }
+            }
+        }
+        let (fallback_start_idx, fallback_end_idx) = if sense { (0, 1) } else { (1, 0) };
+        let (t0, p0_ref) = if trims[0].is_some() || trim_points[0].is_some() {
+            (trims[0], trim_points[0])
+        } else {
+            (
+                inner_trims[fallback_start_idx],
+                inner_trim_points[fallback_start_idx],
+            )
+        };
+        let (t1, p1_ref) = if trims[1].is_some() || trim_points[1].is_some() {
+            (trims[1], trim_points[1])
+        } else {
+            (
+                inner_trims[fallback_end_idx],
+                inner_trim_points[fallback_end_idx],
+            )
+        };
+        let effective_sense = sense == inner_sense;
+        self.resolve_trimmed_curve_3d(
+            item_ref,
+            inner_basis,
+            [t0, t1],
+            [p0_ref, p1_ref],
+            effective_sense,
+            scale,
+            depth + 1,
+        )
+    }
+
+    /// Return the native STEP parameter period if `curve_ref` ultimately wraps a periodic conic
+    /// (`CIRCLE` or `ELLIPSE`).
+    fn root_periodic_period(&self, mut curve_ref: u64, mut depth: usize) -> Option<f64> {
+        while depth <= 8 {
+            curve_ref = self.unwrap_curve_alias(curve_ref).ok()?;
+            match self.curve_entity(curve_ref)? {
+                CurveEntity::Circle { .. } | CurveEntity::Ellipse { .. } => {
+                    return Some(std::f64::consts::TAU / self.angle_scale());
+                }
+                CurveEntity::Trimmed { basis, .. } | CurveEntity::Offset3d { basis, .. } => {
+                    curve_ref = *basis;
+                    depth += 1;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Resolve one trim endpoint (explicit `PARAMETER_VALUE` or `CARTESIAN_POINT`) in `basis`'s
+    /// native STEP parameterization, using exact analytic inversions for `LINE`, `CIRCLE`, and
+    /// `ELLIPSE`.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_trim_bound_param(
+        &self,
+        basis: u64,
+        base_lo: f64,
+        base_hi: f64,
+        param: Option<f64>,
+        pt_ref: Option<u64>,
+        fallback: f64,
+        scale: f64,
+        depth: usize,
+    ) -> Result<f64, StepError> {
+        if let Some(v) = param {
+            return Ok(v);
+        }
+        if let Some(pref) = pt_ref {
+            let pt = self.point_at(pref, scale)?;
+            let base_id = self.unwrap_curve_alias(basis)?;
+            match self.curve_entity(base_id) {
+                Some(CurveEntity::Line { point, vector }) => {
+                    let origin = self.point_at(*point, scale)?;
+                    let (dir_ref, mag) = self
+                        .vectors
+                        .get(vector)
+                        .copied()
+                        .ok_or_else(|| Self::missing(*vector, "vector"))?;
+                    let dir = self.axis_at(dir_ref)?;
+                    let step_scale = (mag / scale).max(1e-12);
+                    return Ok((pt - origin).dot(dir) / step_scale);
+                }
+                Some(CurveEntity::Circle { placement, .. }) => {
+                    let (centre, normal, x_axis) = self.frame_at(*placement, scale)?;
+                    let y_axis = normal.cross(x_axis);
+                    let off = pt - centre;
+                    let ang = y_axis
+                        .dot(off)
+                        .atan2(x_axis.dot(off))
+                        .rem_euclid(std::f64::consts::TAU);
+                    return Ok(ang / self.angle_scale());
+                }
+                Some(CurveEntity::Ellipse {
+                    placement,
+                    major,
+                    minor,
+                }) => {
+                    let (centre, normal, x_axis) = self.frame_at(*placement, scale)?;
+                    let y_axis = normal.cross(x_axis);
+                    let off = pt - centre;
+                    let ang = (y_axis.dot(off) / (*minor / scale))
+                        .atan2(x_axis.dot(off) / (*major / scale))
+                        .rem_euclid(std::f64::consts::TAU);
+                    return Ok(ang / self.angle_scale());
+                }
+                _ => {
+                    let bn = self.curve_ref_to_nurbs_depth(basis, scale, depth + 1)?;
+                    let [bn_lo, bn_hi] = bn.domain();
+                    let u = cadio_kernel::nurbs_ops::project_point_on_nurbs_curve(&bn, pt);
+                    let frac = ((u - bn_lo) / (bn_hi - bn_lo).max(1e-12)).clamp(0.0, 1.0);
+                    return Ok(base_lo + frac * (base_hi - base_lo));
+                }
+            }
+        }
+        Ok(fallback)
     }
 
     /// Resolve a `TRIMMED_CURVE` whose basis is an `OFFSET_CURVE_3D`, preserving the offset
@@ -375,6 +582,7 @@ impl Part21 {
                         CurveEntity::Circle { .. }
                             | CurveEntity::Ellipse { .. }
                             | CurveEntity::Parabola { .. }
+                            | CurveEntity::Trimmed { .. }
                     )
                 {
                     let basis_trims = if sense { trims } else { [trims[1], trims[0]] };
@@ -789,39 +997,26 @@ impl Part21 {
                 ..
             } => {
                 let [base_lo, base_hi] = self.step_curve_param_domain(basis, scale, depth + 1)?;
-                let base_id = self.unwrap_curve_alias(basis)?;
-                let resolve_bound = |param: Option<f64>,
-                                     pt_ref: Option<u64>,
-                                     fallback: f64|
-                 -> Result<f64, StepError> {
-                    if let Some(v) = param {
-                        return Ok(v);
-                    }
-                    if let Some(pref) = pt_ref {
-                        let pt = self.point_at(pref, scale)?;
-                        if let Some(CurveEntity::Line { point, vector }) =
-                            self.curve_entity(base_id)
-                        {
-                            let origin = self.point_at(*point, scale)?;
-                            let (dir_ref, mag) = self
-                                .vectors
-                                .get(vector)
-                                .copied()
-                                .ok_or_else(|| Self::missing(*vector, "vector"))?;
-                            let dir = self.axis_at(dir_ref)?;
-                            let step_scale = (mag / scale).max(1e-12);
-                            return Ok((pt - origin).dot(dir) / step_scale);
-                        }
-                        let bn = self.curve_ref_to_nurbs_depth(basis, scale, depth + 1)?;
-                        let [bn_lo, bn_hi] = bn.domain();
-                        let u = cadio_kernel::nurbs_ops::project_point_on_nurbs_curve(&bn, pt);
-                        let frac = ((u - bn_lo) / (bn_hi - bn_lo).max(1e-12)).clamp(0.0, 1.0);
-                        return Ok(base_lo + frac * (base_hi - base_lo));
-                    }
-                    Ok(fallback)
-                };
-                let u0 = resolve_bound(trims[0], trim_points[0], base_lo)?;
-                let u1 = resolve_bound(trims[1], trim_points[1], base_hi)?;
+                let u0 = self.resolve_trim_bound_param(
+                    basis,
+                    base_lo,
+                    base_hi,
+                    trims[0],
+                    trim_points[0],
+                    base_lo,
+                    scale,
+                    depth,
+                )?;
+                let u1 = self.resolve_trim_bound_param(
+                    basis,
+                    base_lo,
+                    base_hi,
+                    trims[1],
+                    trim_points[1],
+                    base_hi,
+                    scale,
+                    depth,
+                )?;
                 let (lo, hi) = if u0 <= u1 { (u0, u1) } else { (u1, u0) };
                 if (hi - lo).abs() <= 1e-12 {
                     Ok([base_lo, base_hi])

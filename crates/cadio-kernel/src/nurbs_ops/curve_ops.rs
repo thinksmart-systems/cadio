@@ -42,38 +42,90 @@ pub fn reverse_nurbs_curve_2d(curve: &NurbsCurve2) -> Result<NurbsCurve2, Kernel
         .map_err(|_| refused("reversing a 2D NURBS curve produced an invalid knot vector"))
 }
 
-/// Locate the native knot parameter `u` in `curve.domain()` closest to `target`.
-pub fn project_point_on_nurbs_curve(curve: &NurbsCurve, target: Point3) -> f64 {
-    let [u_min, u_max] = curve.domain();
+/// Search every nonempty knot span `[a, b]` in `domain`, refining every local minimum inside each
+/// span via golden-section search so short spans on nonuniform knot vectors are never skipped.
+fn project_knot_spans(
+    knots: &[f64],
+    degree: usize,
+    domain: [f64; 2],
+    distance_at_u: impl Fn(f64) -> f64,
+) -> f64 {
+    let [u_min, u_max] = domain;
     let span = u_max - u_min;
     if !(span.is_finite() && span > 0.0) {
         return u_min;
     }
-    let samples = (curve.control.len() * 16).clamp(64, 512);
-    let mut best_u = u_min;
-    let mut best_d = f64::INFINITY;
-    for i in 0..=samples {
-        let u = u_min + (i as f64 / samples as f64) * span;
-        let d = curve.point_at(u).distance(target);
-        if d < best_d {
-            best_d = d;
-            best_u = u;
-        }
-    }
-    let step = span / samples as f64;
-    let mut lo = (best_u - step).max(u_min);
-    let mut hi = (best_u + step).min(u_max);
+    let steps = (degree * 4).clamp(8, 32);
     let phi = 0.5 * (3.0 - 5.0_f64.sqrt());
-    for _ in 0..48 {
-        let m1 = lo + phi * (hi - lo);
-        let m2 = hi - phi * (hi - lo);
-        if curve.point_at(m1).distance(target) < curve.point_at(m2).distance(target) {
-            hi = m2;
-        } else {
-            lo = m1;
+    let mut best_u = u_min;
+    let mut best_d = distance_at_u(u_min);
+    let d_end = distance_at_u(u_max);
+    if d_end < best_d {
+        best_d = d_end;
+        best_u = u_max;
+    }
+
+    let mut visited_span = false;
+    let mut refine_span = |a: f64, b: f64| {
+        let at = |i: usize| a + (b - a) * (i as f64 / steps as f64);
+        let mut dists = [0.0_f64; 33];
+        for i in 0..=steps {
+            let u = at(i);
+            let d = distance_at_u(u);
+            dists[i] = d;
+            if d < best_d {
+                best_d = d;
+                best_u = u;
+            }
+        }
+        for i in 0..=steps {
+            let le_left = i == 0 || dists[i] <= dists[i - 1];
+            let le_right = i == steps || dists[i] <= dists[i + 1];
+            if !(le_left && le_right) {
+                continue;
+            }
+            let mut lo = at(i.saturating_sub(1));
+            let mut hi = at((i + 1).min(steps));
+            if hi <= lo {
+                continue;
+            }
+            for _ in 0..64 {
+                let m1 = lo + phi * (hi - lo);
+                let m2 = hi - phi * (hi - lo);
+                if distance_at_u(m1) < distance_at_u(m2) {
+                    hi = m2;
+                } else {
+                    lo = m1;
+                }
+            }
+            let u = 0.5 * (lo + hi);
+            let d = distance_at_u(u);
+            if d < best_d {
+                best_d = d;
+                best_u = u;
+            }
+        }
+    };
+
+    for pair in knots.windows(2) {
+        let a = pair[0].max(u_min);
+        let b = pair[1].min(u_max);
+        if b > a && (b - a) > f64::EPSILON * span.max(1.0) {
+            visited_span = true;
+            refine_span(a, b);
         }
     }
-    0.5 * (lo + hi)
+    if !visited_span {
+        refine_span(u_min, u_max);
+    }
+    best_u
+}
+
+/// Locate the native knot parameter `u` in `curve.domain()` closest to `target`.
+pub fn project_point_on_nurbs_curve(curve: &NurbsCurve, target: Point3) -> f64 {
+    project_knot_spans(&curve.knots, curve.degree, curve.domain(), |u| {
+        curve.point_at(u).distance(target)
+    })
 }
 
 /// Locate the native knot parameter `u` in `curve.domain()` closest to a 2D `target` point.
@@ -83,34 +135,11 @@ pub fn project_point_on_nurbs_curve_2d(curve: &NurbsCurve2, target: Point2) -> f
     if !(span.is_finite() && span > 0.0) {
         return u_min;
     }
-    let samples = (curve.control.len() * 16).clamp(64, 256);
-    let mut best_t = 0.0_f64;
-    let mut best_d = f64::INFINITY;
-    for i in 0..=samples {
-        let t = i as f64 / samples as f64;
+    project_knot_spans(&curve.knots, curve.degree, [u_min, u_max], |u| {
+        let t = ((u - u_min) / span).clamp(0.0, 1.0);
         let p = curve.point_at(t);
-        let d = (p.x - target.x).hypot(p.y - target.y);
-        if d < best_d {
-            best_d = d;
-            best_t = t;
-        }
-    }
-    let step = 1.0 / samples as f64;
-    let mut lo = (best_t - step).max(0.0);
-    let mut hi = (best_t + step).min(1.0);
-    let phi = 0.5 * (3.0 - 5.0_f64.sqrt());
-    for _ in 0..48 {
-        let m1 = lo + phi * (hi - lo);
-        let m2 = hi - phi * (hi - lo);
-        let p1 = curve.point_at(m1);
-        let p2 = curve.point_at(m2);
-        if (p1.x - target.x).hypot(p1.y - target.y) < (p2.x - target.x).hypot(p2.y - target.y) {
-            hi = m2;
-        } else {
-            lo = m1;
-        }
-    }
-    u_min + 0.5 * (lo + hi) * span
+        (p.x - target.x).hypot(p.y - target.y)
+    })
 }
 
 /// Trim a clamped 3D `NurbsCurve` between native knot parameters and/or 3D points, honoring `sense`.
@@ -552,5 +581,79 @@ mod tests {
         assert!(offset_curve_3d(&parallel_line, 1.0, Vector3::new(0.0, 0.0, 1.0)).is_err());
         assert!(offset_curve_3d(&basis, f64::NAN, Vector3::new(0.0, 0.0, 1.0)).is_err());
         assert!(offset_curve_3d(&basis, 1.0, Vector3::ZERO).is_err());
+    }
+
+    #[test]
+    fn project_and_trim_search_every_nonuniform_knot_span_3d_and_2d() {
+        use cadio_model::{NurbsCurve2, Point2};
+
+        use super::{
+            project_point_on_nurbs_curve, project_point_on_nurbs_curve_2d, trim_nurbs_curve,
+            trim_nurbs_curve_2d,
+        };
+
+        let knots = vec![0.0, 0.0, 0.5001, 0.5002, 0.5003, 1.0, 1.0];
+        let weights = vec![1.0; 5];
+
+        let curve3 = NurbsCurve::new(
+            1,
+            vec![
+                Point3::new(0.0, 99.0, 0.0),
+                Point3::new(10.0, 0.0, 0.0),
+                Point3::new(0.0, 100.0, 0.0),
+                Point3::new(10.0, 0.0, 0.0),
+                Point3::new(20.0, 0.0, 0.0),
+            ],
+            weights.clone(),
+            knots.clone(),
+        )
+        .expect("nonuniform 3D polyline spline");
+        let target3 = Point3::new(0.0, 100.0, 0.0);
+        let u3 = project_point_on_nurbs_curve(&curve3, target3);
+        assert!((u3 - 0.5002).abs() < 1e-10, "3D u={u3}");
+        assert!(curve3.point_at(u3).distance(target3) < 1e-9);
+        let trimmed3 = trim_nurbs_curve(
+            &curve3,
+            [None, None],
+            [Some(target3), Some(Point3::new(20.0, 0.0, 0.0))],
+            true,
+        )
+        .expect("trim 3D spline from tiny span vertex");
+        let [t3_lo, t3_hi] = trimmed3.domain();
+        assert!(trimmed3.point_at(t3_lo).distance(target3) < 1e-9);
+        assert!(
+            trimmed3
+                .point_at(t3_hi)
+                .distance(Point3::new(20.0, 0.0, 0.0))
+                < 1e-9
+        );
+
+        let curve2 = NurbsCurve2::new(
+            1,
+            vec![
+                Point2::new(0.0, 99.0),
+                Point2::new(10.0, 0.0),
+                Point2::new(0.0, 100.0),
+                Point2::new(10.0, 0.0),
+                Point2::new(20.0, 0.0),
+            ],
+            weights,
+            knots,
+        )
+        .expect("nonuniform 2D polyline spline");
+        let target2 = Point2::new(0.0, 100.0);
+        let u2 = project_point_on_nurbs_curve_2d(&curve2, target2);
+        assert!((u2 - 0.5002).abs() < 1e-10, "2D u={u2}");
+        let trimmed2 = trim_nurbs_curve_2d(
+            &curve2,
+            [None, None],
+            [Some(target2), Some(Point2::new(20.0, 0.0))],
+            true,
+        )
+        .expect("trim 2D spline from tiny span vertex");
+        let p2_start = trimmed2.point_at(0.0);
+        let p2_end = trimmed2.point_at(1.0);
+        assert!((p2_start.x - 0.0).hypot(p2_start.y - 100.0) < 1e-9);
+        assert!((p2_end.x - 20.0).hypot(p2_end.y - 0.0) < 1e-9);
     }
 }
