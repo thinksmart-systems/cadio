@@ -76,6 +76,17 @@ pub struct SurfaceDerivatives3 {
     pub normal: Vector3,
 }
 
+/// Check that a knot vector is clamped (`degree + 1` equal knots at both domain endpoints).
+pub(super) fn is_clamped_knots(knots: &[f64], degree: usize, n_ctrl: usize) -> bool {
+    if knots.len() != n_ctrl + degree + 1 {
+        return false;
+    }
+    let a = knots[degree];
+    let b = knots[n_ctrl];
+    knots[..=degree].iter().all(|&k| (k - a).abs() <= 1e-12)
+        && knots[n_ctrl..].iter().all(|&k| (k - b).abs() <= 1e-12)
+}
+
 /// Distinct non-empty knot spans `(u_a, u_b)` covering `[knots[degree], knots[n_ctrl]]`.
 pub(super) fn knot_spans(knots: &[f64], degree: usize, n_ctrl: usize) -> Vec<(f64, f64)> {
     let mut out = Vec::new();

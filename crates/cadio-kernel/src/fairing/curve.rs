@@ -11,8 +11,8 @@ use crate::error::KernelError;
 
 use super::deviation::{certified_curve_deviation_within, tighten_curve_deviation_bound};
 use super::{
-    GAUSS6_NODES, GAUSS6_WEIGHTS, cholesky_solve_multi, evaluate_curve_d3, find_span, knot_spans,
-    rational_curve_basis_d2,
+    GAUSS6_NODES, GAUSS6_WEIGHTS, cholesky_solve_multi, evaluate_curve_d3, find_span,
+    is_clamped_knots, knot_spans, rational_curve_basis_d2,
 };
 
 /// Configuration for variational NURBS curve fairing.
@@ -100,6 +100,11 @@ pub fn fair_curve(
     if curve.degree < 2 {
         return Err(KernelError::Degenerate {
             what: "fair_curve requires a curve of degree at least 2",
+        });
+    }
+    if !is_clamped_knots(&curve.knots, curve.degree, curve.control.len()) {
+        return Err(KernelError::Degenerate {
+            what: "fair_curve requires a clamped knot vector",
         });
     }
     let n = curve.control.len();

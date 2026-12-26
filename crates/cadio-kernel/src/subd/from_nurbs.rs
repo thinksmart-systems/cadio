@@ -17,7 +17,7 @@ use cadio_model::{
 use crate::error::KernelError;
 use crate::surface_eval::SurfaceEval;
 
-use super::catmull_clark::{SubdTopology, limit_position};
+use super::catmull_clark::{SubdTopology, limit_position, limit_position_stencil};
 
 /// Result of extracting a [`SubdCage`] from a conforming quad-patch B-Rep [`Body`].
 #[derive(Clone, Debug, PartialEq)]
@@ -261,51 +261,10 @@ fn eval_face_normal_near(
 /// Catmull-Clark cages because every row is positive with diagonal `>= 1/3`).
 fn invert_limit_positions(cage: &SubdCage, topo: &SubdTopology, targets: &[Point3]) -> Vec<Point3> {
     let n_v = targets.len();
-    // Assemble sparse rows: `(diag_weight, Vec<(col_idx, weight)>)`.
-    let mut rows: Vec<(f64, Vec<(usize, f64)>)> = Vec::with_capacity(n_v);
-    for v in 0..n_v {
-        let ring = &topo.rings[v];
-        if ring.neighbors.is_empty()
-            || (!ring.closed && ring.neighbors.len() <= 2)
-            || ring.sharp_neighbors.len() >= 3
-        {
-            rows.push((1.0, Vec::new()));
-        } else if !ring.closed {
-            let first = ring.neighbors[0];
-            let last = ring.neighbors[ring.neighbors.len() - 1];
-            rows.push((4.0 / 6.0, vec![(first, 1.0 / 6.0), (last, 1.0 / 6.0)]));
-        } else if ring.sharp_neighbors.len() == 2 {
-            let (u0, w0) = ring.sharp_neighbors[0];
-            let (u1, w1) = ring.sharp_neighbors[1];
-            let avg_w = 0.5 * (w0 + w1);
-            let s_w = 1.0 - avg_w;
-            let n = ring.valence() as f64;
-            let denom = n * (n + 5.0);
-            let diag = s_w * (n * n / denom) + avg_w * (4.0 / 6.0);
-            let mut off: BTreeMap<usize, f64> = BTreeMap::new();
-            for &u in &ring.neighbors {
-                *off.entry(u).or_default() += s_w * (4.0 / denom);
-            }
-            for &c in &ring.diagonals {
-                *off.entry(c).or_default() += s_w * (1.0 / denom);
-            }
-            *off.entry(u0).or_default() += avg_w * (1.0 / 6.0);
-            *off.entry(u1).or_default() += avg_w * (1.0 / 6.0);
-            rows.push((diag, off.into_iter().collect()));
-        } else {
-            let n = ring.valence() as f64;
-            let denom = n * (n + 5.0);
-            let diag = (n * n) / denom;
-            let mut off: BTreeMap<usize, f64> = BTreeMap::new();
-            for &u in &ring.neighbors {
-                *off.entry(u).or_default() += 4.0 / denom;
-            }
-            for &c in &ring.diagonals {
-                *off.entry(c).or_default() += 1.0 / denom;
-            }
-            rows.push((diag, off.into_iter().collect()));
-        }
-    }
+    // Assemble sparse rows using the exact same subdivision-invariant stencil as `limit_position`.
+    let rows: Vec<(f64, Vec<(usize, f64)>)> = (0..n_v)
+        .map(|v| limit_position_stencil(&topo.rings[v]))
+        .collect();
 
     // Solve `A * x = targets` via damped Gauss-Seidel (relaxation omega = 0.8 ensures monotonic
     // convergence even for valence-3 where diag = 9/24 < 1/2).

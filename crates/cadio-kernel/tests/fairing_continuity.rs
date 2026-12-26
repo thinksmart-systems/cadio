@@ -10,8 +10,9 @@
 use cadio_kernel::fairing::{
     AchievedContinuity, FairCurveOptions, FairSurfaceOptions, FairingBoundaryConstraint,
     MatchReference, MatchSurfaceRequest, SurfaceBoundarySide, SurfaceContinuityOrder,
-    evaluate_curve_d3, evaluate_surface_d3, fair_curve, fair_surface, match_body_faces,
-    match_surface_continuity, measure_body_face_continuity, measure_surface_continuity,
+    evaluate_curve_d3, evaluate_surface_d3, fair_body_face, fair_curve, fair_surface,
+    match_body_faces, match_surface_continuity, measure_body_face_continuity,
+    measure_surface_continuity,
 };
 use cadio_kernel::shell::sheet_body_from_surfaces;
 use cadio_kernel::validate::validate;
@@ -250,6 +251,38 @@ fn fairing_refuses_invalid_bounds_and_insufficient_control_points_upfront() {
         fair_surface(
             &noisy_surface(3, 9),
             &FairSurfaceOptions::new(FairingBoundaryConstraint::C0, 0.0)
+        )
+        .is_err()
+    );
+
+    // Unclamped knot vectors must be refused upfront so boundary locks and Bézier extraction stay exact.
+    let unclamped_curve = NurbsCurve::new(
+        3,
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 2.0, 0.0),
+            Point3::new(2.0, -1.0, 0.0),
+            Point3::new(3.0, 1.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+        ],
+        vec![1.0; 5],
+        vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+    )
+    .expect("valid unclamped curve");
+    assert!(
+        fair_curve(
+            &unclamped_curve,
+            &FairCurveOptions::new(FairingBoundaryConstraint::C0, 0.2)
+        )
+        .is_err()
+    );
+
+    let mut unclamped_surf = noisy_surface(3, 5);
+    unclamped_surf.knots_u = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    assert!(
+        fair_surface(
+            &unclamped_surf,
+            &FairSurfaceOptions::new(FairingBoundaryConstraint::C0, 0.2)
         )
         .is_err()
     );
@@ -795,4 +828,70 @@ fn match_body_faces_snaps_corner_vertices_within_c0_tol_and_enforces_1e_6_g0_thr
     .expect("two-face stitched corner snap must succeed");
     validate(&two_matched).expect("two-face stitched sheet must pass validate() after corner snap");
     assert!(two_rep.g0_pass && two_rep.g1_pass && two_rep.g2_pass);
+}
+
+#[test]
+fn fair_body_face_free_refuses_trimmed_and_holed_sheets_while_rebuilding_untrimmed_sheets() {
+    let surf = noisy_surface(3, 5);
+    let untrimmed =
+        sheet_body_from_surfaces(std::slice::from_ref(&surf), Tolerance::default()).expect("sheet");
+
+    // 1. Untrimmed single-face sheet succeeds under boundary == Free and passes validate().
+    let (rebuilt, rep) = fair_body_face(
+        &untrimmed,
+        0,
+        &FairSurfaceOptions::new(FairingBoundaryConstraint::Free, 0.5),
+    )
+    .expect("untrimmed sheet free fairing must succeed");
+    validate(&rebuilt).expect("rebuilt untrimmed sheet must validate");
+    assert!(rep.final_energy <= rep.initial_energy);
+
+    // 2. Single-face sheet with a trimmed sub-domain outer loop must refuse under boundary == Free.
+    let mut sub_trimmed = untrimmed.clone();
+    sub_trimmed.shells[0].faces[0].domain = Some(cadio_model::Domain::new(0.2, 0.8, 0.2, 0.8));
+    assert!(
+        fair_body_face(
+            &sub_trimmed,
+            0,
+            &FairSurfaceOptions::new(FairingBoundaryConstraint::Free, 0.5),
+        )
+        .is_err(),
+        "sub-domain trimmed sheet must refuse under free fairing"
+    );
+
+    // 3. Single-face sheet with an internal hole loop must refuse under boundary == Free.
+    let mut holed = untrimmed.clone();
+    let mut hole_loop = holed.shells[0].faces[0].loops[0].clone();
+    hole_loop.internal = true;
+    holed.shells[0].faces[0].loops.push(hole_loop);
+    assert!(
+        fair_body_face(
+            &holed,
+            0,
+            &FairSurfaceOptions::new(FairingBoundaryConstraint::Free, 0.5),
+        )
+        .is_err(),
+        "holed single-face NURBS sheet must refuse under free fairing"
+    );
+
+    // 4. Single-face sheet whose outer loop pcurves are trimmed inside the carrier domain must refuse.
+    let mut pcurve_trimmed = untrimmed;
+    if let Some(pc) = pcurve_trimmed.shells[0].faces[0].loops[0].coedges[0]
+        .pcurve
+        .as_mut()
+    {
+        *pc = cadio_model::PCurve::Line2 {
+            from: cadio_model::Point2::new(0.1, 0.1),
+            to: cadio_model::Point2::new(0.1, 0.9),
+        };
+    }
+    assert!(
+        fair_body_face(
+            &pcurve_trimmed,
+            0,
+            &FairSurfaceOptions::new(FairingBoundaryConstraint::Free, 0.5),
+        )
+        .is_err(),
+        "pcurve-trimmed sheet must refuse under free fairing"
+    );
 }

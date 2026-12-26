@@ -304,47 +304,222 @@ pub fn catmull_clark_step(cage: &SubdCage) -> Result<SubdCage, SubdError> {
     SubdCage::with_creases(new_vertices, new_quads, next_creases)
 }
 
-/// Exact Catmull-Clark limit surface position of vertex `v` (Halstead-Kass-DeRose 1993).
-pub fn limit_position(cage: &SubdCage, topo: &SubdTopology, v: usize) -> Point3 {
-    let ring = &topo.rings[v];
-    let pv = Vector3::from(cage.vertices[v]);
+/// Exact linear stencil `(diag_weight, Vec<(neighbor_idx, weight)>)` giving the subdivision-
+/// invariant Catmull-Clark limit surface position of a vertex from its 1-ring.
+///
+/// Accounts for finite semi-sharp crease decay (`w -> max(0, w - 0.25)` per step until every
+/// remaining crease is `0.0` or `>= 1.0`) as well as smooth, infinitely-sharp (`>= 1.0`), dart,
+/// corner, and boundary stencils so `limit_position(cage, v) == limit_position(catmull_clark_step(cage), v)`
+/// holds identically across all refinement levels.
+pub(crate) fn limit_position_stencil(ring: &VertexRing) -> (f64, Vec<(usize, f64)>) {
     if ring.neighbors.is_empty() {
-        return cage.vertices[v];
+        return (1.0, Vec::new());
     }
     if !ring.closed {
         if ring.neighbors.len() <= 2 {
-            return cage.vertices[v];
+            return (1.0, Vec::new());
         }
-        let first = Vector3::from(cage.vertices[ring.neighbors[0]]);
-        let last = Vector3::from(cage.vertices[ring.neighbors[ring.neighbors.len() - 1]]);
-        let p = (pv * 4.0 + first + last) * (1.0 / 6.0);
-        return Point3::new(p.x, p.y, p.z);
-    }
-    if ring.sharp_neighbors.len() >= 3 {
-        return cage.vertices[v];
+        let first = ring.neighbors[0];
+        let last = ring.neighbors[ring.neighbors.len() - 1];
+        return (4.0 / 6.0, vec![(first, 1.0 / 6.0), (last, 1.0 / 6.0)]);
     }
 
-    let n = ring.valence() as f64;
-    let sum_e = ring.neighbors.iter().fold(Vector3::ZERO, |acc, &u| {
-        acc + Vector3::from(cage.vertices[u])
-    });
-    let sum_c = ring.diagonals.iter().fold(Vector3::ZERO, |acc, &c| {
-        acc + Vector3::from(cage.vertices[c])
-    });
-    let smooth = (pv * (n * n) + sum_e * 4.0 + sum_c) * (1.0 / (n * (n + 5.0)));
+    let n = ring.valence();
+    let nf = n as f64;
+    let mut w = vec![0.0_f64; n];
+    for &(nbr, cw) in &ring.sharp_neighbors {
+        if let Some(pos) = ring.neighbors.iter().position(|&u| u == nbr) {
+            w[pos] = cw;
+        }
+    }
 
-    let p = if ring.sharp_neighbors.len() == 2 {
-        let (u0, w0) = ring.sharp_neighbors[0];
-        let (u1, w1) = ring.sharp_neighbors[1];
-        let avg_w = 0.5 * (w0 + w1);
-        let crease_lim =
-            (pv * 4.0 + Vector3::from(cage.vertices[u0]) + Vector3::from(cage.vertices[u1]))
-                * (1.0 / 6.0);
-        smooth * (1.0 - avg_w) + crease_lim * avg_w
-    } else {
-        smooth
+    let has_fractional = w.iter().any(|&cw| cw > 0.0 && cw < 1.0);
+    let sharp_count = w.iter().filter(|&&cw| cw >= 1.0).count();
+
+    if !has_fractional && sharp_count != 1 {
+        if sharp_count >= 3 {
+            return (1.0, Vec::new());
+        }
+        if sharp_count == 2 {
+            let sharp_nbrs: Vec<usize> = (0..n)
+                .filter(|&j| w[j] >= 1.0)
+                .map(|j| ring.neighbors[j])
+                .collect();
+            return (
+                4.0 / 6.0,
+                vec![(sharp_nbrs[0], 1.0 / 6.0), (sharp_nbrs[1], 1.0 / 6.0)],
+            );
+        }
+        let denom = nf * (nf + 5.0);
+        let diag = (nf * nf) / denom;
+        let mut off: BTreeMap<usize, f64> = BTreeMap::new();
+        for &u in &ring.neighbors {
+            *off.entry(u).or_default() += 4.0 / denom;
+        }
+        for &c in &ring.diagonals {
+            *off.entry(c).or_default() += 1.0 / denom;
+        }
+        return (diag, off.into_iter().collect());
+    }
+
+    // General exact 1-ring linear propagation for fractional creases (0 < w < 1) and darts
+    // (exactly 1 infinitely-sharp incident crease). Because every Catmull-Clark refinement step
+    // of a vertex and its 1-ring depends solely on its current 1-ring (v, u[0..n], c[0..n]) and
+    // incident crease weights, advancing local basis rows until all fractional creases decay
+    // (<= 4 steps) yields the exact subdivision-invariant linear stencil.
+    let k_slots = 1 + 2 * n;
+    let mut v_row = vec![0.0_f64; k_slots];
+    v_row[0] = 1.0;
+    let mut u_rows = vec![vec![0.0_f64; k_slots]; n];
+    let mut c_rows = vec![vec![0.0_f64; k_slots]; n];
+    for j in 0..n {
+        u_rows[j][1 + j] = 1.0;
+        c_rows[j][1 + n + j] = 1.0;
+    }
+
+    let step_one_ring = |v_r: &mut Vec<f64>,
+                         u_r: &mut Vec<Vec<f64>>,
+                         c_r: &mut Vec<Vec<f64>>,
+                         weights: &mut Vec<f64>| {
+        let mut f_r = vec![vec![0.0_f64; k_slots]; n];
+        for j in 0..n {
+            let next_j = (j + 1) % n;
+            for k in 0..k_slots {
+                f_r[j][k] = 0.25 * (v_r[k] + u_r[j][k] + c_r[j][k] + u_r[next_j][k]);
+            }
+        }
+
+        let mut e_r = vec![vec![0.0_f64; k_slots]; n];
+        let mut next_w = vec![0.0_f64; n];
+        for j in 0..n {
+            let prev_j = (j + n - 1) % n;
+            let cw = weights[j];
+            for k in 0..k_slots {
+                let sharp = 0.5 * (v_r[k] + u_r[j][k]);
+                if cw >= 1.0 {
+                    e_r[j][k] = sharp;
+                } else {
+                    let smooth = 0.25 * (v_r[k] + u_r[j][k] + f_r[prev_j][k] + f_r[j][k]);
+                    e_r[j][k] = if cw > 0.0 {
+                        smooth * (1.0 - cw) + sharp * cw
+                    } else {
+                        smooth
+                    };
+                }
+            }
+            next_w[j] = if cw >= 1.0 {
+                1.0
+            } else if cw > 0.0 {
+                (cw - 0.25).max(0.0)
+            } else {
+                0.0
+            };
+        }
+
+        let active_sharp: Vec<(usize, f64)> = weights
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, cw)| cw > 0.0)
+            .collect();
+        let mut next_v = vec![0.0_f64; k_slots];
+        if active_sharp.len() >= 3 {
+            next_v.copy_from_slice(v_r);
+        } else {
+            let inv_n2 = 1.0 / (nf * nf);
+            let self_coeff = (nf - 2.0) / nf;
+            for k in 0..k_slots {
+                let sum_u: f64 = (0..n).map(|j| u_r[j][k]).sum();
+                let sum_f: f64 = (0..n).map(|j| f_r[j][k]).sum();
+                let smooth_v = v_r[k] * self_coeff + sum_u * inv_n2 + sum_f * inv_n2;
+                next_v[k] = if active_sharp.len() == 2 {
+                    let (s0, w0) = active_sharp[0];
+                    let (s1, w1) = active_sharp[1];
+                    let avg_w = 0.5 * (w0 + w1);
+                    let crease_v = 0.75 * v_r[k] + 0.125 * (u_r[s0][k] + u_r[s1][k]);
+                    smooth_v * (1.0 - avg_w) + crease_v * avg_w
+                } else {
+                    smooth_v
+                };
+            }
+        }
+
+        *v_r = next_v;
+        *u_r = e_r;
+        *c_r = f_r;
+        *weights = next_w;
     };
-    Point3::new(p.x, p.y, p.z)
+
+    // 1. Decay all fractional creases (at most 4 steps because each step subtracts 0.25).
+    for _ in 0..4 {
+        if !w.iter().any(|&cw| cw > 0.0 && cw < 1.0) {
+            break;
+        }
+        step_one_ring(&mut v_row, &mut u_rows, &mut c_rows, &mut w);
+    }
+
+    // 2. Apply exact terminal limit stencil once all remaining creases are 0.0 or 1.0.
+    let final_sharp: Vec<usize> = (0..n).filter(|&j| w[j] >= 1.0).collect();
+    let lim_row = match final_sharp.len() {
+        0 => {
+            let denom = nf * (nf + 5.0);
+            let mut out = vec![0.0_f64; k_slots];
+            for k in 0..k_slots {
+                let sum_u: f64 = (0..n).map(|j| u_rows[j][k]).sum();
+                let sum_c: f64 = (0..n).map(|j| c_rows[j][k]).sum();
+                out[k] = (nf * nf * v_row[k] + 4.0 * sum_u + sum_c) / denom;
+            }
+            out
+        }
+        1 => {
+            for _ in 0..96 {
+                let mut spread = 0.0_f64;
+                for u_row in &u_rows {
+                    for (&u_val, &v_val) in u_row.iter().zip(&v_row) {
+                        spread = spread.max((u_val - v_val).abs());
+                    }
+                }
+                if spread <= 1e-15 {
+                    break;
+                }
+                step_one_ring(&mut v_row, &mut u_rows, &mut c_rows, &mut w);
+            }
+            v_row
+        }
+        2 => {
+            let s0 = final_sharp[0];
+            let s1 = final_sharp[1];
+            (0..k_slots)
+                .map(|k| (4.0 * v_row[k] + u_rows[s0][k] + u_rows[s1][k]) / 6.0)
+                .collect()
+        }
+        _ => v_row,
+    };
+
+    let diag = lim_row[0];
+    let mut off: BTreeMap<usize, f64> = BTreeMap::new();
+    for j in 0..n {
+        let wu = lim_row[1 + j];
+        if wu.abs() > 1e-15 {
+            *off.entry(ring.neighbors[j]).or_default() += wu;
+        }
+        let wc = lim_row[1 + n + j];
+        if wc.abs() > 1e-15 {
+            *off.entry(ring.diagonals[j]).or_default() += wc;
+        }
+    }
+    (diag, off.into_iter().collect())
+}
+
+/// Exact Catmull-Clark limit surface position of vertex `v` (Halstead-Kass-DeRose 1993 +
+/// DeRose-Kass-Truong 1998 finite semi-sharp crease decay).
+pub fn limit_position(cage: &SubdCage, topo: &SubdTopology, v: usize) -> Point3 {
+    let (diag, off) = limit_position_stencil(&topo.rings[v]);
+    let mut acc = Vector3::from(cage.vertices[v]) * diag;
+    for (u, w) in off {
+        acc = acc + Vector3::from(cage.vertices[u]) * w;
+    }
+    Point3::new(acc.x, acc.y, acc.z)
 }
 
 /// Exact Catmull-Clark limit tangent basis `(t1, t2, unit_normal)` at a smooth closed interior

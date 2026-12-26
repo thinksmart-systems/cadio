@@ -11,7 +11,7 @@ use crate::shell::sheet_body_from_surfaces;
 use super::deviation::{certified_surface_deviation_within, tighten_surface_deviation_bound};
 use super::{
     GAUSS6_NODES, GAUSS6_WEIGHTS, cholesky_solve_multi, ders_basis_funs, evaluate_surface_d3,
-    find_span, knot_spans, pcg_solve,
+    find_span, is_clamped_knots, knot_spans, pcg_solve,
 };
 
 /// Configuration for variational NURBS surface fairing.
@@ -109,6 +109,13 @@ pub fn fair_surface(
     if surface.degree_u < 2 && surface.degree_v < 2 {
         return Err(KernelError::Degenerate {
             what: "fair_surface requires a surface of degree at least 2 in u or v",
+        });
+    }
+    if !is_clamped_knots(&surface.knots_u, surface.degree_u, surface.control.len())
+        || !is_clamped_knots(&surface.knots_v, surface.degree_v, surface.control[0].len())
+    {
+        return Err(KernelError::Degenerate {
+            what: "fair_surface requires clamped u and v knot vectors",
         });
     }
 
@@ -585,14 +592,26 @@ pub fn fair_body_face(
             what: "fairing a face inside a multi-face body requires at least C0 boundary lock to keep edges watertight",
         });
     }
+    if all_faces.len() == 1
+        && options.boundary == FairingBoundaryConstraint::Free
+        && !is_untrimmed_full_domain_nurbs_face(target_face, ns)
+    {
+        return Err(KernelError::Degenerate {
+            what: "free surface fairing cannot rebuild a trimmed or holed face without losing trim loops; use at least C0 boundary lock",
+        });
+    }
 
     let report = fair_surface(ns, options)?;
     let mut updated = body.clone();
     if all_faces.len() == 1 && options.boundary == FairingBoundaryConstraint::Free {
-        let sheet = sheet_body_from_surfaces(std::slice::from_ref(&report.surface), body.tolerance)
-            .map_err(|_| KernelError::InvalidTopology {
-                check: "failed to rebuild single-face sheet body after free fairing",
-            })?;
+        let mut sheet =
+            sheet_body_from_surfaces(std::slice::from_ref(&report.surface), body.tolerance)
+                .map_err(|_| KernelError::InvalidTopology {
+                    check: "failed to rebuild single-face sheet body after free fairing",
+                })?;
+        if let Some(face) = sheet.shells.first_mut().and_then(|s| s.faces.first_mut()) {
+            face.sense = target_face.sense;
+        }
         crate::validate::validate(&sheet)
             .map_err(|err| KernelError::InvalidTopology { check: err.check() })?;
         return Ok((sheet, report));
@@ -603,6 +622,65 @@ pub fn fair_body_face(
     crate::validate::validate(&updated)
         .map_err(|err| KernelError::InvalidTopology { check: err.check() })?;
     Ok((updated, report))
+}
+
+/// True iff `face` has a single non-internal 4-edge outer loop whose pcurves cover all four
+/// full-length boundary sides of `ns.domain()` (zero holes, zero sub-domain or curved trims).
+fn is_untrimmed_full_domain_nurbs_face(face: &cadio_model::Face, ns: &NurbsSurface) -> bool {
+    if face.loops.len() != 1 || face.loops[0].internal {
+        return false;
+    }
+    let coedges = &face.loops[0].coedges;
+    if coedges.len() != 4 {
+        return false;
+    }
+    let ([u0, u1], [v0, v1]) = ns.domain();
+    let tol = 1e-6 * ((u1 - u0).abs() + (v1 - v0).abs()).max(1.0);
+    if let Some(dom) = face.domain
+        && ((dom.u0 - u0).abs() > tol
+            || (dom.u1 - u1).abs() > tol
+            || (dom.v0 - v0).abs() > tol
+            || (dom.v1 - v1).abs() > tol)
+    {
+        return false;
+    }
+
+    let mut seen_sides = [false; 4];
+    for coedge in coedges {
+        let Some(pc) = &coedge.pcurve else {
+            return false;
+        };
+        let pts = [
+            pc.point_at(0.0),
+            pc.point_at(0.25),
+            pc.point_at(0.5),
+            pc.point_at(0.75),
+            pc.point_at(1.0),
+        ];
+        let a = pts[0];
+        let b = pts[4];
+        let spans_v = ((a.y - v0).abs() <= tol && (b.y - v1).abs() <= tol)
+            || ((a.y - v1).abs() <= tol && (b.y - v0).abs() <= tol);
+        let spans_u = ((a.x - u0).abs() <= tol && (b.x - u1).abs() <= tol)
+            || ((a.x - u1).abs() <= tol && (b.x - u0).abs() <= tol);
+
+        let side_idx = if spans_v && pts.iter().all(|p| (p.x - u0).abs() <= tol) {
+            Some(0)
+        } else if spans_v && pts.iter().all(|p| (p.x - u1).abs() <= tol) {
+            Some(1)
+        } else if spans_u && pts.iter().all(|p| (p.y - v0).abs() <= tol) {
+            Some(2)
+        } else if spans_u && pts.iter().all(|p| (p.y - v1).abs() <= tol) {
+            Some(3)
+        } else {
+            None
+        };
+        match side_idx {
+            Some(idx) if !seen_sides[idx] => seen_sides[idx] = true,
+            _ => return false,
+        }
+    }
+    seen_sides.into_iter().all(|s| s)
 }
 
 /// Evaluate mean-curvature comb total variation across isoparametric strands of `surface` via

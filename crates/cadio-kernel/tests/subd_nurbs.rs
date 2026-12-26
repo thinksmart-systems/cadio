@@ -476,3 +476,79 @@ fn nurbs_to_subd_preserves_brep_coedge_winding_and_creases_across_mixed_face_sen
     );
     assert!(extracted.max_vertex_deviation < 1e-12);
 }
+
+#[test]
+fn fractional_and_mixed_crease_limit_positions_are_exact_and_subdivision_invariant() {
+    let base = cube_cage(1.0);
+    // Test cases on unit cube [-1, 1]^3 around corner v = 0 (-1, -1, -1) with incident edges
+    // (0, 1), (0, 3), (0, 4):
+    // 1. Two fractional w = 0.25 creases -> exact (-203/384, -203/384, -9/16) = (-0.5286458..., -0.5286458..., -0.5625)
+    // 2. Two fractional w = 0.5 creases (2 decay steps)
+    // 3. Mixed 1.0 + 0.25 creases (decays to a w=1.0 dart after 1 step)
+    // 4. Mixed 1.0 + 1.0 + 0.25 creases (decays from corner to 2-crease ridge after 1 step)
+    // 5. Single w = 1.0 dart crease
+    type CreaseEntry = ((usize, usize), f64);
+    let cases: [(&str, Vec<CreaseEntry>); 5] = [
+        ("two_0.25", vec![((0, 1), 0.25), ((0, 3), 0.25)]),
+        ("two_0.50", vec![((0, 1), 0.50), ((0, 3), 0.50)]),
+        ("mixed_1.0_0.25", vec![((0, 1), 1.0), ((0, 3), 0.25)]),
+        (
+            "mixed_1.0_1.0_0.25",
+            vec![((0, 1), 1.0), ((0, 3), 1.0), ((0, 4), 0.25)],
+        ),
+        ("dart_1.0", vec![((0, 1), 1.0)]),
+    ];
+
+    for (label, pairs) in cases {
+        let mut creases = BTreeMap::new();
+        for (edge, w) in pairs {
+            creases.insert(edge, w);
+        }
+        let cage0 = SubdCage::with_creases(base.vertices.clone(), base.quads.clone(), creases)
+            .expect("creased cube");
+        let topo0 = SubdTopology::build(&cage0).expect("topo0");
+        let cage1 = catmull_clark_step(&cage0).expect("step1");
+        let topo1 = SubdTopology::build(&cage1).expect("topo1");
+        let cage2 = catmull_clark_step(&cage1).expect("step2");
+        let topo2 = SubdTopology::build(&cage2).expect("topo2");
+
+        for v in 0..8 {
+            let l0 = limit_position(&cage0, &topo0, v);
+            let l1 = limit_position(&cage1, &topo1, v);
+            let l2 = limit_position(&cage2, &topo2, v);
+            assert!(
+                l0.distance(l1) < 1e-12,
+                "{label} vertex {v} limit drifted after 1 step: {l0:?} vs {l1:?}"
+            );
+            assert!(
+                l0.distance(l2) < 1e-12,
+                "{label} vertex {v} limit drifted after 2 steps: {l0:?} vs {l2:?}"
+            );
+        }
+
+        if label == "two_0.25" {
+            let l0 = limit_position(&cage0, &topo0, 0);
+            let expected = Point3::new(-203.0 / 384.0, -203.0 / 384.0, -0.5625);
+            assert!(
+                l0.distance(expected) < 1e-12,
+                "two_0.25 corner limit mismatch: got {l0:?}, expected {expected:?}"
+            );
+            let rep = subd_to_nurbs_body(
+                &cage0,
+                SubdToNurbsOptions {
+                    subdivision_levels: Some(1),
+                },
+                Tolerance::default(),
+            )
+            .expect("fractional-crease cube converts to watertight NURBS solid");
+            assert!(validate(&rep.body).is_ok());
+            assert!(
+                rep.body
+                    .vertices
+                    .iter()
+                    .any(|v| v.point.distance(expected) < 1e-10),
+                "NURBS body must place corner 0 at exact decayed limit position {expected:?}"
+            );
+        }
+    }
+}
