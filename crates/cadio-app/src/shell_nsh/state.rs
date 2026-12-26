@@ -728,7 +728,12 @@ impl Workbench {
                 .map_err(refusal)?;
         }
         if let Some(result) = self.source_command(id, &params, policy) {
-            if result.is_ok() {
+            if result.is_ok()
+                && matches!(
+                    id,
+                    "ui.source_mode" | "ui.rust_edit" | "ui.jump_source_line"
+                )
+            {
                 self.on_focus_source_command(id, &params);
             }
             return result;
@@ -1211,7 +1216,9 @@ impl Workbench {
                 let p: builtin::PressParams = parsed(params)?;
                 if matches!(
                     p.name.as_str(),
-                    "workspace:focus_inspector" | "workspace:focus_design"
+                    "workspace:focus_inspector"
+                        | "workspace:focus_design"
+                        | "workspace:focus_drawing_inspector"
                 ) && self.workspace_action(&p.name)
                 {
                     return Ok(done(json!({"name":p.name,"command":"system.press"})));

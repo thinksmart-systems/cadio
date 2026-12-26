@@ -65,6 +65,13 @@ impl FocusDrawer {
     }
 }
 
+/// Clamp any requested Focus right-drawer width (default or manually dragged) so narrow windows
+/// always preserve viewport room.
+pub(in crate::shell_nsh) fn clamp_width(requested: f32, window_width: f32) -> f32 {
+    let max_for_window = (window_width * 0.6).max(220.);
+    requested.min(max_for_window).round()
+}
+
 /// Default width (in logical points) for each Focus Mode right drawer.
 pub(in crate::shell_nsh) fn default_width(drawer: FocusDrawer, window_width: f32) -> f32 {
     let outer = match drawer {
@@ -76,8 +83,7 @@ pub(in crate::shell_nsh) fn default_width(drawer: FocusDrawer, window_width: f32
         FocusDrawer::Bom => (window_width * 0.22).clamp(270., 340.),
         FocusDrawer::Inspector => (window_width * 0.23).clamp(280., 350.),
     };
-    let max_for_window = (window_width * 0.6).max(220.);
-    outer.min(max_for_window).round()
+    clamp_width(outer, window_width)
 }
 
 /// Top-right quiet Title Case `Inspect ▾` trigger on the Focus Mode top bar.
@@ -230,6 +236,18 @@ fn inspect_items(wb: &Workbench) -> Vec<InspectItem> {
             action: InspectAction::Command("ui.drawing_view"),
         },
     ];
+    if drawing_open {
+        items.push(InspectItem {
+            key: "drawing_inspector",
+            title: "Drawing Inspector",
+            subtitle: None,
+            accessible_label: "Drawing Inspector",
+            shortcut: String::new(),
+            active: active == Some(FocusDrawer::DrawingInspector),
+            divider_before: false,
+            action: InspectAction::Workspace("workspace:focus_drawing_inspector"),
+        });
+    }
     if design_loaded {
         items.push(InspectItem {
             key: "design",
@@ -456,7 +474,29 @@ pub(super) fn inspect_popover_overlay(w: Window) -> impl IntoElement {
         });
 
         let items = w.read(inspect_items);
-        let mut menu = view()
+        let mut rows = view().w_full().flex().flex_col();
+        for item in items {
+            if item.divider_before {
+                rows = rows.child(
+                    view()
+                        .w_full()
+                        .h(px(1.))
+                        .my(px(3.))
+                        .bg(crate::theme::nsh::border),
+                );
+            }
+            rows = rows.child(inspect_row(w, item));
+        }
+        let body = if max_h < 256.0 {
+            view()
+                .w_full()
+                .h(px((max_h - 8.0).max(96.0)))
+                .overflow_hidden()
+                .child(scroll().w_full().h_full().min_h(px(0.)).child(rows))
+        } else {
+            rows
+        };
+        let menu = view()
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -469,19 +509,8 @@ pub(super) fn inspect_popover_overlay(w: Window) -> impl IntoElement {
             .rounded(ely_nsh_base::tokens::radius::NONE)
             .bg(crate::theme::nsh::card)
             .border(px(1.))
-            .border_color(crate::theme::nsh::border);
-        for item in items {
-            if item.divider_before {
-                menu = menu.child(
-                    view()
-                        .w_full()
-                        .h(px(1.))
-                        .my(px(3.))
-                        .bg(crate::theme::nsh::border),
-                );
-            }
-            menu = menu.child(inspect_row(w, item));
-        }
+            .border_color(crate::theme::nsh::border)
+            .child(body);
 
         let card = popover.bind_content(menu);
         view()
@@ -680,6 +709,8 @@ mod tests {
             );
         }
         assert_eq!(default_width(FocusDrawer::Design, 1440.0), 360.0);
+        assert_eq!(clamp_width(640.0, 500.0), 300.0);
+        assert_eq!(clamp_width(480.0, 1440.0), 480.0);
     }
 
     #[test]

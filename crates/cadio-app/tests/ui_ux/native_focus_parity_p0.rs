@@ -285,6 +285,19 @@ fn focus_on_demand_right_drawers_unblock_all_pro_panels_without_leaving_focus() 
         "2D Drawing must automatically open Drawing Inspector in Focus Mode"
     );
     assert!(a.has("drawing:inspector"));
+    // Dismissing Drawing Inspector via Esc keeps 2D Drawing open full-bleed, and `Inspect ▾ -> Drawing Inspector`
+    // reopens the inspector in 1 click without toggling 2D Drawing off.
+    let esc_draw = a.call("ui.escape", json!({})).unwrap();
+    assert_eq!(esc_draw["escaped"], json!("focus_dock"));
+    a.frame();
+    assert!(!a.has("focus:dock"));
+    assert!(a.has("drawing:close"));
+    a.click("focus:inspect_trigger");
+    assert!(a.has("focus:inspect:drawing_inspector"));
+    a.click("focus:inspect:drawing_inspector");
+    assert!(!a.has("focus:inspect_popover"));
+    assert!(a.has("focus:dock:drawing"));
+    assert!(a.has("drawing:inspector"));
     // Closing 2D Drawing returns to 100% full-bleed 3D canvas.
     a.call("ui.drawing_view", json!({"open": false})).unwrap();
     a.frame();
@@ -409,14 +422,60 @@ fn focus_inspect_and_right_drawer_mutual_exclusion_no_zombie_and_pro_transition(
     assert!(a.has("focus:inspect_popover"));
     assert!(!a.has("switcher:new_tab"));
 
-    // Expanding the Agent Bar (`⌘I`) dismisses Inspect ▾ so its backdrop never occludes the bar.
+    // Expanding the Agent Bar (`⌘I`) dismisses Inspect ▾ so its backdrop never occludes the bar,
+    // and opening Inspect ▾ symmetrically dismisses Agent Bar and Pin Mode.
     a.state.borrow_mut().toggle_agent_bar();
     a.frame();
     assert!(!a.has("focus:inspect_popover"));
     assert!(a.state.borrow().agent_bar_expanded());
-    a.press("agent_bar:close").unwrap();
+    a.state.borrow_mut().set_pin_mode(true);
     a.frame();
+    assert!(a.state.borrow().pin_mode());
     a.click("focus:inspect_trigger");
+    assert!(a.has("focus:inspect_popover"));
+    assert!(!a.state.borrow().agent_bar_expanded());
+    assert!(!a.state.borrow().pin_mode());
+
+    // Hovering a source line (`ui.source_hover`) must NOT close Inspect ▾ or hijack another drawer
+    // even when Pro mode previously left `panels.source == true`.
+    a.call("ui.toggle_text", json!({})).unwrap();
+    a.frame();
+    assert!(a.has("focus:dock:code"));
+    a.click("focus:inspect_trigger");
+    assert!(a.has("focus:inspect_popover"));
+    a.call("ui.source_hover", json!({"line": 1})).unwrap();
+    a.frame();
+    assert!(
+        a.has("focus:inspect_popover"),
+        "ui.source_hover must never dismiss an open Inspect popover"
+    );
+    a.click("focus:inspect_trigger");
+    assert!(!a.has("focus:inspect_popover"));
+    a.click("workspace:pro");
+    a.call("ui.toggle_text", json!({})).unwrap();
+    a.frame();
+    a.click("workspace:focus");
+    assert!(!a.has("focus:dock"));
+    a.press("workspace:focus_inspector").unwrap();
+    a.frame();
+    assert!(a.has("focus:dock:inspector"));
+    a.call("ui.source_hover", json!({"line": 1})).unwrap();
+    a.frame();
+    assert!(
+        a.has("focus:dock:inspector") && !a.has("focus:dock:code"),
+        "ui.source_hover must never hijack an open Focus drawer when panels.source lingered from Pro"
+    );
+    a.click("focus:dock:close");
+    a.click("focus:inspect_trigger");
+    assert!(a.has("focus:inspect_popover"));
+
+    // Single-key shortcuts must not fire while Inspect ▾ is open (only Escape dismisses it).
+    a.keyboard_chord("s");
+    a.frame();
+    assert!(
+        a.call("observe.sketch", json!({})).unwrap()["tool"].is_null(),
+        "single-key shortcut `s` must stay blocked behind an open Inspect popover"
+    );
     assert!(a.has("focus:inspect_popover"));
 
     // Launching a Focus Task Card (`Box`) closes both Inspect ▾ and any Focus right drawer.
@@ -484,4 +543,33 @@ fn focus_inspect_and_right_drawer_mutual_exclusion_no_zombie_and_pro_transition(
         a.has("focus:dock:agent") && a.has("agent:journal"),
         "first ui.toggle_agent in Focus must open Agent Journal even if Pro previously had it open"
     );
+}
+
+#[test]
+fn focus_inspect_popover_scrolls_and_clamps_on_short_viewport() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1200., 220.);
+    a.call(
+        "doc.create_body",
+        json!({"width": 32.0, "height": 22.0, "above": 6.0, "below": 2.0}),
+    )
+    .unwrap();
+    a.frame();
+
+    a.click("focus:inspect_trigger");
+    assert!(a.has("focus:inspect_popover"));
+    let pop = a.handle("focus:inspect_popover");
+    assert!(
+        pop.y + pop.height <= 220.0,
+        "Inspect popover must clamp cleanly inside a short 220px viewport: {pop:?}"
+    );
+    for handle in [
+        "focus:inspect:code",
+        "focus:inspect:diff",
+        "focus:inspect:agent",
+    ] {
+        assert!(
+            a.has(handle),
+            "short-viewport Inspect popover must keep `{handle}` mounted inside its scroll container"
+        );
+    }
 }

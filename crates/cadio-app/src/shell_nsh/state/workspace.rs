@@ -84,6 +84,9 @@ impl Workbench {
                 return;
             }
             self.close_focus_popovers();
+            self.workspace.agent_bar_expanded = false;
+            self.workspace.agent_bar_refine = false;
+            self.tabs[self.active].panels.pin_mode = false;
             self.focus_inspect_popover = true;
         } else {
             self.focus_inspect_popover = false;
@@ -743,6 +746,19 @@ impl Workbench {
                     self.workspace.focus = true;
                     if will_open {
                         self.open_focus_drawer(FocusDrawer::Design);
+                    } else {
+                        self.close_focus_drawer();
+                    }
+                }
+            }
+            "workspace:focus_drawing_inspector" | "focus:inspect:drawing_inspector" => {
+                self.start = false;
+                if self.drawing().is_open() {
+                    let will_open = !(self.workspace.focus
+                        && self.active_focus_drawer() == Some(FocusDrawer::DrawingInspector));
+                    self.workspace.focus = true;
+                    if will_open {
+                        self.open_focus_drawer(FocusDrawer::DrawingInspector);
                     } else {
                         self.close_focus_drawer();
                     }

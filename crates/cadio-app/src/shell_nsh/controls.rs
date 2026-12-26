@@ -1161,14 +1161,16 @@ pub(super) fn workbench_with_camera(
         })
     });
     let side_width = move || {
+        let win_w = bar_state.get().2;
         if let Some(fd) = focus_drawer.get() {
             focus_dock_width
                 .get()
-                .unwrap_or_else(|| super::focus_dock::default_width(fd, bar_state.get().2))
+                .map(|w| super::focus_dock::clamp_width(w, win_w))
+                .unwrap_or_else(|| super::focus_dock::default_width(fd, win_w))
         } else {
-            right_width.get().unwrap_or_else(|| {
-                dock::default_width(side.get(), bar_state.get().2, review_mode.get())
-            })
+            right_width
+                .get()
+                .unwrap_or_else(|| dock::default_width(side.get(), win_w, review_mode.get()))
         }
     };
     let has_right_dock =
