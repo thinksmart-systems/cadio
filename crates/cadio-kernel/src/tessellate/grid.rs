@@ -122,24 +122,9 @@ impl ChordalPatchSampler {
         }
 
         let mut positions = if overflow {
-            let count = if closed {
-                MAX_PATCH_STEPS
-            } else {
-                MAX_PATCH_STEPS + 1
-            };
-            let span = t1 - t0;
-            (0..count)
-                .map(|step| t0 + span * step as f64 / MAX_PATCH_STEPS as f64)
-                .collect::<Vec<_>>()
+            uniform_positions([t0, t1], MAX_PATCH_STEPS)
         } else {
-            let mut positions = breaks.clone();
-            positions.extend(split_positions);
-            positions.sort_by(f64::total_cmp);
-            positions.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * (t1 - t0).abs().max(1.0));
-            if closed {
-                positions.retain(|t| (t1 - *t).abs() > 1e-12 * (t1 - t0).abs().max(1.0));
-            }
-            positions
+            split_positions
         };
 
         // A uniform grid can miss a complete turn between consecutive rows.
@@ -168,13 +153,17 @@ impl ChordalPatchSampler {
                 } else {
                     uniform_positions([t0, t1], MAX_SPAN_STEPS)
                 };
-                if !closed {
-                    positions.push(t1);
-                }
             }
         }
 
+        // A knot can be the vertex between two coedges. The adjacent
+        // strip keeps that vertex even when we exhaust the sampling budget.
+        positions.extend(breaks);
+        positions.sort_by(f64::total_cmp);
+        let eps = 1e-12 * (t1 - t0).abs().max(1.);
+        positions.dedup_by(|a, b| (*a - *b).abs() <= eps);
         if closed {
+            positions.retain(|t| t1 - *t > eps);
             if positions.len() < 2 {
                 positions = uniform_positions([t0, t1], 4);
             }
@@ -566,9 +555,11 @@ pub(super) fn patch_grid_with_ring(
     surface: &cadio_model::NurbsSurface,
     sense: Sense,
     tolerance: Tolerance,
-    outer_ring: Option<&[Point3]>,
+    boundary: Option<&[Point3]>,
+    conforming: bool,
     corner_tolerance: f64,
 ) -> Vec<Triangle> {
+    let outer_ring = boundary.filter(|_| conforming);
     let (domain_u, domain_v) = surface.domain();
     let closed_u = crate::nurbs_intersect::closes_along(surface, true);
     let closed_v = crate::nurbs_intersect::closes_along(surface, false);
@@ -662,6 +653,12 @@ pub(super) fn patch_grid_with_ring(
         }
     }
     if let Some(pole) = pole {
+        // Adjacent fans share a topological apex. The two collapsed
+        // control rows can approach that point from different directions.
+        let pole = boundary
+            .and_then(|ring| ring.iter().find(|p| p.distance(pole) <= 1e-9))
+            .copied()
+            .unwrap_or(pole);
         let v0 = vs[rows - 2];
         let v1 = domain_v[1];
         for i in 0..last_i {

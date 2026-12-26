@@ -496,12 +496,13 @@ fn face_triangles(
                      build",
                 ));
             }
-            let outer_ring = (rings.len() == 1 && conforming).then(|| rings[0].as_slice());
+            let outer_ring = (rings.len() == 1).then(|| rings[0].as_slice());
             triangles.extend(patch_grid_with_ring(
                 surface,
                 face.sense,
                 tolerance,
                 outer_ring,
+                conforming,
                 face.tolerance.linear().max(body.tolerance.linear()),
             ));
         }
