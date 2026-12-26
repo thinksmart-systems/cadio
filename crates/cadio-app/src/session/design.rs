@@ -610,11 +610,10 @@ pub fn find_project(start: &Path) -> Option<PathBuf> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod builder_lock_tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn builder_lock_fails_immediately_on_non_already_exists_and_recovers_dead_pid() {
         use std::os::unix::fs::PermissionsExt as _;
