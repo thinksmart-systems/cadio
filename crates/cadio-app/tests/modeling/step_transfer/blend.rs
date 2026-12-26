@@ -99,10 +99,25 @@ fn two_meeting_rolls_preserve_their_common_section_after_reopen_and_export() {
         .map(|edge| edge.id.value())
         .collect();
     assert_eq!(edges.len(), 2);
+    let before = driver.call("observe.document", json!({})).unwrap().result;
+    assert!(
+        driver
+            .call(
+                "doc.fillet_variable",
+                json!({
+                    "id":"f1","edge_ids":edges,"r0":1.0,"r1":2.0,"continuity":"g2"
+                })
+            )
+            .is_err()
+    );
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
     driver
         .call(
             "doc.fillet_variable",
-            json!({"id":"f1","edge_ids":edges,"r0":1.0,"r1":1.0}),
+            json!({"id":"f1","edge_ids":edges,"r0":1.0,"r1":2.0}),
         )
         .unwrap();
     driver.call("doc.save", json!({"path":source})).unwrap();
@@ -112,9 +127,9 @@ fn two_meeting_rolls_preserve_their_common_section_after_reopen_and_export() {
         .unwrap();
     driver.call("doc.export_3mf", json!({"path":mesh})).unwrap();
 
-    // Each roll cuts a quarter-circle corner. Add back their common volume once.
-    let pi = std::f64::consts::PI;
-    let expected = 1000. - 20. * (1. - pi / 4.) + (5. / 3. - pi / 2.);
+    // Integrate the two varying quarter-circle losses and add their
+    // overlap once (the section integral in blend_multi_ribbon).
+    let expected = 990.308342319700;
     let reopened = driver.session().features()[0].body.as_ref().unwrap();
     assert!((cadio_kernel::mass::try_volume(reopened).unwrap() - expected).abs() < 1e-5);
     check_transfer(&step, &["8", &expected.to_string()]);
