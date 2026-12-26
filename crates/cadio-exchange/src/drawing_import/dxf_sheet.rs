@@ -1140,21 +1140,35 @@ fn parse_dxf_dimension(
         None
     };
 
+    // Infer numeric default from geometry when group 42 is omitted so `<>` substitution works.
+    let default_val_str = if kind == "angular" {
+        let rad = angular_geom.map(|g| g.radians).or(raw_42).unwrap_or(0.0);
+        format!("{:.2}\u{00B0}", rad.to_degrees())
+    } else {
+        let measured = measurement_mm.or_else(|| match kind.as_str() {
+            "linear" => p13.zip(p14).map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1])),
+            "diameter" | "radius" => p10.zip(p15).map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1])),
+            _ => None,
+        });
+        match measured {
+            Some(m) if kind == "diameter" => format!("\u{00D8}{m:.2}"),
+            Some(m) if kind == "radius" => format!("R{m:.2}"),
+            Some(m) => format!("{m:.2}"),
+            None => "0.00".to_owned(),
+        }
+    };
+
     let raw_text = field_str(fields, 1).unwrap_or("").trim();
-    let text = if raw_text.is_empty() || raw_text == "<>" {
-        if kind == "angular" {
-            let rad = angular_geom.map(|g| g.radians).or(raw_42).unwrap_or(0.0);
-            format!("{:.2}\u{00B0}", rad.to_degrees())
+    let has_explicit_override = !raw_text.is_empty() && raw_text != "<>";
+    let text = if has_explicit_override {
+        let cleaned = sanitize_mtext(raw_text);
+        if cleaned.contains("<>") {
+            cleaned.replace("<>", &default_val_str)
         } else {
-            match measurement_mm {
-                Some(m) if kind == "diameter" => format!("\u{00D8}{m:.2}"),
-                Some(m) if kind == "radius" => format!("R{m:.2}"),
-                Some(m) => format!("{m:.2}"),
-                None => "0.00".to_owned(),
-            }
+            cleaned
         }
     } else {
-        sanitize_mtext(raw_text)
+        default_val_str
     };
 
     let dim = ImportedDimension {
@@ -1173,8 +1187,15 @@ fn parse_dxf_dimension(
             label: dim.text.clone(),
         }))
     } else {
-        dimension_to_annotation(&dim)
-    };
+        dimension_to_annotation(&dim, p10, p15)
+    }
+    .map(|a| {
+        if has_explicit_override {
+            a.with_label_override(dim.text.clone())
+        } else {
+            a
+        }
+    });
     (dim, ann)
 }
 
@@ -1246,7 +1267,11 @@ fn intersect_lines_2d(a1: [f64; 2], a2: [f64; 2], b1: [f64; 2], b2: [f64; 2]) ->
     }
 }
 
-fn dimension_to_annotation(dim: &ImportedDimension) -> Option<DrawingAnnotation> {
+fn dimension_to_annotation(
+    dim: &ImportedDimension,
+    p10: Option<[f64; 2]>,
+    p15: Option<[f64; 2]>,
+) -> Option<DrawingAnnotation> {
     if dim.def_points_mm.len() >= 2 && dim.kind == "linear" {
         let s = dim.def_points_mm[0];
         let e = dim.def_points_mm[1];
@@ -1267,31 +1292,47 @@ fn dimension_to_annotation(dim: &ImportedDimension) -> Option<DrawingAnnotation>
             label: dim.text.clone(),
         }));
     }
-    if let Some(&center) = dim.def_points_mm.first()
-        && matches!(dim.kind.as_str(), "diameter" | "radius")
-    {
-        let value = dim.measurement_mm.unwrap_or(10.0).max(0.01);
-        let radius = if dim.kind == "diameter" {
-            (value * 0.5).max(0.01)
+    if dim.kind == "diameter" {
+        // Per DXF AcDbDiametricDimension: 10/20 and 15/25 are opposite endpoints of the diameter.
+        let (a, b) = (p10?, p15?);
+        let chord = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if chord <= 1e-6 {
+            return None;
+        }
+        let center_mm = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+        let radius_mm = (chord * 0.5).max(0.01);
+        let value_mm = dim.measurement_mm.filter(|m| *m > 0.0).unwrap_or(chord);
+        let leader_angle = (b[1] - a[1]).atan2(b[0] - a[0]);
+        return Some(DrawingAnnotation::new(AnnotationGeometry::Diameter {
+            center_mm,
+            radius_mm,
+            leader_angle,
+            value_mm,
+            label: dim.text.clone(),
+        }));
+    }
+    if dim.kind == "radius" {
+        // Per DXF AcDbRadialDimension: 10/20 is circle center, 15/25 is point on circle.
+        let center_mm = p10?;
+        let (radius_mm, leader_angle) = if let Some(rim) = p15 {
+            let dist = (rim[0] - center_mm[0]).hypot(rim[1] - center_mm[1]);
+            if dist > 1e-6 {
+                (dist, (rim[1] - center_mm[1]).atan2(rim[0] - center_mm[0]))
+            } else {
+                let m = dim.measurement_mm.filter(|v| *v > 0.0)?;
+                (m, std::f64::consts::FRAC_PI_4)
+            }
         } else {
-            value.max(0.01)
+            let m = dim.measurement_mm.filter(|v| *v > 0.0)?;
+            (m, std::f64::consts::FRAC_PI_4)
         };
-        return Some(DrawingAnnotation::new(if dim.kind == "diameter" {
-            AnnotationGeometry::Diameter {
-                center_mm: center,
-                radius_mm: radius,
-                leader_angle: std::f64::consts::FRAC_PI_4,
-                value_mm: value,
-                label: dim.text.clone(),
-            }
-        } else {
-            AnnotationGeometry::Radius {
-                center_mm: center,
-                radius_mm: radius,
-                leader_angle: std::f64::consts::FRAC_PI_4,
-                value_mm: value,
-                label: dim.text.clone(),
-            }
+        let value_mm = dim.measurement_mm.filter(|m| *m > 0.0).unwrap_or(radius_mm);
+        return Some(DrawingAnnotation::new(AnnotationGeometry::Radius {
+            center_mm,
+            radius_mm,
+            leader_angle,
+            value_mm,
+            label: dim.text.clone(),
         }));
     }
     None

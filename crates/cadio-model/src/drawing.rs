@@ -861,6 +861,10 @@ pub struct DrawingAnnotation {
     pub tolerance: ToleranceSpec,
     pub datums: Vec<DatumSymbol>,
     pub associative: Option<AssociativeTarget>,
+    /// Optional explicit caption override (e.g. imported DXF `DIMENSION` group-1 text such as
+    /// `"4X Ø10 THRU"`). When absent, renderers format the measured value and tolerance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_override: Option<String>,
 }
 
 impl DrawingAnnotation {
@@ -871,6 +875,7 @@ impl DrawingAnnotation {
             tolerance: ToleranceSpec::None,
             datums: Vec::new(),
             associative: None,
+            label_override: None,
         }
     }
 
@@ -886,6 +891,12 @@ impl DrawingAnnotation {
 
     pub fn following(mut self, target: AssociativeTarget) -> Self {
         self.associative = Some(target);
+        self
+    }
+
+    pub fn with_label_override(mut self, label: impl Into<String>) -> Self {
+        let trimmed = label.into().trim().to_owned();
+        self.label_override = (!trimmed.is_empty()).then_some(trimmed);
         self
     }
 

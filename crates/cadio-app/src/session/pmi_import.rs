@@ -1184,6 +1184,7 @@ pub(super) fn resolve_imported_drawing_sheet(
             tolerance: ann.tolerance,
             datums,
             linetype,
+            label_override: ann.label_override.clone(),
         });
     }
     // Preserve ordinary imported text notes (DXF TEXT/MTEXT and non-callout SVG <text>) so
@@ -1210,6 +1211,7 @@ pub(super) fn resolve_imported_drawing_sheet(
             tolerance: ToleranceSpec::None,
             datums: Vec::new(),
             linetype: LinetypeSemantic::Dimension,
+            label_override: None,
         });
     }
 

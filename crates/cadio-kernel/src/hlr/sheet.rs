@@ -374,6 +374,26 @@ pub fn format_toleranced_value(value: f64, tolerance: ToleranceSpec, utf8: bool)
     }
 }
 
+/// The caption an annotation is drawn with, honoring any explicit `label_override` (such as
+/// an imported DXF dimension text override) before falling back to [`annotation_label`].
+pub fn resolved_annotation_label(annotation: &ResolvedAnnotation, utf8: bool) -> String {
+    if let Some(override_text) = annotation
+        .label_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if utf8 {
+            return override_text.to_owned();
+        }
+        return override_text
+            .replace('\u{00D8}', "%%c")
+            .replace('\u{00B1}', "%%p")
+            .replace('\u{00B0}', "%%d");
+    }
+    annotation_label(&annotation.geometry, annotation.tolerance, utf8)
+}
+
 /// The caption an annotation is drawn with, tolerance included.
 pub fn annotation_label(
     geometry: &AnnotationGeometry,
@@ -463,6 +483,8 @@ pub struct ResolvedAnnotation {
     pub tolerance: ToleranceSpec,
     pub datums: Vec<ResolvedDatum>,
     pub linetype: LinetypeSemantic,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_override: Option<String>,
 }
 
 /// One view placed on a resolved sheet.
@@ -509,6 +531,7 @@ pub(super) struct ViewDraft {
     annotations: Vec<AnnotationGeometry>,
     tolerances: Vec<ToleranceSpec>,
     datums: Vec<Vec<DatumSymbol>>,
+    label_overrides: Vec<Option<String>>,
     direction: ProjectionView,
     placement: Placement,
 }
@@ -663,6 +686,7 @@ pub(super) fn draft_view(
     let mut annotations = Vec::new();
     let mut tolerances = Vec::new();
     let mut datums = Vec::new();
+    let mut label_overrides = Vec::new();
     let mut pending_balloons = Vec::new();
     for annotation in sheet.annotations_of(name) {
         if let AnnotationGeometry::BomBalloon {
@@ -686,6 +710,7 @@ pub(super) fn draft_view(
         }
         tolerances.push(annotation.tolerance);
         datums.push(annotation.datums.clone());
+        label_overrides.push(annotation.label_override.clone());
     }
 
     let mut break_curves = Vec::new();
@@ -718,6 +743,7 @@ pub(super) fn draft_view(
         annotations,
         tolerances,
         datums,
+        label_overrides,
         direction,
         placement: spec.placement(),
     })
@@ -824,6 +850,7 @@ pub(super) fn resolve_sheet(
         let mut annotations = Vec::new();
         let mut tolerances = Vec::new();
         let mut datums = Vec::new();
+        let mut label_overrides = Vec::new();
         let mut pending_balloons = Vec::new();
         for annotation in sheet.annotations_of(name) {
             if let AnnotationGeometry::BomBalloon {
@@ -848,6 +875,7 @@ pub(super) fn resolve_sheet(
             }
             tolerances.push(annotation.tolerance);
             datums.push(annotation.datums.clone());
+            label_overrides.push(annotation.label_override.clone());
         }
         resolve_view_balloons(
             &detail_projection,
@@ -868,6 +896,7 @@ pub(super) fn resolve_sheet(
                 annotations,
                 tolerances,
                 datums,
+                label_overrides,
                 direction,
                 placement: spec.placement(),
             },
@@ -970,6 +999,7 @@ pub(super) fn place_drafts(
                 tolerance,
                 datums: placed_datums,
                 linetype,
+                label_override: draft.label_overrides[index].clone(),
             });
         }
 

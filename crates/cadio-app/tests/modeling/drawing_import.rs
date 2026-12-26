@@ -1009,3 +1009,102 @@ fn svg_nested_svg_reports_unmapped_without_corrupting_viewport_and_honors_inline
         "inline CSS display:none and visibility:hidden !important must be excluded: {exported}"
     );
 }
+
+#[test]
+fn dxf_diameter_uses_midpoint_center_and_exports_explicit_text_overrides() {
+    let tmp = TempDirGuard::new("dxf_diam_and_override");
+    let mut session = Session::new();
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+
+    let dxf = concat!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+        "0\nSECTION\n2\nENTITIES\n",
+        // Diameter (70=3): opposite endpoints (0,0) and (20,0) -> center (10,0), radius 10.
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n3\n10\n0.0\n20\n0.0\n15\n20.0\n25\n0.0\n42\n20.0\n1\n4X %%c20 THRU\n",
+        // Radius (70=4): center (40,10), rim (46,10) -> center (40,10), radius 6.
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n4\n10\n40.0\n20\n10.0\n15\n46.0\n25\n10.0\n42\n6.0\n1\n2X R6 FILLET\n",
+        // Linear (70=0) with `<>` substitution inside explicit override text.
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n0.0\n23\n0.0\n14\n50.0\n24\n0.0\n10\n25.0\n20\n12.0\n42\n50.0\n1\nREF <> TYP\n",
+        "0\nENDSEC\n0\nEOF\n",
+    );
+    let dxf_path = tmp.path("diam_override.dxf");
+    std::fs::write(&dxf_path, dxf).unwrap();
+
+    let import_out = registry
+        .call(
+            "doc.import_drawing",
+            json!({ "path": dxf_path.display().to_string(), "sheet_name": "diam_sheet" }),
+            &mut session,
+            &ui,
+        )
+        .expect("import DXF diameter + overrides");
+    assert_eq!(
+        import_out.result["report"]["preserved_counts"]["DIMENSION"],
+        3
+    );
+
+    let sheet = session
+        .drawing_sheet("diam_sheet")
+        .expect("diam_sheet present");
+    let anns: Vec<_> = sheet.annotations.values().flatten().collect();
+    assert_eq!(anns.len(), 3);
+    match &anns[0].geometry {
+        cadio_model::drawing::AnnotationGeometry::Diameter {
+            center_mm,
+            radius_mm,
+            value_mm,
+            ..
+        } => {
+            assert!(
+                (center_mm[0] - 10.0).abs() < 1e-6 && center_mm[1].abs() < 1e-6,
+                "diameter center must be midpoint (10, 0) of (0,0)-(20,0), got {center_mm:?}"
+            );
+            assert!(
+                (*radius_mm - 10.0).abs() < 1e-6,
+                "diameter radius must be 10.0, got {radius_mm}"
+            );
+            assert!((*value_mm - 20.0).abs() < 1e-6);
+        }
+        other => panic!("expected Diameter annotation, got {other:?}"),
+    }
+    match &anns[1].geometry {
+        cadio_model::drawing::AnnotationGeometry::Radius {
+            center_mm,
+            radius_mm,
+            ..
+        } => {
+            assert!((center_mm[0] - 40.0).abs() < 1e-6 && (center_mm[1] - 10.0).abs() < 1e-6);
+            assert!((*radius_mm - 6.0).abs() < 1e-6);
+        }
+        other => panic!("expected Radius annotation, got {other:?}"),
+    }
+
+    // Export BOTH SVG and DXF and verify explicit dimension text overrides survive end-to-end.
+    let svg_out = tmp.path("diam_sheet.svg");
+    let dxf_out = tmp.path("diam_sheet.dxf");
+    for out_path in [&svg_out, &dxf_out] {
+        registry
+            .call(
+                "doc.export_drawing_sheet",
+                json!({ "sheet": "diam_sheet", "path": out_path.display().to_string() }),
+                &mut session,
+                &ui,
+            )
+            .expect("export diam_sheet");
+    }
+    let svg_text = std::fs::read_to_string(&svg_out).unwrap();
+    assert!(
+        svg_text.contains("4X Ø20 THRU")
+            && svg_text.contains("2X R6 FILLET")
+            && svg_text.contains("REF 50.00 TYP"),
+        "exported SVG must carry all explicit DXF dimension text overrides: {svg_text}"
+    );
+    let dxf_text = std::fs::read_to_string(&dxf_out).unwrap();
+    assert!(
+        dxf_text.contains("4X %%c20 THRU")
+            && dxf_text.contains("2X R6 FILLET")
+            && dxf_text.contains("REF 50.00 TYP"),
+        "exported DXF must carry all explicit DXF dimension text overrides in ASCII DXF syntax: {dxf_text}"
+    );
+}

@@ -377,8 +377,7 @@ fn emit_dxf_resolved_annotation(
     }
 
     if let Some(at) = label_at {
-        let label =
-            cadio_kernel::hlr::annotation_label(&annotation.geometry, annotation.tolerance, false);
+        let label = cadio_kernel::hlr::resolved_annotation_label(annotation, false);
         if !label.trim().is_empty() {
             entities.push(sheet_text(at, text_h, &label, LAYER_DIMENSIONS, scale));
         }

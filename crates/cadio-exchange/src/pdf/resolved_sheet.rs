@@ -208,8 +208,7 @@ fn emit_pdf_resolved_annotation(
 ) {
     let map = |p: [f64; 2]| [p[0] * scale, p[1] * scale];
     // The label a renderer states is the measured value with its tolerance, never a second guess.
-    let label =
-        cadio_kernel::hlr::annotation_label(&annotation.geometry, annotation.tolerance, true);
+    let label = cadio_kernel::hlr::resolved_annotation_label(annotation, true);
     match &annotation.geometry {
         AnnotationGeometry::Linear {
             start_mm,

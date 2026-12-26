@@ -387,6 +387,7 @@ impl Session {
             tolerance,
             datums,
             associative: Some(target),
+            label_override: None,
         };
         annotation
             .validate()

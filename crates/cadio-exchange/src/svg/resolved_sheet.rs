@@ -225,8 +225,7 @@ fn render_resolved_annotation_svg(
     gdt: &mut Vec<String>,
     balloons: &mut Vec<String>,
 ) {
-    let label =
-        cadio_kernel::hlr::annotation_label(&annotation.geometry, annotation.tolerance, true);
+    let label = cadio_kernel::hlr::resolved_annotation_label(annotation, true);
     match &annotation.geometry {
         AnnotationGeometry::Linear {
             start_mm,
