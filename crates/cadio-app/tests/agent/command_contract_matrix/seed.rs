@@ -411,6 +411,41 @@ pub fn plate() -> Part {
                 }),
             );
         }
+        SeedKind::WithSubdSolid => {
+            let s = 6.0_f64;
+            let res = run(
+                "doc.subd_to_nurbs",
+                json!({
+                    "name": "subd_seed",
+                    "cage": {
+                        "vertices": [
+                            [-s, -s, -s], [s, -s, -s], [s, s, -s], [-s, s, -s],
+                            [-s, -s,  s], [s, -s,  s], [s, s,  s], [-s, s,  s]
+                        ],
+                        "quads": [
+                            [0, 3, 2, 1],
+                            [4, 5, 6, 7],
+                            [0, 1, 5, 4],
+                            [1, 2, 6, 5],
+                            [2, 3, 7, 6],
+                            [3, 0, 4, 7]
+                        ]
+                    }
+                }),
+            );
+            ctx.body_id = res["id"].as_str().unwrap().to_owned();
+            let body = session
+                .features()
+                .iter()
+                .find(|f| f.id == ctx.body_id)
+                .and_then(|f| f.body.as_ref())
+                .expect("subd body");
+            let first_edge = body.edges[0].id;
+            let adj = body.faces_of_edge(first_edge);
+            assert!(adj.len() >= 2, "subd solid edge must have 2 adjacent faces");
+            ctx.top_face_id = adj[0].value();
+            ctx.pos_x_face_id = adj[1].value();
+        }
     }
 
     (session, core, handles)

@@ -299,6 +299,36 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
             return p.validate();
         }
+        FAIR_CURVE => {
+            let p: FairCurveParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
+        FAIR_SURFACE => {
+            let p: FairSurfaceParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
+        MATCH_SURFACE => {
+            let p: MatchSurfaceParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
+        SUBD_TO_NURBS => {
+            let p: SubdToNurbsParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
+        NURBS_TO_SUBD => {
+            let p: NurbsToSubdParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
+        OBSERVE_SURFACE_CONTINUITY => {
+            let p: ObserveSurfaceContinuityParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
         SHELL => {
             let shell: ShellParams =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;

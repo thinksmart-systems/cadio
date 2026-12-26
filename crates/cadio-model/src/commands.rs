@@ -164,6 +164,18 @@ pub const CREATE_WIRE_HARNESS: &str = "doc.create_wire_harness";
 pub const ADD_ROUTING_FITTING: &str = "doc.add_routing_fitting";
 /// Read-only pipe-spool BOM, wire cut list, fitting rollup, and clash/bend verification.
 pub const OBSERVE_ROUTING_BOM: &str = "observe.routing_bom";
+/// Variational bending-energy fairing of a NURBS curve under boundary locks and `delta_max`.
+pub const FAIR_CURVE: &str = "doc.fair_curve";
+/// Variational thin-plate fairing of a NURBS surface under boundary locks and `delta_max`.
+pub const FAIR_SURFACE: &str = "doc.fair_surface";
+/// G1/G2/G3 continuity matching of a NURBS surface boundary against an analytic or NURBS reference.
+pub const MATCH_SURFACE: &str = "doc.match_surface";
+/// Convert a Catmull-Clark quad Sub-D control cage into a watertight validated NURBS B-Rep body.
+pub const SUBD_TO_NURBS: &str = "doc.subd_to_nurbs";
+/// Extract a conforming quad Sub-D control cage from a NURBS or quad-patch B-Rep body.
+pub const NURBS_TO_SUBD: &str = "doc.nurbs_to_subd";
+/// Read-only G0/G1/G2/G3 continuity inspection across adjacent or inline surface boundaries.
+pub const OBSERVE_SURFACE_CONTINUITY: &str = "observe.surface_continuity";
 
 mod assembly;
 mod direct;
@@ -171,6 +183,7 @@ mod drawing;
 mod features;
 mod sheet_metal;
 mod sketch3d;
+mod surfacing;
 pub mod sweep_law;
 mod validation;
 mod verticals;
@@ -207,6 +220,11 @@ pub use sheet_metal::{
 pub use sketch3d::{
     CreateSketch3DParams, ObserveSketch3DParams, Sketch3DAddArcParams, Sketch3DAddLineParams,
     Sketch3DAddSplineParams, Sketch3DConstrainParams, Sketch3DConstraintSpec,
+};
+pub use surfacing::{
+    AnalyticMatchSurfaceSpec, FairCurveParams, FairSurfaceParams, MatchReferenceSpec,
+    MatchSurfaceParams, NurbsToSubdParams, ObserveSurfaceContinuityParams, SubdCageSpec,
+    SubdCreaseSpec, SubdToNurbsParams,
 };
 pub use sweep_law::{CubicSplinePieces, SweepLaw};
 pub use validation::{

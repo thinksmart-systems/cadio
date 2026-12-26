@@ -181,6 +181,17 @@ impl Part {
                     body_names.push(id.to_owned());
                 }
             }
+            cadio_model::commands::FAIR_CURVE
+            | cadio_model::commands::FAIR_SURFACE
+            | cadio_model::commands::MATCH_SURFACE
+            | cadio_model::commands::NURBS_TO_SUBD => {
+                if let Some(id) = feature.params.get("id").and_then(Value::as_str) {
+                    body_names.push(id.to_owned());
+                }
+                if let Some(rid) = feature.params.get("reference_id").and_then(Value::as_str) {
+                    body_names.push(rid.to_owned());
+                }
+            }
             DRAFT => {
                 let params: DraftParams =
                     serde_json::from_value(feature.params.clone()).map_err(|error| {

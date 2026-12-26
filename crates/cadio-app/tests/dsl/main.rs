@@ -4,6 +4,7 @@
     reason = "integration test fixtures fail fast"
 )]
 
+mod class_a_surfacing;
 mod coupled_mates;
 mod definition;
 mod design_pane;

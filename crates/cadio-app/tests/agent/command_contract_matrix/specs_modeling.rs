@@ -1132,5 +1132,274 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             }),
             needs_allow_paths: false,
         },
+        ContractSpec {
+            id: "doc.fair_curve",
+            seed: Empty,
+            undo: DocUndo,
+            valid_params: |_| {
+                json!({
+                    "curve": {
+                        "degree": 3,
+                        "control": [
+                            [0.0, 0.0, 0.0],
+                            [16.6666666667, 0.0, 0.0],
+                            [33.3333333333, 0.0, 0.0],
+                            [50.0, 0.0, 3.0],
+                            [66.6666666667, 0.0, 0.0],
+                            [83.3333333333, 0.0, 0.0],
+                            [100.0, 0.0, 0.0]
+                        ],
+                        "weights": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                        "knots": [0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0]
+                    },
+                    "boundary": "g1",
+                    "delta_max": 2.0
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "curve": {
+                        "degree": 3,
+                        "control": [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [2.0, 0.0, -1.0], [3.0, 0.0, 0.0]],
+                        "weights": [1.0, 1.0, 1.0, 1.0],
+                        "knots": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+                    },
+                    "boundary": "c0",
+                    "delta_max": 0.0
+                })
+            },
+            expect_result_keys: &[
+                "id",
+                "name",
+                "initial_energy",
+                "final_energy",
+                "max_deviation",
+                "initial_curvature_tv",
+                "final_curvature_tv",
+                "iterations",
+                "boundary",
+            ],
+            result_check: Some(|r| {
+                r["final_energy"].as_f64().unwrap_or(f64::INFINITY)
+                    < r["initial_energy"].as_f64().unwrap_or(0.0)
+                    && r["max_deviation"].as_f64().unwrap_or(f64::INFINITY) <= 2.0 + 1e-9
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.fair_surface",
+            seed: Empty,
+            undo: DocUndo,
+            valid_params: |_| {
+                json!({
+                    "surface": {
+                        "degree_u": 3,
+                        "degree_v": 3,
+                        "control": [
+                            [[0.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 20.0, 0.0], [0.0, 30.0, 0.0]],
+                            [[10.0, 0.0, 0.0], [10.0, 10.0, 2.0], [10.0, 20.0, 2.0], [10.0, 30.0, 0.0]],
+                            [[20.0, 0.0, 0.0], [20.0, 10.0, 2.0], [20.0, 20.0, 2.0], [20.0, 30.0, 0.0]],
+                            [[30.0, 0.0, 0.0], [30.0, 10.0, 0.0], [30.0, 20.0, 0.0], [30.0, 30.0, 0.0]]
+                        ],
+                        "weights": [[1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]],
+                        "knots_u": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                        "knots_v": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+                    },
+                    "boundary": "c0",
+                    "delta_max": 2.0
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "id": "missing_body",
+                    "face": 0,
+                    "boundary": "c0",
+                    "delta_max": -1.0
+                })
+            },
+            expect_result_keys: &[
+                "id",
+                "name",
+                "faces",
+                "initial_energy",
+                "final_energy",
+                "max_deviation",
+                "initial_curvature_tv",
+                "final_curvature_tv",
+                "iterations",
+                "boundary",
+            ],
+            result_check: Some(|r| {
+                r["faces"] == json!(1)
+                    && r["final_energy"].as_f64().unwrap_or(f64::INFINITY)
+                        < r["initial_energy"].as_f64().unwrap_or(0.0)
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.match_surface",
+            seed: Empty,
+            undo: DocUndo,
+            valid_params: |_| {
+                json!({
+                    "target_surface": {
+                        "degree_u": 3,
+                        "degree_v": 3,
+                        "control": [
+                            [[0.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 20.0, 0.0], [0.0, 30.0, 0.0]],
+                            [[10.0, 0.0, 3.0], [10.0, 10.0, 3.0], [10.0, 20.0, 3.0], [10.0, 30.0, 3.0]],
+                            [[20.0, 0.0, 1.0], [20.0, 10.0, 1.0], [20.0, 20.0, 1.0], [20.0, 30.0, 1.0]],
+                            [[30.0, 0.0, 0.0], [30.0, 10.0, 0.0], [30.0, 20.0, 0.0], [30.0, 30.0, 0.0]]
+                        ],
+                        "weights": [[1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]],
+                        "knots_u": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                        "knots_v": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+                    },
+                    "target_side": "low_u",
+                    "reference": {
+                        "type": "analytic",
+                        "surface": {
+                            "kind": "plane",
+                            "origin": [0.0, 0.0, 0.0],
+                            "normal": [0.0, 0.0, 1.0]
+                        }
+                    },
+                    "order": "g2",
+                    "preserve_opposite": "c0",
+                    "c0_tolerance": 0.01
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "id": "missing_body",
+                    "target_face": 0,
+                    "reference_face": 1,
+                    "order": "g2",
+                    "c0_tolerance": -0.1
+                })
+            },
+            expect_result_keys: &[
+                "id",
+                "name",
+                "faces",
+                "achieved_order",
+                "max_position_gap",
+                "max_g1_angle_deg",
+                "max_g2_rel_curvature_err",
+                "max_g2_abs_curvature_err",
+                "max_g3_rel_derivative_err",
+                "max_g3_abs_derivative_err",
+                "sample_count",
+                "g0_pass",
+                "g1_pass",
+                "g2_pass",
+                "g3_pass",
+            ],
+            result_check: Some(|r| r["g2_pass"] == json!(true) && r["g1_pass"] == json!(true)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.subd_to_nurbs",
+            seed: Empty,
+            undo: DocUndo,
+            valid_params: |_| {
+                json!({
+                    "cage": {
+                        "vertices": [
+                            [-5.0, -5.0, -5.0], [5.0, -5.0, -5.0], [5.0, 5.0, -5.0], [-5.0, 5.0, -5.0],
+                            [-5.0, -5.0,  5.0], [5.0, -5.0,  5.0], [5.0, 5.0,  5.0], [-5.0, 5.0,  5.0]
+                        ],
+                        "quads": [
+                            [0, 3, 2, 1],
+                            [4, 5, 6, 7],
+                            [0, 1, 5, 4],
+                            [1, 2, 6, 5],
+                            [2, 3, 7, 6],
+                            [3, 0, 4, 7]
+                        ]
+                    }
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "cage": {
+                        "vertices": [],
+                        "quads": []
+                    }
+                })
+            },
+            expect_result_keys: &[
+                "id",
+                "name",
+                "faces",
+                "volume",
+                "patch_count",
+                "regular_patch_count",
+                "extraordinary_patch_count",
+                "subdivision_levels",
+                "max_g1_angle_deg",
+                "watertight",
+            ],
+            result_check: Some(|r| {
+                r["watertight"] == json!(true)
+                    && r["patch_count"].as_u64().is_some_and(|n| n >= 24)
+                    && r["max_g1_angle_deg"].as_f64().is_some_and(|a| a <= 0.5)
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.nurbs_to_subd",
+            seed: WithSubdSolid,
+            undo: DocUndo,
+            valid_params: |c| json!({ "id": c.body_id }),
+            invalid_params: |_| json!({ "id": "missing_subd_body" }),
+            expect_result_keys: &[
+                "id",
+                "name",
+                "vertex_count",
+                "quad_count",
+                "crease_count",
+                "max_limit_error",
+                "cage",
+            ],
+            result_check: Some(|r| r["quad_count"].as_u64().is_some_and(|n| n >= 24)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "observe.surface_continuity",
+            seed: WithSubdSolid,
+            undo: ReadOnly,
+            valid_params: |c| {
+                json!({
+                    "id": c.body_id,
+                    "face_a": c.top_face_id,
+                    "face_b": c.pos_x_face_id,
+                    "samples": 9
+                })
+            },
+            invalid_params: |_| {
+                json!({
+                    "id": "missing_subd_body",
+                    "face_a": 0,
+                    "face_b": 1
+                })
+            },
+            expect_result_keys: &[
+                "achieved_order",
+                "max_position_gap",
+                "max_g1_angle_deg",
+                "max_g2_rel_curvature_err",
+                "max_g2_abs_curvature_err",
+                "max_g3_rel_derivative_err",
+                "max_g3_abs_derivative_err",
+                "sample_count",
+                "g0_pass",
+                "g1_pass",
+                "g2_pass",
+                "g3_pass",
+            ],
+            result_check: Some(|r| r["g0_pass"] == json!(true) && r["g1_pass"] == json!(true)),
+            needs_allow_paths: false,
+        },
     ]
 }

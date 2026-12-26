@@ -29,6 +29,7 @@ pub mod selector;
 pub mod sheet_metal;
 pub mod sketch;
 pub mod sketch3d;
+pub mod subd;
 pub mod surface;
 pub mod tolerance;
 pub mod topology;
@@ -95,6 +96,9 @@ pub use sketch3d::{
     Arc3DGeometry, Axis3D, Sketch3D, Sketch3DConstraint, Sketch3DEntity, Sketch3DEntityId,
     Sketch3DError, Sketch3DPointId, Sketch3DSolveStatus, Sketch3DSolveSummary,
     compute_arc3d_geometry,
+};
+pub use subd::{
+    FairingBoundaryConstraint, SubdCage, SubdError, SurfaceBoundarySide, SurfaceContinuityOrder,
 };
 pub use surface::SurfaceDef;
 pub use tolerance::Tolerance;

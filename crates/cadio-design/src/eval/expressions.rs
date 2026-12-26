@@ -835,6 +835,9 @@ impl EvalCtx<'_> {
             }
             _ => {}
         }
+        if let Some(val) = self.try_eval_surfacing_path(&joined) {
+            return Ok(val);
+        }
         if let Some(ident) = p.path.get_ident() {
             let name = ident.to_string();
             if let Some(binding) = self.lookup(&name) {
