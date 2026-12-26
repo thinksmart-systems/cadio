@@ -1242,3 +1242,113 @@ fn ball_end_3axis_clips_finishing_passes_to_narrow_slot_trim_rims_before_retract
         "passes above 0.2 mm slot must finish up to upper rim y=10.1 (reached {upper_rim_min_y:.4})"
     );
 }
+
+#[test]
+fn pocket_25d_bull_nose_flat_end_mill_clears_center_within_flat_bottom_radius() {
+    let tol = Tolerance::default();
+    // 50 x 50 x 20 mm block (`z in [0, 20]`) with a centered 30 x 30 x 6 mm pocket (`x, y in [-15, 15], floor z = 14`).
+    let block = extrude_on(
+        &Profile::rectangle(50.0, 50.0),
+        Plane::new(
+            Point3::new(0.0, 0.0, 10.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        tol,
+    )
+    .expect("50x50x20 block");
+    let pocket_cut = extrude_on(
+        &Profile::rectangle(30.0, 30.0),
+        Plane::new(
+            Point3::new(0.0, 0.0, 18.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(4.0),
+        Limit::offset(4.0),
+        tol,
+    )
+    .expect("30x30 pocket cutter");
+    let pocketed = cadio_kernel::solid_boolean::combine_bodies(
+        &block,
+        &pocket_cut,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut 30x30 pocket");
+
+    let floor_face = pocketed
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .find(|f| {
+            matches!(
+                pocketed.surfaces.get(f.surface.0),
+                Some(SurfaceDef::Plane { origin, normal })
+                    if (origin.z - 14.0).abs() < 0.25
+                        && (match f.sense { Sense::Forward => normal.z, Sense::Reversed => -normal.z }) > 0.999
+            )
+        })
+        .expect("pocket floor face")
+        .face_id();
+
+    // Bull-nose flat end mill: D = 6.0 mm (r = 3.0 mm), corner_radius = 2.0 mm -> flat_r = 1.0 mm!
+    // At stepover = 2.0 mm, primary rings stop at 4 x 4 mm (2.0 mm from center > flat_r = 1.0 mm);
+    // residual/raster cleanup MUST bring cutter centers within `<= flat_r = 1.0 mm` of `(0, 0)`!
+    let bull6 =
+        ToolSpec::flat_end_mill(1, 6.0, 25.0, 12_000.0, 800.0, 250.0).with_corner_radius_mm(2.0);
+    let tp = generate_toolpath(
+        &pocketed,
+        &CamRequest {
+            id: "bull_pocket".to_owned(),
+            name: "Bull-Nose 30x30 Pocket".to_owned(),
+            body_id: "b_bull".to_owned(),
+            tool: bull6,
+            operation: CamOperation::Pocket25D {
+                floor_face_id: floor_face.value(),
+                stepover_mm: 2.0,
+                axial_depth_mm: 6.0,
+                finish_allowance_mm: 0.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("bull-nose Pocket25D must succeed with 0 gouges");
+    assert_eq!(tp.verification.gouge_count, 0);
+
+    let mut min_dist_to_center = f64::INFINITY;
+    let mut prev: Option<[f64; 3]> = None;
+    for mv in &tp.moves {
+        match *mv {
+            ToolpathMove::Rapid { to } => prev = Some(to),
+            ToolpathMove::Linear { to, .. } => {
+                if let Some(p) = prev
+                    && (p[2] - 14.0).abs() < 0.1
+                    && (to[2] - 14.0).abs() < 0.1
+                {
+                    let dx = to[0] - p[0];
+                    let dy = to[1] - p[1];
+                    let len_sq = dx * dx + dy * dy;
+                    let t = if len_sq <= 1e-18 {
+                        0.0
+                    } else {
+                        ((-p[0] * dx - p[1] * dy) / len_sq).clamp(0.0, 1.0)
+                    };
+                    let cx = p[0] + t * dx;
+                    let cy = p[1] + t * dy;
+                    min_dist_to_center = min_dist_to_center.min(cx.hypot(cy));
+                }
+                prev = Some(to);
+            }
+            _ => prev = None,
+        }
+    }
+    assert!(
+        min_dist_to_center <= 1.0 + 1e-4,
+        "bull-nose Pocket25D must sweep within flat-bottom radius 1.0 mm of pocket center (min dist {min_dist_to_center:.4} mm)"
+    );
+}

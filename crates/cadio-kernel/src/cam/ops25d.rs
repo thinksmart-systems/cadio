@@ -23,12 +23,13 @@ pub(crate) fn generate_facing(
 ) -> Result<Vec<ToolpathMove>, CamError> {
     let bounds = body_aabb(body)?;
     let r = tool.radius_mm();
+    let flat_r = (r - tool.corner_radius_mm).max(0.0);
     let clear_z = stock_z_top_mm.max(bounds.max.z) + safe_z_mm;
 
     let x_min = bounds.min.x - r - 1.0;
     let x_max = bounds.max.x + r + 1.0;
-    let y_min = bounds.min.y - r * 0.5;
-    let y_max = bounds.max.y + r * 0.5;
+    let y_min = bounds.min.y - flat_r * 0.5;
+    let y_max = bounds.max.y + flat_r * 0.5;
 
     let z_levels = stepdown_levels(stock_z_top_mm, target_z_mm, axial_depth_mm);
     let mut moves = Vec::new();
@@ -171,7 +172,10 @@ pub(crate) fn generate_pocket_25d(
         });
     }
 
-    let residual_step = (tool.radius_mm() * 0.75).max(1e-3);
+    // Use the flat-bottom cutting radius (`radius - corner_radius`) for residual-floor cleanup
+    // and interior coverage checks so bull-nose flat end mills leave zero uncut central islands!
+    let flat_r = (tool.radius_mm() - tool.corner_radius_mm).max(1e-3);
+    let residual_step = (flat_r * 0.75).max(1e-3);
     if stepover_mm > residual_step {
         let mut residual_collapsed = false;
         while rings.len() < MAX_POCKET_RINGS {
@@ -200,14 +204,9 @@ pub(crate) fn generate_pocket_25d(
 
     // On nonconvex pockets (e.g. L-shaped or U-shaped floors), a narrow arm can collapse inward
     // offsetting while a wider region still contains uncut machinable interior. Detect and clear
-    // any surviving uncovered interior with exact scanline-clipped raster passes!
-    let raster_passes = collect_uncovered_raster_passes(
-        &poly2,
-        &rings,
-        tool.radius_mm(),
-        inset_margin,
-        stepover_mm,
-    )?;
+    // any surviving uncovered interior with exact scanline-clipped raster passes using `flat_r`!
+    let raster_passes =
+        collect_uncovered_raster_passes(&poly2, &rings, flat_r, inset_margin, stepover_mm)?;
 
     let z_levels = if top_z > floor_z + 1e-6 {
         stepdown_levels(top_z, floor_z, axial_depth_mm)
@@ -1152,8 +1151,8 @@ fn row_uncovered_segments(
     if intervals.is_empty() {
         return Vec::new();
     }
-    let probe_step = (tool_r * 0.5).clamp(0.1, 1.0);
-    let overlap_pad = (tool_r * 0.5).max(0.25);
+    let probe_step = (tool_r * 0.5).clamp(0.05, 1.0);
+    let overlap_pad = (tool_r * 0.5).max(0.1);
     let mut out = Vec::new();
 
     for (xa, xb) in intervals {
