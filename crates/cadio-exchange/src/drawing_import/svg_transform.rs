@@ -545,3 +545,21 @@ pub(super) fn rounded_rect_path_d(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f
     d.push_str(" Z");
     d
 }
+
+/// Derive transformed text height scale (sheet mm per user unit) and counter-clockwise Y-up
+/// rotation angle (degrees) from the combined viewport + element affine transform.
+pub(super) fn svg_text_scale_and_rotation(total: Affine2D) -> (f64, f64) {
+    let y_scale = total.c.hypot(total.d);
+    let text_scale = if y_scale > 1e-12 {
+        y_scale
+    } else {
+        total.max_linear_scale()
+    };
+    let raw_rot = (-total.b).atan2(total.a).to_degrees();
+    let rot_deg = if raw_rot.is_finite() && raw_rot.abs() > 1e-6 {
+        raw_rot
+    } else {
+        0.0
+    };
+    (text_scale, rot_deg)
+}

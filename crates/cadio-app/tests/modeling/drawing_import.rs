@@ -1321,3 +1321,99 @@ fn svg_css_px_coordinates_respect_scaled_viewbox_and_dxf_text_preserves_height_a
         "exported DXF TEXT must preserve height=12.0 and rotation=45.0, got {text_ent:?}"
     );
 }
+
+#[test]
+fn dxf_type0_rotated_linear_dim_projects_along_axis_and_svg_font_size_uses_viewbox_scale() {
+    let tmp = TempDirGuard::new("dxf_rot_lin_and_svg_font");
+    let mut session = Session::new();
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+
+    // 1. DXF type-0 horizontal rotated dimension (50=0) between (0,0) and (10,10) with no group 42:
+    //    must project to horizontal span 10.0 mm (NOT diagonal 14.14 mm), and vertical (50=90) -> 10.0 mm.
+    let dxf_in = concat!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+        "0\nSECTION\n2\nENTITIES\n",
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n0.0\n23\n0.0\n14\n10.0\n24\n10.0\n10\n10.0\n20\n15.0\n50\n0.0\n",
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n0.0\n23\n0.0\n14\n10.0\n24\n10.0\n10\n15.0\n20\n10.0\n50\n90.0\n",
+        "0\nENDSEC\n0\nEOF\n",
+    );
+    let dxf_path = tmp.path("rot_lin.dxf");
+    std::fs::write(&dxf_path, dxf_in).unwrap();
+    registry
+        .call(
+            "doc.import_drawing",
+            json!({ "path": dxf_path.display().to_string(), "sheet_name": "rot_lin" }),
+            &mut session,
+            &ui,
+        )
+        .expect("import rotated linear DXF dims");
+    let sheet = session.drawing_sheet("rot_lin").expect("rot_lin");
+    let anns: Vec<_> = sheet.annotations.values().flatten().collect();
+    assert_eq!(anns.len(), 2);
+    match &anns[0].geometry {
+        cadio_model::drawing::AnnotationGeometry::Linear {
+            start_mm,
+            end_mm,
+            value_mm,
+            ..
+        } => {
+            assert!(
+                (start_mm[1] - end_mm[1]).abs() < 1e-6,
+                "50=0 rotated dim must be horizontal, got {start_mm:?} -> {end_mm:?}"
+            );
+            assert!(
+                (*value_mm - 10.0).abs() < 1e-6,
+                "50=0 rotated dim between (0,0)-(10,10) must measure 10.0 mm, got {value_mm}"
+            );
+        }
+        other => panic!("expected Linear annotation, got {other:?}"),
+    }
+    match &anns[1].geometry {
+        cadio_model::drawing::AnnotationGeometry::Linear {
+            start_mm,
+            end_mm,
+            value_mm,
+            ..
+        } => {
+            assert!(
+                (start_mm[0] - end_mm[0]).abs() < 1e-6,
+                "50=90 rotated dim must be vertical, got {start_mm:?} -> {end_mm:?}"
+            );
+            assert!((*value_mm - 10.0).abs() < 1e-6);
+        }
+        other => panic!("expected Linear annotation, got {other:?}"),
+    }
+
+    // 2. SVG <text font-size="5"> under width="100mm" viewBox="0 0 100 100" scales to 5.0 mm
+    //    (not 1.323 mm) and rotated <text transform="rotate(-30 20 20)"> preserves 30 deg rotation.
+    let svg_in = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g data-layer="NOTES">
+    <text x="10" y="20" font-size="5">SCALED FIVE MM</text>
+    <text x="20" y="40" font-size="6" transform="rotate(-30 20 40)">ROTATED SVG</text>
+  </g>
+</svg>"#;
+    let svg_path = tmp.path("svg_font.svg");
+    std::fs::write(&svg_path, svg_in).unwrap();
+    registry
+        .call(
+            "doc.import_drawing",
+            json!({ "path": svg_path.display().to_string(), "sheet_name": "svg_font" }),
+            &mut session,
+            &ui,
+        )
+        .expect("import SVG font-size");
+    let svg_sheet = session.drawing_sheet("svg_font").expect("svg_font");
+    let texts = &svg_sheet.imported.as_ref().expect("imported").texts;
+    assert_eq!(texts.len(), 2);
+    assert!(
+        (texts[0].height_mm - 5.0).abs() < 1e-6,
+        "font-size=5 under 100mm/100 viewBox must be 5.0 mm, got {}",
+        texts[0].height_mm
+    );
+    assert!(
+        (texts[1].height_mm - 6.0).abs() < 1e-6 && (texts[1].rotation_deg - 30.0).abs() < 1e-4,
+        "rotated SVG text must preserve height=6.0 and rotation=30.0, got {:?}",
+        texts[1]
+    );
+}

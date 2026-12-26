@@ -1134,12 +1134,24 @@ fn parse_dxf_dimension(
     };
 
     // Infer numeric default from geometry when group 42 is omitted so `<>` substitution works.
+    let rot_linear_deg = if dim_type == 0 {
+        Some(field_opt_f64(fields, 50).unwrap_or(0.0))
+    } else {
+        None
+    };
     let default_val_str = if kind == "angular" {
         let rad = angular_geom.map(|g| g.radians).or(raw_42).unwrap_or(0.0);
         format!("{:.2}\u{00B0}", rad.to_degrees())
     } else {
         let measured = measurement_mm.or_else(|| match kind.as_str() {
-            "linear" => p13.zip(p14).map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1])),
+            "linear" => p13.zip(p14).map(|(a, b)| {
+                if let Some(rot_deg) = rot_linear_deg {
+                    let (sin_r, cos_r) = rot_deg.to_radians().sin_cos();
+                    ((b[0] - a[0]) * cos_r + (b[1] - a[1]) * sin_r).abs()
+                } else {
+                    (b[0] - a[0]).hypot(b[1] - a[1])
+                }
+            }),
             "diameter" | "radius" => p10.zip(p15).map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1])),
             _ => None,
         });
@@ -1180,7 +1192,7 @@ fn parse_dxf_dimension(
             label: dim.text.clone(),
         }))
     } else {
-        dimension_to_annotation(&dim, p10, p15)
+        dimension_to_annotation(&dim, p13, p14, p10, p15, rot_linear_deg)
     }
     .map(|a| {
         if has_explicit_override {
@@ -1262,21 +1274,43 @@ fn intersect_lines_2d(a1: [f64; 2], a2: [f64; 2], b1: [f64; 2], b2: [f64; 2]) ->
 
 fn dimension_to_annotation(
     dim: &ImportedDimension,
+    p13: Option<[f64; 2]>,
+    p14: Option<[f64; 2]>,
     p10: Option<[f64; 2]>,
     p15: Option<[f64; 2]>,
+    rot_linear_deg: Option<f64>,
 ) -> Option<DrawingAnnotation> {
-    if dim.def_points_mm.len() >= 2 && dim.kind == "linear" {
-        let s = dim.def_points_mm[0];
-        let e = dim.def_points_mm[1];
-        let offset = dim
-            .def_points_mm
-            .get(2)
-            .copied()
-            .unwrap_or([0.5 * (s[0] + e[0]), s[1] + 8.0]);
-        let value_mm = dim
-            .measurement_mm
-            .unwrap_or_else(|| (e[0] - s[0]).hypot(e[1] - s[1]))
-            .max(0.0);
+    if dim.kind == "linear" {
+        let (raw_s, raw_e) = match (p13, p14) {
+            (Some(a), Some(b)) => (a, b),
+            _ if dim.def_points_mm.len() >= 2 => (dim.def_points_mm[0], dim.def_points_mm[1]),
+            _ => return None,
+        };
+        let (s, e, fallback_val, offset) = if let Some(rot_deg) = rot_linear_deg {
+            // DXF type-0 rotated linear dimension: project witness delta onto group-50 axis.
+            let (sin_r, cos_r) = rot_deg.to_radians().sin_cos();
+            let d_along = (raw_e[0] - raw_s[0]) * cos_r + (raw_e[1] - raw_s[1]) * sin_r;
+            if d_along.abs() <= 1e-6 {
+                return None;
+            }
+            let proj_e = [raw_s[0] + cos_r * d_along, raw_s[1] + sin_r * d_along];
+            let off = p10.unwrap_or([
+                0.5 * (raw_s[0] + proj_e[0]) - sin_r * 8.0,
+                0.5 * (raw_s[1] + proj_e[1]) + cos_r * 8.0,
+            ]);
+            (raw_s, proj_e, d_along.abs(), off)
+        } else {
+            let off = p10
+                .or_else(|| dim.def_points_mm.get(2).copied())
+                .unwrap_or([0.5 * (raw_s[0] + raw_e[0]), raw_s[1] + 8.0]);
+            (
+                raw_s,
+                raw_e,
+                (raw_e[0] - raw_s[0]).hypot(raw_e[1] - raw_s[1]),
+                off,
+            )
+        };
+        let value_mm = dim.measurement_mm.unwrap_or(fallback_val).max(0.0);
         return Some(DrawingAnnotation::new(AnnotationGeometry::Linear {
             start_mm: s,
             end_mm: e,

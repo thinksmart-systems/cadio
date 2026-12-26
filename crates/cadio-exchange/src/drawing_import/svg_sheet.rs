@@ -25,8 +25,9 @@ use cadio_model::{
 };
 
 use super::svg_transform::{
-    Affine2D, PreserveAspectRatio, SvgViewport, parse_preserve_aspect_ratio, parse_svg_transform,
-    resolve_svg_visibility_attrs, rounded_rect_path_d,
+    Affine2D, PreserveAspectRatio, SvgViewport, inline_css_prop, parse_preserve_aspect_ratio,
+    parse_svg_transform, resolve_svg_visibility_attrs, rounded_rect_path_d,
+    svg_text_scale_and_rotation,
 };
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
 
@@ -114,8 +115,16 @@ pub fn import_svg_drawing_str(
     };
     let mut annotations: Vec<DrawingAnnotation> = Vec::new();
 
-    // Pending `<text>` capture state: (layer, pos, font_mm, field_tag, in_tb, visible, text_buf).
-    type ActiveTextState = (String, [f64; 2], f64, Option<String>, bool, bool, String);
+    type ActiveTextState = (
+        String,
+        [f64; 2],
+        f64,
+        f64,
+        Option<String>,
+        bool,
+        bool,
+        String,
+    );
     let mut active_text: Option<ActiveTextState> = None;
     // Pending `<metadata>` child key capture.
     let mut active_meta_field: Option<(String, String)> = None;
@@ -590,9 +599,17 @@ pub fn import_svg_drawing_str(
                         let x = parse_coord(attrs.get("x"), viewport.sx, 0.0, line)?;
                         let y = parse_coord(attrs.get("y"), viewport.sy, 0.0, line)?;
                         let pos = viewport.map_user_point(elem_xform, [x, y]);
-                        let font_mm = attrs
-                            .get("font-size")
-                            .and_then(|s| parse_css_len_mm(s, line).ok())
+                        let (text_scale, rot_deg) =
+                            svg_text_scale_and_rotation(viewport.to_mm_affine().then(elem_xform));
+                        let raw_font = attrs
+                            .get("style")
+                            .and_then(|s| inline_css_prop(s, "font-size"))
+                            .map(str::to_owned)
+                            .or_else(|| attrs.get("font-size").cloned());
+                        let font_mm = raw_font
+                            .as_ref()
+                            .and_then(|s| parse_coord(Some(s), viewport.sy, 3.0, line).ok())
+                            .map(|u| (u * text_scale).max(0.5))
                             .unwrap_or(3.0);
                         let field_tag = attrs.get("data-field").cloned();
                         if !self_closing {
@@ -600,6 +617,7 @@ pub fn import_svg_drawing_str(
                                 cur_ctx.layer.clone(),
                                 pos,
                                 font_mm,
+                                rot_deg,
                                 field_tag,
                                 cur_ctx.in_title_block,
                                 elem_effective_visible,
@@ -671,7 +689,7 @@ pub fn import_svg_drawing_str(
                 if skip_unmapped_depth > 0 {
                     continue;
                 }
-                if let Some((_, _, _, _, _, _, ref mut buf)) = active_text {
+                if let Some((_, _, _, _, _, _, _, ref mut buf)) = active_text {
                     buf.push_str(&chunk);
                 } else if let Some((_, ref mut buf)) = active_meta_field {
                     buf.push_str(&chunk);
@@ -700,7 +718,7 @@ pub fn import_svg_drawing_str(
                         group_stack.pop();
                     }
                 } else if local == "text"
-                    && let Some((layer, pos, font_mm, field_tag, in_tb, text_visible, buf)) =
+                    && let Some((layer, pos, font_mm, rot_deg, field_tag, in_tb, text_visible, buf)) =
                         active_text.take()
                 {
                     let trimmed = unescape_xml(buf.trim());
@@ -771,7 +789,7 @@ pub fn import_svg_drawing_str(
                                 layer,
                                 position_mm: pos,
                                 height_mm: font_mm,
-                                rotation_deg: 0.0,
+                                rotation_deg: rot_deg,
                                 text: trimmed,
                                 visible: text_visible,
                             });
