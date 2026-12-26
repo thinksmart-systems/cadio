@@ -754,4 +754,50 @@ mod tests {
             report.unmapped_entities[0].reason
         );
     }
+
+    #[test]
+    fn svg_unpositioned_tspan_preserves_font_size_anchor_and_visible_override_or_reports_unmapped()
+    {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES">
+    <text x="10" y="20" font-size="10"><tspan font-size="5" text-anchor="middle">DRILL</tspan></text>
+    <text x="10" y="40" visibility="hidden"><tspan visibility="visible">SHOWN</tspan></text>
+    <text x="10" y="60" font-size="10">PREFIX <tspan font-size="5">SMALL</tspan></text>
+    <text x="10" y="80" font-size="10"><tspan font-size="5">HEAD</tspan> TAIL</text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with unpositioned styled/visible-override tspans");
+        let imported = sheet.imported.as_ref().expect("imported content");
+        assert_eq!(imported.texts.len(), 4);
+
+        // 1. `<tspan font-size="5" text-anchor="middle">` overrides parent font-size=10.
+        assert_eq!(imported.texts[0].text, "DRILL");
+        assert!((imported.texts[0].height_mm - 5.0).abs() < 1e-6);
+        assert_eq!(imported.texts[0].text_anchor.as_deref(), Some("middle"));
+        assert!(imported.texts[0].visible);
+
+        // 2. `<text visibility="hidden"><tspan visibility="visible">SHOWN</tspan></text>` stays visible.
+        assert_eq!(imported.texts[1].text, "SHOWN");
+        assert!(imported.texts[1].visible);
+
+        // 3. `PREFIX <tspan font-size="5">SMALL</tspan>` keeps `PREFIX` at 10mm and reports `<tspan>` unmapped.
+        assert_eq!(imported.texts[2].text, "PREFIX");
+        assert!((imported.texts[2].height_mm - 10.0).abs() < 1e-6);
+
+        // 4. `<tspan font-size="5">HEAD</tspan> TAIL` emits `HEAD` at 5mm and reports trailing `TAIL` unmapped.
+        assert_eq!(imported.texts[3].text, "HEAD");
+        assert!((imported.texts[3].height_mm - 5.0).abs() < 1e-6);
+
+        assert_eq!(
+            report.unmapped_entities.len(),
+            2,
+            "expected unmapped `<tspan>` after `PREFIX` and trailing `<text>` after `HEAD`: {:?}",
+            report.unmapped_entities
+        );
+        assert_eq!(report.unmapped_entities[0].entity_type, "<tspan>");
+        assert_eq!(report.unmapped_entities[1].entity_type, "<text>");
+    }
 }

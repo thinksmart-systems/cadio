@@ -1102,3 +1102,54 @@ fn decode_xml_char_ref(entity: &str) -> Option<char> {
     }
     char::from_u32(code)
 }
+
+/// Resolve an element's inherited or explicit `font-size` in local user units, honoring inline
+/// CSS `style` precedence over the presentation attribute and relative `em` inheritance.
+pub(super) fn resolve_svg_font_size(
+    attrs: &std::collections::BTreeMap<String, String>,
+    parent_font_user: Option<f64>,
+    line: usize,
+) -> Option<f64> {
+    let raw = attrs
+        .get("style")
+        .and_then(|s| inline_css_prop(s, "font-size"))
+        .or_else(|| attrs.get("font-size").map(String::as_str))
+        .map(str::trim);
+    let Some(val) = raw else {
+        return parent_font_user;
+    };
+    if val.is_empty() || val.eq_ignore_ascii_case("inherit") {
+        return parent_font_user;
+    }
+    if let Some(num) = val.strip_suffix("em")
+        && let Ok(mult) = num.trim().parse::<f64>()
+        && mult.is_finite()
+        && mult > 0.0
+    {
+        return Some(mult * parent_font_user.unwrap_or(16.0));
+    }
+    parse_coord(Some(&val.to_owned()), 1.0, 0.0, line)
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .or(parent_font_user)
+}
+
+/// Resolve an element's inherited or explicit `text-anchor` (`"middle"`, `"end"`, or default
+/// `"start"` represented as `None`), honoring inline CSS `style` precedence over presentation
+/// attributes.
+pub(super) fn resolve_svg_text_anchor(
+    attrs: &std::collections::BTreeMap<String, String>,
+    parent_anchor: Option<&str>,
+) -> Option<String> {
+    let raw = attrs
+        .get("style")
+        .and_then(|s| inline_css_prop(s, "text-anchor"))
+        .or_else(|| attrs.get("text-anchor").map(String::as_str))
+        .map(str::trim);
+    match raw {
+        Some(v) if v.eq_ignore_ascii_case("middle") => Some("middle".to_owned()),
+        Some(v) if v.eq_ignore_ascii_case("end") => Some("end".to_owned()),
+        Some(v) if v.eq_ignore_ascii_case("start") => None,
+        _ => parent_anchor.map(str::to_owned),
+    }
+}

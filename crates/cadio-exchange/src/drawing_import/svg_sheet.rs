@@ -21,11 +21,11 @@ use cadio_model::{
 };
 
 use super::svg_transform::{
-    Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, extract_numeric_mm, inline_css_prop,
-    parse_coord, parse_css_len_mm, parse_hex_color, parse_points, parse_preserve_aspect_ratio,
+    Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, extract_numeric_mm, parse_coord,
+    parse_css_len_mm, parse_hex_color, parse_points, parse_preserve_aspect_ratio,
     parse_single_tspan_coord, parse_svg_path_curves, parse_svg_transform, parse_view_box,
-    resolve_svg_visibility_attrs, rounded_rect_path_d, svg_text_scale_and_rotation,
-    svg_unmapped_clip_or_mask, unescape_xml,
+    resolve_svg_font_size, resolve_svg_text_anchor, resolve_svg_visibility_attrs,
+    rounded_rect_path_d, svg_text_scale_and_rotation, svg_unmapped_clip_or_mask, unescape_xml,
 };
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
 
@@ -61,57 +61,6 @@ struct GroupContext {
 
 fn resolve_svg_visibility(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> (bool, bool) {
     resolve_svg_visibility_attrs(ctx.display_none, ctx.visible, attrs)
-}
-
-/// Resolve an element's inherited or explicit `font-size` in local user units, honoring inline
-/// CSS `style` precedence over the presentation attribute and relative `em` inheritance.
-fn resolve_svg_font_size(
-    attrs: &BTreeMap<String, String>,
-    parent_font_user: Option<f64>,
-    line: usize,
-) -> Option<f64> {
-    let raw = attrs
-        .get("style")
-        .and_then(|s| inline_css_prop(s, "font-size"))
-        .or_else(|| attrs.get("font-size").map(String::as_str))
-        .map(str::trim);
-    let Some(val) = raw else {
-        return parent_font_user;
-    };
-    if val.is_empty() || val.eq_ignore_ascii_case("inherit") {
-        return parent_font_user;
-    }
-    if let Some(num) = val.strip_suffix("em")
-        && let Ok(mult) = num.trim().parse::<f64>()
-        && mult.is_finite()
-        && mult > 0.0
-    {
-        return Some(mult * parent_font_user.unwrap_or(16.0));
-    }
-    parse_coord(Some(&val.to_owned()), 1.0, 0.0, line)
-        .ok()
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .or(parent_font_user)
-}
-
-/// Resolve an element's inherited or explicit `text-anchor` (`"middle"`, `"end"`, or default
-/// `"start"` represented as `None`), honoring inline CSS `style` precedence over presentation
-/// attributes.
-fn resolve_svg_text_anchor(
-    attrs: &BTreeMap<String, String>,
-    parent_anchor: Option<&str>,
-) -> Option<String> {
-    let raw = attrs
-        .get("style")
-        .and_then(|s| inline_css_prop(s, "text-anchor"))
-        .or_else(|| attrs.get("text-anchor").map(String::as_str))
-        .map(str::trim);
-    match raw {
-        Some(v) if v.eq_ignore_ascii_case("middle") => Some("middle".to_owned()),
-        Some(v) if v.eq_ignore_ascii_case("end") => Some("end".to_owned()),
-        Some(v) if v.eq_ignore_ascii_case("start") => None,
-        _ => parent_anchor.map(str::to_owned),
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -909,8 +858,67 @@ pub fn import_svg_drawing_str(
                             || attrs.contains_key("rotate")
                             || attrs.contains_key("transform");
                         if !has_pos_attr {
+                            let Some(parent_run) = state.runs.last().cloned() else {
+                                continue;
+                            };
+                            let span_effective_visible = !span_disp_none && span_vis;
+                            let font_user =
+                                resolve_svg_font_size(&attrs, Some(parent_run.font_user), line)
+                                    .unwrap_or(parent_run.font_user);
+                            let text_anchor =
+                                resolve_svg_text_anchor(&attrs, parent_run.text_anchor.as_deref());
+                            let font_changed = (font_user - parent_run.font_user).abs() > 1e-9;
+                            let anchor_changed = text_anchor != parent_run.text_anchor;
+                            let becomes_visible = span_effective_visible && !parent_run.visible;
+                            let style_or_vis_differs = span_effective_visible
+                                && (font_changed || anchor_changed || becomes_visible);
+                            if style_or_vis_differs
+                                && (parent_run.has_non_ws_text || state.has_emitted_text)
+                            {
+                                if let Some(cur) = state.runs.last_mut() {
+                                    cur.after_positioned_tspan = true;
+                                }
+                                report.record_unmapped(
+                                    "<tspan>",
+                                    cur_ctx.layer.clone(),
+                                    format!("line:{line}"),
+                                    "unpositioned <tspan> changing font-size, text-anchor, or visibility after inline text depends on font glyph advance metrics; skipped without silently altering style or position",
+                                );
+                                if !self_closing {
+                                    skip_unmapped_depth = 1;
+                                    tag_stack.push(local.to_owned());
+                                }
+                                continue;
+                            }
                             if !self_closing {
-                                state.tspan_is_positioned.push(false);
+                                let push_styled_run = (style_or_vis_differs
+                                    || ((font_changed || anchor_changed) && !span_disp_none))
+                                    && !parent_run.has_non_ws_text
+                                    && !state.has_emitted_text;
+                                if push_styled_run {
+                                    state.runs.push(SvgTextRun {
+                                        layer: parent_run.layer.clone(),
+                                        line,
+                                        pos_mm: parent_run.pos_mm,
+                                        font_user,
+                                        font_mm: (font_user * state.text_scale).max(0.5),
+                                        rot_deg: parent_run.rot_deg,
+                                        text_anchor,
+                                        field_tag: attrs
+                                            .get("data-field")
+                                            .cloned()
+                                            .or(parent_run.field_tag),
+                                        in_title_block: parent_run.in_title_block,
+                                        visible: span_effective_visible,
+                                        has_non_ws_text: false,
+                                        after_positioned_tspan: false,
+                                        reported_trailing_after_tspan: false,
+                                        buf: String::new(),
+                                    });
+                                    state.tspan_is_positioned.push(true);
+                                } else {
+                                    state.tspan_is_positioned.push(false);
+                                }
                                 state.visibility_stack.push((span_disp_none, span_vis));
                             }
                         } else {
@@ -1126,7 +1134,8 @@ pub fn import_svg_drawing_str(
                             in_span && (cur_disp_none || (!cur_vis && cur_run.visible));
                         if !suppressed_hidden_span {
                             if cur_run.after_positioned_tspan {
-                                if !decoded.trim().is_empty()
+                                if cur_run.visible
+                                    && !decoded.trim().is_empty()
                                     && !cur_run.reported_trailing_after_tspan
                                 {
                                     cur_run.reported_trailing_after_tspan = true;
@@ -1185,7 +1194,11 @@ pub fn import_svg_drawing_str(
                         && state.runs.len() > 1
                         && let Some(run) = state.runs.pop()
                     {
+                        let had_text = run.has_non_ws_text;
                         emit_svg_text_run(run, &mut content, &mut report);
+                        if had_text && let Some(parent) = state.runs.last_mut() {
+                            parent.after_positioned_tspan = true;
+                        }
                     }
                 } else if local == "text"
                     && let Some(state) = active_text.take()
