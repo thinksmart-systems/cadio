@@ -247,6 +247,7 @@ fn m5_schemas_are_closed_path_free_and_preserve_scoped_commands() {
         "doc.export_stl",
         "doc.export_svg",
         "doc.import_assembly",
+        "doc.import_drawing",
         "doc.import_dxf",
         "doc.import_step",
         "doc.import_subassembly",

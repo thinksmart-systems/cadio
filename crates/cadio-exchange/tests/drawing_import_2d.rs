@@ -781,3 +781,98 @@ fn svg_import_applies_inherited_group_and_element_transforms() {
         note.position_mm
     );
 }
+
+#[test]
+fn dxf_large_cubic_spline_subdivides_within_chord_tolerance() {
+    let large_spline_dxf = "\
+0
+SECTION
+2
+HEADER
+9
+$ACADVER
+1
+AC1024
+9
+$INSUNITS
+70
+4
+0
+ENDSEC
+0
+SECTION
+2
+ENTITIES
+0
+SPLINE
+8
+VISIBLE
+70
+8
+71
+3
+40
+0.0
+40
+0.0
+40
+0.0
+40
+0.0
+40
+1.0
+40
+1.0
+40
+1.0
+40
+1.0
+10
+0.0
+20
+0.0
+10
+0.0
+20
+10000.0
+10
+10000.0
+20
+10000.0
+10
+10000.0
+20
+0.0
+0
+ENDSEC
+0
+EOF
+";
+    let (sheet, report) =
+        import_dxf_drawing_str(large_spline_dxf, Unit::Millimetre, Some(0.05)).expect("DXF spline");
+    assert!(
+        report.unmapped_entities.is_empty(),
+        "10,000 mm cubic spline must converge within 0.05 mm without hitting cap: {:?}",
+        report.unmapped_entities
+    );
+    assert!(
+        report
+            .approximation_tolerance_mm
+            .is_some_and(|t| t <= 0.05 + 1e-9),
+        "reported approximation tolerance must stay <= 0.05 mm, got {:?}",
+        report.approximation_tolerance_mm
+    );
+    let content = sheet.imported.as_ref().expect("imported DXF payload");
+    let pts = match &content.entities[0].curve {
+        ImportedCurve2D::Polyline { points, .. } => points,
+        other => panic!("expected spline polyline, got {other:?}"),
+    };
+    assert!(
+        pts.len() > 256,
+        "10,000 mm cubic spline at 0.05 mm tol must exceed old 256-sample cap, got {} points",
+        pts.len()
+    );
+    assert!((pts[0][0] - 0.0).abs() < 1e-9 && (pts[0][1] - 0.0).abs() < 1e-9);
+    let last = *pts.last().unwrap();
+    assert!((last[0] - 10_000.0).abs() < 1e-9 && (last[1] - 0.0).abs() < 1e-9);
+}

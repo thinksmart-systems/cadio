@@ -87,8 +87,8 @@ pub mod weldment;
 
 pub use bezier2d::{
     FlattenedCurve2d, SampledLoop2d, SvgArcCenterParam, flatten_cubic_bezier_2d,
-    flatten_quadratic_bezier_2d, sample_cw_circle_2d, sample_ellipse_arc_2d,
-    sample_loop_to_polygon_2d, svg_arc_to_center_param,
+    flatten_nurbs_curve_2d, flatten_quadratic_bezier_2d, sample_cw_circle_2d,
+    sample_ellipse_arc_2d, sample_loop_to_polygon_2d, svg_arc_to_center_param,
 };
 pub use boolean::{Hole, Rod, cut, cut_through_hole, union_through_rod};
 pub use capability::{

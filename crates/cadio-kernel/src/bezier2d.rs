@@ -8,6 +8,8 @@ use cadio_model::{Point2, Segment};
 const MAX_BEZIER_DEPTH: usize = 12;
 const MAX_ARC_CHORD_STEPS: usize = 4096;
 const MAX_ELLIPSE_CHORD_STEPS: usize = 65_536;
+const MAX_NURBS_FLATTEN_DEPTH: usize = 16;
+const MAX_NURBS_FLATTEN_POINTS: usize = 65_536;
 
 /// Result of sampling a 2D closed segment loop (lines + circular arcs) into a polygon.
 #[derive(Clone, Debug, PartialEq)]
@@ -377,6 +379,95 @@ pub fn sample_ellipse_arc_2d(
     }
 }
 
+/// Deterministically flatten a planar (XY) [`cadio_model::NurbsCurve`] into polyline vertices
+/// using error-controlled adaptive subdivision until every chord's interior deviation
+/// (checked at quarter-points `0.25`, `0.50`, `0.75`) is `<= chord_tol`, or until the
+/// deterministic depth/vertex resource cap is reached.
+///
+/// Always reports the true worst-case measured interior chord deviation in
+/// [`FlattenedCurve2d::max_achieved_error`] so callers can detect cap saturation explicitly.
+pub fn flatten_nurbs_curve_2d(curve: &cadio_model::NurbsCurve, chord_tol: f64) -> FlattenedCurve2d {
+    let tol = if chord_tol.is_finite() && chord_tol > 0.0 {
+        chord_tol
+    } else {
+        1e-3
+    };
+    let [u0, u1] = curve.domain();
+    let eval_2d = |u: f64| {
+        let p = curve.point_at(u);
+        Point2::new(p.x, p.y)
+    };
+    if !(u0.is_finite() && u1.is_finite()) || (u1 - u0).abs() <= 1e-15 {
+        let p = eval_2d(u0);
+        return FlattenedCurve2d {
+            points: vec![p],
+            max_achieved_error: 0.0,
+        };
+    }
+
+    // Collect distinct knot breaks inside [u0, u1] so C0/C1 corners are hit exactly.
+    let mut breaks = vec![u0];
+    for &k in &curve.knots {
+        if k > u0 + 1e-12
+            && k < u1 - 1e-12
+            && let Some(&prev) = breaks.last()
+            && (k - prev).abs() > 1e-12
+        {
+            breaks.push(k);
+        }
+    }
+    breaks.push(u1);
+
+    // Seed each knot span with `degree.max(2)` initial intervals to avoid S-curve aliasing.
+    let sub_per_span = curve.degree.max(2);
+    let mut stack: Vec<(f64, Point2, f64, Point2, usize)> = Vec::new();
+    let mut initial_spans = Vec::new();
+    for pair in breaks.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        for s in 0..sub_per_span {
+            let ta = a + (b - a) * (s as f64 / sub_per_span as f64);
+            let tb = a + (b - a) * ((s + 1) as f64 / sub_per_span as f64);
+            initial_spans.push((ta, eval_2d(ta), tb, eval_2d(tb), 0usize));
+        }
+    }
+    // Push in reverse so LIFO popping emits points in strictly ascending parameter order.
+    for span in initial_spans.into_iter().rev() {
+        stack.push(span);
+    }
+
+    let mut points = Vec::with_capacity(stack.len() + 1);
+    points.push(eval_2d(u0));
+    let mut max_achieved_error = 0.0_f64;
+
+    while let Some((ta, pa, tb, pb, depth)) = stack.pop() {
+        let t25 = ta + 0.25 * (tb - ta);
+        let t50 = 0.5 * (ta + tb);
+        let t75 = ta + 0.75 * (tb - ta);
+        let p25 = eval_2d(t25);
+        let p50 = eval_2d(t50);
+        let p75 = eval_2d(t75);
+        let err = point_to_segment_distance(p25, pa, pb)
+            .max(point_to_segment_distance(p50, pa, pb))
+            .max(point_to_segment_distance(p75, pa, pb));
+
+        let can_split = depth < MAX_NURBS_FLATTEN_DEPTH
+            && points.len() + stack.len() + 2 <= MAX_NURBS_FLATTEN_POINTS;
+        if err > tol && can_split {
+            stack.push((t50, p50, tb, pb, depth + 1));
+            stack.push((ta, pa, t50, p50, depth + 1));
+        } else {
+            max_achieved_error = max_achieved_error.max(err);
+            points.push(pb);
+        }
+    }
+
+    FlattenedCurve2d {
+        points,
+        max_achieved_error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,6 +643,57 @@ mod tests {
             a.max_achieved_error <= 0.05 + 1e-12,
             "max chord deviation must stay within 0.05mm, got {}",
             a.max_achieved_error
+        );
+    }
+
+    #[test]
+    fn flatten_nurbs_curve_2d_bounds_large_cubic_spline_and_reports_cap_saturation() {
+        let curve = cadio_model::NurbsCurve::new(
+            3,
+            vec![
+                cadio_model::Point3::new(0.0, 0.0, 0.0),
+                cadio_model::Point3::new(0.0, 10_000.0, 0.0),
+                cadio_model::Point3::new(10_000.0, 10_000.0, 0.0),
+                cadio_model::Point3::new(10_000.0, 0.0, 0.0),
+            ],
+            vec![1.0; 4],
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        )
+        .expect("clamped cubic NURBS");
+        let a = flatten_nurbs_curve_2d(&curve, 0.05);
+        let b = flatten_nurbs_curve_2d(&curve, 0.05);
+        assert_eq!(a, b, "NURBS flattening must be deterministic");
+        assert!(
+            a.points.len() > 256,
+            "10,000 mm cubic spline at 0.05 mm tol must exceed old 256-sample cap, got {}",
+            a.points.len()
+        );
+        assert!(
+            a.max_achieved_error <= 0.05,
+            "10,000 mm cubic spline must meet 0.05 mm chord tol, got {}",
+            a.max_achieved_error
+        );
+        assert_eq!(a.points.first().copied(), Some(Point2::new(0.0, 0.0)));
+        assert_eq!(a.points.last().copied(), Some(Point2::new(10_000.0, 0.0)));
+
+        // Astronomical scale saturates resource cap and reports honest error > tol.
+        let huge = cadio_model::NurbsCurve::new(
+            3,
+            vec![
+                cadio_model::Point3::new(0.0, 0.0, 0.0),
+                cadio_model::Point3::new(0.0, 1.0e12, 0.0),
+                cadio_model::Point3::new(1.0e12, 1.0e12, 0.0),
+                cadio_model::Point3::new(1.0e12, 0.0, 0.0),
+            ],
+            vec![1.0; 4],
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        )
+        .expect("huge cubic NURBS");
+        let sat = flatten_nurbs_curve_2d(&huge, 0.05);
+        assert!(
+            sat.max_achieved_error > 0.05,
+            "saturated NURBS flattening must report achieved error > 0.05, got {}",
+            sat.max_achieved_error
         );
     }
 }

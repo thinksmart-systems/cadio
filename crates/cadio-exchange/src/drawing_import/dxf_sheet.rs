@@ -245,31 +245,52 @@ pub fn import_dxf_drawing_str(
                 let ratio = field_opt_f64(fields, 40).unwrap_or(1.0).abs();
                 let t0 = field_opt_f64(fields, 41).unwrap_or(0.0);
                 let t1 = field_opt_f64(fields, 42).unwrap_or(TAU);
-                let pts = sample_ellipse([cx, cy], [mx, my], ratio, t0, t1, chord_tol);
+                let (pts, achieved_err) =
+                    sample_ellipse([cx, cy], [mx, my], ratio, t0, t1, chord_tol);
                 let closed = (t1 - t0).abs() >= TAU - 1e-6;
                 content.entities.push(ImportedDrawingEntity {
-                    layer,
+                    layer: layer.clone(),
                     linetype: semantic,
                     curve: ImportedCurve2D::Polyline {
                         points: pts,
                         closed,
                     },
                 });
-                report.record_approximated("ELLIPSE", chord_tol);
+                report.record_approximated("ELLIPSE", achieved_err.max(chord_tol));
+                if achieved_err > chord_tol + 1e-6 {
+                    report.record_unmapped(
+                        "ELLIPSE",
+                        &layer,
+                        format!("line {start_line}"),
+                        format!(
+                            "achieved chord deviation {achieved_err:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
+                        ),
+                    );
+                }
             }
             "SPLINE" => {
-                let pts = sample_dxf_spline(fields, to_mm, chord_tol, *start_line)?;
+                let (pts, achieved_err) = sample_dxf_spline(fields, to_mm, chord_tol, *start_line)?;
                 let closed = (field_i32(fields, 70).unwrap_or(0) & 1) != 0;
                 if pts.len() >= 2 {
                     content.entities.push(ImportedDrawingEntity {
-                        layer,
+                        layer: layer.clone(),
                         linetype: semantic,
                         curve: ImportedCurve2D::Polyline {
                             points: pts,
                             closed,
                         },
                     });
-                    report.record_approximated("SPLINE", chord_tol);
+                    report.record_approximated("SPLINE", achieved_err.max(chord_tol));
+                    if achieved_err > chord_tol + 1e-6 {
+                        report.record_unmapped(
+                            "SPLINE",
+                            &layer,
+                            format!("line {start_line}"),
+                            format!(
+                                "achieved chord deviation {achieved_err:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
+                            ),
+                        );
+                    }
                 }
             }
             "TEXT" | "MTEXT" => {
@@ -873,7 +894,7 @@ fn sample_ellipse(
     t0: f64,
     t1: f64,
     chord_tol: f64,
-) -> Vec<[f64; 2]> {
+) -> (Vec<[f64; 2]>, f64) {
     let a = major_axis[0].hypot(major_axis[1]).max(1e-6);
     let b = a * ratio.max(1e-6);
     let rot_rad = major_axis[1].atan2(major_axis[0]);
@@ -893,7 +914,10 @@ fn sample_ellipse(
         span,
         chord_tol,
     );
-    flat.points.into_iter().map(|p| [p.x, p.y]).collect()
+    (
+        flat.points.into_iter().map(|p| [p.x, p.y]).collect(),
+        flat.max_achieved_error,
+    )
 }
 
 fn sample_dxf_spline(
@@ -901,7 +925,7 @@ fn sample_dxf_spline(
     to_mm: f64,
     chord_tol: f64,
     start_line: usize,
-) -> Result<Vec<[f64; 2]>, DrawingImportError> {
+) -> Result<(Vec<[f64; 2]>, f64), DrawingImportError> {
     let degree = field_i32(fields, 71).unwrap_or(3).max(1) as usize;
     let mut knots = Vec::new();
     let mut ctrl_pts: Vec<Point3> = Vec::new();
@@ -968,24 +992,16 @@ fn sample_dxf_spline(
             k
         };
         if let Ok(curve) = NurbsCurve::new(deg, ctrl_pts.clone(), w, k_vec) {
-            let approx_len: f64 = ctrl_pts
-                .windows(2)
-                .map(|pair| pair[0].distance(pair[1]))
-                .sum();
-            let steps = ((approx_len / chord_tol.max(0.01)).ceil() as usize).clamp(16, 256);
-            let [u0, u1] = curve.domain();
-            return Ok((0..=steps)
-                .map(|i| {
-                    let u = u0 + (u1 - u0) * (i as f64 / steps as f64);
-                    let p = curve.point_at(u);
-                    [p.x, p.y]
-                })
-                .collect());
+            let flat = cadio_kernel::flatten_nurbs_curve_2d(&curve, chord_tol);
+            return Ok((
+                flat.points.into_iter().map(|p| [p.x, p.y]).collect(),
+                flat.max_achieved_error,
+            ));
         }
-        return Ok(ctrl_pts.iter().map(|p| [p.x, p.y]).collect());
+        return Ok((ctrl_pts.iter().map(|p| [p.x, p.y]).collect(), 0.0));
     }
     if fit_pts.len() >= 2 {
-        return Ok(fit_pts);
+        return Ok((fit_pts, 0.0));
     }
     Err(DrawingImportError::Malformed {
         line: start_line,

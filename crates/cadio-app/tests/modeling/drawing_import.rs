@@ -151,6 +151,30 @@ B
 0
 SEQEND
 0
+TEXT
+8
+NOTES
+10
+12.0
+20
+28.0
+40
+3.5
+1
+DEBURR ALL EDGES
+0
+MTEXT
+8
+NOTES
+10
+12.0
+20
+22.0
+40
+3.5
+1
+FINISH: CLEAR ANODIZE
+0
 3DSOLID
 8
 MODEL
@@ -168,6 +192,7 @@ const SAMPLE_SVG_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <g id="outline" data-layer="VISIBLE">
     <rect x="10" y="10" width="90" height="40" />
     <path d="M 10 80 C 30 60 60 60 80 80" />
+    <text x="15" y="110" font-size="3.5">BREAK SHARP CORNERS</text>
   </g>
   <g id="tb" data-titleblock="true">
     <text x="150" y="130" data-field="part_number">SVG-400</text>
@@ -358,6 +383,10 @@ fn imported_dxf_and_svg_sheets_export_their_own_2d_geometry_not_3d_scene() {
     let svg_before = std::fs::read_to_string(&svg_empty_out).unwrap();
     assert!(svg_before.contains("PN-W4C-2D"));
     assert!(
+        svg_before.contains("DEBURR ALL EDGES") && svg_before.contains("FINISH: CLEAR ANODIZE"),
+        "exported SVG must preserve imported DXF TEXT and MTEXT manufacturing notes"
+    );
+    assert!(
         svg_before.contains("<circle") || svg_before.contains("<line"),
         "exported SVG must contain imported 2D primitives"
     );
@@ -368,8 +397,17 @@ fn imported_dxf_and_svg_sheets_export_their_own_2d_geometry_not_3d_scene() {
     let dxf_before = std::fs::read_to_string(&dxf_empty_out).unwrap();
     assert!(dxf_before.is_ascii());
     assert!(dxf_before.contains("CIRCLE"));
+    assert!(
+        dxf_before.contains("DEBURR ALL EDGES") && dxf_before.contains("FINISH: CLEAR ANODIZE"),
+        "exported DXF must preserve imported DXF TEXT and MTEXT manufacturing notes"
+    );
     let pdf_before = std::fs::read(&pdf_empty_out).unwrap();
     assert!(pdf_before.starts_with(b"%PDF-1.4\n"));
+    let pdf_before_text = String::from_utf8_lossy(&pdf_before);
+    assert!(
+        pdf_before_text.contains("DEBURR ALL EDGES"),
+        "exported PDF must preserve imported DXF text notes"
+    );
 
     // Now add an unrelated 180x150x80 mm 3D box to the session and re-export the imported sheets:
     // exported bytes must remain identical with zero 3D scene leakage.
@@ -409,4 +447,8 @@ fn imported_dxf_and_svg_sheets_export_their_own_2d_geometry_not_3d_scene() {
     let svg_sheet_text = std::fs::read_to_string(&svg_sheet_out).unwrap();
     assert!(svg_sheet_text.contains("SVG-400"));
     assert!(svg_sheet_text.contains("Imported SVG Bracket"));
+    assert!(
+        svg_sheet_text.contains("BREAK SHARP CORNERS"),
+        "exported SVG sheet must preserve ordinary imported SVG <text> notes"
+    );
 }

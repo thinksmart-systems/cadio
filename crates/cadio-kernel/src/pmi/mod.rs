@@ -15,5 +15,5 @@ pub use project::{
 };
 pub use validate::{
     PmiDatumEvaluation, PmiFrameEvaluation, PmiFrameStatus, PmiValidationReport, PmiViolation,
-    PmiViolationKind, resolve_pmi_anchor, validate_pmi,
+    PmiViolationKind, resolve_pmi_anchor, validate_pmi, validate_pmi_with_unit_scale,
 };

@@ -8,7 +8,7 @@ use cadio_design::prelude::*;
 use cadio_design::{Manifest, emit};
 use cadio_exchange::{LAYER_GDT, read_step_with_semantic_pmi};
 use cadio_model::{
-    Body, MaterialCondition, PmiStandard, SemanticGdtKind, Sense, SurfaceDef, Vector3,
+    Body, MaterialCondition, PmiStandard, SemanticGdtKind, Sense, SurfaceDef, Unit, Vector3,
 };
 use serde_json::json;
 
@@ -745,4 +745,110 @@ fn pmi_dsl_replay_preserves_custom_ids_and_auto_ids_never_collide() {
     assert_eq!(auto_1.result["id"], json!("fcf_1"));
     assert_eq!(auto_2.result["id"], json!("fcf_3"));
     assert_eq!(session.pmi_model().frames.len(), 3);
+}
+
+#[test]
+fn pmi_validate_converts_inch_document_geometry_to_millimetres() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    session.set_units(Unit::Inch);
+
+    // Two 1.0 x 1.0 x 0.5 inch blocks; body_b is tilted by 0.5 degrees about X.
+    // Across the 1.0 in top face, projected Z spread is 1.0 * sin(0.5 deg) ~= 0.008727 in.
+    // In document units 0.008727 < 0.05, but in millimetres it is 0.008727 * 25.4 ~= 0.22166 mm,
+    // which MUST fail a 0.05 mm parallelism tolerance.
+    let body_a = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 1.0, "height": 1.0, "below": 0.25, "above": 0.25 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create inch body_a")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body_b = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 1.0, "height": 1.0, "below": 0.25, "above": 0.25 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create inch body_b")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": body_b, "x": 3.0, "y": 0.0, "z": 0.0, "tilt": 0.5 }),
+            &mut session,
+            &ui,
+        )
+        .expect("tilt inch body_b by 0.5 degrees");
+
+    let raw_a = session
+        .document_feature(&body_a)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let raw_b = session
+        .document_feature(&body_b)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let a_bot = find_planar_face(&raw_a, Vector3::new(0.0, 0.0, -1.0));
+    let b_top = find_planar_face(&raw_b, Vector3::new(0.0, 0.0, 1.0));
+
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_a",
+                "label": "A",
+                "body_id": body_a,
+                "face_id": a_bot,
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("datum A");
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_inch_para",
+                "characteristic": { "kind": "parallelism" },
+                "tolerance_mm": 0.05,
+                "datum_frame": [{ "label": "A" }],
+                "body_id": body_b,
+                "face_id": b_top
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("parallelism FCF on inch body");
+
+    let report = registry
+        .call("observe.pmi_validate", json!({}), &mut session, &ui)
+        .expect("validate inch PMI");
+    assert_eq!(report.result["valid"], json!(false));
+    let eval = report.result["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["frame_id"] == json!("fcf_inch_para"))
+        .expect("fcf_inch_para eval");
+    assert_eq!(eval["status"], json!("out_of_tolerance"));
+    let expected_mm = 1.0_f64 * 0.5_f64.to_radians().sin() * 25.4;
+    let measured_mm = eval["measured_deviation_mm"].as_f64().unwrap();
+    assert!(
+        (measured_mm - expected_mm).abs() < 1e-3,
+        "inch deviation must be scaled to mm (~{expected_mm:.5} mm), got {measured_mm:.5} mm"
+    );
 }

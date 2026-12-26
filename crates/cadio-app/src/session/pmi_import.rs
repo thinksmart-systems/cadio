@@ -3,7 +3,7 @@
 //! Import (`doc.import_drawing`).
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use cadio_kernel::hlr::{
@@ -12,12 +12,13 @@ use cadio_kernel::hlr::{
 };
 use cadio_kernel::pmi::{
     PmiDatumEvaluation, PmiFrameEvaluation, PmiFrameStatus, PmiValidationReport, PmiViolation,
-    PmiViolationKind, ProjectedViewPmi, project_pmi_to_view, resolve_pmi_anchor, validate_pmi,
+    PmiViolationKind, ProjectedViewPmi, project_pmi_to_view, resolve_pmi_anchor,
+    validate_pmi_with_unit_scale,
 };
 use cadio_model::commands::{
     AddDatumFeatureParams, AddFcfParams, ImportDrawingParams, ObservePmiValidateParams,
 };
-use cadio_model::drawing::{AnnotationGeometry, DrawingSheet, LinetypeSemantic};
+use cadio_model::drawing::{AnnotationGeometry, DrawingSheet, LinetypeSemantic, ToleranceSpec};
 use cadio_model::{
     Body, DatumFeature, DatumGeometryKind, DatumRefEntry, DrawingImportReport, ImportedCurve2D,
     ImportedDrawingContent, ImportedDrawingFormat, ImportedTitleBlock, PmiAnchor, PmiModel,
@@ -451,7 +452,8 @@ impl Session {
             None => datums.clone(),
         };
 
-        Ok(validate_pmi(&body_refs, &filtered_datums, &frames).into())
+        let mm_per_unit = self.unit().millimetres_per_unit();
+        Ok(validate_pmi_with_unit_scale(&body_refs, &filtered_datums, &frames, mm_per_unit).into())
     }
 
     /// Project the session's semantic MBD/PMI annotations onto a resolved production sheet
@@ -755,7 +757,17 @@ pub(super) fn resolve_imported_drawing_sheet(
     }
 
     let mut annotations = Vec::new();
+    let mut emitted_note_keys: BTreeSet<(String, i64, i64)> = BTreeSet::new();
+    let quant_pos = |p: [f64; 2]| ((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64);
     for ann in sheet.annotations.values().flatten() {
+        if let AnnotationGeometry::LeaderNote {
+            anchor_mm, text, ..
+        } = &ann.geometry
+        {
+            grow(*anchor_mm);
+            let (qx, qy) = quant_pos(*anchor_mm);
+            emitted_note_keys.insert((text.trim().to_owned(), qx, qy));
+        }
         let datums = ann
             .datums
             .iter()
@@ -774,6 +786,29 @@ pub(super) fn resolve_imported_drawing_sheet(
             tolerance: ann.tolerance,
             datums,
             linetype,
+        });
+    }
+    // Preserve ordinary imported text notes (DXF TEXT/MTEXT and non-callout SVG <text>) so
+    // manufacturing notes survive drawing-sheet exports without duplicating dimension callouts.
+    for note in &imported.texts {
+        let trimmed = note.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (qx, qy) = quant_pos(note.position_mm);
+        if !emitted_note_keys.insert((trimmed.to_owned(), qx, qy)) {
+            continue;
+        }
+        grow(note.position_mm);
+        annotations.push(ResolvedAnnotation {
+            geometry: AnnotationGeometry::LeaderNote {
+                anchor_mm: note.position_mm,
+                knee_mm: note.position_mm,
+                text: trimmed.to_owned(),
+            },
+            tolerance: ToleranceSpec::None,
+            datums: Vec::new(),
+            linetype: LinetypeSemantic::Dimension,
         });
     }
 

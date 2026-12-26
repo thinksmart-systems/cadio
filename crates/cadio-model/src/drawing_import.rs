@@ -263,13 +263,16 @@ impl DrawingImportReport {
             .or_insert(0) += 1;
     }
 
-    /// Increment approximated entity count for `entity_type`.
+    /// Increment approximated entity count for `entity_type` and track the worst-case chord error.
     pub fn record_approximated(&mut self, entity_type: &str, chord_tol_mm: f64) {
         *self
             .approximated_counts
             .entry(entity_type.to_owned())
             .or_insert(0) += 1;
-        self.approximation_tolerance_mm = Some(chord_tol_mm);
+        self.approximation_tolerance_mm = Some(match self.approximation_tolerance_mm {
+            Some(prev) => prev.max(chord_tol_mm),
+            None => chord_tol_mm,
+        });
     }
 
     /// Record an explicitly unmapped entity with zero silent drops.

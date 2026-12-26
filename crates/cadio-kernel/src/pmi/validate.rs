@@ -188,7 +188,7 @@ fn resolve_named_anchor<'a>(body: &'a Body, tag: &str) -> Option<&'a Face> {
     None
 }
 
-/// Validate semantic `datums` and `frames` against live B-Rep `bodies`.
+/// Validate semantic `datums` and `frames` against live B-Rep `bodies` authored in millimetres.
 ///
 /// Evaluations are completely deterministic (`BTreeMap`/`BTreeSet` only) and never panic on
 /// stale anchors, missing bodies, or malformed definitions.
@@ -197,6 +197,26 @@ pub fn validate_pmi(
     datums: &[DatumFeature],
     frames: &[SemanticFeatureControlFrame],
 ) -> PmiValidationReport {
+    validate_pmi_with_unit_scale(bodies, datums, frames, 1.0)
+}
+
+/// Validate semantic `datums` and `frames` against live B-Rep `bodies` whose coordinates are
+/// stored in document units with `mm_per_unit` millimetres per document unit (e.g. `25.4` for
+/// inches, `10.0` for centimetres, `1.0` for millimetres).
+///
+/// Measured geometric deviations are converted to millimetres before comparing against each
+/// frame's [`SemanticFeatureControlFrame::tolerance_mm`].
+pub fn validate_pmi_with_unit_scale(
+    bodies: &[(&str, &Body)],
+    datums: &[DatumFeature],
+    frames: &[SemanticFeatureControlFrame],
+    mm_per_unit: f64,
+) -> PmiValidationReport {
+    let unit_scale = if mm_per_unit.is_finite() && mm_per_unit > 0.0 {
+        mm_per_unit
+    } else {
+        1.0
+    };
     let body_map: BTreeMap<String, &Body> = bodies
         .iter()
         .map(|(name, body)| ((*name).to_owned(), *body))
@@ -229,7 +249,7 @@ pub fn validate_pmi(
             match resolve_pmi_anchor(&datum.anchor, &body_map) {
                 Some((body, face)) => {
                     resolved_face_id = Some(face.id.value());
-                    match extract_datum_geom(body, face, datum.datum_kind) {
+                    match extract_datum_geom(body, face, datum.datum_kind, unit_scale) {
                         Ok(geom) => {
                             resolved_datums.insert(datum.label, (geom, resolved_face_id));
                         }
@@ -269,7 +289,7 @@ pub fn validate_pmi(
 
     let mut frame_evals = Vec::with_capacity(frames.len());
     for frame in frames {
-        let eval = evaluate_frame(frame, &body_map, &resolved_datums);
+        let eval = evaluate_frame(frame, &body_map, &resolved_datums, unit_scale);
         all_violations.extend(eval.violations.iter().cloned());
         frame_evals.push(eval);
     }
@@ -286,6 +306,7 @@ fn evaluate_frame(
     frame: &SemanticFeatureControlFrame,
     body_map: &BTreeMap<String, &Body>,
     resolved_datums: &BTreeMap<char, (ResolvedDatumGeom, Option<u64>)>,
+    mm_per_unit: f64,
 ) -> PmiFrameEvaluation {
     let mut violations = Vec::new();
     if let Err(err) = frame.validate() {
@@ -469,33 +490,31 @@ fn evaluate_frame(
         };
     }
 
-    // Measure live geometric deviation against the B-Rep.
-    let measured = match measure_frame_deviation(frame, body, face, surface, &datum_geoms) {
-        Ok(dev) => {
-            if dev.abs() < 1e-12 {
-                0.0
-            } else {
-                dev
+    // Measure live geometric deviation against the B-Rep and convert into millimetres.
+    let measured =
+        match measure_frame_deviation(frame, body, face, surface, &datum_geoms, mm_per_unit) {
+            Ok(dev) => {
+                let dev_mm = dev * mm_per_unit;
+                if dev_mm.abs() < 1e-12 { 0.0 } else { dev_mm }
             }
-        }
-        Err((kind, message)) => {
-            violations.push(PmiViolation {
-                entity_id: frame.id.clone(),
-                kind,
-                message,
-            });
-            return PmiFrameEvaluation {
-                frame_id: frame.id.clone(),
-                standard: frame.standard,
-                characteristic: frame.characteristic,
-                status: PmiFrameStatus::Invalid,
-                tolerance_mm: frame.tolerance_mm,
-                measured_deviation_mm: None,
-                target_face_id,
-                violations,
-            };
-        }
-    };
+            Err((kind, message)) => {
+                violations.push(PmiViolation {
+                    entity_id: frame.id.clone(),
+                    kind,
+                    message,
+                });
+                return PmiFrameEvaluation {
+                    frame_id: frame.id.clone(),
+                    standard: frame.standard,
+                    characteristic: frame.characteristic,
+                    status: PmiFrameStatus::Invalid,
+                    tolerance_mm: frame.tolerance_mm,
+                    measured_deviation_mm: None,
+                    target_face_id,
+                    violations,
+                };
+            }
+        };
 
     let status = if measured <= frame.tolerance_mm + 1e-9 {
         PmiFrameStatus::Valid
@@ -532,6 +551,7 @@ fn measure_frame_deviation(
     face: &Face,
     surface: &SurfaceDef,
     datums: &[ResolvedDatumGeom],
+    mm_per_unit: f64,
 ) -> Result<f64, (PmiViolationKind, String)> {
     let samples = sample_face_points(body, face, surface);
     if samples.is_empty() {
@@ -645,7 +665,7 @@ fn measure_frame_deviation(
             }
         }
         SemanticGdtKind::ProfileOfSurface { .. } => {
-            let tol = body.tolerance.linear().max(1e-7);
+            let tol = (body.tolerance.linear() / mm_per_unit.max(1.0)).max(1e-9);
             let mut max_dev = 0.0_f64;
             for pt in &samples {
                 if let Some(proj) = surface.closest_point(*pt, None, tol) {
@@ -784,6 +804,7 @@ fn extract_datum_geom(
     body: &Body,
     face: &Face,
     kind: DatumGeometryKind,
+    mm_per_unit: f64,
 ) -> Result<ResolvedDatumGeom, String> {
     let surface = body
         .surface(face.surface)
@@ -805,7 +826,7 @@ fn extract_datum_geom(
                 && matches!(surface, SurfaceDef::Nurbs(_))
             {
                 let pts = sample_face_points(body, face, surface);
-                if projection_span(&pts, n) <= 1e-4 {
+                if projection_span(&pts, n) * mm_per_unit <= 1e-4 {
                     return Ok(ResolvedDatumGeom::Plane { normal: n });
                 }
             }
