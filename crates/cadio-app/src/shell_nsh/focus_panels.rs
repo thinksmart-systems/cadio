@@ -12,20 +12,13 @@ use serde_json::json;
 
 use super::controls::{Window, named, pane};
 use super::focus::focus_icon;
+use super::focus_parts_actions::{
+    FocusPartRow, part_row_view, row_actions_backdrop, row_actions_popover,
+};
 use super::state::Workbench;
 
 /// Floating `Parts` and `History` card width in Focus mode (points).
 pub(super) const PANEL_WIDTH: f32 = 260.0;
-
-#[derive(Clone, Debug, PartialEq)]
-struct FocusPartRow {
-    id: String,
-    title: String,
-    group_key: Option<String>,
-    selected: bool,
-    hidden: bool,
-    isolated: bool,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 struct FocusHistoryStep {
@@ -96,18 +89,63 @@ fn collect_parts(wb: &Workbench) -> (Vec<FocusPartRow>, Option<String>) {
         .iter()
         .map(|f| (f.id.as_str(), f.name.as_str()))
         .collect();
-    let referenced_definitions: BTreeSet<String> = features
+    let referenced_definitions: BTreeSet<String> = doc
+        .features()
         .iter()
-        .filter(|f| !f.suppressed)
         .filter_map(|f| f.occurrence().map(|occ| occ.definition))
         .collect();
+    let mut consumed_boolean_operands: BTreeSet<String> = BTreeSet::new();
+    let mut depended_on_ids: BTreeSet<String> = BTreeSet::new();
+    for f in features {
+        let Some(recipe) = &f.recipe else {
+            continue;
+        };
+        if matches!(
+            recipe.command.as_str(),
+            cadio_model::commands::BOOLEAN | cadio_model::commands::CUT
+        ) {
+            for key in ["a", "b", "target", "tool"] {
+                if let Some(operand) = recipe.params[key].as_str()
+                    && operand != f.id
+                {
+                    consumed_boolean_operands.insert(operand.to_owned());
+                    depended_on_ids.insert(operand.to_owned());
+                }
+            }
+            if let Some(tools) = recipe.params["tools"].as_array() {
+                for operand in tools
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .filter(|id| *id != f.id)
+                {
+                    consumed_boolean_operands.insert(operand.to_owned());
+                    depended_on_ids.insert(operand.to_owned());
+                }
+            }
+        } else if recipe.command == cadio_model::commands::SHELL
+            && let Some(target) = recipe.params["id"].as_str()
+            && target != f.id
+        {
+            depended_on_ids.insert(target.to_owned());
+        }
+        if let Some(projections) = recipe.params["projections"].as_array() {
+            for entity in projections
+                .iter()
+                .filter_map(|p| p["entity"].as_str())
+                .filter(|id| *id != f.id)
+            {
+                depended_on_ids.insert(entity.to_owned());
+            }
+        }
+    }
     let mut rows: Vec<FocusPartRow> = features
         .iter()
         .filter(|f| {
             f.geometry
                 && f.datum.is_none()
-                && !f.suppressed
-                && !(f.hidden && referenced_definitions.contains(f.id.as_str()))
+                && !(f.suppressed && f.id.contains("__"))
+                && !(f.suppressed && consumed_boolean_operands.contains(f.id.as_str()))
+                && !((f.hidden || f.suppressed) && referenced_definitions.contains(f.id.as_str()))
         })
         .map(|f| {
             let group_key = f.occurrence().map(|occ| {
@@ -120,13 +158,28 @@ fn collect_parts(wb: &Workbench) -> (Vec<FocusPartRow>, Option<String>) {
             let selected = picked
                 .iter()
                 .any(|pick| pick.entity == cadio_viewer::EntityId::new(&f.id));
+            let has_mate = doc
+                .mates()
+                .iter()
+                .any(|m| m.parent.entity == f.id || m.child.entity == f.id);
+            let can_edit_sketch = doc.sketch_edit_data(&f.id).is_ok();
+            let can_zoom = !f.suppressed && f.body.is_some();
+            let can_suppress = true;
+            let can_delete = !has_mate
+                && !referenced_definitions.contains(f.id.as_str())
+                && !depended_on_ids.contains(f.id.as_str());
             FocusPartRow {
                 id: f.id.clone(),
                 title: clean_name(&f.name, &f.id),
                 group_key,
                 selected,
                 hidden: f.hidden,
+                suppressed: f.suppressed,
                 isolated: isolated.as_deref() == Some(f.id.as_str()),
+                can_edit_sketch,
+                can_zoom,
+                can_suppress,
+                can_delete,
             }
         })
         .collect();
@@ -299,15 +352,29 @@ fn card_close_button(w: Window, name: &'static str, label: &'static str) -> View
 /// Top-right floating `260px` Swiss `Parts` card in Focus mode.
 pub(super) fn parts_card(w: Window) -> View {
     let filter_query = signal(String::new());
+    let active_menu_id: Signal<Option<String>> = signal(None);
     let popover = use_popover_parts(PopoverPartsConfig::new(
         "cadio.focus:parts_card",
         "Parts",
         move || w.read(Workbench::focus_parts_open),
         move |next| {
+            if !next {
+                active_menu_id.set(None);
+            }
             w.workbench_event(|s| {
                 s.workspace.focus_parts = next;
                 Ok(())
             });
+        },
+    ));
+    let actions_popover = use_popover_parts(PopoverPartsConfig::new(
+        "cadio.focus:parts:actions",
+        "Part actions",
+        move || active_menu_id.get().is_some(),
+        move |next| {
+            if !next {
+                active_menu_id.set(None);
+            }
         },
     ));
     let search_input = use_input_parts(InputPartsConfig::search(
@@ -316,16 +383,35 @@ pub(super) fn parts_card(w: Window) -> View {
         move || filter_query.get_untracked(),
         move |val| {
             filter_query.set(val.to_owned());
+            if active_menu_id.get_untracked().is_some() {
+                let _ = active_menu_id.try_set(None);
+            }
             Ok(())
         },
     ));
     let snapshot = computed(move || {
         w.changed.get();
         w.read(|s| {
-            let max_h = (s.session().view().viewport().height * 0.65).clamp(240.0, 560.0);
+            let vp = s.session().view().viewport();
+            let max_h = (vp.height * 0.65).clamp(240.0, 560.0);
             let (rows, isolated) = collect_parts(s);
-            (rows, isolated, max_h)
+            (rows, isolated, max_h, vp.width.round())
         })
+    });
+    effect(move || {
+        w.changed.get();
+        let q = filter_query.get().trim().to_ascii_lowercase();
+        let (rows, _, _, _) = snapshot.get();
+        let Some(target_id) = active_menu_id.get_untracked() else {
+            return;
+        };
+        let blocked = w.read(super::focus_parts_actions::conflicting_parts_overlay_open);
+        let visible = rows
+            .iter()
+            .any(|r| r.id == target_id && part_matches_query(r, &q));
+        if blocked || !visible {
+            let _ = active_menu_id.try_set(None);
+        }
     });
     let t = w.colors();
     let close_btn = card_close_button(w, "focus:parts:close", "Close parts");
@@ -353,7 +439,7 @@ pub(super) fn parts_card(w: Window) -> View {
                 .gap(px(6.))
                 .child(
                     text(move || {
-                        let (rows, _, _) = snapshot.get();
+                        let (rows, _, _, _) = snapshot.get();
                         let q = filter_query.get().trim().to_ascii_lowercase();
                         let total = rows.len();
                         let matched = if q.is_empty() {
@@ -399,7 +485,7 @@ pub(super) fn parts_card(w: Window) -> View {
         .max_h(move || px((snapshot.get().2 - 68.0).max(160.0)))
         .min_h(px(0.))
         .child(dynamic(move || {
-            let (rows, isolated, _) = snapshot.get();
+            let (rows, isolated, _, _) = snapshot.get();
             let q = filter_query.get().trim().to_ascii_lowercase();
             let mut list = view().flex().flex_col();
 
@@ -517,7 +603,7 @@ pub(super) fn parts_card(w: Window) -> View {
                 } else if !grouped {
                     current_group = None;
                 }
-                list = list.child(part_row_view(w, r, grouped));
+                list = list.child(part_row_view(w, r, grouped, active_menu_id));
             }
             list
         }));
@@ -537,187 +623,28 @@ pub(super) fn parts_card(w: Window) -> View {
             .child(list_body),
     ));
 
+    let backdrop = row_actions_backdrop(w, actions_popover.clone(), active_menu_id);
+    let actions_menu = row_actions_popover(w, actions_popover, snapshot, active_menu_id);
+
     view()
         .absolute()
-        .right(px(12.))
-        .top(px(10.))
-        .w(px(PANEL_WIDTH))
-        .max_h(move || px(snapshot.get().2))
-        .pointer_events(PointerEvents::Auto)
-        .child(card)
-}
-
-fn part_row_view(w: Window, row: FocusPartRow, indented: bool) -> View {
-    let t = w.colors();
-    let FocusPartRow {
-        id,
-        title,
-        selected,
-        hidden,
-        isolated,
-        ..
-    } = row;
-    let select_name = format!("focus:parts:row:{id}");
-    let select_params = json!({"entity": id, "additive": false});
-    let select_run_params = select_params.clone();
-    let select_parts = use_button_parts(ButtonPartsConfig::new(
-        format!("cadio.{select_name}"),
-        title.clone(),
-        move || w.run("select.entity", select_run_params.clone()),
-    ));
-    let select_btn = named(
-        w,
-        select_name,
-        Some("select.entity".into()),
-        Some(select_params),
-        select_parts.bind_trigger(
+        .left(px(0.))
+        .top(px(0.))
+        .right(px(0.))
+        .bottom(px(0.))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(backdrop)
+        .child(
             view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .pl(px(if indented { 16. } else { 8. }))
-                .pr(px(4.))
-                .cursor(Cursor::Pointer)
-                .child(
-                    text(title)
-                        .truncate()
-                        .min_w_0()
-                        .text_size(px(t.text_caption))
-                        .font_weight(if selected {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(move || {
-                            if hidden {
-                                crate::theme::nsh::muted_foreground()
-                            } else if selected {
-                                crate::theme::nsh::accent_ink()
-                            } else {
-                                crate::theme::nsh::foreground()
-                            }
-                        }),
-                ),
-        ),
-    );
-
-    let vis_name = format!("focus:parts:vis:{id}");
-    let vis_params = json!({"id": id, "hidden": !hidden});
-    let vis_run_params = vis_params.clone();
-    let vis_label = if hidden { "Show part" } else { "Hide part" };
-    let vis_parts = use_button_parts(ButtonPartsConfig::new(
-        format!("cadio.{vis_name}"),
-        vis_label,
-        move || w.run("doc.set_hidden", vis_run_params.clone()),
-    ));
-    let vis_icon = if hidden {
-        crate::icons::FocusIcon::EyeOff
-    } else {
-        crate::icons::FocusIcon::Eye
-    };
-    let vis_btn = named(
-        w,
-        vis_name,
-        Some("doc.set_hidden".into()),
-        Some(vis_params),
-        vis_parts.bind_trigger(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .w(px(22.))
-                .h(px(22.))
-                .flex_shrink_0()
-                .cursor(Cursor::Pointer)
-                .opacity(if hidden { 0.9_f32 } else { 0.55_f32 })
-                .hover(|v| v.opacity(1.0_f32).bg(crate::theme::nsh::secondary))
-                .child(focus_icon(
-                    vis_icon,
-                    if hidden { t.muted } else { t.dim },
-                    12.,
-                )),
-        ),
-    );
-
-    let iso_name = format!("focus:parts:iso:{id}");
-    let (iso_cmd, iso_params, iso_label) = if isolated {
-        ("ui.unisolate", json!({}), "Unisolate part")
-    } else {
-        ("ui.isolate", json!({"id": id}), "Isolate part")
-    };
-    let iso_run_params = iso_params.clone();
-    let iso_parts = use_button_parts(ButtonPartsConfig::new(
-        format!("cadio.{iso_name}"),
-        iso_label,
-        move || w.run(iso_cmd, iso_run_params.clone()),
-    ));
-    let iso_btn = named(
-        w,
-        iso_name,
-        Some(iso_cmd.into()),
-        Some(iso_params),
-        iso_parts.bind_trigger(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .w(px(22.))
-                .h(px(22.))
-                .flex_shrink_0()
-                .cursor(Cursor::Pointer)
-                .bg(move || {
-                    if isolated {
-                        crate::theme::nsh::accent_soft()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .opacity(if isolated { 1.0_f32 } else { 0.55_f32 })
-                .hover(move |v| {
-                    if isolated {
-                        v.opacity(1.0_f32).bg(crate::theme::nsh::accent_soft)
-                    } else {
-                        v.opacity(1.0_f32).bg(crate::theme::nsh::secondary)
-                    }
-                })
-                .child(focus_icon(
-                    crate::icons::FocusIcon::Isolate,
-                    if isolated { t.accent_ink } else { t.dim },
-                    12.,
-                )),
-        ),
-    );
-
-    view()
-        .flex()
-        .flex_row()
-        .items_center()
-        .w_full()
-        .h(px(26.))
-        .pr(px(4.))
-        .border_l(px(2.))
-        .border_b(px(1.))
-        .border_color(crate::theme::nsh::border)
-        .style_when(selected, |v| {
-            v.border_l(px(2.))
-                .border_color(crate::theme::nsh::accent)
-                .bg(crate::theme::nsh::accent_soft)
-        })
-        .hover(move |v| {
-            if selected {
-                v.bg(crate::theme::nsh::accent_soft)
-            } else {
-                v.bg(crate::theme::nsh::secondary)
-            }
-        })
-        .child(select_btn)
-        .child(vis_btn)
-        .child(iso_btn)
+                .absolute()
+                .right(px(12.))
+                .top(px(10.))
+                .w(px(PANEL_WIDTH))
+                .max_h(move || px(snapshot.get().2))
+                .pointer_events(PointerEvents::Auto)
+                .child(card),
+        )
+        .child(actions_menu)
 }
 
 /// Top-right floating `260px` Swiss `History` card in Focus mode.
