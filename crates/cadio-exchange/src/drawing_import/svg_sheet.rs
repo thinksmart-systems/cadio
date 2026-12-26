@@ -196,6 +196,18 @@ pub fn import_svg_drawing_str(
                             None => PreserveAspectRatio::default(),
                         };
                         viewport = SvgViewport::from_svg_attrs(w, h, vb, par, MM_PER_PX, line)?;
+                        if let Some(root) = group_stack.first_mut() {
+                            root.display_none = elem_display_none;
+                            root.visible = elem_vis;
+                            root.transform = elem_xform;
+                            if let Some(dash) = attrs
+                                .get("stroke-dasharray")
+                                .filter(|d| !d.eq_ignore_ascii_case("none"))
+                            {
+                                root.dash = Some(dash.clone());
+                                root.semantic = classify_linetype(&root.layer, "", Some(dash));
+                            }
+                        }
                     }
                     "g" => {
                         let layer = attrs

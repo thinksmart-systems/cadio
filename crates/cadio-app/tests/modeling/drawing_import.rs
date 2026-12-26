@@ -1417,3 +1417,67 @@ fn dxf_type0_rotated_linear_dim_projects_along_axis_and_svg_font_size_uses_viewb
         texts[1]
     );
 }
+
+#[test]
+fn svg_root_display_none_and_visibility_hidden_propagate_to_children() {
+    let tmp = TempDirGuard::new("svg_root_vis");
+    let mut session = Session::new();
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+
+    // 1. Root `<svg display="none">` hides all descendants, even with child `visibility="visible"`.
+    let svg_none = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="80mm" viewBox="0 0 100 80" display="none">
+  <line x1="10" y1="10" x2="80" y2="10" />
+  <text x="10" y="30" visibility="visible">ROOT_DISPLAY_NONE_BLOCKED</text>
+</svg>"#;
+    // 2. Root `<svg visibility="hidden">` hides children unless overridden by `visibility="visible"`.
+    let svg_hidden = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="80mm" viewBox="0 0 100 80" visibility="hidden">
+  <circle cx="50" cy="40" r="10" />
+  <text x="10" y="25">ROOT_HIDDEN_TEXT</text>
+  <text x="10" y="50" visibility="visible">ROOT_HIDDEN_CHILD_SHOWN</text>
+</svg>"#;
+    let p_none = tmp.path("root_none.svg");
+    let p_hid = tmp.path("root_hid.svg");
+    std::fs::write(&p_none, svg_none).unwrap();
+    std::fs::write(&p_hid, svg_hidden).unwrap();
+
+    for (name, path) in [("root_none", &p_none), ("root_hid", &p_hid)] {
+        registry
+            .call(
+                "doc.import_drawing",
+                json!({ "path": path.display().to_string(), "sheet_name": name }),
+                &mut session,
+                &ui,
+            )
+            .expect("import root visibility SVG");
+    }
+    let out_none = tmp.path("out_none.svg");
+    let out_hid = tmp.path("out_hid.svg");
+    for (name, out) in [("root_none", &out_none), ("root_hid", &out_hid)] {
+        registry
+            .call(
+                "doc.export_drawing_sheet",
+                json!({ "sheet": name, "path": out.display().to_string() }),
+                &mut session,
+                &ui,
+            )
+            .expect("export root visibility SVG");
+    }
+
+    let exported_none = std::fs::read_to_string(&out_none).unwrap();
+    assert!(
+        !exported_none.contains("ROOT_DISPLAY_NONE_BLOCKED")
+            && !exported_none.contains("<line x1=\"10\""),
+        "root display=none must hide all descendants: {exported_none}"
+    );
+
+    let exported_hid = std::fs::read_to_string(&out_hid).unwrap();
+    assert!(
+        exported_hid.contains("ROOT_HIDDEN_CHILD_SHOWN"),
+        "child visibility=visible under root visibility=hidden must render: {exported_hid}"
+    );
+    assert!(
+        !exported_hid.contains("ROOT_HIDDEN_TEXT") && !exported_hid.contains("<circle"),
+        "unoverridden children under root visibility=hidden must stay hidden: {exported_hid}"
+    );
+}
