@@ -24,7 +24,7 @@ start() {
       archive="$RUNNER_TEMP/design-test-deps/design-test-deps.tar.zst"
       if [[ -f "$archive" ]]; then
         mkdir -p "$CARGO_TARGET_DIR"
-        zstd -dc "$archive" | tar -xf - -C "$CARGO_TARGET_DIR" debug/.fingerprint debug/build debug/deps
+        zstd -dc "$archive" | tar -xf - -C "$CARGO_TARGET_DIR"
       fi
     fi
     if [[ "$name" != installer && "$group" != dsl ]]; then
