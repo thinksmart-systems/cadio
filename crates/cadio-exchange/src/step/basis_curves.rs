@@ -407,6 +407,11 @@ impl Part21 {
                          basis parameter domain"
                     )));
                 }
+                let offset_nurbs = curve_def_to_nurbs(&offset_def).map_err(|e| {
+                    StepError::Unsupported(format!("OFFSET_CURVE_3D #{offset_ref}: {e}"))
+                })?;
+                let [o_min, o_max] = offset_nurbs.domain();
+                let o_span = o_max - o_min;
                 let map_param = |opt: Option<f64>| -> Result<Option<f64>, StepError> {
                     let Some(v) = opt else { return Ok(None) };
                     if !v.is_finite() {
@@ -422,12 +427,10 @@ impl Part21 {
                              parameter {v} outside basis domain [{u_min}, {u_max}]"
                         )));
                     }
-                    Ok(Some(((v - u_min) / u_span).clamp(0.0, 1.0)))
+                    let frac = ((v - u_min) / u_span).clamp(0.0, 1.0);
+                    Ok(Some(o_min + frac * o_span))
                 };
                 let mapped_trims = [map_param(trims[0])?, map_param(trims[1])?];
-                let offset_nurbs = curve_def_to_nurbs(&offset_def).map_err(|e| {
-                    StepError::Unsupported(format!("OFFSET_CURVE_3D #{offset_ref}: {e}"))
-                })?;
                 let trimmed = cadio_kernel::nurbs_ops::trim_nurbs_curve(
                     &offset_nurbs,
                     mapped_trims,
@@ -667,7 +670,8 @@ impl Part21 {
         }
     }
 
-    /// Resolve an `OFFSET_CURVE_3D` by displacing along `(T(u) x ref_direction).normalized() * d`.
+    /// Resolve an `OFFSET_CURVE_3D` by displacing along `(ref_direction x T(u)).normalized() * d`
+    /// per ISO 10303-42 §4.5.55.
     pub(super) fn resolve_offset_curve_3d(
         &self,
         number: u64,
@@ -1234,7 +1238,8 @@ fn curve_tangent(curve: &CurveDef, t: f64) -> Option<Vector3> {
     ((curve.point_at(b) - curve.point_at(a)) * (1.0 / dt)).normalized()
 }
 
-/// Apply a 3D offset `(T(u) x ref_dir).normalized() * d` to a resolved `CurveDef`.
+/// Apply a 3D offset `(ref_dir x T(u)).normalized() * d` (ISO 10303-42 §4.5.55) to a resolved
+/// `CurveDef`.
 fn offset_curve_def(
     number: u64,
     basis_def: CurveDef,
@@ -1250,7 +1255,7 @@ fn offset_curve_def(
             direction,
             length,
         } => {
-            let offset_dir = direction.cross(ref_dir).normalized().ok_or_else(|| {
+            let offset_dir = ref_dir.cross(direction).normalized().ok_or_else(|| {
                 StepError::Unsupported(format!(
                     "OFFSET_CURVE_3D #{number}: LINE direction is parallel to ref_direction"
                 ))
@@ -1283,7 +1288,7 @@ fn offset_curve_def(
             })?;
             let sign_span = if span >= 0.0 { 1.0 } else { -1.0 };
             let tangent = normal.cross(radial) * sign_span;
-            let off_dir = tangent.cross(ref_dir).normalized().ok_or_else(|| {
+            let off_dir = ref_dir.cross(tangent).normalized().ok_or_else(|| {
                 StepError::Unsupported(format!(
                     "OFFSET_CURVE_3D #{number}: circle tangent parallel to ref_direction"
                 ))
@@ -1307,7 +1312,7 @@ fn offset_curve_def(
             let eval_offset = |t: f64| -> Option<Point3> {
                 let pt = other.point_at(t);
                 let tan = curve_tangent(&other, t)?;
-                let off = tan.cross(ref_dir).normalized()?;
+                let off = ref_dir.cross(tan).normalized()?;
                 let res = pt + off * d;
                 (res.x.is_finite() && res.y.is_finite() && res.z.is_finite()).then_some(res)
             };

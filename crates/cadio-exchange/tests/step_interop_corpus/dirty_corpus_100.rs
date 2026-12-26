@@ -765,10 +765,13 @@ fn trimmed_curve_surface_generators_extrusion_and_revolution() {
 fn edge_curve_offset_curve_3d_bounds_line_and_partial_circle_to_vertices() {
     let tmp = TempDir::new("offset-edge-bounds");
     // Quarter-cylinder solid (r=5, z in [0, 10], theta in [0, pi/2], exact V = 62.5 * pi)
-    // whose EDGE_CURVEs reference OFFSET_CURVE_3D on:
-    //   - a unit-length LINE (vector magnitude 1.0) offset by 2.0 mm, bounded to length-10 edge #77
-    //   - a full CIRCLE (r=4.0, CCW) offset by +1.0 mm -> r=5.0, bounded to 90-deg arc edge #71
-    //   - a full CIRCLE (r=6.0, CW) offset by +1.0 mm -> r=5.0 with same_sense=.F. on arc edge #74
+    // whose EDGE_CURVEs reference OFFSET_CURVE_3D (ISO 10303-42 §4.5.55: ref_dir x tangent) on:
+    //   - a unit-length LINE (vector magnitude 1.0 along +Z, ref_dir=+Y) offset by +2.0 mm -> x=5,
+    //     bounded to length-10 edge #77 (also exercising LOGICAL .U. self_intersect)
+    //   - a full CIRCLE (r=6.0, CCW, ref_dir=+Z -> inward) offset by +1.0 mm -> r=5.0, bounded to
+    //     90-deg arc edge #71
+    //   - a full CIRCLE (r=4.0, CW, ref_dir=+Z -> outward) offset by +1.0 mm -> r=5.0 with
+    //     same_sense=.F. on arc edge #74
     let step = "ISO-10303-21;\nHEADER;\n\
          FILE_DESCRIPTION(('OFFSET_CURVE_3D bounded LINE and partial CIRCLE edges'),'2;1');\n\
          FILE_NAME('offset_edge_bounds.step','2026-12-26T00:00:00',('Cadio'),('Cadio'),'cadio','test','');\n\
@@ -805,9 +808,9 @@ fn edge_curve_offset_curve_3d_bounds_line_and_partial_circle_to_vertices() {
          #43=AXIS2_PLACEMENT_3D('',#10,#34,#30);\n\
          #44=AXIS2_PLACEMENT_3D('',#10,#33,#31);\n\
          #45=AXIS2_PLACEMENT_3D('',#13,#35,#30);\n\
-         #50=CIRCLE('',#40,4.);\n\
-         #51=CIRCLE('',#45,6.);\n\
-         #52=OFFSET_CURVE_3D('',#50,1.,.F.,#32);\n\
+         #50=CIRCLE('',#40,6.);\n\
+         #51=CIRCLE('',#45,4.);\n\
+         #52=OFFSET_CURVE_3D('',#50,1.,.U.,#32);\n\
          #53=OFFSET_CURVE_3D('',#51,1.,.F.,#32);\n\
          #54=LINE('',#10,#36);\n\
          #55=LINE('',#12,#37);\n\
@@ -815,7 +818,7 @@ fn edge_curve_offset_curve_3d_bounds_line_and_partial_circle_to_vertices() {
          #57=LINE('',#15,#37);\n\
          #58=LINE('',#10,#38);\n\
          #59=LINE('',#16,#39);\n\
-         #61=OFFSET_CURVE_3D('',#59,2.,.F.,#34);\n\
+         #61=OFFSET_CURVE_3D('',#59,2.,.U.,#31);\n\
          #60=LINE('',#12,#38);\n\
          #70=EDGE_CURVE('',#20,#21,#54,.T.);\n\
          #71=EDGE_CURVE('',#21,#22,#52,.T.);\n\
@@ -995,13 +998,14 @@ fn non_unit_knot_domain_composite_and_point_trimmed_splines() {
 fn trimmed_curve_on_offset_curve_3d_preserves_native_parameters() {
     let tmp = TempDir::new("trimmed-offset-params");
     let frac_pi_2 = std::f64::consts::FRAC_PI_2;
-    // Parameter-trimmed OFFSET_CURVE_3D over:
-    //   1. CIRCLE (r=4, offset +1 -> r=5) trimmed with PARAMETER_VALUE(0) .. PARAMETER_VALUE(pi/2)
-    //      both sense=.T. and reversed sense=.F.
-    //   2. LINE (unit vector along +X, offset +2 along -Y via ref_dir=+Z) trimmed with
-    //      PARAMETER_VALUE(3.0) .. PARAMETER_VALUE(10.0) -> (3,-2,0)..(10,-2,0)
-    //   3. B_SPLINE_CURVE_WITH_KNOTS on non-unit knot domain [2.0, 10.0] offset +1.0 along -Y
-    //      trimmed with PARAMETER_VALUE(4.0) .. PARAMETER_VALUE(8.0).
+    // Parameter-trimmed OFFSET_CURVE_3D (ISO 10303-42 §4.5.55: ref_dir x tangent, plus .U.
+    // LOGICAL self_intersect) over:
+    //   1. CIRCLE (r=6, CCW, ref_dir=+Z -> inward, offset +1 -> r=5) trimmed with
+    //      PARAMETER_VALUE(0) .. PARAMETER_VALUE(pi/2), both sense=.T. and reversed sense=.F.
+    //   2. LINE (unit vector along +X, ref_dir=+Z -> +Y, offset +2) trimmed with
+    //      PARAMETER_VALUE(3.0) .. PARAMETER_VALUE(10.0) -> (3,+2,0)..(10,+2,0)
+    //   3. B_SPLINE_CURVE_WITH_KNOTS on non-unit knot domain [2.0, 10.0] along +X, ref_dir=+Z ->
+    //      +Y, offset +1.0 (and d=0.0), trimmed with PARAMETER_VALUE(4.0) .. PARAMETER_VALUE(8.0).
     let step = format!(
         "ISO-10303-21;\nHEADER;\n\
          FILE_DESCRIPTION(('TRIMMED_CURVE on OFFSET_CURVE_3D native parameters'),'2;1');\n\
@@ -1016,17 +1020,19 @@ fn trimmed_curve_on_offset_curve_3d_preserves_native_parameters() {
          #13=DIRECTION('',(0.,0.,1.));\n\
          #14=VECTOR('',#12,1.);\n\
          #15=AXIS2_PLACEMENT_3D('',#10,#13,#12);\n\
-         #20=CIRCLE('',#15,4.);\n\
-         #21=OFFSET_CURVE_3D('',#20,1.,.F.,#13);\n\
+         #20=CIRCLE('',#15,6.);\n\
+         #21=OFFSET_CURVE_3D('',#20,1.,.U.,#13);\n\
          #22=TRIMMED_CURVE('',#21,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({frac_pi_2})),.T.,.PARAMETER.);\n\
          #23=TRIMMED_CURVE('',#21,(PARAMETER_VALUE({frac_pi_2})),(PARAMETER_VALUE(0.)),.F.,.PARAMETER.);\n\
          #30=LINE('',#10,#14);\n\
-         #31=OFFSET_CURVE_3D('',#30,2.,.F.,#13);\n\
+         #31=OFFSET_CURVE_3D('',#30,2.,.U.,#13);\n\
          #32=TRIMMED_CURVE('',#31,(PARAMETER_VALUE(3.)),(PARAMETER_VALUE(10.)),.T.,.PARAMETER.);\n\
          #40=B_SPLINE_CURVE_WITH_KNOTS('',1,(#10,#11),.UNSPECIFIED.,.F.,.F.,(2,2),(2.,10.),.UNSPECIFIED.);\n\
-         #41=OFFSET_CURVE_3D('',#40,1.,.F.,#13);\n\
+         #41=OFFSET_CURVE_3D('',#40,1.,.U.,#13);\n\
          #42=TRIMMED_CURVE('',#41,(PARAMETER_VALUE(4.)),(PARAMETER_VALUE(8.)),.T.,.PARAMETER.);\n\
-         #50=GEOMETRIC_CURVE_SET('',(#22,#23,#32,#42));\n\
+         #43=OFFSET_CURVE_3D('',#40,0.,.U.,#13);\n\
+         #44=TRIMMED_CURVE('',#43,(PARAMETER_VALUE(4.)),(PARAMETER_VALUE(8.)),.T.,.PARAMETER.);\n\
+         #50=GEOMETRIC_CURVE_SET('',(#22,#23,#32,#42,#44));\n\
          ENDSEC;\nEND-ISO-10303-21;\n"
     );
 
@@ -1035,7 +1041,7 @@ fn trimmed_curve_on_offset_curve_3d_preserves_native_parameters() {
     let (wire, _) = read_step_with_report(&path)
         .expect("import parameter-trimmed OFFSET_CURVE_3D on CIRCLE/LINE/NURBS");
     assert_eq!(wire.kind, BodyKind::Wire);
-    assert_eq!(wire.edges.len(), 4);
+    assert_eq!(wire.edges.len(), 5);
     validate(&wire).expect("trimmed offset wire validates");
 
     // 1. Quarter-arc of offset circle (r=5): (5,0,0) -> (0,5,0), mid = (5/sqrt(2), 5/sqrt(2), 0).
@@ -1055,28 +1061,28 @@ fn trimmed_curve_on_offset_curve_3d_preserves_native_parameters() {
     assert!(arc_rev.point_at(0.5).distance(mid_exp) < 1e-5);
     assert!(arc_rev.point_at(1.0).distance(Point3::new(5.0, 0.0, 0.0)) < 1e-6);
 
-    // 3. Offset LINE trimmed [3, 10] -> (3,-2,0) .. (10,-2,0) (length 7).
+    // 3. Offset LINE trimmed [3, 10] -> (3,+2,0) .. (10,+2,0) per ISO 10303-42 ref_dir x tangent.
     let line_off = wire.curve(wire.edges[2].curve).expect("offset line");
-    assert!(line_off.point_at(0.0).distance(Point3::new(3.0, -2.0, 0.0)) < 1e-6);
+    assert!(line_off.point_at(0.0).distance(Point3::new(3.0, 2.0, 0.0)) < 1e-6);
+    assert!(line_off.point_at(1.0).distance(Point3::new(10.0, 2.0, 0.0)) < 1e-6);
+
+    // 4. Offset non-[0,1] NURBS [2, 10] trimmed [4, 8] -> (2.5,+1,0) .. (7.5,+1,0).
+    let nurbs_off = wire.curve(wire.edges[3].curve).expect("offset nurbs");
+    assert!(nurbs_off.point_at(0.0).distance(Point3::new(2.5, 1.0, 0.0)) < 1e-4);
+    assert!(nurbs_off.point_at(1.0).distance(Point3::new(7.5, 1.0, 0.0)) < 1e-4);
+
+    // 5. Zero-distance offset on non-[0,1] NURBS [2, 10] trimmed [4, 8] -> (2.5,0,0) .. (7.5,0,0).
+    let nurbs_zero = wire.curve(wire.edges[4].curve).expect("offset nurbs d=0");
     assert!(
-        line_off
-            .point_at(1.0)
-            .distance(Point3::new(10.0, -2.0, 0.0))
+        nurbs_zero
+            .point_at(0.0)
+            .distance(Point3::new(2.5, 0.0, 0.0))
             < 1e-6
     );
-
-    // 4. Offset non-[0,1] NURBS [2, 10] trimmed [4, 8] -> (2.5,-1,0) .. (7.5,-1,0).
-    let nurbs_off = wire.curve(wire.edges[3].curve).expect("offset nurbs");
     assert!(
-        nurbs_off
-            .point_at(0.0)
-            .distance(Point3::new(2.5, -1.0, 0.0))
-            < 1e-4
-    );
-    assert!(
-        nurbs_off
+        nurbs_zero
             .point_at(1.0)
-            .distance(Point3::new(7.5, -1.0, 0.0))
-            < 1e-4
+            .distance(Point3::new(7.5, 0.0, 0.0))
+            < 1e-6
     );
 }

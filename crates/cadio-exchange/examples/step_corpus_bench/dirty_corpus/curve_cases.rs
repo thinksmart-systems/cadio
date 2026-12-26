@@ -450,7 +450,7 @@ pub(super) fn gen_cat08_basis_curves(
          #19=CARTESIAN_POINT('',(10.,0.,0.));\n\
          #20=B_SPLINE_CURVE_WITH_KNOTS('',2,(#17,#18,#19),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);\n\
          #21=OFFSET_CURVE_3D('',#14,2.5,.F.,#12);\n\
-         #22=OFFSET_CURVE_3D('',#16,1.5,.F.,#12);\n\
+         #22=OFFSET_CURVE_3D('',#16,1.5,.U.,#12);\n\
          #23=OFFSET_CURVE_3D('',#20,1.0,.F.,#12);\n\
          #24=GEOMETRIC_CURVE_SET('',(#21,#22,#23));\n\
          ENDSEC;\nEND-ISO-10303-21;\n",

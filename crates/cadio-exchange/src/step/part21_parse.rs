@@ -914,7 +914,15 @@ impl Part21 {
                 let items = named(&arguments, 4).map_err(malformed)?;
                 let basis = reference_of(items[0]).map_err(malformed)?;
                 let distance = number_of(items[1]).map_err(malformed)?;
-                let _self_intersect = flag_of(items[2]).map_err(malformed)?;
+                // ISO 10303-42 `self_intersect` is EXPRESS `LOGICAL` (.T., .F., or .U.).
+                match items[2].trim() {
+                    ".T." | ".F." | ".U." => {}
+                    other => {
+                        return Err(malformed(format!(
+                            "expected LOGICAL (.T., .F., or .U.) for self_intersect, got `{other}`"
+                        )));
+                    }
+                }
                 let ref_direction = reference_of(items[3]).map_err(malformed)?;
                 self.curves.push((
                     number,
