@@ -559,3 +559,96 @@ fn indexed_5axis_upside_down_180_deg_plane_maps_axes_accurately() {
         "local Z = [{min_z}, {max_z}]"
     );
 }
+
+#[test]
+fn pocket_25d_clears_large_200mm_pocket_completely_and_refuses_above_ring_cap() {
+    // 240 x 240 x 20 mm block (`z in [0, 20]`) with a 200 x 200 x 6 mm blind pocket (`floor z = 14`).
+    let tol = Tolerance::default();
+    let stock = make_box_z_0_to(240.0, 240.0, 20.0);
+    let pocket_plane = Plane::new(
+        Point3::new(0.0, 0.0, 18.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let cavity = extrude_on(
+        &Profile::rectangle(200.0, 200.0),
+        pocket_plane,
+        Limit::offset(4.0),
+        Limit::offset(4.0),
+        tol,
+    )
+    .expect("large pocket cavity");
+    let block = cadio_kernel::solid_boolean::combine_bodies(
+        &stock,
+        &cavity,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut large pocket");
+    let floor_face = find_planar_face_by_normal_and_z(&block, 1.0, 14.0);
+    let flat8 = ToolSpec::flat_end_mill(1, 8.0, 25.0, 12_000.0, 1_000.0, 300.0);
+
+    // 1. 200 x 200 mm pocket with 8 mm cutter (R = 4) and 1 mm stepover requires 96 clearing rings
+    //    (exceeds the old 65-ring cap!): must clear completely to center with zero gouge!
+    let tp = generate_toolpath(
+        &block,
+        &CamRequest {
+            id: "large_pocket".to_owned(),
+            name: "Large 200x200 Pocket".to_owned(),
+            body_id: "b_big".to_owned(),
+            tool: flat8.clone(),
+            operation: CamOperation::Pocket25D {
+                floor_face_id: floor_face.value(),
+                stepover_mm: 1.0,
+                axial_depth_mm: 6.0,
+                finish_allowance_mm: 0.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("200x200 pocket at 1 mm stepover must succeed");
+    assert_eq!(tp.verification.gouge_count, 0);
+    // Verify the innermost clearing ring comes within <= 2.0 mm of pocket center (0, 0)
+    // (old 65-ring cap stopped ~31 mm from center leaving a 56 x 56 mm island!).
+    let min_center_dist = tp
+        .moves
+        .iter()
+        .filter_map(|m| match m {
+            ToolpathMove::Linear { to, .. } if (to[2] - 14.0).abs() < 0.05 => {
+                Some(to[0].hypot(to[1]))
+            }
+            _ => None,
+        })
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        min_center_dist <= 2.0,
+        "pocket clearing must reach center (min radial dist {min_center_dist:.3} mm > 2.0 mm)"
+    );
+
+    // 2. Micro-stepover (`0.02 mm` -> ~4,800 rings > MAX_POCKET_RINGS=2048) must refuse explicitly!
+    let err = generate_toolpath(
+        &block,
+        &CamRequest {
+            id: "excessive_pocket".to_owned(),
+            name: "Too Many Rings".to_owned(),
+            body_id: "b_big".to_owned(),
+            tool: flat8,
+            operation: CamOperation::Pocket25D {
+                floor_face_id: floor_face.value(),
+                stepover_mm: 0.02,
+                axial_depth_mm: 6.0,
+                finish_allowance_mm: 0.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect_err("pocket exceeding MAX_POCKET_RINGS must refuse explicitly");
+    assert!(
+        matches!(err, CamError::InvalidParameters { .. }),
+        "expected InvalidParameters refusal above ring cap, got {err:?}"
+    );
+}

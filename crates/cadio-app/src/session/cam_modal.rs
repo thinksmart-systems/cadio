@@ -348,12 +348,6 @@ impl Session {
     ) -> Result<ModalEstimateResult, String> {
         let (body_id, placed_body) =
             self.resolve_single_solid_body_mm(params.body_id.as_deref())?;
-        let mm_per_unit = self.unit().millimetres_per_unit();
-        let scale = if mm_per_unit.is_finite() && mm_per_unit > 0.0 {
-            mm_per_unit
-        } else {
-            1.0
-        };
 
         let material = match params.material {
             Some(m) => ModalMaterial::new(m.youngs_modulus_mpa, m.poisson_ratio, m.density_kg_m3),
@@ -368,7 +362,7 @@ impl Session {
 
         let mut mesh = default_modal_mesh_config();
         if let Some(size_mm) = params.element_size_mm {
-            mesh.element_size_mm = Some(size_mm / scale);
+            mesh.element_size_mm = Some(size_mm);
         }
         if let Some(n) = params.target_elements_per_axis {
             mesh.target_elements_per_axis = n;
@@ -377,37 +371,29 @@ impl Session {
         let mut req = ModalRequest::new(material, fixed_faces, params.num_modes);
         req.mesh = mesh;
 
+        // `placed_body` is already normalized into millimetres by `resolve_single_solid_body_mm`.
         let modal = solve_modal_analysis(placed_body.as_ref(), &req).map_err(|e| e.to_string())?;
         let include_shapes = params.include_mode_shapes.unwrap_or(false);
 
-        // If document unit != mm, modal frequency scales inversely with length scale `1 / scale`.
-        let freq_scale = 1.0 / scale;
         let modes = modal
             .modes
             .into_iter()
-            .map(|m| {
-                let freq = m.frequency_hz * freq_scale;
-                let omega = m.angular_frequency_rad_s * freq_scale;
-                ModalModeInfo {
-                    mode_index: m.mode_index,
-                    frequency_hz: freq,
-                    angular_frequency_rad_s: omega,
-                    eigenvalue: omega * omega,
-                    max_modal_amplitude: m.max_modal_amplitude,
-                    nodal_displacements: if include_shapes {
-                        m.nodal_displacements
-                            .into_iter()
-                            .map(|v| [v.x, v.y, v.z])
-                            .collect()
-                    } else {
-                        Vec::new()
-                    },
-                }
+            .map(|m| ModalModeInfo {
+                mode_index: m.mode_index,
+                frequency_hz: m.frequency_hz,
+                angular_frequency_rad_s: m.angular_frequency_rad_s,
+                eigenvalue: m.eigenvalue,
+                max_modal_amplitude: m.max_modal_amplitude,
+                nodal_displacements: if include_shapes {
+                    m.nodal_displacements
+                        .into_iter()
+                        .map(|v| [v.x, v.y, v.z])
+                        .collect()
+                } else {
+                    Vec::new()
+                },
             })
             .collect();
-
-        let vol_mm3 = modal.mesh_stats.mesh_volume_mm3 * scale * scale * scale;
-        let mass_kg = vol_mm3 * 1e-9 * material.density_kg_m3;
 
         Ok(ModalEstimateResult {
             early_warning_only: modal.early_warning_only,
@@ -421,8 +407,8 @@ impl Session {
                 boundary_triangle_count: modal.mesh_stats.boundary_triangle_count,
                 free_dof_count: modal.mesh_stats.free_dof_count,
                 fixed_node_count: modal.mesh_stats.fixed_node_count,
-                mesh_volume_mm3: vol_mm3,
-                total_mass_kg: mass_kg,
+                mesh_volume_mm3: modal.mesh_stats.mesh_volume_mm3,
+                total_mass_kg: modal.mesh_stats.total_mass_kg,
             },
             convergence: ModalConvergenceInfo {
                 converged: modal.convergence.converged,

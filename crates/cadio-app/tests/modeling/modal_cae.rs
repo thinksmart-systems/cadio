@@ -134,3 +134,71 @@ fn observe_modal_estimate_matches_cantilever_theory_and_preserves_revision() {
     );
     assert_eq!(session.revision(), rev_multi);
 }
+
+#[test]
+fn inch_document_modal_estimate_matches_mm_cantilever_frequency_and_mass() {
+    let reg = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    session.set_units(cadio_model::Unit::Inch);
+
+    // Exact same physical 240 x 20 x 6 mm 6061-T6 aluminum cantilever authored in inches.
+    let beam = reg
+        .call(
+            "doc.create_body",
+            json!({
+                "width": 20.0 / 25.4,
+                "height": 6.0 / 25.4,
+                "below": 120.0 / 25.4,
+                "above": 120.0 / 25.4,
+                "plane": "yz"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("create inch cantilever beam");
+    let body_id = beam.result["id"].as_str().unwrap().to_owned();
+    let root_face = find_neg_x_face_id(&session, &body_id);
+
+    let out = reg
+        .call(
+            "observe.modal_estimate",
+            json!({
+                "body_id": body_id,
+                "fixed_faces": [root_face],
+                "num_modes": 3,
+                "material": {
+                    "youngs_modulus_mpa": 68900.0,
+                    "poisson_ratio": 0.33,
+                    "density_kg_m3": 2700.0
+                }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("observe.modal_estimate on inch beam");
+
+    let f1 = out.result["modes"][0]["frequency_hz"].as_f64().unwrap();
+    let expected = euler_bernoulli_cantilever_first_hz(240.0, 20.0, 6.0, 68_900.0, 2_700.0);
+    let rel_err = (f1 - expected).abs() / expected;
+    assert!(
+        rel_err <= 0.03,
+        "inch cantilever 1st bending {f1:.3} Hz diverged {:.2}% from Euler-Bernoulli {expected:.3} Hz (must not double-scale!)",
+        rel_err * 100.0
+    );
+
+    let vol_mm3 = out.result["mesh_stats"]["mesh_volume_mm3"]
+        .as_f64()
+        .unwrap();
+    let mass_kg = out.result["mesh_stats"]["total_mass_kg"].as_f64().unwrap();
+    let expected_vol = 240.0 * 20.0 * 6.0;
+    let expected_mass = expected_vol * 1e-9 * 2700.0;
+    assert!(
+        (vol_mm3 - expected_vol).abs() / expected_vol < 1e-3,
+        "inch cantilever volume {vol_mm3:.2} mm^3 must equal {expected_vol:.2} mm^3"
+    );
+    assert!(
+        (mass_kg - expected_mass).abs() / expected_mass < 1e-3,
+        "inch cantilever mass {mass_kg:.6} kg must equal {expected_mass:.6} kg"
+    );
+}

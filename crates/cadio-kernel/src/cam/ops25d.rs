@@ -6,6 +6,9 @@ use cadio_model::{Body, CurveDef, EdgeId, FaceId, Point2, SurfaceDef, ToolSpec, 
 
 use super::{CamError, body_aabb, face_outward_normal, face_surface, find_face, sample_loop_3d};
 
+/// Maximum permitted concentric inward clearing rings in `Pocket25D` before explicit refusal.
+pub const MAX_POCKET_RINGS: usize = 2_048;
+
 /// Generate raster zig-zag planar `Facing` passes from `stock_z_top_mm` down to `target_z_mm`.
 pub(crate) fn generate_facing(
     body: &Body,
@@ -138,17 +141,29 @@ pub(crate) fn generate_pocket_25d(
         }
     })?;
 
-    // Build concentric inward offset rings from outer clearing contour toward pocket center.
+    // Build concentric inward offset rings from outer clearing contour until pocket collapses.
     let mut rings = vec![first_ring];
     let mut extra_offset = stepover_mm;
-    for _ in 0..64 {
+    let mut collapsed = false;
+    for _ in 1..MAX_POCKET_RINGS {
         let Some(inner) =
             offset_convex_or_simple_polygon_2d(&poly2, -(inset_margin + extra_offset))
         else {
+            collapsed = true;
             break;
         };
         rings.push(inner);
         extra_offset += stepover_mm;
+    }
+    if !collapsed
+        && offset_convex_or_simple_polygon_2d(&poly2, -(inset_margin + extra_offset)).is_some()
+    {
+        return Err(CamError::InvalidParameters {
+            reason: format!(
+                "pocket_25d requires more than {MAX_POCKET_RINGS} clearing rings at stepover {stepover_mm:.4} mm; \
+                 increase stepover_mm or use a larger cutter"
+            ),
+        });
     }
     // Machine inside-out so the cutter plunges near pocket center and spirals outward cleanly.
     rings.reverse();
