@@ -499,6 +499,34 @@ impl Part {
         }
     }
 
+    /// Push a validated vertical workbench feature (`mold`, `routing`) ensuring unique feature ID.
+    pub(crate) fn push_vertical_feature(&mut self, feature: Feature) -> Result<(), String> {
+        let qual = feature.id.qualified();
+        if self.features.iter().any(|f| f.id.qualified() == qual) {
+            return Err(format!("duplicate feature id `{qual}`"));
+        }
+        self.features.push(feature);
+        Ok(())
+    }
+
+    pub(crate) fn vertical_refusal(
+        &self,
+        capability: &str,
+        feature: &Feature,
+        reason: String,
+    ) -> crate::rules::Refusal {
+        self.refusal(capability, feature, reason)
+    }
+
+    pub(crate) fn built_body_for_vertical<'a>(
+        &self,
+        built: &'a BTreeMap<String, (Body, u64)>,
+        feature: &Feature,
+        name: &str,
+    ) -> Result<&'a Body, crate::rules::Refusal> {
+        self.built_body(built, feature, name)
+    }
+
     /// Lower this part to its records, each naming its own identity and line.
     ///
     /// This is lowering, not export: a record is what the program holds, and `Checked` is
@@ -522,6 +550,15 @@ impl Part {
                     record
                         .resolved
                         .insert("target".to_owned(), vec![target.clone()]);
+                }
+                if feature.command == cadio_model::commands::MOLD_SPLIT
+                    && let (Some(core_id), Some(cavity_id)) = (
+                        feature.params.get("core_id").and_then(Value::as_str),
+                        feature.params.get("cavity_id").and_then(Value::as_str),
+                    )
+                {
+                    record =
+                        record.resolving("created", [core_id.to_owned(), cavity_id.to_owned()]);
                 }
                 record
             })

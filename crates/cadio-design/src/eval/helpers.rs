@@ -308,6 +308,14 @@ impl EvalCtx<'_> {
                 {
                     return Ok(Value::Sketch3DRef(crate::Sketch3DRef::new(sk_id.clone())));
                 }
+                if method == "mold_split"
+                    && let Some(Value::Str(split_id)) = args.first()
+                {
+                    return Ok(Value::Tuple(vec![
+                        Value::BodyRef(format!("{split_id}_core")),
+                        Value::BodyRef(format!("{split_id}_cavity")),
+                    ]));
+                }
                 if let Some(id) = created_id
                     && !matches!(method, "hide" | "set_constraints")
                 {

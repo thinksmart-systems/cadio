@@ -56,6 +56,11 @@ impl PartBuilder {
         self.part = f(current);
     }
 
+    #[inline]
+    pub(crate) fn update_part(&mut self, f: impl FnOnce(Part) -> Part) {
+        self.update(f);
+    }
+
     /// Declare a named scalar parameter expression on this part.
     pub fn param(&mut self, name: impl Into<String>, expr: impl Into<String>) -> &mut Self {
         self.update(|p| p.param(name, expr));

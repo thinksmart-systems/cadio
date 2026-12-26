@@ -129,6 +129,8 @@ impl LiftedDesign {
 struct UsedImports {
     sketch: bool,
     sketch3d: bool,
+    mold: bool,
+    routing: bool,
     axis3d: bool,
     profile: bool,
     weldment: bool,
@@ -332,7 +334,16 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     if imports.mate {
         design_imports.push("MateKind");
     }
+    if imports.mold {
+        design_imports.push("Mold");
+        design_imports.push("ShrinkageSpec");
+    }
     design_imports.push("Part");
+    if imports.routing {
+        design_imports.push("PipeRoute");
+        design_imports.push("RoutingFitting");
+        design_imports.push("WireHarness");
+    }
     if imports.placement {
         design_imports.push("Placement");
     }
@@ -465,6 +476,7 @@ mod pattern;
 mod project;
 mod selectors;
 mod sketch3d;
+mod verticals;
 
 use emit_helpers::*;
 use expr::*;
@@ -552,6 +564,16 @@ fn emit_part_body(
                 feature_id,
                 &entity_ids,
                 grouped_sketch3d.get(&record_index),
+            )
+        } else if verticals::is_vertical_command(&record.command) {
+            verticals::emit_vertical_feature(
+                w,
+                imports,
+                part_name,
+                record_index,
+                record,
+                feature_id,
+                &entity_ids,
             )
         } else {
             emit_part_feature(

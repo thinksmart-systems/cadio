@@ -1427,9 +1427,16 @@ impl EvalCtx<'_> {
                 }
                 Ok(Value::Part(tp))
             }
-            _ => Err(self
-                .source
-                .err(span, format!("unsupported method `.{method}` on `Part`"))),
+            _ => {
+                if self
+                    .try_eval_part_vertical_method(&mut tp, method, args, arg_exprs, line, span)?
+                {
+                    return Ok(Value::Part(tp));
+                }
+                Err(self
+                    .source
+                    .err(span, format!("unsupported method `.{method}` on `Part`")))
+            }
         }
     }
 }

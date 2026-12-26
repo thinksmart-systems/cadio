@@ -25,10 +25,12 @@ pub mod interval;
 pub mod lift;
 pub mod manifest;
 pub mod material;
+pub mod mold;
 pub mod outline;
 pub mod part;
 pub mod placement;
 pub mod preview;
+pub mod routing;
 pub mod rules;
 pub mod selector;
 pub mod sheet_metal;
@@ -60,6 +62,9 @@ pub use cadio_model::{
     MateError, MateKind, SolvedMateTree, SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind,
     WeldStandard,
 };
+pub use cadio_model::{
+    FittingSpec, HarnessSpec, MoldBlockSpec, MoldSplitSpec, PipeSpec, ShrinkageSpec, WireSpec,
+};
 pub use config::{
     Configuration, ConfigurationBomRow, ConfigurationError, ConfigurationOutcome, PartMetrics,
     evaluate_configurations,
@@ -81,6 +86,7 @@ pub use manifest::{
     manifest_template, rename_entry,
 };
 pub use material::Material;
+pub use mold::{Mold, MoldDesignError, MoldSplitBuilder};
 pub use outline::{Closed, Open, OpenProfile, Profile, ProfileImportError};
 pub use part::{
     BodyRef, CREATE_CYLINDER, CREATE_SLOT, CUT_HOLE, Confirmation, Feature, IntoDefeatureMode,
@@ -93,6 +99,7 @@ pub use preview::{
     PreviewBundle, PreviewError, PreviewFrame, PreviewInstance, PreviewMesh, PreviewParameter,
     PreviewPose, PreviewScene, placement_to_mat4,
 };
+pub use routing::{PipeRoute, RoutingDesignError, RoutingFitting, WireHarness};
 pub use rules::{Context, Exit, Process, Refusal, Rule, Status};
 pub use selector::{
     EdgeQuery, FaceQuery, edges, faces, format_edge_selector, format_face_selector,
@@ -130,9 +137,11 @@ pub mod prelude {
         SliderJointBuilder, SubAssemblyRef,
     };
     pub use crate::material::Material;
+    pub use crate::mold::{Mold, MoldDesignError, MoldSplitBuilder};
     pub use crate::outline::{Profile, ProfileImportError};
     pub use crate::part::{BodyRef, Part, PartBuilder, SweepCurveExt};
     pub use crate::placement::Placement;
+    pub use crate::routing::{PipeRoute, RoutingDesignError, RoutingFitting, WireHarness};
     pub use crate::rules::{Process, Rule};
     pub use crate::selector::{EdgeQuery, FaceQuery, edges, faces};
     pub use crate::sheet_metal::{
@@ -150,6 +159,9 @@ pub mod prelude {
     pub use cadio_model::{
         Axis3D, CamProfile, CamSegment, MateKind, TopologyAnchor, WeldCallout, WeldKind,
         WeldStandard,
+    };
+    pub use cadio_model::{
+        FittingSpec, HarnessSpec, MoldBlockSpec, MoldSplitSpec, PipeSpec, ShrinkageSpec, WireSpec,
     };
 }
 

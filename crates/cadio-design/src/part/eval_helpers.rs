@@ -133,6 +133,11 @@ impl Part {
                     })?;
                 body_names.push(params.id);
             }
+            cadio_model::commands::MOLD_SHRINKAGE | cadio_model::commands::MOLD_SPLIT => {
+                if let Some(id) = feature.params.get("id").and_then(Value::as_str) {
+                    body_names.push(id.to_owned());
+                }
+            }
             FILLET => {
                 let params: FilletParams =
                     serde_json::from_value(feature.params.clone()).map_err(|error| {

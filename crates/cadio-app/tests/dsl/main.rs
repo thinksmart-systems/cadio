@@ -18,6 +18,7 @@ mod rust_dsl_workbench;
 mod semantic_selectors;
 mod sketch3d;
 mod standard_parts;
+mod verticals;
 mod wave16_rust_dsl_live;
 mod wave19_rust_dsl_editor;
 mod wave2b_blends_and_sweep_laws;

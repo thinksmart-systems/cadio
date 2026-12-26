@@ -1154,6 +1154,14 @@ impl Part {
                             self.refusal(&feature.command, feature, error.to_string())
                         })?
                 }
+                cadio_model::commands::MOLD_SHRINKAGE | cadio_model::commands::MOLD_SPLIT => {
+                    crate::mold::eval_mold_feature(self, feature, &mut built, key)?
+                }
+                cadio_model::commands::CREATE_PIPE_ROUTE
+                | cadio_model::commands::CREATE_WIRE_HARNESS
+                | cadio_model::commands::ADD_ROUTING_FITTING => {
+                    crate::routing::eval_routing_feature(self, feature, &sketches_3d)?
+                }
                 other => {
                     return Err(self.refusal(
                         other,

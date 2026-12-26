@@ -18,11 +18,13 @@ pub mod geometry;
 pub mod mate;
 pub mod mate_advanced;
 pub mod merge;
+pub mod mold;
 pub mod nurbs;
 pub mod occurrence;
 pub mod orientation;
 pub mod pcurve;
 pub mod plane;
+pub mod routing;
 pub mod selector;
 pub mod sheet_metal;
 pub mod sketch;
@@ -66,6 +68,11 @@ pub use mate::{
     WorldFrame, anchor_world_frame, apply_mate_value, solve_mate_tree,
 };
 pub use mate_advanced::{CamProfile, CamSegment, validate_advanced_mate_kind};
+pub use mold::{
+    DraftAnalysisReport, DraftClassification, FaceDraftEntry, MoldBlockSpec, MoldSide,
+    MoldSplitSpec, ShrinkageSpec, default_min_draft_angle_deg, default_pull_direction,
+    validate_min_draft_angle, validate_pull_direction,
+};
 pub use nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 pub use occurrence::{
     AssemblyFrame, DocumentLink, ExternalLink, Occurrence, OccurrenceError, OccurrencePlacement,
@@ -74,6 +81,10 @@ pub use occurrence::{
 };
 pub use pcurve::{NurbsCurve2, PCurve};
 pub use plane::Plane;
+pub use routing::{
+    BendViolationEntry, FittingBomRow, FittingSpec, HarnessBomRow, HarnessSpec, PipeSpec,
+    PipeSpoolBomRow, RoutingBomReport, RoutingClashEntry, WireCutListRow, WireSpec,
+};
 pub use selector::{EdgeSelector, FaceSelector, SurfaceKindFilter};
 pub use sheet_metal::{
     BaseFlangeSpec, BendDirection, BendSpec, BendTableRow, CornerReliefKind, CornerReliefSpec,

@@ -1003,6 +1003,9 @@ impl EvalCtx<'_> {
                 }
             }
             other => {
+                if let Some(res) = self.try_eval_vertical_call(other, &args, &c.args, span)? {
+                    return Ok(res);
+                }
                 if let Some(res) = self.try_eval_standard_call(other, &args, &c.args, span)? {
                     return Ok(res);
                 }

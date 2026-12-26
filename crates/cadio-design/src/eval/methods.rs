@@ -182,6 +182,7 @@ impl EvalCtx<'_> {
             Value::StandardBuilder(sb) => {
                 self.eval_standard_builder_method(*sb, &method, &args, &m.args, line, span)
             }
+            Value::Vertical(v) => self.eval_vertical_method(*v, &method, &args, &m.args, span),
             Value::Assembly(ta) => {
                 self.eval_assembly_method(ta, &method, &args, &m.args, line, span)
             }
