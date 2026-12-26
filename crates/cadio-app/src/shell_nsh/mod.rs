@@ -33,6 +33,7 @@ pub mod ely;
 mod focus;
 mod focus_create;
 mod focus_panels;
+mod focus_parts_actions;
 mod focus_sketch;
 mod gizmo;
 pub use controls::workbench;

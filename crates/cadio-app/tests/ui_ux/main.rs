@@ -56,6 +56,9 @@ mod native_focus;
 mod native_focus_create;
 
 #[cfg(feature = "nsh-workbench")]
+mod native_focus_parity_p1;
+
+#[cfg(feature = "nsh-workbench")]
 mod native_focus_parity_p2;
 
 #[cfg(feature = "nsh-workbench")]

@@ -17,6 +17,8 @@ pub(in crate::shell_nsh) enum SelectionKind {
     Face,
     Edge,
     Body,
+    MultiBody,
+    MultiPick,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,8 +92,9 @@ fn agent_shortcut() -> &'static str {
 }
 
 /// Keys that can dispatch contextual Adaptive Context Rail actions in Focus mode.
-pub(in crate::shell_nsh) const RAIL_SHORTCUT_KEYS: &[&str] =
-    &["e", "o", "s", "m", "f", "c", "v", "g", "h", "mod+i"];
+pub(in crate::shell_nsh) const RAIL_SHORTCUT_KEYS: &[&str] = &[
+    "e", "o", "s", "m", "f", "c", "v", "g", "h", "u", "x", "mod+i",
+];
 
 /// Resolve a keyboard chord to the matching enabled Adaptive Context Rail action in Focus mode.
 pub(in crate::shell_nsh) fn rail_shortcut_action(
@@ -107,7 +110,7 @@ pub(in crate::shell_nsh) fn rail_shortcut_action(
         if a.key == "ask_agent" {
             normalized == "mod+i"
         } else {
-            a.shortcut.eq_ignore_ascii_case(&normalized)
+            !a.shortcut.is_empty() && a.shortcut.eq_ignore_ascii_case(&normalized)
         }
     })?;
     Some((action.command, action.params))
@@ -133,12 +136,6 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
         return None;
     }
     let ids = session.selected_feature_ids();
-    let [id] = ids.as_slice() else {
-        return None;
-    };
-    let feature = session.document_feature(id)?;
-    feature.body.as_ref()?;
-
     let active_typed_cmd = wb.typed.active().map(|(cmd, _)| cmd);
     let measure_active = wb.panels().measure;
     let agent_active = wb.agent_bar_expanded();
@@ -147,204 +144,374 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
     let all_edges = picks.iter().all(|p| p.kind == PickKind::Edge);
     let all_bodies = picks.iter().all(|p| p.kind == PickKind::Entity);
 
-    let (kind, mut actions) = if all_faces {
-        let selected_faces = session.selected_body_faces(id);
-        if selected_faces.is_empty() {
+    let (kind, mut actions) = if ids.len() >= 2 {
+        // Preserve pick order because subtraction (`a - b`) and mate parent/child depend on it.
+        let mut valid_ids: Vec<String> = Vec::new();
+        for pick in picks {
+            let entity = pick.entity.to_string();
+            if !valid_ids.iter().any(|existing| existing == &entity)
+                && session
+                    .document_feature(&entity)
+                    .is_some_and(|f| !f.suppressed && f.body.is_some())
+            {
+                valid_ids.push(entity);
+            }
+        }
+        if valid_ids.len() < 2 {
             return None;
         }
-        let planar_single = picks.len() == 1
-            && session
-                .selected_planar_face_target()
-                .ok()
-                .flatten()
-                .is_some();
-        let push_params = json!({"id": id, "faces": selected_faces});
-        let push_active = active_typed_cmd == Some("ui.begin_push_pull")
-            || direct_gizmo::active_target(wb)
-                .is_some_and(|t| matches!(t.kind, DirectKind::FacePushPull { .. }));
-        (
-            SelectionKind::Face,
-            vec![
-                RailAction {
-                    key: "extrude",
-                    label: "Extrude",
-                    shortcut: "E",
-                    command: "ui.begin_push_pull",
-                    params: push_params.clone(),
-                    active: push_active,
-                    enabled: wb.control_available("ui.begin_push_pull", Some(&push_params)),
-                },
-                RailAction {
-                    key: "offset",
-                    label: "Offset",
-                    shortcut: "O",
-                    command: "ui.begin_push_pull",
-                    params: push_params.clone(),
-                    active: active_typed_cmd == Some("ui.begin_push_pull"),
-                    enabled: wb.control_available("ui.begin_push_pull", Some(&push_params)),
-                },
-                RailAction {
-                    key: "sketch",
-                    label: "Sketch",
-                    shortcut: "S",
-                    command: "sketch.begin",
-                    params: json!({"on_face": true}),
-                    active: wb.sketch_open(),
-                    enabled: planar_single
-                        && wb.control_available("sketch.begin", Some(&json!({"on_face": true}))),
-                },
-                RailAction {
-                    key: "measure",
-                    label: "Measure",
-                    shortcut: "M",
-                    command: "ui.toggle_measure",
-                    params: json!({}),
-                    active: measure_active,
-                    enabled: wb.control_available("ui.toggle_measure", None),
-                },
-                RailAction {
-                    key: "ask_agent",
-                    label: "Agent",
-                    shortcut: agent_shortcut(),
-                    command: "system.press",
-                    params: json!({"name": "focus:rail:ask_agent"}),
-                    active: agent_active,
-                    enabled: true,
-                },
-            ],
-        )
-    } else if all_edges {
-        let edges = session.selected_body_edges(id);
-        if edges.is_empty() {
-            return None;
-        }
-        let body = feature.body.as_ref()?;
-        let edge_ids: Vec<u64> = edges
+        if all_bodies {
+            let first = &valid_ids[0];
+            let second = &valid_ids[1];
+            let extra_tools = &valid_ids[2..];
+            let boolean_params = |operation: &str| {
+                let mut params = json!({
+                    "a": first,
+                    "b": second,
+                    "operation": operation,
+                });
+                if !extra_tools.is_empty() {
+                    params["tools"] = json!(extra_tools);
+                }
+                json!({"command": "doc.boolean", "params": params})
+            };
+            let active_bool_op = wb
+                .task
+                .as_ref()
+                .filter(|t| t.command == "doc.boolean")
+                .and_then(|t| t.params["operation"].as_str());
+            let union_params = boolean_params("union");
+            let subtract_params = boolean_params("difference");
+            let intersect_params = boolean_params("intersection");
+            let mate_params = json!({});
+            (
+                SelectionKind::MultiBody,
+                vec![
+                    RailAction {
+                        key: "union",
+                        label: "Union",
+                        shortcut: "U",
+                        command: "ui.task",
+                        params: union_params.clone(),
+                        active: active_bool_op == Some("union"),
+                        enabled: wb.control_available("ui.task", Some(&union_params)),
+                    },
+                    RailAction {
+                        key: "subtract",
+                        label: "Subtract",
+                        shortcut: "X",
+                        command: "ui.task",
+                        params: subtract_params.clone(),
+                        active: active_bool_op == Some("difference"),
+                        enabled: wb.control_available("ui.task", Some(&subtract_params)),
+                    },
+                    RailAction {
+                        key: "intersect",
+                        label: "Intersect",
+                        shortcut: "",
+                        command: "ui.task",
+                        params: intersect_params.clone(),
+                        active: active_bool_op == Some("intersection"),
+                        enabled: wb.control_available("ui.task", Some(&intersect_params)),
+                    },
+                    RailAction {
+                        key: "mate",
+                        label: "Mate",
+                        shortcut: "",
+                        command: "ui.mate_wizard",
+                        params: mate_params.clone(),
+                        active: active_typed_cmd == Some("ui.mate_wizard"),
+                        enabled: wb.control_available("ui.mate_wizard", Some(&mate_params)),
+                    },
+                    RailAction {
+                        key: "measure",
+                        label: "Measure",
+                        shortcut: "M",
+                        command: "ui.toggle_measure",
+                        params: json!({}),
+                        active: measure_active,
+                        enabled: wb.control_available("ui.toggle_measure", None),
+                    },
+                    RailAction {
+                        key: "ask_agent",
+                        label: "Agent",
+                        shortcut: agent_shortcut(),
+                        command: "system.press",
+                        params: json!({"name": "focus:rail:ask_agent"}),
+                        active: agent_active,
+                        enabled: true,
+                    },
+                ],
+            )
+        } else if picks
             .iter()
-            .filter_map(|&idx| body.edges.get(idx).map(|e| e.id.value()))
-            .collect();
-        let fillet_params = if let Some(v) = session
-            .selected_vertical_edges(id)
-            .filter(|v| v.len() == edges.len())
+            .any(|p| matches!(p.kind, PickKind::Face | PickKind::Edge))
         {
-            json!({"command": "doc.fillet", "params": {"id": id, "edges": v}})
+            let mut face_picks: Vec<(String, usize)> = Vec::new();
+            for pick in picks.iter().filter(|p| p.kind == PickKind::Face) {
+                let entity = pick.entity.to_string();
+                if valid_ids.iter().any(|id| id == &entity)
+                    && !face_picks.iter().any(|(existing, _)| existing == &entity)
+                {
+                    face_picks.push((entity, pick.index));
+                }
+                if face_picks.len() == 2 {
+                    break;
+                }
+            }
+            let mate_params = match face_picks.as_slice() {
+                [(pe, pf), (ce, cf)] => json!({
+                    "parent_entity": pe,
+                    "parent_face": pf,
+                    "child_entity": ce,
+                    "child_face": cf,
+                }),
+                [(pe, pf)] => json!({
+                    "parent_entity": pe,
+                    "parent_face": pf,
+                }),
+                _ => json!({}),
+            };
+            (
+                SelectionKind::MultiPick,
+                vec![
+                    RailAction {
+                        key: "mate",
+                        label: "Mate",
+                        shortcut: "",
+                        command: "ui.mate_wizard",
+                        params: mate_params.clone(),
+                        active: active_typed_cmd == Some("ui.mate_wizard"),
+                        enabled: wb.control_available("ui.mate_wizard", Some(&mate_params)),
+                    },
+                    RailAction {
+                        key: "measure",
+                        label: "Measure",
+                        shortcut: "M",
+                        command: "ui.toggle_measure",
+                        params: json!({}),
+                        active: measure_active,
+                        enabled: wb.control_available("ui.toggle_measure", None),
+                    },
+                    RailAction {
+                        key: "ask_agent",
+                        label: "Agent",
+                        shortcut: agent_shortcut(),
+                        command: "system.press",
+                        params: json!({"name": "focus:rail:ask_agent"}),
+                        active: agent_active,
+                        enabled: true,
+                    },
+                ],
+            )
         } else {
-            json!({"command": "doc.fillet", "params": {"id": id, "edge_ids": edge_ids}})
-        };
-        let chamfer_params = json!({"id": id, "edges": edges});
-        let var_fillet_params =
-            json!({"command": "doc.fillet_variable", "params": {"id": id, "edges": edges}});
-        let edge_drag = direct_gizmo::active_target(wb)
-            .filter(|t| matches!(t.kind, DirectKind::EdgeBlend { .. }));
-        let fillet_active = active_task_cmd == Some("doc.fillet")
-            || edge_drag.as_ref().is_some_and(|t| t.delta >= 0.0);
-        let chamfer_active = active_typed_cmd == Some("ui.begin_chamfer")
-            || edge_drag.as_ref().is_some_and(|t| t.delta < 0.0);
-        (
-            SelectionKind::Edge,
-            vec![
-                RailAction {
-                    key: "fillet",
-                    label: "Fillet",
-                    shortcut: "F",
-                    command: "ui.task",
-                    params: fillet_params.clone(),
-                    active: fillet_active,
-                    enabled: wb.control_available("ui.task", Some(&fillet_params)),
-                },
-                RailAction {
-                    key: "chamfer",
-                    label: "Chamfer",
-                    shortcut: "C",
-                    command: "ui.begin_chamfer",
-                    params: chamfer_params.clone(),
-                    active: chamfer_active,
-                    enabled: wb.control_available("ui.begin_chamfer", Some(&chamfer_params)),
-                },
-                RailAction {
-                    key: "variable_fillet",
-                    label: "Var Fillet",
-                    shortcut: "V",
-                    command: "ui.task",
-                    params: var_fillet_params.clone(),
-                    active: active_task_cmd == Some("doc.fillet_variable"),
-                    enabled: edges.len() == 1
-                        && wb.control_available("ui.task", Some(&var_fillet_params)),
-                },
-                RailAction {
-                    key: "measure",
-                    label: "Measure",
-                    shortcut: "M",
-                    command: "ui.toggle_measure",
-                    params: json!({}),
-                    active: measure_active,
-                    enabled: wb.control_available("ui.toggle_measure", None),
-                },
-                RailAction {
-                    key: "ask_agent",
-                    label: "Agent",
-                    shortcut: agent_shortcut(),
-                    command: "system.press",
-                    params: json!({"name": "focus:rail:ask_agent"}),
-                    active: agent_active,
-                    enabled: true,
-                },
-            ],
-        )
-    } else if all_bodies {
-        let move_params = json!({"mode": "move"});
-        let fillet_params = json!({"command": "doc.fillet", "params": {"id": id}});
-        let shell_params = json!({"command": "doc.shell", "params": {"id": id}});
-        (
-            SelectionKind::Body,
-            vec![
-                RailAction {
-                    key: "move",
-                    label: "Move",
-                    shortcut: "G",
-                    command: "ui.gizmo_mode",
-                    params: move_params.clone(),
-                    active: wb.gizmo().mode == crate::manipulator::GizmoMode::Move,
-                    enabled: wb.control_available("ui.gizmo_mode", Some(&move_params)),
-                },
-                RailAction {
-                    key: "fillet",
-                    label: "Fillet",
-                    shortcut: "F",
-                    command: "ui.task",
-                    params: fillet_params.clone(),
-                    active: active_task_cmd == Some("doc.fillet"),
-                    enabled: wb.control_available("ui.task", Some(&fillet_params)),
-                },
-                RailAction {
-                    key: "shell",
-                    label: "Shell",
-                    shortcut: "H",
-                    command: "ui.task",
-                    params: shell_params.clone(),
-                    active: active_task_cmd == Some("doc.shell"),
-                    enabled: wb.control_available("ui.task", Some(&shell_params)),
-                },
-                RailAction {
-                    key: "measure",
-                    label: "Measure",
-                    shortcut: "M",
-                    command: "ui.toggle_measure",
-                    params: json!({}),
-                    active: measure_active,
-                    enabled: wb.control_available("ui.toggle_measure", None),
-                },
-                RailAction {
-                    key: "ask_agent",
-                    label: "Agent",
-                    shortcut: agent_shortcut(),
-                    command: "system.press",
-                    params: json!({"name": "focus:rail:ask_agent"}),
-                    active: agent_active,
-                    enabled: true,
-                },
-            ],
-        )
+            return None;
+        }
+    } else if let [id] = ids.as_slice() {
+        let feature = session.document_feature(id)?;
+        feature.body.as_ref()?;
+        if all_faces {
+            let selected_faces = session.selected_body_faces(id);
+            if selected_faces.is_empty() {
+                return None;
+            }
+            let planar_single = picks.len() == 1
+                && session
+                    .selected_planar_face_target()
+                    .ok()
+                    .flatten()
+                    .is_some();
+            let push_params = json!({"id": id, "faces": selected_faces});
+            let push_active = active_typed_cmd == Some("ui.begin_push_pull")
+                || direct_gizmo::active_target(wb)
+                    .is_some_and(|t| matches!(t.kind, DirectKind::FacePushPull { .. }));
+            (
+                SelectionKind::Face,
+                vec![
+                    RailAction {
+                        key: "extrude",
+                        label: "Extrude",
+                        shortcut: "E",
+                        command: "ui.begin_push_pull",
+                        params: push_params.clone(),
+                        active: push_active,
+                        enabled: wb.control_available("ui.begin_push_pull", Some(&push_params)),
+                    },
+                    RailAction {
+                        key: "offset",
+                        label: "Offset",
+                        shortcut: "O",
+                        command: "ui.begin_push_pull",
+                        params: push_params.clone(),
+                        active: active_typed_cmd == Some("ui.begin_push_pull"),
+                        enabled: wb.control_available("ui.begin_push_pull", Some(&push_params)),
+                    },
+                    RailAction {
+                        key: "sketch",
+                        label: "Sketch",
+                        shortcut: "S",
+                        command: "sketch.begin",
+                        params: json!({"on_face": true}),
+                        active: wb.sketch_open(),
+                        enabled: planar_single
+                            && wb
+                                .control_available("sketch.begin", Some(&json!({"on_face": true}))),
+                    },
+                    RailAction {
+                        key: "measure",
+                        label: "Measure",
+                        shortcut: "M",
+                        command: "ui.toggle_measure",
+                        params: json!({}),
+                        active: measure_active,
+                        enabled: wb.control_available("ui.toggle_measure", None),
+                    },
+                    RailAction {
+                        key: "ask_agent",
+                        label: "Agent",
+                        shortcut: agent_shortcut(),
+                        command: "system.press",
+                        params: json!({"name": "focus:rail:ask_agent"}),
+                        active: agent_active,
+                        enabled: true,
+                    },
+                ],
+            )
+        } else if all_edges {
+            let edges = session.selected_body_edges(id);
+            if edges.is_empty() {
+                return None;
+            }
+            let body = feature.body.as_ref()?;
+            let edge_ids: Vec<u64> = edges
+                .iter()
+                .filter_map(|&idx| body.edges.get(idx).map(|e| e.id.value()))
+                .collect();
+            let fillet_params = if let Some(v) = session
+                .selected_vertical_edges(id)
+                .filter(|v| v.len() == edges.len())
+            {
+                json!({"command": "doc.fillet", "params": {"id": id, "edges": v}})
+            } else {
+                json!({"command": "doc.fillet", "params": {"id": id, "edge_ids": edge_ids}})
+            };
+            let chamfer_params = json!({"id": id, "edges": edges});
+            let var_fillet_params =
+                json!({"command": "doc.fillet_variable", "params": {"id": id, "edges": edges}});
+            let edge_drag = direct_gizmo::active_target(wb)
+                .filter(|t| matches!(t.kind, DirectKind::EdgeBlend { .. }));
+            let fillet_active = active_task_cmd == Some("doc.fillet")
+                || edge_drag.as_ref().is_some_and(|t| t.delta >= 0.0);
+            let chamfer_active = active_typed_cmd == Some("ui.begin_chamfer")
+                || edge_drag.as_ref().is_some_and(|t| t.delta < 0.0);
+            (
+                SelectionKind::Edge,
+                vec![
+                    RailAction {
+                        key: "fillet",
+                        label: "Fillet",
+                        shortcut: "F",
+                        command: "ui.task",
+                        params: fillet_params.clone(),
+                        active: fillet_active,
+                        enabled: wb.control_available("ui.task", Some(&fillet_params)),
+                    },
+                    RailAction {
+                        key: "chamfer",
+                        label: "Chamfer",
+                        shortcut: "C",
+                        command: "ui.begin_chamfer",
+                        params: chamfer_params.clone(),
+                        active: chamfer_active,
+                        enabled: wb.control_available("ui.begin_chamfer", Some(&chamfer_params)),
+                    },
+                    RailAction {
+                        key: "variable_fillet",
+                        label: "Var Fillet",
+                        shortcut: "V",
+                        command: "ui.task",
+                        params: var_fillet_params.clone(),
+                        active: active_task_cmd == Some("doc.fillet_variable"),
+                        enabled: edges.len() == 1
+                            && wb.control_available("ui.task", Some(&var_fillet_params)),
+                    },
+                    RailAction {
+                        key: "measure",
+                        label: "Measure",
+                        shortcut: "M",
+                        command: "ui.toggle_measure",
+                        params: json!({}),
+                        active: measure_active,
+                        enabled: wb.control_available("ui.toggle_measure", None),
+                    },
+                    RailAction {
+                        key: "ask_agent",
+                        label: "Agent",
+                        shortcut: agent_shortcut(),
+                        command: "system.press",
+                        params: json!({"name": "focus:rail:ask_agent"}),
+                        active: agent_active,
+                        enabled: true,
+                    },
+                ],
+            )
+        } else if all_bodies {
+            let move_params = json!({"mode": "move"});
+            let fillet_params = json!({"command": "doc.fillet", "params": {"id": id}});
+            let shell_params = json!({"command": "doc.shell", "params": {"id": id}});
+            (
+                SelectionKind::Body,
+                vec![
+                    RailAction {
+                        key: "move",
+                        label: "Move",
+                        shortcut: "G",
+                        command: "ui.gizmo_mode",
+                        params: move_params.clone(),
+                        active: wb.gizmo().mode == crate::manipulator::GizmoMode::Move,
+                        enabled: wb.control_available("ui.gizmo_mode", Some(&move_params)),
+                    },
+                    RailAction {
+                        key: "fillet",
+                        label: "Fillet",
+                        shortcut: "F",
+                        command: "ui.task",
+                        params: fillet_params.clone(),
+                        active: active_task_cmd == Some("doc.fillet"),
+                        enabled: wb.control_available("ui.task", Some(&fillet_params)),
+                    },
+                    RailAction {
+                        key: "shell",
+                        label: "Shell",
+                        shortcut: "H",
+                        command: "ui.task",
+                        params: shell_params.clone(),
+                        active: active_task_cmd == Some("doc.shell"),
+                        enabled: wb.control_available("ui.task", Some(&shell_params)),
+                    },
+                    RailAction {
+                        key: "measure",
+                        label: "Measure",
+                        shortcut: "M",
+                        command: "ui.toggle_measure",
+                        params: json!({}),
+                        active: measure_active,
+                        enabled: wb.control_available("ui.toggle_measure", None),
+                    },
+                    RailAction {
+                        key: "ask_agent",
+                        label: "Agent",
+                        shortcut: agent_shortcut(),
+                        command: "system.press",
+                        params: json!({"name": "focus:rail:ask_agent"}),
+                        active: agent_active,
+                        enabled: true,
+                    },
+                ],
+            )
+        } else {
+            return None;
+        }
     } else {
         return None;
     };
@@ -540,6 +707,25 @@ pub(in crate::shell_nsh) fn live_measurement_summary(wb: &Workbench) -> Option<L
                 });
             }
         }
+        if ids.len() >= 2 {
+            let count = ids.len();
+            let total_vol: f64 = ids
+                .iter()
+                .filter_map(|id| session.document_feature(id).and_then(|f| f.volume()))
+                .sum();
+            let metrics = if total_vol > 0.0 {
+                Some(format!("{total_vol:.2} {unit}³"))
+            } else if !report.formatted.is_empty() && !report.formatted.starts_with("Select ") {
+                Some(format_two_decimals(&report.formatted))
+            } else {
+                None
+            };
+            return Some(LiveMeasurement {
+                primary: format!("{count} bodies"),
+                metrics,
+                hint: Some("U Union · X Subtract".to_owned()),
+            });
+        }
         if !report.formatted.is_empty() {
             return Some(LiveMeasurement {
                 primary: short_body_display_name(&report.primary_label, ""),
@@ -594,6 +780,8 @@ pub(super) fn rail(w: Window) -> View {
                 SelectionKind::Face => "Face",
                 SelectionKind::Edge => "Edge",
                 SelectionKind::Body => "Body",
+                SelectionKind::MultiBody => "Bodies",
+                SelectionKind::MultiPick => "Selection",
             };
             let mut list = view()
                 .flex()
@@ -642,7 +830,7 @@ fn rail_button(w: Window, action: RailAction) -> View {
         })
         .disabled_fn(move || !enabled),
     );
-    let item = view()
+    let mut item = view()
         .flex()
         .flex_row()
         .items_center()
@@ -695,13 +883,15 @@ fn rail_button(w: Window, action: RailAction) -> View {
                         crate::theme::nsh::dim()
                     }
                 }),
-        )
-        .child(
+        );
+    if !action.shortcut.is_empty() {
+        item = item.child(
             text(action.shortcut)
                 .font_family("monospace")
                 .text_size(px(t.text_micro))
                 .text_color(crate::theme::nsh::muted_foreground),
         );
+    }
     named(
         w,
         name,
