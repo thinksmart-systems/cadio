@@ -10,7 +10,7 @@
 use std::fmt::{self, Write as _};
 use std::path::Path;
 
-use cadio_model::{Toolpath, ToolpathMove, Unit};
+use cadio_model::{CamOperation, CamWorkPlane, Toolpath, ToolpathMove, Unit};
 
 /// Output measurement unit mode for RS-274 G-code (`G21` millimetres or `G20` inches).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,6 +68,12 @@ impl GcodeUnits {
 /// Maximum decimal digits emitted for linear RS-274 coordinates.
 pub const MAX_COORD_DECIMALS: usize = 6;
 
+/// Baseline decimal digits emitted for rotary (`A`/`B`/`C`) and `G68.2` (`I`/`J`/`K`) angles.
+pub const BASE_ANGLE_DECIMALS: usize = 3;
+
+/// Maximum decimal digits emitted for rotary (`A`/`B`/`C`) and `G68.2` (`I`/`J`/`K`) angles.
+pub const MAX_ANGLE_DECIMALS: usize = 6;
+
 /// Compute the deterministic decimal precision required so coordinate rounding in `units` stays
 /// strictly within `0.25 * min(gouge_tolerance_mm)` (at least 3 decimals for `G21` mm and 4 for
 /// `G20` inches, up to [`MAX_COORD_DECIMALS`]).
@@ -92,9 +98,99 @@ pub fn coord_decimals(toolpaths: &[&Toolpath], units: GcodeUnits) -> usize {
     MAX_COORD_DECIMALS
 }
 
-/// Return a copy of `toolpath` whose spatial coordinates match the exact decimal rounding emitted
-/// in `units` at `decimals` places, converted back into millimetres for post-quantization checks.
-pub fn quantize_toolpath(toolpath: &Toolpath, units: GcodeUnits, decimals: usize) -> Toolpath {
+/// Compute the deterministic angular decimal precision required so worst-case `G68.2` (`I`/`J`/`K`)
+/// and rotary (`A`/`B`/`C`) rounding over the indexed machining extent stays strictly within
+/// `0.25 * min(gouge_tolerance_mm)` (at least [`BASE_ANGLE_DECIMALS`] up to [`MAX_ANGLE_DECIMALS`]).
+pub fn angle_decimals(toolpaths: &[&Toolpath]) -> usize {
+    let norm3 = |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+    let mut max_lever_mm = 0.0_f64;
+    let mut min_tol_mm = f64::INFINITY;
+
+    for tp in toolpaths {
+        let is_indexed = matches!(tp.operation, CamOperation::Indexed5Axis { .. })
+            || tp
+                .moves
+                .iter()
+                .any(|mv| matches!(mv, ToolpathMove::IndexWorkPlane { .. }));
+        if !is_indexed {
+            continue;
+        }
+        if tp.gouge_tolerance_mm.is_finite() && tp.gouge_tolerance_mm > 0.0 {
+            min_tol_mm = min_tol_mm.min(tp.gouge_tolerance_mm);
+        }
+        let tool_r = tp.tool.radius_mm();
+        let flute = tp.tool.flute_length_mm;
+        let mut prev: Option<[f64; 3]> = None;
+        for mv in &tp.moves {
+            match *mv {
+                ToolpathMove::IndexWorkPlane { origin, .. } => {
+                    max_lever_mm = max_lever_mm.max(norm3(origin));
+                    prev = None;
+                }
+                ToolpathMove::Rapid { to } | ToolpathMove::Linear { to, .. } => {
+                    max_lever_mm = max_lever_mm
+                        .max(norm3(to) + tool_r)
+                        .max(norm3([to[0], to[1], to[2] + flute]) + tool_r);
+                    prev = Some(to);
+                }
+                ToolpathMove::Arc {
+                    to,
+                    center_offset_ij,
+                    ..
+                } => {
+                    let start = prev.unwrap_or(to);
+                    let cx = start[0] + center_offset_ij[0];
+                    let cy = start[1] + center_offset_ij[1];
+                    let arc_r = center_offset_ij[0].hypot(center_offset_ij[1]);
+                    let xy_max = cx.hypot(cy) + arc_r + tool_r;
+                    let z_max = start[2]
+                        .abs()
+                        .max(to[2].abs())
+                        .max((start[2] + flute).abs())
+                        .max((to[2] + flute).abs());
+                    max_lever_mm = max_lever_mm.max(xy_max.hypot(z_max));
+                    prev = Some(to);
+                }
+                ToolpathMove::Drill {
+                    xy,
+                    z_bottom,
+                    r_plane,
+                    ..
+                } => {
+                    let z_max = z_bottom.abs().max(r_plane.abs());
+                    max_lever_mm = max_lever_mm.max(xy[0].hypot(xy[1]).hypot(z_max) + tool_r);
+                    prev = Some([xy[0], xy[1], r_plane]);
+                }
+            }
+        }
+    }
+
+    if !min_tol_mm.is_finite() || max_lever_mm <= 0.0 {
+        return BASE_ANGLE_DECIMALS;
+    }
+    let max_disp_mm = min_tol_mm * 0.25;
+    // Exact tight SO(3) worst-case rotation norm for ZXZ Euler rounding |dI|, |dJ|, |dK| <= delta:
+    // sqrt((2*delta)^2 + delta^2) = sqrt(5) * delta.
+    let euler_worst_factor = 5.0_f64.sqrt();
+    for d in BASE_ANGLE_DECIMALS..=MAX_ANGLE_DECIMALS {
+        let half_step_rad = (0.5 * 10_f64.powi(-(d as i32))).to_radians();
+        if max_lever_mm * euler_worst_factor * half_step_rad <= max_disp_mm {
+            return d;
+        }
+    }
+    MAX_ANGLE_DECIMALS
+}
+
+/// Return a copy of `toolpath` whose spatial coordinates, `G68.2` work-plane origins & Euler angles,
+/// and `G00 A/B/C` rotary angles match the exact decimal rounding emitted in `units` at
+/// `(decimals, angle_decimals)` places, converted back into millimetres and degrees for
+/// post-quantization B-Rep verification.
+pub fn quantize_toolpath(
+    toolpath: &Toolpath,
+    units: GcodeUnits,
+    decimals: usize,
+    angle_decimals: usize,
+) -> Toolpath {
     let scale = units.scale_from_mm();
     let factor = 10_f64.powi(decimals as i32);
     let q_mm = |mm: f64| -> f64 {
@@ -106,8 +202,18 @@ pub fn quantize_toolpath(toolpath: &Toolpath, units: GcodeUnits, decimals: usize
         };
         ((clean * factor).round() / factor) / scale
     };
+    let ang_factor = 10_f64.powi(angle_decimals as i32);
+    let q_deg = |deg: f64| -> f64 {
+        let clean = if deg.abs() < 0.5 / ang_factor {
+            0.0
+        } else {
+            deg
+        };
+        (clean * ang_factor).round() / ang_factor
+    };
 
     let mut out = toolpath.clone();
+    let mut first_indexed: Option<([f64; 3], [f64; 3])> = None;
     for mv in &mut out.moves {
         match mv {
             ToolpathMove::Rapid { to } | ToolpathMove::Linear { to, .. } => {
@@ -135,12 +241,43 @@ pub fn quantize_toolpath(toolpath: &Toolpath, units: GcodeUnits, decimals: usize
                     *p = q_mm(*p);
                 }
             }
-            ToolpathMove::IndexWorkPlane { origin, .. } => {
+            ToolpathMove::IndexWorkPlane {
+                rotary,
+                origin,
+                euler_deg,
+            } => {
                 *origin = [q_mm(origin[0]), q_mm(origin[1]), q_mm(origin[2])];
+                *euler_deg = [
+                    q_deg(euler_deg[0]),
+                    q_deg(euler_deg[1]),
+                    q_deg(euler_deg[2]),
+                ];
+                rotary.a_deg = rotary.a_deg.map(q_deg);
+                rotary.b_deg = rotary.b_deg.map(q_deg);
+                rotary.c_deg = rotary.c_deg.map(q_deg);
+                if first_indexed.is_none() {
+                    first_indexed = Some((*origin, *euler_deg));
+                }
             }
         }
     }
+
+    if let (CamOperation::Indexed5Axis { work_plane, .. }, Some((origin, euler_deg))) =
+        (&mut out.operation, first_indexed)
+    {
+        *work_plane = work_plane_from_zxz_euler(origin, euler_deg);
+    }
+
     out
+}
+
+fn work_plane_from_zxz_euler(origin: [f64; 3], euler_deg: [f64; 3]) -> CamWorkPlane {
+    let (si, ci) = euler_deg[0].to_radians().sin_cos();
+    let (sj, cj) = euler_deg[1].to_radians().sin_cos();
+    let (sk, ck) = euler_deg[2].to_radians().sin_cos();
+    let x_axis = [ci * ck - si * cj * sk, si * ck + ci * cj * sk, sj * sk];
+    let normal = [si * sj, -ci * sj, cj];
+    CamWorkPlane::new(origin, normal, x_axis)
 }
 
 /// Configuration for ISO 6983 RS-274 NC program output.
@@ -249,6 +386,7 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
 
     let scale = options.units.scale_from_mm();
     let decimals = coord_decimals(toolpaths, options.units);
+    let ang_decimals = angle_decimals(toolpaths);
     let feed_decimals = options.units.feed_decimals();
     let mut out = String::with_capacity(4096);
     let _ = writeln!(out, "%");
@@ -359,13 +497,13 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                     }
                     let mut rot_line = String::from("G00");
                     if let Some(a) = rotary.a_deg {
-                        let _ = write!(rot_line, " A{}", fmt_coord(a, 3));
+                        let _ = write!(rot_line, " A{}", fmt_coord(a, ang_decimals));
                     }
                     if let Some(b) = rotary.b_deg {
-                        let _ = write!(rot_line, " B{}", fmt_coord(b, 3));
+                        let _ = write!(rot_line, " B{}", fmt_coord(b, ang_decimals));
                     }
                     if let Some(c) = rotary.c_deg {
-                        let _ = write!(rot_line, " C{}", fmt_coord(c, 3));
+                        let _ = write!(rot_line, " C{}", fmt_coord(c, ang_decimals));
                     }
                     let _ = writeln!(out, "{rot_line}");
                     let _ = writeln!(
@@ -374,9 +512,9 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                         fmt_coord(origin[0] * scale, decimals),
                         fmt_coord(origin[1] * scale, decimals),
                         fmt_coord(origin[2] * scale, decimals),
-                        fmt_coord(euler_deg[0], 3),
-                        fmt_coord(euler_deg[1], 3),
-                        fmt_coord(euler_deg[2], 3),
+                        fmt_coord(euler_deg[0], ang_decimals),
+                        fmt_coord(euler_deg[1], ang_decimals),
+                        fmt_coord(euler_deg[2], ang_decimals),
                     );
                     let _ = writeln!(out, "G53.1");
                     tilted_plane_active = true;

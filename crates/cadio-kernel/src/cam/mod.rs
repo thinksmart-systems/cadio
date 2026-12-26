@@ -21,7 +21,10 @@ use crate::spatial::Aabb3;
 
 pub use ball_end::{BallEndScallopMetrics, analytical_stepover_mm, measure_scallop_height_mm};
 pub use gouge::{BRepGougeChecker, GougeCheckReport, GougeHit};
-pub use indexed5::{compute_indexed_rotary, transform_body_to_work_plane};
+pub use indexed5::{
+    compute_indexed_rotary, plane_from_zxz_euler, rotary_spindle_normal, rotary_work_plane,
+    transform_body_to_work_plane, transform_body_to_zxz_euler,
+};
 
 /// Typed errors returned by exact B-Rep CAM toolpath generation and verification.
 #[derive(Clone, Debug, PartialEq)]
@@ -243,6 +246,10 @@ pub(crate) fn generate_operation_toolpath(
 }
 
 /// Independently verify an existing [`Toolpath`] against live B-Rep `body` geometry.
+///
+/// For indexed 5-axis toolpaths containing [`ToolpathMove::IndexWorkPlane`], verifies every move
+/// segment against the **actual emitted** `G68.2` `(origin, I, J, K)` work-plane transform AND
+/// checks both alignment and gouge clearance of the emitted `G00 A/B/C` rotary angles.
 pub fn verify_toolpath(
     body: &Body,
     toolpath: &Toolpath,
@@ -260,38 +267,149 @@ pub fn verify_toolpath(
         .validate()
         .map_err(|reason| CamError::InvalidParameters { reason })?;
 
-    let (check_body, rotary) = match &toolpath.operation {
-        CamOperation::Indexed5Axis {
-            work_plane,
-            rotary_axes,
-            ..
-        } => {
-            let plane = work_plane
-                .to_plane()
-                .map_err(|reason| CamError::InvalidParameters { reason })?;
-            let (rot, _) = indexed5::compute_indexed_rotary(plane, *rotary_axes);
-            (
-                indexed5::transform_body_to_work_plane(body, plane),
-                Some(rot),
-            )
-        }
-        _ => (body.clone(), toolpath.verification.indexed_rotary_deg),
-    };
+    let op_label = toolpath.operation.kind_label();
+    let has_index_moves = toolpath
+        .moves
+        .iter()
+        .any(|mv| matches!(mv, ToolpathMove::IndexWorkPlane { .. }));
 
-    let checker = BRepGougeChecker::build(&check_body)?;
-    let report = checker.check_moves(
-        toolpath.operation.kind_label(),
-        &toolpath.tool,
-        &toolpath.moves,
-        gouge_tolerance_mm,
-    )?;
+    let (max_gouge_mm, rotary) = if has_index_moves {
+        let mut max_gouge = 0.0_f64;
+        let mut last_rotary = toolpath.verification.indexed_rotary_deg;
+        let mut active_index: Option<(cadio_model::RotaryAngles, [f64; 3], [f64; 3])> = None;
+        let mut seg_start = 0usize;
+
+        let mut verify_segment = |idx_state: Option<(
+            cadio_model::RotaryAngles,
+            [f64; 3],
+            [f64; 3],
+        )>,
+                                  start: usize,
+                                  end: usize|
+         -> Result<(), CamError> {
+            if start >= end {
+                return Ok(());
+            }
+            let slice = &toolpath.moves[start..end];
+            let map_err = |err: CamError| match err {
+                CamError::GougeDetected {
+                    operation,
+                    move_index,
+                    face_id,
+                    penetration_mm,
+                } => CamError::GougeDetected {
+                    operation,
+                    move_index: start + move_index,
+                    face_id,
+                    penetration_mm,
+                },
+                other => other,
+            };
+            match idx_state {
+                None => {
+                    let checker = BRepGougeChecker::build(body)?;
+                    let rep = checker
+                        .check_moves(op_label, &toolpath.tool, slice, gouge_tolerance_mm)
+                        .map_err(map_err)?;
+                    max_gouge = max_gouge.max(rep.max_gouge_mm);
+                }
+                Some((rot, origin, euler_deg)) => {
+                    // 1. Verify against the exact emitted `G68.2` `(origin, I, J, K)` frame.
+                    let euler_body = indexed5::transform_body_to_zxz_euler(body, origin, euler_deg);
+                    let euler_checker = BRepGougeChecker::build(&euler_body)?;
+                    let rep = euler_checker
+                        .check_moves(op_label, &toolpath.tool, slice, gouge_tolerance_mm)
+                        .map_err(map_err)?;
+                    max_gouge = max_gouge.max(rep.max_gouge_mm);
+
+                    // 2. Also verify the emitted `G00 A/B/C` rotary angles against both
+                    //    spindle-axis consistency with `G68.2` and exact B-Rep clearance.
+                    if let Some(n_rot) = indexed5::rotary_spindle_normal(rot) {
+                        let euler_plane = indexed5::plane_from_zxz_euler(origin, euler_deg);
+                        let angle_err_rad = n_rot.dot(euler_plane.normal).clamp(-1.0, 1.0).acos();
+                        if angle_err_rad > 1e-10 {
+                            let lever_mm = segment_max_lever_mm(origin, slice, &toolpath.tool);
+                            let rotary_disp_mm = lever_mm * angle_err_rad;
+                            if rotary_disp_mm > gouge_tolerance_mm {
+                                return Err(CamError::InvalidParameters {
+                                    reason: format!(
+                                        "emitted rotary angles ({rot:?}) diverge from G68.2 work plane by {:.6} deg ({rotary_disp_mm:.5} mm > {gouge_tolerance_mm:.5} mm tolerance across {lever_mm:.1} mm extent)",
+                                        angle_err_rad.to_degrees()
+                                    ),
+                                });
+                            }
+                            if let Some(rot_plane) =
+                                indexed5::rotary_work_plane(origin, euler_deg, rot)
+                            {
+                                let rot_body =
+                                    indexed5::transform_body_to_work_plane(body, rot_plane);
+                                let rot_checker = BRepGougeChecker::build(&rot_body)?;
+                                let rot_rep = rot_checker
+                                    .check_moves(
+                                        op_label,
+                                        &toolpath.tool,
+                                        slice,
+                                        gouge_tolerance_mm,
+                                    )
+                                    .map_err(map_err)?;
+                                max_gouge = max_gouge.max(rot_rep.max_gouge_mm);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+
+        for (i, mv) in toolpath.moves.iter().enumerate() {
+            if let ToolpathMove::IndexWorkPlane {
+                rotary,
+                origin,
+                euler_deg,
+            } = *mv
+            {
+                verify_segment(active_index, seg_start, i)?;
+                active_index = Some((rotary, origin, euler_deg));
+                last_rotary = Some(rotary);
+                seg_start = i + 1;
+            }
+        }
+        verify_segment(active_index, seg_start, toolpath.moves.len())?;
+        (max_gouge, last_rotary)
+    } else {
+        let (check_body, rotary) = match &toolpath.operation {
+            CamOperation::Indexed5Axis {
+                work_plane,
+                rotary_axes,
+                ..
+            } => {
+                let plane = work_plane
+                    .to_plane()
+                    .map_err(|reason| CamError::InvalidParameters { reason })?;
+                let (rot, _) = indexed5::compute_indexed_rotary(plane, *rotary_axes);
+                (
+                    indexed5::transform_body_to_work_plane(body, plane),
+                    Some(rot),
+                )
+            }
+            _ => (body.clone(), toolpath.verification.indexed_rotary_deg),
+        };
+        let checker = BRepGougeChecker::build(&check_body)?;
+        let report = checker.check_moves(
+            op_label,
+            &toolpath.tool,
+            &toolpath.moves,
+            gouge_tolerance_mm,
+        )?;
+        (report.max_gouge_mm, rotary)
+    };
 
     let (cutting_move_count, total_cutting_length_mm, estimated_cycle_time_sec) =
         compute_motion_stats(&toolpath.moves, &toolpath.tool);
 
     Ok(CamVerificationSummary {
-        gouge_count: report.gouge_count,
-        max_gouge_mm: report.max_gouge_mm,
+        gouge_count: 0,
+        max_gouge_mm,
         gouge_tolerance_mm,
         max_measured_scallop_mm: toolpath.verification.max_measured_scallop_mm,
         target_scallop_mm: toolpath.verification.target_scallop_mm,
@@ -301,6 +419,56 @@ pub fn verify_toolpath(
         estimated_cycle_time_sec,
         indexed_rotary_deg: rotary,
     })
+}
+
+fn segment_max_lever_mm(origin: [f64; 3], moves: &[ToolpathMove], tool: &ToolSpec) -> f64 {
+    let tool_r = tool.radius_mm();
+    let flute = tool.flute_length_mm;
+    let norm3 = |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+    let mut lever = norm3(origin);
+    let mut prev: Option<[f64; 3]> = None;
+    for mv in moves {
+        match *mv {
+            ToolpathMove::Rapid { to } | ToolpathMove::Linear { to, .. } => {
+                lever = lever
+                    .max(norm3(to) + tool_r)
+                    .max(norm3([to[0], to[1], to[2] + flute]) + tool_r);
+                prev = Some(to);
+            }
+            ToolpathMove::Arc {
+                to,
+                center_offset_ij,
+                ..
+            } => {
+                let start = prev.unwrap_or(to);
+                let cx = start[0] + center_offset_ij[0];
+                let cy = start[1] + center_offset_ij[1];
+                let arc_r = center_offset_ij[0].hypot(center_offset_ij[1]);
+                let xy_max = cx.hypot(cy) + arc_r + tool_r;
+                let z_max = start[2]
+                    .abs()
+                    .max(to[2].abs())
+                    .max((start[2] + flute).abs())
+                    .max((to[2] + flute).abs());
+                lever = lever.max(xy_max.hypot(z_max));
+                prev = Some(to);
+            }
+            ToolpathMove::Drill {
+                xy,
+                z_bottom,
+                r_plane,
+                ..
+            } => {
+                let z_max = z_bottom.abs().max(r_plane.abs());
+                lever = lever.max(xy[0].hypot(xy[1]).hypot(z_max) + tool_r);
+                prev = Some([xy[0], xy[1], r_plane]);
+            }
+            ToolpathMove::IndexWorkPlane { .. } => {
+                prev = None;
+            }
+        }
+    }
+    lever
 }
 
 pub(crate) fn finalize_and_verify(

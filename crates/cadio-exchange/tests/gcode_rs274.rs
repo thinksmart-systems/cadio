@@ -2,7 +2,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use cadio_exchange::gcode::{GcodeError, GcodeOptions, GcodeUnits, rs274_text};
+use cadio_exchange::gcode::{
+    GcodeError, GcodeOptions, GcodeUnits, angle_decimals, quantize_toolpath, rs274_text,
+};
 use cadio_model::{
     CamOperation, CamUnit, CamVerificationSummary, CamWorkPlane, Plane, Point3, RotaryAngles,
     RotaryConvention, ToolSpec, Toolpath, ToolpathMove, Vector3,
@@ -315,4 +317,92 @@ fn rs274_inch_and_tight_tolerance_formatting_preserves_gouge_tolerance() {
         tight_text.contains("Z20.0004"),
         "tight G21 tolerance must preserve 4th decimal:\n{tight_text}"
     );
+}
+
+#[test]
+fn rs274_indexed_angle_precision_scales_with_machining_extent_and_quantizes_work_plane() {
+    let flat = ToolSpec::flat_end_mill(1, 6.0, 20.0, 12_000.0, 800.0, 250.0);
+    let tilt_rad = (-0.00049_f64).to_radians();
+    let (s, c) = tilt_rad.sin_cos();
+
+    // 1,000 mm machining extent with a 0.00049 deg tilt (`0.00855 mm` displacement if rounded to 0).
+    let large_indexed = sample_toolpath(
+        "idx_large",
+        vec![
+            ToolpathMove::IndexWorkPlane {
+                rotary: RotaryAngles {
+                    a_deg: Some(0.0),
+                    b_deg: Some(-0.00049),
+                    c_deg: None,
+                },
+                origin: [0.0, 0.0, 0.0],
+                euler_deg: [-90.0, 0.00049, 90.0],
+            },
+            ToolpathMove::Rapid {
+                to: [980.0, 0.0, 20.0],
+            },
+            ToolpathMove::Linear {
+                to: [1_020.0, 0.0, 9.992],
+                feed_mm_min: 800.0,
+            },
+        ],
+        CamOperation::Indexed5Axis {
+            work_plane: CamWorkPlane::new([0.0, 0.0, 0.0], [s, 0.0, c], [c, 0.0, -s]),
+            rotary_axes: RotaryConvention::Ab,
+            sub_operation: Box::new(CamOperation::Facing {
+                stock_z_top_mm: 10.992,
+                target_z_mm: 9.992,
+                stepover_mm: 4.0,
+                axial_depth_mm: 1.0,
+            }),
+        },
+        flat,
+    );
+
+    let ang_dec = angle_decimals(&[&large_indexed]);
+    assert!(
+        ang_dec >= 5,
+        "1,000 mm extent at 0.005 mm tolerance must require >= 5 angular decimals (got {ang_dec})"
+    );
+
+    let text = rs274_text(&[&large_indexed], GcodeOptions::default()).expect("large indexed gcode");
+    assert!(
+        text.contains("G00 A0.00000 B-0.00049\n"),
+        "G00 rotary block must preserve 0.00049 deg precision:\n{text}"
+    );
+    assert!(
+        text.contains("G68.2 X0.000 Y0.000 Z0.000 I-90.00000 J0.00049 K90.00000\n"),
+        "G68.2 block must preserve 0.00049 deg Euler precision:\n{text}"
+    );
+
+    // `quantize_toolpath` rounds BOTH `IndexWorkPlane` (rotary + Euler) AND `operation.work_plane`.
+    let q_exact = quantize_toolpath(&large_indexed, GcodeUnits::Millimetres, 3, ang_dec);
+    if let ToolpathMove::IndexWorkPlane {
+        rotary, euler_deg, ..
+    } = q_exact.moves[0]
+    {
+        assert!((rotary.b_deg.unwrap() - (-0.00049)).abs() <= 1e-12);
+        assert!((euler_deg[1] - 0.00049).abs() <= 1e-12);
+    } else {
+        panic!("expected IndexWorkPlane move");
+    }
+
+    let q_coarse = quantize_toolpath(&large_indexed, GcodeUnits::Millimetres, 3, 3);
+    if let ToolpathMove::IndexWorkPlane {
+        rotary, euler_deg, ..
+    } = q_coarse.moves[0]
+    {
+        assert_eq!(rotary.b_deg, Some(0.0));
+        assert_eq!(euler_deg[1], 0.0);
+    } else {
+        panic!("expected IndexWorkPlane move");
+    }
+    if let CamOperation::Indexed5Axis { work_plane, .. } = &q_coarse.operation {
+        assert!(
+            work_plane.normal[0].abs() <= 1e-12 && (work_plane.normal[2] - 1.0).abs() <= 1e-12,
+            "coarse 3-decimal quantization must update operation.work_plane to un-tilted +Z"
+        );
+    } else {
+        panic!("expected Indexed5Axis operation");
+    }
 }

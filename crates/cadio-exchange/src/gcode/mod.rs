@@ -6,6 +6,6 @@
 pub mod rs274;
 
 pub use rs274::{
-    GcodeError, GcodeOptions, GcodeUnits, MAX_COORD_DECIMALS, coord_decimals, quantize_toolpath,
-    rs274_text, write_rs274,
+    BASE_ANGLE_DECIMALS, GcodeError, GcodeOptions, GcodeUnits, MAX_ANGLE_DECIMALS,
+    MAX_COORD_DECIMALS, angle_decimals, coord_decimals, quantize_toolpath, rs274_text, write_rs274,
 };

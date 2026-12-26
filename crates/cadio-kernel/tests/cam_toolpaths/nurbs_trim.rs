@@ -582,3 +582,187 @@ fn ball_end_3axis_respects_nurbs_outer_and_internal_hole_trims() {
         "flat passes straddling the off-midpoint R=1.0 mm hole must split and retract to clear_z"
     );
 }
+
+#[test]
+fn convex_large_radius_cylinder_ball_end_and_flat_gouge_caught_despite_chord_sagitta() {
+    use cadio_kernel::cam::{BRepGougeChecker, CamError};
+    use cadio_model::Axis;
+
+    let tol = Tolerance::default();
+    // Horizontal cylinder of radius R = 1,000 mm along world X (`x in [-25, +25]`).
+    // Rotate by half of a 512-segment chord (`360 / 1024 deg`) so a tessellated chord straddles
+    // the top pole `(x, 0, +1000)` with ~0.0188 mm sagitta (`mesh max_z ≈ 999.9812 < 1000.0`),
+    // exceeding the default 0.005 mm gouge tolerance!
+    let cyl = extrude_on(
+        &Profile::circle(1_000.0),
+        Plane::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+        ),
+        Limit::offset(25.0),
+        Limit::offset(25.0),
+        tol,
+    )
+    .expect("horizontal R=1000 mm cylinder")
+    .rotated_about(Axis::X, 360.0 / 1024.0);
+
+    // Confirm the tessellated mesh really sits below z = 999.99 mm at the top pole due to sagitta.
+    let face_meshes = cadio_kernel::tessellate::tessellate_faces(&cyl, tol).expect("tessellate");
+    let mesh_max_z = face_meshes
+        .iter()
+        .flat_map(|(_, tris)| tris.iter().flat_map(|t| [t.a.z, t.b.z, t.c.z]))
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        mesh_max_z < 999.995,
+        "expected 512-segment R=1000 mm cylinder mesh chord to sit below 999.995 mm (got {mesh_max_z:.6})"
+    );
+
+    let checker = BRepGougeChecker::build(&cyl).expect("build gouge checker on R=1000 cylinder");
+    let ball8 = ToolSpec::ball_end_mill(2, 8.0, 25.0, 16_000.0, 1_000.0, 250.0);
+    let flat8 = ToolSpec::flat_end_mill(1, 8.0, 25.0, 12_000.0, 800.0, 250.0);
+
+    // 1. Ball-end mill (`r = 4.0 mm`) passing at `cl.z = 999.990` penetrates the true R=1,000 mm
+    //    cylinder by 0.010 mm (> 0.005 mm tol) even though it stays > 4.008 mm from the mesh chord!
+    let gouging_ball_moves = vec![
+        ToolpathMove::Rapid {
+            to: [-10.0, 0.0, 1_010.0],
+        },
+        ToolpathMove::Linear {
+            to: [-10.0, 0.0, 999.990],
+            feed_mm_min: 250.0,
+        },
+        ToolpathMove::Linear {
+            to: [10.0, 0.0, 999.990],
+            feed_mm_min: 1_000.0,
+        },
+    ];
+    let ball_err = checker
+        .check_moves("ball_end_3axis", &ball8, &gouging_ball_moves, 0.005)
+        .expect_err("ball gouging true R=1,000 mm cylinder by 0.010 mm must be rejected");
+    match ball_err {
+        CamError::GougeDetected { penetration_mm, .. } => {
+            assert!(
+                (0.009..=0.011).contains(&penetration_mm),
+                "expected exact ~0.010 mm ball penetration against R=1,000 mm cylinder, got {penetration_mm:.6}"
+            );
+        }
+        other => panic!("expected GougeDetected, got {other:?}"),
+    }
+
+    // 2. Ball-end mill tangent at `cl.z = 1000.000` clears the true cylinder cleanly (0 gouges).
+    let clear_ball_moves = vec![
+        ToolpathMove::Rapid {
+            to: [-10.0, 0.0, 1_010.0],
+        },
+        ToolpathMove::Linear {
+            to: [-10.0, 0.0, 1_000.0],
+            feed_mm_min: 250.0,
+        },
+        ToolpathMove::Linear {
+            to: [10.0, 0.0, 1_000.0],
+            feed_mm_min: 1_000.0,
+        },
+    ];
+    let clear_rep = checker
+        .check_moves("ball_end_3axis", &ball8, &clear_ball_moves, 0.005)
+        .expect("ball tangent to R=1,000 mm cylinder must pass");
+    assert_eq!(clear_rep.gouge_count, 0);
+    assert!(
+        clear_rep.max_gouge_mm <= 1e-4,
+        "tangent ball pass must report ~0 gouge (got {:.6})",
+        clear_rep.max_gouge_mm
+    );
+
+    // 3. Flat-end mill passing at `cl.z = 999.990` (inside true cylinder bulge, above mesh chord)
+    //    must also be caught as a real 0.010 mm gouge, while `cl.z = 1000.000` passes cleanly!
+    let flat_err = checker
+        .check_moves("facing", &flat8, &gouging_ball_moves, 0.005)
+        .expect_err("flat end mill gouging true R=1,000 mm cylinder by 0.010 mm must be rejected");
+    assert!(
+        matches!(flat_err, CamError::GougeDetected { penetration_mm, .. } if penetration_mm >= 0.009),
+        "expected >= 0.009 mm flat gouge, got {flat_err:?}"
+    );
+    checker
+        .check_moves("facing", &flat8, &clear_ball_moves, 0.005)
+        .expect("flat end mill tangent to R=1,000 mm cylinder must pass");
+}
+
+#[test]
+fn indexed_5axis_verify_toolpath_checks_emitted_euler_and_rotary_angles_at_1000mm() {
+    use cadio_kernel::cam::{CamError, verify_toolpath};
+    use cadio_model::{CamWorkPlane, RotaryConvention};
+
+    let tol = Tolerance::default();
+    // 40 x 40 x 20 mm block (`z in [-10, +10]`) centered at x = 1,000 mm (`x in [980, 1020]`).
+    let block = extrude_on(
+        &Profile::rectangle(40.0, 40.0),
+        Plane::new(
+            Point3::new(1_000.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        tol,
+    )
+    .expect("offset 1000 mm block");
+
+    // Work plane at origin tilted by -0.00049 deg about Y: in this tilted frame, the block's top
+    // face (`x in [980, 1020], z = +10`) sits at `z_local <= 9.99162 mm`.
+    let tilt_rad = (-0.00049_f64).to_radians();
+    let (s, c) = tilt_rad.sin_cos();
+    let work_plane = CamWorkPlane::new([0.0, 0.0, 0.0], [s, 0.0, c], [c, 0.0, -s]);
+    let flat = ToolSpec::flat_end_mill(1, 6.0, 20.0, 12_000.0, 800.0, 250.0);
+
+    let tp = generate_toolpath(
+        &block,
+        &CamRequest {
+            id: "idx_1000".to_owned(),
+            name: "Indexed 1000mm Tilt".to_owned(),
+            body_id: "b1000".to_owned(),
+            tool: flat,
+            operation: CamOperation::Indexed5Axis {
+                work_plane,
+                rotary_axes: RotaryConvention::Ab,
+                sub_operation: Box::new(CamOperation::Facing {
+                    stock_z_top_mm: 10.992,
+                    target_z_mm: 9.992,
+                    stepover_mm: 4.0,
+                    axial_depth_mm: 1.0,
+                }),
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("exact tilted indexed toolpath at 1,000 mm must succeed");
+    verify_toolpath(&block, &tp, 0.005).expect("exact indexed toolpath must verify");
+
+    // 1. Rounding `G68.2` Euler J (0.00049 deg) down to 0.000 deg while leaving `operation.work_plane`
+    //    unchanged tilts the block up to z_local = 10.000 mm -> 0.008 mm gouge MUST be caught!
+    let mut rounded_euler = tp.clone();
+    if let ToolpathMove::IndexWorkPlane {
+        rotary, euler_deg, ..
+    } = &mut rounded_euler.moves[0]
+    {
+        euler_deg[1] = 0.0;
+        rotary.b_deg = Some(0.0);
+    }
+    let euler_err = verify_toolpath(&block, &rounded_euler, 0.005)
+        .expect_err("rounding 0.00049 deg G68.2 angle to 0 at 1,000 mm must fail verification");
+    assert!(
+        matches!(euler_err, CamError::GougeDetected { penetration_mm, .. } if penetration_mm >= 0.0075),
+        "expected >= 0.0075 mm gouge from rounded G68.2 angle, got {euler_err:?}"
+    );
+
+    // 2. Keeping `G68.2` exact (0.00049 deg) while rounding ONLY `G00 A/B` rotary angle `B` to 0.0
+    //    must also be rejected because the emitted rotary axis diverges by ~0.00855 mm at 1,000 mm!
+    let mut rounded_rotary = tp.clone();
+    if let ToolpathMove::IndexWorkPlane { rotary, .. } = &mut rounded_rotary.moves[0] {
+        rotary.b_deg = Some(0.0);
+    }
+    verify_toolpath(&block, &rounded_rotary, 0.005)
+        .expect_err("rounding emitted rotary B angle to 0 at 1,000 mm must fail verification");
+}

@@ -647,3 +647,95 @@ fn export_gcode_refuses_stale_and_gouging_toolpaths_after_body_placement_change(
         fs::read_to_string(&restored_out).expect("read restored gcode")
     );
 }
+
+#[test]
+fn indexed_5axis_large_extent_gcode_export_preserves_angular_precision_and_verifies_emitted_transform()
+ {
+    let reg = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // 40 x 40 x 20 mm block (`z in [-10, +10]`) placed 1,000 mm away from world origin (`x in [980, 1020]`).
+    let b = reg
+        .call(
+            "doc.create_body",
+            json!({ "width": 40.0, "height": 40.0, "below": 10.0, "above": 10.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create offset block");
+    let body_id = b.result["id"].as_str().unwrap().to_owned();
+    reg.call(
+        "doc.place",
+        json!({ "id": body_id, "x": 1000.0, "y": 0.0, "z": 0.0 }),
+        &mut session,
+        &ui,
+    )
+    .expect("place block at x = 1000 mm");
+
+    let tilt_rad = (-0.00049_f64).to_radians();
+    let (s, c) = tilt_rad.sin_cos();
+    let flat_tool = json!({
+        "tool_number": 1,
+        "kind": "flat_end_mill",
+        "diameter_mm": 6.0,
+        "flute_length_mm": 20.0,
+        "corner_radius_mm": 0.0,
+        "spindle_rpm": 12000.0,
+        "feed_mm_min": 800.0,
+        "plunge_mm_min": 250.0
+    });
+
+    // Generate indexed 5-axis facing tilted by -0.00049 deg around Y about origin [0, 0, 0]:
+    // local top of block at x in [980, 1020] is <= 9.99162 mm, so target_z_mm = 9.992 clears cleanly
+    // while rounding 0.00049 deg -> 0.000 deg would gouge the block by 0.008 mm (> 0.005 mm tol)!
+    let tp = reg
+        .call(
+            "doc.generate_toolpath",
+            json!({
+                "body_id": body_id,
+                "name": "Indexed 1000mm Face",
+                "tool": flat_tool,
+                "operation": {
+                    "kind": "indexed_5axis",
+                    "work_plane": {
+                        "origin": [0.0, 0.0, 0.0],
+                        "normal": [s, 0.0, c],
+                        "x_axis": [c, 0.0, -s]
+                    },
+                    "rotary_axes": "ab",
+                    "sub_operation": {
+                        "kind": "facing",
+                        "stock_z_top_mm": 10.992,
+                        "target_z_mm": 9.992,
+                        "stepover_mm": 4.0,
+                        "axial_depth_mm": 1.0
+                    }
+                }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("indexed 5-axis facing at 1,000 mm offset must succeed");
+    assert_eq!(tp.result["gouge_count"], json!(0));
+
+    let dir = TempGcodeDir::new("indexed_1000mm");
+    let out = dir.0.join("indexed_1000mm.nc");
+    reg.call(
+        "doc.export_gcode",
+        json!({ "path": out.display().to_string(), "program_number": 55 }),
+        &mut session,
+        &ui,
+    )
+    .expect("export of 1,000 mm indexed 5-axis toolpath must preserve angular precision and pass quantized B-Rep verification");
+
+    let text = fs::read_to_string(&out).expect("read exported 1000 mm indexed G-code");
+    assert!(
+        text.contains("B-0.00049"),
+        "expected 5-decimal rotary B-0.00049 in 1,000 mm indexed G-code:\n{text}"
+    );
+    assert!(
+        text.contains("J0.00049"),
+        "expected 5-decimal G68.2 J0.00049 in 1,000 mm indexed G-code:\n{text}"
+    );
+}

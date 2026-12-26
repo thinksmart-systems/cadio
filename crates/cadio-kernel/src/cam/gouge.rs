@@ -3,10 +3,13 @@
 //! Verifies every cutting move against all faces of the closed target solid `Body`, reporting exact
 //! penetration depth and offending `FaceId` whenever a cutter violates `gouge_tolerance_mm`.
 
+use std::collections::BTreeMap;
+
 use cadio_model::{
     Body, FaceId, Point3, Sense, SurfaceDef, ToolKind, ToolSpec, ToolpathMove, Vector3,
 };
 
+use crate::classify::OwnedFaceDistance;
 use crate::spatial::Aabb3;
 use crate::surface_eval::SurfaceEval;
 use crate::tessellate::tessellate_faces;
@@ -36,6 +39,8 @@ struct SolidTri {
     c: Point3,
     face_id: FaceId,
     aabb: Aabb3,
+    /// `true` when this triangle belongs to a curved face with an exact [`OwnedFaceDistance`] oracle.
+    has_exact_curved: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -49,13 +54,33 @@ struct CylinderHoleInfo {
     chord_sagitta: f64,
 }
 
+struct CurvedFaceInfo {
+    face_id: FaceId,
+    sense: Sense,
+    oracle: OwnedFaceDistance,
+    /// Conservative face AABB enclosing the true curved surface (`tri_aabb` expanded by `sagitta_bound`).
+    expanded_aabb: Aabb3,
+    /// Conservative upper bound on tessellation chord/surface sagitta for this curved face.
+    sagitta_bound: f64,
+}
+
+struct NearestSurfaceHit {
+    distance: f64,
+    face_id: FaceId,
+    point: Point3,
+    /// Signed distance along outward face normal when the closest point lies in the interior of
+    /// an exact curved face within `sagitta_bound + tol` (positive = outside, negative = inside).
+    curved_sliver_signed: Option<f64>,
+}
+
 /// Precomputed exact B-Rep + solid containment query engine for CAM gouge verification.
 pub struct BRepGougeChecker {
     body_bounds: Aabb3,
     tris: Vec<SolidTri>,
-    /// Face IDs -> exact `SurfaceDef` for exact analytic refinement.
+    /// Concave interior cylindrical bores (`Sense::Reversed`) for exact drill-cycle clearance checks.
     cylindrical_holes: Vec<CylinderHoleInfo>,
-    face_surfaces: Vec<(FaceId, SurfaceDef)>,
+    /// Exact trimmed-surface + rim-curve distance oracles for every curved face on the body.
+    curved_faces: Vec<CurvedFaceInfo>,
 }
 
 impl BRepGougeChecker {
@@ -69,6 +94,8 @@ impl BRepGougeChecker {
 
         let mut tris = Vec::new();
         let mut bounds: Option<Aabb3> = None;
+        let mut face_aabbs: BTreeMap<FaceId, Aabb3> = BTreeMap::new();
+        let mut face_tri_indices: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
 
         for (entity_id, face_tris) in face_meshes {
             let face_id = FaceId::from_entity(entity_id);
@@ -85,69 +112,103 @@ impl BRepGougeChecker {
                     None => aabb,
                     Some(acc) => acc.union(aabb),
                 });
+                face_aabbs
+                    .entry(face_id)
+                    .and_modify(|acc| *acc = acc.union(aabb))
+                    .or_insert(aabb);
+                let idx = tris.len();
+                face_tri_indices.entry(face_id).or_default().push(idx);
                 tris.push(SolidTri {
                     a: tri.a,
                     b: tri.b,
                     c: tri.c,
                     face_id,
                     aabb,
+                    has_exact_curved: false,
                 });
             }
         }
 
-        let body_bounds = bounds.ok_or_else(|| CamError::UnsupportedGeometry {
+        let mut body_bounds = bounds.ok_or_else(|| CamError::UnsupportedGeometry {
             reason: "solid body has no non-degenerate faces for gouge verification".to_owned(),
         })?;
 
-        let mut face_surfaces = Vec::new();
+        let linear_tol = body.tolerance.linear().max(1e-7);
         let mut cylindrical_holes = Vec::new();
+        let mut curved_faces = Vec::new();
+
         for shell in &body.shells {
             for face in &shell.faces {
-                if let Some(surface) = body.surfaces.get(face.surface.0) {
-                    face_surfaces.push((face.face_id(), surface.clone()));
-                    // Only interior concave bores (`face.sense == Sense::Reversed`) are holes;
-                    // exterior convex cylinder walls (`Sense::Forward`) bound solid material!
-                    if face.sense == Sense::Reversed
-                        && let SurfaceDef::Cylinder {
-                            origin,
-                            axis,
-                            radius,
-                        } = surface
-                        && let Some(unit_axis) = axis.normalized()
-                    {
-                        let mut z_min = f64::INFINITY;
-                        let mut z_max = f64::NEG_INFINITY;
-                        let mut max_sagitta = 0.0_f64;
-                        for tri in tris.iter().filter(|t| t.face_id == face.face_id()) {
-                            for p in [tri.a, tri.b, tri.c] {
-                                z_min = z_min.min(p.z);
-                                z_max = z_max.max(p.z);
-                            }
-                            for (p0, p1) in [(tri.a, tri.b), (tri.b, tri.c), (tri.c, tri.a)] {
-                                let mid = Point3::new(
-                                    0.5 * (p0.x + p1.x),
-                                    0.5 * (p0.y + p1.y),
-                                    0.5 * (p0.z + p1.z),
-                                );
-                                let rel = mid - *origin;
-                                let perp = rel - unit_axis * rel.dot(unit_axis);
-                                let sagitta = (*radius - perp.length()).max(0.0);
-                                if sagitta > max_sagitta {
-                                    max_sagitta = sagitta;
-                                }
+                let Some(surface) = body.surfaces.get(face.surface.0) else {
+                    continue;
+                };
+                let fid = face.face_id();
+
+                if !matches!(surface, SurfaceDef::Plane { .. })
+                    && let Some(oracle) = OwnedFaceDistance::new(body, face, body.tolerance)
+                {
+                    let indices = face_tri_indices.get(&fid).map(Vec::as_slice).unwrap_or(&[]);
+                    let sagitta_bound =
+                        estimate_curved_sagitta(surface, &tris, indices, linear_tol);
+                    let expanded_aabb = face_aabbs
+                        .get(&fid)
+                        .map(|aabb| aabb.expanded(sagitta_bound))
+                        .unwrap_or_else(|| oracle.bounds());
+                    body_bounds = body_bounds.union(expanded_aabb);
+                    for &tri_idx in indices {
+                        tris[tri_idx].has_exact_curved = true;
+                    }
+                    curved_faces.push(CurvedFaceInfo {
+                        face_id: fid,
+                        sense: face.sense,
+                        oracle,
+                        expanded_aabb,
+                        sagitta_bound,
+                    });
+                }
+
+                // Only interior concave bores (`face.sense == Sense::Reversed`) are holes;
+                // exterior convex cylinder walls (`Sense::Forward`) bound solid material!
+                if face.sense == Sense::Reversed
+                    && let SurfaceDef::Cylinder {
+                        origin,
+                        axis,
+                        radius,
+                    } = surface
+                    && let Some(unit_axis) = axis.normalized()
+                {
+                    let mut z_min = f64::INFINITY;
+                    let mut z_max = f64::NEG_INFINITY;
+                    let mut max_sagitta = 0.0_f64;
+                    for tri in tris.iter().filter(|t| t.face_id == fid) {
+                        for p in [tri.a, tri.b, tri.c] {
+                            z_min = z_min.min(p.z);
+                            z_max = z_max.max(p.z);
+                        }
+                        for (p0, p1) in [(tri.a, tri.b), (tri.b, tri.c), (tri.c, tri.a)] {
+                            let mid = Point3::new(
+                                0.5 * (p0.x + p1.x),
+                                0.5 * (p0.y + p1.y),
+                                0.5 * (p0.z + p1.z),
+                            );
+                            let rel = mid - *origin;
+                            let perp = rel - unit_axis * rel.dot(unit_axis);
+                            let sagitta = (*radius - perp.length()).max(0.0);
+                            if sagitta > max_sagitta {
+                                max_sagitta = sagitta;
                             }
                         }
-                        if z_min.is_finite() && z_max.is_finite() && z_max > z_min {
-                            cylindrical_holes.push(CylinderHoleInfo {
-                                face_id: face.face_id(),
-                                origin: *origin,
-                                axis: unit_axis,
-                                radius: *radius,
-                                z_min,
-                                z_max,
-                                chord_sagitta: max_sagitta.min((*radius * 0.15).max(0.0)),
-                            });
-                        }
+                    }
+                    if z_min.is_finite() && z_max.is_finite() && z_max > z_min {
+                        cylindrical_holes.push(CylinderHoleInfo {
+                            face_id: fid,
+                            origin: *origin,
+                            axis: unit_axis,
+                            radius: *radius,
+                            z_min,
+                            z_max,
+                            chord_sagitta: max_sagitta.min((*radius * 0.15).max(0.0)),
+                        });
                     }
                 }
             }
@@ -157,7 +218,7 @@ impl BRepGougeChecker {
             body_bounds,
             tris,
             cylindrical_holes,
-            face_surfaces,
+            curved_faces,
         })
     }
 
@@ -201,7 +262,11 @@ impl BRepGougeChecker {
                     );
                     if swept_aabb.intersects(&self.body_bounds) {
                         let has_boundary_overlap =
-                            self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb));
+                            self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb))
+                                || self
+                                    .curved_faces
+                                    .iter()
+                                    .any(|cf| cf.expanded_aabb.intersects(&swept_aabb));
                         let mid = [
                             0.5 * (start[0] + to[0]),
                             0.5 * (start[1] + to[1]),
@@ -283,7 +348,11 @@ impl BRepGougeChecker {
                             da += std::f64::consts::TAU;
                         }
                         let has_boundary_overlap =
-                            self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb));
+                            self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb))
+                                || self
+                                    .curved_faces
+                                    .iter()
+                                    .any(|cf| cf.expanded_aabb.intersects(&swept_aabb));
                         let mid_ang = if *clockwise {
                             a0 - da * 0.5
                         } else {
@@ -417,8 +486,7 @@ impl BRepGougeChecker {
             for s in 0..=steps {
                 let z = z_lo_probe + (z_hi_probe - z_lo_probe) * (s as f64 / steps as f64);
                 let center = Point3::new(xy[0], xy[1], z);
-                if self.is_strictly_inside(center, tol) {
-                    let (d, fid) = self.nearest_surface(center);
+                if let Some((fid, d)) = self.interior_penetration(center, tol) {
                     return Some((fid, d));
                 }
 
@@ -442,8 +510,7 @@ impl BRepGougeChecker {
                         let ang = (k as f64) * std::f64::consts::FRAC_PI_4;
                         let pt =
                             Point3::new(xy[0] + rim_r * ang.cos(), xy[1] + rim_r * ang.sin(), z);
-                        if self.is_strictly_inside(pt, tol) {
-                            let (d, fid) = self.nearest_surface(pt);
+                        if let Some((fid, d)) = self.interior_penetration(pt, tol) {
                             return Some((fid, d));
                         }
                     }
@@ -451,7 +518,7 @@ impl BRepGougeChecker {
             }
         }
 
-        // 3. Swept-cylinder triangle check against all non-bore faces (catches off-center walls,
+        // 3. Swept-cylinder check against all non-bore faces (catches off-center walls,
         //    protruding bosses, and solid surfaces encroaching on the drill envelope).
         let z_env_lo = z_bottom + tol;
         let z_env_hi = r_plane.min(self.body_bounds.max.z + tol);
@@ -477,7 +544,7 @@ impl BRepGougeChecker {
     fn check_cutter_at(&self, tool: &ToolSpec, cl: Point3, tol: f64) -> Option<(FaceId, f64)> {
         let r = tool.radius_mm();
         let flute_top = cl.z + tool.flute_length_mm;
-        // Quick AABB rejection when the entire cutter is outside the body's expanded bounds.
+        // Quick AABB rejection when the entire cutter is outside the body's sagitta-expanded bounds.
         let cutter_aabb = Aabb3::new(
             Point3::new(cl.x - r - tol, cl.y - r - tol, cl.z - tol),
             Point3::new(cl.x + r + tol, cl.y + r + tol, flute_top + tol),
@@ -504,7 +571,10 @@ impl BRepGougeChecker {
         let center = Point3::new(cl.x, cl.y, cl.z + r);
         let mut worst: Option<(FaceId, f64)> = None;
 
-        // 1. Exact ball-sphere check against every face triangle & analytic surface.
+        // 1. Exact ball-sphere check: planar faces are exact on their triangles, while every curved
+        //    face whose sagitta-expanded AABB intersects `sphere_aabb` is queried directly via its
+        //    exact B-Rep trimmed-surface + rim-curve distance oracle so convex chord sagitta can
+        //    never hide a gouge and concave chord sagitta can never trigger a false positive.
         let sphere_aabb = Aabb3::new(
             Point3::new(center.x - r - tol, center.y - r - tol, center.z - r - tol),
             Point3::new(center.x + r + tol, center.y + r + tol, center.z + r + tol),
@@ -512,9 +582,11 @@ impl BRepGougeChecker {
         let center_inside = self.is_strictly_inside(center, tol);
         let mut min_dist = f64::INFINITY;
         let mut min_face = self.tris[0].face_id;
-        let mut min_cp = center;
 
         for tri in &self.tris {
+            if tri.has_exact_curved {
+                continue;
+            }
             if !tri.aabb.intersects(&sphere_aabb) && !center_inside {
                 continue;
             }
@@ -523,19 +595,26 @@ impl BRepGougeChecker {
             if d < min_dist {
                 min_dist = d;
                 min_face = tri.face_id;
-                min_cp = cp;
+            }
+        }
+
+        for cf in &self.curved_faces {
+            if !cf.expanded_aabb.intersects(&sphere_aabb) && !center_inside {
+                continue;
+            }
+            if let Some(ext) = cf.oracle.closest(center)
+                && ext.distance < min_dist
+            {
+                min_dist = ext.distance;
+                min_face = cf.face_id;
             }
         }
 
         if center_inside {
             let pen = r + if min_dist.is_finite() { min_dist } else { 0.0 };
             worst = Some((min_face, pen));
-        } else if min_dist < r - tol * 0.5 {
-            // Refine curved faces against exact B-Rep `SurfaceEval::closest_point` so concave
-            // tessellation chord sagitta never triggers false positives while convex surfaces
-            // measure exact penetration.
-            let refined_dist = self.refine_analytic_distance(min_face, center, min_cp, min_dist);
-            let pen = (r - refined_dist).max(0.0);
+        } else if min_dist < r {
+            let pen = (r - min_dist).max(0.0);
             if worst.is_none_or(|(_, p)| pen > p) {
                 worst = Some((min_face, pen));
             }
@@ -573,11 +652,10 @@ impl BRepGougeChecker {
                 Point3::new(cl.x + rim_r * ang.cos(), cl.y + rim_r * ang.sin(), cl.z);
         }
         for sample in disk_samples {
-            if self.is_strictly_inside(sample, tol) {
-                let (d, fid) = self.nearest_surface(sample);
-                if worst.is_none_or(|(_, p)| d > p) {
-                    worst = Some((fid, d));
-                }
+            if let Some((fid, d)) = self.interior_penetration(sample, tol)
+                && worst.is_none_or(|(_, p)| d > p)
+            {
+                worst = Some((fid, d));
             }
         }
 
@@ -620,15 +698,14 @@ impl BRepGougeChecker {
             Point3::new(cx + r + tol, cy + r + tol, z_hi),
         );
         let mut worst: Option<(FaceId, f64)> = None;
+
         for tri in &self.tris {
-            if !tri.aabb.intersects(&cyl_aabb) {
+            if tri.has_exact_curved || !tri.aabb.intersects(&cyl_aabb) {
                 continue;
             }
             if analytic_bores.iter().any(|h| h.face_id == tri.face_id) {
                 continue;
             }
-            // Test triangle vertices and centroid clipped into `[z_lo, z_hi]`, plus closest point on
-            // triangle to the cutter axis at mid-Z of triangle overlap.
             let overlap_lo = tri.aabb.min.z.max(z_lo);
             let overlap_hi = tri.aabb.max.z.min(z_hi);
             if overlap_hi < overlap_lo {
@@ -661,50 +738,136 @@ impl BRepGougeChecker {
                 }
             }
         }
+
+        // Exact curved-face side/shank envelope check so convex curved walls with chord sagitta > tol
+        // cannot slip past a cylindrical shank or flat end mill.
+        for cf in &self.curved_faces {
+            if analytic_bores.iter().any(|h| h.face_id == cf.face_id) {
+                continue;
+            }
+            if !cf.expanded_aabb.intersects(&cyl_aabb) {
+                continue;
+            }
+            let overlap_lo = cf.expanded_aabb.min.z.max(z_lo);
+            let overlap_hi = cf.expanded_aabb.max.z.min(z_hi);
+            if overlap_hi < overlap_lo {
+                continue;
+            }
+            let z_step = (r * 0.5).clamp(0.5, 4.0);
+            let z_steps = ((overlap_hi - overlap_lo) / z_step).ceil().clamp(2.0, 16.0) as usize;
+            for step in 0..=z_steps {
+                let zp = overlap_lo + (overlap_hi - overlap_lo) * (step as f64 / z_steps as f64);
+                let axis_pt = Point3::new(cx, cy, zp);
+                let Some(ext) = cf.oracle.closest(axis_pt) else {
+                    continue;
+                };
+                let cp = ext.point;
+                if cp.z < z_lo || cp.z > z_hi {
+                    continue;
+                }
+                let radial = (cp.x - cx).hypot(cp.y - cy);
+                if radial < r - tol * 0.25 {
+                    let radial_pen = r - radial;
+                    let z_pen = (cp.z - (z_lo - tol)).max(0.0);
+                    let pen = radial_pen.min(z_pen);
+                    if worst.is_none_or(|(_, p)| pen > p) {
+                        worst = Some((cf.face_id, pen));
+                    }
+                }
+            }
+        }
+
         worst
     }
 
-    fn refine_analytic_distance(
-        &self,
-        face_id: FaceId,
-        point: Point3,
-        tri_cp: Point3,
-        fallback: f64,
-    ) -> f64 {
-        if let Some((_, surface)) = self.face_surfaces.iter().find(|(id, _)| *id == face_id)
-            && !matches!(surface, SurfaceDef::Plane { .. })
-            && let Some(proj) = surface.closest_point(point, None, 1e-7)
-            && (proj.distance - fallback).abs() < 0.1
-            && proj.point.distance(tri_cp) < 0.5
-        {
-            return proj.distance;
-        }
-        fallback
-    }
-
-    fn nearest_surface(&self, p: Point3) -> (f64, FaceId) {
+    fn nearest_surface_detailed(&self, p: Point3, boundary_tol: f64) -> NearestSurfaceHit {
         let mut best_d = f64::INFINITY;
         let mut best_face = self.tris[0].face_id;
+        let mut best_point = p;
+        let mut best_curved_sliver_signed: Option<f64> = None;
+
         for tri in &self.tris {
+            if tri.has_exact_curved {
+                continue;
+            }
+            if box_point_distance(&tri.aabb, p) >= best_d {
+                continue;
+            }
             let cp = closest_point_on_triangle(p, tri.a, tri.b, tri.c);
             let d = p.distance(cp);
             if d < best_d {
                 best_d = d;
                 best_face = tri.face_id;
+                best_point = cp;
+                best_curved_sliver_signed = None;
             }
         }
-        (best_d, best_face)
+
+        for cf in &self.curved_faces {
+            if box_point_distance(&cf.expanded_aabb, p) >= best_d {
+                continue;
+            }
+            let Some(ext) = cf.oracle.closest(p) else {
+                continue;
+            };
+            let (d, cp, uv) = (ext.distance, ext.point, ext.uv);
+            if d < best_d {
+                best_d = d;
+                best_face = cf.face_id;
+                best_point = cp;
+                best_curved_sliver_signed = if d > 1e-12
+                    && d <= cf.sagitta_bound + boundary_tol
+                    && let Some(uv_val) = uv
+                    && cf.oracle.contains_uv(uv_val)
+                {
+                    let sample = cf.oracle.surface().eval(uv_val.0, uv_val.1);
+                    let outward = match cf.sense {
+                        Sense::Forward => sample.normal,
+                        Sense::Reversed => sample.normal * -1.0,
+                    };
+                    let signed = (p - cp).dot(outward);
+                    if (signed / d).abs() > 0.95 {
+                        Some(signed)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+            }
+        }
+
+        NearestSurfaceHit {
+            distance: best_d,
+            face_id: best_face,
+            point: best_point,
+            curved_sliver_signed: best_curved_sliver_signed,
+        }
     }
 
-    /// Strict solid interior test via generalized 3D solid-angle winding number.
-    fn is_strictly_inside(&self, p: Point3, boundary_tol: f64) -> bool {
+    fn interior_penetration(&self, p: Point3, boundary_tol: f64) -> Option<(FaceId, f64)> {
         if !self.body_bounds.contains_point(p) {
-            return false;
+            return None;
         }
-        let (dist, _) = self.nearest_surface(p);
-        if dist <= boundary_tol {
-            return false;
+        let nearest = self.nearest_surface_detailed(p, boundary_tol);
+        if nearest.distance <= boundary_tol {
+            return None;
         }
+        if let Some(signed) = nearest.curved_sliver_signed {
+            return (signed < -boundary_tol).then_some((nearest.face_id, -signed));
+        }
+        let _ = nearest.point;
+        self.winding_inside(p)
+            .then_some((nearest.face_id, nearest.distance))
+    }
+
+    /// Strict solid interior test combining exact curved-surface sagitta classification with the
+    /// generalized 3D solid-angle winding number.
+    fn is_strictly_inside(&self, p: Point3, boundary_tol: f64) -> bool {
+        self.interior_penetration(p, boundary_tol).is_some()
+    }
+
+    fn winding_inside(&self, p: Point3) -> bool {
         let mut total_omega = 0.0_f64;
         for tri in &self.tris {
             let u = tri.a - p;
@@ -722,6 +885,103 @@ impl BRepGougeChecker {
         }
         (total_omega / (4.0 * std::f64::consts::PI)) > 0.5
     }
+}
+
+/// Conservative upper bound on the tessellation chord/surface sagitta of a curved face.
+fn estimate_curved_sagitta(
+    surface: &SurfaceDef,
+    tris: &[SolidTri],
+    indices: &[usize],
+    linear_tol: f64,
+) -> f64 {
+    let is_analytic = matches!(
+        surface,
+        SurfaceDef::Cylinder { .. }
+            | SurfaceDef::Sphere { .. }
+            | SurfaceDef::Cone { .. }
+            | SurfaceDef::Torus { .. }
+    );
+    let stride = if is_analytic || indices.len() <= 256 {
+        1
+    } else {
+        (indices.len() / 256).max(1)
+    };
+
+    let mut max_measured = 0.0_f64;
+    let mut max_edge_len = 0.0_f64;
+    for (k, &idx) in indices.iter().enumerate() {
+        let tri = tris[idx];
+        let e0 = tri.a.distance(tri.b);
+        let e1 = tri.b.distance(tri.c);
+        let e2 = tri.c.distance(tri.a);
+        let tri_max_edge = e0.max(e1).max(e2);
+        if tri_max_edge > max_edge_len {
+            max_edge_len = tri_max_edge;
+        }
+        if k % stride != 0 {
+            continue;
+        }
+        let probes = [
+            Point3::new(
+                0.5 * (tri.a.x + tri.b.x),
+                0.5 * (tri.a.y + tri.b.y),
+                0.5 * (tri.a.z + tri.b.z),
+            ),
+            Point3::new(
+                0.5 * (tri.b.x + tri.c.x),
+                0.5 * (tri.b.y + tri.c.y),
+                0.5 * (tri.b.z + tri.c.z),
+            ),
+            Point3::new(
+                0.5 * (tri.c.x + tri.a.x),
+                0.5 * (tri.c.y + tri.a.y),
+                0.5 * (tri.c.z + tri.a.z),
+            ),
+            Point3::new(
+                (tri.a.x + tri.b.x + tri.c.x) / 3.0,
+                (tri.a.y + tri.b.y + tri.c.y) / 3.0,
+                (tri.a.z + tri.b.z + tri.c.z) / 3.0,
+            ),
+        ];
+        for pt in probes {
+            if let Some(proj) = surface.closest_point(pt, None, 1e-7)
+                && proj.distance.is_finite()
+                && proj.distance > max_measured
+            {
+                max_measured = proj.distance;
+            }
+        }
+    }
+
+    let analytic_sagitta = match surface {
+        SurfaceDef::Cylinder { radius, .. } => {
+            let r = radius.abs();
+            let half = (0.5 * max_edge_len).min(r);
+            r - (r * r - half * half).max(0.0).sqrt()
+        }
+        SurfaceDef::Sphere { radius, .. } => {
+            let r = radius.abs();
+            let half = (0.6 * max_edge_len).min(r);
+            r - (r * r - half * half).max(0.0).sqrt()
+        }
+        SurfaceDef::Torus { minor_radius, .. } => {
+            let r = minor_radius.abs();
+            let half = (0.5 * max_edge_len).min(r);
+            r - (r * r - half * half).max(0.0).sqrt()
+        }
+        _ => 0.0,
+    };
+
+    let base = max_measured.max(analytic_sagitta);
+    (base * 2.5 + linear_tol * 8.0).max(linear_tol * 8.0)
+}
+
+#[inline]
+fn box_point_distance(bounds: &Aabb3, p: Point3) -> f64 {
+    let dx = (bounds.min.x - p.x).max(p.x - bounds.max.x).max(0.0);
+    let dy = (bounds.min.y - p.y).max(p.y - bounds.max.y).max(0.0);
+    let dz = (bounds.min.z - p.z).max(p.z - bounds.max.z).max(0.0);
+    (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
 /// Exact closest point on triangle `(a, b, c)` to query point `p` (Ericson, Real-Time Collision Detection).

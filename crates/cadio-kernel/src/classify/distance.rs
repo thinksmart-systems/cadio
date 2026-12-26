@@ -153,12 +153,50 @@ pub fn point_body_distance(
     DistanceIndex::new(body, tolerance)?.distance(point)
 }
 
+/// Owned single-face exact B-Rep distance oracle (surface projection within trim + exact rim arcs).
+pub(crate) struct OwnedFaceDistance {
+    surface: SurfaceDef,
+    chart: Chart,
+    bounds: Aabb3,
+    tolerance: Tolerance,
+}
+
+impl OwnedFaceDistance {
+    pub(crate) fn new(body: &Body, face: &Face, tolerance: Tolerance) -> Option<Self> {
+        let surface = body.surface(face.surface)?.clone();
+        let chart = chart_of(body, face, tolerance)?;
+        let bounds = face_bounds(&surface, &chart, tolerance);
+        Some(Self {
+            surface,
+            chart,
+            bounds,
+            tolerance,
+        })
+    }
+
+    pub(crate) fn bounds(&self) -> Aabb3 {
+        self.bounds
+    }
+
+    pub(crate) fn surface(&self) -> &SurfaceDef {
+        &self.surface
+    }
+
+    pub(crate) fn closest(&self, point: Point3) -> Option<Extremum> {
+        face_extrema(&self.surface, &self.chart, point, self.tolerance)
+    }
+
+    pub(crate) fn contains_uv(&self, uv: (f64, f64)) -> bool {
+        covers_uv(&self.chart, uv)
+    }
+}
+
 /// One extremity of one face: its distance, the point it stands at, and the parameters if stated.
 #[derive(Clone, Copy)]
-pub(super) struct Extremum {
-    pub(super) distance: f64,
-    pub(super) point: Point3,
-    pub(super) uv: Option<(f64, f64)>,
+pub(crate) struct Extremum {
+    pub(crate) distance: f64,
+    pub(crate) point: Point3,
+    pub(crate) uv: Option<(f64, f64)>,
 }
 
 fn closest_of(

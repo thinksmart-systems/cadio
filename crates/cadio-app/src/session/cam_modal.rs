@@ -3,7 +3,7 @@
 //! (`observe.modal_estimate`).
 
 use cadio_exchange::gcode::{
-    GcodeOptions, GcodeUnits, coord_decimals, quantize_toolpath, rs274_text,
+    GcodeOptions, GcodeUnits, angle_decimals, coord_decimals, quantize_toolpath, rs274_text,
 };
 use cadio_kernel::cam::{CamRequest, generate_toolpath, scale_body_uniform, verify_toolpath};
 use cadio_kernel::fea::{
@@ -247,9 +247,11 @@ impl Session {
             None => GcodeUnits::from_document_unit(self.unit()),
         };
         let decimals = coord_decimals(&selected, units);
+        let ang_decimals = angle_decimals(&selected);
 
-        // Re-verify every selected toolpath (both exact and quantized RS-274 coordinates) against
-        // its live mm-normalized body and reject stale or gouging programs BEFORE serializing.
+        // Re-verify every selected toolpath (both exact and quantized RS-274 coordinates & indexed
+        // work-plane / rotary angles) against its live mm-normalized body and reject stale or
+        // gouging programs BEFORE serializing.
         for tp in &selected {
             let (_, placed_body) = self
                 .resolve_single_solid_body_mm(Some(&tp.body_id))
@@ -260,7 +262,7 @@ impl Session {
                     tp.id
                 )
             })?;
-            let quantized = quantize_toolpath(tp, units, decimals);
+            let quantized = quantize_toolpath(tp, units, decimals, ang_decimals);
             verify_toolpath(placed_body.as_ref(), &quantized, tp.gouge_tolerance_mm).map_err(
                 |err| {
                     format!(
