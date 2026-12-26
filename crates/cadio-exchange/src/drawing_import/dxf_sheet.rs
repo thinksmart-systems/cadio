@@ -1075,6 +1075,12 @@ fn sample_dxf_spline(
         match NurbsCurve::new(deg, ctrl_pts, w, k_vec) {
             Ok(curve) => {
                 let flat = cadio_kernel::flatten_nurbs_curve_2d(&curve, chord_tol);
+                if !flat.max_achieved_error.is_finite() {
+                    return Ok(DxfSplineSample::Unmapped {
+                        reason: "DXF SPLINE contains discontinuous or unbounded spans (e.g. interior knot multiplicity > degree); skipped without fabricating a bridge"
+                            .to_owned(),
+                    });
+                }
                 return Ok(DxfSplineSample::BoundedNurbs {
                     points: flat.points.into_iter().map(|p| [p.x, p.y]).collect(),
                     achieved_error_mm: flat.max_achieved_error,

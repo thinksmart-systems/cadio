@@ -576,6 +576,11 @@ fn decompose_nurbs_to_rational_bezier_spans_2d(
 
     for u in breaks {
         let mult = knots.iter().filter(|&&k| (k - u).abs() <= 1e-12).count();
+        // An interior knot with multiplicity > degree creates a C^-1 jump discontinuity between
+        // disconnected spans; refuse to collapse it into a single continuous polyline.
+        if u > u0 + 1e-12 && u < u1 - 1e-12 && mult > p {
+            return None;
+        }
         let insertions = p.saturating_sub(mult);
         for _ in 0..insertions {
             let cur_n = ctrl.len();
@@ -611,11 +616,25 @@ fn decompose_nurbs_to_rational_bezier_spans_2d(
     }
 
     let final_n = ctrl.len();
-    let mut spans = Vec::new();
+    let mut spans: Vec<Vec<[f64; 3]>> = Vec::new();
     for k in p..final_n {
         if knots[k] >= u0 - 1e-12 && knots[k + 1] <= u1 + 1e-12 && knots[k + 1] - knots[k] > 1e-12 {
             let mut span = ctrl[(k - p)..=k].to_vec();
             normalize_homogeneous_span(&mut span);
+            if let Some(prev) = spans.last()
+                && let (Some(&prev_end_h), Some(&next_start_h)) = (prev.last(), span.first())
+            {
+                let prev_end = homogeneous_to_point2(prev_end_h);
+                let next_start = homogeneous_to_point2(next_start_h);
+                if !(prev_end.x.is_finite()
+                    && prev_end.y.is_finite()
+                    && next_start.x.is_finite()
+                    && next_start.y.is_finite())
+                    || prev_end.distance(next_start) > 1e-6
+                {
+                    return None;
+                }
+            }
             spans.push(span);
         }
     }
@@ -939,6 +958,25 @@ mod tests {
                 .expect("end")
                 .distance(Point2::new(end.x, end.y))
                 < 1e-9
+        );
+
+        // Disconnected C^-1 spline (internal knot multiplicity == degree + 1) must be rejected
+        // rather than silently fabricating a diagonal bridge between disjoint spans.
+        let disconnected = cadio_model::NurbsCurve {
+            degree: 1,
+            control: vec![
+                cadio_model::Point3::new(0.0, 0.0, 0.0),
+                cadio_model::Point3::new(1.0, 0.0, 0.0),
+                cadio_model::Point3::new(10.0, 10.0, 0.0),
+                cadio_model::Point3::new(11.0, 10.0, 0.0),
+            ],
+            weights: vec![1.0; 4],
+            knots: vec![0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+        };
+        let dflat = flatten_nurbs_curve_2d(&disconnected, 0.01);
+        assert!(
+            !dflat.max_achieved_error.is_finite(),
+            "disconnected C^-1 NURBS must report infinite error instead of fabricating a bridge"
         );
     }
 }

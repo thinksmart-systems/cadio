@@ -465,4 +465,56 @@ mod tests {
         assert!(report.unmapped_entities[2].reason.contains("filter"));
         assert!(report.unmapped_entities[3].reason.contains("filter"));
     }
+
+    #[test]
+    fn svg_xml_numeric_character_references_decode_in_single_pass() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES" data-title="&#216;10 SHAFT &amp;#216;">
+    <text x="10" y="20">&#216;10 &#177;0.1</text>
+    <text x="10" y="30">&#xD8;12 &#xB1;0.05 &amp;#216;</text>
+  </g>
+</svg>"##;
+
+        let (sheet, _report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with decimal and hex XML character references");
+        let imported = sheet.imported.as_ref().expect("imported content");
+        assert_eq!(imported.texts.len(), 2);
+        assert_eq!(imported.texts[0].text, "Ø10 ±0.1");
+        assert_eq!(imported.texts[1].text, "Ø12 ±0.05 &#216;");
+        assert_eq!(
+            imported.title_block.title.as_deref(),
+            Some("Ø10 SHAFT &#216;")
+        );
+    }
+
+    #[test]
+    fn dxf_disconnected_c_minus_1_spline_reports_unmapped_without_bridging() {
+        use super::import_dxf_drawing_str;
+
+        let dxf = "\
+0\nSECTION\n2\nENTITIES\n\
+0\nLINE\n8\nOUTLINE\n10\n0.0\n20\n0.0\n11\n20.0\n21\n0.0\n\
+0\nSPLINE\n8\nCURVE\n70\n8\n71\n1\n72\n6\n73\n4\n74\n0\n\
+40\n0.0\n40\n0.0\n40\n0.5\n40\n0.5\n40\n1.0\n40\n1.0\n\
+10\n0.0\n20\n0.0\n10\n1.0\n20\n0.0\n10\n10.0\n20\n10.0\n10\n11.0\n20\n10.0\n\
+0\nENDSEC\n0\nEOF\n";
+
+        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, Some(0.01))
+            .expect("DXF with valid line and disconnected spline");
+        let imported = sheet.imported.as_ref().expect("imported content");
+        assert_eq!(
+            imported.entities.len(),
+            1,
+            "disconnected spline must not emit a fabricated bridge polyline"
+        );
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "SPLINE"),
+            "disconnected C^-1 spline must be reported unmapped: {:?}",
+            report.unmapped_entities
+        );
+    }
 }
