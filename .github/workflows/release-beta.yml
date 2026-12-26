@@ -120,14 +120,17 @@ jobs:
               raise SystemExit(f"Publish the rolling beta from main (got {ref!r}).")
           req_sign = os.environ.get("INPUT_REQUIRE_SIGN_MACOS", "false").lower() == "true"
 
-          # Two-step rollout for channel-neutral beta bundles:
+          # Two-feed rollout for channel-neutral beta bundles (zero stranding for offline legacy clients):
           # 1. Default (CADIO_CHANNEL_NEUTRAL_BETA != 'true' and channel_neutral != true):
-          #    publish a transition beta carrying the updated cadio-installer while keeping
-          #    CadioReleaseVersion / release.json at the full beta version so pre-existing
-          #    beta updaters accept it without breakage.
+          #    publish a transition beta carrying the updated beta-v2.json-capable cadio-installer
+          #    while keeping CadioReleaseVersion / release.json at the full beta version, and update
+          #    BOTH beta.json and beta-v2.json on the rolling `beta` release.
           # 2. Cutover (set repo var CADIO_CHANNEL_NEUTRAL_BETA=true or pass
           #    workflow_dispatch channel_neutral=true): publish channel-neutral bundles
-          #    (base X.Y.Z + CadioBuildCommit) eligible for zero-rebuild Stable promote.
+          #    (base X.Y.Z + CadioBuildCommit) eligible for zero-rebuild Stable promote, updating
+          #    ONLY beta-v2.json on the rolling `beta` release while preserving rolling beta.json
+          #    (which still points at the immutable transition beta release) untouched so clients
+          #    offline during cutover upgrade seamlessly in 2 hops (beta.json -> beta-v2.json).
           channel_neutral = (
               os.environ.get("VAR_CHANNEL_NEUTRAL_BETA", "").strip().lower() == "true"
               or (

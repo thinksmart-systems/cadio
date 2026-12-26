@@ -668,10 +668,10 @@ def promote(
         require_regular_file(beta_dir / installer, installer)
 
     if rolling_beta_manifest is not None:
-        require_regular_file(rolling_beta_manifest, "rolling beta.json")
+        require_regular_file(rolling_beta_manifest, "rolling beta-v2.json")
         if rolling_beta_manifest.read_bytes() != beta_manifest_path.read_bytes():
             raise PromotionError(
-                "Rolling beta/beta.json differs from immutable versioned beta release beta.json"
+                "Rolling beta/beta-v2.json differs from immutable versioned beta release beta.json"
             )
 
     try:
@@ -688,6 +688,10 @@ def promote(
         raise PromotionError(f"Unexpected beta.json product: {beta_manifest.get('product')!r}")
     if beta_manifest.get("channel") != "beta":
         raise PromotionError(f"Unexpected beta.json channel: {beta_manifest.get('channel')!r}")
+    if beta_manifest.get("channel_neutral") is False:
+        raise PromotionError(
+            "Source beta manifest is marked channel_neutral=false (transition betas cannot be promoted to Stable)"
+        )
 
     beta_ver = beta_manifest.get("version")
     if not isinstance(beta_ver, str):

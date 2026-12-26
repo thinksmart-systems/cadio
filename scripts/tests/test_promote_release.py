@@ -238,6 +238,7 @@ class PromoteReleaseTest(unittest.TestCase):
             "product": "cadio",
             "channel": "beta",
             "version": beta_ver,
+            "channel_neutral": True,
             "commit": short_commit,
             "target_sha": target_sha,
             "targets": {
@@ -271,8 +272,8 @@ class PromoteReleaseTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # 7. Rolling beta.json copy & GitHub Release API metadata JSON
-        rolling_manifest = case_dir / "rolling-beta.json"
+        # 7. Rolling beta-v2.json copy & GitHub Release API metadata JSON
+        rolling_manifest = case_dir / "beta-v2.json"
         shutil.copyfile(beta_dir / "beta.json", rolling_manifest)
 
         api_assets = []
@@ -519,15 +520,27 @@ class PromoteReleaseTest(unittest.TestCase):
                 beta_release_json=release_json,
             )
 
-        # 2. Rolling beta.json differs from immutable release beta.json.
+        # 2. Rolling beta-v2.json differs from immutable release beta.json.
         bad_rolling = self.root / "bad-rolling.json"
         bad_rolling.write_text('{"version": "0.1.0-beta.20261226.999"}\n', encoding="utf-8")
-        with self.assertRaisesRegex(promote_mod.PromotionError, "Rolling beta/beta.json differs"):
+        with self.assertRaisesRegex(promote_mod.PromotionError, "Rolling beta/beta-v2.json differs"):
             promote_mod.promote(
                 beta_dir=beta_dir,
                 output_dir=self.root / "out-bad-rolling",
                 repo_root=self.repo,
                 rolling_beta_manifest=bad_rolling,
+            )
+
+        # 2b. Manifest explicitly marked channel_neutral=false (transition beta) is refused.
+        trans_dir, _, _ = self._build_beta_fixture("transition-flag")
+        trans_manifest = json.loads((trans_dir / "beta.json").read_text(encoding="utf-8"))
+        trans_manifest["channel_neutral"] = False
+        (trans_dir / "beta.json").write_text(json.dumps(trans_manifest, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(promote_mod.PromotionError, "channel_neutral=false"):
+            promote_mod.promote(
+                beta_dir=trans_dir,
+                output_dir=self.root / "out-transition-flag",
+                repo_root=self.repo,
             )
 
         # 3. Commit not on origin/main is refused.

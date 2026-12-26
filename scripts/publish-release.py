@@ -18,6 +18,7 @@ TARGETS = {
 SIGNING_PROOF = "signing-proof-aarch64-apple-darwin.txt"
 NOTARY_JSON = "notary-aarch64-apple-darwin.json"
 AUDIT_PROOFS = (SIGNING_PROOF, NOTARY_JSON)
+BETA_V2_FEED = "beta-v2.json"
 VERSION = r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
 BETA_PRERELEASE = r"-beta\.((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?)"
 WATERMARK = "Cadio beta promotion: v"
@@ -95,6 +96,11 @@ def verify(folder, version, channel, repo):
     record = json.loads((folder/feed(channel)).read_bytes())
     if (record["schema_version"], record["product"], record["version"], record["channel"]) != (1, "cadio", version, channel):
         raise ValueError("release manifest identity mismatch")
+    channel_neutral = record.get("channel_neutral")
+    if channel_neutral is not None and not isinstance(channel_neutral, bool):
+        raise ValueError("release manifest channel_neutral must be a boolean")
+    if channel == "stable" and channel_neutral is False:
+        raise ValueError("stable release manifest cannot set channel_neutral=false")
     if set(record["targets"]) != TARGETS.keys():
         raise ValueError("missing or unexpected desktop architecture")
     has_proofs = verify_audit_proofs(folder, version)
@@ -194,9 +200,49 @@ def verify_channel_files(server, tag, source, files, temp):
             raise ValueError(f"rolling {name} differs from its immutable release")
 
 
+def verify_legacy_beta_bridge(server, temp):
+    """Fail closed if channel-neutral beta lacks an existing public transition beta.json bridge."""
+    pointer = release_info(server, "beta", "beta")
+    if not pointer or pointer["isDraft"]:
+        raise ValueError(
+            "channel-neutral beta requires an existing public rolling beta release with a transition beta.json bridge"
+        )
+    if "beta.json" not in assets(pointer):
+        raise ValueError("channel-neutral beta requires an existing beta.json legacy bridge on rolling beta")
+    bridge_dir = temp / "bridge"
+    bridge_dir.mkdir(exist_ok=True)
+    server.download("beta", "beta.json", bridge_dir)
+    bridge_path = bridge_dir / "beta.json"
+    try:
+        bridge = json.loads(bridge_path.read_bytes())
+    except json.JSONDecodeError as exc:
+        raise ValueError("existing rolling beta.json is not valid JSON") from exc
+    if not isinstance(bridge, dict):
+        raise ValueError("existing rolling beta.json must be a JSON object")
+    if (bridge.get("schema_version"), bridge.get("product"), bridge.get("channel")) != (1, "cadio", "beta"):
+        raise ValueError("existing rolling beta.json has invalid identity")
+    bridge_ver = bridge.get("version")
+    if not isinstance(bridge_ver, str):
+        raise ValueError("existing rolling beta.json is missing version")
+    version_key(bridge_ver, "beta")
+    if bridge.get("channel_neutral") is not False:
+        raise ValueError(
+            "existing rolling beta.json is not a legacy-compatible transition release (channel_neutral=false); "
+            "publish a transition beta before enabling channel_neutral=true"
+        )
+    bridge_release = release_info(server, f"v{bridge_ver}", "beta")
+    if not bridge_release or bridge_release["isDraft"]:
+        raise ValueError(
+            f"immutable transition beta release v{bridge_ver} referenced by rolling beta.json is missing or draft"
+        )
+    return bridge_ver, digest(bridge_path)
+
+
 def publish(server, candidate, version, channel, sha):
     tag = f"v{version}"
     has_proofs = verify(candidate, version, channel, server.repo)
+    candidate_manifest = json.loads((candidate / feed(channel)).read_bytes())
+    is_channel_neutral = channel == "beta" and candidate_manifest.get("channel_neutral") is True
     files = names(version, channel, include_proofs=has_proofs)
     info = release_info(server, tag, channel)
     def check_tag(required):
@@ -205,18 +251,21 @@ def publish(server, candidate, version, channel, sha):
             raise ValueError(f"tag {tag} does not identify the qualified commit")
 
     check_tag(channel == "stable" or (info and not info["isDraft"]))
-    if not info:
-        server.draft(tag, sha, channel)
-        info = release_info(server, tag, channel)
-    if (info["isDraft"] and info["targetCommitish"] != sha
-            and channel == "stable" and info["targetCommitish"] in ("", "main")
-            and not assets(info)):
-        server.retarget(tag, sha)
-        info = release_info(server, tag, channel)
-    if info["isDraft"] and info["targetCommitish"] != sha:
-        raise ValueError(f"existing draft {tag} targets a different revision")
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp)
+        bridge_digest = None
+        if is_channel_neutral:
+            _, bridge_digest = verify_legacy_beta_bridge(server, temp)
+        if not info:
+            server.draft(tag, sha, channel)
+            info = release_info(server, tag, channel)
+        if (info["isDraft"] and info["targetCommitish"] != sha
+                and channel == "stable" and info["targetCommitish"] in ("", "main")
+                and not assets(info)):
+            server.retarget(tag, sha)
+            info = release_info(server, tag, channel)
+        if info["isDraft"] and info["targetCommitish"] != sha:
+            raise ValueError(f"existing draft {tag} targets a different revision")
         immutable = temp/"immutable"
         immutable.mkdir()
         present = assets(info)
@@ -251,6 +300,13 @@ def publish(server, candidate, version, channel, sha):
         if channel == "stable":
             return
 
+        # Re-read authoritative channel_neutral from the published immutable manifest.
+        published_manifest = json.loads((immutable / "beta.json").read_bytes())
+        is_channel_neutral = published_manifest.get("channel_neutral") is True
+        if is_channel_neutral and bridge_digest is None:
+            _, bridge_digest = verify_legacy_beta_bridge(server, temp)
+        shutil.copyfile(immutable / "beta.json", immutable / BETA_V2_FEED)
+
         pointer = release_info(server, "beta", channel)
         if not pointer:
             server.draft("beta", sha, channel, rolling=True)
@@ -259,28 +315,44 @@ def publish(server, candidate, version, channel, sha):
         current.mkdir()
         prior = assets(pointer)
         # gh --clobber first removes its old asset. Persist the version before
-        # replacing either file, so an older rerun cannot regress a torn pointer.
+        # replacing rolling feed files, so an older rerun cannot regress a torn pointer.
         guards = []
         for line in pointer["body"].splitlines():
             if line.startswith(WATERMARK):
                 guards.append(version_key(line[len(WATERMARK):], "beta"))
-        if "beta.json" in prior:
-            server.download("beta", "beta.json", current)
-            guards.append(version_key(json.loads((current/"beta.json").read_bytes())["version"], "beta"))
+        for feed_name in ("beta.json", BETA_V2_FEED):
+            if feed_name in prior:
+                server.download("beta", feed_name, current)
+                guards.append(version_key(json.loads((current/feed_name).read_bytes())["version"], "beta"))
         if guards and max(guards) > version_key(version, "beta"):
             return
         marker = WATERMARK + version
         if marker not in pointer["body"].splitlines():
             rest = [line for line in pointer["body"].splitlines() if not line.startswith(WATERMARK)]
             server.notes("beta", "\n".join([*rest, marker]))
-        for name in ("install.sh", "install.ps1", "beta.json"):
+
+        # Transition / legacy beta updates BOTH beta.json and beta-v2.json so offline legacy helpers
+        # always receive the updated beta-v2.json-capable helper. Channel-neutral beta updates ONLY
+        # beta-v2.json (plus bootstrap scripts) and leaves rolling beta.json untouched as the bridge.
+        rolling_files = (
+            ("install.sh", "install.ps1", BETA_V2_FEED)
+            if is_channel_neutral
+            else ("install.sh", "install.ps1", "beta.json", BETA_V2_FEED)
+        )
+        for name in rolling_files:
             if name in prior:
                 if not (current/name).exists():
                     server.download("beta", name, current)
                 if digest(current/name) == digest(immutable/name):
                     continue
             server.upload("beta", immutable/name, replace=name in prior)
-        verify_channel_files(server, "beta", immutable, ("install.sh", "install.ps1", "beta.json"), temp/"rolling")
+        verify_channel_files(server, "beta", immutable, rolling_files, temp/"rolling")
+        if is_channel_neutral:
+            bridge_check = temp / "bridge-check"
+            bridge_check.mkdir()
+            server.download("beta", "beta.json", bridge_check)
+            if digest(bridge_check / "beta.json") != bridge_digest:
+                raise ValueError("rolling beta.json legacy bridge changed during channel-neutral publish")
         if pointer["isDraft"]:
             server.make_public("beta", channel)
 

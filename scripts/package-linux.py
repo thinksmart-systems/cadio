@@ -112,6 +112,8 @@ def main():
     sha = hashlib.sha256(archive.read_bytes()).hexdigest()
     artifact = {"url":f"https://github.com/thinksmart-systems/cadio/releases/download/v{version}/{archive.name}", "sha256":sha}
     manifest = {"schema_version":1,"product":"cadio","version":version,"channel":a.channel,"targets":{triple:artifact}}
+    if a.channel == "beta":
+        manifest["channel_neutral"] = bool(a.channel_neutral)
     if a.commit:
         manifest["commit"] = a.commit
     if a.target_sha:

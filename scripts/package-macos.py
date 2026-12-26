@@ -318,6 +318,8 @@ def main():
     url = f"https://github.com/thinksmart-systems/cadio/releases/download/v{version}/{archive.name}"
     artifact = {"url":url,"sha256":archive_sha,"signed":a.public,"notarized":a.public}
     manifest = {"schema_version":1,"product":"cadio","channel":a.channel,"version":version,"targets":{target:artifact}}
+    if a.channel == "beta":
+        manifest["channel_neutral"] = bool(a.channel_neutral)
     if a.commit:
         manifest["commit"] = a.commit
     if a.target_sha:

@@ -269,6 +269,40 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(promoted_stable["available"])
         self.assertEqual(promoted_stable["version"], "0.1.0")
 
+        # Unpinned beta feed URL ending in /beta-v2.json falls back to /beta.json when absent,
+        # and prefers /beta-v2.json once present.
+        feed_dir = self.root / "rolling-feeds"
+        feed_dir.mkdir()
+        legacy_bridge = feed_dir / "beta.json"
+        v2_feed = feed_dir / "beta-v2.json"
+        legacy_bridge.write_text(json.dumps({
+            "product": "cadio",
+            "schema_version": 1,
+            "channel": "beta",
+            "version": "0.1.0-beta.20261226.242",
+            "channel_neutral": False,
+            "targets": {target: {"url": archive.as_uri(), "signed": True, "notarized": True, "sha256": archive_sha}},
+        }))
+        via_fallback = json.loads(
+            self.run_installer("--check", "--json", "--channel", "beta", "--manifest-url", v2_feed.as_uri(), installed=True)
+        )
+        self.assertTrue(via_fallback["available"])
+        self.assertEqual(via_fallback["version"], "0.1.0-beta.20261226.242")
+
+        v2_feed.write_text(json.dumps({
+            "product": "cadio",
+            "schema_version": 1,
+            "channel": "beta",
+            "version": "0.1.0-beta.20261226.243",
+            "channel_neutral": True,
+            "targets": {target: {"url": archive.as_uri(), "signed": True, "notarized": True, "sha256": archive_sha}},
+        }))
+        via_v2 = json.loads(
+            self.run_installer("--check", "--json", "--channel", "beta", "--manifest-url", v2_feed.as_uri(), installed=True)
+        )
+        self.assertTrue(via_v2["available"])
+        self.assertEqual(via_v2["version"], "0.1.0-beta.20261226.243")
+
 
 if __name__ == "__main__":
     unittest.main()

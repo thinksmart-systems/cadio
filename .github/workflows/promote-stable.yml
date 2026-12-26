@@ -9,7 +9,7 @@ on:
         required: false
         default: ""
       source_beta_version:
-        description: "Source beta version without 'v' (defaults to current rolling beta/beta.json version)"
+        description: "Source beta version without 'v' (defaults to current rolling beta/beta-v2.json version)"
         type: string
         required: false
         default: ""
@@ -57,15 +57,15 @@ jobs:
               --json tagName,isDraft,isPrerelease,targetCommitish,assets \
               > "$work/rolling-beta-release.json"
             jq -e '.tagName == "beta" and .isDraft == false and .isPrerelease == true
-              and any(.assets[]; .name == "beta.json" and .state == "uploaded")' \
+              and any(.assets[]; .name == "beta-v2.json" and .state == "uploaded")' \
               "$work/rolling-beta-release.json" >/dev/null
-            gh release download beta --repo "$GITHUB_REPOSITORY" --dir "$rolling_dir" --pattern beta.json
-            rolling_sha="$(sha256sum "$rolling_dir/beta.json" | awk '{print $1}')"
+            gh release download beta --repo "$GITHUB_REPOSITORY" --dir "$rolling_dir" --pattern beta-v2.json
+            rolling_sha="$(sha256sum "$rolling_dir/beta-v2.json" | awk '{print $1}')"
             jq -e --arg digest "sha256:$rolling_sha" \
-              'any(.assets[]; .name == "beta.json" and .state == "uploaded" and .digest == $digest)' \
+              'any(.assets[]; .name == "beta-v2.json" and .state == "uploaded" and .digest == $digest)' \
               "$work/rolling-beta-release.json" >/dev/null
-            beta_ver="$(jq -er '.version' "$rolling_dir/beta.json")"
-            rolling_manifest="$rolling_dir/beta.json"
+            beta_ver="$(jq -er '.version' "$rolling_dir/beta-v2.json")"
+            rolling_manifest="$rolling_dir/beta-v2.json"
           else
             beta_ver="$INPUT_SOURCE_BETA_VERSION"
           fi

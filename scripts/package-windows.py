@@ -91,7 +91,17 @@ def build_release_metadata(version, triple, *, commit="", channel_neutral=False)
     return meta
 
 
-def build_manifest(version, channel, triple, archive_name, sha256_hex, size_bytes, commit="", target_sha=""):
+def build_manifest(
+    version,
+    channel,
+    triple,
+    archive_name,
+    sha256_hex,
+    size_bytes,
+    commit="",
+    target_sha="",
+    channel_neutral=None,
+):
     if not re.fullmatch(r"[0-9a-f]{64}", sha256_hex):
         raise ValueError("expected lowercase 64-digit SHA-256 hex digest")
     validate_commit_and_sha(commit, target_sha)
@@ -107,6 +117,8 @@ def build_manifest(version, channel, triple, archive_name, sha256_hex, size_byte
         "channel": channel,
         "targets": {triple: artifact},
     }
+    if channel == "beta" and channel_neutral is not None:
+        manifest["channel_neutral"] = bool(channel_neutral)
     if commit:
         manifest["commit"] = commit
     if target_sha:
@@ -233,6 +245,7 @@ def main():
         size_bytes=archive.stat().st_size,
         commit=a.commit,
         target_sha=a.target_sha,
+        channel_neutral=a.channel_neutral if a.channel == "beta" else None,
     )
     feed_name = "latest.json" if a.channel == "stable" else "beta.json"
     (out / feed_name).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

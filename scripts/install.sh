@@ -50,8 +50,8 @@ bootstrap() {
         fi
     fi
     case "$channel" in
-        stable) feed=latest.json; source=latest/download ;;
-        beta) feed=beta.json; source=download/beta ;;
+        stable) feed=latest.json; fallback_feed=''; source=latest/download ;;
+        beta) feed=beta-v2.json; fallback_feed=beta.json; source=download/beta ;;
         *) fail 'expected stable or beta' ;;
     esac
     case "$(uname -m)" in
@@ -64,11 +64,21 @@ bootstrap() {
         pin=${pin#v}
         case "$pin" in ''|*[!0-9.beta-]*) fail 'invalid version' ;; esac
         source=download/v$pin
+        if [ "$channel" = beta ]; then
+            feed=beta.json
+            fallback_feed=''
+        fi
     fi
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/cadio-bootstrap.XXXXXXXX")
     trap 'rm -rf "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
-    fetch "$base/$source/$feed" "$tmp/feed"
+    if [ -n "$fallback_feed" ]; then
+        if ! fetch "$base/$source/$feed" "$tmp/feed" 2>/dev/null; then
+            fetch "$base/$source/$fallback_feed" "$tmp/feed"
+        fi
+    else
+        fetch "$base/$source/$feed" "$tmp/feed"
+    fi
     # Only select the version from the release job's formatted feed. Neither
     # the download host nor an executable path can be supplied by metadata.
     version=$(sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+(\.[0-9]+)?)?)",?[[:space:]]*$/\1/p' "$tmp/feed")

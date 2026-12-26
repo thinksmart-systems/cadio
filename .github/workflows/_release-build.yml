@@ -467,6 +467,7 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           VERSION: ${{ inputs.version }}
           TARGET_SHA: ${{ inputs.target_sha || github.sha }}
+          CHANNEL_NEUTRAL: ${{ inputs.channel_neutral }}
           REQUIRE_SIGN_MACOS: ${{ inputs.should_publish || inputs.require_sign_macos }}
         run: |
           set -euo pipefail
@@ -488,9 +489,11 @@ jobs:
             --arg channel "$CHANNEL" \
             --arg version "$VERSION" \
             --arg target_sha "$TARGET_SHA" \
+            --argjson channel_neutral "$CHANNEL_NEUTRAL" \
             --argjson require_sign "$REQUIRE_SIGN_MACOS" '
             if (length == 3
                 and all(.product == "cadio" and .schema_version == 1 and .channel == $channel and .version == $version and .target_sha == $target_sha)
+                and (if $channel == "beta" then all(.channel_neutral == $channel_neutral) else true end)
                 and (.[0].targets | keys == ["aarch64-apple-darwin"])
                 and (.[1].targets | keys == ["x86_64-unknown-linux-gnu"])
                 and (.[2].targets | keys == ["x86_64-pc-windows-msvc"])

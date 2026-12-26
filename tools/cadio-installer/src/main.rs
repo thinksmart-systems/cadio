@@ -190,6 +190,7 @@ fn bundle_matches_manifest(
     channel: &str,
     manifest_commit: Option<&str>,
     manifest_target_sha: Option<&str>,
+    manifest_channel_neutral: Option<bool>,
 ) -> Result<()> {
     let bundle_v = version(&bundle.version)?;
     let manifest_v = version(manifest_version)?;
@@ -197,10 +198,17 @@ fn bundle_matches_manifest(
         (channel == "beta") == !manifest_v.pre.is_empty(),
         "manifest version does not match release channel"
     );
-    ensure!(
-        bundle_version_compatible(&manifest_v, &bundle_v),
-        "bundle version does not match manifest"
-    );
+    if manifest_channel_neutral == Some(false) {
+        ensure!(
+            bundle_v == manifest_v,
+            "bundle version does not match manifest"
+        );
+    } else {
+        ensure!(
+            bundle_version_compatible(&manifest_v, &bundle_v),
+            "bundle version does not match manifest"
+        );
+    }
     if let Some(bundle_commit) = bundle
         .commit
         .as_deref()
@@ -492,24 +500,45 @@ mod tests {
             "beta",
             Some("e1e932c"),
             Some(full_sha),
+            Some(true),
         )
         .expect("channel-neutral beta matches prerelease manifest");
-        bundle_matches_manifest(&neutral, "0.1.0", "stable", Some("e1e932c"), Some(full_sha))
-            .expect("promoted stable matches stable manifest");
+        bundle_matches_manifest(
+            &neutral,
+            "0.1.0",
+            "stable",
+            Some("e1e932c"),
+            Some(full_sha),
+            None,
+        )
+        .expect("promoted stable matches stable manifest");
 
-        // Legacy/transition beta matches exact beta version.
+        // Legacy/transition beta matches exact beta version, and refuses neutral bundle when channel_neutral=false.
         bundle_matches_manifest(
             &transition_beta,
             "0.1.0-beta.20261226.240",
             "beta",
             Some("e1e932c"),
             Some(full_sha),
+            Some(false),
         )
         .expect("transition beta matches exact manifest");
+        assert!(
+            bundle_matches_manifest(
+                &neutral,
+                "0.1.0-beta.20261226.240",
+                "beta",
+                Some("e1e932c"),
+                Some(full_sha),
+                Some(false),
+            )
+            .is_err(),
+            "explicit channel_neutral=false manifest must reject neutral bundle"
+        );
 
         // Reject beta bundle under stable manifest.
         assert!(
-            bundle_matches_manifest(&transition_beta, "0.1.0", "stable", None, None).is_err(),
+            bundle_matches_manifest(&transition_beta, "0.1.0", "stable", None, None, None).is_err(),
             "beta bundle must be refused for stable channel"
         );
         // Reject mismatched beta prerelease bundle.
@@ -519,15 +548,23 @@ mod tests {
                 "0.1.0-beta.20261226.241",
                 "beta",
                 None,
-                None
+                None,
+                Some(true),
             )
             .is_err(),
             "different beta bundle must be refused"
         );
         // Reject base SemVer mismatch on channel-neutral beta.
         assert!(
-            bundle_matches_manifest(&neutral, "0.1.1-beta.20261226.241", "beta", None, None)
-                .is_err(),
+            bundle_matches_manifest(
+                &neutral,
+                "0.1.1-beta.20261226.241",
+                "beta",
+                None,
+                None,
+                Some(true),
+            )
+            .is_err(),
             "wrong base version must be refused"
         );
         // Reject commit mismatch.
@@ -537,7 +574,8 @@ mod tests {
                 "0.1.0-beta.20261226.241",
                 "beta",
                 Some("deadbee"),
-                None
+                None,
+                Some(true),
             )
             .is_err(),
             "mismatched manifest commit must be refused"
@@ -548,11 +586,97 @@ mod tests {
                 "0.1.0",
                 "stable",
                 None,
-                Some("deadbeef00000000000000000000000000000000")
+                Some("deadbeef00000000000000000000000000000000"),
+                None,
             )
             .is_err(),
             "mismatched manifest target_sha must be refused"
         );
+    }
+
+    #[test]
+    fn two_hop_offline_legacy_client_upgrades_via_preserved_beta_json_then_beta_v2() {
+        // Simulate an offline legacy client on v0.1.0-beta.20261225.239 when rolling `beta` has
+        // already cut over to channel-neutral v0.1.0-beta.20261226.241 on `beta-v2.json`, while
+        // `beta.json` remains preserved at the transition beta v0.1.0-beta.20261226.240.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical temp dir");
+
+        let legacy_feed = root.join("beta.json");
+        let v2_feed = root.join("beta-v2.json");
+        let full_sha_t = "1111111111111111111111111111111111111111";
+        let full_sha_n = "2222222222222222222222222222222222222222";
+        fs::write(
+            &legacy_feed,
+            json!({
+                "schema_version": 1,
+                "product": "cadio",
+                "channel": "beta",
+                "version": "0.1.0-beta.20261226.240",
+                "channel_neutral": false,
+                "commit": "1111111",
+                "target_sha": full_sha_t
+            })
+            .to_string(),
+        )
+        .expect("write preserved beta.json");
+        fs::write(
+            &v2_feed,
+            json!({
+                "schema_version": 1,
+                "product": "cadio",
+                "channel": "beta",
+                "version": "0.1.0-beta.20261226.241",
+                "channel_neutral": true,
+                "commit": "2222222",
+                "target_sha": full_sha_n
+            })
+            .to_string(),
+        )
+        .expect("write beta-v2.json");
+
+        // Hop 1 (legacy helper only knows beta.json and checks exact identity == manifest.version):
+        let hop1_manifest = read(&legacy_feed).expect("legacy helper reads beta.json");
+        let hop1_raw = hop1_manifest["version"].as_str().expect("hop1 version");
+        assert!(
+            version(hop1_raw).expect("hop1 semver")
+                > version("0.1.0-beta.20261225.239").expect("old semver")
+        );
+        let transition_bundle = BundleIdentity {
+            version: "0.1.0-beta.20261226.240".into(),
+            commit: Some("1111111".into()),
+        };
+        assert_eq!(
+            transition_bundle.version, hop1_raw,
+            "legacy helper's strict inspect(&app).0 == raw passes on preserved transition beta"
+        );
+        bundle_matches_manifest(
+            &transition_bundle,
+            hop1_raw,
+            "beta",
+            hop1_manifest["commit"].as_str(),
+            hop1_manifest["target_sha"].as_str(),
+            hop1_manifest["channel_neutral"].as_bool(),
+        )
+        .expect("transition beta passes validation");
+
+        // Hop 2 (updated helper installed by Hop 1 now fetches beta-v2.json and accepts neutral bundle):
+        let hop2_manifest = read(&v2_feed).expect("updated helper reads beta-v2.json");
+        let hop2_raw = hop2_manifest["version"].as_str().expect("hop2 version");
+        assert!(version(hop2_raw).expect("hop2 semver") > version(hop1_raw).expect("hop1 semver"));
+        let neutral_bundle = BundleIdentity {
+            version: "0.1.0".into(),
+            commit: Some("2222222".into()),
+        };
+        bundle_matches_manifest(
+            &neutral_bundle,
+            hop2_raw,
+            "beta",
+            hop2_manifest["commit"].as_str(),
+            hop2_manifest["target_sha"].as_str(),
+            hop2_manifest["channel_neutral"].as_bool(),
+        )
+        .expect("updated helper accepts channel-neutral beta from beta-v2.json");
     }
 
     #[cfg(not(target_os = "linux"))]
