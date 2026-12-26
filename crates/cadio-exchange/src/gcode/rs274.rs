@@ -2,7 +2,9 @@
 //! `T<n> M06`, `S<rpm> M03`, `G00`/`G01`/`G02`/`G03`/`G81`/`G83`/`G80`, indexed `A`/`B`/`C` +
 //! `G68.2`/`G69`, `M05`/`M30`/`%`).
 //!
-//! Byte-identical K0 determinism: fixed 3-decimal coordinate formatting with `-0.000` sign
+//! Byte-identical K0 determinism: unit- and tolerance-aware fixed-decimal coordinate formatting
+//! (`>= 3` decimals for `G21` mm, `>= 4` decimals for `G20` inches, stepping up to 6 decimals so
+//! rounding error stays strictly within `0.25 * gouge_tolerance_mm`) with `-0.000...` sign
 //! canonicalization and upfront refusal of invalid tools, empty toolpaths, or non-finite moves.
 
 use std::fmt::{self, Write as _};
@@ -34,12 +36,111 @@ impl GcodeUnits {
         }
     }
 
+    fn mm_per_unit(self) -> f64 {
+        match self {
+            Self::Millimetres => 1.0,
+            Self::Inches => 25.4,
+        }
+    }
+
+    fn base_coord_decimals(self) -> usize {
+        match self {
+            Self::Millimetres => 3,
+            Self::Inches => 4,
+        }
+    }
+
+    fn feed_decimals(self) -> usize {
+        match self {
+            Self::Millimetres => 1,
+            Self::Inches => 2,
+        }
+    }
+
     fn modal_code(self) -> &'static str {
         match self {
             Self::Millimetres => "G21",
             Self::Inches => "G20",
         }
     }
+}
+
+/// Maximum decimal digits emitted for linear RS-274 coordinates.
+pub const MAX_COORD_DECIMALS: usize = 6;
+
+/// Compute the deterministic decimal precision required so coordinate rounding in `units` stays
+/// strictly within `0.25 * min(gouge_tolerance_mm)` (at least 3 decimals for `G21` mm and 4 for
+/// `G20` inches, up to [`MAX_COORD_DECIMALS`]).
+pub fn coord_decimals(toolpaths: &[&Toolpath], units: GcodeUnits) -> usize {
+    let base = units.base_coord_decimals();
+    let mm_per_unit = units.mm_per_unit();
+    let min_tol_mm = toolpaths
+        .iter()
+        .map(|tp| tp.gouge_tolerance_mm)
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    if !min_tol_mm.is_finite() {
+        return base;
+    }
+    let max_half_step_mm = min_tol_mm * 0.25;
+    for d in base..=MAX_COORD_DECIMALS {
+        let half_step_mm = 0.5 * 10_f64.powi(-(d as i32)) * mm_per_unit;
+        if half_step_mm <= max_half_step_mm {
+            return d;
+        }
+    }
+    MAX_COORD_DECIMALS
+}
+
+/// Return a copy of `toolpath` whose spatial coordinates match the exact decimal rounding emitted
+/// in `units` at `decimals` places, converted back into millimetres for post-quantization checks.
+pub fn quantize_toolpath(toolpath: &Toolpath, units: GcodeUnits, decimals: usize) -> Toolpath {
+    let scale = units.scale_from_mm();
+    let factor = 10_f64.powi(decimals as i32);
+    let q_mm = |mm: f64| -> f64 {
+        let scaled = mm * scale;
+        let clean = if scaled.abs() < 0.5 / factor {
+            0.0
+        } else {
+            scaled
+        };
+        ((clean * factor).round() / factor) / scale
+    };
+
+    let mut out = toolpath.clone();
+    for mv in &mut out.moves {
+        match mv {
+            ToolpathMove::Rapid { to } | ToolpathMove::Linear { to, .. } => {
+                *to = [q_mm(to[0]), q_mm(to[1]), q_mm(to[2])];
+            }
+            ToolpathMove::Arc {
+                to,
+                center_offset_ij,
+                ..
+            } => {
+                *to = [q_mm(to[0]), q_mm(to[1]), q_mm(to[2])];
+                *center_offset_ij = [q_mm(center_offset_ij[0]), q_mm(center_offset_ij[1])];
+            }
+            ToolpathMove::Drill {
+                xy,
+                z_bottom,
+                r_plane,
+                peck_depth_mm,
+                ..
+            } => {
+                *xy = [q_mm(xy[0]), q_mm(xy[1])];
+                *z_bottom = q_mm(*z_bottom);
+                *r_plane = q_mm(*r_plane);
+                if let Some(p) = peck_depth_mm {
+                    *p = q_mm(*p);
+                }
+            }
+            ToolpathMove::IndexWorkPlane { origin, .. } => {
+                *origin = [q_mm(origin[0]), q_mm(origin[1]), q_mm(origin[2])];
+            }
+        }
+    }
+    out
 }
 
 /// Configuration for ISO 6983 RS-274 NC program output.
@@ -147,6 +248,8 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
     }
 
     let scale = options.units.scale_from_mm();
+    let decimals = coord_decimals(toolpaths, options.units);
+    let feed_decimals = options.units.feed_decimals();
     let mut out = String::with_capacity(4096);
     let _ = writeln!(out, "%");
     let _ = writeln!(out, "O{:04}", options.program_number);
@@ -182,19 +285,19 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                     let _ = writeln!(
                         out,
                         "G00 X{} Y{} Z{}",
-                        fmt_coord(to[0] * scale),
-                        fmt_coord(to[1] * scale),
-                        fmt_coord(to[2] * scale),
+                        fmt_coord(to[0] * scale, decimals),
+                        fmt_coord(to[1] * scale, decimals),
+                        fmt_coord(to[2] * scale, decimals),
                     );
                 }
                 ToolpathMove::Linear { to, feed_mm_min } => {
                     let _ = writeln!(
                         out,
                         "G01 X{} Y{} Z{} F{}",
-                        fmt_coord(to[0] * scale),
-                        fmt_coord(to[1] * scale),
-                        fmt_coord(to[2] * scale),
-                        fmt_feed(*feed_mm_min * scale),
+                        fmt_coord(to[0] * scale, decimals),
+                        fmt_coord(to[1] * scale, decimals),
+                        fmt_coord(to[2] * scale, decimals),
+                        fmt_feed(*feed_mm_min * scale, feed_decimals),
                     );
                 }
                 ToolpathMove::Arc {
@@ -207,12 +310,12 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                     let _ = writeln!(
                         out,
                         "{code} X{} Y{} Z{} I{} J{} F{}",
-                        fmt_coord(to[0] * scale),
-                        fmt_coord(to[1] * scale),
-                        fmt_coord(to[2] * scale),
-                        fmt_coord(center_offset_ij[0] * scale),
-                        fmt_coord(center_offset_ij[1] * scale),
-                        fmt_feed(*feed_mm_min * scale),
+                        fmt_coord(to[0] * scale, decimals),
+                        fmt_coord(to[1] * scale, decimals),
+                        fmt_coord(to[2] * scale, decimals),
+                        fmt_coord(center_offset_ij[0] * scale, decimals),
+                        fmt_coord(center_offset_ij[1] * scale, decimals),
+                        fmt_feed(*feed_mm_min * scale, feed_decimals),
                     );
                 }
                 ToolpathMove::Drill {
@@ -227,22 +330,22 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                         let _ = writeln!(
                             out,
                             "G83 X{} Y{} Z{} R{} Q{} F{}",
-                            fmt_coord(xy[0] * scale),
-                            fmt_coord(xy[1] * scale),
-                            fmt_coord(*z_bottom * scale),
-                            fmt_coord(*r_plane * scale),
-                            fmt_coord(*peck * scale),
-                            fmt_feed(*feed_mm_min * scale),
+                            fmt_coord(xy[0] * scale, decimals),
+                            fmt_coord(xy[1] * scale, decimals),
+                            fmt_coord(*z_bottom * scale, decimals),
+                            fmt_coord(*r_plane * scale, decimals),
+                            fmt_coord(*peck * scale, decimals),
+                            fmt_feed(*feed_mm_min * scale, feed_decimals),
                         );
                     } else {
                         let _ = writeln!(
                             out,
                             "G81 X{} Y{} Z{} R{} F{}",
-                            fmt_coord(xy[0] * scale),
-                            fmt_coord(xy[1] * scale),
-                            fmt_coord(*z_bottom * scale),
-                            fmt_coord(*r_plane * scale),
-                            fmt_feed(*feed_mm_min * scale),
+                            fmt_coord(xy[0] * scale, decimals),
+                            fmt_coord(xy[1] * scale, decimals),
+                            fmt_coord(*z_bottom * scale, decimals),
+                            fmt_coord(*r_plane * scale, decimals),
+                            fmt_feed(*feed_mm_min * scale, feed_decimals),
                         );
                     }
                 }
@@ -256,24 +359,24 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                     }
                     let mut rot_line = String::from("G00");
                     if let Some(a) = rotary.a_deg {
-                        let _ = write!(rot_line, " A{}", fmt_coord(a));
+                        let _ = write!(rot_line, " A{}", fmt_coord(a, 3));
                     }
                     if let Some(b) = rotary.b_deg {
-                        let _ = write!(rot_line, " B{}", fmt_coord(b));
+                        let _ = write!(rot_line, " B{}", fmt_coord(b, 3));
                     }
                     if let Some(c) = rotary.c_deg {
-                        let _ = write!(rot_line, " C{}", fmt_coord(c));
+                        let _ = write!(rot_line, " C{}", fmt_coord(c, 3));
                     }
                     let _ = writeln!(out, "{rot_line}");
                     let _ = writeln!(
                         out,
                         "G68.2 X{} Y{} Z{} I{} J{} K{}",
-                        fmt_coord(origin[0] * scale),
-                        fmt_coord(origin[1] * scale),
-                        fmt_coord(origin[2] * scale),
-                        fmt_coord(euler_deg[0]),
-                        fmt_coord(euler_deg[1]),
-                        fmt_coord(euler_deg[2]),
+                        fmt_coord(origin[0] * scale, decimals),
+                        fmt_coord(origin[1] * scale, decimals),
+                        fmt_coord(origin[2] * scale, decimals),
+                        fmt_coord(euler_deg[0], 3),
+                        fmt_coord(euler_deg[1], 3),
+                        fmt_coord(euler_deg[2], 3),
                     );
                     let _ = writeln!(out, "G53.1");
                     tilted_plane_active = true;
@@ -392,16 +495,24 @@ fn validate_move(id: &str, idx: usize, mv: &ToolpathMove) -> Result<(), GcodeErr
     Ok(())
 }
 
-/// Format coordinate to 3 fixed decimals with `-0.000` flicker strictly eliminated.
-fn fmt_coord(value: f64) -> String {
-    let clean = if value.abs() < 0.0005 { 0.0 } else { value };
-    format!("{clean:.3}")
+/// Format coordinate to `decimals` fixed places with `-0.000...` flicker strictly eliminated.
+fn fmt_coord(value: f64, decimals: usize) -> String {
+    let half_ulp = 0.5 * 10_f64.powi(-(decimals as i32));
+    let clean = if value.abs() < half_ulp { 0.0 } else { value };
+    format!("{clean:.decimals$}")
 }
 
-/// Format feed rate to 1 fixed decimal with `-0.0` eliminated.
-fn fmt_feed(value: f64) -> String {
-    let clean = if value.abs() < 0.05 { 0.0 } else { value };
-    format!("{clean:.1}")
+/// Format positive feed rate with unit-appropriate decimals, never collapsing positive feeds to `0`.
+fn fmt_feed(value: f64, decimals: usize) -> String {
+    let min_step = 10_f64.powi(-(decimals as i32));
+    let clean = if value > 0.0 {
+        value.max(min_step)
+    } else if value.abs() < 0.5 * min_step {
+        0.0
+    } else {
+        value
+    };
+    format!("{clean:.decimals$}")
 }
 
 /// Strip parentheses and non-ASCII characters so RS-274 comments stay strictly 7-bit ASCII valid.

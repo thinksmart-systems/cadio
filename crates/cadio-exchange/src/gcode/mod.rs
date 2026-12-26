@@ -5,4 +5,7 @@
 
 pub mod rs274;
 
-pub use rs274::{GcodeError, GcodeOptions, GcodeUnits, rs274_text, write_rs274};
+pub use rs274::{
+    GcodeError, GcodeOptions, GcodeUnits, MAX_COORD_DECIMALS, coord_decimals, quantize_toolpath,
+    rs274_text, write_rs274,
+};

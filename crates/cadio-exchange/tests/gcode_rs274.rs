@@ -233,3 +233,86 @@ fn rs274_writer_refuses_empty_or_invalid_inputs_upfront() {
         Err(GcodeError::InvalidMove { .. })
     ));
 }
+
+#[test]
+fn rs274_inch_and_tight_tolerance_formatting_preserves_gouge_tolerance() {
+    // Regression: `Z = 20.0 mm` at `gouge_tolerance_mm = 0.005 mm` exported in `G20` inches MUST
+    // NOT quantize to `Z0.787` (`19.9898 mm`, cutting `0.0102 mm` into a solid!).
+    let flat = ToolSpec::flat_end_mill(1, 6.0, 20.0, 12_000.0, 800.0, 250.0);
+    let tp = sample_toolpath(
+        "inch_tol",
+        vec![
+            ToolpathMove::Rapid {
+                to: [-1e-7, 0.0, 30.0],
+            },
+            ToolpathMove::Linear {
+                to: [10.0, 0.0, 20.0],
+                feed_mm_min: 1.0,
+            },
+        ],
+        CamOperation::Facing {
+            stock_z_top_mm: 21.0,
+            target_z_mm: 20.0,
+            stepover_mm: 4.0,
+            axial_depth_mm: 1.0,
+        },
+        flat.clone(),
+    );
+
+    let inch_text = rs274_text(
+        &[&tp],
+        GcodeOptions {
+            program_number: 7,
+            units: GcodeUnits::Inches,
+        },
+    )
+    .expect("G20 export");
+    assert!(inch_text.contains("G20\n"));
+    assert!(
+        !inch_text.contains("-0.000"),
+        "must never emit negative zero flicker in G20 output:\n{inch_text}"
+    );
+    assert!(
+        !inch_text.contains("F0.00"),
+        "positive slow inch feed must never round to F0.00:\n{inch_text}"
+    );
+
+    // Extract the formatted Z coordinate on the G01 line and verify round-trip mm error <= 0.005 mm!
+    let g01_line = inch_text
+        .lines()
+        .find(|l| l.starts_with("G01 "))
+        .expect("G01 move");
+    let z_word = g01_line
+        .split_whitespace()
+        .find(|w| w.starts_with('Z'))
+        .expect("Z word");
+    let z_in: f64 = z_word[1..].parse().expect("parse Z inches");
+    let z_mm_roundtrip = z_in * 25.4;
+    let err_mm = (z_mm_roundtrip - 20.0).abs();
+    assert!(
+        err_mm <= 0.005 * 0.25,
+        "G20 formatted `{z_word}` converts to {z_mm_roundtrip:.6} mm (error {err_mm:.6} mm > 0.00125 mm)"
+    );
+
+    // Ultra-tight metric tolerance (`0.0005 mm`) automatically steps G21 up from 3 to 4 decimals.
+    let mut tight_mm_tp = sample_toolpath(
+        "tight_mm",
+        vec![ToolpathMove::Linear {
+            to: [0.0, 0.0, 20.0004],
+            feed_mm_min: 500.0,
+        }],
+        CamOperation::Facing {
+            stock_z_top_mm: 21.0,
+            target_z_mm: 20.0004,
+            stepover_mm: 4.0,
+            axial_depth_mm: 1.0,
+        },
+        flat,
+    );
+    tight_mm_tp.gouge_tolerance_mm = 0.0005;
+    let tight_text = rs274_text(&[&tight_mm_tp], GcodeOptions::default()).expect("tight G21");
+    assert!(
+        tight_text.contains("Z20.0004"),
+        "tight G21 tolerance must preserve 4th decimal:\n{tight_text}"
+    );
+}

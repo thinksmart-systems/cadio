@@ -420,8 +420,8 @@ fn inch_document_cam_normalizes_geometry_to_mm_for_generation_verification_and_g
     let text = fs::read_to_string(&out).expect("read G20 gcode");
     assert!(text.contains("G20\n"), "expected G20 inch mode:\n{text}");
     assert!(
-        text.contains("Z0.500"),
-        "expected Z0.500 (12.7 mm / 25.4) in G20 output:\n{text}"
+        text.contains("Z0.50000"),
+        "expected Z0.50000 (12.7 mm / 25.4) in tolerance-preserving G20 output:\n{text}"
     );
     assert!(
         text.contains("X1.") && text.contains("X-1."),
@@ -441,6 +441,54 @@ fn inch_document_cam_normalizes_geometry_to_mm_for_generation_verification_and_g
     .expect("export replayed inch gcode");
     let text_replayed = fs::read_to_string(&out_replayed).expect("read replayed G20");
     assert_eq!(text, text_replayed);
+
+    // 6. Exporting a metric 20.0 mm top face (`z in [0, 20]` or `[-10, 10]` -> `z = 20 mm`) in
+    //    `G20` inches preserves the `0.005 mm` gouge tolerance (`Z = 20 mm -> Z0.78740`, error 0.00004 mm).
+    let mut mm_session = Session::new();
+    let mb = reg
+        .call(
+            "doc.create_body",
+            json!({ "width": 40.0, "height": 30.0, "below": 10.0, "above": 20.0 }),
+            &mut mm_session,
+            &ui,
+        )
+        .expect("create metric block with top at z=20");
+    let mb_id = mb.result["id"].as_str().unwrap().to_owned();
+    reg.call(
+        "doc.generate_toolpath",
+        json!({
+            "body_id": mb_id,
+            "name": "Face Z=20",
+            "tool": flat_tool,
+            "operation": {
+                "kind": "facing",
+                "stock_z_top_mm": 21.0,
+                "target_z_mm": 20.0,
+                "stepover_mm": 6.0,
+                "axial_depth_mm": 1.0
+            }
+        }),
+        &mut mm_session,
+        &ui,
+    )
+    .expect("facing at z=20 mm");
+    let g20_from_mm = dir.0.join("metric_as_g20.nc");
+    reg.call(
+        "doc.export_gcode",
+        json!({
+            "path": g20_from_mm.display().to_string(),
+            "program_number": 21,
+            "unit": "in"
+        }),
+        &mut mm_session,
+        &ui,
+    )
+    .expect("G20 export of z=20 mm facing must pass quantized verification");
+    let g20_text = fs::read_to_string(&g20_from_mm).expect("read metric_as_g20");
+    assert!(
+        g20_text.contains("Z0.78740"),
+        "expected Z0.78740 (19.99996 mm, error 0.00004 mm <= 0.005 mm) in G20 output:\n{g20_text}"
+    );
 }
 
 #[test]

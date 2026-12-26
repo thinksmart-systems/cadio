@@ -2,7 +2,9 @@
 //! (`doc.generate_toolpath`, `doc.export_gcode`, `observe.cam_verify`) and conceptual modal CAE
 //! (`observe.modal_estimate`).
 
-use cadio_exchange::gcode::{GcodeOptions, GcodeUnits, rs274_text};
+use cadio_exchange::gcode::{
+    GcodeOptions, GcodeUnits, coord_decimals, quantize_toolpath, rs274_text,
+};
 use cadio_kernel::cam::{CamRequest, generate_toolpath, scale_body_uniform, verify_toolpath};
 use cadio_kernel::fea::{
     ModalMaterial, ModalRequest, default_modal_mesh_config, solve_modal_analysis,
@@ -237,8 +239,17 @@ impl Session {
             return Err("no active CAM toolpaths to export to RS-274 G-code".to_owned());
         }
 
-        // Re-verify every selected toolpath against its live mm-normalized body and reject stale
-        // or gouging programs BEFORE serializing any RS-274 G-code.
+        let units = match params.unit.as_deref() {
+            Some(u) => match u.trim().to_ascii_lowercase().as_str() {
+                "in" | "inch" => GcodeUnits::Inches,
+                _ => GcodeUnits::Millimetres,
+            },
+            None => GcodeUnits::from_document_unit(self.unit()),
+        };
+        let decimals = coord_decimals(&selected, units);
+
+        // Re-verify every selected toolpath (both exact and quantized RS-274 coordinates) against
+        // its live mm-normalized body and reject stale or gouging programs BEFORE serializing.
         for tp in &selected {
             let (_, placed_body) = self
                 .resolve_single_solid_body_mm(Some(&tp.body_id))
@@ -249,6 +260,15 @@ impl Session {
                     tp.id
                 )
             })?;
+            let quantized = quantize_toolpath(tp, units, decimals);
+            verify_toolpath(placed_body.as_ref(), &quantized, tp.gouge_tolerance_mm).map_err(
+                |err| {
+                    format!(
+                        "refusing G-code export for CAM toolpath `{}`: quantized RS-274 coordinates failed B-Rep verification: {err}",
+                        tp.id
+                    )
+                },
+            )?;
             if let Some(&recorded_fp) = self.document.cam_toolpath_sources.get(&tp.id) {
                 let live_fp = body_geometry_fingerprint(placed_body.as_ref());
                 if live_fp != recorded_fp {
@@ -260,13 +280,6 @@ impl Session {
             }
         }
 
-        let units = match params.unit.as_deref() {
-            Some(u) => match u.trim().to_ascii_lowercase().as_str() {
-                "in" | "inch" => GcodeUnits::Inches,
-                _ => GcodeUnits::Millimetres,
-            },
-            None => GcodeUnits::from_document_unit(self.unit()),
-        };
         let options = GcodeOptions {
             program_number: params.program_number,
             units,
