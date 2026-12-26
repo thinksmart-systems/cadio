@@ -1032,6 +1032,10 @@ impl Workbench {
                 if self.workspace.focus && self.typed.active().is_some() {
                     self.close_focus_popovers();
                     self.close_focus_drawer();
+                    if id == "ui.config_draft" {
+                        self.workspace.focus_parameters = true;
+                        self.focus_params_tab = FocusParamsTab::Configs;
+                    }
                 }
                 Ok(out)
             }

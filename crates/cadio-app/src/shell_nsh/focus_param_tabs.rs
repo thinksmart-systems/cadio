@@ -231,7 +231,6 @@ fn swiss_sweep_btn(w: Window, op: &'static str, label: String, emphasize: bool) 
 fn focus_mate_dof_chip(w: Window, id: String, value: f64, unit_suffix: &'static str) -> View {
     let t = w.colors();
     let name = format!("inspector:mate:dof:{id}");
-    let formatted = format!("{}{unit_suffix}", ui::format_trimmed_number(value));
     let target = stored(id);
     let origin = signal(None::<f32>);
     pane(
@@ -254,11 +253,25 @@ fn focus_mate_dof_chip(w: Window, id: String, value: f64, unit_suffix: &'static 
                 "Drag horizontally to adjust".into(),
             ))
             .child(
-                text(formatted)
-                    .font_family("monospace")
-                    .tabular_nums()
-                    .text_size(px(t.text_micro))
-                    .text_color(crate::theme::nsh::foreground),
+                text(move || {
+                    w.changed.get();
+                    let live = target.with(|id| {
+                        w.read(|s| {
+                            s.mate_preview
+                                .as_ref()
+                                .filter(|(active, _)| active == id)
+                                .map(|(_, v)| *v)
+                        })
+                    });
+                    format!(
+                        "{}{unit_suffix}",
+                        ui::format_trimmed_number(live.unwrap_or(value))
+                    )
+                })
+                .font_family("monospace")
+                .tabular_nums()
+                .text_size(px(t.text_micro))
+                .text_color(crate::theme::nsh::foreground),
             )
             .on_press_down(move |e: &PressEvent| {
                 origin.set(Some(e.position.x.0));
@@ -360,16 +373,150 @@ pub(super) fn mates_body(w: Window, max_h: Memo<f32>) -> View {
                     }
                 })
                 .collect();
-            (
-                mates,
-                s.sweep_view(),
-                s.mate_preview.clone(),
-                bindings,
-                unit,
-            )
+            // Exclude `s.mate_preview` so dragging a scalar mate DOF chip does not rebuild
+            // the mates list subtree and wipe the chip's local drag-origin signal mid-drag.
+            (mates, s.sweep_view(), bindings, unit)
         })
     });
+    let preview_joint = computed(move || {
+        w.changed.get();
+        w.read(|s| s.mate_preview.as_ref().map(|(id, _)| id.clone()))
+    });
     let playing = computed(move || model.get().1.as_ref().is_some_and(|s| s.playing));
+
+    let preview_section = dynamic(move || {
+        let Some(active_id) = preview_joint.get() else {
+            return view();
+        };
+        let edit_id = active_id.clone();
+        let commit_id = active_id.clone();
+        let cancel_id = active_id.clone();
+        let input_parts = use_input_parts(InputPartsConfig::new(
+            "cadio.mate:preview:value",
+            format!("{active_id} value"),
+            move || {
+                w.read(|s| {
+                    s.mate_input
+                        .as_ref()
+                        .map(|d| d.text.clone())
+                        .or_else(|| {
+                            s.mate_preview
+                                .as_ref()
+                                .map(|(_, v)| ui::format_trimmed_number(*v))
+                        })
+                        .unwrap_or_default()
+                })
+            },
+            move |v| {
+                w.workbench_event(|s| {
+                    s.edit_joint_input(v);
+                    Ok(())
+                });
+                Ok(())
+            },
+        ));
+        let submit_parts = input_parts.clone();
+        let commit_parts = use_button_parts(ButtonPartsConfig::new(
+            "cadio.mate:commit",
+            "Apply",
+            move || {
+                let val = w.read(|s| {
+                    s.mate_preview
+                        .as_ref()
+                        .filter(|(id, _)| id == &commit_id)
+                        .map(|(_, v)| *v)
+                        .unwrap_or(0.0)
+                });
+                w.run(
+                    "ui.mate_preview",
+                    json!({"id": commit_id, "value": val, "commit": true}),
+                )
+            },
+        ));
+        let preview_card = view()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(8.))
+            .bg(crate::theme::nsh::muted)
+            .border_b(px(1.))
+            .border_color(crate::theme::nsh::border)
+            .child(
+                text(format!("Adjusting {edit_id}"))
+                    .text_size(px(t.text_caption))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(crate::theme::nsh::foreground),
+            )
+            .child(
+                input_parts
+                    .bind_text_input(
+                        input()
+                            .test_id("mate:preview:value")
+                            .value(move || {
+                                w.changed.get();
+                                w.read(|s| {
+                                    if let Some(draft) = &s.mate_input {
+                                        return draft.text.clone();
+                                    }
+                                    s.mate_preview
+                                        .as_ref()
+                                        .map(|(_, v)| ui::format_trimmed_number(*v))
+                                        .unwrap_or_default()
+                                })
+                            })
+                            .h(px(24.))
+                            .px(px(6.))
+                            .font_family("monospace")
+                            .tabular_nums()
+                            .bg(crate::theme::nsh::card)
+                            .text_color(crate::theme::nsh::foreground),
+                    )
+                    .on_submit(move |v: &str| {
+                        let _ = submit_parts.set_value(v);
+                    }),
+            )
+            .child(
+                view()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.))
+                    .child(named(
+                        w,
+                        "mate:commit".into(),
+                        Some("ui.mate_preview".into()),
+                        Some(json!({"id": active_id, "commit": true})),
+                        commit_parts.bind_trigger(
+                            view()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .h(px(24.))
+                                .px(px(10.))
+                                .cursor(Cursor::Pointer)
+                                .bg(crate::theme::nsh::accent_soft)
+                                .border(px(1.))
+                                .border_color(crate::theme::nsh::accent)
+                                .child(
+                                    text("Apply")
+                                        .text_size(px(t.text_caption))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(crate::theme::nsh::accent_ink),
+                                ),
+                        ),
+                    ))
+                    .child(ui::command_button(
+                        w,
+                        "mate:cancel",
+                        "Cancel",
+                        "ui.mate_preview",
+                        json!({"id": cancel_id, "cancel": true}),
+                        ui::ButtonVariant::Outline,
+                    )),
+            );
+        pane(w, "mate:preview", preview_card)
+    });
 
     view()
         .flex()
@@ -391,450 +538,414 @@ pub(super) fn mates_body(w: Window, max_h: Memo<f32>) -> View {
             scroll()
                 .max_h(move || px((max_h.get() - 68.0).max(160.0)))
                 .min_h(px(0.))
-                .child(dynamic(move || {
-                    let (mates, sweep, preview, bindings, unit) = model.get();
-                    let empty = mates.is_empty()
-                        && sweep.is_none()
-                        && preview.is_none()
-                        && bindings.is_empty();
-                    let mut root = view().flex().flex_col().w_full().min_w_0();
+                .child(
+                    view()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .min_w_0()
+                        .child(preview_section)
+                        .child(dynamic(move || {
+                            let (mates, sweep, bindings, unit) = model.get();
+                            let empty = mates.is_empty() && sweep.is_none() && bindings.is_empty();
+                            let mut root = view().flex().flex_col().w_full().min_w_0();
 
-                    // Active mate DOF preview inline editor.
-                    if let Some((ref active_id, active_val)) = preview {
-                        let edit_id = active_id.clone();
-                        let input_parts = use_input_parts(InputPartsConfig::new(
-                            "cadio.mate:preview:value",
-                            format!("{active_id} value"),
-                            move || {
-                                w.read(|s| {
-                                    s.mate_input
-                                        .as_ref()
-                                        .map(|d| d.text.clone())
-                                        .or_else(|| {
-                                            s.mate_preview
-                                                .as_ref()
-                                                .map(|(_, v)| ui::format_trimmed_number(*v))
-                                        })
-                                        .unwrap_or_default()
-                                })
-                            },
-                            move |v| {
-                                w.workbench_event(|s| {
-                                    s.edit_joint_input(v);
-                                    Ok(())
-                                });
-                                Ok(())
-                            },
-                        ));
-                        let submit_parts = input_parts.clone();
-                        let preview_card = view()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .bg(crate::theme::nsh::muted)
-                            .border_b(px(1.))
-                            .border_color(crate::theme::nsh::border)
-                            .child(
-                                text(format!("Adjusting {edit_id}"))
-                                    .text_size(px(t.text_caption))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(crate::theme::nsh::foreground),
-                            )
-                            .child(
-                                input_parts
-                                    .bind_text_input(
-                                        input()
-                                            .test_id("mate:preview:value")
-                                            .value(move || {
-                                                ui::format_trimmed_number(active_val)
-                                            })
-                                            .h(px(24.))
-                                            .px(px(6.))
-                                            .font_family("monospace")
-                                            .tabular_nums()
-                                            .bg(crate::theme::nsh::card)
-                                            .text_color(crate::theme::nsh::foreground),
-                                    )
-                                    .on_submit(move |v: &str| {
-                                        let _ = submit_parts.set_value(v);
-                                    }),
-                            )
-                            .child(
-                                view()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(6.))
-                                    .child(ui::command_button(
-                                        w,
-                                        "mate:commit",
-                                        "Apply",
-                                        "ui.mate_preview",
-                                        json!({"id": active_id, "value": active_val, "commit": true}),
-                                        ui::ButtonVariant::Accent,
-                                    ))
-                                    .child(ui::command_button(
-                                        w,
-                                        "mate:cancel",
-                                        "Cancel",
-                                        "ui.mate_preview",
-                                        json!({"id": active_id, "cancel": true}),
-                                        ui::ButtonVariant::Outline,
-                                    )),
-                            );
-                        root = root.child(pane(w, "mate:preview", preview_card));
-                    }
-
-                    // Mates list.
-                    if !mates.is_empty() {
-                        let mut mates_col = view().flex().flex_col().w_full().min_w_0();
-                        for FocusMateRow {
-                            id,
-                            kind_label,
-                            parent,
-                            child,
-                            scalar,
-                            readout,
-                        } in mates
-                        {
-                            let is_angle = matches!(kind_label.as_str(), "Revolute" | "Angle");
-                            let unit_suffix = if is_angle { "°" } else { "" };
-                            let mut top = view()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(6.))
-                                .child(
-                                    view()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            text(id.clone())
-                                                .truncate()
-                                                .min_w_0()
-                                                .text_size(px(t.text_caption))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(crate::theme::nsh::foreground),
-                                        )
-                                        .child(
-                                            text(kind_label)
-                                                .flex_shrink_0()
-                                                .text_size(px(t.text_micro))
-                                                .text_color(crate::theme::nsh::muted_foreground),
-                                        ),
-                                );
-                            if let Some(val) = scalar {
-                                top = top.child(focus_mate_dof_chip(w, id.clone(), val, unit_suffix));
-                            } else if let Some(ro) = readout {
-                                top = top.child(
-                                    text(ro)
-                                        .flex_shrink_0()
-                                        .font_family("monospace")
-                                        .tabular_nums()
-                                        .text_size(px(t.text_micro))
-                                        .text_color(crate::theme::nsh::dim),
-                                );
-                            }
-                            let pair_line = format!("{parent} → {child}");
-                            let mut row = view()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.))
-                                .px(px(12.))
-                                .py(px(8.))
-                                .border_b(px(1.))
-                                .border_color(crate::theme::nsh::border)
-                                .child(top)
-                                .child(
-                                    view()
+                            // Mates list.
+                            if !mates.is_empty() {
+                                let mut mates_col = view().flex().flex_col().w_full().min_w_0();
+                                for FocusMateRow {
+                                    id,
+                                    kind_label,
+                                    parent,
+                                    child,
+                                    scalar,
+                                    readout,
+                                } in mates
+                                {
+                                    let is_angle =
+                                        matches!(kind_label.as_str(), "Revolute" | "Angle");
+                                    let unit_suffix = if is_angle { "°" } else { "" };
+                                    let mut top = view()
                                         .flex()
                                         .flex_row()
                                         .items_center()
                                         .justify_between()
                                         .gap(px(6.))
                                         .child(
-                                            text(pair_line)
-                                                .truncate()
+                                            view()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(6.))
                                                 .flex_1()
                                                 .min_w_0()
-                                                .font_family("monospace")
-                                                .text_size(px(t.text_micro))
-                                                .text_color(crate::theme::nsh::muted_foreground),
-                                        )
-                                        .child(
-                                            ui::command_button(
-                                                w,
-                                                format!("inspector:mate:remove:{id}"),
-                                                "Remove",
-                                                "doc.remove_mate",
-                                                json!({"id": id}),
-                                                ui::ButtonVariant::Quiet,
-                                            )
-                                            .h(px(18.))
-                                            .px(px(4.)),
-                                        ),
-                                );
-                            if let Some(val) = scalar {
-                                row = row.child(
-                                    view().flex().flex_row().gap(px(4.)).child(
-                                        ui::command_button(
-                                            w,
-                                            format!("mate:preview:{id}"),
-                                            "Edit value",
-                                            "ui.mate_preview",
-                                            json!({"id": id, "value": val}),
-                                            ui::ButtonVariant::Quiet,
-                                        )
-                                        .h(px(18.))
-                                        .px(px(4.)),
-                                    ),
-                                );
-                            }
-                            mates_col =
-                                mates_col.child(pane(w, format!("inspector:mate:{id}"), row));
-                        }
-                        root = root.child(pane(w, "inspector:mates", mates_col));
-                    }
-
-                    // Kinematic Sweep section — clean vertical Swiss layout with ZERO `KINE...` truncation.
-                    if let Some(s) = sweep {
-                        let target_display = clean_name(&s.target, &s.target);
-                        let mut sweep_box = view()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
-                            .px(px(12.))
-                            .py(px(10.))
-                            .border_b(px(1.))
-                            .border_color(crate::theme::nsh::border)
-                            .child(
-                                view()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.))
-                                    .child(
-                                        text("Kinematic Sweep")
-                                            .text_size(px(t.text_caption))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(crate::theme::nsh::foreground),
-                                    )
-                                    .child(swiss_sweep_btn(w, "run", "Run sweep".into(), true)),
-                            )
-                            .child(
-                                view()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(6.))
-                                    .child(
-                                        text("Target")
-                                            .text_size(px(t.text_micro))
-                                            .text_color(crate::theme::nsh::muted_foreground),
-                                    )
-                                    .child(
-                                        swiss_sweep_btn(w, "target", target_display, false)
-                                            .max_w(px(155.)),
-                                    ),
-                            )
-                            .child(
-                                view()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(6.))
-                                    .child(
-                                        text("Axis")
-                                            .text_size(px(t.text_micro))
-                                            .text_color(crate::theme::nsh::muted_foreground),
-                                    )
-                                    .child(swiss_sweep_btn(
-                                        w,
-                                        "preset",
-                                        format!("{} axis", s.axis),
-                                        false,
-                                    )),
-                            );
-
-                        if s.count > 0 {
-                            let seek = move |x: f32| {
-                                w.workbench_event(|wb| {
-                                    if let (Some(h), Some(sv)) = (
-                                        wb.handles.get("inspector:sweep:scrubber"),
-                                        wb.sweep_view(),
-                                    ) && h.width > 0.
-                                        && sv.count > 0
-                                    {
-                                        wb.sweep_seek(
-                                            ((x / h.width).clamp(0., 1.) * (sv.count - 1) as f32)
-                                                .round()
-                                                as usize,
+                                                .child(
+                                                    text(id.clone())
+                                                        .truncate()
+                                                        .min_w_0()
+                                                        .text_size(px(t.text_caption))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(crate::theme::nsh::foreground),
+                                                )
+                                                .child(
+                                                    text(kind_label)
+                                                        .flex_shrink_0()
+                                                        .text_size(px(t.text_micro))
+                                                        .text_color(
+                                                            crate::theme::nsh::muted_foreground,
+                                                        ),
+                                                ),
                                         );
-                                    }
-                                    Ok(())
-                                })
-                            };
-                            let frac = if s.count > 1 {
-                                (s.index as f32) / ((s.count - 1) as f32)
-                            } else {
-                                0.0
-                            };
-                            let scrubber = pane(
-                                w,
-                                "inspector:sweep:scrubber",
-                                view()
-                                    .relative()
-                                    .w_full()
-                                    .h(px(22.))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor(Cursor::Pointer)
-                                    .bg(crate::theme::nsh::muted)
-                                    .border(px(1.))
-                                    .border_color(crate::theme::nsh::border)
-                                    .on_press_down(move |e: &PressEvent| seek(e.position.x.0))
-                                    .on_mouse_move(move |e: &MouseEvent| {
-                                        if e.pressed_button == Some(MouseButton::Left) {
-                                            seek(e.position.x.0);
-                                        }
-                                    })
-                                    .child(
-                                        view()
-                                            .absolute()
-                                            .left(px(0.))
-                                            .top(px(0.))
-                                            .bottom(px(0.))
-                                            .w(percentage(frac))
-                                            .bg(crate::theme::nsh::secondary),
-                                    )
-                                    .child(
-                                        text(format!("Waypoint {} / {}", s.index + 1, s.count))
-                                            .font_family("monospace")
-                                            .tabular_nums()
-                                            .text_size(px(t.text_micro))
-                                            .text_color(crate::theme::nsh::foreground),
-                                    ),
-                            );
-                            let collisions = s.collisions;
-                            let clearance_text = s
-                                .clearance
-                                .map(|v| format!("{v:.2} {unit}"))
-                                .unwrap_or_else(|| "—".into());
-                            sweep_box = sweep_box
-                                .child(scrubber)
-                                .child(
-                                    view()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(4.))
-                                        .child(swiss_sweep_btn(w, "prev", "‹".into(), false))
-                                        .child(swiss_sweep_btn(
+                                    if let Some(val) = scalar {
+                                        top = top.child(focus_mate_dof_chip(
                                             w,
-                                            "play",
-                                            if s.playing { "Pause" } else { "Play" }.into(),
-                                            false,
-                                        ))
-                                        .child(swiss_sweep_btn(w, "next", "›".into(), false))
-                                        .child(view().flex_1())
-                                        .child(swiss_sweep_btn(w, "close", "Reset".into(), false)),
-                                )
-                                .child(pane(
-                                    w,
-                                    "inspector:sweep:clearance",
-                                    view()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            text(format!("Clearance {clearance_text}"))
+                                            id.clone(),
+                                            val,
+                                            unit_suffix,
+                                        ));
+                                    } else if let Some(ro) = readout {
+                                        top = top.child(
+                                            text(ro)
+                                                .flex_shrink_0()
                                                 .font_family("monospace")
                                                 .tabular_nums()
                                                 .text_size(px(t.text_micro))
                                                 .text_color(crate::theme::nsh::dim),
-                                        )
+                                        );
+                                    }
+                                    let pair_line = format!("{parent} → {child}");
+                                    let mut row = view()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.))
+                                        .px(px(12.))
+                                        .py(px(8.))
+                                        .border_b(px(1.))
+                                        .border_color(crate::theme::nsh::border)
+                                        .child(top)
                                         .child(
-                                            text(format!("DOF {}", s.dof))
+                                            view()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(6.))
+                                                .child(
+                                                    text(pair_line)
+                                                        .truncate()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .font_family("monospace")
+                                                        .text_size(px(t.text_micro))
+                                                        .text_color(
+                                                            crate::theme::nsh::muted_foreground,
+                                                        ),
+                                                )
+                                                .child(
+                                                    ui::command_button(
+                                                        w,
+                                                        format!("inspector:mate:remove:{id}"),
+                                                        "Remove",
+                                                        "doc.remove_mate",
+                                                        json!({"id": id}),
+                                                        ui::ButtonVariant::Quiet,
+                                                    )
+                                                    .h(px(18.))
+                                                    .px(px(4.)),
+                                                ),
+                                        );
+                                    if let Some(val) = scalar {
+                                        row = row.child(
+                                            view().flex().flex_row().gap(px(4.)).child(
+                                                ui::command_button(
+                                                    w,
+                                                    format!("mate:preview:{id}"),
+                                                    "Edit value",
+                                                    "ui.mate_preview",
+                                                    json!({"id": id, "value": val}),
+                                                    ui::ButtonVariant::Quiet,
+                                                )
+                                                .h(px(18.))
+                                                .px(px(4.)),
+                                            ),
+                                        );
+                                    }
+                                    mates_col = mates_col.child(pane(
+                                        w,
+                                        format!("inspector:mate:{id}"),
+                                        row,
+                                    ));
+                                }
+                                root = root.child(pane(w, "inspector:mates", mates_col));
+                            }
+
+                            // Kinematic Sweep section — clean vertical Swiss layout with ZERO `KINE...` truncation.
+                            if let Some(s) = sweep {
+                                let target_display = clean_name(&s.target, &s.target);
+                                let mut sweep_box = view()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .px(px(12.))
+                                    .py(px(10.))
+                                    .border_b(px(1.))
+                                    .border_color(crate::theme::nsh::border)
+                                    .child(
+                                        view()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.))
+                                            .child(
+                                                text("Kinematic Sweep")
+                                                    .text_size(px(t.text_caption))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(crate::theme::nsh::foreground),
+                                            )
+                                            .child(swiss_sweep_btn(
+                                                w,
+                                                "run",
+                                                "Run sweep".into(),
+                                                true,
+                                            )),
+                                    )
+                                    .child(
+                                        view()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(6.))
+                                            .child(
+                                                text("Target")
+                                                    .text_size(px(t.text_micro))
+                                                    .text_color(
+                                                        crate::theme::nsh::muted_foreground,
+                                                    ),
+                                            )
+                                            .child(
+                                                swiss_sweep_btn(w, "target", target_display, false)
+                                                    .max_w(px(155.)),
+                                            ),
+                                    )
+                                    .child(
+                                        view()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(6.))
+                                            .child(
+                                                text("Axis")
+                                                    .text_size(px(t.text_micro))
+                                                    .text_color(
+                                                        crate::theme::nsh::muted_foreground,
+                                                    ),
+                                            )
+                                            .child(swiss_sweep_btn(
+                                                w,
+                                                "preset",
+                                                format!("{} axis", s.axis),
+                                                false,
+                                            )),
+                                    );
+
+                                if s.count > 0 {
+                                    let seek = move |x: f32| {
+                                        w.workbench_event(|wb| {
+                                            if let (Some(h), Some(sv)) = (
+                                                wb.handles.get("inspector:sweep:scrubber"),
+                                                wb.sweep_view(),
+                                            ) && h.width > 0.
+                                                && sv.count > 0
+                                            {
+                                                wb.sweep_seek(
+                                                    ((x / h.width).clamp(0., 1.)
+                                                        * (sv.count - 1) as f32)
+                                                        .round()
+                                                        as usize,
+                                                );
+                                            }
+                                            Ok(())
+                                        })
+                                    };
+                                    let frac = if s.count > 1 {
+                                        (s.index as f32) / ((s.count - 1) as f32)
+                                    } else {
+                                        0.0
+                                    };
+                                    let scrubber = pane(
+                                        w,
+                                        "inspector:sweep:scrubber",
+                                        view()
+                                            .relative()
+                                            .w_full()
+                                            .h(px(22.))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor(Cursor::Pointer)
+                                            .bg(crate::theme::nsh::muted)
+                                            .border(px(1.))
+                                            .border_color(crate::theme::nsh::border)
+                                            .on_press_down(move |e: &PressEvent| {
+                                                seek(e.position.x.0)
+                                            })
+                                            .on_mouse_move(move |e: &MouseEvent| {
+                                                if e.pressed_button == Some(MouseButton::Left) {
+                                                    seek(e.position.x.0);
+                                                }
+                                            })
+                                            .child(
+                                                view()
+                                                    .absolute()
+                                                    .left(px(0.))
+                                                    .top(px(0.))
+                                                    .bottom(px(0.))
+                                                    .w(percentage(frac))
+                                                    .bg(crate::theme::nsh::secondary),
+                                            )
+                                            .child(
+                                                text(format!(
+                                                    "Waypoint {} / {}",
+                                                    s.index + 1,
+                                                    s.count
+                                                ))
                                                 .font_family("monospace")
                                                 .tabular_nums()
                                                 .text_size(px(t.text_micro))
-                                                .text_color(crate::theme::nsh::muted_foreground),
-                                        ),
-                                ))
-                                .child(pane(
-                                    w,
-                                    "inspector:sweep:clash_badge",
-                                    view().child(
-                                        text(if collisions == 0 {
-                                            "0 interfering pairs".into()
-                                        } else {
-                                            format!("{collisions} interfering pairs")
-                                        })
-                                        .font_family("monospace")
-                                        .tabular_nums()
-                                        .text_size(px(t.text_micro))
-                                        .text_color(move || {
-                                            if collisions == 0 {
-                                                crate::theme::nsh::ok()
-                                            } else {
-                                                crate::theme::nsh::warning()
-                                            }
-                                        }),
+                                                .text_color(crate::theme::nsh::foreground),
+                                            ),
+                                    );
+                                    let collisions = s.collisions;
+                                    let clearance_text = s
+                                        .clearance
+                                        .map(|v| format!("{v:.2} {unit}"))
+                                        .unwrap_or_else(|| "—".into());
+                                    sweep_box = sweep_box
+                                        .child(scrubber)
+                                        .child(
+                                            view()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(4.))
+                                                .child(swiss_sweep_btn(
+                                                    w,
+                                                    "prev",
+                                                    "‹".into(),
+                                                    false,
+                                                ))
+                                                .child(swiss_sweep_btn(
+                                                    w,
+                                                    "play",
+                                                    if s.playing { "Pause" } else { "Play" }.into(),
+                                                    false,
+                                                ))
+                                                .child(swiss_sweep_btn(
+                                                    w,
+                                                    "next",
+                                                    "›".into(),
+                                                    false,
+                                                ))
+                                                .child(view().flex_1())
+                                                .child(swiss_sweep_btn(
+                                                    w,
+                                                    "close",
+                                                    "Reset".into(),
+                                                    false,
+                                                )),
+                                        )
+                                        .child(pane(
+                                            w,
+                                            "inspector:sweep:clearance",
+                                            view()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    text(format!("Clearance {clearance_text}"))
+                                                        .font_family("monospace")
+                                                        .tabular_nums()
+                                                        .text_size(px(t.text_micro))
+                                                        .text_color(crate::theme::nsh::dim),
+                                                )
+                                                .child(
+                                                    text(format!("DOF {}", s.dof))
+                                                        .font_family("monospace")
+                                                        .tabular_nums()
+                                                        .text_size(px(t.text_micro))
+                                                        .text_color(
+                                                            crate::theme::nsh::muted_foreground,
+                                                        ),
+                                                ),
+                                        ))
+                                        .child(pane(
+                                            w,
+                                            "inspector:sweep:clash_badge",
+                                            view().child(
+                                                text(if collisions == 0 {
+                                                    "0 interfering pairs".into()
+                                                } else {
+                                                    format!("{collisions} interfering pairs")
+                                                })
+                                                .font_family("monospace")
+                                                .tabular_nums()
+                                                .text_size(px(t.text_micro))
+                                                .text_color(move || {
+                                                    if collisions == 0 {
+                                                        crate::theme::nsh::ok()
+                                                    } else {
+                                                        crate::theme::nsh::warning()
+                                                    }
+                                                }),
+                                            ),
+                                        ));
+                                }
+                                root = root.child(pane(w, "inspector:sweep", sweep_box));
+                            }
+
+                            if !bindings.is_empty() {
+                                let mut bind_box = view()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .px(px(12.))
+                                    .py(px(8.))
+                                    .child(
+                                        text("Mate bindings")
+                                            .text_size(px(t.text_caption))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(crate::theme::nsh::dim),
+                                    );
+                                for (lhs, rhs) in bindings {
+                                    bind_box = bind_box.child(
+                                        text(format!("{lhs} = {rhs}"))
+                                            .truncate()
+                                            .font_family("monospace")
+                                            .text_size(px(t.text_micro))
+                                            .text_color(crate::theme::nsh::muted_foreground),
+                                    );
+                                }
+                                root = root.child(pane(w, "inspector:mate_bindings", bind_box));
+                            }
+
+                            if empty {
+                                root = root.child(
+                                    view().px(px(12.)).py(px(12.)).child(
+                                        text("No mates or occurrences in this document.")
+                                            .text_size(px(t.text_caption))
+                                            .text_color(crate::theme::nsh::dim),
                                     ),
-                                ));
-                        }
-                        root = root.child(pane(w, "inspector:sweep", sweep_box));
-                    }
+                                );
+                            }
 
-                    if !bindings.is_empty() {
-                        let mut bind_box = view()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .child(
-                                text("Mate bindings")
-                                    .text_size(px(t.text_caption))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(crate::theme::nsh::dim),
-                            );
-                        for (lhs, rhs) in bindings {
-                            bind_box = bind_box.child(
-                                text(format!("{lhs} = {rhs}"))
-                                    .truncate()
-                                    .font_family("monospace")
-                                    .text_size(px(t.text_micro))
-                                    .text_color(crate::theme::nsh::muted_foreground),
-                            );
-                        }
-                        root = root.child(pane(w, "inspector:mate_bindings", bind_box));
-                    }
-
-                    if empty {
-                        root = root.child(
-                            view().px(px(12.)).py(px(12.)).child(
-                                text("No mates or occurrences in this document.")
-                                    .text_size(px(t.text_caption))
-                                    .text_color(crate::theme::nsh::dim),
-                            ),
-                        );
-                    }
-
-                    pane(w, "focus:params:mates_panel", root)
-                })),
+                            pane(w, "focus:params:mates_panel", root)
+                        })),
+                ),
         )
 }
 

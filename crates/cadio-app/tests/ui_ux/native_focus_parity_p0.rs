@@ -232,6 +232,24 @@ fn focus_idle_unified_topbar_shell_free_code_and_full_bleed_drawing() {
         );
     }
 
+    // Repeated `system.press("drawing:zoom_in")` must step zoom dynamically (never stuck at 125%).
+    assert!(a.text_count("100%") > 0);
+    a.press("drawing:zoom_in").unwrap();
+    a.frame();
+    assert!(a.text_count("125%") > 0, "1st zoom_in should reach 125%");
+    a.press("drawing:zoom_in").unwrap();
+    a.frame();
+    assert!(
+        a.text_count("156%") > 0,
+        "2nd zoom_in must increment past 125% to 156%"
+    );
+    a.press("drawing:zoom_out").unwrap();
+    a.frame();
+    assert!(
+        a.text_count("125%") > 0,
+        "zoom_out must step back from 156% to 125%"
+    );
+
     // Clicking `Done` closes 2D Drawing and restores 100% full-bleed 3D viewport.
     a.click("drawing:close");
     assert!(!a.has("drawing:view"));
@@ -335,6 +353,68 @@ fn focus_parts_history_parameters_tabs_dissolve_inspector() {
         a.text_count("Kinematic Sweep") > 0 && a.text_count("KINE...") == 0,
         "Mates tab must display full Kinematic Sweep heading without truncation"
     );
+
+    // Dragging the scalar mate DOF chip must preserve drag origin across `ui.mate_preview` updates
+    // and echo intermediate `mate_input` text in `mate:preview:value`.
+    let dof_rect = a.handle("inspector:mate:dof:hinge");
+    let dof_node = a.node("inspector:mate:dof:hinge");
+    let cx = dof_rect.x + dof_rect.width * 0.5;
+    let cy = dof_rect.y + dof_rect.height * 0.5;
+    a.touch(dof_node, nsh_core::TouchPhase::Start, cx, cy);
+    a.mouse_move(
+        "inspector:mate:dof:hinge",
+        dof_rect.width * 0.5 + 20.0,
+        dof_rect.height * 0.5,
+        Some(nsh_core::MouseButton::Left),
+    );
+    assert!(a.has("mate:preview"));
+    let mid_val: f64 = a
+        .input_value("mate:preview:value")
+        .parse()
+        .expect("numeric mid drag preview");
+    assert!(
+        (mid_val - 25.0).abs() > 1.0,
+        "dragging inspector:mate:dof:hinge must update mate_preview mid-drag: {mid_val}"
+    );
+    a.mouse_move(
+        "inspector:mate:dof:hinge",
+        dof_rect.width * 0.5 + 40.0,
+        dof_rect.height * 0.5,
+        Some(nsh_core::MouseButton::Left),
+    );
+    let further_val: f64 = a
+        .input_value("mate:preview:value")
+        .parse()
+        .expect("numeric further drag preview");
+    assert!(
+        (further_val - mid_val).abs() > 1.0,
+        "continuing drag must keep incrementing from original anchor: mid={mid_val}, further={further_val}"
+    );
+    a.touch(dof_node, nsh_core::TouchPhase::End, cx + 40.0, cy);
+
+    // Intermediate non-numeric draft text in `mate:preview:value` must echo from `s.mate_input`.
+    a.call("ui.mate_preview", json!({"id": "hinge", "value": 30.0}))
+        .unwrap();
+    a.frame();
+    assert!(a.has("mate:preview"));
+    a.submit("mate:preview:value", "45.");
+    assert_eq!(
+        a.input_value("mate:preview:value"),
+        "45.",
+        "mate:preview:value must echo intermediate draft text from s.mate_input"
+    );
+    a.call("ui.mate_preview", json!({"id": "hinge", "cancel": true}))
+        .unwrap();
+    a.frame();
+
+    // Clicking `+ Config` keeps Parameters open on the `Configs` tab with the inline draft form.
+    a.click("focus:params:add_config");
+    assert!(
+        a.has("focus:parameters_drawer") && a.has("focus:params:config_draft"),
+        "clicking + Config must keep Parameters open on Configs tab with inline draft form"
+    );
+    a.click("focus:params:config_cancel");
+    assert!(!a.has("focus:params:config_draft"));
 
     // Adding a configuration exposes the `Configs` tab and displays `base` + named config.
     a.call(

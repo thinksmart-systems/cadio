@@ -826,101 +826,105 @@ fn focus_drawing_zoom_stack(w: Window) -> View {
         w.changed.get();
         w.read(|s| s.drawing().view.zoom)
     });
-    let zoom_in_parts = use_button_parts(ButtonPartsConfig::new(
-        "cadio.drawing:zoom_in",
-        "Zoom in",
-        move || {
-            let z = w.read(|s| s.drawing().view.zoom);
-            w.run("ui.drawing_view", json!({"zoom": (z * 1.25).min(8.0)}))
-        },
-    ));
-    let zoom_out_parts = use_button_parts(ButtonPartsConfig::new(
-        "cadio.drawing:zoom_out",
-        "Zoom out",
-        move || {
-            let z = w.read(|s| s.drawing().view.zoom);
-            w.run("ui.drawing_view", json!({"zoom": (z / 1.25).max(0.25)}))
-        },
-    ));
-    let reset_parts = use_button_parts(ButtonPartsConfig::new(
-        "cadio.drawing:zoom_reset",
-        "Reset zoom",
-        move || w.run("ui.drawing_view", json!({"reset": true})),
-    ));
     let hdiv = || view().w_full().h(px(1.)).bg(crate::theme::nsh::border);
-    let stack = view()
-        .absolute()
-        .right(px(12.))
-        .bottom(px(14.))
-        .z_index(25)
-        .flex()
-        .flex_col()
-        .bg(crate::theme::nsh::card)
-        .border(px(1.))
-        .border_color(crate::theme::nsh::border)
-        .child(named(
-            w,
-            "drawing:zoom_in".into(),
-            Some("ui.drawing_view".into()),
-            Some(json!({"zoom": (zoom_val.get_untracked() * 1.25).min(8.0)})),
-            zoom_in_parts.bind_trigger(
-                view()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .w(px(36.))
-                    .h(px(26.))
-                    .cursor(Cursor::Pointer)
-                    .hover(|v| v.bg(crate::theme::nsh::secondary))
-                    .child(focus_icon(FocusIcon::ZoomPlus, t.dim, 13.)),
-            ),
-        ))
-        .child(hdiv())
-        .child(named(
-            w,
-            "drawing:zoom_out".into(),
-            Some("ui.drawing_view".into()),
-            Some(json!({"zoom": (zoom_val.get_untracked() / 1.25).max(0.25)})),
-            zoom_out_parts.bind_trigger(
-                view()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .w(px(36.))
-                    .h(px(26.))
-                    .cursor(Cursor::Pointer)
-                    .hover(|v| v.bg(crate::theme::nsh::secondary))
-                    .child(focus_icon(FocusIcon::ZoomMinus, t.dim, 13.)),
-            ),
-        ))
-        .child(hdiv())
-        .child(named(
-            w,
-            "drawing:zoom_reset".into(),
-            Some("ui.drawing_view".into()),
-            Some(json!({"reset": true})),
-            reset_parts.bind_trigger(
-                view()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .w(px(36.))
-                    .h(px(24.))
-                    .cursor(Cursor::Pointer)
-                    .hover(|v| v.bg(crate::theme::nsh::secondary))
-                    .child(
-                        text(move || format!("{:.0}%", zoom_val.get() * 100.0))
-                            .font_family("monospace")
-                            .tabular_nums()
-                            .text_size(px(t.text_micro))
-                            .text_color(crate::theme::nsh::dim),
-                    ),
-            ),
+    let stack = dynamic(move || {
+        let z = zoom_val.get();
+        let next_in = (z * 1.25).min(8.0);
+        let next_out = (z / 1.25).max(0.25);
+        let zoom_in_parts = use_button_parts(ButtonPartsConfig::new(
+            "cadio.drawing:zoom_in",
+            "Zoom in",
+            move || w.run("ui.drawing_view", json!({"zoom": next_in})),
         ));
-    pane(w, "drawing:zoom_stack", stack)
+        let zoom_out_parts = use_button_parts(ButtonPartsConfig::new(
+            "cadio.drawing:zoom_out",
+            "Zoom out",
+            move || w.run("ui.drawing_view", json!({"zoom": next_out})),
+        ));
+        let reset_parts = use_button_parts(ButtonPartsConfig::new(
+            "cadio.drawing:zoom_reset",
+            "Reset zoom",
+            move || w.run("ui.drawing_view", json!({"reset": true})),
+        ));
+        view()
+            .flex()
+            .flex_col()
+            .bg(crate::theme::nsh::card)
+            .border(px(1.))
+            .border_color(crate::theme::nsh::border)
+            .child(named(
+                w,
+                "drawing:zoom_in".into(),
+                Some("ui.drawing_view".into()),
+                Some(json!({"zoom": next_in})),
+                zoom_in_parts.bind_trigger(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .w(px(36.))
+                        .h(px(26.))
+                        .cursor(Cursor::Pointer)
+                        .hover(|v| v.bg(crate::theme::nsh::secondary))
+                        .child(focus_icon(FocusIcon::ZoomPlus, t.dim, 13.)),
+                ),
+            ))
+            .child(hdiv())
+            .child(named(
+                w,
+                "drawing:zoom_out".into(),
+                Some("ui.drawing_view".into()),
+                Some(json!({"zoom": next_out})),
+                zoom_out_parts.bind_trigger(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .w(px(36.))
+                        .h(px(26.))
+                        .cursor(Cursor::Pointer)
+                        .hover(|v| v.bg(crate::theme::nsh::secondary))
+                        .child(focus_icon(FocusIcon::ZoomMinus, t.dim, 13.)),
+                ),
+            ))
+            .child(hdiv())
+            .child(named(
+                w,
+                "drawing:zoom_reset".into(),
+                Some("ui.drawing_view".into()),
+                Some(json!({"reset": true})),
+                reset_parts.bind_trigger(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .w(px(36.))
+                        .h(px(24.))
+                        .cursor(Cursor::Pointer)
+                        .hover(|v| v.bg(crate::theme::nsh::secondary))
+                        .child(
+                            text(format!("{:.0}%", z * 100.0))
+                                .font_family("monospace")
+                                .tabular_nums()
+                                .text_size(px(t.text_micro))
+                                .text_color(crate::theme::nsh::dim),
+                        ),
+                ),
+            ))
+    });
+    pane(
+        w,
+        "drawing:zoom_stack",
+        view()
+            .absolute()
+            .right(px(12.))
+            .bottom(px(14.))
+            .z_index(25)
+            .child(stack),
+    )
 }
 
 pub(super) fn panel(w: Window) -> View {

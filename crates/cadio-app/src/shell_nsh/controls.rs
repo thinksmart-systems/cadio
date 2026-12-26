@@ -1148,7 +1148,9 @@ pub(super) fn workbench_with_camera(
                 && !s.sketch_open()
                 && !s.drawing().is_open()
                 && (s.task.is_some()
-                    || s.typed.active().is_some()
+                    || s.typed
+                        .active()
+                        .is_some_and(|(cmd, _)| cmd != "ui.config_draft")
                     || s.session().pending().is_some()
                     || s.panels().measure)
         })
