@@ -118,6 +118,7 @@ impl AlanBarState {
 
     /// Record a mutation actually applied by Alan over `/mnt/cadio`. If unrelated edits
     /// intervened before this mutation, bulk rollback is disabled so human edits are preserved.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(super) fn record_alan_mutation(
         &mut self,
         before_revision: u64,
@@ -147,6 +148,7 @@ impl AlanBarState {
     /// When an in-window `⌘K` prompt is pinned to a specific document tab (`target_origin` is
     /// `Some`), switching to another tab blocks in-flight reads/writes. When idle (`None`),
     /// external `alan` clients mounting `cadio.ap.sock` operate on the active document.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(super) fn allows_ap_origin(&self, current_origin: (u64, u64)) -> bool {
         self.target_origin
             .is_none_or(|pinned| pinned == current_origin)

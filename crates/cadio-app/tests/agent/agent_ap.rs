@@ -591,6 +591,7 @@ fn concurrent_ap_unix_server_isolates_fids_across_multiple_clients_and_proxies_s
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn alan_host_serve_mounts_cadio_ap_and_executes_modeling_loop() {
     let Some(alan_bin) = std::env::var_os("ALAN_BIN")
