@@ -950,7 +950,33 @@ fn sharp_pair_never_extends_a_support_or_substitutes_a_different_profile() {
             "unexpected acceptance of {law:?} {continuity:?}"
         );
     }
+
+    // A bottom blind bore misses both rails but crosses the R1 end arc
+    // centered at (4, 4) on the bottom cap.
+    let tol = Tolerance::default();
+    for (offset, allowed) in [(4.7, false), (4.55, true)] {
+        let drill = extrude(
+            &Profile::circle(0.15),
+            Limit::offset(3.),
+            Limit::offset(3.),
+            tol,
+        )
+        .expect("drill")
+        .translated([offset, offset, -3.]);
+        let bored = cadio_kernel::cut(&box_body(10., 10., 10.), &drill).expect("blind bore");
+        let joint = corner(&bored, 5., 5., 5.);
+        let edges = [
+            edge_between(&bored, joint, corner(&bored, 5., 5., -5.)),
+            edge_between(&bored, joint, corner(&bored, -5., 5., 5.)),
+        ];
+        let law = RadiusLaw::Linear { start: 1., end: 1. };
+        assert_eq!(
+            fillet_edges_variable(&bored, &edges, law, tol).is_ok(),
+            allowed
+        );
+    }
 }
+
 #[test]
 fn a_miter_cannot_bridge_a_notch_in_its_support() {
     let points = [
