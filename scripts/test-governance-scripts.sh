@@ -187,4 +187,7 @@ assert_pass "release: test_release_publish.py" python3 "$ROOT/scripts/tests/test
 assert_pass "release: test_promote_release.py" python3 "$ROOT/scripts/tests/test_promote_release.py"
 assert_pass "harness: test_verify_changed.py" python3 "$ROOT/scripts/tests/test_verify_changed.py"
 
+# Keep the comparison scorer offline. No model, API key or CAD installation is needed.
+assert_pass "benchmark: frozen task scoring" python3 -B "$ROOT/scripts/tests/test_agent_bench.py"
+
 printf 'Governance scripts self-test passed.\n'
