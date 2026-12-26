@@ -263,3 +263,44 @@ pub fn bad() -> Part {
     let dsl_err = eval_rust_dsl(bad_dsl).expect_err("negative delta_max must fail eval_rust_dsl");
     assert!(dsl_err.message.contains("delta_max"));
 }
+
+#[test]
+fn match_face_side_preserves_explicit_target_side_losslessly_across_lift_and_eval() {
+    let part = Part::new("side_match")
+        .subd_to_nurbs("hull", SubdCageBuilder::cube(12.0))
+        .match_face_side(
+            "m_side",
+            "hull",
+            0,
+            SurfaceBoundarySide::HighU,
+            1,
+            SurfaceContinuityOrder::G2,
+            FairingBoundaryConstraint::G1,
+            2e-3,
+        );
+    let doc = part.program(Unit::Millimetre);
+    let lifted = lift_document(&doc);
+    assert!(
+        lifted.is_complete(),
+        "match_face_side must lift losslessly: {:?}",
+        lifted.unlifted
+    );
+    assert!(
+        lifted.source.contains(".match_face_side(")
+            && lifted.source.contains("SurfaceBoundarySide::HighU"),
+        "lifted source must emit .match_face_side with explicit SurfaceBoundarySide::HighU:\n{}",
+        lifted.source
+    );
+
+    let re_eval = eval_rust_dsl(&lifted.source).expect("lifted match_face_side must re-evaluate");
+    assert_eq!(re_eval.document.program.len(), doc.program.len());
+    let orig_params = &doc.program[1].params;
+    let rt_params = &re_eval.document.program[1].params;
+    assert_eq!(orig_params["target_side"], rt_params["target_side"]);
+    assert_eq!(rt_params["target_side"], serde_json::json!("high_u"));
+    assert_eq!(
+        orig_params["preserve_opposite"],
+        rt_params["preserve_opposite"]
+    );
+    assert_eq!(orig_params["c0_tolerance"], rt_params["c0_tolerance"]);
+}

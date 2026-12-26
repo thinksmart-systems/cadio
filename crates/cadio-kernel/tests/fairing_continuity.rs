@@ -780,9 +780,9 @@ fn match_body_faces_snaps_corner_vertices_within_c0_tol_and_enforces_1e_6_g0_thr
         .expect("symmetric (Analytic, Nurbs) measure_body_face_continuity must succeed");
     assert!(sym.g0_pass && sym.g1_pass && sym.g2_pass);
 
-    // Two-face stitched NURBS sheet offset by 1e-4 mm: snapping face 0's LowU onto z=0 moves a
-    // shared corner vertex incident to face 1's LowU edge; both faces & incident edges must stay
-    // watertight and pass validate().
+    // Two-face genuinely stitched NURBS sheet (7 edges, shared seam at y = 20) offset by 1e-4 mm:
+    // snapping face 0's LowU onto z=0 moves a shared corner vertex incident to face 1's LowU edge;
+    // both faces & incident edges must stay watertight and pass validate().
     let build_offset_patch = |y0: f64, y1: f64| -> NurbsSurface {
         let mut ctrl = vec![vec![Point3::default(); 4]; 5];
         for i in 0..5 {
@@ -803,14 +803,17 @@ fn match_body_faces_snaps_corner_vertices_within_c0_tol_and_enforces_1e_6_g0_thr
         )
         .expect("patch")
     };
-    let two_sheet = sheet_body_from_surfaces(
-        &[
-            build_offset_patch(0.0, 20.0),
-            build_offset_patch(20.0, 40.0),
-        ],
+    let two_sheet = stitched_two_face_sheet(
+        &build_offset_patch(0.0, 20.0),
+        &build_offset_patch(20.0, 40.0),
         Tolerance::default(),
-    )
-    .expect("two-face sheet");
+    );
+    assert_eq!(
+        two_sheet.edges.len(),
+        7,
+        "stitched 2-face sheet has 7 edges"
+    );
+    validate(&two_sheet).expect("initial stitched 2-face sheet must validate");
     let (two_matched, two_rep) = match_body_faces(
         &two_sheet,
         0,
@@ -828,6 +831,202 @@ fn match_body_faces_snaps_corner_vertices_within_c0_tol_and_enforces_1e_6_g0_thr
     .expect("two-face stitched corner snap must succeed");
     validate(&two_matched).expect("two-face stitched sheet must pass validate() after corner snap");
     assert!(two_rep.g0_pass && two_rep.g1_pass && two_rep.g2_pass);
+}
+
+/// Build a genuinely stitched 2-face NURBS sheet (6 vertices, 7 edges, 1 shared canonical seam)
+/// where face 0's `HighV` edge coincides with face 1's `LowV` edge.
+fn stitched_two_face_sheet(
+    s0: &NurbsSurface,
+    s1: &NurbsSurface,
+    tolerance: Tolerance,
+) -> cadio_model::Body {
+    use cadio_model::{
+        Body, BodyKind, Builder, Coedge, CurveDef, CurveRef, Edge, Face, Loop, PCurve, Point2,
+        Sense, Shell, SurfaceRef, Vertex,
+    };
+
+    let extract_u = |s: &NurbsSurface, j: usize| -> CurveDef {
+        let nu = s.control.len();
+        CurveDef::Nurbs(
+            NurbsCurve::new(
+                s.degree_u,
+                (0..nu).map(|i| s.control[i][j]).collect(),
+                (0..nu).map(|i| s.weights[i][j]).collect(),
+                s.knots_u.clone(),
+            )
+            .expect("u boundary curve"),
+        )
+    };
+    let extract_v = |s: &NurbsSurface, i: usize| -> CurveDef {
+        CurveDef::Nurbs(
+            NurbsCurve::new(
+                s.degree_v,
+                s.control[i].clone(),
+                s.weights[i].clone(),
+                s.knots_v.clone(),
+            )
+            .expect("v boundary curve"),
+        )
+    };
+
+    let mut b = Builder::new();
+    let (v00, v10, v01, v11, v02, v12) = (b.id(), b.id(), b.id(), b.id(), b.id(), b.id());
+    let vertices = vec![
+        Vertex {
+            id: v00,
+            point: cadio_kernel::nurbs::evaluate(s0, 0.0, 0.0).0,
+            tolerance,
+        },
+        Vertex {
+            id: v10,
+            point: cadio_kernel::nurbs::evaluate(s0, 1.0, 0.0).0,
+            tolerance,
+        },
+        Vertex {
+            id: v01,
+            point: cadio_kernel::nurbs::evaluate(s0, 0.0, 1.0).0,
+            tolerance,
+        },
+        Vertex {
+            id: v11,
+            point: cadio_kernel::nurbs::evaluate(s0, 1.0, 1.0).0,
+            tolerance,
+        },
+        Vertex {
+            id: v02,
+            point: cadio_kernel::nurbs::evaluate(s1, 0.0, 1.0).0,
+            tolerance,
+        },
+        Vertex {
+            id: v12,
+            point: cadio_kernel::nurbs::evaluate(s1, 1.0, 1.0).0,
+            tolerance,
+        },
+    ];
+
+    let nu0 = s0.control.len();
+    let nv0 = s0.control[0].len();
+    let nu1 = s1.control.len();
+    let nv1 = s1.control[0].len();
+    let curves = vec![
+        extract_u(s0, 0),       // 0: v00 -> v10 (f0 LowV)
+        extract_v(s0, nu0 - 1), // 1: v10 -> v11 (f0 HighU)
+        extract_u(s0, nv0 - 1), // 2: v01 -> v11 (shared: f0 HighV / f1 LowV)
+        extract_v(s0, 0),       // 3: v00 -> v01 (f0 LowU)
+        extract_v(s1, nu1 - 1), // 4: v11 -> v12 (f1 HighU)
+        extract_u(s1, nv1 - 1), // 5: v02 -> v12 (f1 HighV)
+        extract_v(s1, 0),       // 6: v01 -> v02 (f1 LowU)
+    ];
+
+    let e_ids: [cadio_model::EntityId; 7] = std::array::from_fn(|_| b.id());
+    let pairs = [
+        [v00, v10],
+        [v10, v11],
+        [v01, v11],
+        [v00, v01],
+        [v11, v12],
+        [v02, v12],
+        [v01, v02],
+    ];
+    let edges: Vec<Edge> = (0..7)
+        .map(|k| Edge {
+            id: e_ids[k],
+            curve: CurveRef(k),
+            vertices: pairs[k],
+            tolerance,
+        })
+        .collect();
+
+    let pc = |ax: f64, ay: f64, bx: f64, by: f64| {
+        Some(PCurve::Line2 {
+            from: Point2::new(ax, ay),
+            to: Point2::new(bx, by),
+        })
+    };
+    let f0 = Face {
+        id: b.id(),
+        surface: SurfaceRef(0),
+        domain: None,
+        loops: vec![Loop {
+            coedges: vec![
+                Coedge {
+                    edge: e_ids[0],
+                    sense: Sense::Forward,
+                    pcurve: pc(0.0, 0.0, 1.0, 0.0),
+                },
+                Coedge {
+                    edge: e_ids[1],
+                    sense: Sense::Forward,
+                    pcurve: pc(1.0, 0.0, 1.0, 1.0),
+                },
+                Coedge {
+                    edge: e_ids[2],
+                    sense: Sense::Reversed,
+                    pcurve: pc(0.0, 1.0, 1.0, 1.0),
+                },
+                Coedge {
+                    edge: e_ids[3],
+                    sense: Sense::Reversed,
+                    pcurve: pc(0.0, 0.0, 0.0, 1.0),
+                },
+            ],
+            internal: false,
+            split: None,
+        }],
+        sense: Sense::Forward,
+        tolerance,
+    };
+    let f1 = Face {
+        id: b.id(),
+        surface: SurfaceRef(1),
+        domain: None,
+        loops: vec![Loop {
+            coedges: vec![
+                Coedge {
+                    edge: e_ids[2],
+                    sense: Sense::Forward,
+                    pcurve: pc(0.0, 0.0, 1.0, 0.0),
+                },
+                Coedge {
+                    edge: e_ids[4],
+                    sense: Sense::Forward,
+                    pcurve: pc(1.0, 0.0, 1.0, 1.0),
+                },
+                Coedge {
+                    edge: e_ids[5],
+                    sense: Sense::Reversed,
+                    pcurve: pc(0.0, 1.0, 1.0, 1.0),
+                },
+                Coedge {
+                    edge: e_ids[6],
+                    sense: Sense::Reversed,
+                    pcurve: pc(0.0, 0.0, 0.0, 1.0),
+                },
+            ],
+            internal: false,
+            split: None,
+        }],
+        sense: Sense::Forward,
+        tolerance,
+    };
+
+    Body {
+        id: b.id(),
+        kind: BodyKind::Sheet,
+        sweep: None,
+        shells: vec![Shell {
+            faces: vec![f0, f1],
+            boundary: None,
+        }],
+        edges,
+        vertices,
+        surfaces: vec![
+            SurfaceDef::Nurbs(Box::new(s0.clone())),
+            SurfaceDef::Nurbs(Box::new(s1.clone())),
+        ],
+        curves,
+        tolerance,
+    }
 }
 
 #[test]
@@ -894,4 +1093,83 @@ fn fair_body_face_free_refuses_trimmed_and_holed_sheets_while_rebuilding_untrimm
         .is_err(),
         "pcurve-trimmed sheet must refuse under free fairing"
     );
+}
+
+#[test]
+fn match_body_faces_conforms_rational_adjacent_boundary_in_homogeneous_coordinates() {
+    // Two stitched NURBS patches sharing y = 20 (face 0 HighV == face 1 LowV). Face 1 has
+    // non-unit rational weights `[1, 2, 1, 1]` along U plus an extra interior knot at u = 0.5,
+    // while face 0 is polynomial (`[1, 1, 1, 1]`) and gets matched along LowU to z = 0.
+    // Conforming face 1's LowV boundary in exact homogeneous coordinates `(w*P, w)` must match
+    // knot multiplicities and weights so `validate()` (`Sync3d2d`) passes with `< 1e-12` seam sync.
+    let build_patch = |y0: f64, y1: f64, u_weights: [f64; 4], kink_z: f64| -> NurbsSurface {
+        let mut ctrl = vec![vec![Point3::default(); 4]; 4];
+        let mut weights = vec![vec![1.0; 4]; 4];
+        for i in 0..4 {
+            let u = i as f64 / 3.0;
+            for j in 0..4 {
+                let v = j as f64 / 3.0;
+                let z = kink_z * u * (1.0 + 0.5 * u);
+                ctrl[i][j] = Point3::new(u * 20.0, y0 + (y1 - y0) * v, z);
+                weights[i][j] = u_weights[i];
+            }
+        }
+        NurbsSurface::new(
+            3,
+            3,
+            ctrl,
+            weights,
+            clamped_uniform_knots(4, 3),
+            clamped_uniform_knots(4, 3),
+        )
+        .expect("rational patch")
+    };
+
+    let face0_init = build_patch(0.0, 20.0, [1.0, 2.0, 1.0, 1.0], 2.0);
+    let mut face1_init = build_patch(20.0, 40.0, [1.0, 2.0, 1.0, 1.0], 2.0);
+    face1_init = cadio_kernel::nurbs_ops::insert_surface_knot_u(&face1_init, 0.5, 1)
+        .expect("insert interior knot on face 1");
+    let mut sheet = stitched_two_face_sheet(&face0_init, &face1_init, Tolerance::default());
+    assert_eq!(sheet.edges.len(), 7, "must have a single shared seam edge");
+    assert_eq!(sheet.faces_of_edge(sheet.edges[2].id).len(), 2);
+    validate(&sheet).expect("initial stitched rational sheet must validate");
+
+    // Give face 0 unit polynomial weights `[1, 1, 1, 1]` so matching face 0 on LowU emits a
+    // polynomial HighV shared edge while face 1 still holds rational weights `[1, 2, 1, 1]` + extra knot.
+    let face0_poly = build_patch(0.0, 20.0, [1.0, 1.0, 1.0, 1.0], 2.0);
+    let f0_sref = sheet.shells[0].faces[0].surface.0;
+    sheet.surfaces[f0_sref] = SurfaceDef::Nurbs(Box::new(face0_poly));
+
+    let plane = SurfaceDef::plane(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+    let (matched, report) = match_body_faces(
+        &sheet,
+        0,
+        None,
+        None,
+        Some(SurfaceBoundarySide::LowU),
+        Some(MatchReference::Analytic(plane)),
+        SurfaceContinuityOrder::G2,
+        FairingBoundaryConstraint::C0,
+        1e-3,
+    )
+    .expect("rational multi-face match_body_faces must conform homogeneous boundary cleanly");
+    validate(&matched).expect("matched rational two-face sheet must pass validate() (Sync3d2d)");
+    assert!(report.g0_pass && report.g1_pass && report.g2_pass);
+
+    let SurfaceDef::Nurbs(ref s0) = matched.surfaces[matched.shells[0].faces[0].surface.0] else {
+        panic!("expected NURBS face 0");
+    };
+    let SurfaceDef::Nurbs(ref s1) = matched.surfaces[matched.shells[0].faces[1].surface.0] else {
+        panic!("expected NURBS face 1");
+    };
+    for k in 0..=100 {
+        let u = k as f64 / 100.0;
+        let p0 = cadio_kernel::nurbs::evaluate(s0, u, 1.0).0;
+        let p1 = cadio_kernel::nurbs::evaluate(s1, u, 0.0).0;
+        assert!(
+            p0.distance(p1) < 1e-12,
+            "rational boundary drifted at u={u}: dist={}",
+            p0.distance(p1)
+        );
+    }
 }

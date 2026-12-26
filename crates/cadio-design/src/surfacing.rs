@@ -751,6 +751,58 @@ impl Part {
         preserve_opposite: FairingBoundaryConstraint,
         c0_tolerance: f64,
     ) -> Result<Self, SurfacingDesignError> {
+        self.try_match_face_inner(
+            id,
+            target,
+            target_face,
+            None,
+            reference_face,
+            order,
+            preserve_opposite,
+            c0_tolerance,
+        )
+    }
+
+    /// Match a specific boundary `target_side` of a NURBS face on an existing body feature against
+    /// an adjacent reference face (`doc.match_surface`).
+    #[track_caller]
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_match_face_side(
+        self,
+        id: &str,
+        target: &str,
+        target_face: u64,
+        target_side: SurfaceBoundarySide,
+        reference_face: u64,
+        order: SurfaceContinuityOrder,
+        preserve_opposite: FairingBoundaryConstraint,
+        c0_tolerance: f64,
+    ) -> Result<Self, SurfacingDesignError> {
+        self.try_match_face_inner(
+            id,
+            target,
+            target_face,
+            Some(target_side),
+            reference_face,
+            order,
+            preserve_opposite,
+            c0_tolerance,
+        )
+    }
+
+    #[track_caller]
+    #[allow(clippy::too_many_arguments)]
+    fn try_match_face_inner(
+        self,
+        id: &str,
+        target: &str,
+        target_face: u64,
+        target_side: Option<SurfaceBoundarySide>,
+        reference_face: u64,
+        order: SurfaceContinuityOrder,
+        preserve_opposite: FairingBoundaryConstraint,
+        c0_tolerance: f64,
+    ) -> Result<Self, SurfacingDesignError> {
         let resolved_target = self.resolve_qualified(target);
         let params = MatchSurfaceParams {
             id: Some(resolved_target.clone()),
@@ -758,7 +810,7 @@ impl Part {
             reference_id: None,
             reference_face: Some(reference_face),
             target_surface: None,
-            target_side: None,
+            target_side,
             reference: None,
             order,
             preserve_opposite,
@@ -772,6 +824,34 @@ impl Part {
             .map_err(|e| SurfacingDesignError::new(id, "params", e.to_string()))?;
         self.push_sketch3d_record(id, MATCH_SURFACE, val, Some(resolved_target))
             .map_err(|e| SurfacingDesignError::new(id, "id", e.to_string()))
+    }
+
+    /// Match a specific boundary `target_side` of a NURBS face on an existing body feature against
+    /// an adjacent reference face (`doc.match_surface`).
+    #[track_caller]
+    #[allow(clippy::too_many_arguments)]
+    pub fn match_face_side(
+        self,
+        id: &str,
+        target: &str,
+        target_face: u64,
+        target_side: SurfaceBoundarySide,
+        reference_face: u64,
+        order: SurfaceContinuityOrder,
+        preserve_opposite: FairingBoundaryConstraint,
+        c0_tolerance: f64,
+    ) -> Self {
+        self.try_match_face_side(
+            id,
+            target,
+            target_face,
+            target_side,
+            reference_face,
+            order,
+            preserve_opposite,
+            c0_tolerance,
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// Match a NURBS face on an existing body feature against an adjacent reference face with

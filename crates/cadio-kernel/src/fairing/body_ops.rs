@@ -9,7 +9,9 @@ use cadio_model::{
 };
 
 use crate::error::KernelError;
-use crate::nurbs_ops::{elevate_surface_degree_v, insert_surface_knot_v};
+use crate::nurbs_ops::{
+    elevate_curve_degree, elevate_surface_degree_v, insert_curve_knot, insert_surface_knot_v,
+};
 use crate::surface_eval::SurfaceEval;
 
 use super::continuity::{
@@ -19,7 +21,6 @@ use super::continuity::{
     find_closest_nurbs_sides, find_closest_side_to_analytic, match_surface_continuity,
     measure_surface_continuity, orient_side_to_low_u, restore_low_u_to_side, surface_def_d3,
 };
-use super::{basis_row, greville_abscissae, solve_dense_linear};
 
 /// Read-only G0/G1/G2/G3 continuity diagnostic between two B-Rep faces (on the same or different
 /// bodies), automatically locating their shared edge or closest boundary side.
@@ -545,56 +546,94 @@ fn propagate_nurbs_face_boundaries(
     Ok(())
 }
 
-/// Conform `surface`'s boundary along `side` to match `curve` exactly by degree elevation /
-/// knot matching and Greville collocation on the boundary row/column.
+fn interior_knot_multiplicities(knots: &[f64], low: f64, high: f64) -> Vec<(f64, usize)> {
+    let mut out: Vec<(f64, usize)> = Vec::new();
+    for &k in knots {
+        if k <= low + 1e-10 || k >= high - 1e-10 {
+            continue;
+        }
+        if let Some(last) = out.last_mut()
+            && (last.0 - k).abs() <= 1e-10
+        {
+            last.1 += 1;
+        } else {
+            out.push((k, 1));
+        }
+    }
+    out
+}
+
+fn knot_multiplicity_near(knots: &[f64], target: f64) -> usize {
+    knots
+        .iter()
+        .filter(|&&k| (k - target).abs() <= 1e-10)
+        .count()
+}
+
+/// Conform `surface`'s boundary along `side` to match `curve` exactly in homogeneous coordinates
+/// `(w*P, w)` by unifying degree and interior knot multiplicities and copying the full rational
+/// boundary control net and positive weights.
 fn conform_nurbs_side_to_curve(
     surface: &mut NurbsSurface,
     side: SurfaceBoundarySide,
     curve: &NurbsCurve,
 ) -> Result<(), KernelError> {
     let mut work = orient_side_to_low_u(surface, side);
-    if work.degree_v < curve.degree {
-        work = elevate_surface_degree_v(&work, curve.degree - work.degree_v)?;
-    }
     let ([_, _], [v0, v1]) = work.domain();
     let [c0, c1] = curve.domain();
-    for &ck in &curve.knots {
-        if ck > c0 + 1e-12 && ck < c1 - 1e-12 {
-            let mapped = v0 + (v1 - v0) * ((ck - c0) / (c1 - c0));
-            let already = work.knots_v.iter().any(|&vk| (vk - mapped).abs() <= 1e-10);
-            if !already {
-                work = insert_surface_knot_v(&work, mapped, 1)?;
-            }
+    let c_span = (c1 - c0).max(f64::MIN_POSITIVE);
+    let remapped_knots: Vec<f64> = curve
+        .knots
+        .iter()
+        .map(|&k| v0 + (v1 - v0) * ((k - c0) / c_span))
+        .collect();
+    let mut aligned = NurbsCurve::new(
+        curve.degree,
+        curve.control.clone(),
+        curve.weights.clone(),
+        remapped_knots,
+    )
+    .map_err(|_| KernelError::Degenerate {
+        what: "failed to remap boundary curve onto neighbor surface parameter domain",
+    })?;
+
+    let target_deg = work.degree_v.max(aligned.degree);
+    if work.degree_v < target_deg {
+        work = elevate_surface_degree_v(&work, target_deg - work.degree_v)?;
+    }
+    if aligned.degree < target_deg {
+        aligned = elevate_curve_degree(&aligned, target_deg - aligned.degree)?;
+    }
+
+    for (val, c_mult) in interior_knot_multiplicities(&aligned.knots, v0, v1) {
+        let w_mult = knot_multiplicity_near(&work.knots_v, val);
+        if c_mult > w_mult {
+            work = insert_surface_knot_v(&work, val, c_mult - w_mult)?;
         }
     }
-    let q = work.degree_v;
-    let nv = work.control[0].len();
-    let v_grev: Vec<f64> = greville_abscissae(&work.knots_v, q)
-        .into_iter()
-        .map(|v| v.clamp(v0, v1))
-        .collect();
-    let collocation: Vec<Vec<f64>> = v_grev
-        .iter()
-        .map(|&v| basis_row(&work.knots_v, q, nv, v))
-        .collect();
-    let row0_weights = work.weights[0].clone();
-    let mut rhs = Vec::with_capacity(nv);
-    for (k, &v) in v_grev.iter().enumerate() {
-        let t = c0 + (c1 - c0) * ((v - v0) / (v1 - v0));
-        let pt = curve.point_at(t);
-        let w0: f64 = collocation[k]
-            .iter()
-            .zip(&row0_weights)
-            .map(|(&b, &w)| b * w)
-            .sum();
-        rhs.push([pt.x * w0, pt.y * w0, pt.z * w0]);
+    for (val, w_mult) in interior_knot_multiplicities(&work.knots_v, v0, v1) {
+        let c_mult = knot_multiplicity_near(&aligned.knots, val);
+        if w_mult > c_mult {
+            aligned = insert_curve_knot(&aligned, val, w_mult - c_mult)?;
+        }
     }
-    let solved = solve_dense_linear(collocation, rhs).ok_or(KernelError::Degenerate {
-        what: "failed to conform adjacent NURBS face boundary to updated shared edge",
-    })?;
+
+    let nv = work.control[0].len();
+    if aligned.control.len() != nv {
+        return Err(KernelError::Degenerate {
+            what: "failed to unify knot vectors for rational boundary conformance",
+        });
+    }
+
+    let old_w0 = work.weights[0][0];
+    let w_scale = if aligned.weights[0] > f64::MIN_POSITIVE && old_w0 > f64::MIN_POSITIVE {
+        old_w0 / aligned.weights[0]
+    } else {
+        1.0
+    };
     for j in 0..nv {
-        let w = row0_weights[j];
-        work.control[0][j] = Point3::new(solved[j][0] / w, solved[j][1] / w, solved[j][2] / w);
+        work.control[0][j] = aligned.control[j];
+        work.weights[0][j] = aligned.weights[j] * w_scale;
     }
     *surface = restore_low_u_to_side(&work, side);
     Ok(())

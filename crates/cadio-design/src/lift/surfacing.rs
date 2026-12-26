@@ -189,7 +189,17 @@ pub(super) fn emit_surfacing_feature(
                 && p.reference.is_none()
             {
                 let target = strip_part_prefix(part_name, target_raw);
-                if p.preserve_opposite == FairingBoundaryConstraint::C0
+                if let Some(side) = p.target_side {
+                    w.push_line(&format!(
+                        "        .match_face_side({}, {}, {tface}, {}, {rface}, {}, {}, {})",
+                        rust_str(feature_id),
+                        rust_str(target),
+                        format_boundary_side(side),
+                        format_continuity_order(p.order),
+                        format_boundary_constraint(p.preserve_opposite),
+                        fmt_f64(tol),
+                    ));
+                } else if p.preserve_opposite == FairingBoundaryConstraint::C0
                     && (tol - 1e-3).abs() <= 1e-12
                 {
                     w.push_line(&format!(

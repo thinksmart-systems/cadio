@@ -506,6 +506,28 @@ impl EvalCtx<'_> {
                 });
                 Ok(Some(Value::Part(tp.clone())))
             }
+            "match_face_side" => {
+                check_arity(method, args, 8, span, self.source)?;
+                let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                let target = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
+                let tface = expect_u64(&args[2], arg_exprs[2].span(), self.source)?;
+                let side = expect_boundary_side(&args[3], arg_exprs[3].span(), self.source)?;
+                let rface = expect_u64(&args[4], arg_exprs[4].span(), self.source)?;
+                let order = expect_continuity_order(&args[5], arg_exprs[5].span(), self.source)?;
+                let opp = expect_boundary_constraint(&args[6], arg_exprs[6].span(), self.source)?;
+                let tol = expect_scalar(&args[7], arg_exprs[7].span(), self.source)?.value;
+                self.ensure_feature_id_free(&tp.part, &id, span)?;
+                tp.part = tp
+                    .part
+                    .clone()
+                    .try_match_face_side(&id, &target, tface, side, rface, order, opp, tol)
+                    .map_err(|e| self.source.err(span, e.to_string()))?;
+                tp.feature_metas.push(FeatureMeta {
+                    line,
+                    fields: Vec::new(),
+                });
+                Ok(Some(Value::Part(tp.clone())))
+            }
             "match_face" | "match_face_with" => {
                 if args.len() != 5 && args.len() != 7 {
                     return Err(self
