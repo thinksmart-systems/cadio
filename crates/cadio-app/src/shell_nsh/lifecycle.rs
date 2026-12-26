@@ -61,7 +61,7 @@ pub(super) fn close_handler(state: Shared, changed: Signal<u64>) -> Rc<dyn Fn()>
                 quit();
                 return;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             nsh_core::element::desktop::cancel_quit_request();
             changed.update(|n| *n = n.wrapping_add(1));
         });
@@ -71,11 +71,11 @@ pub(super) fn close_handler(state: Shared, changed: Signal<u64>) -> Rc<dyn Fn()>
 fn quit() {
     #[cfg(target_os = "linux")]
     host_post("workbench.quit", serde_json::Value::Null);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     nsh_core::element::desktop::quit();
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
 mod tests {
     use super::*;
     use nsh_core::{
@@ -198,7 +198,11 @@ mod tests {
 
         let mut core = Core::new(ApproxTextEngine, size(px(800.), px(600.)));
         core.set_environment(nsh_core::element::Environment {
-            os: nsh_core::platform::Os::MacOs,
+            os: if cfg!(target_os = "windows") {
+                nsh_core::platform::Os::Windows
+            } else {
+                nsh_core::platform::Os::MacOs
+            },
             idiom: nsh_core::platform::Idiom::Desktop,
             ..Default::default()
         });

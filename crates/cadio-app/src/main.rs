@@ -303,7 +303,10 @@ fn main() -> std::process::ExitCode {
         cadio_app::lsp::run(args.collect());
     }
 
-    #[cfg(all(feature = "nsh", any(target_os = "macos", target_os = "linux")))]
+    #[cfg(all(
+        feature = "nsh",
+        any(target_os = "macos", target_os = "linux", target_os = "windows")
+    ))]
     {
         let parsed = match parse_desktop_args(first.into_iter().chain(args)) {
             Ok(parsed) => parsed,
@@ -320,17 +323,23 @@ fn main() -> std::process::ExitCode {
             new_instance: parsed.new_instance,
         })
     }
-    #[cfg(not(all(feature = "nsh", any(target_os = "macos", target_os = "linux"))))]
+    #[cfg(not(all(
+        feature = "nsh",
+        any(target_os = "macos", target_os = "linux", target_os = "windows")
+    )))]
     {
         eprintln!(
-            "This build provides the headless CLI only. Build with nsh on macOS or Linux to open a window."
+            "This build provides the headless CLI only. Build with nsh on macOS, Linux, or Windows to open a window."
         );
         std::process::ExitCode::FAILURE
     }
 }
 
 #[cfg(any(
-    all(feature = "nsh", any(target_os = "macos", target_os = "linux")),
+    all(
+        feature = "nsh",
+        any(target_os = "macos", target_os = "linux", target_os = "windows")
+    ),
     test
 ))]
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -341,7 +350,10 @@ struct DesktopCliArgs {
 }
 
 #[cfg(any(
-    all(feature = "nsh", any(target_os = "macos", target_os = "linux")),
+    all(
+        feature = "nsh",
+        any(target_os = "macos", target_os = "linux", target_os = "windows")
+    ),
     test
 ))]
 fn parse_desktop_args(args: impl IntoIterator<Item = String>) -> Result<DesktopCliArgs, ()> {

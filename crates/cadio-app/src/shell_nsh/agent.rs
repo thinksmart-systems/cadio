@@ -1,11 +1,10 @@
 //! An authenticated socket wakes the native UI thread only when a client has work.
 use super::state::Workbench;
-use crate::agent::{AgentCore, Channel, Next, Request, Response};
+use crate::agent::{AgentCore, Channel, LocalStream, Next, Request, Response};
 use nsh_core::element::{Signal, cleanup, effect, spawn};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -22,7 +21,7 @@ struct Call {
 struct Listener {
     path: PathBuf,
     active: Arc<AtomicBool>,
-    connected: Arc<Mutex<Vec<Weak<UnixStream>>>>,
+    connected: Arc<Mutex<Vec<Weak<LocalStream>>>>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -47,7 +46,7 @@ impl Listener {
         let path = channel.socket().to_owned();
         let token = channel.token_path().display().to_string();
         let active = Arc::new(AtomicBool::new(true));
-        let connected = Arc::new(Mutex::new(Vec::<Weak<UnixStream>>::new()));
+        let connected = Arc::new(Mutex::new(Vec::<Weak<LocalStream>>::new()));
         let running = active.clone();
         let sockets = connected.clone();
         let thread = thread::Builder::new()
@@ -124,7 +123,7 @@ impl Drop for Listener {
         {
             let _ = stream.shutdown(Shutdown::Read);
         }
-        let _ = UnixStream::connect(&self.path);
+        let _ = LocalStream::connect(&self.path);
         if let Some(worker) = self.thread.take() {
             let _ = worker.join();
         }

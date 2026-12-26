@@ -443,6 +443,42 @@ mod source_undo {
             );
         }
 
+        // Cross-platform traversal and drive-relative confinement checks (essential on Windows).
+        let policy = Policy::new(vec![allowed.clone()]);
+        let traversal = allowed
+            .join("sub")
+            .join("..")
+            .join("..")
+            .join("outside")
+            .join("out.cadio");
+        assert!(
+            policy
+                .check_paths(vec![traversal.display().to_string()])
+                .is_err(),
+            "parent-dir traversal escaping allowed root must be refused"
+        );
+        assert!(
+            policy
+                .check_paths(vec![outside.join("escaped.cadio").display().to_string()])
+                .is_err(),
+            "outside-root absolute path must be refused"
+        );
+        #[cfg(windows)]
+        {
+            for drive_relative in ["\\Windows\\System32\\evil.cadio", "C:relative.cadio"] {
+                assert!(
+                    policy.check_paths(vec![drive_relative.to_owned()]).is_err(),
+                    "drive-relative path `{drive_relative}` must be refused on Windows"
+                );
+            }
+        }
+        assert!(
+            policy
+                .check_paths(vec![sub.join("ok.cadio").display().to_string()])
+                .is_ok(),
+            "path inside allowed root must succeed"
+        );
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

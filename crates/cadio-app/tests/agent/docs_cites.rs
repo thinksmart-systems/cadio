@@ -35,13 +35,15 @@ fn ledgers(openspec: &Path) -> Vec<PathBuf> {
 /// Only the byte-for-byte unchanged historical shell ledger may cite retired tests by name.
 /// Keep the check usable from source archives and shallow CI checkouts without network access.
 fn unchanged_historical_ledger(ledger: &Path, text: &str) -> bool {
-    let digest = match ledger.to_str() {
-        Some("openspec/changes/archive/2026-11-24-deliver-gpui-cad-shell/tasks.md") => {
+    let normalized_path = ledger.to_string_lossy().replace('\\', "/");
+    let digest = match normalized_path.as_str() {
+        "openspec/changes/archive/2026-11-24-deliver-gpui-cad-shell/tasks.md" => {
             "85344b22b59c77dea24ce5e314aa575d21ac69f3d2e3e816827f8f69452139a4"
         }
         _ => return false,
     };
-    cadio_model::content_digest(text.as_bytes()) == digest
+    let normalized_text = text.replace("\r\n", "\n");
+    cadio_model::content_digest(normalized_text.as_bytes()) == digest
 }
 
 fn historical_test_names() -> BTreeSet<&'static str> {

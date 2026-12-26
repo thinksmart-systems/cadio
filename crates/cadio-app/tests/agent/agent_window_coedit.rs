@@ -329,18 +329,23 @@ fn window_channel_enforces_path_sandbox_and_survives_malformed_frames() {
     let outside = tmp.path("outside");
     std::fs::create_dir_all(&allowed).expect("allowed");
     std::fs::create_dir_all(&outside).expect("outside");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, allowed.join("escape_link")).expect("symlink");
 
     let mut ui = mounted(&tmp.path("agent"));
     let (socket, token) = listen(&mut ui, &tmp.path("agent"));
 
-    // 1. Path policy checks on window channel: empty allow_paths, relative path, outside path, symlink escape.
+    // 1. Path policy checks on window channel: empty allow_paths, relative path, outside path,
+    //    and symlink escape (Unix) or parent-dir traversal escape (Windows).
     let sock_c = socket.clone();
     let tok_c = token.clone();
     let allowed_c = allowed.clone();
     let outside_file = outside.join("nope.cadio");
     let outside_file_c = outside_file.clone();
-    let symlink_target = allowed.join("escape_link").join("via_link.cadio");
+    #[cfg(unix)]
+    let escape_target = allowed.join("escape_link").join("via_link.cadio");
+    #[cfg(not(unix))]
+    let escape_target = allowed.join("..").join("outside").join("via_link.cadio");
     let valid_file = allowed.join("ok.cadio");
     let valid_file_c = valid_file.clone();
 
@@ -365,10 +370,7 @@ fn window_channel_enforces_path_sandbox_and_survives_malformed_frames() {
                 outside_file_c.display().to_string(),
                 vec![allowed_c.clone()],
             ),
-            call_save(
-                symlink_target.display().to_string(),
-                vec![allowed_c.clone()],
-            ),
+            call_save(escape_target.display().to_string(), vec![allowed_c.clone()]),
             call_save(valid_file_c.display().to_string(), vec![allowed_c]),
         )
     });
@@ -389,7 +391,7 @@ fn window_channel_enforces_path_sandbox_and_survives_malformed_frames() {
     let tok_c = token.clone();
     let (bad_json_resp, bad_field_resp, followup_resp, bad_tok_resp, oversized_resp) =
         client(&mut ui, move || {
-            let mut s1 = std::os::unix::net::UnixStream::connect(&sock_c).expect("conn 1");
+            let mut s1 = agent::LocalStream::connect(&sock_c).expect("conn 1");
             let good =
                 json!({ "id": "observe.document", "params": {}, "token": tok_c }).to_string();
             let unknown_req_field =
@@ -419,7 +421,7 @@ fn window_channel_enforces_path_sandbox_and_survives_malformed_frames() {
             )
             .expect("bad token resp");
 
-            let mut s2 = std::os::unix::net::UnixStream::connect(&sock_c).expect("conn 2");
+            let mut s2 = agent::LocalStream::connect(&sock_c).expect("conn 2");
             let huge = "x".repeat(agent::channel::MAX_LINE + 16);
             let _ = s2.write_all(huge.as_bytes());
             let mut l_huge = String::new();

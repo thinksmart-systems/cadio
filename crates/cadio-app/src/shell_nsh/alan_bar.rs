@@ -9,29 +9,40 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::io::BufReader;
+#[cfg(unix)]
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::mpsc;
+#[cfg(unix)]
+use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::thread;
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use alan_app_sdk::{AlanRuntime, AlanRuntimeConfig, AppEvent, MountAccess};
 use nsh_core::element::{Signal, cleanup, effect, spawn};
 use serde_json::json;
 
 use super::state::Workbench;
+#[cfg(unix)]
+use crate::agent::LocalStream;
 use crate::agent::ap_fs::{
     CtlRequest, DEFAULT_CAPTURE_HEIGHT, DEFAULT_CAPTURE_WIDTH, MAX_READ_CHUNK_BYTES,
 };
+#[cfg(unix)]
 use crate::agent::ap_server::ApServer;
 use crate::agent::ap_wire::{
     ApRequest, ApResponse, ErrorCode, Fid, FileKind, MAX_WIRE_FRAME_BYTES, OpenMode, Qid, Stat,
-    WireResponseFrame, read_request_frame, write_response_frame,
 };
+#[cfg(unix)]
+use crate::agent::ap_wire::{WireResponseFrame, read_request_frame, write_response_frame};
 use crate::agent::policy::intersect_allow_paths;
 use crate::agent::{AgentCore, Request, Response};
 use crate::session::plan::Plan;
@@ -48,6 +59,7 @@ pub(super) enum AlanBarPhase {
 }
 
 /// Incremental status event streamed from the background `AlanRuntime` worker to the UI thread.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AlanBarUpdate {
     Connected,
@@ -286,34 +298,43 @@ fn truncate(text: &str, max_chars: usize) -> String {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 enum WorkerCommand {
-    Submit { prompt: String, revision: u64 },
+    Submit {
+        prompt: String,
+        revision: u64,
+    },
     Stop,
+    #[cfg(unix)]
     Shutdown,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 enum ApMessage {
     Call {
         request: ApRequest,
         reply: mpsc::Sender<Result<ApResponse, ErrorCode>>,
     },
+    #[cfg(unix)]
     Reset,
 }
 
+#[cfg(unix)]
 struct WindowApListener {
     socket: PathBuf,
     active: Arc<AtomicBool>,
-    active_stream: Arc<Mutex<Option<UnixStream>>>,
+    active_stream: Arc<Mutex<Option<LocalStream>>>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
+#[cfg(unix)]
 impl WindowApListener {
     fn open(sender: async_channel::Sender<ApMessage>) -> std::io::Result<Self> {
         let dir = std::env::temp_dir().join(format!("cadio-ap-win-{}", std::process::id()));
         let server = ApServer::open_in(&dir)?;
         let socket = server.socket().to_path_buf();
         let active = Arc::new(AtomicBool::new(true));
-        let active_stream = Arc::new(Mutex::new(None::<UnixStream>));
+        let active_stream = Arc::new(Mutex::new(None::<LocalStream>));
         let running = active.clone();
         let stream_slot = active_stream.clone();
         let thread = thread::Builder::new()
@@ -381,6 +402,7 @@ impl WindowApListener {
     }
 }
 
+#[cfg(unix)]
 impl Drop for WindowApListener {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
@@ -392,7 +414,7 @@ impl Drop for WindowApListener {
         {
             let _ = stream.shutdown(Shutdown::Both);
         }
-        let _ = UnixStream::connect(&self.socket);
+        let _ = LocalStream::connect(&self.socket);
         if let Some(worker) = self.thread.take() {
             let _ = worker.join();
         }
@@ -400,12 +422,32 @@ impl Drop for WindowApListener {
     }
 }
 
+#[cfg(unix)]
 struct AlanWorker {
     _ap_listener: WindowApListener,
     cmd_tx: async_channel::Sender<WorkerCommand>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
+#[cfg(not(unix))]
+struct AlanWorker {
+    cmd_tx: async_channel::Sender<WorkerCommand>,
+}
+
+#[cfg(not(unix))]
+impl AlanWorker {
+    fn spawn(
+        _ap_tx: async_channel::Sender<ApMessage>,
+        _update_tx: async_channel::Sender<AlanBarUpdate>,
+    ) -> std::io::Result<Self> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "embedded Alan host runtime is currently available on Unix only; use `cadio agent` or `cadio mcp` on Windows",
+        ))
+    }
+}
+
+#[cfg(unix)]
 impl AlanWorker {
     fn spawn(
         ap_tx: async_channel::Sender<ApMessage>,
@@ -521,6 +563,7 @@ impl AlanWorker {
     }
 }
 
+#[cfg(unix)]
 impl Drop for AlanWorker {
     fn drop(&mut self) {
         let _ = self.cmd_tx.try_send(WorkerCommand::Shutdown);
@@ -688,6 +731,7 @@ impl WindowApState {
             .collect()
     }
 
+    #[cfg(unix)]
     fn reset_fids(&mut self) {
         self.fids.clear();
         self.fids
@@ -1107,6 +1151,7 @@ pub(super) fn mount(
                     let _ = reply.send(result);
                     changed.update(|v| *v = v.wrapping_add(1));
                 }
+                #[cfg(unix)]
                 ApMessage::Reset => {
                     ap_state.borrow_mut().reset_fids();
                 }
@@ -1190,12 +1235,14 @@ pub(super) fn mount(
     });
 }
 
+#[cfg(unix)]
 fn bundled_alan_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
     bundled_alan_path_for_exe(&resolved)
 }
 
+#[cfg(any(unix, test))]
 fn bundled_alan_path_for_exe(exe: &std::path::Path) -> Option<PathBuf> {
     let macos_dir = exe.parent()?;
     let contents_dir = macos_dir.parent()?;
@@ -1392,9 +1439,12 @@ mod tests {
         let exe = PathBuf::from("/Applications/Cadio.app/Contents/MacOS/cadio");
         assert_eq!(
             bundled_alan_path_for_exe(&exe),
-            Some(PathBuf::from(
-                "/Applications/Cadio.app/Contents/Resources/bin/alan"
-            ))
+            Some(
+                PathBuf::from("/Applications/Cadio.app/Contents")
+                    .join("Resources")
+                    .join("bin")
+                    .join("alan")
+            )
         );
     }
 }
