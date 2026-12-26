@@ -10,6 +10,7 @@ mod annotations;
 mod drawing_polish;
 mod flat_pattern;
 mod gdt;
+pub mod pmi_render;
 mod reader;
 mod writer;
 
@@ -26,6 +27,9 @@ pub use flat_pattern::{
 pub use gdt::{
     DatumSymbol, DimensionalTolerance, DrawingGdtOverlay, FeatureControlFrame, GdtCharacteristic,
     TolerancedDimension, ViewGdtAnnotations,
+};
+pub use pmi_render::{
+    dxf_resolved_sheet_text_with_pmi, emit_projected_pmi_dxf, write_dxf_resolved_sheet_with_pmi,
 };
 pub use reader::{
     dxf_to_profiles, dxf_to_profiles_with_report, read_dxf, read_dxf_profiles,

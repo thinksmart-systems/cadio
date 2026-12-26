@@ -18,6 +18,7 @@ pub(crate) mod observe_dfm;
 pub(crate) mod observe_fea;
 mod parameters;
 mod patch;
+mod pmi_import;
 mod primitives;
 mod review;
 mod review_sheet;
@@ -188,6 +189,7 @@ pub fn builtin() -> Vec<Command> {
     sketch3d::commands(&mut commands);
     mold_routing::commands(&mut commands);
     surfacing::commands(&mut commands);
+    pmi_import::commands(&mut commands);
     document::history(&mut commands);
     commands
 }

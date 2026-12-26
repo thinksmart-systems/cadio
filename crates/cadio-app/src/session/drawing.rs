@@ -581,9 +581,10 @@ impl Session {
             .extension()
             .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
+        let pmi = self.projected_pmi_for_resolved_sheet(name, &resolved.sheet);
         let bytes = match extension.as_str() {
             "dxf" => {
-                let text = cadio_exchange::dxf_resolved_sheet_text(&resolved.sheet)
+                let text = cadio_exchange::dxf_resolved_sheet_text_with_pmi(&resolved.sheet, &pmi)
                     .map_err(|error| CommandError::Refused(error.to_string()))?;
                 let bytes = text.len();
                 std::fs::write(target, text).map_err(|error| {
@@ -593,8 +594,9 @@ impl Session {
             }
             "svg" => {
                 let welds = self.placed_weld_symbols_for_resolved_sheet(name, &resolved.sheet);
-                let text = cadio_exchange::svg_resolved_sheet_with_welds(&resolved.sheet, &welds)
-                    .map_err(|error| CommandError::Refused(error.to_string()))?;
+                let text =
+                    cadio_exchange::svg_resolved_sheet_with_pmi(&resolved.sheet, &welds, &pmi)
+                        .map_err(|error| CommandError::Refused(error.to_string()))?;
                 let bytes = text.len();
                 std::fs::write(target, text).map_err(|error| {
                     CommandError::Refused(format!("{}: {error}", target.display()))
@@ -603,9 +605,12 @@ impl Session {
             }
             "pdf" => {
                 let welds = self.placed_weld_symbols_for_resolved_sheet(name, &resolved.sheet);
-                let document =
-                    cadio_exchange::pdf_resolved_sheet_bytes_with_welds(&resolved.sheet, &welds)
-                        .map_err(|error| CommandError::Refused(error.to_string()))?;
+                let document = cadio_exchange::pdf_resolved_sheet_bytes_with_pmi(
+                    &resolved.sheet,
+                    &welds,
+                    &pmi,
+                )
+                .map_err(|error| CommandError::Refused(error.to_string()))?;
                 let bytes = document.len();
                 std::fs::write(target, document).map_err(|error| {
                     CommandError::Refused(format!("{}: {error}", target.display()))

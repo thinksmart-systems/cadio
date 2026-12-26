@@ -1,0 +1,1219 @@
+//! Pure-Rust DXF R12 (`AC1009`) and DXF R2010 (`AC1024`) 2D engineering drawing importer.
+//!
+//! Preserves layers, linetypes, exact 2D entities (`LINE`, `ARC`, `CIRCLE`, `LWPOLYLINE`,
+//! `POLYLINE`/`VERTEX`/`SEQEND`), `TEXT`/`MTEXT`, `DIMENSION`, `LEADER`/`MLEADER`, and
+//! title-block `INSERT`/`ATTRIB` metadata; approximates `ELLIPSE` and `SPLINE` within a
+//! stated chord tolerance; and records every unsupported entity (`3DSOLID`, `IMAGE`, `XREF`,
+//! `OLE2FRAME`, `WIPEOUT`, etc.) explicitly in [`DrawingImportReport::unmapped_entities`].
+
+use std::collections::BTreeMap;
+use std::f64::consts::TAU;
+
+use cadio_model::drawing::{
+    AnnotationGeometry, DrawingAnnotation, DrawingSheet, DrawingViewSpec, LinetypeSemantic,
+    Placement, StandardView,
+};
+use cadio_model::{
+    DrawingImportError, DrawingImportReport, ImportedCallout, ImportedCurve2D, ImportedDimension,
+    ImportedDrawingContent, ImportedDrawingEntity, ImportedDrawingFormat, ImportedLayer,
+    ImportedTextNote, ImportedTitleBlock, NurbsCurve, Point2, Point3, Segment, Turn, Unit,
+};
+
+use crate::contour2d::segments_from_bulge;
+use crate::dxf::mm_per;
+
+use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
+
+/// Parse an ASCII DXF R12 (`AC1009`) or DXF R2010 (`AC1024`) drawing string into a neutral
+/// Cadio [`DrawingSheet`] and explicit provenance [`DrawingImportReport`].
+pub fn import_dxf_drawing_str(
+    text: &str,
+    target_unit: Unit,
+    chord_tolerance_mm: Option<f64>,
+) -> Result<(DrawingSheet, DrawingImportReport), DrawingImportError> {
+    let chord_tol = validate_chord_tol(chord_tolerance_mm)?;
+    if text.trim().is_empty() {
+        return Err(DrawingImportError::Malformed {
+            line: 1,
+            what: "DXF drawing is empty".to_owned(),
+        });
+    }
+    let pairs = parse_pairs(text)?;
+    let mut acad_version = String::from("AC1009");
+    let mut source_unit: Option<Unit> = None;
+    let mut lim_min: Option<[f64; 2]> = None;
+    let mut lim_max: Option<[f64; 2]> = None;
+    let mut ext_min: Option<[f64; 2]> = None;
+    let mut ext_max: Option<[f64; 2]> = None;
+    let mut ltype_dashes: BTreeMap<String, String> = BTreeMap::new();
+    let mut layers: BTreeMap<String, ImportedLayer> = BTreeMap::new();
+    let mut raw_entities: Vec<RawDxfEntity> = Vec::new();
+
+    let mut idx = 0usize;
+    let mut saw_entities = false;
+    while idx < pairs.len() {
+        let (code, val, line) = &pairs[idx];
+        if *code == 0 && val == "EOF" {
+            break;
+        }
+        if *code == 0 && val == "SECTION" {
+            idx += 1;
+            let Some((sec_code, sec_name, sec_line)) = pairs.get(idx) else {
+                return Err(DrawingImportError::Malformed {
+                    line: *line,
+                    what: "SECTION missing name".to_owned(),
+                });
+            };
+            if *sec_code != 2 {
+                return Err(DrawingImportError::Malformed {
+                    line: *sec_line,
+                    what: format!("expected section name group 2, got {sec_code}"),
+                });
+            }
+            idx += 1;
+            match sec_name.as_str() {
+                "HEADER" => {
+                    idx = parse_header(
+                        &pairs,
+                        idx,
+                        &mut acad_version,
+                        &mut source_unit,
+                        &mut lim_min,
+                        &mut lim_max,
+                        &mut ext_min,
+                        &mut ext_max,
+                    )?;
+                }
+                "TABLES" => {
+                    idx = parse_tables(&pairs, idx, &mut ltype_dashes, &mut layers)?;
+                }
+                "ENTITIES" => {
+                    saw_entities = true;
+                    idx = collect_entities(&pairs, idx, &mut raw_entities)?;
+                }
+                _ => {
+                    idx = skip_to_endsec(&pairs, idx, *sec_line)?;
+                }
+            }
+            continue;
+        }
+        return Err(DrawingImportError::Malformed {
+            line: *line,
+            what: format!("unexpected top-level DXF record ({code}, `{val}`)"),
+        });
+    }
+
+    if !saw_entities {
+        return Err(DrawingImportError::Malformed {
+            line: 1,
+            what: "DXF missing ENTITIES section".to_owned(),
+        });
+    }
+
+    let format = match acad_version.as_str() {
+        "AC1009" => ImportedDrawingFormat::DxfR12,
+        _ => ImportedDrawingFormat::DxfR2010,
+    };
+
+    let src_u = source_unit.unwrap_or(target_unit);
+    let to_mm = mm_per(src_u);
+    let mut report = DrawingImportReport {
+        format,
+        source_version: acad_version.clone(),
+        source_unit: source_unit.map(|u| u.as_str().to_owned()),
+        target_unit: target_unit.as_str().to_owned(),
+        layer_count: 0,
+        preserved_counts: BTreeMap::new(),
+        approximated_counts: BTreeMap::new(),
+        approximation_tolerance_mm: None,
+        unmapped_entities: Vec::new(),
+    };
+
+    let mut content = ImportedDrawingContent {
+        format,
+        source_version: acad_version,
+        layers,
+        ..Default::default()
+    };
+
+    let mut annotations: Vec<DrawingAnnotation> = Vec::new();
+    let mut idx_ent = 0usize;
+    while idx_ent < raw_entities.len() {
+        let (etype, start_line, fields) = &raw_entities[idx_ent];
+        let layer = field_str(fields, 8).unwrap_or("0").to_owned();
+        let ent_ltype = field_str(fields, 6);
+        let semantic = resolve_entity_linetype(&content.layers, &ltype_dashes, &layer, ent_ltype);
+        ensure_layer(&mut content.layers, &layer, ent_ltype, semantic);
+
+        match etype.as_str() {
+            "LINE" => {
+                let x0 = field_f64(fields, 10, *start_line)? * to_mm;
+                let y0 = field_f64(fields, 20, *start_line)? * to_mm;
+                let x1 = field_f64(fields, 11, *start_line)? * to_mm;
+                let y1 = field_f64(fields, 21, *start_line)? * to_mm;
+                content.entities.push(ImportedDrawingEntity {
+                    layer,
+                    linetype: semantic,
+                    curve: ImportedCurve2D::Line {
+                        start: [x0, y0],
+                        end: [x1, y1],
+                    },
+                });
+                report.record_preserved("LINE");
+            }
+            "CIRCLE" => {
+                let cx = field_f64(fields, 10, *start_line)? * to_mm;
+                let cy = field_f64(fields, 20, *start_line)? * to_mm;
+                let r = field_f64(fields, 40, *start_line)? * to_mm;
+                if !r.is_finite() || r <= 0.0 {
+                    return Err(DrawingImportError::Malformed {
+                        line: *start_line,
+                        what: format!("CIRCLE radius must be positive, got {r}"),
+                    });
+                }
+                content.entities.push(ImportedDrawingEntity {
+                    layer,
+                    linetype: semantic,
+                    curve: ImportedCurve2D::Circle {
+                        center: [cx, cy],
+                        radius: r,
+                    },
+                });
+                report.record_preserved("CIRCLE");
+            }
+            "ARC" => {
+                let cx = field_f64(fields, 10, *start_line)? * to_mm;
+                let cy = field_f64(fields, 20, *start_line)? * to_mm;
+                let r = field_f64(fields, 40, *start_line)? * to_mm;
+                let a0 = field_f64(fields, 50, *start_line)?.to_radians();
+                let a1 = field_f64(fields, 51, *start_line)?.to_radians();
+                if !r.is_finite() || r <= 0.0 {
+                    return Err(DrawingImportError::Malformed {
+                        line: *start_line,
+                        what: format!("ARC radius must be positive, got {r}"),
+                    });
+                }
+                content.entities.push(ImportedDrawingEntity {
+                    layer,
+                    linetype: semantic,
+                    curve: ImportedCurve2D::Arc {
+                        center: [cx, cy],
+                        radius: r,
+                        start_angle_rad: a0,
+                        end_angle_rad: a1,
+                        ccw: true,
+                    },
+                });
+                report.record_preserved("ARC");
+            }
+            "LWPOLYLINE" => {
+                let closed = (field_i32(fields, 70).unwrap_or(0) & 1) != 0;
+                let verts = parse_lwpolyline_vertices(fields, to_mm, *start_line)?;
+                emit_polyline_curves(&mut content.entities, &layer, semantic, &verts, closed);
+                report.record_preserved("LWPOLYLINE");
+            }
+            "POLYLINE" => {
+                let closed = (field_i32(fields, 70).unwrap_or(0) & 1) != 0;
+                let mut verts = Vec::new();
+                while idx_ent + 1 < raw_entities.len() {
+                    let next_type = raw_entities[idx_ent + 1].0.as_str();
+                    if next_type == "VERTEX" {
+                        idx_ent += 1;
+                        let (_, vline, vfields) = &raw_entities[idx_ent];
+                        let x = field_f64(vfields, 10, *vline)? * to_mm;
+                        let y = field_f64(vfields, 20, *vline)? * to_mm;
+                        let bulge = field_opt_f64(vfields, 42).unwrap_or(0.0);
+                        verts.push((x, y, bulge));
+                    } else if next_type == "SEQEND" {
+                        idx_ent += 1;
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+                emit_polyline_curves(&mut content.entities, &layer, semantic, &verts, closed);
+                report.record_preserved("POLYLINE");
+            }
+            "VERTEX" | "SEQEND" | "ATTRIB" => {
+                // Orphaned sub-entities outside parent POLYLINE/INSERT.
+            }
+            "ELLIPSE" => {
+                let cx = field_f64(fields, 10, *start_line)? * to_mm;
+                let cy = field_f64(fields, 20, *start_line)? * to_mm;
+                let mx = field_f64(fields, 11, *start_line)? * to_mm;
+                let my = field_f64(fields, 21, *start_line)? * to_mm;
+                let ratio = field_opt_f64(fields, 40).unwrap_or(1.0).abs();
+                let t0 = field_opt_f64(fields, 41).unwrap_or(0.0);
+                let t1 = field_opt_f64(fields, 42).unwrap_or(TAU);
+                let pts = sample_ellipse([cx, cy], [mx, my], ratio, t0, t1, chord_tol);
+                let closed = (t1 - t0).abs() >= TAU - 1e-6;
+                content.entities.push(ImportedDrawingEntity {
+                    layer,
+                    linetype: semantic,
+                    curve: ImportedCurve2D::Polyline {
+                        points: pts,
+                        closed,
+                    },
+                });
+                report.record_approximated("ELLIPSE", chord_tol);
+            }
+            "SPLINE" => {
+                let pts = sample_dxf_spline(fields, to_mm, chord_tol, *start_line)?;
+                let closed = (field_i32(fields, 70).unwrap_or(0) & 1) != 0;
+                if pts.len() >= 2 {
+                    content.entities.push(ImportedDrawingEntity {
+                        layer,
+                        linetype: semantic,
+                        curve: ImportedCurve2D::Polyline {
+                            points: pts,
+                            closed,
+                        },
+                    });
+                    report.record_approximated("SPLINE", chord_tol);
+                }
+            }
+            "TEXT" | "MTEXT" => {
+                let x = field_opt_f64(fields, 10).unwrap_or(0.0) * to_mm;
+                let y = field_opt_f64(fields, 20).unwrap_or(0.0) * to_mm;
+                let h = (field_opt_f64(fields, 40).unwrap_or(3.0) * to_mm).max(0.5);
+                let rot = field_opt_f64(fields, 50).unwrap_or(0.0);
+                let raw_text = collect_mtext_string(fields);
+                let cleaned = sanitize_mtext(&raw_text);
+                if !cleaned.is_empty() {
+                    maybe_extract_title_block_text(&layer, &cleaned, &mut content.title_block);
+                    content.texts.push(ImportedTextNote {
+                        layer: layer.clone(),
+                        position_mm: [x, y],
+                        height_mm: h,
+                        rotation_deg: rot,
+                        text: cleaned,
+                    });
+                    report.record_preserved(etype);
+                }
+            }
+            "DIMENSION" => {
+                let dim = parse_dxf_dimension(&layer, fields, to_mm);
+                if let Some(ann) = dimension_to_annotation(&dim) {
+                    annotations.push(ann);
+                }
+                content.dimensions.push(dim);
+                report.record_preserved("DIMENSION");
+            }
+            "LEADER" | "MLEADER" => {
+                let callout = parse_dxf_leader(&layer, fields, to_mm);
+                if callout.vertices_mm.len() >= 2 {
+                    let note_text = callout.text.clone().unwrap_or_else(|| "LEADER".to_owned());
+                    annotations.push(DrawingAnnotation::new(AnnotationGeometry::LeaderNote {
+                        anchor_mm: callout.vertices_mm[0],
+                        knee_mm: *callout
+                            .vertices_mm
+                            .last()
+                            .unwrap_or(&callout.vertices_mm[0]),
+                        text: note_text,
+                    }));
+                }
+                content.callouts.push(callout);
+                report.record_preserved(etype);
+            }
+            "INSERT" => {
+                let has_attribs = field_i32(fields, 66).unwrap_or(0) != 0;
+                if has_attribs {
+                    while idx_ent + 1 < raw_entities.len() {
+                        let next_type = raw_entities[idx_ent + 1].0.as_str();
+                        if next_type == "ATTRIB" {
+                            idx_ent += 1;
+                            let (_, _, afields) = &raw_entities[idx_ent];
+                            if let (Some(tag), Some(val)) =
+                                (field_str(afields, 2), field_str(afields, 1))
+                            {
+                                content.title_block.insert_tag(tag, val.to_owned());
+                            }
+                        } else if next_type == "SEQEND" {
+                            idx_ent += 1;
+                            break;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                report.record_preserved("INSERT");
+            }
+            other => {
+                let reason = match other {
+                    "3DSOLID" | "BODY" | "REGION" | "SURFACE" => {
+                        "3D B-Rep solid entity is outside 2D drawing sheet scope"
+                    }
+                    "IMAGE" | "WIPEOUT" | "OLE2FRAME" | "OLEFRAME" => {
+                        "raster/OLE embedded frame is not mapped into vector 2D sheet geometry"
+                    }
+                    "XREF" | "UNDERLAY" | "PDFUNDERLAY" | "DGNUNDERLAY" | "DWFUNDERLAY" => {
+                        "external underlay/XREF reference is not auto-expanded on 2D import"
+                    }
+                    _ => "unsupported DXF entity type recorded without silent drop",
+                };
+                report.record_unmapped(other, layer, format!("line:{start_line}"), reason);
+            }
+        }
+        idx_ent += 1;
+    }
+
+    if content.entities.is_empty()
+        && content.dimensions.is_empty()
+        && content.callouts.is_empty()
+        && content.texts.is_empty()
+    {
+        return Err(DrawingImportError::EmptyDrawing(
+            "DXF drawing contains no importable 2D entities, dimensions, or callouts".to_owned(),
+        ));
+    }
+
+    report.layer_count = content.layers.len();
+    let (width_mm, height_mm) =
+        compute_dxf_sheet_size(&content, lim_min, lim_max, ext_min, ext_max, to_mm);
+    let mut sheet = DrawingSheet::new(sheet_size_from_extents(width_mm, height_mm));
+    sheet = sheet.with_view(
+        "imported",
+        DrawingViewSpec::orthographic(StandardView::Front, Placement::default()),
+    );
+    if !annotations.is_empty() {
+        sheet = sheet.with_annotations("imported", annotations);
+    }
+    sheet.imported = Some(content);
+    sheet
+        .validate()
+        .map_err(|err| DrawingImportError::InvalidSheet(err.to_string()))?;
+
+    Ok((sheet, report))
+}
+
+fn parse_pairs(text: &str) -> Result<Vec<(i32, String, usize)>, DrawingImportError> {
+    let lines: Vec<&str> = text.lines().collect();
+    if !lines.len().is_multiple_of(2) {
+        return Err(DrawingImportError::Malformed {
+            line: lines.len(),
+            what: "DXF has an odd number of lines (unpaired group code)".to_owned(),
+        });
+    }
+    let mut pairs = Vec::with_capacity(lines.len() / 2);
+    for (pair_idx, chunk) in lines.as_chunks::<2>().0.iter().enumerate() {
+        let code_line = pair_idx * 2 + 1;
+        let code: i32 = chunk[0]
+            .trim()
+            .parse()
+            .map_err(|_| DrawingImportError::Malformed {
+                line: code_line,
+                what: format!("invalid DXF group code `{}`", chunk[0].trim()),
+            })?;
+        pairs.push((
+            code,
+            chunk[1].trim_end_matches('\r').trim().to_owned(),
+            code_line,
+        ));
+    }
+    Ok(pairs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_header(
+    pairs: &[(i32, String, usize)],
+    mut idx: usize,
+    acad_version: &mut String,
+    unit: &mut Option<Unit>,
+    lim_min: &mut Option<[f64; 2]>,
+    lim_max: &mut Option<[f64; 2]>,
+    ext_min: &mut Option<[f64; 2]>,
+    ext_max: &mut Option<[f64; 2]>,
+) -> Result<usize, DrawingImportError> {
+    let mut var: Option<String> = None;
+    let mut px = 0.0_f64;
+    let mut have_x = false;
+    while idx < pairs.len() {
+        let (code, val, line) = &pairs[idx];
+        idx += 1;
+        if *code == 0 && val == "ENDSEC" {
+            return Ok(idx);
+        }
+        if *code == 9 {
+            var = Some(val.clone());
+            have_x = false;
+            continue;
+        }
+        let Some(v) = var.as_deref() else {
+            continue;
+        };
+        match (v, *code) {
+            ("$ACADVER", 1) => *acad_version = val.clone(),
+            ("$INSUNITS", 70) => {
+                if let Ok(num) = val.parse::<i32>() {
+                    *unit = match num {
+                        1 => Some(Unit::Inch),
+                        4 => Some(Unit::Millimetre),
+                        5 => Some(Unit::Centimetre),
+                        6 => Some(Unit::Metre),
+                        _ => None,
+                    };
+                }
+            }
+            ("$LIMMIN" | "$LIMMAX" | "$EXTMIN" | "$EXTMAX", 10) => {
+                if let Ok(n) = val.parse::<f64>()
+                    && n.is_finite()
+                {
+                    px = n;
+                    have_x = true;
+                }
+            }
+            ("$LIMMIN" | "$LIMMAX" | "$EXTMIN" | "$EXTMAX", 20) if have_x => {
+                if let Ok(py) = val.parse::<f64>()
+                    && py.is_finite()
+                {
+                    match v {
+                        "$LIMMIN" => *lim_min = Some([px, py]),
+                        "$LIMMAX" => *lim_max = Some([px, py]),
+                        "$EXTMIN" => *ext_min = Some([px, py]),
+                        "$EXTMAX" => *ext_max = Some([px, py]),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {
+                let _ = line;
+            }
+        }
+    }
+    Err(DrawingImportError::Malformed {
+        line: pairs.last().map_or(1, |p| p.2),
+        what: "unterminated DXF HEADER section".to_owned(),
+    })
+}
+
+fn parse_tables(
+    pairs: &[(i32, String, usize)],
+    mut idx: usize,
+    ltype_dashes: &mut BTreeMap<String, String>,
+    layers: &mut BTreeMap<String, ImportedLayer>,
+) -> Result<usize, DrawingImportError> {
+    let mut table: Option<String> = None;
+    let mut rec_kind: Option<String> = None;
+    let mut name = String::new();
+    let mut ltype = String::from("CONTINUOUS");
+    let mut color = 7_i32;
+    let mut flags = 0_i32;
+    let mut dashes: Vec<f64> = Vec::new();
+
+    let flush = |kind: Option<String>,
+                 name: &mut String,
+                 ltype: &mut String,
+                 color: &mut i32,
+                 flags: &mut i32,
+                 dashes: &mut Vec<f64>,
+                 ltype_dashes: &mut BTreeMap<String, String>,
+                 layers: &mut BTreeMap<String, ImportedLayer>| {
+        if let Some(k) = kind {
+            match k.as_str() {
+                "LTYPE" if !name.is_empty() => {
+                    let pattern = dashes
+                        .iter()
+                        .map(|d| format!("{:.2}", d.abs()))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    ltype_dashes.insert(name.to_ascii_uppercase(), pattern);
+                }
+                "LAYER" if !name.is_empty() => {
+                    let dash_ref = ltype_dashes
+                        .get(&ltype.to_ascii_uppercase())
+                        .map(String::as_str);
+                    let semantic = classify_linetype(name, ltype, dash_ref);
+                    layers.insert(
+                        name.clone(),
+                        ImportedLayer {
+                            name: name.clone(),
+                            color_rgb: Some(aci_to_rgb(color.abs())),
+                            aci_color: Some(*color),
+                            linetype_name: ltype.clone(),
+                            semantic,
+                            visible: *color >= 0,
+                            frozen: (*flags & 1) != 0,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        name.clear();
+        *ltype = String::from("CONTINUOUS");
+        *color = 7;
+        *flags = 0;
+        dashes.clear();
+    };
+
+    while idx < pairs.len() {
+        let (code, val, line) = &pairs[idx];
+        idx += 1;
+        if *code == 0 {
+            flush(
+                rec_kind.take(),
+                &mut name,
+                &mut ltype,
+                &mut color,
+                &mut flags,
+                &mut dashes,
+                ltype_dashes,
+                layers,
+            );
+            match val.as_str() {
+                "ENDSEC" => return Ok(idx),
+                "TABLE" => {
+                    let Some((nc, nv, nl)) = pairs.get(idx) else {
+                        return Err(DrawingImportError::Malformed {
+                            line: *line,
+                            what: "TABLE missing name".to_owned(),
+                        });
+                    };
+                    if *nc != 2 {
+                        return Err(DrawingImportError::Malformed {
+                            line: *nl,
+                            what: format!("expected table name group 2, got {nc}"),
+                        });
+                    }
+                    table = Some(nv.clone());
+                    idx += 1;
+                }
+                "ENDTAB" => table = None,
+                other if table.as_deref() == Some(other) => {
+                    rec_kind = Some(other.to_owned());
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if rec_kind.is_some() {
+            match *code {
+                2 => name = val.clone(),
+                6 => ltype = val.clone(),
+                62 => {
+                    if let Ok(c) = val.parse::<i32>() {
+                        color = c;
+                    }
+                }
+                70 => {
+                    if let Ok(f) = val.parse::<i32>() {
+                        flags = f;
+                    }
+                }
+                49 => {
+                    if let Ok(d) = val.parse::<f64>()
+                        && d.is_finite()
+                    {
+                        dashes.push(d);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Err(DrawingImportError::Malformed {
+        line: pairs.last().map_or(1, |p| p.2),
+        what: "unterminated DXF TABLES section".to_owned(),
+    })
+}
+
+type RawDxfField = (i32, String, usize);
+type RawDxfEntity = (String, usize, Vec<RawDxfField>);
+
+fn collect_entities(
+    pairs: &[RawDxfField],
+    mut idx: usize,
+    out: &mut Vec<RawDxfEntity>,
+) -> Result<usize, DrawingImportError> {
+    let mut current: Option<RawDxfEntity> = None;
+    while idx < pairs.len() {
+        let (code, val, line) = &pairs[idx];
+        idx += 1;
+        if *code == 0 {
+            if let Some(ent) = current.take() {
+                out.push(ent);
+            }
+            if val == "ENDSEC" {
+                return Ok(idx);
+            }
+            current = Some((val.clone(), *line, Vec::new()));
+            continue;
+        }
+        if let Some((_, _, fields)) = current.as_mut() {
+            fields.push((*code, val.clone(), *line));
+        }
+    }
+    Err(DrawingImportError::Malformed {
+        line: pairs.last().map_or(1, |p| p.2),
+        what: "unterminated DXF ENTITIES section".to_owned(),
+    })
+}
+
+fn skip_to_endsec(
+    pairs: &[(i32, String, usize)],
+    mut idx: usize,
+    start_line: usize,
+) -> Result<usize, DrawingImportError> {
+    while idx < pairs.len() {
+        let (code, val, _) = &pairs[idx];
+        idx += 1;
+        if *code == 0 && val == "ENDSEC" {
+            return Ok(idx);
+        }
+    }
+    Err(DrawingImportError::Malformed {
+        line: start_line,
+        what: "unterminated DXF section".to_owned(),
+    })
+}
+
+fn field_str(fields: &[(i32, String, usize)], code: i32) -> Option<&str> {
+    fields
+        .iter()
+        .find(|(c, _, _)| *c == code)
+        .map(|(_, v, _)| v.as_str())
+}
+
+fn field_i32(fields: &[(i32, String, usize)], code: i32) -> Option<i32> {
+    field_str(fields, code)?.parse::<i32>().ok()
+}
+
+fn field_opt_f64(fields: &[(i32, String, usize)], code: i32) -> Option<f64> {
+    let v = field_str(fields, code)?.parse::<f64>().ok()?;
+    v.is_finite().then_some(v)
+}
+
+fn field_f64(
+    fields: &[(i32, String, usize)],
+    code: i32,
+    line: usize,
+) -> Result<f64, DrawingImportError> {
+    let raw = field_str(fields, code).ok_or_else(|| DrawingImportError::Malformed {
+        line,
+        what: format!("missing required DXF group code {code}"),
+    })?;
+    let val = raw
+        .parse::<f64>()
+        .map_err(|_| DrawingImportError::Malformed {
+            line,
+            what: format!("invalid numeric value `{raw}` for group {code}"),
+        })?;
+    if !val.is_finite() {
+        return Err(DrawingImportError::Malformed {
+            line,
+            what: format!("non-finite numeric value `{raw}` for group {code}"),
+        });
+    }
+    Ok(val)
+}
+
+fn resolve_entity_linetype(
+    layers: &BTreeMap<String, ImportedLayer>,
+    ltype_dashes: &BTreeMap<String, String>,
+    layer: &str,
+    entity_ltype: Option<&str>,
+) -> LinetypeSemantic {
+    if let Some(lt) = entity_ltype
+        && !lt.eq_ignore_ascii_case("BYLAYER")
+    {
+        let dash = ltype_dashes
+            .get(&lt.to_ascii_uppercase())
+            .map(String::as_str);
+        return classify_linetype(layer, lt, dash);
+    }
+    if let Some(ly) = layers.get(layer) {
+        return ly.semantic;
+    }
+    classify_linetype(layer, "CONTINUOUS", None)
+}
+
+fn ensure_layer(
+    layers: &mut BTreeMap<String, ImportedLayer>,
+    name: &str,
+    ltype: Option<&str>,
+    semantic: LinetypeSemantic,
+) {
+    layers
+        .entry(name.to_owned())
+        .or_insert_with(|| ImportedLayer {
+            name: name.to_owned(),
+            color_rgb: Some([0, 0, 0]),
+            aci_color: Some(7),
+            linetype_name: ltype.unwrap_or("CONTINUOUS").to_owned(),
+            semantic,
+            visible: true,
+            frozen: false,
+        });
+}
+
+fn parse_lwpolyline_vertices(
+    fields: &[(i32, String, usize)],
+    to_mm: f64,
+    start_line: usize,
+) -> Result<Vec<(f64, f64, f64)>, DrawingImportError> {
+    let mut verts: Vec<(f64, f64, f64)> = Vec::new();
+    let mut cur_x: Option<f64> = None;
+    let mut cur_y: Option<f64> = None;
+    let mut cur_bulge = 0.0_f64;
+
+    let flush = |verts: &mut Vec<(f64, f64, f64)>,
+                 x: &mut Option<f64>,
+                 y: &mut Option<f64>,
+                 b: &mut f64| {
+        if let (Some(xv), Some(yv)) = (x.take(), y.take()) {
+            verts.push((xv, yv, *b));
+            *b = 0.0;
+        }
+    };
+
+    for (code, val, line) in fields {
+        match *code {
+            10 => {
+                flush(&mut verts, &mut cur_x, &mut cur_y, &mut cur_bulge);
+                let n = val
+                    .parse::<f64>()
+                    .map_err(|_| DrawingImportError::Malformed {
+                        line: *line,
+                        what: format!("invalid LWPOLYLINE x `{val}`"),
+                    })?;
+                cur_x = Some(n * to_mm);
+            }
+            20 => {
+                let n = val
+                    .parse::<f64>()
+                    .map_err(|_| DrawingImportError::Malformed {
+                        line: *line,
+                        what: format!("invalid LWPOLYLINE y `{val}`"),
+                    })?;
+                cur_y = Some(n * to_mm);
+            }
+            42 => {
+                if let Ok(b) = val.parse::<f64>()
+                    && b.is_finite()
+                {
+                    cur_bulge = b;
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(&mut verts, &mut cur_x, &mut cur_y, &mut cur_bulge);
+    if verts.len() < 2 {
+        return Err(DrawingImportError::Malformed {
+            line: start_line,
+            what: "LWPOLYLINE requires at least 2 vertices".to_owned(),
+        });
+    }
+    Ok(verts)
+}
+
+fn emit_polyline_curves(
+    out: &mut Vec<ImportedDrawingEntity>,
+    layer: &str,
+    linetype: LinetypeSemantic,
+    verts: &[(f64, f64, f64)],
+    closed: bool,
+) {
+    if verts.len() < 2 {
+        return;
+    }
+    let has_bulge = verts.iter().any(|v| v.2.abs() > 1e-12);
+    if !has_bulge {
+        out.push(ImportedDrawingEntity {
+            layer: layer.to_owned(),
+            linetype,
+            curve: ImportedCurve2D::Polyline {
+                points: verts.iter().map(|v| [v.0, v.1]).collect(),
+                closed,
+            },
+        });
+        return;
+    }
+    let count = if closed { verts.len() } else { verts.len() - 1 };
+    for i in 0..count {
+        let a = verts[i];
+        let b = verts[(i + 1) % verts.len()];
+        let p0 = Point2::new(a.0, a.1);
+        let p1 = Point2::new(b.0, b.1);
+        if let Ok(segs) = segments_from_bulge(p0, p1, a.2) {
+            for seg in segs {
+                let curve = match seg {
+                    Segment::Line { from, to } => ImportedCurve2D::Line {
+                        start: [from.x, from.y],
+                        end: [to.x, to.y],
+                    },
+                    Segment::Arc {
+                        centre,
+                        radius,
+                        from,
+                        to,
+                        turn,
+                    } => ImportedCurve2D::Arc {
+                        center: [centre.x, centre.y],
+                        radius,
+                        start_angle_rad: (from.y - centre.y).atan2(from.x - centre.x),
+                        end_angle_rad: (to.y - centre.y).atan2(to.x - centre.x),
+                        ccw: turn == Turn::Ccw,
+                    },
+                };
+                out.push(ImportedDrawingEntity {
+                    layer: layer.to_owned(),
+                    linetype,
+                    curve,
+                });
+            }
+        }
+    }
+}
+
+fn sample_ellipse(
+    center: [f64; 2],
+    major_axis: [f64; 2],
+    ratio: f64,
+    t0: f64,
+    t1: f64,
+    chord_tol: f64,
+) -> Vec<[f64; 2]> {
+    let a = major_axis[0].hypot(major_axis[1]).max(1e-6);
+    let b = a * ratio.max(1e-6);
+    let ux = major_axis[0] / a;
+    let uy = major_axis[1] / a;
+    let vx = -uy;
+    let vy = ux;
+    let max_r = a.max(b);
+    let step_angle = (2.0 * (1.0 - (chord_tol / max_r).clamp(1e-6, 0.5)).acos()).max(0.05);
+    let span = if (t1 - t0).abs() < 1e-9 { TAU } else { t1 - t0 };
+    let steps = ((span.abs() / step_angle).ceil() as usize).clamp(16, 256);
+    (0..=steps)
+        .map(|i| {
+            let t = t0 + span * (i as f64 / steps as f64);
+            let ct = t.cos();
+            let st = t.sin();
+            [
+                center[0] + a * ct * ux + b * st * vx,
+                center[1] + a * ct * uy + b * st * vy,
+            ]
+        })
+        .collect()
+}
+
+fn sample_dxf_spline(
+    fields: &[(i32, String, usize)],
+    to_mm: f64,
+    chord_tol: f64,
+    start_line: usize,
+) -> Result<Vec<[f64; 2]>, DrawingImportError> {
+    let degree = field_i32(fields, 71).unwrap_or(3).max(1) as usize;
+    let mut knots = Vec::new();
+    let mut ctrl_pts: Vec<Point3> = Vec::new();
+    let mut weights = Vec::new();
+    let mut fit_pts: Vec<[f64; 2]> = Vec::new();
+
+    let mut pending_cx: Option<f64> = None;
+    let mut pending_fx: Option<f64> = None;
+    for (code, val, _) in fields {
+        match *code {
+            40 => {
+                if let Ok(k) = val.parse::<f64>()
+                    && k.is_finite()
+                {
+                    knots.push(k);
+                }
+            }
+            41 => {
+                if let Ok(w) = val.parse::<f64>()
+                    && w.is_finite()
+                    && w > 0.0
+                {
+                    weights.push(w);
+                }
+            }
+            10 => pending_cx = val.parse::<f64>().ok().filter(|v| v.is_finite()),
+            20 => {
+                if let (Some(x), Ok(y)) = (pending_cx.take(), val.parse::<f64>())
+                    && y.is_finite()
+                {
+                    ctrl_pts.push(Point3::new(x * to_mm, y * to_mm, 0.0));
+                }
+            }
+            11 => pending_fx = val.parse::<f64>().ok().filter(|v| v.is_finite()),
+            21 => {
+                if let (Some(x), Ok(y)) = (pending_fx.take(), val.parse::<f64>())
+                    && y.is_finite()
+                {
+                    fit_pts.push([x * to_mm, y * to_mm]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if ctrl_pts.len() >= 2 {
+        let deg = degree.min(ctrl_pts.len() - 1);
+        let w = if weights.len() == ctrl_pts.len() {
+            weights
+        } else {
+            vec![1.0; ctrl_pts.len()]
+        };
+        let valid_knots = knots.len() == ctrl_pts.len() + deg + 1;
+        let k_vec = if valid_knots {
+            knots
+        } else {
+            let n = ctrl_pts.len();
+            let mut k = vec![0.0; deg + 1];
+            let interior = n.saturating_sub(deg + 1);
+            for i in 1..=interior {
+                k.push(i as f64 / (interior + 1) as f64);
+            }
+            k.extend(std::iter::repeat_n(1.0, deg + 1));
+            k
+        };
+        if let Ok(curve) = NurbsCurve::new(deg, ctrl_pts.clone(), w, k_vec) {
+            let approx_len: f64 = ctrl_pts
+                .windows(2)
+                .map(|pair| pair[0].distance(pair[1]))
+                .sum();
+            let steps = ((approx_len / chord_tol.max(0.01)).ceil() as usize).clamp(16, 256);
+            let [u0, u1] = curve.domain();
+            return Ok((0..=steps)
+                .map(|i| {
+                    let u = u0 + (u1 - u0) * (i as f64 / steps as f64);
+                    let p = curve.point_at(u);
+                    [p.x, p.y]
+                })
+                .collect());
+        }
+        return Ok(ctrl_pts.iter().map(|p| [p.x, p.y]).collect());
+    }
+    if fit_pts.len() >= 2 {
+        return Ok(fit_pts);
+    }
+    Err(DrawingImportError::Malformed {
+        line: start_line,
+        what: "SPLINE contains fewer than 2 control or fit points".to_owned(),
+    })
+}
+
+fn collect_mtext_string(fields: &[(i32, String, usize)]) -> String {
+    let mut out = String::new();
+    for (code, val, _) in fields {
+        if *code == 3 || *code == 1 {
+            out.push_str(val);
+        }
+    }
+    out
+}
+
+fn sanitize_mtext(raw: &str) -> String {
+    raw.replace("\\P", " ")
+        .replace("%%c", "\u{00D8}")
+        .replace("%%C", "\u{00D8}")
+        .replace("%%p", "\u{00B1}")
+        .replace("%%d", "\u{00B0}")
+        .trim()
+        .to_owned()
+}
+
+fn parse_dxf_dimension(
+    layer: &str,
+    fields: &[(i32, String, usize)],
+    to_mm: f64,
+) -> ImportedDimension {
+    let dim_type = field_i32(fields, 70).unwrap_or(0) & 0x0F;
+    let kind = match dim_type {
+        0 | 1 => "linear",
+        2 | 5 => "angular",
+        3 => "diameter",
+        4 => "radius",
+        6 => "ordinate",
+        _ => "linear",
+    }
+    .to_owned();
+    let measurement_mm = field_opt_f64(fields, 42).map(|m| m * to_mm);
+    let mut def_points_mm = Vec::new();
+    for (xc, yc) in [(13, 23), (14, 24), (10, 20), (11, 21)] {
+        if let (Some(x), Some(y)) = (field_opt_f64(fields, xc), field_opt_f64(fields, yc)) {
+            def_points_mm.push([x * to_mm, y * to_mm]);
+        }
+    }
+    let raw_text = field_str(fields, 1).unwrap_or("").trim();
+    let text = if raw_text.is_empty() || raw_text == "<>" {
+        match measurement_mm {
+            Some(m) if kind == "diameter" => format!("\u{00D8}{m:.2}"),
+            Some(m) if kind == "radius" => format!("R{m:.2}"),
+            Some(m) => format!("{m:.2}"),
+            None => "0.00".to_owned(),
+        }
+    } else {
+        sanitize_mtext(raw_text)
+    };
+    ImportedDimension {
+        layer: layer.to_owned(),
+        kind,
+        text,
+        measurement_mm,
+        def_points_mm,
+    }
+}
+
+fn dimension_to_annotation(dim: &ImportedDimension) -> Option<DrawingAnnotation> {
+    if dim.def_points_mm.len() >= 2 && dim.kind == "linear" {
+        let s = dim.def_points_mm[0];
+        let e = dim.def_points_mm[1];
+        let offset = dim
+            .def_points_mm
+            .get(2)
+            .copied()
+            .unwrap_or([0.5 * (s[0] + e[0]), s[1] + 8.0]);
+        let value_mm = dim
+            .measurement_mm
+            .unwrap_or_else(|| (e[0] - s[0]).hypot(e[1] - s[1]))
+            .max(0.0);
+        return Some(DrawingAnnotation::new(AnnotationGeometry::Linear {
+            start_mm: s,
+            end_mm: e,
+            offset_mm: offset,
+            value_mm,
+            label: dim.text.clone(),
+        }));
+    }
+    if let Some(&center) = dim.def_points_mm.first()
+        && matches!(dim.kind.as_str(), "diameter" | "radius")
+    {
+        let value = dim.measurement_mm.unwrap_or(10.0).max(0.01);
+        let radius = if dim.kind == "diameter" {
+            (value * 0.5).max(0.01)
+        } else {
+            value.max(0.01)
+        };
+        return Some(DrawingAnnotation::new(if dim.kind == "diameter" {
+            AnnotationGeometry::Diameter {
+                center_mm: center,
+                radius_mm: radius,
+                leader_angle: std::f64::consts::FRAC_PI_4,
+                value_mm: value,
+                label: dim.text.clone(),
+            }
+        } else {
+            AnnotationGeometry::Radius {
+                center_mm: center,
+                radius_mm: radius,
+                leader_angle: std::f64::consts::FRAC_PI_4,
+                value_mm: value,
+                label: dim.text.clone(),
+            }
+        }));
+    }
+    None
+}
+
+fn parse_dxf_leader(layer: &str, fields: &[(i32, String, usize)], to_mm: f64) -> ImportedCallout {
+    let mut verts = Vec::new();
+    let mut pending_x: Option<f64> = None;
+    for (code, val, _) in fields {
+        match *code {
+            10 => pending_x = val.parse::<f64>().ok().filter(|v| v.is_finite()),
+            20 => {
+                if let (Some(x), Ok(y)) = (pending_x.take(), val.parse::<f64>())
+                    && y.is_finite()
+                {
+                    verts.push([x * to_mm, y * to_mm]);
+                }
+            }
+            _ => {}
+        }
+    }
+    let text = field_str(fields, 304)
+        .or_else(|| field_str(fields, 1))
+        .map(sanitize_mtext)
+        .filter(|s| !s.is_empty());
+    ImportedCallout {
+        layer: layer.to_owned(),
+        vertices_mm: verts,
+        text,
+    }
+}
+
+fn maybe_extract_title_block_text(layer: &str, text: &str, tb: &mut ImportedTitleBlock) {
+    let ly = layer.to_ascii_uppercase();
+    if !ly.contains("SHEET") && !ly.contains("TITLE") {
+        return;
+    }
+    if let Some((k, v)) = text.split_once(':') {
+        tb.insert_tag(k, v.to_owned());
+        return;
+    }
+    if tb.title.is_none() {
+        tb.title = Some(text.to_owned());
+    } else if tb.drawing_number.is_none() {
+        tb.drawing_number = Some(text.to_owned());
+    }
+}
+
+fn compute_dxf_sheet_size(
+    content: &ImportedDrawingContent,
+    lim_min: Option<[f64; 2]>,
+    lim_max: Option<[f64; 2]>,
+    ext_min: Option<[f64; 2]>,
+    ext_max: Option<[f64; 2]>,
+    to_mm: f64,
+) -> (f64, f64) {
+    if let (Some(lo), Some(hi)) = (lim_min, lim_max) {
+        let w = (hi[0] - lo[0]) * to_mm;
+        let h = (hi[1] - lo[1]) * to_mm;
+        if w > 10.0 && h > 10.0 {
+            return (w, h);
+        }
+    }
+    if let (Some(lo), Some(hi)) = (ext_min, ext_max) {
+        let w = (hi[0] - lo[0]) * to_mm;
+        let h = (hi[1] - lo[1]) * to_mm;
+        if w > 10.0 && h > 10.0 {
+            return (w, h);
+        }
+    }
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    let mut include = |p: [f64; 2]| {
+        lo[0] = lo[0].min(p[0]);
+        lo[1] = lo[1].min(p[1]);
+        hi[0] = hi[0].max(p[0]);
+        hi[1] = hi[1].max(p[1]);
+    };
+    for ent in &content.entities {
+        match &ent.curve {
+            ImportedCurve2D::Line { start, end } => {
+                include(*start);
+                include(*end);
+            }
+            ImportedCurve2D::Circle { center, radius }
+            | ImportedCurve2D::Arc { center, radius, .. } => {
+                include([center[0] - radius, center[1] - radius]);
+                include([center[0] + radius, center[1] + radius]);
+            }
+            ImportedCurve2D::Polyline { points, .. } => {
+                for p in points {
+                    include(*p);
+                }
+            }
+        }
+    }
+    if lo[0].is_finite() && hi[0].is_finite() {
+        ((hi[0] - lo[0]).max(20.0), (hi[1] - lo[1]).max(20.0))
+    } else {
+        (297.0, 210.0)
+    }
+}
+
+fn aci_to_rgb(aci: i32) -> [u8; 3] {
+    match aci {
+        1 => [255, 0, 0],
+        2 => [255, 255, 0],
+        3 => [0, 255, 0],
+        4 => [0, 255, 255],
+        5 => [0, 0, 255],
+        6 => [255, 0, 255],
+        8 | 9 => [128, 128, 128],
+        _ => [0, 0, 0],
+    }
+}

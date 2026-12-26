@@ -57,6 +57,7 @@ pub mod nurbs_intersect;
 pub mod nurbs_ops;
 pub mod overlap;
 pub mod pcurve;
+pub mod pmi;
 pub mod profiles;
 pub mod recognition;
 pub mod revolve;

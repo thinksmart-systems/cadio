@@ -48,13 +48,13 @@ pub mod measure;
 pub mod params;
 pub mod partition;
 pub mod plan;
+pub mod pmi_import;
 mod primitives;
-mod scene;
-
 pub mod program;
 pub(crate) mod projection;
 pub mod rebuild;
 pub mod rebuild_cache;
+mod scene;
 pub mod sheet_metal;
 pub mod sketch3d;
 pub mod sketch_constraints;
@@ -820,9 +820,7 @@ struct Document {
     name: String,
     /// Dock widths this document remembers, if it has been arranged.
     layout: Option<cadio_model::document::Layout>,
-    /// The unit this document's numbers are written in. It is part of the undo
-    /// snapshot because it changes what a bare number means, so undoing a unit
-    /// change must bring the old meaning back.
+    /// Document unit (part of undo snapshot).
     units: Unit,
     source: Source,
     features: Vec<Feature>,
@@ -843,20 +841,15 @@ struct Document {
     base_placements: std::collections::BTreeMap<String, cadio_model::OccurrencePlacement>,
     subassemblies: Vec<cadio_model::SubassemblyRef>,
     title_block: cadio_kernel::hlr::TitleBlock,
-    /// Production drawing sheets this document states, by name. Part of the undo snapshot: a
-    /// sheet a person authored is document state, not interface state.
+    /// Production drawing sheets by name (part of undo snapshot).
     drawing_sheets: std::collections::BTreeMap<String, cadio_model::drawing::DrawingSheet>,
-    /// Custom feature instances persisted alongside their lowered program records.
     custom_features: Vec<cadio_model::CustomFeatureInstance>,
-    /// Persisted per-entity material assignments (entity id -> preset or loaded pack name).
     entity_materials: std::collections::BTreeMap<String, String>,
-    /// Persisted semantic weld callouts (AWS A2.4 / ISO 2553).
     weld_callouts: Vec<cadio_model::WeldCallout>,
-    /// Tracks which ends `(start_is_butt, end_is_butt)` of a structural member were butt-trimmed.
     weld_butt_ends: std::collections::BTreeMap<String, (bool, bool)>,
-    /// Persisted sheet metal flange/bend graphs keyed by feature ID (part of undo snapshots).
     sheet_metals: std::collections::BTreeMap<String, cadio_model::SheetMetalModel>,
     sketches_3d: std::collections::BTreeMap<String, cadio_model::Sketch3D>,
+    pmi: cadio_model::PmiModel,
 }
 
 impl Default for Document {
@@ -892,6 +885,7 @@ impl Default for Document {
             weld_butt_ends: std::collections::BTreeMap::new(),
             sheet_metals: std::collections::BTreeMap::new(),
             sketches_3d: std::collections::BTreeMap::new(),
+            pmi: cadio_model::PmiModel::default(),
         }
     }
 }

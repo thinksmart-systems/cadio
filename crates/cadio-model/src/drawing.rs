@@ -912,6 +912,10 @@ pub struct DrawingSheet {
     pub placement: Placement,
     pub views: BTreeMap<String, DrawingViewSpec>,
     pub annotations: BTreeMap<String, Vec<DrawingAnnotation>>,
+    /// Imported 2D drawing geometry, layers, dimensions, callouts, and title block when loaded
+    /// from an external DXF or SVG engineering drawing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<crate::drawing_import::ImportedDrawingContent>,
 }
 
 impl DrawingSheet {
@@ -922,6 +926,7 @@ impl DrawingSheet {
             placement: Placement::default(),
             views: BTreeMap::new(),
             annotations: BTreeMap::new(),
+            imported: None,
         }
     }
 

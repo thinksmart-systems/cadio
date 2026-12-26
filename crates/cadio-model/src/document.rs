@@ -206,6 +206,9 @@ impl Record {
                     | commands::WELD_CALLOUT
                     | commands::SHEET_EDGE_FLANGE
                     | commands::SHEET_CORNER_RELIEF
+                    | commands::ADD_DATUM_FEATURE
+                    | commands::ADD_FCF
+                    | commands::IMPORT_DRAWING
             )
     }
 

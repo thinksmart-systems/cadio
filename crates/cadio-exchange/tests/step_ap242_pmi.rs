@@ -1,0 +1,382 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "STEP AP242 PMI and 2D PMI rendering tests fail fast"
+)]
+
+use cadio_exchange::{
+    LAYER_GDT, dxf_resolved_sheet_text_with_pmi, parse_step_with_semantic_pmi,
+    parse_step_with_semantic_pmi_as, pdf_resolved_sheet_bytes_with_pmi,
+    read_step_with_semantic_pmi, step_text_with_semantic_pmi, svg_resolved_sheet_with_pmi,
+    write_step_with_semantic_pmi,
+};
+use cadio_kernel::boolean::{Hole, cut_through_hole};
+use cadio_kernel::capability::Limit;
+use cadio_kernel::extrude::extrude;
+use cadio_kernel::hlr::{ProjectionView, ResolvedSheet, ResolvedView, TitleBlock, project_body};
+use cadio_kernel::pmi::project_pmi_to_view;
+use cadio_model::{
+    Body, DatumFeature, DatumGeometryKind, DatumRefEntry, MaterialCondition, PmiAnchor, PmiModel,
+    PmiStandard, Profile, SemanticFeatureControlFrame, SemanticGdtKind, Sense, SurfaceDef,
+    Tolerance, Unit, Vector3,
+};
+
+fn build_holed_plate() -> Body {
+    let plate = extrude(
+        &Profile::rectangle(40.0, 30.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("plate");
+    cut_through_hole(&plate, Hole::at(0.0, 0.0, 5.0)).expect("holed plate")
+}
+
+fn find_face_by_normal(body: &Body, normal: Vector3) -> u64 {
+    let unit = normal.normalized().unwrap();
+    body.shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .find(|face| {
+            let Some(SurfaceDef::Plane { normal: fn_n, .. }) = body.surface(face.surface) else {
+                return false;
+            };
+            let n = if face.sense == Sense::Reversed {
+                *fn_n * -1.0
+            } else {
+                *fn_n
+            };
+            n.normalized().is_some_and(|v| v.dot(unit) > 0.999)
+        })
+        .map(|f| f.id.value())
+        .expect("planar face")
+}
+
+fn find_cylindrical_face(body: &Body) -> u64 {
+    body.shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .find(|face| {
+            matches!(
+                body.surface(face.surface),
+                Some(SurfaceDef::Cylinder { .. })
+            )
+        })
+        .map(|f| f.id.value())
+        .expect("cylindrical face")
+}
+
+fn full_eight_characteristic_pmi(body: &Body) -> PmiModel {
+    let bot = find_face_by_normal(body, Vector3::new(0.0, 0.0, -1.0));
+    let top = find_face_by_normal(body, Vector3::new(0.0, 0.0, 1.0));
+    let side_x = find_face_by_normal(body, Vector3::new(1.0, 0.0, 0.0));
+    let side_y = find_face_by_normal(body, Vector3::new(0.0, 1.0, 0.0));
+    let bore = find_cylindrical_face(body);
+
+    PmiModel {
+        datums: vec![
+            DatumFeature {
+                id: "datum_a".to_owned(),
+                label: 'A',
+                anchor: PmiAnchor::face("plate", bot),
+                datum_kind: DatumGeometryKind::Plane,
+            },
+            DatumFeature {
+                id: "datum_b".to_owned(),
+                label: 'B',
+                anchor: PmiAnchor::face("plate", bore),
+                datum_kind: DatumGeometryKind::Axis,
+            },
+            DatumFeature {
+                id: "datum_c".to_owned(),
+                label: 'C',
+                anchor: PmiAnchor::face("plate", side_x),
+                datum_kind: DatumGeometryKind::CenterPlane,
+            },
+        ],
+        frames: vec![
+            SemanticFeatureControlFrame {
+                id: "fcf_flat".to_owned(),
+                standard: PmiStandard::Iso1101,
+                characteristic: SemanticGdtKind::Flatness,
+                diameter_zone: false,
+                tolerance_mm: 0.05,
+                material_condition: MaterialCondition::Rfs,
+                datum_frame: Vec::new(),
+                target: PmiAnchor::face("plate", bot),
+            },
+            SemanticFeatureControlFrame {
+                id: "fcf_para".to_owned(),
+                standard: PmiStandard::Iso1101,
+                characteristic: SemanticGdtKind::Parallelism,
+                diameter_zone: false,
+                tolerance_mm: 0.04,
+                material_condition: MaterialCondition::Rfs,
+                datum_frame: vec![DatumRefEntry::new('A')],
+                target: PmiAnchor::face("plate", top),
+            },
+            SemanticFeatureControlFrame {
+                id: "fcf_perp".to_owned(),
+                standard: PmiStandard::AsmeY14_5,
+                characteristic: SemanticGdtKind::Perpendicularity,
+                diameter_zone: false,
+                tolerance_mm: 0.06,
+                material_condition: MaterialCondition::Rfs,
+                datum_frame: vec![DatumRefEntry::new('A')],
+                target: PmiAnchor::face("plate", side_y),
+            },
+            SemanticFeatureControlFrame {
+                id: "fcf_conc".to_owned(),
+                standard: PmiStandard::GbT1182,
+                characteristic: SemanticGdtKind::Concentricity,
+                diameter_zone: true,
+                tolerance_mm: 0.03,
+                material_condition: MaterialCondition::Rfs,
+                datum_frame: vec![DatumRefEntry::new('B')],
+                target: PmiAnchor::face("plate", bore),
+            },
+            SemanticFeatureControlFrame {
+                id: "fcf_pos".to_owned(),
+                standard: PmiStandard::AsmeY14_5,
+                characteristic: SemanticGdtKind::Position,
+                diameter_zone: true,
+                tolerance_mm: 0.12,
+                material_condition: MaterialCondition::Mmc,
+                datum_frame: vec![
+                    DatumRefEntry::new('A'),
+                    DatumRefEntry::with_modifier('B', MaterialCondition::Mmc),
+                    DatumRefEntry::with_modifier('C', MaterialCondition::Lmc),
+                ],
+                target: PmiAnchor::face("plate", bore),
+            },
+            SemanticFeatureControlFrame {
+                id: "fcf_cyl".to_owned(),
+                standard: PmiStandard::Iso1101,
+                characteristic: SemanticGdtKind::Cylindricity,
+                diameter_zone: false,
+                tolerance_mm: 0.02,
+                material_condition: MaterialCondition::Rfs,
+                datum_frame: Vec::new(),
+                target: PmiAnchor::face("plate", bore),
+            },
+            SemanticFeatureControlFrame {
+                id: "fcf_runout_circ".to_owned(),
+                standard: PmiStandard::Iso1101,
+                characteristic: SemanticGdtKind::Runout { total: false },
+                diameter_zone: false,
+                tolerance_mm: 0.025,
+                material_condition: MaterialCondition::Rfs,
+                datum_frame: vec![DatumRefEntry::new('B')],
+                target: PmiAnchor::face("plate", bore),
+            },
+            SemanticFeatureControlFrame {
+                id: "fcf_runout_tot".to_owned(),
+                standard: PmiStandard::GbT1182,
+                characteristic: SemanticGdtKind::Runout { total: true },
+                diameter_zone: false,
+                tolerance_mm: 0.035,
+                material_condition: MaterialCondition::Rfs,
+                datum_frame: vec![DatumRefEntry::new('B')],
+                target: PmiAnchor::face("plate", bore),
+            },
+            SemanticFeatureControlFrame {
+                id: "fcf_profile".to_owned(),
+                standard: PmiStandard::Iso1101,
+                characteristic: SemanticGdtKind::ProfileOfSurface {
+                    bilateral: false,
+                    unequal_outer_mm: Some(0.06),
+                },
+                diameter_zone: false,
+                tolerance_mm: 0.15,
+                material_condition: MaterialCondition::Lmc,
+                datum_frame: vec![DatumRefEntry::new('A'), DatumRefEntry::new('C')],
+                target: PmiAnchor::face("plate", top),
+            },
+        ],
+    }
+}
+
+#[test]
+fn step_ap242_semantic_pmi_round_trips_all_eight_characteristics_losslessly() {
+    let body = build_holed_plate();
+    let pmi = full_eight_characteristic_pmi(&body);
+
+    let step_1 = step_text_with_semantic_pmi(&body, Unit::Millimetre, Unit::Millimetre, &pmi)
+        .expect("AP242 PMI export");
+    let step_2 = step_text_with_semantic_pmi(&body, Unit::Millimetre, Unit::Millimetre, &pmi)
+        .expect("repeat AP242 PMI export");
+    assert_eq!(
+        step_1, step_2,
+        "STEP AP242 PMI emission must be bit-identical"
+    );
+
+    // Verify canonical ISO 10303-242 entity declarations are emitted.
+    for entity in [
+        "DATUM_FEATURE",
+        "DATUM_SYSTEM",
+        "DATUM_REFERENCE_COMPARTMENT",
+        "FLATNESS_TOLERANCE",
+        "PARALLELISM_TOLERANCE",
+        "PERPENDICULARITY_TOLERANCE",
+        "CONCENTRICITY_TOLERANCE",
+        "POSITION_TOLERANCE",
+        "CYLINDRICITY_TOLERANCE",
+        "CIRCULAR_RUNOUT_TOLERANCE",
+        "TOTAL_RUNOUT_TOLERANCE",
+        "SURFACE_PROFILE_TOLERANCE",
+        "GEOMETRIC_TOLERANCE_WITH_MODIFIERS",
+        "MAXIMUM_MATERIAL_REQUIREMENT",
+        "LEAST_MATERIAL_REQUIREMENT",
+        "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE",
+    ] {
+        assert!(
+            step_1.contains(entity),
+            "AP242 STEP output missing expected entity `{entity}`"
+        );
+    }
+
+    let (body_back, report, pmi_back) =
+        parse_step_with_semantic_pmi(&step_1).expect("AP242 PMI parse");
+    assert!(report.diagnostic.closed);
+    assert_eq!(
+        body_back.shells[0].faces.len(),
+        body.shells[0].faces.len(),
+        "B-Rep face count preserved"
+    );
+
+    assert_eq!(pmi_back.datums.len(), pmi.datums.len());
+    for (orig, back) in pmi.datums.iter().zip(&pmi_back.datums) {
+        assert_eq!(back.id, orig.id);
+        assert_eq!(back.label, orig.label);
+        assert_eq!(back.datum_kind, orig.datum_kind);
+        assert_eq!(back.anchor.body_id, orig.anchor.body_id);
+        assert_eq!(back.anchor.face_id, orig.anchor.face_id);
+    }
+
+    assert_eq!(pmi_back.frames.len(), pmi.frames.len());
+    for (orig, back) in pmi.frames.iter().zip(&pmi_back.frames) {
+        assert_eq!(back.id, orig.id);
+        assert_eq!(back.standard, orig.standard);
+        assert_eq!(back.diameter_zone, orig.diameter_zone);
+        assert_eq!(back.material_condition, orig.material_condition);
+        assert_eq!(back.datum_frame, orig.datum_frame);
+        assert_eq!(back.target.body_id, orig.target.body_id);
+        assert_eq!(back.target.face_id, orig.target.face_id);
+        assert!(
+            (back.tolerance_mm - orig.tolerance_mm).abs() < 1e-9,
+            "tolerance mismatch for {}: {} vs {}",
+            orig.id,
+            back.tolerance_mm,
+            orig.tolerance_mm
+        );
+        match (orig.characteristic, back.characteristic) {
+            (
+                SemanticGdtKind::ProfileOfSurface {
+                    bilateral: ob,
+                    unequal_outer_mm: ou,
+                },
+                SemanticGdtKind::ProfileOfSurface {
+                    bilateral: bb,
+                    unequal_outer_mm: bu,
+                },
+            ) => {
+                assert_eq!(bb, ob);
+                match (ou, bu) {
+                    (Some(a), Some(b)) => assert!((a - b).abs() < 1e-9),
+                    (None, None) => {}
+                    other => panic!("unequal_outer_mm mismatch: {other:?}"),
+                }
+            }
+            (a, b) => assert_eq!(a, b),
+        }
+    }
+
+    // Verify file I/O round-trip and unit-conversion readback.
+    let tmp_dir = std::env::temp_dir().join(format!("cadio_ap242_pmi_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let step_path = tmp_dir.join("plate_pmi.step");
+    write_step_with_semantic_pmi(&step_path, &body, Unit::Inch, Unit::Millimetre, &pmi)
+        .expect("write AP242 file");
+    let (_, _report, file_pmi) = read_step_with_semantic_pmi(&step_path).expect("read AP242 file");
+    assert_eq!(file_pmi.frames.len(), pmi.frames.len());
+    let (_, _, inch_pmi) =
+        parse_step_with_semantic_pmi_as(&std::fs::read_to_string(&step_path).unwrap(), Unit::Inch)
+            .expect("parse_as inch");
+    assert!((inch_pmi.frames[4].tolerance_mm - 0.12).abs() < 1e-9);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn resolved_sheet_pmi_renders_deterministically_in_svg_pdf_and_dxf() {
+    let body = build_holed_plate();
+    let pmi = full_eight_characteristic_pmi(&body);
+
+    let proj = project_body(&body, "plate", ProjectionView::Front, Tolerance::default());
+    let view_pmi = project_pmi_to_view(
+        "front",
+        ProjectionView::Front,
+        &[("plate", &body)],
+        &pmi.datums,
+        &pmi.frames,
+    );
+    assert_eq!(view_pmi.datums.len(), 3);
+    assert_eq!(view_pmi.frames.len(), 9);
+
+    let sheet = ResolvedSheet {
+        size_mm: [297.0, 210.0],
+        title_block: TitleBlock {
+            title: "MBD PMI Test Sheet".to_owned(),
+            part_number: "W4C-001".to_owned(),
+            revision: "A".to_owned(),
+            scale_label: "1:1".to_owned(),
+            unit_label: "mm".to_owned(),
+            ..TitleBlock::default()
+        },
+        views: vec![ResolvedView {
+            name: "front".to_owned(),
+            label: "FRONT".to_owned(),
+            bounds_mm: (
+                [proj.bounds_min[0] + 120.0, proj.bounds_min[1] + 100.0],
+                [proj.bounds_max[0] + 120.0, proj.bounds_max[1] + 100.0],
+            ),
+            curves: Vec::new(),
+            callouts: Vec::new(),
+            annotations: Vec::new(),
+        }],
+    };
+    let shifted_pmi = vec![view_pmi.transformed(1.0, [120.0, 100.0])];
+
+    // SVG 1.1
+    let svg_1 = svg_resolved_sheet_with_pmi(&sheet, &[], &shifted_pmi).expect("svg pmi");
+    let svg_2 = svg_resolved_sheet_with_pmi(&sheet, &[], &shifted_pmi).expect("svg pmi repeat");
+    assert_eq!(svg_1, svg_2, "SVG PMI output must be byte-identical");
+    assert!(svg_1.contains("id=\"pmi-gdt\""));
+    assert!(svg_1.contains("\u{2300}") || svg_1.contains("\u{00D8}"));
+    assert!(svg_1.contains("0.12"));
+    assert!(svg_1.contains(">A<"));
+    assert!(svg_1.contains(">B<"));
+    assert!(svg_1.contains(">C<"));
+
+    // Vector PDF 1.4
+    let pdf_1 = pdf_resolved_sheet_bytes_with_pmi(&sheet, &[], &shifted_pmi).expect("pdf pmi");
+    let pdf_2 =
+        pdf_resolved_sheet_bytes_with_pmi(&sheet, &[], &shifted_pmi).expect("pdf pmi repeat");
+    assert_eq!(pdf_1, pdf_2, "PDF PMI output must be byte-identical");
+    assert!(pdf_1.starts_with(b"%PDF-1.4\n"));
+    let pdf_text = String::from_utf8_lossy(&pdf_1);
+    assert!(pdf_text.trim_end().ends_with("%%EOF"));
+    assert!(pdf_text.contains("0.12"));
+
+    // DXF R12 LAYER_GDT
+    let dxf_1 = dxf_resolved_sheet_text_with_pmi(&sheet, &shifted_pmi).expect("dxf pmi");
+    let dxf_2 = dxf_resolved_sheet_text_with_pmi(&sheet, &shifted_pmi).expect("dxf pmi repeat");
+    assert_eq!(dxf_1, dxf_2, "DXF PMI output must be byte-identical");
+    assert!(
+        dxf_1.is_ascii(),
+        "DXF R12 PMI output must stay pure 7-bit ASCII"
+    );
+    assert!(dxf_1.contains(&format!("8\n{LAYER_GDT}\n")));
+    assert!(dxf_1.contains("0.12"));
+    assert!(dxf_1.contains("(M)"));
+    assert!(dxf_1.contains("(L)"));
+}

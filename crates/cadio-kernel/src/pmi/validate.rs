@@ -1,0 +1,1077 @@
+//! Live B-Rep semantic rule engine and geometric deviation measurement for MBD/PMI.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cadio_model::{
+    Body, DatumFeature, DatumGeometryKind, EntityId, Face, FaceSelector, MaterialCondition,
+    PmiAnchor, PmiStandard, Point3, SemanticFeatureControlFrame, SemanticGdtKind, Sense,
+    SurfaceDef, SurfaceKindFilter, Vector3,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::selector::select_faces;
+use crate::surface_eval::SurfaceEval;
+
+/// Typed semantic or geometric PMI validation failure kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PmiViolationKind {
+    /// Form tolerance (`Flatness`, `Cylindricity`) illegally references a datum.
+    ForbiddenDatumOnFormTolerance,
+    /// Material condition modifier (`MMC`/`LMC`) is forbidden on a form tolerance.
+    InvalidMaterialModifier,
+    /// Material condition modifier (`MMC`/`LMC`) requires a feature of size (not a single plane).
+    ModifierRequiresFeatureOfSize,
+    /// Orientation, location, or runout tolerance references a datum label not declared on the model.
+    UnknownDatumReference,
+    /// Orientation, location, or runout tolerance omits a required datum reference.
+    MissingRequiredDatum,
+    /// Target or datum surface geometry kind is incompatible with the GD&T characteristic.
+    IncompatibleTargetGeometry,
+    /// Persistent `PmiAnchor` could not be resolved against the live B-Rep (stale/dangling).
+    DanglingAnchor,
+    /// Two `DatumFeature`s declare the same datum letter on the same body/document.
+    DuplicateDatumLabel,
+    /// Datum feature anchor surface cannot establish the requested `DatumGeometryKind`.
+    InvalidDatumGeometry,
+    /// Live B-Rep measured deviation exceeds the specified tolerance zone.
+    ToleranceExceeded,
+    /// Structural definition error (non-positive tolerance, invalid label, duplicate datum frame).
+    InvalidDefinition,
+}
+
+/// One typed diagnostic emitted during live semantic PMI validation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PmiViolation {
+    pub entity_id: String,
+    pub kind: PmiViolationKind,
+    pub message: String,
+}
+
+/// Overall evaluation status for one [`SemanticFeatureControlFrame`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PmiFrameStatus {
+    /// Semantically legal and live B-Rep measured deviation is within tolerance.
+    Valid,
+    /// Semantically legal, but live B-Rep measured deviation exceeds `tolerance_mm`.
+    OutOfTolerance,
+    /// Failed semantic rules, datum lookup, geometry compatibility, or anchor resolution.
+    Invalid,
+}
+
+/// Live validation result for one [`DatumFeature`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PmiDatumEvaluation {
+    pub datum_id: String,
+    pub label: char,
+    pub datum_kind: DatumGeometryKind,
+    pub resolved_face_id: Option<u64>,
+    pub valid: bool,
+    pub violations: Vec<PmiViolation>,
+}
+
+/// Live validation result for one [`SemanticFeatureControlFrame`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PmiFrameEvaluation {
+    pub frame_id: String,
+    pub standard: PmiStandard,
+    pub characteristic: SemanticGdtKind,
+    pub status: PmiFrameStatus,
+    pub tolerance_mm: f64,
+    pub measured_deviation_mm: Option<f64>,
+    pub target_face_id: Option<u64>,
+    pub violations: Vec<PmiViolation>,
+}
+
+/// Complete deterministic validation report returned by [`validate_pmi`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PmiValidationReport {
+    pub valid: bool,
+    pub datums: Vec<PmiDatumEvaluation>,
+    pub frames: Vec<PmiFrameEvaluation>,
+    pub violations: Vec<PmiViolation>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ResolvedDatumGeom {
+    Plane { normal: Vector3 },
+    Axis { origin: Point3, dir: Vector3 },
+    CenterPlane { normal: Vector3 },
+}
+
+impl ResolvedDatumGeom {
+    fn is_feature_of_size(self) -> bool {
+        matches!(self, Self::Axis { .. } | Self::CenterPlane { .. })
+    }
+}
+
+/// Resolve a persistent [`PmiAnchor`] against a deterministic body map.
+pub fn resolve_pmi_anchor<'a>(
+    anchor: &PmiAnchor,
+    bodies: &'a BTreeMap<String, &'a Body>,
+) -> Option<(&'a Body, &'a Face)> {
+    let body = *bodies.get(&anchor.body_id)?;
+    if let Some(fid) = anchor.face_id {
+        let target = EntityId::new(fid);
+        let face = body
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .find(|f| f.id == target)?;
+        return Some((body, face));
+    }
+    if let Some(sel) = anchor.selector.as_ref() {
+        let matched = select_faces(body, None, sel).ok()?;
+        let first = *matched.first()?;
+        let face = body
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .find(|f| f.id == first)?;
+        return Some((body, face));
+    }
+    if let Some(tag) = anchor.anchor_id.as_deref() {
+        return resolve_named_anchor(body, tag).map(|f| (body, f));
+    }
+    None
+}
+
+fn resolve_named_anchor<'a>(body: &'a Body, tag: &str) -> Option<&'a Face> {
+    let trimmed = tag.trim();
+    if let Some(rest) = trimmed.strip_prefix("face:")
+        && let Ok(num) = rest.trim().parse::<u64>()
+    {
+        if let Some(face) = body
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .find(|f| f.id == EntityId::new(num))
+        {
+            return Some(face);
+        }
+        return body
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .nth(num as usize);
+    }
+    if let Ok(num) = trimmed.parse::<u64>() {
+        return body
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .find(|f| f.id == EntityId::new(num));
+    }
+    let selector = match trimmed.to_ascii_lowercase().as_str() {
+        "top" => Some(FaceSelector::Top),
+        "bottom" => Some(FaceSelector::Bottom),
+        "front" => Some(FaceSelector::Front),
+        "back" => Some(FaceSelector::Back),
+        "left" => Some(FaceSelector::Left),
+        "right" => Some(FaceSelector::Right),
+        "cylinder" | "cyl" | "bore" | "shaft" => Some(FaceSelector::SurfaceKind {
+            surface: SurfaceKindFilter::Cylinder,
+        }),
+        _ => None,
+    };
+    if let Some(sel) = selector
+        && let Ok(matched) = select_faces(body, None, &sel)
+        && let Some(&first) = matched.first()
+    {
+        return body
+            .shells
+            .iter()
+            .flat_map(|s| s.faces.iter())
+            .find(|f| f.id == first);
+    }
+    None
+}
+
+/// Validate semantic `datums` and `frames` against live B-Rep `bodies`.
+///
+/// Evaluations are completely deterministic (`BTreeMap`/`BTreeSet` only) and never panic on
+/// stale anchors, missing bodies, or malformed definitions.
+pub fn validate_pmi(
+    bodies: &[(&str, &Body)],
+    datums: &[DatumFeature],
+    frames: &[SemanticFeatureControlFrame],
+) -> PmiValidationReport {
+    let body_map: BTreeMap<String, &Body> = bodies
+        .iter()
+        .map(|(name, body)| ((*name).to_owned(), *body))
+        .collect();
+
+    let mut all_violations = Vec::new();
+    let mut datum_evals = Vec::with_capacity(datums.len());
+    let mut resolved_datums: BTreeMap<char, (ResolvedDatumGeom, Option<u64>)> = BTreeMap::new();
+    let mut seen_labels: BTreeSet<char> = BTreeSet::new();
+
+    for datum in datums {
+        let mut violations = Vec::new();
+        if let Err(err) = datum.validate() {
+            violations.push(PmiViolation {
+                entity_id: datum.id.clone(),
+                kind: PmiViolationKind::InvalidDefinition,
+                message: err.to_string(),
+            });
+        }
+        if !seen_labels.insert(datum.label) {
+            violations.push(PmiViolation {
+                entity_id: datum.id.clone(),
+                kind: PmiViolationKind::DuplicateDatumLabel,
+                message: format!("duplicate datum label `{}`", datum.label),
+            });
+        }
+
+        let mut resolved_face_id = None;
+        if violations.is_empty() {
+            match resolve_pmi_anchor(&datum.anchor, &body_map) {
+                Some((body, face)) => {
+                    resolved_face_id = Some(face.id.value());
+                    match extract_datum_geom(body, face, datum.datum_kind) {
+                        Ok(geom) => {
+                            resolved_datums.insert(datum.label, (geom, resolved_face_id));
+                        }
+                        Err(msg) => {
+                            violations.push(PmiViolation {
+                                entity_id: datum.id.clone(),
+                                kind: PmiViolationKind::InvalidDatumGeometry,
+                                message: msg,
+                            });
+                        }
+                    }
+                }
+                None => {
+                    violations.push(PmiViolation {
+                        entity_id: datum.id.clone(),
+                        kind: PmiViolationKind::DanglingAnchor,
+                        message: format!(
+                            "datum `{}` ({}) anchor on body `{}` could not be resolved on live B-Rep",
+                            datum.id, datum.label, datum.anchor.body_id
+                        ),
+                    });
+                }
+            }
+        }
+
+        let valid = violations.is_empty();
+        all_violations.extend(violations.iter().cloned());
+        datum_evals.push(PmiDatumEvaluation {
+            datum_id: datum.id.clone(),
+            label: datum.label,
+            datum_kind: datum.datum_kind,
+            resolved_face_id,
+            valid,
+            violations,
+        });
+    }
+
+    let mut frame_evals = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let eval = evaluate_frame(frame, &body_map, &resolved_datums);
+        all_violations.extend(eval.violations.iter().cloned());
+        frame_evals.push(eval);
+    }
+
+    PmiValidationReport {
+        valid: all_violations.is_empty(),
+        datums: datum_evals,
+        frames: frame_evals,
+        violations: all_violations,
+    }
+}
+
+fn evaluate_frame(
+    frame: &SemanticFeatureControlFrame,
+    body_map: &BTreeMap<String, &Body>,
+    resolved_datums: &BTreeMap<char, (ResolvedDatumGeom, Option<u64>)>,
+) -> PmiFrameEvaluation {
+    let mut violations = Vec::new();
+    if let Err(err) = frame.validate() {
+        violations.push(PmiViolation {
+            entity_id: frame.id.clone(),
+            kind: PmiViolationKind::InvalidDefinition,
+            message: err.to_string(),
+        });
+    }
+
+    // Standard-level semantic rules.
+    if frame.characteristic.is_form_tolerance() {
+        if !frame.datum_frame.is_empty() {
+            violations.push(PmiViolation {
+                entity_id: frame.id.clone(),
+                kind: PmiViolationKind::ForbiddenDatumOnFormTolerance,
+                message: format!(
+                    "form tolerance `{}` ({}) cannot reference datums",
+                    frame.id,
+                    frame.characteristic.ascii_tag()
+                ),
+            });
+        }
+        if frame.material_condition != MaterialCondition::Rfs {
+            violations.push(PmiViolation {
+                entity_id: frame.id.clone(),
+                kind: PmiViolationKind::InvalidMaterialModifier,
+                message: format!(
+                    "form tolerance `{}` ({}) cannot carry `{}` material condition modifier",
+                    frame.id,
+                    frame.characteristic.ascii_tag(),
+                    frame.material_condition.as_str()
+                ),
+            });
+        }
+    }
+
+    if frame.characteristic.requires_datum() && frame.datum_frame.is_empty() {
+        violations.push(PmiViolation {
+            entity_id: frame.id.clone(),
+            kind: PmiViolationKind::MissingRequiredDatum,
+            message: format!(
+                "tolerance `{}` ({}) requires at least one declared datum reference",
+                frame.id,
+                frame.characteristic.ascii_tag()
+            ),
+        });
+    }
+
+    // Resolve all referenced datums in order.
+    let mut datum_geoms = Vec::with_capacity(frame.datum_frame.len());
+    for entry in &frame.datum_frame {
+        match resolved_datums.get(&entry.label) {
+            Some((geom, _)) => {
+                if entry.modifier != MaterialCondition::Rfs && !geom.is_feature_of_size() {
+                    violations.push(PmiViolation {
+                        entity_id: frame.id.clone(),
+                        kind: PmiViolationKind::ModifierRequiresFeatureOfSize,
+                        message: format!(
+                            "datum reference `{}` with `{}` modifier must be a feature of size (axis or center plane)",
+                            entry.label,
+                            entry.modifier.as_str()
+                        ),
+                    });
+                }
+                datum_geoms.push(*geom);
+            }
+            None => {
+                violations.push(PmiViolation {
+                    entity_id: frame.id.clone(),
+                    kind: PmiViolationKind::UnknownDatumReference,
+                    message: format!(
+                        "frame `{}` references undeclared or invalid datum `{}`",
+                        frame.id, entry.label
+                    ),
+                });
+            }
+        }
+    }
+
+    // Resolve target anchor against live B-Rep.
+    let target_resolved = resolve_pmi_anchor(&frame.target, body_map);
+    let target_face_id = target_resolved.map(|(_, f)| f.id.value());
+    let Some((body, face)) = target_resolved else {
+        violations.push(PmiViolation {
+            entity_id: frame.id.clone(),
+            kind: PmiViolationKind::DanglingAnchor,
+            message: format!(
+                "frame `{}` target anchor on body `{}` could not be resolved on live B-Rep",
+                frame.id, frame.target.body_id
+            ),
+        });
+        return PmiFrameEvaluation {
+            frame_id: frame.id.clone(),
+            standard: frame.standard,
+            characteristic: frame.characteristic,
+            status: PmiFrameStatus::Invalid,
+            tolerance_mm: frame.tolerance_mm,
+            measured_deviation_mm: None,
+            target_face_id: None,
+            violations,
+        };
+    };
+
+    let Some(surface) = body.surface(face.surface) else {
+        violations.push(PmiViolation {
+            entity_id: frame.id.clone(),
+            kind: PmiViolationKind::DanglingAnchor,
+            message: format!(
+                "frame `{}` target face `{}` has no carrier surface",
+                frame.id, face.id
+            ),
+        });
+        return PmiFrameEvaluation {
+            frame_id: frame.id.clone(),
+            standard: frame.standard,
+            characteristic: frame.characteristic,
+            status: PmiFrameStatus::Invalid,
+            tolerance_mm: frame.tolerance_mm,
+            measured_deviation_mm: None,
+            target_face_id,
+            violations,
+        };
+    };
+
+    // Feature-of-size check for MMC/LMC on non-form tolerances.
+    if !frame.characteristic.is_form_tolerance()
+        && frame.material_condition != MaterialCondition::Rfs
+        && !is_feature_of_size(surface)
+    {
+        violations.push(PmiViolation {
+            entity_id: frame.id.clone(),
+            kind: PmiViolationKind::ModifierRequiresFeatureOfSize,
+            message: format!(
+                "frame `{}` applies `{}` modifier to a non-feature-of-size surface (`{}`)",
+                frame.id,
+                frame.material_condition.as_str(),
+                surface_kind_name(surface)
+            ),
+        });
+    }
+
+    // Target geometry compatibility check.
+    if frame.characteristic.requires_cylindrical_or_revolved()
+        && !is_cylindrical_or_revolved(surface)
+    {
+        violations.push(PmiViolation {
+            entity_id: frame.id.clone(),
+            kind: PmiViolationKind::IncompatibleTargetGeometry,
+            message: format!(
+                "frame `{}` ({}) requires cylindrical or revolved target geometry, got `{}`",
+                frame.id,
+                frame.characteristic.ascii_tag(),
+                surface_kind_name(surface)
+            ),
+        });
+    }
+    if matches!(frame.characteristic, SemanticGdtKind::Flatness) && !is_planar_or_freeform(surface)
+    {
+        violations.push(PmiViolation {
+            entity_id: frame.id.clone(),
+            kind: PmiViolationKind::IncompatibleTargetGeometry,
+            message: format!(
+                "frame `{}` (FLAT) requires planar or evaluable surface target, got `{}`",
+                frame.id,
+                surface_kind_name(surface)
+            ),
+        });
+    }
+
+    if !violations.is_empty() {
+        return PmiFrameEvaluation {
+            frame_id: frame.id.clone(),
+            standard: frame.standard,
+            characteristic: frame.characteristic,
+            status: PmiFrameStatus::Invalid,
+            tolerance_mm: frame.tolerance_mm,
+            measured_deviation_mm: None,
+            target_face_id,
+            violations,
+        };
+    }
+
+    // Measure live geometric deviation against the B-Rep.
+    let measured = match measure_frame_deviation(frame, body, face, surface, &datum_geoms) {
+        Ok(dev) => {
+            if dev.abs() < 1e-12 {
+                0.0
+            } else {
+                dev
+            }
+        }
+        Err((kind, message)) => {
+            violations.push(PmiViolation {
+                entity_id: frame.id.clone(),
+                kind,
+                message,
+            });
+            return PmiFrameEvaluation {
+                frame_id: frame.id.clone(),
+                standard: frame.standard,
+                characteristic: frame.characteristic,
+                status: PmiFrameStatus::Invalid,
+                tolerance_mm: frame.tolerance_mm,
+                measured_deviation_mm: None,
+                target_face_id,
+                violations,
+            };
+        }
+    };
+
+    let status = if measured <= frame.tolerance_mm + 1e-9 {
+        PmiFrameStatus::Valid
+    } else {
+        violations.push(PmiViolation {
+            entity_id: frame.id.clone(),
+            kind: PmiViolationKind::ToleranceExceeded,
+            message: format!(
+                "frame `{}` ({}) measured deviation {:.6} mm exceeds tolerance {:.6} mm",
+                frame.id,
+                frame.characteristic.ascii_tag(),
+                measured,
+                frame.tolerance_mm
+            ),
+        });
+        PmiFrameStatus::OutOfTolerance
+    };
+
+    PmiFrameEvaluation {
+        frame_id: frame.id.clone(),
+        standard: frame.standard,
+        characteristic: frame.characteristic,
+        status,
+        tolerance_mm: frame.tolerance_mm,
+        measured_deviation_mm: Some(measured),
+        target_face_id,
+        violations,
+    }
+}
+
+fn measure_frame_deviation(
+    frame: &SemanticFeatureControlFrame,
+    body: &Body,
+    face: &Face,
+    surface: &SurfaceDef,
+    datums: &[ResolvedDatumGeom],
+) -> Result<f64, (PmiViolationKind, String)> {
+    let samples = sample_face_points(body, face, surface);
+    if samples.is_empty() {
+        return Err((
+            PmiViolationKind::DanglingAnchor,
+            format!("target face `{}` carries no evaluable vertices", face.id),
+        ));
+    }
+
+    match frame.characteristic {
+        SemanticGdtKind::Flatness => {
+            let normal = face_unit_normal(face, surface).ok_or_else(|| {
+                (
+                    PmiViolationKind::IncompatibleTargetGeometry,
+                    format!("flatness target face `{}` has no surface normal", face.id),
+                )
+            })?;
+            Ok(projection_span(&samples, normal))
+        }
+        SemanticGdtKind::Cylindricity => {
+            let (origin, axis) = surface_axis(surface).ok_or_else(|| {
+                (
+                    PmiViolationKind::IncompatibleTargetGeometry,
+                    format!(
+                        "cylindricity target face `{}` has no axis of revolution",
+                        face.id
+                    ),
+                )
+            })?;
+            Ok(radial_span(&samples, origin, axis))
+        }
+        SemanticGdtKind::Parallelism => {
+            let primary = *datums.first().ok_or_else(|| {
+                (
+                    PmiViolationKind::MissingRequiredDatum,
+                    "parallelism requires a primary datum".to_owned(),
+                )
+            })?;
+            measure_parallelism(face, surface, &samples, primary)
+        }
+        SemanticGdtKind::Perpendicularity => {
+            let primary = *datums.first().ok_or_else(|| {
+                (
+                    PmiViolationKind::MissingRequiredDatum,
+                    "perpendicularity requires a primary datum".to_owned(),
+                )
+            })?;
+            measure_perpendicularity(face, surface, &samples, primary)
+        }
+        SemanticGdtKind::Concentricity => {
+            let primary = *datums.first().ok_or_else(|| {
+                (
+                    PmiViolationKind::MissingRequiredDatum,
+                    "concentricity requires a primary datum axis".to_owned(),
+                )
+            })?;
+            let ResolvedDatumGeom::Axis {
+                origin: d_orig,
+                dir: d_dir,
+            } = primary
+            else {
+                return Err((
+                    PmiViolationKind::IncompatibleTargetGeometry,
+                    format!(
+                        "frame `{}` (CONC) requires a datum axis, not a planar datum",
+                        frame.id
+                    ),
+                ));
+            };
+            let (t_orig, t_dir) = surface_axis(surface).ok_or_else(|| {
+                (
+                    PmiViolationKind::IncompatibleTargetGeometry,
+                    format!("frame `{}` target face has no axis", frame.id),
+                )
+            })?;
+            Ok(2.0 * axis_max_radial_offset(&samples, t_orig, t_dir, d_orig, d_dir))
+        }
+        SemanticGdtKind::Position => {
+            let primary = *datums.first().ok_or_else(|| {
+                (
+                    PmiViolationKind::MissingRequiredDatum,
+                    "position requires at least one datum".to_owned(),
+                )
+            })?;
+            measure_position(face, surface, &samples, primary, frame.diameter_zone)
+        }
+        SemanticGdtKind::Runout { total } => {
+            let primary = *datums.first().ok_or_else(|| {
+                (
+                    PmiViolationKind::MissingRequiredDatum,
+                    "runout requires a primary datum axis".to_owned(),
+                )
+            })?;
+            let ResolvedDatumGeom::Axis {
+                origin: d_orig,
+                dir: d_dir,
+            } = primary
+            else {
+                return Err((
+                    PmiViolationKind::IncompatibleTargetGeometry,
+                    format!(
+                        "frame `{}` (RUNOUT) requires a datum axis, not a planar datum",
+                        frame.id
+                    ),
+                ));
+            };
+            if total {
+                Ok(radial_span(&samples, d_orig, d_dir))
+            } else {
+                Ok(circular_runout_span(&samples, d_orig, d_dir))
+            }
+        }
+        SemanticGdtKind::ProfileOfSurface { .. } => {
+            let tol = body.tolerance.linear().max(1e-7);
+            let mut max_dev = 0.0_f64;
+            for pt in &samples {
+                if let Some(proj) = surface.closest_point(*pt, None, tol) {
+                    max_dev = max_dev.max(proj.distance);
+                }
+            }
+            Ok(2.0 * max_dev)
+        }
+    }
+}
+
+fn measure_parallelism(
+    face: &Face,
+    surface: &SurfaceDef,
+    samples: &[Point3],
+    primary: ResolvedDatumGeom,
+) -> Result<f64, (PmiViolationKind, String)> {
+    match primary {
+        ResolvedDatumGeom::Plane { normal: d_n, .. }
+        | ResolvedDatumGeom::CenterPlane { normal: d_n, .. } => {
+            if let Some((_, t_dir)) = surface_axis(surface) {
+                let span = projection_span(samples, t_dir);
+                Ok(span * t_dir.dot(d_n).abs())
+            } else {
+                Ok(projection_span(samples, d_n))
+            }
+        }
+        ResolvedDatumGeom::Axis { dir: d_dir, .. } => {
+            if let Some((_, t_dir)) = surface_axis(surface) {
+                let span = projection_span(samples, t_dir);
+                Ok(span * t_dir.cross(d_dir).length())
+            } else if let Some(t_n) = face_unit_normal(face, surface) {
+                let span = projection_span(samples, d_dir);
+                Ok(span * t_n.dot(d_dir).abs())
+            } else {
+                Err((
+                    PmiViolationKind::IncompatibleTargetGeometry,
+                    "parallelism target has neither planar normal nor axis".to_owned(),
+                ))
+            }
+        }
+    }
+}
+
+fn measure_perpendicularity(
+    face: &Face,
+    surface: &SurfaceDef,
+    samples: &[Point3],
+    primary: ResolvedDatumGeom,
+) -> Result<f64, (PmiViolationKind, String)> {
+    match primary {
+        ResolvedDatumGeom::Plane { normal: d_n, .. }
+        | ResolvedDatumGeom::CenterPlane { normal: d_n, .. } => {
+            if let Some((_, t_dir)) = surface_axis(surface) {
+                let span = projection_span(samples, t_dir);
+                Ok(span * t_dir.cross(d_n).length())
+            } else if let Some(t_n) = face_unit_normal(face, surface) {
+                let perp_component = t_n - d_n * t_n.dot(d_n);
+                if let Some(u) = perp_component.normalized() {
+                    Ok(projection_span(samples, u))
+                } else {
+                    // Target plane is parallel to the datum plane (90° error from perpendicular).
+                    Ok(bounding_diagonal(samples))
+                }
+            } else {
+                Err((
+                    PmiViolationKind::IncompatibleTargetGeometry,
+                    "perpendicularity target has neither planar normal nor axis".to_owned(),
+                ))
+            }
+        }
+        ResolvedDatumGeom::Axis { dir: d_dir, .. } => {
+            if let Some((_, t_dir)) = surface_axis(surface) {
+                let span = projection_span(samples, t_dir);
+                Ok(span * t_dir.dot(d_dir).abs())
+            } else {
+                Ok(projection_span(samples, d_dir))
+            }
+        }
+    }
+}
+
+fn measure_position(
+    face: &Face,
+    surface: &SurfaceDef,
+    samples: &[Point3],
+    primary: ResolvedDatumGeom,
+    diameter_zone: bool,
+) -> Result<f64, (PmiViolationKind, String)> {
+    let mult = if diameter_zone { 2.0 } else { 1.0 };
+    if let Some((t_orig, t_dir)) = surface_axis(surface) {
+        return match primary {
+            ResolvedDatumGeom::Axis {
+                origin: d_orig,
+                dir: d_dir,
+            } => Ok(mult * axis_max_radial_offset(samples, t_orig, t_dir, d_orig, d_dir)),
+            ResolvedDatumGeom::Plane { normal: d_n, .. }
+            | ResolvedDatumGeom::CenterPlane { normal: d_n, .. } => {
+                // Bore/shaft axis orientation error relative to primary datum plane normal.
+                let span = projection_span(samples, t_dir);
+                Ok(span * t_dir.cross(d_n).length())
+            }
+        };
+    }
+    if let Some(t_n) = face_unit_normal(face, surface) {
+        return match primary {
+            ResolvedDatumGeom::Plane { normal: d_n, .. }
+            | ResolvedDatumGeom::CenterPlane { normal: d_n, .. } => {
+                // Nominal face is either parallel or perpendicular to primary datum plane.
+                let dot = t_n.dot(d_n).abs();
+                if dot >= std::f64::consts::FRAC_1_SQRT_2 {
+                    Ok(projection_span(samples, d_n))
+                } else {
+                    let perp = (t_n - d_n * t_n.dot(d_n)).normalized().unwrap_or(t_n);
+                    Ok(projection_span(samples, perp))
+                }
+            }
+            ResolvedDatumGeom::Axis { dir: d_dir, .. } => {
+                let dot = t_n.dot(d_dir).abs();
+                if dot >= std::f64::consts::FRAC_1_SQRT_2 {
+                    Ok(projection_span(samples, d_dir))
+                } else {
+                    let span = projection_span(samples, d_dir);
+                    Ok(span * dot)
+                }
+            }
+        };
+    }
+    Err((
+        PmiViolationKind::IncompatibleTargetGeometry,
+        format!("position target face `{}` cannot be evaluated", face.id),
+    ))
+}
+
+fn extract_datum_geom(
+    body: &Body,
+    face: &Face,
+    kind: DatumGeometryKind,
+) -> Result<ResolvedDatumGeom, String> {
+    let surface = body
+        .surface(face.surface)
+        .ok_or_else(|| format!("datum face `{}` has no carrier surface", face.id))?;
+    match kind {
+        DatumGeometryKind::Plane => {
+            if let SurfaceDef::Plane { normal, .. } = surface {
+                let n = normal
+                    .normalized()
+                    .ok_or_else(|| "datum plane normal is zero".to_owned())?;
+                let oriented = if face.sense == Sense::Reversed {
+                    n * -1.0
+                } else {
+                    n
+                };
+                return Ok(ResolvedDatumGeom::Plane { normal: oriented });
+            }
+            if let Some(n) = face_unit_normal(face, surface)
+                && matches!(surface, SurfaceDef::Nurbs(_))
+            {
+                let pts = sample_face_points(body, face, surface);
+                if projection_span(&pts, n) <= 1e-4 {
+                    return Ok(ResolvedDatumGeom::Plane { normal: n });
+                }
+            }
+            Err(format!(
+                "datum kind `plane` requires a planar face, got `{}`",
+                surface_kind_name(surface)
+            ))
+        }
+        DatumGeometryKind::Axis => {
+            let (origin, dir) = surface_axis(surface).ok_or_else(|| {
+                format!(
+                    "datum kind `axis` requires a cylindrical, conical, toroidal, or revolved face, got `{}`",
+                    surface_kind_name(surface)
+                )
+            })?;
+            Ok(ResolvedDatumGeom::Axis { origin, dir })
+        }
+        DatumGeometryKind::CenterPlane => {
+            if let Some(n) = face_unit_normal(face, surface) {
+                return Ok(ResolvedDatumGeom::CenterPlane { normal: n });
+            }
+            if let Some((origin, dir)) = surface_axis(surface) {
+                return Ok(ResolvedDatumGeom::Axis { origin, dir });
+            }
+            Err(format!(
+                "datum kind `center_plane` cannot be derived from `{}`",
+                surface_kind_name(surface)
+            ))
+        }
+    }
+}
+
+pub(crate) fn is_feature_of_size(surface: &SurfaceDef) -> bool {
+    match surface {
+        SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. } | SurfaceDef::Sphere { .. } => true,
+        SurfaceDef::Offset { base, .. } => is_feature_of_size(base),
+        _ => false,
+    }
+}
+
+pub(crate) fn is_cylindrical_or_revolved(surface: &SurfaceDef) -> bool {
+    match surface {
+        SurfaceDef::Cylinder { .. }
+        | SurfaceDef::Cone { .. }
+        | SurfaceDef::Revolution { .. }
+        | SurfaceDef::Torus { .. } => true,
+        SurfaceDef::Offset { base, .. } => is_cylindrical_or_revolved(base),
+        _ => false,
+    }
+}
+
+fn is_planar_or_freeform(surface: &SurfaceDef) -> bool {
+    match surface {
+        SurfaceDef::Plane { .. } | SurfaceDef::Nurbs(_) => true,
+        SurfaceDef::Offset { base, .. } => is_planar_or_freeform(base),
+        _ => false,
+    }
+}
+
+fn surface_kind_name(surface: &SurfaceDef) -> &'static str {
+    match surface {
+        SurfaceDef::Plane { .. } => "plane",
+        SurfaceDef::Cylinder { .. } => "cylinder",
+        SurfaceDef::Cone { .. } => "cone",
+        SurfaceDef::Sphere { .. } => "sphere",
+        SurfaceDef::Extrusion { .. } => "extrusion",
+        SurfaceDef::Torus { .. } => "torus",
+        SurfaceDef::Revolution { .. } => "revolution",
+        SurfaceDef::Nurbs(_) => "nurbs",
+        SurfaceDef::Offset { .. } => "offset",
+    }
+}
+
+pub(crate) fn surface_axis(surface: &SurfaceDef) -> Option<(Point3, Vector3)> {
+    match surface {
+        SurfaceDef::Cylinder { origin, axis, .. } => Some((*origin, axis.normalized()?)),
+        SurfaceDef::Cone { apex, axis, .. } => Some((*apex, axis.normalized()?)),
+        SurfaceDef::Torus { centre, axis, .. } => Some((*centre, axis.normalized()?)),
+        SurfaceDef::Revolution {
+            axis_origin,
+            axis_dir,
+            ..
+        } => Some((*axis_origin, axis_dir.normalized()?)),
+        SurfaceDef::Offset { base, .. } => surface_axis(base),
+        _ => None,
+    }
+}
+
+fn face_unit_normal(face: &Face, surface: &SurfaceDef) -> Option<Vector3> {
+    let raw = match surface {
+        SurfaceDef::Plane { normal, .. } => normal.normalized()?,
+        SurfaceDef::Nurbs(patch) => {
+            let ([u0, u1], [v0, v1]) = patch.domain();
+            let mut sum = Vector3::ZERO;
+            for iu in 1..=3 {
+                for iv in 1..=3 {
+                    let u = u0 + (u1 - u0) * (iu as f64 / 4.0);
+                    let v = v0 + (v1 - v0) * (iv as f64 / 4.0);
+                    let s = surface.eval(u, v);
+                    if s.normal.length() > 1e-12 {
+                        sum = sum + s.normal;
+                    }
+                }
+            }
+            sum.normalized()?
+        }
+        SurfaceDef::Offset { base, .. } => return face_unit_normal(face, base),
+        _ => return None,
+    };
+    Some(if face.sense == Sense::Reversed {
+        raw * -1.0
+    } else {
+        raw
+    })
+}
+
+pub(crate) fn sample_face_points(body: &Body, face: &Face, surface: &SurfaceDef) -> Vec<Point3> {
+    let mut pts = Vec::new();
+    for ring in &face.loops {
+        for coedge in &ring.coedges {
+            if let Some(edge) = body.edge(coedge.edge) {
+                for vid in edge.vertices {
+                    if let Some(v) = body.vertex(vid) {
+                        pts.push(v.point);
+                    }
+                }
+                if let Some(curve) = body.curve(edge.curve) {
+                    for step in 0..=8 {
+                        pts.push(curve.point_at(step as f64 / 8.0));
+                    }
+                }
+            }
+        }
+    }
+    if let SurfaceDef::Nurbs(patch) = surface {
+        let ([u0, u1], [v0, v1]) = patch.domain();
+        for iu in 0..=4 {
+            for iv in 0..=4 {
+                let u = u0 + (u1 - u0) * (iu as f64 / 4.0);
+                let v = v0 + (v1 - v0) * (iv as f64 / 4.0);
+                pts.push(surface.eval(u, v).point);
+            }
+        }
+    }
+    pts
+}
+
+pub(crate) fn average_point(points: &[Point3]) -> Option<Point3> {
+    if points.is_empty() {
+        return None;
+    }
+    let inv = 1.0 / points.len() as f64;
+    let mut sx = 0.0;
+    let mut sy = 0.0;
+    let mut sz = 0.0;
+    for p in points {
+        sx += p.x;
+        sy += p.y;
+        sz += p.z;
+    }
+    Some(Point3::new(sx * inv, sy * inv, sz * inv))
+}
+
+fn projection_span(points: &[Point3], unit_dir: Vector3) -> f64 {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for p in points {
+        let d = Vector3::from(*p).dot(unit_dir);
+        lo = lo.min(d);
+        hi = hi.max(d);
+    }
+    if lo.is_finite() && hi.is_finite() {
+        (hi - lo).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn radial_distance(point: Point3, origin: Point3, unit_axis: Vector3) -> f64 {
+    let delta = point - origin;
+    let axial = unit_axis * delta.dot(unit_axis);
+    (delta - axial).length()
+}
+
+fn radial_span(points: &[Point3], origin: Point3, unit_axis: Vector3) -> f64 {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for p in points {
+        let r = radial_distance(*p, origin, unit_axis);
+        lo = lo.min(r);
+        hi = hi.max(r);
+    }
+    if lo.is_finite() && hi.is_finite() {
+        (hi - lo).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn circular_runout_span(points: &[Point3], origin: Point3, unit_axis: Vector3) -> f64 {
+    let mut z_min = f64::INFINITY;
+    let mut z_max = f64::NEG_INFINITY;
+    for p in points {
+        let z = (*p - origin).dot(unit_axis);
+        z_min = z_min.min(z);
+        z_max = z_max.max(z);
+    }
+    let z_span = (z_max - z_min).max(1e-9);
+    // Partition samples into axial cross-section buckets deterministically via BTreeMap.
+    let mut buckets: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+    for p in points {
+        let z = (*p - origin).dot(unit_axis);
+        let bucket = (((z - z_min) / z_span) * 8.0).round() as i64;
+        let r = radial_distance(*p, origin, unit_axis);
+        buckets
+            .entry(bucket)
+            .and_modify(|(lo, hi)| {
+                *lo = lo.min(r);
+                *hi = hi.max(r);
+            })
+            .or_insert((r, r));
+    }
+    buckets
+        .values()
+        .map(|(lo, hi)| (hi - lo).max(0.0))
+        .fold(0.0_f64, f64::max)
+}
+
+fn axis_max_radial_offset(
+    samples: &[Point3],
+    target_origin: Point3,
+    target_axis: Vector3,
+    datum_origin: Point3,
+    datum_axis: Vector3,
+) -> f64 {
+    let mut t_min = f64::INFINITY;
+    let mut t_max = f64::NEG_INFINITY;
+    for p in samples {
+        let t = (*p - target_origin).dot(target_axis);
+        t_min = t_min.min(t);
+        t_max = t_max.max(t);
+    }
+    if !t_min.is_finite() || !t_max.is_finite() {
+        return radial_distance(target_origin, datum_origin, datum_axis);
+    }
+    let p0 = target_origin + target_axis * t_min;
+    let p1 = target_origin + target_axis * t_max;
+    radial_distance(p0, datum_origin, datum_axis).max(radial_distance(p1, datum_origin, datum_axis))
+}
+
+fn bounding_diagonal(points: &[Point3]) -> f64 {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in points {
+        lo[0] = lo[0].min(p.x);
+        lo[1] = lo[1].min(p.y);
+        lo[2] = lo[2].min(p.z);
+        hi[0] = hi[0].max(p.x);
+        hi[1] = hi[1].max(p.y);
+        hi[2] = hi[2].max(p.z);
+    }
+    if !lo[0].is_finite() {
+        return 0.0;
+    }
+    let dx = hi[0] - lo[0];
+    let dy = hi[1] - lo[1];
+    let dz = hi[2] - lo[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}

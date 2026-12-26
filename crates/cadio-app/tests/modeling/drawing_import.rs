@@ -1,0 +1,306 @@
+//! End-to-end session & agent path-scoping tests for Wave 4 Track 4C 2D Drawing Import
+//! (`doc.import_drawing`): DXF R12/R2010 and SVG 1.1 import into neutral `DrawingSheet`,
+//! explicit unmapped-entity reporting, atomic undo/redo, `.dwg` upfront refusal, and
+//! allowed-path enforcement.
+
+use cadio_app::agent::{Host, Request};
+use cadio_app::session::{ParamCheck, Registry, Session, UiSnapshot, builtin};
+use serde_json::json;
+
+use crate::support::TempDirGuard;
+
+const SAMPLE_DXF_SHEET: &str = "\
+0
+SECTION
+2
+HEADER
+9
+$ACADVER
+1
+AC1009
+9
+$INSUNITS
+70
+4
+0
+ENDSEC
+0
+SECTION
+2
+TABLES
+0
+TABLE
+2
+LAYER
+0
+LAYER
+2
+VISIBLE
+70
+0
+62
+7
+6
+CONTINUOUS
+0
+LAYER
+2
+HIDDEN
+70
+0
+62
+8
+6
+DASHED
+0
+ENDTAB
+0
+ENDSEC
+0
+SECTION
+2
+ENTITIES
+0
+LINE
+8
+VISIBLE
+10
+0.0
+20
+0.0
+11
+60.0
+21
+0.0
+0
+LINE
+8
+HIDDEN
+6
+DASHED
+10
+5.0
+20
+10.0
+11
+55.0
+21
+10.0
+0
+CIRCLE
+8
+VISIBLE
+10
+30.0
+20
+15.0
+40
+5.0
+0
+DIMENSION
+8
+DIMENSIONS
+10
+0.0
+20
+0.0
+11
+30.0
+21
+-5.0
+13
+0.0
+23
+0.0
+14
+60.0
+24
+0.0
+42
+60.0
+1
+60.00
+0
+INSERT
+8
+TITLE
+2
+TITLE_BLOCK
+66
+1
+10
+0.0
+20
+0.0
+0
+ATTRIB
+8
+TITLE
+2
+PART_NUMBER
+1
+PN-W4C-2D
+0
+ATTRIB
+8
+TITLE
+2
+REVISION
+1
+B
+0
+SEQEND
+0
+3DSOLID
+8
+MODEL
+1
+SOLID_BODY_PAYLOAD
+0
+ENDSEC
+0
+EOF
+";
+
+const SAMPLE_SVG_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="210mm" height="148mm" viewBox="0 0 210 148">
+  <title>Imported SVG Bracket</title>
+  <g id="outline" data-layer="VISIBLE">
+    <rect x="10" y="10" width="90" height="40" />
+    <path d="M 10 80 C 30 60 60 60 80 80" />
+  </g>
+  <g id="tb" data-titleblock="true">
+    <text x="150" y="130" data-field="part_number">SVG-400</text>
+  </g>
+  <foreignObject x="0" y="0" width="10" height="10"><div/></foreignObject>
+</svg>
+"#;
+
+#[test]
+fn import_drawing_dxf_and_svg_persists_sheet_reports_unmapped_and_supports_atomic_undo() {
+    let tmp = TempDirGuard::new("wave4c_drawing_import");
+    let dxf_path = tmp.path("bracket_r12.dxf");
+    let svg_path = tmp.path("bracket_11.svg");
+    let dwg_path = tmp.path("legacy.dwg");
+    std::fs::write(&dxf_path, SAMPLE_DXF_SHEET).unwrap();
+    std::fs::write(&svg_path, SAMPLE_SVG_SHEET).unwrap();
+    std::fs::write(&dwg_path, b"AC1024\x00\x00\x00\x00binary").unwrap();
+
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // 1. Import DXF R12 drawing sheet.
+    let dxf_out = registry
+        .call(
+            "doc.import_drawing",
+            json!({
+                "path": dxf_path.display().to_string(),
+                "sheet_name": "legacy_dxf"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("import DXF drawing");
+    assert_eq!(dxf_out.result["sheet"], json!("legacy_dxf"));
+    assert_eq!(dxf_out.result["format"], json!("dxf_r12"));
+    assert!(dxf_out.result["entity_count"].as_u64().unwrap() >= 3);
+    assert_eq!(dxf_out.result["dimension_count"], json!(1));
+    assert_eq!(
+        dxf_out.result["title_block"]["drawing_number"],
+        json!("PN-W4C-2D")
+    );
+    let unmapped = dxf_out.result["report"]["unmapped_entities"]
+        .as_array()
+        .unwrap();
+    assert_eq!(unmapped.len(), 1);
+    assert_eq!(unmapped[0]["entity_type"], json!("3DSOLID"));
+    assert!(session.drawing_sheets().contains_key("legacy_dxf"));
+
+    // 2. Import SVG 1.1 drawing sheet.
+    let svg_out = registry
+        .call(
+            "doc.import_drawing",
+            json!({
+                "path": svg_path.display().to_string(),
+                "sheet_name": "legacy_svg"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("import SVG drawing");
+    assert_eq!(svg_out.result["format"], json!("svg11"));
+    assert_eq!(
+        svg_out.result["title_block"]["drawing_number"],
+        json!("SVG-400")
+    );
+    assert_eq!(
+        svg_out.result["report"]["unmapped_entities"][0]["entity_type"],
+        json!("<foreignObject>")
+    );
+    assert!(session.drawing_sheets().contains_key("legacy_svg"));
+
+    // 3. Atomic undo removes legacy_svg, redo restores it.
+    registry
+        .call("doc.undo", json!({}), &mut session, &ui)
+        .expect("undo svg import");
+    assert!(!session.drawing_sheets().contains_key("legacy_svg"));
+    assert!(session.drawing_sheets().contains_key("legacy_dxf"));
+    registry
+        .call("doc.redo", json!({}), &mut session, &ui)
+        .expect("redo svg import");
+    assert!(session.drawing_sheets().contains_key("legacy_svg"));
+
+    // 4. Upfront DWG refusal causes zero revision or undo mutation.
+    let before = (session.revision(), session.undo_depth());
+    let err = registry
+        .call(
+            "doc.import_drawing",
+            json!({ "path": dwg_path.display().to_string() }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("DWG must be refused upfront");
+    assert!(
+        err.to_string().contains("DWG"),
+        "expected DWG refusal message, got: {err}"
+    );
+    assert_eq!((session.revision(), session.undo_depth()), before);
+}
+
+#[test]
+fn import_drawing_honors_agent_path_scoping_policy() {
+    let allowed = TempDirGuard::new("wave4c_allowed");
+    let denied = TempDirGuard::new("wave4c_denied");
+    let ok_file = allowed.path("ok.dxf");
+    let bad_file = denied.path("outside.dxf");
+    std::fs::write(&ok_file, SAMPLE_DXF_SHEET).unwrap();
+    std::fs::write(&bad_file, SAMPLE_DXF_SHEET).unwrap();
+
+    let mut host = Host::new();
+    let allow_paths = vec![allowed.path("").to_path_buf()];
+    let denied_resp = host.call(Request {
+        id: "doc.import_drawing".into(),
+        params: json!({ "path": bad_file.display().to_string() }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths: allow_paths.clone(),
+    });
+    assert!(
+        !denied_resp.ok,
+        "doc.import_drawing outside allowed_paths must be denied by path-scoping policy"
+    );
+
+    let allowed_resp = host.call(Request {
+        id: "doc.import_drawing".into(),
+        params: json!({ "path": ok_file.display().to_string() }),
+        token: String::new(),
+        if_revision: None,
+        allow_paths,
+    });
+    assert!(
+        allowed_resp.ok,
+        "doc.import_drawing inside allowed_paths must succeed: {:?}",
+        allowed_resp.error
+    );
+}

@@ -29,6 +29,7 @@ pub mod mold;
 pub mod outline;
 pub mod part;
 pub mod placement;
+pub mod pmi;
 pub mod preview;
 pub mod routing;
 pub mod rules;
@@ -59,10 +60,11 @@ pub use cadio_model::commands::{
 };
 pub use cadio_model::commands::{SweepLaw, VertexEdgeSetbackParam};
 pub use cadio_model::{
-    AssemblyMate, Axis3D, CamProfile, CamSegment, EdgeSelector, FaceSelector,
-    FairingBoundaryConstraint, MateDofKind, MateError, MateKind, SolvedMateTree, SubdCage,
-    SubdError, SurfaceBoundarySide, SurfaceContinuityOrder, SurfaceKindFilter, TopologyAnchor,
-    WeldCallout, WeldKind, WeldStandard,
+    AssemblyMate, Axis3D, CamProfile, CamSegment, DatumFeature, DatumGeometryKind, DatumRefEntry,
+    EdgeSelector, FaceSelector, FairingBoundaryConstraint, MateDofKind, MateError, MateKind,
+    MaterialCondition, PmiAnchor, PmiModel, PmiStandard, SemanticFeatureControlFrame,
+    SemanticGdtKind, SolvedMateTree, SubdCage, SubdError, SurfaceBoundarySide,
+    SurfaceContinuityOrder, SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,
 };
 pub use cadio_model::{
     FittingSpec, HarnessSpec, MoldBlockSpec, MoldSplitSpec, PipeSpec, ShrinkageSpec, WireSpec,
@@ -97,6 +99,7 @@ pub use part::{
     SweepProfileInput, SweepSpineInput, TORUS, body_command,
 };
 pub use placement::Placement;
+pub use pmi::{Datum, Fcf, PmiDesignError, PmiTargetSpec};
 pub use preview::{
     PreviewBundle, PreviewError, PreviewFrame, PreviewInstance, PreviewMesh, PreviewParameter,
     PreviewPose, PreviewScene, placement_to_mat4,
@@ -147,6 +150,7 @@ pub mod prelude {
     pub use crate::outline::{Profile, ProfileImportError};
     pub use crate::part::{BodyRef, Part, PartBuilder, SweepCurveExt};
     pub use crate::placement::Placement;
+    pub use crate::pmi::{Datum, Fcf, PmiDesignError, PmiTargetSpec};
     pub use crate::routing::{PipeRoute, RoutingDesignError, RoutingFitting, WireHarness};
     pub use crate::rules::{Process, Rule};
     pub use crate::selector::{EdgeQuery, FaceQuery, edges, faces};
@@ -167,9 +171,10 @@ pub mod prelude {
     pub use cadio_exchange::ProfileImportReport;
     pub use cadio_model::commands::SweepCurve;
     pub use cadio_model::{
-        Axis3D, CamProfile, CamSegment, FairingBoundaryConstraint, MateKind, SubdCage, SubdError,
-        SurfaceBoundarySide, SurfaceContinuityOrder, TopologyAnchor, WeldCallout, WeldKind,
-        WeldStandard,
+        Axis3D, CamProfile, CamSegment, DatumFeature, DatumGeometryKind, DatumRefEntry,
+        FairingBoundaryConstraint, MateKind, MaterialCondition, PmiAnchor, PmiModel, PmiStandard,
+        SemanticFeatureControlFrame, SemanticGdtKind, SubdCage, SubdError, SurfaceBoundarySide,
+        SurfaceContinuityOrder, TopologyAnchor, WeldCallout, WeldKind, WeldStandard,
     };
     pub use cadio_model::{
         FittingSpec, HarnessSpec, MoldBlockSpec, MoldSplitSpec, PipeSpec, ShrinkageSpec, WireSpec,
@@ -261,6 +266,8 @@ pub(crate) fn definition_of_part(part: &Part) -> Option<String> {
                     | cadio_model::commands::SKETCH3D_ADD_ARC
                     | cadio_model::commands::SKETCH3D_ADD_SPLINE
                     | cadio_model::commands::SKETCH3D_CONSTRAIN
+                    | cadio_model::commands::ADD_DATUM_FEATURE
+                    | cadio_model::commands::ADD_FCF
                     | SET_CONSTRAINTS
                     | SET_HIDDEN
             )

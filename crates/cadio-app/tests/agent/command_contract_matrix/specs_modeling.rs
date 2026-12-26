@@ -1401,5 +1401,75 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             result_check: Some(|r| r["g0_pass"] == json!(true) && r["g1_pass"] == json!(true)),
             needs_allow_paths: false,
         },
+        ContractSpec {
+            id: "doc.add_datum_feature",
+            seed: ExtrudedBox,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "id": "datum_a",
+                    "label": "A",
+                    "body_id": c.body_id,
+                    "face_id": c.top_face_id,
+                    "datum_kind": "plane"
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "label": "9",
+                    "body_id": c.body_id,
+                    "face_id": c.top_face_id
+                })
+            },
+            expect_result_keys: &["id", "label", "anchor", "datum_kind"],
+            result_check: Some(|r| r["label"] == json!("A") && r["datum_kind"] == json!("plane")),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.add_fcf",
+            seed: ExtrudedBox,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "id": "fcf_flat",
+                    "standard": "iso1101",
+                    "characteristic": { "kind": "flatness" },
+                    "tolerance_mm": 0.05,
+                    "body_id": c.body_id,
+                    "face_id": c.top_face_id
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "characteristic": { "kind": "flatness" },
+                    "tolerance_mm": -0.05,
+                    "body_id": c.body_id,
+                    "face_id": c.top_face_id
+                })
+            },
+            expect_result_keys: &[
+                "id",
+                "standard",
+                "characteristic",
+                "diameter_zone",
+                "tolerance_mm",
+                "material_condition",
+                "target",
+            ],
+            result_check: Some(|r| {
+                r["id"] == json!("fcf_flat") && r["tolerance_mm"] == json!(0.05)
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "observe.pmi_validate",
+            seed: ExtrudedBox,
+            undo: ReadOnly,
+            valid_params: |c| json!({ "body_id": c.body_id }),
+            invalid_params: |_| json!({ "body_id": "missing_pmi_body" }),
+            expect_result_keys: &["valid", "datums", "frames", "violations"],
+            result_check: Some(|r| r["valid"] == json!(true)),
+            needs_allow_paths: false,
+        },
     ]
 }

@@ -29,8 +29,20 @@ pub(super) fn run(
     let path = resolve_export_path(ctx, params.path, "step")?;
     let write_part = |id: &str| {
         let (id, body) = export_body(ctx, Some(id))?;
-        cadio_exchange::write_step(Path::new(&path), &body, ctx.session.unit())
+        let pmi = ctx.session.pmi_model();
+        if pmi.is_empty() {
+            cadio_exchange::write_step(Path::new(&path), &body, ctx.session.unit())
+                .map_err(|e| CommandError::Refused(e.to_string()))?;
+        } else {
+            cadio_exchange::write_step_with_semantic_pmi(
+                Path::new(&path),
+                &body,
+                ctx.session.unit(),
+                cadio_model::Unit::Millimetre,
+                pmi,
+            )
             .map_err(|e| CommandError::Refused(e.to_string()))?;
+        }
         Ok(ExportStepResult::Part {
             path: path.clone(),
             id,

@@ -131,6 +131,9 @@ struct UsedImports {
     sketch3d: bool,
     mold: bool,
     routing: bool,
+    pmi_datum: bool,
+    pmi_fcf: bool,
+    pmi_standard: bool,
     axis3d: bool,
     profile: bool,
     weldment: bool,
@@ -369,6 +372,15 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         design_imports.push("Sketch3D");
         design_imports.push("Sketch3DRef");
     }
+    if imports.pmi_datum {
+        design_imports.push("Datum");
+    }
+    if imports.pmi_fcf {
+        design_imports.push("Fcf");
+    }
+    if imports.pmi_standard {
+        design_imports.push("PmiStandard");
+    }
     if imports.joint_kind {
         design_imports.push("JointKind");
     }
@@ -496,6 +508,7 @@ mod identity;
 mod mounts;
 mod outline;
 mod pattern;
+mod pmi;
 mod project;
 mod selectors;
 mod sketch3d;
@@ -603,6 +616,21 @@ fn emit_part_body(
             )
         } else if surfacing::is_surfacing_command(&record.command) {
             surfacing::emit_surfacing_feature(
+                w,
+                imports,
+                bindings,
+                part_name,
+                record_index,
+                record,
+                feature_id,
+                &entity_ids,
+            )
+            .map(|created| (created, Vec::new()))
+        } else if matches!(
+            record.command.as_str(),
+            cadio_model::commands::ADD_DATUM_FEATURE | cadio_model::commands::ADD_FCF
+        ) {
+            pmi::emit_pmi_feature(
                 w,
                 imports,
                 bindings,
