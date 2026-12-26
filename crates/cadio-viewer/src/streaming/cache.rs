@@ -200,6 +200,26 @@ impl DiskMeshCache {
         }
     }
 
+    /// Evict least-recently-used unpinned entries until `resident_bytes <= target_bytes`
+    /// (retaining on-disk `.cadm` files for fast deterministic reload).
+    pub fn shrink_resident_to(&mut self, target_bytes: usize) {
+        while self.stats.resident_bytes > target_bytes {
+            let victim = self
+                .lru_order
+                .keys()
+                .find(|(_, candidate)| {
+                    self.resident
+                        .get(candidate)
+                        .is_some_and(|entry| !entry.pinned)
+                })
+                .map(|(_, k)| k.clone());
+            let Some(victim_key) = victim else {
+                break;
+            };
+            self.remove_resident(&victim_key);
+        }
+    }
+
     /// Return a resident mesh if present; otherwise load from disk (verifying its SHA-256 checksum)
     /// or invoke `build_fn` deterministically and persist atomically to disk.
     pub fn get_or_load<F>(

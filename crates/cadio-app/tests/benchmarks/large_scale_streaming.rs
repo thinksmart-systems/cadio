@@ -199,11 +199,11 @@ fn large_scale_10k_assembly_streaming_bounds_ram_frustum_corrupt_recovery_and_bo
         );
     }
 
-    // 2. Initialize pure-safe-Rust out-of-core streaming cache with a tight LRU budget (256 KiB)
-    //    that holds several definitions at a time, forces active eviction across the 40 definitions,
-    //    and stays far below 25% of 10k eager expansion RAM!
+    // 2. Initialize pure-safe-Rust out-of-core streaming cache with a tight combined LRU budget
+    //    (512 KiB = 256 KiB cache + 256 KiB frame working set) that forces active eviction across
+    //    the 40 definitions and stays far below 25% of 10k eager expansion RAM!
     let cache_dir = TempStreamDir::new("bench");
-    let tight_budget_bytes = 256 * 1024;
+    let tight_budget_bytes = 512 * 1024;
     let mut streamer =
         StreamingSessionCache::new(&cache_dir.0, tight_budget_bytes).expect("init streaming cache");
 
@@ -234,7 +234,8 @@ fn large_scale_10k_assembly_streaming_bounds_ram_frustum_corrupt_recovery_and_bo
         .stream_frame(&session, &cam_near_corner, viewport, LodPolicy::default())
         .expect("stream frame A reload");
 
-    // 3. Assert strict resident RAM budget: `peak_resident_bytes <= 0.25 * eager_expansion_bytes`.
+    // 3. Assert strict combined resident RAM budget (cache + frame-owned bank):
+    //    `peak_total_retained_bytes <= tight_budget_bytes` AND `<= 0.25 * eager_expansion_bytes`.
     let eager_bytes = streamer.eager_expansion_bytes();
     assert!(
         eager_bytes > 10_000_000,
@@ -242,17 +243,19 @@ fn large_scale_10k_assembly_streaming_bounds_ram_frustum_corrupt_recovery_and_bo
     );
     let stats_after_pan = frame_a_reload.cache_stats;
     assert!(
-        stats_after_pan.peak_resident_bytes <= tight_budget_bytes,
-        "peak resident bytes {} exceeded configured LRU cap {}",
-        stats_after_pan.peak_resident_bytes,
+        frame_a_reload.peak_total_retained_bytes <= tight_budget_bytes,
+        "peak combined retained bytes {} (cache={} + frame={}) exceeded configured cap {}",
+        frame_a_reload.peak_total_retained_bytes,
+        stats_after_pan.resident_bytes,
+        frame_a_reload.frame_retained_bytes,
         tight_budget_bytes
     );
-    let ram_ratio = stats_after_pan.peak_resident_bytes as f64 / eager_bytes as f64;
+    let ram_ratio = frame_a_reload.peak_total_retained_bytes as f64 / eager_bytes as f64;
     assert!(
         ram_ratio <= 0.25,
-        "peak resident mesh RAM ratio {:.4}% exceeded 25.0% gate ({} / {} bytes)",
+        "peak combined mesh RAM ratio {:.4}% exceeded 25.0% gate ({} / {} bytes)",
         ram_ratio * 100.0,
-        stats_after_pan.peak_resident_bytes,
+        frame_a_reload.peak_total_retained_bytes,
         eager_bytes
     );
     assert!(
@@ -331,12 +334,13 @@ fn large_scale_10k_assembly_streaming_bounds_ram_frustum_corrupt_recovery_and_bo
     }
 
     // 6. Corrupt a cached `.cadm` file on disk and verify checksum detection + bit-identical recovery!
-    let probe_vis = frame_a
-        .visible_occurrences
+    let probe_inst = frame_a
+        .scene
+        .instances
         .first()
-        .expect("at least one visible occurrence in near frame");
-    let probe_def = probe_vis.definition_id.clone();
-    let probe_lod = probe_vis.lod;
+        .expect("at least one rendered instance in near frame");
+    let probe_def = probe_inst.definition_id.clone();
+    let probe_lod = probe_inst.lod;
     let reference_mesh = frame_a
         .scene
         .bank
@@ -390,13 +394,116 @@ fn large_scale_10k_assembly_streaming_bounds_ram_frustum_corrupt_recovery_and_bo
     let _: LodTier = probe_lod;
 
     eprintln!(
-        "10k streaming benchmark: build={build_ms:.1}ms, occs={TOTAL_OCCURRENCES}, defs={UNIQUE_DEFS}, eager={:.2} MiB, peak_resident={:.2} KiB ({:.3}% of eager <= 25%), near_visible={}/{TOTAL_OCCURRENCES}, evictions={}, disk_hits={}, corrupt_recoveries={}",
+        "10k streaming benchmark: build={build_ms:.1}ms, occs={TOTAL_OCCURRENCES}, defs={UNIQUE_DEFS}, eager={:.2} MiB, peak_total_retained={:.2} KiB ({:.3}% of eager <= 25%), near_visible={}/{TOTAL_OCCURRENCES}, evictions={}, disk_hits={}, corrupt_recoveries={}",
         eager_bytes as f64 / (1024.0 * 1024.0),
-        stats_after_pan.peak_resident_bytes as f64 / 1024.0,
+        frame_a_reload.peak_total_retained_bytes as f64 / 1024.0,
         ram_ratio * 100.0,
         frame_a.visible_occurrences.len(),
         stats_after_pan.eviction_count,
         stats_after_pan.cache_hit_disk_count,
         recovered_frame.cache_stats.corrupt_recovery_count,
+    );
+}
+
+#[test]
+fn streaming_cache_bounds_frame_bank_under_overflow_and_reacts_to_view_state_changes() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = cadio_app::session::UiSnapshot::default();
+    let doc = build_10k_assembly_document();
+    let mut session = program::replay(&registry, &doc).expect("replay 10k assembly");
+
+    let viewport = Viewport::new(1280.0, 720.0);
+    let mut cam_overview = CameraState::new(Vec3::new(1350.0, 1170.0, 100.0), 3600.0);
+    cam_overview.set_z_up(true);
+    cam_overview.set_orbit(0.75, 0.45);
+
+    // 1. Overflow budget check: force a tight 96 KiB total cap (48 KiB cache + 48 KiB frame bank)
+    //    across all 40 visible definitions (whose combined full meshes exceed 300 KiB!).
+    let overflow_dir = TempStreamDir::new("overflow");
+    let strict_cap = 96 * 1024;
+    let mut streamer = StreamingSessionCache::new(&overflow_dir.0, strict_cap)
+        .expect("init tight streaming cache");
+    let frame_all = streamer
+        .stream_frame(&session, &cam_overview, viewport, LodPolicy::default())
+        .expect("stream overflow frame");
+    assert!(
+        frame_all.total_retained_bytes <= strict_cap,
+        "combined cache + frame bank bytes {} must stay <= {strict_cap}",
+        frame_all.total_retained_bytes
+    );
+    assert!(
+        frame_all.peak_total_retained_bytes <= strict_cap,
+        "peak combined retained bytes {} must stay <= {strict_cap}",
+        frame_all.peak_total_retained_bytes
+    );
+    assert!(
+        frame_all.downgraded_definition_count + frame_all.proxy_definition_count > 0,
+        "tight overflow budget must downgrade or proxy excess visible definitions"
+    );
+    assert_eq!(frame_all.total_occurrences, TOTAL_OCCURRENCES);
+
+    // 2. ViewState invalidation check: `ui.isolate`, `ui.unisolate`, and selection changes MUST
+    //    immediately update streamed frames even though `session.revision()` does NOT advance!
+    let target_occ_id = frame_all
+        .visible_occurrences
+        .first()
+        .expect("at least one occurrence")
+        .entity_id
+        .as_str()
+        .to_owned();
+    let rev_before = session.revision();
+
+    registry
+        .call(
+            "ui.isolate",
+            json!({ "id": target_occ_id }),
+            &mut session,
+            &ui,
+        )
+        .expect("ui.isolate");
+    assert_eq!(
+        session.revision(),
+        rev_before,
+        "ui.isolate is view-only and does not bump revision"
+    );
+    let frame_iso = streamer
+        .stream_frame(&session, &cam_overview, viewport, LodPolicy::default())
+        .expect("stream isolated frame");
+    assert_eq!(
+        frame_iso.total_occurrences, 1,
+        "streaming BVH must immediately isolate to 1 occurrence without revision bump"
+    );
+    assert_eq!(frame_iso.visible_occurrences.len(), 1);
+    assert_eq!(
+        frame_iso.visible_occurrences[0].entity_id.as_str(),
+        target_occ_id
+    );
+
+    // Selection update without revision bump must immediately flip emphasis_flags!
+    let selected_flag =
+        cadio_viewer::instancing::emphasis_to_flags(cadio_viewer::Emphasis::Selected);
+    assert_ne!(frame_iso.scene.instances[0].emphasis_flags, selected_flag);
+    session.select_face(&target_occ_id, 0);
+    session.view_mut().selection_mut().click(false);
+    assert_eq!(session.revision(), rev_before);
+    let frame_sel = streamer
+        .stream_frame(&session, &cam_overview, viewport, LodPolicy::default())
+        .expect("stream selected frame");
+    assert_eq!(
+        frame_sel.scene.instances[0].emphasis_flags, selected_flag,
+        "selection change must immediately update InstanceRecord emphasis_flags"
+    );
+
+    // `ui.unisolate` without revision bump must restore all 10,000 occurrences immediately!
+    registry
+        .call("ui.unisolate", json!({}), &mut session, &ui)
+        .expect("ui.unisolate");
+    assert_eq!(session.revision(), rev_before);
+    let frame_restored = streamer
+        .stream_frame(&session, &cam_overview, viewport, LodPolicy::default())
+        .expect("stream restored frame");
+    assert_eq!(
+        frame_restored.total_occurrences, TOTAL_OCCURRENCES,
+        "ui.unisolate must immediately restore all 10,000 occurrences without revision bump"
     );
 }

@@ -321,3 +321,124 @@ fn cam_commands_persist_replay_verify_and_export_byte_identical_rs274_gcode() {
         .expect("redo toolpath");
     assert_eq!(session.cam_toolpaths().len(), count_before_undo);
 }
+
+#[test]
+fn inch_document_cam_normalizes_geometry_to_mm_for_generation_verification_and_g20_export() {
+    let reg = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+    session.set_units(cadio_model::Unit::Inch);
+
+    // 2.0 x 1.0 x 1.0 inch solid block (`below = 0.5, above = 0.5` -> physical 50.8 x 25.4 x 25.4 mm,
+    // top face at z = +0.5 in = +12.7 mm).
+    let b = reg
+        .call(
+            "doc.create_body",
+            json!({ "width": 2.0, "height": 1.0, "below": 0.5, "above": 0.5 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create inch block");
+    let body_id = b.result["id"].as_str().unwrap().to_owned();
+
+    let flat_tool = json!({
+        "tool_number": 1,
+        "kind": "flat_end_mill",
+        "diameter_mm": 10.0,
+        "flute_length_mm": 25.0,
+        "corner_radius_mm": 0.0,
+        "spindle_rpm": 10000.0,
+        "feed_mm_min": 600.0,
+        "plunge_mm_min": 200.0
+    });
+
+    // 1. Facing from 14.7 mm down to 12.7 mm (exact physical +0.5 in top face) succeeds with 0 gouges!
+    let tp = reg
+        .call(
+            "doc.generate_toolpath",
+            json!({
+                "body_id": body_id,
+                "name": "Inch Block Face",
+                "tool": flat_tool,
+                "operation": {
+                    "kind": "facing",
+                    "stock_z_top_mm": 14.7,
+                    "target_z_mm": 12.7,
+                    "stepover_mm": 6.0,
+                    "axial_depth_mm": 1.0
+                }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("inch document facing normalized to mm must succeed");
+    assert_eq!(tp.result["gouge_count"], json!(0));
+
+    // 2. Facing below +12.7 mm (e.g. target_z_mm = 10.0) must refuse with a real B-Rep gouge!
+    let gouge_err = reg
+        .call(
+            "doc.generate_toolpath",
+            json!({
+                "body_id": body_id,
+                "tool": flat_tool,
+                "operation": {
+                    "kind": "facing",
+                    "stock_z_top_mm": 13.0,
+                    "target_z_mm": 10.0,
+                    "stepover_mm": 6.0,
+                    "axial_depth_mm": 1.5
+                }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("inch document facing below 12.7 mm top face must refuse");
+    assert!(
+        gouge_err.to_string().contains("gouge"),
+        "expected gouge diagnostic on inch body, got: {gouge_err}"
+    );
+
+    // 3. Read-only `observe.cam_verify` re-normalizes inch body to mm identically and passes!
+    let verify = reg
+        .call("observe.cam_verify", json!({}), &mut session, &ui)
+        .expect("observe.cam_verify on inch body");
+    assert_eq!(verify.result["verified_count"], json!(1));
+    assert_eq!(verify.result["all_passed"], json!(true));
+
+    // 4. `doc.export_gcode` emits G20 inches with physical Z = 0.500 in and full +/-1.0 in X sweep!
+    let dir = TempGcodeDir::new("inch");
+    let out = dir.0.join("inch_part.nc");
+    let exp = reg
+        .call(
+            "doc.export_gcode",
+            json!({ "path": out.display().to_string(), "program_number": 20 }),
+            &mut session,
+            &ui,
+        )
+        .expect("export inch G20 gcode");
+    assert_eq!(exp.result["unit"], json!("in"));
+    let text = fs::read_to_string(&out).expect("read G20 gcode");
+    assert!(text.contains("G20\n"), "expected G20 inch mode:\n{text}");
+    assert!(
+        text.contains("Z0.500"),
+        "expected Z0.500 (12.7 mm / 25.4) in G20 output:\n{text}"
+    );
+    assert!(
+        text.contains("X1.") && text.contains("X-1."),
+        "expected physical +/-1.0+ inch X sweep in G20 output:\n{text}"
+    );
+
+    // 5. Save & replay preserves Unit::Inch and produces byte-identical G20 output.
+    let saved = program::save(&session);
+    let mut replayed = program::replay(&reg, &saved).expect("replay inch CAM doc");
+    let out_replayed = dir.0.join("inch_replayed.nc");
+    reg.call(
+        "doc.export_gcode",
+        json!({ "path": out_replayed.display().to_string(), "program_number": 20 }),
+        &mut replayed,
+        &ui,
+    )
+    .expect("export replayed inch gcode");
+    let text_replayed = fs::read_to_string(&out_replayed).expect("read replayed G20");
+    assert_eq!(text, text_replayed);
+}

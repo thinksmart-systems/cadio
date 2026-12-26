@@ -3,7 +3,7 @@
 //! (`observe.modal_estimate`).
 
 use cadio_exchange::gcode::{GcodeOptions, GcodeUnits, rs274_text};
-use cadio_kernel::cam::{CamRequest, generate_toolpath, verify_toolpath};
+use cadio_kernel::cam::{CamRequest, generate_toolpath, scale_body_uniform, verify_toolpath};
 use cadio_kernel::fea::{
     ModalMaterial, ModalRequest, default_modal_mesh_config, solve_modal_analysis,
 };
@@ -161,7 +161,8 @@ impl Session {
         let params_value = serde_json::to_value(params).map_err(|e| e.to_string())?;
         validate_record(GENERATE_TOOLPATH, &params_value)?;
 
-        let (body_id, placed_body) = self.resolve_single_solid_body(params.body_id.as_deref())?;
+        let (body_id, placed_body) =
+            self.resolve_single_solid_body_mm(params.body_id.as_deref())?;
         let preview_id = self
             .expected_id
             .clone()
@@ -276,7 +277,7 @@ impl Session {
 
         for tp in selected {
             let tol = params.gouge_tolerance_mm.unwrap_or(tp.gouge_tolerance_mm);
-            let (_, placed_body) = self.resolve_single_solid_body(Some(&tp.body_id))?;
+            let (_, placed_body) = self.resolve_single_solid_body_mm(Some(&tp.body_id))?;
             match verify_toolpath(placed_body.as_ref(), tp, tol) {
                 Ok(summary) => {
                     entries.push(CamVerifyEntry {
@@ -345,7 +346,8 @@ impl Session {
         &self,
         params: &ObserveModalEstimateParams,
     ) -> Result<ModalEstimateResult, String> {
-        let (body_id, placed_body) = self.resolve_single_solid_body(params.body_id.as_deref())?;
+        let (body_id, placed_body) =
+            self.resolve_single_solid_body_mm(params.body_id.as_deref())?;
         let mm_per_unit = self.unit().millimetres_per_unit();
         let scale = if mm_per_unit.is_finite() && mm_per_unit > 0.0 {
             mm_per_unit
@@ -435,6 +437,22 @@ impl Session {
     /// Read-only access to persisted CAM toolpaths keyed by feature ID.
     pub fn cam_toolpaths(&self) -> &std::collections::BTreeMap<String, Toolpath> {
         &self.document.cam_toolpaths
+    }
+
+    fn resolve_single_solid_body_mm(
+        &self,
+        body_id: Option<&str>,
+    ) -> Result<(String, std::borrow::Cow<'_, cadio_model::Body>), String> {
+        let (id, body) = self.resolve_single_solid_body(body_id)?;
+        let mm_per_unit = self.unit().millimetres_per_unit();
+        if mm_per_unit.is_finite() && mm_per_unit > 0.0 && (mm_per_unit - 1.0).abs() > 1e-12 {
+            Ok((
+                id,
+                std::borrow::Cow::Owned(scale_body_uniform(body.as_ref(), mm_per_unit)),
+            ))
+        } else {
+            Ok((id, body))
+        }
     }
 
     fn resolve_single_solid_body(

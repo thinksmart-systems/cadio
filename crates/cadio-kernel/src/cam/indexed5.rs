@@ -68,7 +68,8 @@ pub fn compute_indexed_rotary(
     } else if n.z >= 0.0 {
         (x.y.atan2(x.x), 0.0)
     } else {
-        ((-x.y).atan2(x.x), 0.0)
+        // For j_rad == PI, R_z(I) * R_x(PI) * R_z(0) has first column [cos I, sin I, 0]^T.
+        (x.y.atan2(x.x), 0.0)
     };
 
     let euler_deg = [

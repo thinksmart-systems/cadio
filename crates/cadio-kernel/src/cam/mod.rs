@@ -546,3 +546,308 @@ pub(crate) fn face_outward_normal(surface: &SurfaceDef, sense: Sense) -> Option<
         Sense::Reversed => n * -1.0,
     })
 }
+
+/// Uniformly scale all geometric coordinates, lengths, radii, face domains, and pcurves of `body`
+/// by positive `scale` (preserving every topological `EntityId`, face sense, and curve/surface type).
+///
+/// Used to normalize non-millimetre document bodies (`Unit::Inch`, `Unit::Centimetre`,
+/// `Unit::Metre`) into exact millimetre coordinates before CAM generation and re-verification.
+pub fn scale_body_uniform(body: &Body, scale: f64) -> Body {
+    if !scale.is_finite() || scale <= 0.0 || (scale - 1.0).abs() <= 1e-12 {
+        return body.clone();
+    }
+    let scale_pt = |p: Point3| Point3::new(p.x * scale, p.y * scale, p.z * scale);
+
+    let vertices = body
+        .vertices
+        .iter()
+        .map(|v| cadio_model::Vertex {
+            point: scale_pt(v.point),
+            ..v.clone()
+        })
+        .collect();
+
+    let surfaces: Vec<SurfaceDef> = body
+        .surfaces
+        .iter()
+        .map(|s| scale_surface_uniform(s, scale))
+        .collect();
+
+    let curves: Vec<CurveDef> = body
+        .curves
+        .iter()
+        .map(|c| scale_curve_uniform(c, scale))
+        .collect();
+
+    let shells = body
+        .shells
+        .iter()
+        .map(|shell| cadio_model::Shell {
+            boundary: shell.boundary,
+            faces: shell
+                .faces
+                .iter()
+                .map(|face| {
+                    let (su, sv) = body
+                        .surfaces
+                        .get(face.surface.0)
+                        .map_or((1.0, 1.0), |s| surface_param_scales(s, scale));
+                    let domain = face.domain.map(|d| cadio_model::Domain {
+                        u0: d.u0 * su,
+                        u1: d.u1 * su,
+                        v0: d.v0 * sv,
+                        v1: d.v1 * sv,
+                    });
+                    let loops = face
+                        .loops
+                        .iter()
+                        .map(|lp| Loop {
+                            coedges: lp
+                                .coedges
+                                .iter()
+                                .map(|co| cadio_model::Coedge {
+                                    edge: co.edge,
+                                    sense: co.sense,
+                                    pcurve: co.pcurve.as_ref().map(|pc| scale_pcurve(pc, su, sv)),
+                                })
+                                .collect(),
+                            split: lp.split,
+                            internal: lp.internal,
+                        })
+                        .collect();
+                    Face {
+                        id: face.id,
+                        surface: face.surface,
+                        sense: face.sense,
+                        loops,
+                        domain,
+                        tolerance: face.tolerance,
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+
+    let sweep = body.sweep.map(|sw| cadio_model::Sweep {
+        plane: cadio_model::Plane {
+            origin: scale_pt(sw.plane.origin),
+            ..sw.plane
+        },
+        below: sw.below * scale,
+        above: sw.above * scale,
+    });
+
+    Body {
+        id: body.id,
+        kind: body.kind,
+        tolerance: body.tolerance,
+        vertices,
+        surfaces,
+        curves,
+        edges: body.edges.clone(),
+        shells,
+        sweep,
+    }
+}
+
+fn surface_param_scales(surface: &SurfaceDef, scale: f64) -> (f64, f64) {
+    match surface {
+        SurfaceDef::Plane { .. } => (scale, scale),
+        SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. } | SurfaceDef::Extrusion { .. } => {
+            (1.0, scale)
+        }
+        SurfaceDef::Sphere { .. }
+        | SurfaceDef::Torus { .. }
+        | SurfaceDef::Revolution { .. }
+        | SurfaceDef::Nurbs(_) => (1.0, 1.0),
+        SurfaceDef::Offset { base, .. } => surface_param_scales(base, scale),
+    }
+}
+
+fn scale_curve_uniform(curve: &CurveDef, scale: f64) -> CurveDef {
+    let sp = |p: Point3| Point3::new(p.x * scale, p.y * scale, p.z * scale);
+    match curve {
+        CurveDef::Line {
+            origin,
+            direction,
+            length,
+        } => CurveDef::Line {
+            origin: sp(*origin),
+            direction: *direction,
+            length: *length * scale,
+        },
+        CurveDef::Circle {
+            centre,
+            normal,
+            radius,
+            start,
+            span,
+        } => CurveDef::Circle {
+            centre: sp(*centre),
+            normal: *normal,
+            radius: *radius * scale,
+            start: *start,
+            span: *span,
+        },
+        CurveDef::Ellipse {
+            centre,
+            normal,
+            x_axis,
+            major,
+            minor,
+            start,
+            span,
+        } => CurveDef::Ellipse {
+            centre: sp(*centre),
+            normal: *normal,
+            x_axis: *x_axis,
+            major: *major * scale,
+            minor: *minor * scale,
+            start: *start,
+            span: *span,
+        },
+        CurveDef::CylinderSeam {
+            first_origin,
+            first_axis,
+            second_origin,
+            second_axis,
+            radius,
+            branch,
+            start,
+            span,
+        } => CurveDef::CylinderSeam {
+            first_origin: sp(*first_origin),
+            first_axis: *first_axis,
+            second_origin: sp(*second_origin),
+            second_axis: *second_axis,
+            radius: *radius * scale,
+            branch: *branch,
+            start: *start,
+            span: *span,
+        },
+        CurveDef::Nurbs(c) => CurveDef::Nurbs(cadio_model::NurbsCurve {
+            control: c.control.iter().map(|&p| sp(p)).collect(),
+            ..c.clone()
+        }),
+    }
+}
+
+fn scale_surface_uniform(surface: &SurfaceDef, scale: f64) -> SurfaceDef {
+    let sp = |p: Point3| Point3::new(p.x * scale, p.y * scale, p.z * scale);
+    match surface {
+        SurfaceDef::Plane { origin, normal } => SurfaceDef::Plane {
+            origin: sp(*origin),
+            normal: *normal,
+        },
+        SurfaceDef::Cylinder {
+            origin,
+            axis,
+            radius,
+        } => SurfaceDef::Cylinder {
+            origin: sp(*origin),
+            axis: *axis,
+            radius: *radius * scale,
+        },
+        SurfaceDef::Cone { apex, axis, slope } => SurfaceDef::Cone {
+            apex: sp(*apex),
+            axis: *axis,
+            slope: *slope,
+        },
+        SurfaceDef::Sphere { centre, radius } => SurfaceDef::Sphere {
+            centre: sp(*centre),
+            radius: *radius * scale,
+        },
+        SurfaceDef::Torus {
+            centre,
+            axis,
+            major_radius,
+            minor_radius,
+        } => SurfaceDef::Torus {
+            centre: sp(*centre),
+            axis: *axis,
+            major_radius: *major_radius * scale,
+            minor_radius: *minor_radius * scale,
+        },
+        SurfaceDef::Extrusion {
+            generator,
+            direction,
+        } => SurfaceDef::Extrusion {
+            generator: Box::new(scale_curve_uniform(generator, scale)),
+            direction: *direction,
+        },
+        SurfaceDef::Revolution {
+            axis_origin,
+            axis_dir,
+            generator,
+        } => SurfaceDef::Revolution {
+            axis_origin: sp(*axis_origin),
+            axis_dir: *axis_dir,
+            generator: Box::new(scale_curve_uniform(generator, scale)),
+        },
+        SurfaceDef::Nurbs(n) => SurfaceDef::Nurbs(Box::new(cadio_model::NurbsSurface {
+            control: n
+                .control
+                .iter()
+                .map(|row| row.iter().map(|&p| sp(p)).collect())
+                .collect(),
+            ..(**n).clone()
+        })),
+        SurfaceDef::Offset { base, distance } => SurfaceDef::Offset {
+            base: Box::new(scale_surface_uniform(base, scale)),
+            distance: *distance * scale,
+        },
+    }
+}
+
+fn scale_pcurve(pc: &cadio_model::PCurve, su: f64, sv: f64) -> cadio_model::PCurve {
+    let sp2 = |p: cadio_model::Point2| cadio_model::Point2::new(p.x * su, p.y * sv);
+    match pc {
+        cadio_model::PCurve::Line2 { from, to } => cadio_model::PCurve::Line2 {
+            from: sp2(*from),
+            to: sp2(*to),
+        },
+        cadio_model::PCurve::Circle2 {
+            centre,
+            radius,
+            start,
+            span,
+        } => {
+            if (su - sv).abs() <= 1e-12 {
+                cadio_model::PCurve::Circle2 {
+                    centre: sp2(*centre),
+                    radius: *radius * su,
+                    start: *start,
+                    span: *span,
+                }
+            } else {
+                cadio_model::PCurve::Ellipse2 {
+                    centre: sp2(*centre),
+                    x_axis: cadio_model::Vector2::new(1.0, 0.0),
+                    major: *radius * su,
+                    minor: *radius * sv,
+                    start: *start,
+                    span: *span,
+                }
+            }
+        }
+        cadio_model::PCurve::Ellipse2 {
+            centre,
+            x_axis,
+            major,
+            minor,
+            start,
+            span,
+        } => cadio_model::PCurve::Ellipse2 {
+            centre: sp2(*centre),
+            x_axis: *x_axis,
+            major: *major * su,
+            minor: *minor * sv,
+            start: *start,
+            span: *span,
+        },
+        cadio_model::PCurve::Nurbs2(c) => cadio_model::PCurve::Nurbs2(cadio_model::NurbsCurve2 {
+            control: c.control.iter().map(|&p| sp2(p)).collect(),
+            ..c.clone()
+        }),
+    }
+}

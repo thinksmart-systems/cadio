@@ -430,3 +430,132 @@ fn oversized_tools_and_gouging_paths_refuse_explicitly() {
     let verify_err = verify_toolpath(&block, &valid_tp, 0.005).expect_err("must detect gouge");
     assert!(matches!(verify_err, CamError::GougeDetected { .. }));
 }
+
+#[test]
+fn ball_end_wide_face_generates_required_passes_and_refuses_above_safety_cap() {
+    // 1. Wide 1,000 mm planar face (`1,000 x 20 x 10 mm`, where plane `v`-axis is `-X` = 1,000 mm
+    //    stepover span) with R=4 mm ball end and 0.02 mm target scallop requires ~1,304 passes
+    //    (well above the old 240 clamp!): must NOT silently widen!
+    let wide = make_box_z_0_to(1_000.0, 20.0, 10.0);
+    let top_face = find_planar_face_by_normal_and_z(&wide, 1.0, 10.0);
+    let ball8 = ToolSpec::ball_end_mill(2, 8.0, 25.0, 16_000.0, 1_200.0, 300.0);
+    let tp = generate_toolpath(
+        &wide,
+        &CamRequest {
+            id: "wide_ball".to_owned(),
+            name: "Wide Face Finish".to_owned(),
+            body_id: "b_wide".to_owned(),
+            tool: ball8.clone(),
+            operation: CamOperation::BallEnd3Axis {
+                target_face_ids: vec![top_face.value()],
+                target_scallop_mm: 0.02,
+                step_along_mm: 5.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("1000mm wide face within safety cap must generate all required passes");
+    assert_eq!(tp.verification.gouge_count, 0);
+    assert!(
+        tp.verification.cutting_move_count > 1_000,
+        "1,000 mm wide face must generate > 1,000 passes/cuts, got {}",
+        tp.verification.cutting_move_count
+    );
+    let measured = tp
+        .verification
+        .max_measured_scallop_mm
+        .expect("measured scallop");
+    assert!(
+        measured > 0.01 && measured <= 0.02,
+        "1,000 mm wide face must measure true non-zero scallop in (0.01, 0.02], got {measured:.6}"
+    );
+
+    // 2. Extreme ultra-fine scallop (`1e-4 mm` -> ~18,430 passes > MAX_BALL_END_PASSES=4096)
+    //    must explicitly refuse instead of silently clamping/widening!
+    let refuse = generate_toolpath(
+        &wide,
+        &CamRequest {
+            id: "too_many_passes".to_owned(),
+            name: "Excessive Passes".to_owned(),
+            body_id: "b_wide".to_owned(),
+            tool: ball8,
+            operation: CamOperation::BallEnd3Axis {
+                target_face_ids: vec![top_face.value()],
+                target_scallop_mm: 1e-4,
+                step_along_mm: 5.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect_err("finishing job exceeding pass cap must refuse explicitly");
+    assert!(
+        matches!(refuse, CamError::InvalidParameters { .. }),
+        "expected InvalidParameters refusal above pass cap, got {refuse:?}"
+    );
+}
+
+#[test]
+fn indexed_5axis_upside_down_180_deg_plane_maps_axes_accurately() {
+    // Regression for `n = (0, 0, -1), x = (0, 1, 0)` (j = 180 deg):
+    // local basis `(x, y, n) = ((0,1,0), (1,0,0), (0,0,-1))` must map onto world `(+X, +Y, +Z)`.
+    let plane = Plane::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(0.0, 0.0, -1.0),
+        Vector3::new(0.0, 1.0, 0.0),
+    );
+    let (_, [i_deg, j_deg, k_deg]) =
+        cadio_kernel::cam::compute_indexed_rotary(plane, RotaryConvention::Ab);
+    assert!(
+        (i_deg - 90.0).abs() < 1e-9,
+        "expected I=+90 deg, got {i_deg}"
+    );
+    assert!(
+        (j_deg - 180.0).abs() < 1e-9,
+        "expected J=180 deg, got {j_deg}"
+    );
+    assert!(k_deg.abs() < 1e-9, "expected K=0 deg, got {k_deg}");
+
+    // Place a box whose +Y side is at y = +30 and -Z bottom is at z = -10; after transforming to
+    // the upside-down work plane `(x = +Y, y = +X, n = -Z)`, the box's +Y end must land at +X = +30
+    // and its -Z bottom must land at +Z = +10!
+    let raw = extrude(
+        &Profile::rectangle(10.0, 60.0),
+        Limit::offset(10.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("asymmetric box")
+    .translated([0.0, 10.0, 0.0]);
+    // In world coords: x in [-5, 5], y in [-20, 40], z in [-10, 5].
+    let local = cadio_kernel::cam::transform_body_to_work_plane(&raw, plane);
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut min_z = f64::INFINITY;
+    let mut max_z = f64::NEG_INFINITY;
+    for v in &local.vertices {
+        min_x = min_x.min(v.point.x);
+        max_x = max_x.max(v.point.x);
+        min_y = min_y.min(v.point.y);
+        max_y = max_y.max(v.point.y);
+        min_z = min_z.min(v.point.z);
+        max_z = max_z.max(v.point.z);
+    }
+    assert!(
+        (min_x - (-20.0)).abs() < 1e-6 && (max_x - 40.0).abs() < 1e-6,
+        "local X = [{min_x}, {max_x}]"
+    );
+    assert!(
+        (min_y - (-5.0)).abs() < 1e-6 && (max_y - 5.0).abs() < 1e-6,
+        "local Y = [{min_y}, {max_y}]"
+    );
+    assert!(
+        (min_z - (-5.0)).abs() < 1e-6 && (max_z - 10.0).abs() < 1e-6,
+        "local Z = [{min_z}, {max_z}]"
+    );
+}

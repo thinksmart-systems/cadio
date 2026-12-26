@@ -14,6 +14,12 @@ use crate::surface_eval::SurfaceEval;
 
 use super::{CamError, body_aabb, face_surface, find_face, sample_loop_3d};
 
+/// Maximum permitted cross-feed passes per face in `generate_ball_end_3axis` before refusing.
+pub const MAX_BALL_END_PASSES: usize = 4_096;
+
+/// Maximum permitted along-pass stations per pass in `generate_ball_end_3axis` before refusing.
+pub const MAX_BALL_END_ALONG: usize = 2_048;
+
 /// Analytical and directly measured scallop telemetry from `generate_ball_end_3axis`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BallEndScallopMetrics {
@@ -83,7 +89,8 @@ pub fn measure_scallop_height_mm(
         (Some(a), Some(b)) => a.min(b).max(0.0),
         (Some(a), None) => a.max(0.0),
         (None, Some(b)) => b.max(0.0),
-        (None, None) => 0.0,
+        // Neither ball sphere covers the midpoint ray -> uncut ridge between passes!
+        (None, None) => ball_radius_mm,
     }
 }
 
@@ -282,8 +289,26 @@ fn finish_single_face(
         step_along_mm
     };
 
-    let n_passes = ((step_len / stepover).ceil() as usize).clamp(2, 240);
-    let n_along = ((along_len / effective_along).ceil() as usize).clamp(4, 256);
+    let required_passes = (step_len / stepover).ceil() as usize;
+    if required_passes > MAX_BALL_END_PASSES {
+        return Err(CamError::InvalidParameters {
+            reason: format!(
+                "ball_end_3axis requires {required_passes} passes (exceeds safety cap {MAX_BALL_END_PASSES}) \
+                 for stepover {stepover:.4} mm over {step_len:.2} mm span; subdivide the face or relax target_scallop_mm"
+            ),
+        });
+    }
+    let required_along = (along_len / effective_along).ceil() as usize;
+    if required_along > MAX_BALL_END_ALONG {
+        return Err(CamError::InvalidParameters {
+            reason: format!(
+                "ball_end_3axis requires {required_along} along-pass stations (exceeds safety cap {MAX_BALL_END_ALONG}) \
+                 for step {effective_along:.4} mm over {along_len:.2} mm span; subdivide the face or increase step_along_mm"
+            ),
+        });
+    }
+    let n_passes = required_passes.max(2);
+    let n_along = required_along.max(4);
 
     // Sample CL passes and ball centers along exact B-Rep surface; split on inaccessible gaps.
     // On curved surfaces require `n.z > 0.2` so vertical walls are not grazed by the shank.
@@ -293,7 +318,8 @@ fn finish_single_face(
         0.2
     };
 
-    let mut pass_centers: Vec<Vec<(f64, f64, Point3, Point3)>> = Vec::with_capacity(n_passes + 1);
+    type PassSample = (usize, f64, f64, Point3, Point3);
+    let mut pass_segments: Vec<(usize, Vec<PassSample>)> = Vec::with_capacity(n_passes + 1);
     for ip in 0..=n_passes {
         let tp = ip as f64 / n_passes as f64;
         let mut current_seg = Vec::with_capacity(n_along + 1);
@@ -314,17 +340,17 @@ fn finish_single_face(
             if inside_uv && let Some(n) = valid_n {
                 let ball_center = s.point + n * r;
                 let cl = Point3::new(ball_center.x, ball_center.y, ball_center.z - r);
-                current_seg.push((u, v, ball_center, cl));
+                current_seg.push((ia, u, v, ball_center, cl));
             } else if !current_seg.is_empty() {
-                pass_centers.push(std::mem::take(&mut current_seg));
+                pass_segments.push((ip, std::mem::take(&mut current_seg)));
             }
         }
         if !current_seg.is_empty() {
-            pass_centers.push(current_seg);
+            pass_segments.push((ip, current_seg));
         }
     }
 
-    if pass_centers.is_empty() {
+    if pass_segments.is_empty() {
         return Err(CamError::InaccessibleFeature {
             operation: "ball_end_3axis".to_owned(),
             face_id: Some(face.face_id()),
@@ -332,40 +358,61 @@ fn finish_single_face(
         });
     }
 
-    // Directly measure exact scallop height between every pair of adjacent passes on the B-Rep surface!
+    // Directly measure exact scallop height between every pair of consecutive passes (`ip` & `ip + 1`)
+    // on the B-Rep surface without silently skipping wide pass gaps!
     let mut max_measured = 0.0_f64;
-    for pair in pass_centers.windows(2) {
-        let row_a = &pair[0];
-        let row_b = &pair[1];
-        // Skip non-adjacent disconnected passes separated by more than 1.5x stepover.
-        if row_a[0].2.distance(row_b[0].2) > stepover * 2.0 {
-            continue;
-        }
-        let count = row_a.len().min(row_b.len());
-        for i in 0..count {
-            let (ua, va, ca, _) = row_a[i];
-            let (ub, vb, cb, _) = row_b[i];
-            let u_mid = 0.5 * (ua + ub);
-            let v_mid = 0.5 * (va + vb);
-            let mid_s = surface.eval(u_mid, v_mid);
-            if let Some(mid_n) = (mid_s.normal * sense_sign).normalized() {
-                let h = measure_scallop_height_mm(mid_s.point, mid_n, ca, cb, r);
-                if h > max_measured {
-                    max_measured = h;
+    for idx in 0..pass_segments.len() {
+        let (ip_a, row_a) = &pass_segments[idx];
+        for (ip_b, row_b) in &pass_segments[idx + 1..] {
+            if *ip_b > ip_a + 1 {
+                break;
+            }
+            if *ip_b != ip_a + 1 {
+                continue;
+            }
+            let mut ia_pos = 0usize;
+            let mut ib_pos = 0usize;
+            while ia_pos < row_a.len() && ib_pos < row_b.len() {
+                let (ka, ua, va, ca, _) = row_a[ia_pos];
+                let (kb, ub, vb, cb, _) = row_b[ib_pos];
+                if ka == kb {
+                    let u_mid = 0.5 * (ua + ub);
+                    let v_mid = 0.5 * (va + vb);
+                    let mid_s = surface.eval(u_mid, v_mid);
+                    if let Some(mid_n) = (mid_s.normal * sense_sign).normalized() {
+                        let h = measure_scallop_height_mm(mid_s.point, mid_n, ca, cb, r);
+                        if h > max_measured {
+                            max_measured = h;
+                        }
+                    }
+                    ia_pos += 1;
+                    ib_pos += 1;
+                } else if ka < kb {
+                    ia_pos += 1;
+                } else {
+                    ib_pos += 1;
                 }
             }
         }
+    }
+
+    if max_measured > target_scallop_mm + 1e-6 {
+        return Err(CamError::InvalidParameters {
+            reason: format!(
+                "measured scallop height ({max_measured:.6} mm) exceeded target_scallop_mm ({target_scallop_mm:.6} mm)"
+            ),
+        });
     }
 
     // Emit zig-zag CL moves with safe retract when jumping across disconnected segments.
     let mut moves = Vec::new();
     let mut forward = true;
     let mut prev_end: Option<Point3> = None;
-    for row in &pass_centers {
+    for (_, row) in &pass_segments {
         let ordered: Vec<Point3> = if forward {
-            row.iter().map(|(_, _, _, cl)| *cl).collect()
+            row.iter().map(|(_, _, _, _, cl)| *cl).collect()
         } else {
-            row.iter().rev().map(|(_, _, _, cl)| *cl).collect()
+            row.iter().rev().map(|(_, _, _, _, cl)| *cl).collect()
         };
         let first = ordered[0];
         let needs_retract = match prev_end {
