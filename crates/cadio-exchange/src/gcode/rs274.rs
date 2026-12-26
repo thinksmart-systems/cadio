@@ -401,6 +401,7 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
     let _ = writeln!(out, "(CADIO RS-274 G-CODE)");
     let _ = writeln!(out, "{}", options.units.modal_code());
     let _ = writeln!(out, "G90 G17 G40 G49 G80");
+    let _ = writeln!(out, "G98");
 
     for tp in toolpaths {
         let safe_label = sanitize_comment(&tp.name);
@@ -474,7 +475,7 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                     if let Some(peck) = peck_depth_mm {
                         let _ = writeln!(
                             out,
-                            "G83 X{} Y{} Z{} R{} Q{} F{}",
+                            "G98 G83 X{} Y{} Z{} R{} Q{} F{}",
                             fmt_coord(xy[0] * scale, decimals),
                             fmt_coord(xy[1] * scale, decimals),
                             fmt_coord(*z_bottom * scale, decimals),
@@ -485,7 +486,7 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                     } else {
                         let _ = writeln!(
                             out,
-                            "G81 X{} Y{} Z{} R{} F{}",
+                            "G98 G81 X{} Y{} Z{} R{} F{}",
                             fmt_coord(xy[0] * scale, decimals),
                             fmt_coord(xy[1] * scale, decimals),
                             fmt_coord(*z_bottom * scale, decimals),

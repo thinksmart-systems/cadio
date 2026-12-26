@@ -163,14 +163,15 @@ fn rs274_writer_emits_byte_identical_pure_ascii_covering_all_modal_and_rotary_bl
     assert_eq!(lines.get(1), Some(&"O0001"));
     assert!(text1.contains("G21\n"));
     assert!(text1.contains("G90 G17 G40 G49 G80\n"));
+    assert!(text1.contains("G98\n"));
     assert!(text1.contains("T1 M06\n"));
     assert!(text1.contains("S12000 M03\n"));
     assert!(text1.contains("G00 X0.000 Y0.000 Z25.000\n"));
     assert!(text1.contains("G01 "));
     assert!(text1.contains("G02 "));
     assert!(text1.contains("G03 "));
-    assert!(text1.contains("G81 "));
-    assert!(text1.contains("G83 "));
+    assert!(text1.contains("G98 G81 "));
+    assert!(text1.contains("G98 G83 "));
     assert!(text1.contains("G80\n"));
     assert!(text1.contains("G00 A30.000 B0.000\n"));
     assert!(text1.contains("G68.2 X0.000 Y0.000 Z10.000 I0.000 J30.000 K0.000\n"));

@@ -979,3 +979,139 @@ fn contour_25d_explicit_edge_ids_orients_reversed_top_loop_and_refuses_disconnec
         "expected InvalidParameters for open edge chain, got {open_err:?}"
     );
 }
+
+#[test]
+fn drill_cycle_two_holes_separated_by_tall_boss_verifies_g98_inter_hole_clearance() {
+    use cadio_kernel::cam::{CamError, verify_toolpath};
+
+    let tol = Tolerance::default();
+    // 60 x 30 x 20 mm base (`z in [0, 20]`) with a 10 x 30 x 10 mm central boss (`z in [20, 30]`)
+    // separating two R = 3.0 mm through-holes at (-20, 0) and (+20, 0).
+    let base = extrude_on(
+        &Profile::rectangle(60.0, 30.0),
+        Plane::new(
+            Point3::new(0.0, 0.0, 10.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        tol,
+    )
+    .expect("base plate");
+    let boss = extrude_on(
+        &Profile::rectangle(10.0, 20.0),
+        Plane::new(
+            Point3::new(0.0, 0.0, 24.5),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(5.5),
+        Limit::offset(5.5),
+        tol,
+    )
+    .expect("central 30 mm tall boss");
+    let bossed =
+        cadio_kernel::solid_boolean::combine_bodies(&base, &boss, BooleanOperation::Union, tol)
+            .expect("union central boss");
+
+    let plug_l = extrude_on(
+        &Profile::circle(3.0),
+        Plane::new(
+            Point3::new(-20.0, 0.0, 10.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(12.0),
+        Limit::offset(12.0),
+        tol,
+    )
+    .expect("left hole plug");
+    let plug_r = extrude_on(
+        &Profile::circle(3.0),
+        Plane::new(
+            Point3::new(20.0, 0.0, 10.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(12.0),
+        Limit::offset(12.0),
+        tol,
+    )
+    .expect("right hole plug");
+    let one_hole = cadio_kernel::solid_boolean::combine_bodies(
+        &bossed,
+        &plug_l,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut left hole");
+    let two_holes = cadio_kernel::solid_boolean::combine_bodies(
+        &one_hole,
+        &plug_r,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut right hole");
+
+    let hole_ids: Vec<u64> = two_holes
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .filter(|f| {
+            f.sense == Sense::Reversed
+                && matches!(
+                    two_holes.surfaces.get(f.surface.0),
+                    Some(SurfaceDef::Cylinder { .. })
+                )
+        })
+        .map(|f| f.face_id().value())
+        .collect();
+    assert_eq!(hole_ids.len(), 2, "expected 2 concave bore faces");
+
+    let drill5 = ToolSpec::drill(3, 5.0, 30.0, 3_500.0, 200.0);
+
+    // `retract_z_mm = 21.0` sits below the 30 mm central boss, while `safe_z_mm = 5.0` puts the
+    // initial G98 clearance Z at `35.0 mm` (above the boss): generation & verification must pass!
+    let tp = generate_toolpath(
+        &two_holes,
+        &CamRequest {
+            id: "drill_boss".to_owned(),
+            name: "Two Holes Over Boss".to_owned(),
+            body_id: "b_boss".to_owned(),
+            tool: drill5,
+            operation: CamOperation::DrillCycle {
+                hole_face_ids: hole_ids,
+                peck_depth_mm: Some(5.0),
+                retract_z_mm: 21.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 5.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("two-hole DrillCycle over 30 mm central boss must succeed under G98");
+    assert_eq!(tp.verification.gouge_count, 0);
+    if let ToolpathMove::Rapid { to } = tp.moves[0] {
+        assert!(
+            to[2] >= 34.99,
+            "initial G98 clearance Z must clear 30 mm boss (got {:.3})",
+            to[2]
+        );
+    } else {
+        panic!("expected initial safe-Z rapid before DrillCycle");
+    }
+
+    // Tamper the initial clearance Z down to `21.0 mm` (simulating a low R-plane/G99 inter-hole
+    // traverse between (-20, 0) and (+20, 0)): `verify_toolpath` MUST catch the boss collision!
+    let mut low_traverse = tp.clone();
+    if let ToolpathMove::Rapid { to } = &mut low_traverse.moves[0] {
+        to[2] = 21.0;
+    }
+    let err = verify_toolpath(&two_holes, &low_traverse, 0.005)
+        .expect_err("inter-hole drill traverse at Z=21 mm through 30 mm central boss must refuse");
+    assert!(
+        matches!(err, CamError::GougeDetected { .. }),
+        "expected GougeDetected for inter-hole boss collision, got {err:?}"
+    );
+}

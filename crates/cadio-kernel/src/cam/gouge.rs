@@ -392,6 +392,36 @@ impl BRepGougeChecker {
                     r_plane,
                     ..
                 } => {
+                    // Under ISO 6983 `G98`, canned drill cycles traverse in XY at the active
+                    // initial Z level (`prev.z`, or `r_plane` if higher / no prior position),
+                    // rapid down to `r_plane`, drill to `z_bottom`, and retract back to `retract_z`.
+                    let retract_z = prev.map_or(*r_plane, |p| p[2].max(*r_plane));
+                    if let Some(p) = prev {
+                        if (p[0] - xy[0]).hypot(p[1] - xy[1]) > 1e-9 {
+                            self.check_linear_segment(
+                                operation,
+                                move_idx,
+                                tool,
+                                p,
+                                [xy[0], xy[1], p[2]],
+                                gouge_tolerance_mm,
+                                &mut max_gouge,
+                                &mut sample_count,
+                            )?;
+                        }
+                        if p[2] > *r_plane + 1e-9 {
+                            self.check_linear_segment(
+                                operation,
+                                move_idx,
+                                tool,
+                                [xy[0], xy[1], p[2]],
+                                [xy[0], xy[1], *r_plane],
+                                gouge_tolerance_mm,
+                                &mut max_gouge,
+                                &mut sample_count,
+                            )?;
+                        }
+                    }
                     sample_count += 1;
                     if let Some((face_id, pen)) =
                         self.check_drill_cycle(tool, *xy, *z_bottom, *r_plane, gouge_tolerance_mm)
@@ -408,7 +438,7 @@ impl BRepGougeChecker {
                             });
                         }
                     }
-                    prev = Some([xy[0], xy[1], *r_plane]);
+                    prev = Some([xy[0], xy[1], retract_z]);
                 }
             }
         }
