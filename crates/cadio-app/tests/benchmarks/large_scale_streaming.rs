@@ -375,18 +375,37 @@ fn large_scale_10k_assembly_streaming_bounds_ram_frustum_corrupt_recovery_and_bo
         "regenerated mesh after corrupt cache recovery must be bit-identical"
     );
 
-    // 7. Verify GPU streaming LOD draw report (and upload when headless GPU adapter is present).
-    let summary = summarize_streamed_frame(&frame_a);
+    // 7. Verify dense frame-local `occurrence_id`s after frustum culling (crucial for far-corner
+    //    frame B where thousands of earlier BVH occurrences were culled!) and GPU upload parity.
+    assert!(
+        frame_b.visible_occurrences[0].occurrence_index > 0,
+        "far-corner frame must cull earlier BVH occurrences to exercise sparse-to-dense remapping"
+    );
+    for (idx, inst) in frame_b.scene.instances.iter().enumerate() {
+        assert_eq!(
+            inst.occurrence_id, idx as u32,
+            "streamed instance {idx} must carry dense frame-local occurrence_id"
+        );
+    }
+    let summary = summarize_streamed_frame(&frame_b);
     assert_eq!(summary.total_occurrences, TOTAL_OCCURRENCES);
     assert_eq!(
         summary.visible_occurrences,
-        frame_a.visible_occurrences.len()
+        frame_b.visible_occurrences.len()
     );
     assert!(summary.culled_occurrences > 0);
     if let Some(renderer) = Renderer::new(320, 240) {
-        let (_gpu_mesh, gpu_report) = upload_streamed_frame(&renderer, &frame_a, &cam_near_corner);
+        let (gpu_mesh, gpu_report) = upload_streamed_frame(&renderer, &frame_b, &cam_far_corner);
         assert!(gpu_report.gpu_shared_face_vertex_bytes.is_some());
         assert!(gpu_report.gpu_instance_buffer_bytes.is_some());
+        assert_eq!(gpu_mesh.entity_count(), frame_b.scene.instances.len());
+        for (idx, inst) in frame_b.scene.instances.iter().enumerate() {
+            assert_eq!(
+                gpu_mesh.entity_id(idx as u32),
+                Some(&inst.entity_id),
+                "GPU picking entity_id slot {idx} must match streamed instance entity_id after culling"
+            );
+        }
     }
 
     // Confirm `LodTier` and `DefinitionId` usage stays strictly clean.

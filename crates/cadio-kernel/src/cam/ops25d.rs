@@ -142,21 +142,24 @@ pub(crate) fn generate_pocket_25d(
     })?;
 
     // Build concentric inward offset rings from outer clearing contour until pocket collapses.
+    // When `stepover_mm > cutter_radius`, stepping by full `stepover_mm` can collapse past an
+    // uncut central island; step inward with `residual_step <= 0.75 * radius` after primary
+    // collapse so zero central stock remains untouched!
     let mut rings = vec![first_ring];
-    let mut extra_offset = stepover_mm;
+    let mut last_offset = inset_margin;
     let mut collapsed = false;
-    for _ in 1..MAX_POCKET_RINGS {
-        let Some(inner) =
-            offset_convex_or_simple_polygon_2d(&poly2, -(inset_margin + extra_offset))
-        else {
+    while rings.len() < MAX_POCKET_RINGS {
+        let next_offset = last_offset + stepover_mm;
+        if let Some(inner) = offset_convex_or_simple_polygon_2d(&poly2, -next_offset) {
+            rings.push(inner);
+            last_offset = next_offset;
+        } else {
             collapsed = true;
             break;
-        };
-        rings.push(inner);
-        extra_offset += stepover_mm;
+        }
     }
     if !collapsed
-        && offset_convex_or_simple_polygon_2d(&poly2, -(inset_margin + extra_offset)).is_some()
+        && offset_convex_or_simple_polygon_2d(&poly2, -(last_offset + stepover_mm)).is_some()
     {
         return Err(CamError::InvalidParameters {
             reason: format!(
@@ -164,6 +167,31 @@ pub(crate) fn generate_pocket_25d(
                  increase stepover_mm or use a larger cutter"
             ),
         });
+    }
+
+    let residual_step = (tool.radius_mm() * 0.75).max(1e-3);
+    if stepover_mm > residual_step {
+        let mut residual_collapsed = false;
+        while rings.len() < MAX_POCKET_RINGS {
+            let next_offset = last_offset + residual_step;
+            if let Some(inner) = offset_convex_or_simple_polygon_2d(&poly2, -next_offset) {
+                rings.push(inner);
+                last_offset = next_offset;
+            } else {
+                residual_collapsed = true;
+                break;
+            }
+        }
+        if !residual_collapsed
+            && offset_convex_or_simple_polygon_2d(&poly2, -(last_offset + residual_step)).is_some()
+        {
+            return Err(CamError::InvalidParameters {
+                reason: format!(
+                    "pocket_25d requires more than {MAX_POCKET_RINGS} clearing rings including residual interior cleanup; \
+                     use a larger cutter or subdivide the pocket"
+                ),
+            });
+        }
     }
     // Machine inside-out so the cutter plunges near pocket center and spirals outward cleanly.
     rings.reverse();

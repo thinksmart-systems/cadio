@@ -160,30 +160,49 @@ impl BRepGougeChecker {
                 }
                 ToolpathMove::Linear { to, .. } => {
                     let start = prev.unwrap_or(*to);
-                    let seg_len = super::dist3(start, *to);
-                    let steps = ((seg_len / (tool.radius_mm().max(0.5) * 0.5)).ceil() as usize)
-                        .clamp(1, 32);
-                    for s in 0..=steps {
-                        let t = s as f64 / steps as f64;
-                        let cl = Point3::new(
-                            start[0] + (to[0] - start[0]) * t,
-                            start[1] + (to[1] - start[1]) * t,
-                            start[2] + (to[2] - start[2]) * t,
-                        );
-                        sample_count += 1;
-                        if let Some((face_id, pen)) =
-                            self.check_cutter_at(tool, cl, gouge_tolerance_mm)
-                        {
-                            if pen > max_gouge {
-                                max_gouge = pen;
-                            }
-                            if pen > gouge_tolerance_mm {
-                                return Err(CamError::GougeDetected {
-                                    operation: operation.to_owned(),
-                                    move_index: move_idx,
-                                    face_id,
-                                    penetration_mm: pen,
-                                });
+                    let r = tool.radius_mm();
+                    let swept_aabb = Aabb3::new(
+                        Point3::new(
+                            start[0].min(to[0]) - r - gouge_tolerance_mm,
+                            start[1].min(to[1]) - r - gouge_tolerance_mm,
+                            start[2].min(to[2]) - gouge_tolerance_mm,
+                        ),
+                        Point3::new(
+                            start[0].max(to[0]) + r + gouge_tolerance_mm,
+                            start[1].max(to[1]) + r + gouge_tolerance_mm,
+                            start[2].max(to[2]) + tool.flute_length_mm + gouge_tolerance_mm,
+                        ),
+                    );
+                    if swept_aabb.intersects(&self.body_bounds)
+                        && self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb))
+                    {
+                        let seg_len = super::dist3(start, *to);
+                        // Uncapped fine sampling: step <= min(r * 0.5, 1.0) so narrow raised
+                        // features (e.g. a 2 mm boss on a 1,000 mm pass) are never skipped!
+                        let max_step = (r * 0.5).clamp(0.05, 1.0);
+                        let steps = (seg_len / max_step).ceil().max(1.0) as usize;
+                        for s in 0..=steps {
+                            let t = s as f64 / steps as f64;
+                            let cl = Point3::new(
+                                start[0] + (to[0] - start[0]) * t,
+                                start[1] + (to[1] - start[1]) * t,
+                                start[2] + (to[2] - start[2]) * t,
+                            );
+                            sample_count += 1;
+                            if let Some((face_id, pen)) =
+                                self.check_cutter_at(tool, cl, gouge_tolerance_mm)
+                            {
+                                if pen > max_gouge {
+                                    max_gouge = pen;
+                                }
+                                if pen > gouge_tolerance_mm {
+                                    return Err(CamError::GougeDetected {
+                                        operation: operation.to_owned(),
+                                        move_index: move_idx,
+                                        face_id,
+                                        penetration_mm: pen,
+                                    });
+                                }
                             }
                         }
                     }
@@ -198,41 +217,58 @@ impl BRepGougeChecker {
                     let start = prev.unwrap_or(*to);
                     let cx = start[0] + center_offset_ij[0];
                     let cy = start[1] + center_offset_ij[1];
-                    let r = center_offset_ij[0].hypot(center_offset_ij[1]);
-                    let a0 = (start[1] - cy).atan2(start[0] - cx);
-                    let a1 = (to[1] - cy).atan2(to[0] - cx);
-                    let mut da = if *clockwise { a0 - a1 } else { a1 - a0 };
-                    while da <= 1e-9 {
-                        da += std::f64::consts::TAU;
-                    }
-                    let steps =
-                        ((r * da / (tool.radius_mm().max(0.5) * 0.5)).ceil() as usize).clamp(4, 48);
-                    for s in 0..=steps {
-                        let frac = s as f64 / steps as f64;
-                        let ang = if *clockwise {
-                            a0 - da * frac
-                        } else {
-                            a0 + da * frac
-                        };
-                        let cl = Point3::new(
-                            cx + r * ang.cos(),
-                            cy + r * ang.sin(),
-                            start[2] + (to[2] - start[2]) * frac,
-                        );
-                        sample_count += 1;
-                        if let Some((face_id, pen)) =
-                            self.check_cutter_at(tool, cl, gouge_tolerance_mm)
-                        {
-                            if pen > max_gouge {
-                                max_gouge = pen;
-                            }
-                            if pen > gouge_tolerance_mm {
-                                return Err(CamError::GougeDetected {
-                                    operation: operation.to_owned(),
-                                    move_index: move_idx,
-                                    face_id,
-                                    penetration_mm: pen,
-                                });
+                    let arc_r = center_offset_ij[0].hypot(center_offset_ij[1]);
+                    let tool_r = tool.radius_mm();
+                    let swept_aabb = Aabb3::new(
+                        Point3::new(
+                            cx - arc_r - tool_r - gouge_tolerance_mm,
+                            cy - arc_r - tool_r - gouge_tolerance_mm,
+                            start[2].min(to[2]) - gouge_tolerance_mm,
+                        ),
+                        Point3::new(
+                            cx + arc_r + tool_r + gouge_tolerance_mm,
+                            cy + arc_r + tool_r + gouge_tolerance_mm,
+                            start[2].max(to[2]) + tool.flute_length_mm + gouge_tolerance_mm,
+                        ),
+                    );
+                    if swept_aabb.intersects(&self.body_bounds)
+                        && self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb))
+                    {
+                        let a0 = (start[1] - cy).atan2(start[0] - cx);
+                        let a1 = (to[1] - cy).atan2(to[0] - cx);
+                        let mut da = if *clockwise { a0 - a1 } else { a1 - a0 };
+                        while da <= 1e-9 {
+                            da += std::f64::consts::TAU;
+                        }
+                        let max_step = (tool_r * 0.5).clamp(0.05, 1.0);
+                        let steps = (arc_r * da / max_step).ceil().max(4.0) as usize;
+                        for s in 0..=steps {
+                            let frac = s as f64 / steps as f64;
+                            let ang = if *clockwise {
+                                a0 - da * frac
+                            } else {
+                                a0 + da * frac
+                            };
+                            let cl = Point3::new(
+                                cx + arc_r * ang.cos(),
+                                cy + arc_r * ang.sin(),
+                                start[2] + (to[2] - start[2]) * frac,
+                            );
+                            sample_count += 1;
+                            if let Some((face_id, pen)) =
+                                self.check_cutter_at(tool, cl, gouge_tolerance_mm)
+                            {
+                                if pen > max_gouge {
+                                    max_gouge = pen;
+                                }
+                                if pen > gouge_tolerance_mm {
+                                    return Err(CamError::GougeDetected {
+                                        operation: operation.to_owned(),
+                                        move_index: move_idx,
+                                        face_id,
+                                        penetration_mm: pen,
+                                    });
+                                }
                             }
                         }
                     }

@@ -448,13 +448,17 @@ impl StreamingSessionCache {
                 .get(vis.occurrence_index)
                 .copied()
                 .unwrap_or(0);
+            // Assign dense frame-local `occurrence_id` (`0..instances.len()`) so GPU picking
+            // (`InstancedMesh::entity_id` / `pick_instanced_entity`) stays 1:1 with `scene.instances`
+            // even when earlier BVH occurrences were frustum-culled!
+            let frame_occurrence_id = instances.len() as u32;
             instances.push(InstanceRecord {
                 entity_id: occ.entity_id.clone(),
                 definition_id: occ.definition_id.clone(),
                 lod: chosen_lod,
                 model_mat: occ.model_mat,
                 normal_mat: normal_matrix_from_model(occ.model_mat),
-                occurrence_id: occ.occurrence_index as u32,
+                occurrence_id: frame_occurrence_id,
                 emphasis_flags,
                 color_tint: [1.0, 1.0, 1.0, 1.0],
             });

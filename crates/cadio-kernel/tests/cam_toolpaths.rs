@@ -652,3 +652,180 @@ fn pocket_25d_clears_large_200mm_pocket_completely_and_refuses_above_ring_cap() 
         "expected InvalidParameters refusal above ring cap, got {err:?}"
     );
 }
+
+#[test]
+fn pocket_25d_clears_residual_center_when_stepover_exceeds_cutter_radius() {
+    // Regression: 28 x 28 mm pocket with 6 mm cutter (R = 3 mm) and 6 mm stepover!
+    // Primary rings sit at inset 3 mm and 9 mm; inset 15 mm collapses, leaving an uncut 4 x 4 mm
+    // central island unless residual interior clearing steps fill the center.
+    let tol = Tolerance::default();
+    let stock = make_box_z_0_to(50.0, 50.0, 20.0);
+    let pocket_plane = Plane::new(
+        Point3::new(0.0, 0.0, 18.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let cavity = extrude_on(
+        &Profile::rectangle(28.0, 28.0),
+        pocket_plane,
+        Limit::offset(4.0),
+        Limit::offset(4.0),
+        tol,
+    )
+    .expect("28x28 pocket cavity");
+    let block = cadio_kernel::solid_boolean::combine_bodies(
+        &stock,
+        &cavity,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut 28x28 pocket");
+    let floor_face = find_planar_face_by_normal_and_z(&block, 1.0, 14.0);
+    let flat6 = ToolSpec::flat_end_mill(1, 6.0, 25.0, 12_000.0, 900.0, 250.0);
+
+    let tp = generate_toolpath(
+        &block,
+        &CamRequest {
+            id: "residual_pocket".to_owned(),
+            name: "Residual Center Pocket".to_owned(),
+            body_id: "b_res".to_owned(),
+            tool: flat6,
+            operation: CamOperation::Pocket25D {
+                floor_face_id: floor_face.value(),
+                stepover_mm: 6.0,
+                axial_depth_mm: 6.0,
+                finish_allowance_mm: 0.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("28x28 pocket at 6 mm stepover");
+    assert_eq!(tp.verification.gouge_count, 0);
+
+    // Collect every 2D cutting segment on the z = 14 mm pocket floor.
+    let mut segs: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    let mut prev: Option<[f64; 3]> = None;
+    for mv in &tp.moves {
+        match mv {
+            ToolpathMove::Rapid { to } => prev = Some(*to),
+            ToolpathMove::Linear { to, .. } => {
+                if let Some(p) = prev
+                    && (p[2] - 14.0).abs() < 0.05
+                    && (to[2] - 14.0).abs() < 0.05
+                {
+                    segs.push(([p[0], p[1]], [to[0], to[1]]));
+                }
+                prev = Some(*to);
+            }
+            _ => prev = None,
+        }
+    }
+    assert!(!segs.is_empty());
+
+    // Verify EVERY interior point on a dense 1 mm grid across [-11..=11]^2 is covered within
+    // cutter radius R = 3.0 mm (zero uncut central island!).
+    let point_seg_dist = |px: f64, py: f64, a: [f64; 2], b: [f64; 2]| -> f64 {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let len_sq = dx * dx + dy * dy;
+        let t = if len_sq <= 1e-18 {
+            0.0
+        } else {
+            (((px - a[0]) * dx + (py - a[1]) * dy) / len_sq).clamp(0.0, 1.0)
+        };
+        (px - (a[0] + t * dx)).hypot(py - (a[1] + t * dy))
+    };
+    for ix in -11..=11 {
+        for iy in -11..=11 {
+            let x = ix as f64;
+            let y = iy as f64;
+            let d = segs
+                .iter()
+                .map(|&(a, b)| point_seg_dist(x, y, a, b))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                d <= 3.0 + 1e-6,
+                "uncut pocket interior at ({x}, {y}): nearest cutter pass is {d:.3} mm > R=3.0 mm"
+            );
+        }
+    }
+}
+
+#[test]
+fn long_cutting_move_detects_narrow_raised_boss_gouge_without_step_cap_skip() {
+    // Regression: 1,000 mm wide base (`z in [0, 10]`) with a narrow 2 x 10 x 4 mm raised boss at
+    // X = +15 mm (`x in [14, 16], z in [10, 14]`). A single 1,004 mm pass at z = 11 mm with a 2 mm
+    // cutter MUST trigger `CamError::GougeDetected` (previously skipped by 32-step clamp!).
+    let tol = Tolerance::default();
+    let base = make_box_z_0_to(1_000.0, 40.0, 10.0);
+    let boss_plane = Plane::new(
+        Point3::new(15.0, 0.0, 12.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let boss = extrude_on(
+        &Profile::rectangle(2.0, 10.0),
+        boss_plane,
+        Limit::offset(2.5),
+        Limit::offset(2.0),
+        tol,
+    )
+    .expect("narrow raised boss");
+    let part =
+        cadio_kernel::solid_boolean::combine_bodies(&base, &boss, BooleanOperation::Union, tol)
+            .expect("union base and boss");
+
+    let flat2 = ToolSpec::flat_end_mill(1, 2.0, 15.0, 18_000.0, 800.0, 200.0);
+    let fake_tp = cadio_model::Toolpath {
+        id: "long_pass".to_owned(),
+        name: "Long Pass Across Boss".to_owned(),
+        body_id: "b_boss".to_owned(),
+        tool: flat2,
+        operation: CamOperation::Facing {
+            stock_z_top_mm: 15.0,
+            target_z_mm: 11.0,
+            stepover_mm: 1.5,
+            axial_depth_mm: 4.0,
+        },
+        unit: cadio_model::CamUnit::Millimetre,
+        safe_z_mm: 10.0,
+        gouge_tolerance_mm: 0.005,
+        moves: vec![
+            ToolpathMove::Rapid {
+                to: [-502.0, 0.0, 25.0],
+            },
+            ToolpathMove::Linear {
+                to: [-502.0, 0.0, 11.0],
+                feed_mm_min: 200.0,
+            },
+            ToolpathMove::Linear {
+                to: [502.0, 0.0, 11.0],
+                feed_mm_min: 800.0,
+            },
+            ToolpathMove::Rapid {
+                to: [502.0, 0.0, 25.0],
+            },
+        ],
+        verification: cadio_model::CamVerificationSummary {
+            gouge_count: 0,
+            max_gouge_mm: 0.0,
+            gouge_tolerance_mm: 0.005,
+            max_measured_scallop_mm: None,
+            target_scallop_mm: None,
+            computed_stepover_mm: None,
+            cutting_move_count: 2,
+            total_cutting_length_mm: 1_018.0,
+            estimated_cycle_time_sec: 80.0,
+            indexed_rotary_deg: None,
+        },
+    };
+
+    let err = verify_toolpath(&part, &fake_tp, 0.005)
+        .expect_err("1,004 mm pass through 2 mm raised boss must trigger GougeDetected");
+    assert!(
+        matches!(err, CamError::GougeDetected { .. }),
+        "expected GougeDetected on narrow raised boss, got {err:?}"
+    );
+}
