@@ -25,6 +25,16 @@ on:
         type: string
         required: false
         default: ""
+      build_number:
+        description: "Optional monotonic Apple CFBundleVersion (e.g. YYYYMMDD.N)"
+        type: string
+        required: false
+        default: ""
+      channel_neutral:
+        description: "Package channel-neutral binaries/metadata eligible for zero-rebuild Stable promote"
+        type: boolean
+        required: false
+        default: false
       should_publish:
         description: "Whether to publish assets to GitHub Releases"
         type: boolean
@@ -75,8 +85,10 @@ jobs:
           test -n "$RELEASE_VERSION"
           test -n "$RELEASE_TAG"
 
-      - name: Exercise publication and interrupted retries offline
-        run: python3 scripts/tests/test_release_publish.py
+      - name: Exercise publication, promotion, and interrupted retries offline
+        run: |
+          python3 scripts/tests/test_release_publish.py
+          python3 scripts/tests/test_promote_release.py
 
   qualify:
     uses: ./.github/workflows/native-desktop.yml
@@ -163,6 +175,9 @@ jobs:
           VERSION: ${{ inputs.version }}
           CHANNEL: ${{ inputs.channel }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
+          TARGET_SHA: ${{ inputs.target_sha || github.sha }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          CHANNEL_NEUTRAL: ${{ inputs.channel_neutral }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/cadio-signing"
@@ -211,9 +226,15 @@ jobs:
           export CADIO_SIGN_PROOF_OUT="$PWD/dist/native/signing-proof-aarch64-apple-darwin.txt"
           export CADIO_NOTARY_JSON_OUT="$PWD/dist/native/notary-aarch64-apple-darwin.json"
 
-          extra_flags=()
+          extra_flags=(--target-sha "$TARGET_SHA")
           if [ -n "${COMMIT_SHA:-}" ]; then
             extra_flags+=(--commit "$COMMIT_SHA")
+          fi
+          if [ -n "${BUILD_NUMBER:-}" ]; then
+            extra_flags+=(--build-number "$BUILD_NUMBER")
+          fi
+          if [ "${CHANNEL_NEUTRAL:-false}" = "true" ]; then
+            extra_flags+=(--channel-neutral)
           fi
 
           python3 scripts/package-macos.py \
@@ -233,13 +254,22 @@ jobs:
           VERSION: ${{ inputs.version }}
           CHANNEL: ${{ inputs.channel }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
+          TARGET_SHA: ${{ inputs.target_sha || github.sha }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          CHANNEL_NEUTRAL: ${{ inputs.channel_neutral }}
           CADIO_SIGN_PROOF_OUT: ${{ github.workspace }}/dist/native/signing-proof-aarch64-apple-darwin.txt
         run: |
           set -euo pipefail
           mkdir -p dist/native
-          extra_flags=()
+          extra_flags=(--target-sha "$TARGET_SHA")
           if [ -n "${COMMIT_SHA:-}" ]; then
             extra_flags+=(--commit "$COMMIT_SHA")
+          fi
+          if [ -n "${BUILD_NUMBER:-}" ]; then
+            extra_flags+=(--build-number "$BUILD_NUMBER")
+          fi
+          if [ "${CHANNEL_NEUTRAL:-false}" = "true" ]; then
+            extra_flags+=(--channel-neutral)
           fi
           python3 scripts/package-macos.py \
             --out dist/native \
@@ -256,6 +286,8 @@ jobs:
         if: steps.apple_sign.outputs.enabled == 'true'
         env:
           VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          CHANNEL_NEUTRAL: ${{ inputs.channel_neutral }}
         run: |
           set -euo pipefail
           proof="dist/native/signing-proof-aarch64-apple-darwin.txt"
@@ -275,6 +307,19 @@ jobs:
           trap 'rm -rf "$unpacked"' EXIT
           ditto -x -k "dist/native/cadio-${VERSION}-aarch64-apple-darwin.zip" "$unpacked"
           test -x "$unpacked/Cadio.app/Contents/Resources/bin/alan"
+          test -s "$unpacked/Cadio.app/Contents/_CodeSignature/CodeResources"
+          test -s "$unpacked/Cadio.app/Contents/CodeResources"
+          if [ "$CHANNEL" = "stable" ] || [ "${CHANNEL_NEUTRAL:-false}" = "true" ]; then
+            python3 - "$unpacked/Cadio.app/Contents/Info.plist" "$VERSION" <<'PY'
+          import pathlib, plistlib, sys
+          plist = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          base = sys.argv[2].split("-")[0]
+          if plist.get("CFBundleShortVersionString") != base:
+              raise SystemExit(f"unexpected CFBundleShortVersionString: {plist.get('CFBundleShortVersionString')!r}")
+          if "CadioReleaseVersion" in plist and plist["CadioReleaseVersion"] != base:
+              raise SystemExit(f"non-neutral CadioReleaseVersion: {plist['CadioReleaseVersion']!r}")
+          PY
+          fi
           codesign --verify --strict --verbose=2 "$unpacked/Cadio.app/Contents/Resources/bin/alan"
           codesign --verify --deep --strict --verbose=2 "$unpacked/Cadio.app"
           xcrun stapler validate "$unpacked/Cadio.app"
@@ -318,11 +363,16 @@ jobs:
           VERSION: ${{ inputs.version }}
           CHANNEL: ${{ inputs.channel }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
+          TARGET_SHA: ${{ inputs.target_sha || github.sha }}
+          CHANNEL_NEUTRAL: ${{ inputs.channel_neutral }}
         run: |
           set -euo pipefail
-          extra_flags=()
+          extra_flags=(--target-sha "$TARGET_SHA")
           if [ -n "${COMMIT_SHA:-}" ]; then
             extra_flags+=(--commit "$COMMIT_SHA")
+          fi
+          if [ "${CHANNEL_NEUTRAL:-false}" = "true" ]; then
+            extra_flags+=(--channel-neutral)
           fi
           python3 scripts/package-linux.py \
             --version "$VERSION" \
@@ -366,11 +416,16 @@ jobs:
           VERSION: ${{ inputs.version }}
           CHANNEL: ${{ inputs.channel }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
+          TARGET_SHA: ${{ inputs.target_sha || github.sha }}
+          CHANNEL_NEUTRAL: ${{ inputs.channel_neutral }}
         run: |
           set -euo pipefail
-          extra_flags=()
+          extra_flags=(--target-sha "$TARGET_SHA")
           if [ -n "${COMMIT_SHA:-}" ]; then
             extra_flags+=(--commit "$COMMIT_SHA")
+          fi
+          if [ "${CHANNEL_NEUTRAL:-false}" = "true" ]; then
+            extra_flags+=(--channel-neutral)
           fi
           python scripts/package-windows.py \
             --version "$VERSION" \
@@ -411,6 +466,7 @@ jobs:
         env:
           CHANNEL: ${{ inputs.channel }}
           VERSION: ${{ inputs.version }}
+          TARGET_SHA: ${{ inputs.target_sha || github.sha }}
           REQUIRE_SIGN_MACOS: ${{ inputs.should_publish || inputs.require_sign_macos }}
         run: |
           set -euo pipefail
@@ -431,9 +487,10 @@ jobs:
           jq -es \
             --arg channel "$CHANNEL" \
             --arg version "$VERSION" \
+            --arg target_sha "$TARGET_SHA" \
             --argjson require_sign "$REQUIRE_SIGN_MACOS" '
             if (length == 3
-                and all(.product == "cadio" and .schema_version == 1 and .channel == $channel and .version == $version)
+                and all(.product == "cadio" and .schema_version == 1 and .channel == $channel and .version == $version and .target_sha == $target_sha)
                 and (.[0].targets | keys == ["aarch64-apple-darwin"])
                 and (.[1].targets | keys == ["x86_64-unknown-linux-gnu"])
                 and (.[2].targets | keys == ["x86_64-pc-windows-msvc"])

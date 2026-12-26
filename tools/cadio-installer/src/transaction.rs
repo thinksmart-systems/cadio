@@ -46,7 +46,8 @@ impl Install {
     pub(super) fn commit(
         &self,
         source: &Path,
-        v: &str,
+        release_version: &str,
+        bundle_version: &str,
         hash: &str,
         public: bool,
         team: Option<String>,
@@ -69,7 +70,10 @@ impl Install {
         );
         platform::copy(source, &staged)?;
         let (actual, digest) = inspect(&staged)?;
-        ensure!(actual == v && digest == hash, "staged executable differs");
+        ensure!(
+            actual.version == bundle_version && digest == hash,
+            "staged executable differs"
+        );
         if public {
             ensure!(
                 platform::signature(&staged)? == team,
@@ -91,7 +95,7 @@ impl Install {
                 }
                 let mut record = json!({
                     "product": "cadio",
-                    "version": v,
+                    "version": release_version,
                     "channel": self.channel,
                     "installed_channel": self.channel,
                     "binary_sha256": hash,
@@ -99,6 +103,9 @@ impl Install {
                     "team": team,
                     "public": public
                 });
+                if bundle_version != release_version {
+                    record["bundle_version"] = json!(bundle_version);
+                }
                 platform::register(&exe, &self.prior, &mut record, |record| {
                     write(&self.receipt, record).context("receipt write failed")
                 })
@@ -158,7 +165,7 @@ impl Install {
                 cli_written = true;
                 let mut record = json!({
                     "product": "cadio",
-                    "version": v,
+                    "version": release_version,
                     "channel": self.channel,
                     "installed_channel": self.channel,
                     "binary_sha256": hash,
@@ -167,6 +174,9 @@ impl Install {
                     "team": team,
                     "public": public
                 });
+                if bundle_version != release_version {
+                    record["bundle_version"] = json!(bundle_version);
+                }
                 platform::register(&exe, &self.prior, &mut record, |record| {
                     write(&self.receipt, record).context("receipt write failed")
                 })

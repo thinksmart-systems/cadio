@@ -315,6 +315,12 @@ class ReleaseTest(unittest.TestCase):
                     notarized=True,
                     notary_status="Accepted",
                     team_id="TEAM123456",
+                    bundle_version="0.1.0",
+                    cf_bundle_version="20261214.42",
+                    commit="e1e932c",
+                    target_sha="e1e932c" + "0" * 33,
+                    notary_id="sub-42",
+                    archive_sha256="a" * 64,
                 )
                 content = proof_path.read_text()
                 self.assertIn("product=cadio\n", content)
@@ -322,6 +328,34 @@ class ReleaseTest(unittest.TestCase):
                 self.assertIn("notarized=true\n", content)
                 self.assertIn("notary_status=Accepted\n", content)
                 self.assertIn("team_id=TEAM123456\n", content)
+                self.assertIn("bundle_version=0.1.0\n", content)
+                self.assertIn("cf_bundle_version=20261214.42\n", content)
+                self.assertIn("notary_id=sub-42\n", content)
+
+                # Channel-neutral Info.plist omits CadioReleaseVersion and carries no -beta marker.
+                neutral_plist = mod.build_info_plist(
+                    "0.1.0-beta.20261214.42",
+                    build_number="20261214.42",
+                    commit="e1e932c",
+                    channel_neutral=True,
+                )
+                self.assertEqual(neutral_plist["CFBundleShortVersionString"], "0.1.0")
+                self.assertEqual(neutral_plist["CFBundleVersion"], "20261214.42")
+                self.assertEqual(neutral_plist["CadioBuildCommit"], "e1e932c")
+                self.assertNotIn("CadioReleaseVersion", neutral_plist)
+
+                # Transition beta Info.plist preserves CadioReleaseVersion for pre-cutover updaters.
+                transition_plist = mod.build_info_plist(
+                    "0.1.0-beta.20261214.42",
+                    build_number="20261214.42",
+                    commit="e1e932c",
+                    channel_neutral=False,
+                )
+                self.assertEqual(transition_plist["CFBundleShortVersionString"], "0.1.0")
+                self.assertEqual(transition_plist["CadioReleaseVersion"], "0.1.0-beta.20261214.42")
+
+                with self.assertRaises(ValueError):
+                    mod.build_info_plist("0.1.0", build_number="0.1.0-beta.1")
 
                 # Codesign order must sign Contents/Resources/bin/alan BEFORE Cadio.app.
                 fake_app = self.root / "Cadio.app"
@@ -340,6 +374,22 @@ class ReleaseTest(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(cmds[-1][:4], ["/usr/bin/codesign", "--verify", "--deep", "--strict"])
+            else:
+                neutral_meta = mod.build_release_metadata(
+                    "0.1.0-beta.20261214.42",
+                    "x86_64-unknown-linux-gnu" if mod_name == "pkg_linux" else "x86_64-pc-windows-msvc",
+                    commit="e1e932c",
+                    channel_neutral=True,
+                )
+                self.assertEqual(neutral_meta["version"], "0.1.0")
+                self.assertEqual(neutral_meta["commit"], "e1e932c")
+                transition_meta = mod.build_release_metadata(
+                    "0.1.0-beta.20261214.42",
+                    "x86_64-unknown-linux-gnu" if mod_name == "pkg_linux" else "x86_64-pc-windows-msvc",
+                    commit="e1e932c",
+                    channel_neutral=False,
+                )
+                self.assertEqual(transition_meta["version"], "0.1.0-beta.20261214.42")
 
     def test_stage_bundled_alan_supports_local_bin_and_verified_release_archive(self):
         scripts_dir = Path(__file__).resolve().parents[1]

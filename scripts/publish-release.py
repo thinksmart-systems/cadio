@@ -166,7 +166,7 @@ class Github:
 
     def make_public(self, tag, channel):
         self.run("release", "edit", tag, "--repo", self.repo, "--draft=false",
-                 *(["--prerelease", "--latest=false"] if channel == "beta" else []))
+                 *(["--prerelease", "--latest=false"] if channel == "beta" else ["--prerelease=false", "--latest"]))
 
     def retarget(self, tag, sha):
         self.run("release", "edit", tag, "--repo", self.repo, "--target", sha)
