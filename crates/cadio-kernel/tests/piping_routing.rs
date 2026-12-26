@@ -541,3 +541,193 @@ fn bend_radius_violations_tangent_overlaps_and_clashes_are_refused_or_reported()
         "expected propagated Kernel interference error, got {err:?}"
     );
 }
+
+#[test]
+fn non_tangent_arc_and_spline_joins_are_refused_while_g1_joins_succeed() {
+    let tol = Tolerance::default();
+    let pipe_spec = PipeSpec::new(20.0, 2.0, 25.0);
+
+    // 1. Sharp 90-degree Line3D -> Arc3D join where the arc itself has R = 30 mm >= 25 mm.
+    //    Line runs along +X from (0,0,0) to (60,0,0), then Arc3D starts at (60,0,0) with initial
+    //    tangent along +Y (center at (30, 0, 0)? Let's place center at (90, 0, 0) so start point
+    //    (60, 0, 0) has tangent +Y — perpendicular to the incoming +X line!).
+    let mut sharp_line_arc = Sketch3D::new();
+    let p0 = sharp_line_arc
+        .add_point(Point3::new(0.0, 0.0, 0.0))
+        .unwrap();
+    let p1 = sharp_line_arc
+        .add_point(Point3::new(60.0, 0.0, 0.0))
+        .unwrap();
+    // Circle centered at (90, 0, 0), R = 30: angle PI -> (60, 0, 0) with tangent (0, -1, 0) or +Y
+    // depending on arc orientation: mid at (90 - 30*cos(PI/4), 30*sin(PI/4), 0), end at (90, 30, 0).
+    let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
+    let pm = sharp_line_arc
+        .add_point(Point3::new(90.0 - 30.0 * inv_sqrt2, 30.0 * inv_sqrt2, 0.0))
+        .unwrap();
+    let p2 = sharp_line_arc
+        .add_point(Point3::new(90.0, 30.0, 0.0))
+        .unwrap();
+    sharp_line_arc.add_line(p0, p1).unwrap();
+    let arc_eid = sharp_line_arc.add_arc(p1, pm, p2).unwrap();
+
+    // build_pipe_route must refuse the non-tangent junction with BendRadiusViolation (R = 0).
+    let err = build_pipe_route("sharp_line_arc", &sharp_line_arc, &pipe_spec, tol)
+        .expect_err("sharp line-to-arc join must be refused");
+    match err {
+        RoutingError::BendRadiusViolation {
+            route_id,
+            segment_id,
+            measured_radius_mm,
+            min_bend_radius_mm,
+        } => {
+            assert_eq!(route_id, "sharp_line_arc");
+            assert_eq!(segment_id, arc_eid);
+            assert_eq!(measured_radius_mm, 0.0);
+            assert_eq!(min_bend_radius_mm, 25.0);
+        }
+        other => panic!("expected BendRadiusViolation at sharp line-arc join, got {other:?}"),
+    }
+
+    // check_sketch3d_bend_radii and verify_routing_bom must both report the violation.
+    let viols = cadio_kernel::routing::check_sketch3d_bend_radii(
+        "sharp_line_arc",
+        &sharp_line_arc,
+        25.0,
+        tol,
+    )
+    .expect("check_sketch3d_bend_radii");
+    assert_eq!(viols.len(), 1);
+    assert_eq!(viols[0].segment_id, arc_eid);
+    assert_eq!(viols[0].measured_radius_mm, 0.0);
+
+    // Dummy valid body to audit the violating centerline in verify_routing_bom.
+    let dummy_body = build_pipe_route("dummy", &build_orthogonal_3d_sketch(), &pipe_spec, tol)
+        .unwrap()
+        .body;
+    let bom = verify_routing_bom(
+        &[PipeRouteEntry {
+            route_id: "sharp_line_arc".to_owned(),
+            sketch_3d_id: "sk_sharp".to_owned(),
+            sketch: &sharp_line_arc,
+            spec: &pipe_spec,
+            body: &dummy_body,
+        }],
+        &[],
+        &[],
+        &[],
+        tol,
+    )
+    .expect("verify_routing_bom should report bend violation");
+    assert!(
+        !bom.passed,
+        "sharp line-arc join must fail routing BOM compliance"
+    );
+    assert_eq!(bom.bend_violations.len(), 1);
+    assert_eq!(bom.bend_violations[0].measured_radius_mm, 0.0);
+    assert_eq!(bom.pipes[0].min_measured_bend_radius_mm, Some(0.0));
+
+    // 2. Smooth G1 tangent Line3D -> Arc3D (R = 30 mm >= 25 mm) MUST succeed cleanly!
+    //    Line runs along +X from (0,0,0) to (60,0,0); Arc centered at (60, 30, 0), R = 30 starts at
+    //    (60, 0, 0) with exact tangent +X, sweeps 90 deg to (90, 30, 0).
+    let mut smooth_line_arc = Sketch3D::new();
+    let s0 = smooth_line_arc
+        .add_point(Point3::new(0.0, 0.0, 0.0))
+        .unwrap();
+    let s1 = smooth_line_arc
+        .add_point(Point3::new(60.0, 0.0, 0.0))
+        .unwrap();
+    let sm = smooth_line_arc
+        .add_point(Point3::new(
+            60.0 + 30.0 * inv_sqrt2,
+            30.0 * (1.0 - inv_sqrt2),
+            0.0,
+        ))
+        .unwrap();
+    let s2 = smooth_line_arc
+        .add_point(Point3::new(90.0, 30.0, 0.0))
+        .unwrap();
+    smooth_line_arc.add_line(s0, s1).unwrap();
+    smooth_line_arc.add_arc(s1, sm, s2).unwrap();
+
+    let smooth_pipe = build_pipe_route("smooth_line_arc", &smooth_line_arc, &pipe_spec, tol)
+        .expect("tangent line-to-arc join must build");
+    let smooth_bom = verify_routing_bom(
+        &[PipeRouteEntry {
+            route_id: "smooth_line_arc".to_owned(),
+            sketch_3d_id: "sk_smooth".to_owned(),
+            sketch: &smooth_line_arc,
+            spec: &pipe_spec,
+            body: &smooth_pipe.body,
+        }],
+        &[],
+        &[],
+        &[],
+        tol,
+    )
+    .expect("smooth BOM verification");
+    assert!(
+        smooth_bom.passed,
+        "tangent line-arc must pass BOM verification"
+    );
+    assert!(smooth_bom.bend_violations.is_empty());
+
+    // 3. Sharp Arc3D -> Arc3D cusp where both arcs have R = 30 mm >= 25 mm MUST refuse!
+    //    First arc: centered at (0, 30, 0), from (0,0,0) to (30,30,0) -> exit tangent +Y.
+    //    Second arc: centered at (30, 60, 0), from (30,30,0) to (60,60,0) -> entry tangent +X (90 deg cusp!).
+    let mut cusp_arcs = Sketch3D::new();
+    let c0 = cusp_arcs.add_point(Point3::new(0.0, 0.0, 0.0)).unwrap();
+    let cm1 = cusp_arcs
+        .add_point(Point3::new(30.0 * inv_sqrt2, 30.0 * (1.0 - inv_sqrt2), 0.0))
+        .unwrap();
+    let c1 = cusp_arcs.add_point(Point3::new(30.0, 30.0, 0.0)).unwrap();
+    let cm2 = cusp_arcs
+        .add_point(Point3::new(
+            30.0 + 30.0 * inv_sqrt2,
+            30.0 + 30.0 * (1.0 - inv_sqrt2),
+            0.0,
+        ))
+        .unwrap();
+    let c2 = cusp_arcs.add_point(Point3::new(60.0, 60.0, 0.0)).unwrap();
+    cusp_arcs.add_arc(c0, cm1, c1).unwrap();
+    let second_arc_eid = cusp_arcs.add_arc(c1, cm2, c2).unwrap();
+
+    let cusp_err = build_pipe_route("cusp_arcs", &cusp_arcs, &pipe_spec, tol)
+        .expect_err("sharp arc-arc cusp must be refused");
+    assert!(
+        matches!(
+            cusp_err,
+            RoutingError::BendRadiusViolation {
+                segment_id,
+                measured_radius_mm,
+                ..
+            } if segment_id == second_arc_eid && measured_radius_mm == 0.0
+        ),
+        "expected BendRadiusViolation at arc-arc cusp, got {cusp_err:?}"
+    );
+
+    // 4. Non-tangent Line3D -> Spline3D join (spline itself gentle/straight along +Y) MUST refuse!
+    let mut kink_spline = Sketch3D::new();
+    let k0 = kink_spline.add_point(Point3::new(0.0, 0.0, 0.0)).unwrap();
+    let k1 = kink_spline.add_point(Point3::new(50.0, 0.0, 0.0)).unwrap();
+    let k2 = kink_spline.add_point(Point3::new(50.0, 30.0, 0.0)).unwrap();
+    let k3 = kink_spline.add_point(Point3::new(50.0, 60.0, 0.0)).unwrap();
+    let k4 = kink_spline.add_point(Point3::new(50.0, 90.0, 0.0)).unwrap();
+    kink_spline.add_line(k0, k1).unwrap();
+    let sp_eid = kink_spline
+        .add_spline(vec![k1, k2, k3, k4], 3, false)
+        .unwrap();
+
+    let sp_err = build_pipe_route("kink_line_spline", &kink_spline, &pipe_spec, tol)
+        .expect_err("non-tangent line-to-spline join must be refused");
+    assert!(
+        matches!(
+            sp_err,
+            RoutingError::BendRadiusViolation {
+                segment_id,
+                measured_radius_mm,
+                ..
+            } if segment_id == sp_eid && measured_radius_mm == 0.0
+        ),
+        "expected BendRadiusViolation at line-spline kink, got {sp_err:?}"
+    );
+}

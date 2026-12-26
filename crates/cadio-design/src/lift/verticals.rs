@@ -2,6 +2,8 @@
 //! `doc.mold_split`) and `Sketch3D`-based Piping / Wire Routing (`doc.create_pipe_route`,
 //! `doc.create_wire_harness`, `doc.add_routing_fitting`).
 
+use std::collections::BTreeSet;
+
 use cadio_model::commands::{
     ADD_ROUTING_FITTING, AddRoutingFittingParams, CREATE_PIPE_ROUTE, CREATE_WIRE_HARNESS,
     CreatePipeRouteParams, CreateWireHarnessParams, MOLD_SHRINKAGE, MOLD_SPLIT,
@@ -21,6 +23,10 @@ pub(super) fn is_vertical_command(command: &str) -> bool {
 }
 
 /// Emit idiomatic `cadio-design` Rust source for a single Mold or Routing document record.
+///
+/// Returns `(last_created_id, extra_emitted_local_ids)` so multi-output records (`doc.mold_split`)
+/// register both generated halves in the part's emitted-symbol table.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_vertical_feature(
     w: &mut SourceWriter,
     imports: &mut UsedImports,
@@ -29,8 +35,10 @@ pub(super) fn emit_vertical_feature(
     record: &Record,
     feature_id: &str,
     entity_ids: &[String],
-) -> Result<Option<String>, String> {
+    emitted: &BTreeSet<String>,
+) -> Result<(Option<String>, Vec<String>), String> {
     let start_line = w.current_line();
+    let mut extra_emitted = Vec::new();
     let created = match record.command.as_str() {
         MOLD_SHRINKAGE => {
             let p: MoldShrinkageParams = serde_json::from_value(record.params.clone())
@@ -57,6 +65,57 @@ pub(super) fn emit_vertical_feature(
         MOLD_SPLIT => {
             let p: MoldSplitParams = serde_json::from_value(record.params.clone())
                 .map_err(|e| format!("invalid {MOLD_SPLIT} params: {e}"))?;
+            let created_pair = match record.resolved.get("created").map(Vec::as_slice) {
+                Some([c, v]) => Some((c.as_str(), v.as_str())),
+                _ => None,
+            };
+            if let (Some(explicit), Some((resolved_c, _))) = (p.core_id.as_deref(), created_pair)
+                && explicit != resolved_c
+            {
+                return Err(format!(
+                    "mold_split `{feature_id}` explicit core_id `{explicit}` differs from resolved `{resolved_c}`"
+                ));
+            }
+            if let (Some(explicit), Some((_, resolved_v))) = (p.cavity_id.as_deref(), created_pair)
+                && explicit != resolved_v
+            {
+                return Err(format!(
+                    "mold_split `{feature_id}` explicit cavity_id `{explicit}` differs from resolved `{resolved_v}`"
+                ));
+            }
+            let Some(core_raw) = p.core_id.as_deref().or(created_pair.map(|(c, _)| c)) else {
+                return Err(format!(
+                    "mold_split `{feature_id}` omits explicit core_id and has no resolved created pair"
+                ));
+            };
+            let Some(cavity_raw) = p.cavity_id.as_deref().or(created_pair.map(|(_, v)| v)) else {
+                return Err(format!(
+                    "mold_split `{feature_id}` omits explicit cavity_id and has no resolved created pair"
+                ));
+            };
+            let core_local = extract_local_output_id(part_name, core_raw)?;
+            let cavity_local = extract_local_output_id(part_name, cavity_raw)?;
+            if core_local == feature_id || cavity_local == feature_id {
+                return Err(format!(
+                    "mold_split `{feature_id}` output id collides with split statement id"
+                ));
+            }
+            if core_local == cavity_local {
+                return Err(format!(
+                    "mold_split `{feature_id}` core_id and cavity_id are both `{core_local}`"
+                ));
+            }
+            if emitted.contains(&core_local) {
+                return Err(format!(
+                    "mold_split `{feature_id}` core_id `{core_local}` collides with an existing feature in `{part_name}`"
+                ));
+            }
+            if emitted.contains(&cavity_local) {
+                return Err(format!(
+                    "mold_split `{feature_id}` cavity_id `{cavity_local}` collides with an existing feature in `{part_name}`"
+                ));
+            }
+
             imports.mold = true;
             let target = strip_part_prefix(part_name, &p.id);
             let mut builder = format!(
@@ -90,6 +149,12 @@ pub(super) fn emit_vertical_feature(
             if let Some(z) = p.parting_plane_z {
                 builder.push_str(&format!(".parting_plane_z({})", fmt_f64(z)));
             }
+            if core_local != format!("{feature_id}_core") {
+                builder.push_str(&format!(".core_id({})", rust_str(&core_local)));
+            }
+            if cavity_local != format!("{feature_id}_cavity") {
+                builder.push_str(&format!(".cavity_id({})", rust_str(&cavity_local)));
+            }
             if let Some(n) = &p.core_name {
                 builder.push_str(&format!(".core_name({})", rust_str(n)));
             }
@@ -101,6 +166,8 @@ pub(super) fn emit_vertical_feature(
                 rust_str(feature_id),
                 rust_str(target),
             ));
+            extra_emitted.push(core_local);
+            extra_emitted.push(cavity_local);
             Some(feature_id.to_owned())
         }
         CREATE_PIPE_ROUTE => {
@@ -304,7 +371,20 @@ pub(super) fn emit_vertical_feature(
     };
     let end_line = w.current_line() - 1;
     w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
-    Ok(created)
+    Ok((created, extra_emitted))
+}
+
+fn extract_local_output_id(part_name: &str, raw: &str) -> Result<String, String> {
+    let local = strip_part_prefix(part_name, raw);
+    if local.contains('/') {
+        return Err(format!(
+            "mold_split output id `{raw}` belongs to another part (expected `{part_name}`)"
+        ));
+    }
+    crate::design::FeatureId::new(part_name, local).map_err(|reason| {
+        format!("mold_split output id `{raw}` cannot be lifted into `{part_name}`: {reason}")
+    })?;
+    Ok(local.to_owned())
 }
 
 fn fmt_shrinkage(s: ShrinkageSpec) -> String {

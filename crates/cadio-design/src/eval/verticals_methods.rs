@@ -240,6 +240,16 @@ impl EvalCtx<'_> {
                         let z = expect_into_mm(&args[0], arg_exprs[0].span(), self.source)?.value;
                         *b = b.parting_plane_z(z);
                     }
+                    "core_id" => {
+                        check_arity(method, args, 1, span, self.source)?;
+                        let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                        *b = b.core_id(id);
+                    }
+                    "cavity_id" => {
+                        check_arity(method, args, 1, span, self.source)?;
+                        let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                        *b = b.cavity_id(id);
+                    }
                     "core_name" => {
                         check_arity(method, args, 1, span, self.source)?;
                         let n = expect_str(&args[0], arg_exprs[0].span(), self.source)?;

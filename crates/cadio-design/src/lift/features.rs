@@ -15,7 +15,7 @@ pub(super) fn emit_part_feature(
     paired_constraints: Option<&(usize, &Record, SetConstraintsParams)>,
     last_created_id: Option<&str>,
     known_datums: &BTreeSet<String>,
-    emitted: &BTreeSet<&str>,
+    emitted: &BTreeSet<String>,
 ) -> Result<Option<String>, String> {
     if let Some(previous) = record.resolved.get("beside").and_then(|ids| ids.first()) {
         identity::require_local(previous, part_name, emitted)?;

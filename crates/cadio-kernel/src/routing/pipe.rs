@@ -69,8 +69,23 @@ pub struct PipeRouteResult {
     pub mass_kg: Option<f64>,
 }
 
-/// Check every curved segment (`Arc3D` and `Spline3D`) in a solved [`Sketch3D`] against
-/// `min_bend_radius_mm`, returning every offending violation deterministically.
+/// Cosine threshold matching `sketch3d_wire::check_g1_continuity` (`~2.5 deg` G1 smooth join).
+const G1_JOIN_COS_TOL: f64 = 0.999;
+
+/// Returns `true` when the exit tangent of `prev` aligns with the entry tangent of `next` within
+/// [`G1_JOIN_COS_TOL`] (`~2.5 deg`).
+fn join_is_g1(prev: &CurveDef, next: &CurveDef) -> bool {
+    let (d_out, _) = crate::surface_eval::generator_derivatives(prev, 1.0);
+    let (d_in, _) = crate::surface_eval::generator_derivatives(next, 0.0);
+    let (Some(t_out), Some(t_in)) = (d_out.normalized(), d_in.normalized()) else {
+        return false;
+    };
+    t_out.dot(t_in) >= G1_JOIN_COS_TOL
+}
+
+/// Check every curved segment (`Arc3D` and `Spline3D`) and every non-auto-filleted segment join
+/// in a solved [`Sketch3D`] against `min_bend_radius_mm`, returning every offending violation
+/// deterministically.
 pub fn check_sketch3d_bend_radii(
     route_id: &str,
     sketch: &Sketch3D,
@@ -91,6 +106,24 @@ pub fn check_sketch3d_bend_radii(
                 route_id: route_id.to_owned(),
                 segment_id: seg_id,
                 measured_radius_mm: r_min,
+                min_bend_radius_mm,
+            });
+        }
+    }
+    let n = spine.curves.len();
+    let corner_count = if spine.closed { n } else { n.saturating_sub(1) };
+    for c_idx in 0..corner_count {
+        let i_prev = c_idx;
+        let i_next = (c_idx + 1) % n;
+        if !matches!(
+            (&spine.curves[i_prev], &spine.curves[i_next]),
+            (CurveDef::Line { .. }, CurveDef::Line { .. })
+        ) && !join_is_g1(&spine.curves[i_prev], &spine.curves[i_next])
+        {
+            violations.push(BendViolationEntry {
+                route_id: route_id.to_owned(),
+                segment_id: spine.entity_ids[i_next],
+                measured_radius_mm: 0.0,
                 min_bend_radius_mm,
             });
         }
@@ -187,6 +220,14 @@ pub fn prepare_routing_spine(
             },
         ) = (&lowered.curves[i_prev], &lowered.curves[i_next])
         else {
+            if !join_is_g1(&lowered.curves[i_prev], &lowered.curves[i_next]) {
+                return Err(RoutingError::BendRadiusViolation {
+                    route_id: route_id.to_owned(),
+                    segment_id: lowered.entity_ids[i_next],
+                    measured_radius_mm: 0.0,
+                    min_bend_radius_mm,
+                });
+            }
             continue;
         };
         let t_in = d0

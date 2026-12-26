@@ -39,7 +39,34 @@ impl<'a> LiftContext<'a> {
                     | DATUM_AXIS
                     | SWEEP
                     | LOFT
+                    | cadio_model::commands::MOLD_SHRINKAGE
+                    | cadio_model::commands::CREATE_PIPE_ROUTE
+                    | cadio_model::commands::CREATE_WIRE_HARNESS
+                    | cadio_model::commands::ADD_ROUTING_FITTING
             );
+            if record.command == cadio_model::commands::MOLD_SPLIT {
+                let created_pair = match record.resolved.get("created").map(Vec::as_slice) {
+                    Some([c, v]) => Some((c.as_str(), v.as_str())),
+                    _ => None,
+                };
+                for (param_key, fallback) in [
+                    ("core_id", created_pair.map(|(c, _)| c)),
+                    ("cavity_id", created_pair.map(|(_, v)| v)),
+                ] {
+                    if let Some(raw) = record
+                        .params
+                        .get(param_key)
+                        .and_then(serde_json::Value::as_str)
+                        .or(fallback)
+                    {
+                        let local = strip_part_prefix(part_name, raw);
+                        if !local.is_empty() && !local.contains('/') {
+                            used_ids.insert(local.to_owned());
+                            self.bind_entity(raw, format!("{part_name}/{local}"));
+                        }
+                    }
+                }
+            }
             let created = match record.resolved.get("created").map(Vec::as_slice) {
                 Some([entity]) if is_creator => Some(entity),
                 _ => None,
@@ -179,7 +206,7 @@ pub(super) fn is_assembly_record(record: &Record, projected: &BTreeSet<&str>) ->
 pub(super) fn require_local(
     entity: &str,
     part: &str,
-    emitted: &BTreeSet<&str>,
+    emitted: &BTreeSet<String>,
 ) -> Result<(), String> {
     let id = strip_part_prefix(part, entity);
     if id.contains('/') || !emitted.contains(id) {

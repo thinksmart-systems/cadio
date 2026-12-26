@@ -381,3 +381,242 @@ pub fn metadata_routing() -> Part {
         assert_eq!(orig.params, rt.params, "lossy lift on `{}`", orig.command);
     }
 }
+
+#[test]
+fn mold_split_preserves_custom_output_ids_across_lift_and_reserves_collisions() {
+    // 1. Custom core_id / cavity_id with downstream shrinkage + union lifts losslessly and evaluates identically.
+    let source = r#"
+use cadio_design::{Mold, Part, ShrinkageSpec};
+
+pub fn design() -> Part {
+    Part::new("custom_mold")
+        .box_("insert", 24.0, 18.0, 6.0, 6.0)
+        .mold_split(
+            "split_op",
+            "insert",
+            Mold::split([0.0, 0.0, 1.0], 1.0)
+                .padding(10.0, 10.0, 10.0)
+                .core_id("lower_half")
+                .cavity_id("upper_half"),
+        )
+        .mold_shrinkage("scaled_lower", "lower_half", ShrinkageSpec::isotropic(1.5))
+        .union("upper_plus_insert", "upper_half", "insert")
+}
+"#;
+    let eval = eval_rust_dsl(source).expect("eval custom mold output IDs");
+    let orig_body = eval.parts[0].body().expect("build original custom mold");
+    let orig_vol = cadio_kernel::mass::try_volume(&orig_body).expect("orig volume");
+
+    let lifted = lift_document(&eval.document);
+    assert!(
+        lifted.is_complete(),
+        "custom mold_split lift should be complete, got unlifted: {:?}",
+        lifted.unlifted
+    );
+    assert!(lifted.source.contains(".core_id(\"lower_half\")"));
+    assert!(lifted.source.contains(".cavity_id(\"upper_half\")"));
+
+    let re_eval = eval_rust_dsl(&lifted.source).expect("re-eval lifted custom mold");
+    assert_eq!(eval.document.program.len(), re_eval.document.program.len());
+    for (orig, rt) in eval
+        .document
+        .program
+        .iter()
+        .zip(re_eval.document.program.iter())
+    {
+        assert_eq!(orig.command, rt.command);
+        assert_eq!(orig.params, rt.params, "lossy lift on `{}`", orig.command);
+    }
+    let rt_body = re_eval.parts[0].body().expect("build lifted custom mold");
+    let rt_vol = cadio_kernel::mass::try_volume(&rt_body).expect("round-trip volume");
+    assert!(
+        (orig_vol - rt_vol).abs() <= 1e-6 * orig_vol.max(1.0),
+        "custom mold round-trip volume mismatch: orig={orig_vol}, rt={rt_vol}"
+    );
+
+    // 2. Part::build tuple handles return the custom core_id / cavity_id in both Rust API and eval_rust_dsl.
+    let builder_source = r#"
+use cadio_design::{Mold, Part, ShrinkageSpec};
+
+pub fn design() -> Part {
+    Part::build("builder_mold", |p| {
+        let base = p.box_("base", 20.0, 20.0, 5.0, 5.0);
+        let (core, _cavity) = p.mold_split(
+            "split_op",
+            &base,
+            Mold::split([0.0, 0.0, 1.0], 1.0)
+                .padding(8.0, 8.0, 8.0)
+                .core_id("die_a")
+                .cavity_id("die_b"),
+        );
+        p.mold_shrinkage("core_scaled", &core, ShrinkageSpec::isotropic(2.0));
+    })
+}
+"#;
+    let b_eval = eval_rust_dsl(builder_source).expect("eval Part::build custom mold_split");
+    let shrink_rec = b_eval
+        .document
+        .program
+        .iter()
+        .find(|r| r.command == cadio_model::commands::MOLD_SHRINKAGE)
+        .expect("shrinkage record");
+    assert_eq!(shrink_rec.params["id"], "builder_mold/die_a");
+    let _ = b_eval.parts[0]
+        .body()
+        .expect("Part::build custom mold_split body");
+
+    // 3. A raw Document with implicit core_id/cavity_id and NO resolved created pair MUST be marked unlifted
+    //    instead of silently fabricating `<id>_core`/`<id>_cavity`.
+    let mut implicit_doc = eval.document.clone();
+    let split_rec = implicit_doc
+        .program
+        .iter_mut()
+        .find(|r| r.command == cadio_model::commands::MOLD_SPLIT)
+        .expect("split record");
+    split_rec.params["core_id"] = serde_json::Value::Null;
+    split_rec.params["cavity_id"] = serde_json::Value::Null;
+    split_rec.resolved.clear();
+    let implicit_lifted = lift_document(&implicit_doc);
+    assert!(
+        !implicit_lifted.is_complete(),
+        "implicit mold_split without resolved outputs must be reported in unlifted"
+    );
+    assert_eq!(implicit_lifted.unlifted.len(), 1);
+    assert_eq!(
+        implicit_lifted.unlifted[0].command,
+        cadio_model::commands::MOLD_SPLIT
+    );
+
+    // 3b. Cross-part output IDs cannot be represented inside a single Part and must be marked unlifted.
+    let mut cross_part_doc = eval.document.clone();
+    let split_rec_cp = cross_part_doc
+        .program
+        .iter_mut()
+        .find(|r| r.command == cadio_model::commands::MOLD_SPLIT)
+        .expect("split record");
+    split_rec_cp.params["core_id"] = serde_json::Value::String("other_part/lower_half".to_owned());
+    let cross_lifted = lift_document(&cross_part_doc);
+    assert!(
+        !cross_lifted.is_complete(),
+        "cross-part mold_split output ID must be reported in unlifted"
+    );
+
+    // 4. Interactive-style Document with implicit params but resolved created = ["f2", "f3"] lifts losslessly!
+    let mut interactive_doc = eval.document.clone();
+    let split_rec2 = interactive_doc
+        .program
+        .iter_mut()
+        .find(|r| r.command == cadio_model::commands::MOLD_SPLIT)
+        .expect("split record");
+    split_rec2.params["core_id"] = serde_json::Value::Null;
+    split_rec2.params["cavity_id"] = serde_json::Value::Null;
+    split_rec2.resolved.insert(
+        "created".to_owned(),
+        vec!["lower_half".to_owned(), "upper_half".to_owned()],
+    );
+    let interactive_lifted = lift_document(&interactive_doc);
+    assert!(
+        interactive_lifted.is_complete(),
+        "interactive mold_split with resolved outputs should lift cleanly: {:?}",
+        interactive_lifted.unlifted
+    );
+    assert!(
+        interactive_lifted
+            .source
+            .contains(".core_id(\"lower_half\")")
+    );
+    assert!(
+        interactive_lifted
+            .source
+            .contains(".cavity_id(\"upper_half\")")
+    );
+    let _ =
+        eval_rust_dsl(&interactive_lifted.source).expect("re-eval interactive lifted mold_split");
+
+    // 5. Generated mold_split output IDs MUST refuse collisions both BEFORE and AFTER declaration!
+    // 5a. Existing feature named `mold_core` before `.try_mold_split("mold", ...)` refuses.
+    let err_before = Part::new("collide_before")
+        .box_("mold_core", 20.0, 20.0, 5.0, 5.0)
+        .try_mold_split(
+            "mold",
+            "mold_core",
+            Mold::split([0.0, 0.0, 1.0], 1.0).padding(8.0, 8.0, 8.0),
+        )
+        .expect_err("mold_split must refuse colliding with existing feature `mold_core`");
+    assert_eq!(err_before.parameter, "core_id");
+
+    // 5b. Later feature colliding with `mold_core` / `mold_cavity` refuses in both Rust API and eval_rust_dsl.
+    let after_split = Part::new("collide_after")
+        .box_("base", 20.0, 20.0, 5.0, 5.0)
+        .mold_split(
+            "mold",
+            "base",
+            Mold::split([0.0, 0.0, 1.0], 1.0).padding(8.0, 8.0, 8.0),
+        );
+    let err_after_vertical = after_split
+        .clone()
+        .try_mold_shrinkage("mold_cavity", "base", ShrinkageSpec::isotropic(1.0), None)
+        .expect_err("later vertical feature colliding with mold_cavity must refuse");
+    assert_eq!(err_after_vertical.parameter, "id");
+    assert!(
+        after_split
+            .clone()
+            .feature(
+                "mold_core",
+                cadio_model::commands::Command::CreateBody(
+                    cadio_model::commands::CreateBodyParams {
+                        width: 10.0,
+                        height: 10.0,
+                        below: 2.0,
+                        above: 2.0,
+                        name: None,
+                        plane: None,
+                    },
+                ),
+            )
+            .is_err(),
+        "later Part::feature colliding with mold_core must refuse"
+    );
+
+    let dsl_collide_before = r#"
+use cadio_design::{Mold, Part};
+
+pub fn design() -> Part {
+    Part::new("c1")
+        .box_("mold_core", 20.0, 20.0, 5.0, 5.0)
+        .mold_split("mold", "mold_core", Mold::split([0.0, 0.0, 1.0], 1.0).padding(8.0, 8.0, 8.0))
+}
+"#;
+    assert!(
+        eval_rust_dsl(dsl_collide_before).is_err(),
+        "eval_rust_dsl must refuse mold_split overwriting existing `mold_core`"
+    );
+
+    let dsl_collide_after = r#"
+use cadio_design::{Mold, Part};
+
+pub fn design() -> Part {
+    Part::new("c2")
+        .box_("base", 20.0, 20.0, 5.0, 5.0)
+        .mold_split("mold", "base", Mold::split([0.0, 0.0, 1.0], 1.0).padding(8.0, 8.0, 8.0))
+        .box_("mold_core", 10.0, 10.0, 2.0, 2.0)
+}
+"#;
+    assert!(
+        eval_rust_dsl(dsl_collide_after).is_err(),
+        "eval_rust_dsl must refuse later `.box_(\"mold_core\", ...)` colliding with mold_split output"
+    );
+
+    // 5c. Self-collision (`core_id == cavity_id` or `core_id == split_id`) refuses upfront.
+    let err_self = Part::new("self_collide")
+        .box_("base", 20.0, 20.0, 5.0, 5.0)
+        .try_mold_split(
+            "mold",
+            "base",
+            Mold::split([0.0, 0.0, 1.0], 1.0)
+                .core_id("same_id")
+                .cavity_id("same_id"),
+        )
+        .expect_err("equal core_id and cavity_id must refuse");
+    assert_eq!(err_self.parameter, "cavity_id");
+}

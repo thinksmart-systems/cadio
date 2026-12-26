@@ -308,7 +308,7 @@ impl Part {
                 reason,
             }))
         })?;
-        if let Some(first) = self.features.iter().find(|feature| feature.id == identity) {
+        if let Some(first) = self.feature_claiming_id(&identity.qualified()) {
             return Err(FeatureError::Duplicate(Box::new(Duplicate {
                 part: self.name.clone(),
                 feature: id.to_owned(),
@@ -378,7 +378,7 @@ impl Part {
                 reason,
             }))
         })?;
-        if let Some(first) = self.features.iter().find(|feature| feature.id == identity) {
+        if let Some(first) = self.feature_claiming_id(&identity.qualified()) {
             return Err(FeatureError::Duplicate(Box::new(Duplicate {
                 part: self.name.clone(),
                 feature: id.to_owned(),
@@ -499,11 +499,31 @@ impl Part {
         }
     }
 
+    /// Returns the first existing feature that owns `qualified_id` — either as its own feature ID
+    /// or as a generated multi-output ID (`core_id`/`cavity_id`) of `doc.mold_split`.
+    pub(crate) fn feature_claiming_id(&self, qualified_id: &str) -> Option<&Feature> {
+        self.features.iter().find(|feature| {
+            if feature.id.qualified() == qualified_id {
+                return true;
+            }
+            if feature.command == cadio_model::commands::MOLD_SPLIT {
+                let core = feature.params.get("core_id").and_then(Value::as_str);
+                let cavity = feature.params.get("cavity_id").and_then(Value::as_str);
+                return core == Some(qualified_id) || cavity == Some(qualified_id);
+            }
+            false
+        })
+    }
+
     /// Push a validated vertical workbench feature (`mold`, `routing`) ensuring unique feature ID.
     pub(crate) fn push_vertical_feature(&mut self, feature: Feature) -> Result<(), String> {
         let qual = feature.id.qualified();
-        if self.features.iter().any(|f| f.id.qualified() == qual) {
-            return Err(format!("duplicate feature id `{qual}`"));
+        if let Some(existing) = self.feature_claiming_id(&qual) {
+            return Err(format!(
+                "duplicate feature id `{qual}` (already claimed by `{}` at {})",
+                existing.id.qualified(),
+                existing.at
+            ));
         }
         self.features.push(feature);
         Ok(())

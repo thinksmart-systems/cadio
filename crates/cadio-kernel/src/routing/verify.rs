@@ -66,6 +66,7 @@ pub fn verify_routing_bom(
             tolerance,
         )?;
         let had_viols = !viols.is_empty();
+        let min_viol_r = viols.iter().map(|v| v.measured_radius_mm).reduce(f64::min);
         bend_violations.extend(viols);
 
         let (straight_len, bend_len, spline_len, total_len, bend_cnt, min_r) = if had_viols {
@@ -79,7 +80,7 @@ pub fn verify_routing_bom(
             let mut b_len = 0.0;
             let mut sp_len = 0.0;
             let mut b_cnt = 0usize;
-            let mut min_rad: Option<f64> = None;
+            let mut min_rad: Option<f64> = min_viol_r;
             for c in &lowered.curves {
                 match c {
                     cadio_model::CurveDef::Line { length, .. } => s_len += *length,

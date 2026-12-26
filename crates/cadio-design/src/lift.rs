@@ -542,7 +542,7 @@ fn emit_part_body(
     let mut last_created_id: Option<String> = None;
     let mut known_datums: BTreeSet<String> = BTreeSet::new();
     let mut deferred_unlifted: Vec<(usize, &Record, String, Vec<String>)> = Vec::new();
-    let mut emitted = BTreeSet::new();
+    let mut emitted: BTreeSet<String> = BTreeSet::new();
 
     for &(record_index, record, _) in items {
         if consumed_constraints.contains(&record_index) || consumed_sketch3d.contains(&record_index)
@@ -566,6 +566,7 @@ fn emit_part_body(
                 &entity_ids,
                 grouped_sketch3d.get(&record_index),
             )
+            .map(|created| (created, Vec::new()))
         } else if verticals::is_vertical_command(&record.command) {
             verticals::emit_vertical_feature(
                 w,
@@ -575,6 +576,7 @@ fn emit_part_body(
                 record,
                 feature_id,
                 &entity_ids,
+                &emitted,
             )
         } else {
             emit_part_feature(
@@ -591,9 +593,10 @@ fn emit_part_body(
                 &known_datums,
                 &emitted,
             )
+            .map(|created| (created, Vec::new()))
         };
         match emit_result {
-            Ok(created_target) => {
+            Ok((created_target, extra_emitted)) => {
                 if let Some(previous) = record.resolved.get("beside").and_then(|ids| ids.first()) {
                     let local = strip_part_prefix(part_name, previous);
                     w.push_line(&format!(
@@ -601,7 +604,8 @@ fn emit_part_body(
                         rust_str(local)
                     ));
                 }
-                emitted.insert(feature_id);
+                emitted.insert(feature_id.to_owned());
+                emitted.extend(extra_emitted);
                 if record.command == DATUM_PLANE {
                     known_datums.insert(feature_id.to_owned());
                     known_datums.insert(record.id.clone());

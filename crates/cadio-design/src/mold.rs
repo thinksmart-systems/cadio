@@ -64,6 +64,8 @@ impl Mold {
             shrinkage_origin: None,
             block: MoldBlockSpec::padding(15.0, 15.0, 15.0),
             parting_plane_z: None,
+            core_id: None,
+            cavity_id: None,
             core_name: None,
             cavity_name: None,
         }
@@ -89,6 +91,8 @@ pub struct MoldSplitBuilder {
     pub shrinkage_origin: Option<[f64; 3]>,
     pub block: MoldBlockSpec,
     pub parting_plane_z: Option<f64>,
+    pub core_id: Option<String>,
+    pub cavity_id: Option<String>,
     pub core_name: Option<String>,
     pub cavity_name: Option<String>,
 }
@@ -130,6 +134,18 @@ impl MoldSplitBuilder {
         self
     }
 
+    /// Set an explicit part-local feature ID for the created core half (default: `<id>_core`).
+    pub fn core_id(mut self, id: impl Into<String>) -> Self {
+        self.core_id = Some(id.into());
+        self
+    }
+
+    /// Set an explicit part-local feature ID for the created cavity half (default: `<id>_cavity`).
+    pub fn cavity_id(mut self, id: impl Into<String>) -> Self {
+        self.cavity_id = Some(id.into());
+        self
+    }
+
     /// Set a custom display name for the created core half.
     pub fn core_name(mut self, name: impl Into<String>) -> Self {
         self.core_name = Some(name.into());
@@ -140,6 +156,16 @@ impl MoldSplitBuilder {
     pub fn cavity_name(mut self, name: impl Into<String>) -> Self {
         self.cavity_name = Some(name.into());
         self
+    }
+
+    /// Resolve the part-local `(core_local, cavity_local)` feature IDs for a split statement `id`.
+    pub(crate) fn resolved_local_output_ids(&self, id: &str) -> (String, String) {
+        let core_local = self.core_id.clone().unwrap_or_else(|| format!("{id}_core"));
+        let cavity_local = self
+            .cavity_id
+            .clone()
+            .unwrap_or_else(|| format!("{id}_cavity"));
+        (core_local, cavity_local)
     }
 
     /// Validate all mold-split parameters upfront before emitting document commands.
@@ -248,8 +274,59 @@ impl Part {
         let loc = Location::caller();
         let qualified_id = format!("{}/{id}", self.name());
         split.validate(&qualified_id)?;
-        let core_id = format!("{}/{id}_core", self.name());
-        let cavity_id = format!("{}/{id}_cavity", self.name());
+        let fid = FeatureId::new(self.name(), id)
+            .map_err(|e| MoldDesignError::new(&qualified_id, "id", e))?;
+        let (core_local, cavity_local) = split.resolved_local_output_ids(id);
+        let core_fid = FeatureId::new(self.name(), &core_local)
+            .map_err(|e| MoldDesignError::new(&qualified_id, "core_id", e))?;
+        let cavity_fid = FeatureId::new(self.name(), &cavity_local)
+            .map_err(|e| MoldDesignError::new(&qualified_id, "cavity_id", e))?;
+        let core_id = core_fid.qualified();
+        let cavity_id = cavity_fid.qualified();
+
+        if core_id == qualified_id {
+            return Err(MoldDesignError::new(
+                &qualified_id,
+                "core_id",
+                format!(
+                    "mold_split `core_id` `{core_id}` must differ from split id `{qualified_id}`"
+                ),
+            ));
+        }
+        if cavity_id == qualified_id {
+            return Err(MoldDesignError::new(
+                &qualified_id,
+                "cavity_id",
+                format!(
+                    "mold_split `cavity_id` `{cavity_id}` must differ from split id `{qualified_id}`"
+                ),
+            ));
+        }
+        if core_id == cavity_id {
+            return Err(MoldDesignError::new(
+                &qualified_id,
+                "cavity_id",
+                format!("mold_split `core_id` and `cavity_id` must differ (both `{core_id}`)"),
+            ));
+        }
+        for (param, candidate) in [
+            ("id", qualified_id.as_str()),
+            ("core_id", core_id.as_str()),
+            ("cavity_id", cavity_id.as_str()),
+        ] {
+            if let Some(existing) = self.feature_claiming_id(candidate) {
+                return Err(MoldDesignError::new(
+                    &qualified_id,
+                    param,
+                    format!(
+                        "duplicate feature id `{candidate}` (already claimed by `{}` at {})",
+                        existing.id.qualified(),
+                        existing.at
+                    ),
+                ));
+            }
+        }
+
         let params = MoldSplitParams {
             id: self.resolve(target.as_ref()),
             pull_direction: split.pull_direction,
@@ -268,8 +345,6 @@ impl Part {
             .map_err(|msg| MoldDesignError::new(&qualified_id, "mold_split", msg))?;
         let val = serde_json::to_value(&params)
             .map_err(|e| MoldDesignError::new(&qualified_id, "params", e.to_string()))?;
-        let fid = FeatureId::new(self.name(), id)
-            .map_err(|e| MoldDesignError::new(&qualified_id, "id", e.to_string()))?;
         self.push_vertical_feature(Feature {
             id: fid,
             command: MOLD_SPLIT.to_owned(),
@@ -312,12 +387,10 @@ impl PartBuilder {
         target: impl AsRef<str>,
         split: MoldSplitBuilder,
     ) -> (BodyRef, BodyRef) {
+        let (core_local, cavity_local) = split.resolved_local_output_ids(id);
         let tgt = target.as_ref().to_owned();
         self.update_part(|p| p.mold_split(id, &tgt, split));
-        (
-            BodyRef::new(format!("{id}_core")),
-            BodyRef::new(format!("{id}_cavity")),
-        )
+        (BodyRef::new(core_local), BodyRef::new(cavity_local))
     }
 }
 
