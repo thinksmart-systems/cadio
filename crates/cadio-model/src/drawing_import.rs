@@ -87,6 +87,8 @@ pub struct ImportedDrawingEntity {
     pub layer: String,
     pub linetype: LinetypeSemantic,
     pub curve: ImportedCurve2D,
+    #[serde(default = "default_true")]
+    pub visible: bool,
 }
 
 /// One imported 2D text note (`TEXT` / `MTEXT` / `<text>`).
@@ -99,6 +101,8 @@ pub struct ImportedTextNote {
     #[serde(default)]
     pub rotation_deg: f64,
     pub text: String,
+    #[serde(default = "default_true")]
+    pub visible: bool,
 }
 
 /// One imported 2D engineering dimension (`DIMENSION` / SVG dimension callout).
@@ -122,6 +126,8 @@ pub struct ImportedCallout {
     pub vertices_mm: Vec<[f64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default = "default_true")]
+    pub visible: bool,
 }
 
 /// Title-block metadata extracted from DXF `INSERT`/`ATTRIB` blocks, sheet text, or SVG metadata.

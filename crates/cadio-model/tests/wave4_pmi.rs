@@ -380,6 +380,7 @@ fn drawing_import_report_and_sheet_extension_roundtrip() {
             start: [0.0, 0.0],
             end: [50.0, 0.0],
         },
+        visible: true,
     });
     content.texts.push(ImportedTextNote {
         layer: "NOTES".to_owned(),
@@ -387,6 +388,7 @@ fn drawing_import_report_and_sheet_extension_roundtrip() {
         height_mm: 3.5,
         rotation_deg: 0.0,
         text: "BREAK EDGES".to_owned(),
+        visible: true,
     });
     content.dimensions.push(ImportedDimension {
         layer: "DIMENSIONS".to_owned(),
@@ -399,6 +401,7 @@ fn drawing_import_report_and_sheet_extension_roundtrip() {
         layer: "CALLOUT".to_owned(),
         vertices_mm: vec![[25.0, 0.0], [35.0, 10.0]],
         text: Some("DATUM A".to_owned()),
+        visible: true,
     });
 
     let mut sheet = DrawingSheet::new(SheetSize::A3);

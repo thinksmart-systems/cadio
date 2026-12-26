@@ -52,10 +52,24 @@ struct GroupContext {
     layer: String,
     dash: Option<String>,
     semantic: LinetypeSemantic,
+    display_none: bool,
     visible: bool,
     in_title_block: bool,
     in_metadata: bool,
     transform: Affine2D,
+}
+
+fn resolve_svg_visibility(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> (bool, bool) {
+    let display_none = ctx.display_none
+        || attrs
+            .get("display")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
+    let visible = match attrs.get("visibility").map(|v| v.trim()) {
+        Some(v) if v.eq_ignore_ascii_case("hidden") || v.eq_ignore_ascii_case("collapse") => false,
+        Some(v) if v.eq_ignore_ascii_case("visible") => true,
+        _ => ctx.visible,
+    };
+    (display_none, visible)
 }
 
 /// Parse an SVG 1.1 engineering drawing string into a neutral Cadio [`DrawingSheet`] and
@@ -80,6 +94,7 @@ pub fn import_svg_drawing_str(
         layer: "0".to_owned(),
         dash: None,
         semantic: LinetypeSemantic::VisibleThick,
+        display_none: false,
         visible: true,
         in_title_block: false,
         in_metadata: false,
@@ -107,8 +122,8 @@ pub fn import_svg_drawing_str(
     };
     let mut annotations: Vec<DrawingAnnotation> = Vec::new();
 
-    // Pending `<text>` capture state.
-    type ActiveTextState = (String, [f64; 2], f64, Option<String>, bool, String);
+    // Pending `<text>` capture state: (layer, pos, font_mm, field_tag, in_tb, visible, text_buf).
+    type ActiveTextState = (String, [f64; 2], f64, Option<String>, bool, bool, String);
     let mut active_text: Option<ActiveTextState> = None;
     // Pending `<metadata>` child key capture.
     let mut active_meta_field: Option<(String, String)> = None;
@@ -134,11 +149,14 @@ pub fn import_svg_drawing_str(
                     layer: "0".to_owned(),
                     dash: None,
                     semantic: LinetypeSemantic::VisibleThick,
+                    display_none: false,
                     visible: true,
                     in_title_block: false,
                     in_metadata: false,
                     transform: Affine2D::identity(),
                 });
+                let (elem_display_none, elem_vis) = resolve_svg_visibility(&cur_ctx, &attrs);
+                let elem_effective_visible = !elem_display_none && elem_vis;
                 let elem_xform = match attrs.get("transform") {
                     Some(raw) => cur_ctx.transform.then(parse_svg_transform(raw, line)?),
                     None => cur_ctx.transform,
@@ -179,18 +197,23 @@ pub fn import_svg_drawing_str(
                             .cloned()
                             .or_else(|| cur_ctx.dash.clone());
                         let semantic = classify_linetype(&layer, "", dash.as_deref());
-                        let visible = cur_ctx.visible
-                            && attrs.get("display").map(String::as_str) != Some("none")
-                            && attrs.get("visibility").map(String::as_str) != Some("hidden");
                         let in_tb = cur_ctx.in_title_block
                             || attrs.contains_key("data-titleblock")
                             || layer.eq_ignore_ascii_case("title-block")
                             || layer.eq_ignore_ascii_case("titleblock");
 
                         extract_titleblock_attrs(&attrs, &mut content.title_block);
+                        // When visible and hidden `<g>` groups share the same layer name
+                        // (including anonymous `<g>` inheriting `"0"`), keep the layer visible
+                        // if any group on it is visible; each emitted entity retains its own
+                        // exact `visible` flag so hidden groups never leak and visible groups
+                        // are never dropped regardless of XML order.
                         content
                             .layers
                             .entry(layer.clone())
+                            .and_modify(|existing| {
+                                existing.visible = existing.visible || elem_effective_visible;
+                            })
                             .or_insert_with(|| ImportedLayer {
                                 name: layer.clone(),
                                 color_rgb: attrs.get("stroke").and_then(|s| parse_hex_color(s)),
@@ -199,7 +222,7 @@ pub fn import_svg_drawing_str(
                                     .clone()
                                     .unwrap_or_else(|| "CONTINUOUS".to_owned()),
                                 semantic,
-                                visible,
+                                visible: elem_effective_visible,
                                 frozen: false,
                             });
 
@@ -208,7 +231,8 @@ pub fn import_svg_drawing_str(
                                 layer,
                                 dash,
                                 semantic,
-                                visible,
+                                display_none: elem_display_none,
+                                visible: elem_vis,
                                 in_title_block: in_tb,
                                 in_metadata: cur_ctx.in_metadata,
                                 transform: elem_xform,
@@ -253,11 +277,17 @@ pub fn import_svg_drawing_str(
                         let start = viewport.map_user_point(elem_xform, [x1, y1]);
                         let end = viewport.map_user_point(elem_xform, [x2, y2]);
                         let sem = entity_semantic(&cur_ctx, &attrs);
-                        ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
+                        ensure_svg_layer(
+                            &mut content.layers,
+                            &cur_ctx.layer,
+                            sem,
+                            elem_effective_visible,
+                        );
                         content.entities.push(ImportedDrawingEntity {
                             layer: cur_ctx.layer.clone(),
                             linetype: sem,
                             curve: ImportedCurve2D::Line { start, end },
+                            visible: elem_effective_visible,
                         });
                         report.record_preserved("line");
                     }
@@ -267,7 +297,12 @@ pub fn import_svg_drawing_str(
                         let w = parse_coord(attrs.get("width"), viewport.sx, 0.0, line)?;
                         let h = parse_coord(attrs.get("height"), viewport.sy, 0.0, line)?;
                         let sem = entity_semantic(&cur_ctx, &attrs);
-                        ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
+                        ensure_svg_layer(
+                            &mut content.layers,
+                            &cur_ctx.layer,
+                            sem,
+                            elem_effective_visible,
+                        );
                         let p0 = viewport.map_user_point(elem_xform, [x, y]);
                         let p1 = viewport.map_user_point(elem_xform, [x + w, y]);
                         let p2 = viewport.map_user_point(elem_xform, [x + w, y + h]);
@@ -279,6 +314,7 @@ pub fn import_svg_drawing_str(
                                 points: vec![p0, p1, p2, p3],
                                 closed: true,
                             },
+                            visible: elem_effective_visible,
                         });
                         report.record_preserved("rect");
                     }
@@ -293,7 +329,12 @@ pub fn import_svg_drawing_str(
                             });
                         }
                         let sem = entity_semantic(&cur_ctx, &attrs);
-                        ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
+                        ensure_svg_layer(
+                            &mut content.layers,
+                            &cur_ctx.layer,
+                            sem,
+                            elem_effective_visible,
+                        );
                         let total = viewport.to_mm_affine().then(elem_xform);
                         if let Some(uni_mm) = total.uniform_scale() {
                             let center = viewport.mm_down_to_sheet(total.apply([cx, cy]));
@@ -304,6 +345,7 @@ pub fn import_svg_drawing_str(
                                     center,
                                     radius: r * uni_mm,
                                 },
+                                visible: elem_effective_visible,
                             });
                             report.record_preserved("circle");
                         } else {
@@ -333,6 +375,7 @@ pub fn import_svg_drawing_str(
                                     points: pts,
                                     closed: true,
                                 },
+                                visible: elem_effective_visible,
                             });
                             report.record_approximated("circle", achieved_mm.max(chord_tol));
                             if achieved_mm > chord_tol + 1e-6 {
@@ -379,7 +422,12 @@ pub fn import_svg_drawing_str(
                             pts.pop();
                         }
                         let sem = entity_semantic(&cur_ctx, &attrs);
-                        ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
+                        ensure_svg_layer(
+                            &mut content.layers,
+                            &cur_ctx.layer,
+                            sem,
+                            elem_effective_visible,
+                        );
                         content.entities.push(ImportedDrawingEntity {
                             layer: cur_ctx.layer.clone(),
                             linetype: sem,
@@ -387,6 +435,7 @@ pub fn import_svg_drawing_str(
                                 points: pts,
                                 closed: true,
                             },
+                            visible: elem_effective_visible,
                         });
                         report.record_approximated("ellipse", achieved_mm.max(chord_tol));
                         if achieved_mm > chord_tol + 1e-6 {
@@ -414,7 +463,12 @@ pub fn import_svg_drawing_str(
                             .collect();
                         if pts.len() >= 2 {
                             let sem = entity_semantic(&cur_ctx, &attrs);
-                            ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
+                            ensure_svg_layer(
+                                &mut content.layers,
+                                &cur_ctx.layer,
+                                sem,
+                                elem_effective_visible,
+                            );
                             content.entities.push(ImportedDrawingEntity {
                                 layer: cur_ctx.layer.clone(),
                                 linetype: sem,
@@ -422,6 +476,7 @@ pub fn import_svg_drawing_str(
                                     points: pts,
                                     closed: local == "polygon",
                                 },
+                                visible: elem_effective_visible,
                             });
                             report.record_preserved(local);
                         }
@@ -434,7 +489,12 @@ pub fn import_svg_drawing_str(
                                 what: "<path> missing `d` attribute".to_owned(),
                             })?;
                         let sem = entity_semantic(&cur_ctx, &attrs);
-                        ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
+                        ensure_svg_layer(
+                            &mut content.layers,
+                            &cur_ctx.layer,
+                            sem,
+                            elem_effective_visible,
+                        );
                         let (curves, achieved_mm) =
                             parse_svg_path_curves(d, elem_xform, viewport, chord_tol, line)?;
                         for curve in curves {
@@ -442,6 +502,7 @@ pub fn import_svg_drawing_str(
                                 layer: cur_ctx.layer.clone(),
                                 linetype: sem,
                                 curve,
+                                visible: elem_effective_visible,
                             });
                         }
                         if let Some(err_mm) = achieved_mm {
@@ -476,6 +537,7 @@ pub fn import_svg_drawing_str(
                                 font_mm,
                                 field_tag,
                                 cur_ctx.in_title_block,
+                                elem_effective_visible,
                                 String::new(),
                             ));
                         }
@@ -544,7 +606,7 @@ pub fn import_svg_drawing_str(
                 if skip_unmapped_depth > 0 {
                     continue;
                 }
-                if let Some((_, _, _, _, _, ref mut buf)) = active_text {
+                if let Some((_, _, _, _, _, _, ref mut buf)) = active_text {
                     buf.push_str(&chunk);
                 } else if let Some((_, ref mut buf)) = active_meta_field {
                     buf.push_str(&chunk);
@@ -573,10 +635,17 @@ pub fn import_svg_drawing_str(
                         group_stack.pop();
                     }
                 } else if local == "text"
-                    && let Some((layer, pos, font_mm, field_tag, in_tb, buf)) = active_text.take()
+                    && let Some((layer, pos, font_mm, field_tag, in_tb, text_visible, buf)) =
+                        active_text.take()
                 {
                     let trimmed = unescape_xml(buf.trim());
                     if !trimmed.is_empty() {
+                        ensure_svg_layer(
+                            &mut content.layers,
+                            &layer,
+                            classify_linetype(&layer, "", None),
+                            text_visible,
+                        );
                         if let Some(tag) = field_tag {
                             content.title_block.insert_tag(&tag, trimmed.clone());
                         } else if in_tb {
@@ -586,11 +655,6 @@ pub fn import_svg_drawing_str(
                                 content.title_block.title = Some(trimmed.clone());
                             }
                         }
-                        let layer_visible = content
-                            .layers
-                            .get(&layer)
-                            .map(|l| l.visible && !l.frozen)
-                            .unwrap_or(true);
                         let ly_up = layer.to_ascii_uppercase();
                         if ly_up.contains("DIM") {
                             let parsed_val = extract_numeric_mm(&trimmed);
@@ -610,7 +674,7 @@ pub fn import_svg_drawing_str(
                                 measurement_mm: parsed_val,
                                 def_points_mm: vec![pos],
                             });
-                            if layer_visible {
+                            if text_visible {
                                 annotations.push(DrawingAnnotation::new(
                                     AnnotationGeometry::LeaderNote {
                                         anchor_mm: pos,
@@ -625,8 +689,9 @@ pub fn import_svg_drawing_str(
                                 layer: layer.clone(),
                                 vertices_mm: vec![pos],
                                 text: Some(trimmed.clone()),
+                                visible: text_visible,
                             });
-                            if layer_visible {
+                            if text_visible {
                                 annotations.push(DrawingAnnotation::new(
                                     AnnotationGeometry::LeaderNote {
                                         anchor_mm: pos,
@@ -643,6 +708,7 @@ pub fn import_svg_drawing_str(
                                 height_mm: font_mm,
                                 rotation_deg: 0.0,
                                 text: trimmed,
+                                visible: text_visible,
                             });
                             report.record_preserved("text");
                         }
@@ -894,16 +960,20 @@ fn ensure_svg_layer(
     layers: &mut BTreeMap<String, ImportedLayer>,
     layer: &str,
     semantic: LinetypeSemantic,
+    visible: bool,
 ) {
     layers
         .entry(layer.to_owned())
+        .and_modify(|existing| {
+            existing.visible = existing.visible || visible;
+        })
         .or_insert_with(|| ImportedLayer {
             name: layer.to_owned(),
             color_rgb: Some([0, 0, 0]),
             aci_color: None,
             linetype_name: "CONTINUOUS".to_owned(),
             semantic,
-            visible: true,
+            visible,
             frozen: false,
         });
 }

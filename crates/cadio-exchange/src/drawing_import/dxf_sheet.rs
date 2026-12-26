@@ -158,6 +158,7 @@ pub fn import_dxf_drawing_str(
                         start: [x0, y0],
                         end: [x1, y1],
                     },
+                    visible: true,
                 });
                 report.record_preserved("LINE");
             }
@@ -178,6 +179,7 @@ pub fn import_dxf_drawing_str(
                         center: [cx, cy],
                         radius: r,
                     },
+                    visible: true,
                 });
                 report.record_preserved("CIRCLE");
             }
@@ -203,6 +205,7 @@ pub fn import_dxf_drawing_str(
                         end_angle_rad: a1,
                         ccw: true,
                     },
+                    visible: true,
                 });
                 report.record_preserved("ARC");
             }
@@ -255,6 +258,7 @@ pub fn import_dxf_drawing_str(
                         points: pts,
                         closed,
                     },
+                    visible: true,
                 });
                 report.record_approximated("ELLIPSE", achieved_err.max(chord_tol));
                 if achieved_err > chord_tol + 1e-6 {
@@ -279,6 +283,7 @@ pub fn import_dxf_drawing_str(
                             layer: layer.clone(),
                             linetype: semantic,
                             curve: ImportedCurve2D::Polyline { points, closed },
+                            visible: true,
                         });
                         report.record_approximated("SPLINE", achieved_error_mm.max(chord_tol));
                         if achieved_error_mm > chord_tol + 1e-6 {
@@ -312,6 +317,7 @@ pub fn import_dxf_drawing_str(
                         height_mm: h,
                         rotation_deg: rot,
                         text: cleaned,
+                        visible: true,
                     });
                     report.record_preserved(etype);
                 }
@@ -874,6 +880,7 @@ fn emit_polyline_curves(
                 points: verts.iter().map(|v| [v.0, v.1]).collect(),
                 closed,
             },
+            visible: true,
         });
         return;
     }
@@ -908,6 +915,7 @@ fn emit_polyline_curves(
                     layer: layer.to_owned(),
                     linetype,
                     curve,
+                    visible: true,
                 });
             }
         }
@@ -1192,6 +1200,7 @@ fn parse_dxf_leader(layer: &str, fields: &[(i32, String, usize)], to_mm: f64) ->
         layer: layer.to_owned(),
         vertices_mm: verts,
         text,
+        visible: true,
     }
 }
 

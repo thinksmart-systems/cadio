@@ -678,3 +678,107 @@ EOF
         "display=none SVG layer entities and notes must be excluded from exported SVG"
     );
 }
+
+#[test]
+fn svg_mixed_visible_and_hidden_groups_sharing_layer_honor_per_entity_visibility_in_both_orders() {
+    let tmp = TempDirGuard::new("wave4c_svg_mixed_layer_visibility");
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // Order A: visible anonymous <g> (layer "0") followed by hidden anonymous <g display="none">,
+    // plus a visible named layer with a hidden child element.
+    let svg_vis_then_hid = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="80mm" viewBox="0 0 120 80">
+  <g>
+    <line x1="10" y1="10" x2="90" y2="10"/>
+    <text x="15" y="20">ANON_VISIBLE_A</text>
+    <circle cx="50" cy="40" r="9" display="none"/>
+  </g>
+  <g display="none">
+    <circle cx="30" cy="30" r="8"/>
+    <text x="15" y="45">ANON_HIDDEN_A</text>
+  </g>
+  <g data-layer="SHARED">
+    <text x="15" y="60">SHARED_VISIBLE_A</text>
+  </g>
+  <g data-layer="SHARED" visibility="hidden">
+    <text x="15" y="70">SHARED_HIDDEN_A</text>
+  </g>
+</svg>"#;
+
+    // Order B: hidden anonymous <g display="none"> FIRST, followed by visible anonymous <g>,
+    // plus hidden named layer FIRST followed by visible group on the same layer.
+    let svg_hid_then_vis = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="80mm" viewBox="0 0 120 80">
+  <g display="none">
+    <circle cx="30" cy="30" r="8"/>
+    <text x="15" y="45">ANON_HIDDEN_B</text>
+  </g>
+  <g>
+    <line x1="10" y1="10" x2="90" y2="10"/>
+    <text x="15" y="20">ANON_VISIBLE_B</text>
+  </g>
+  <g data-layer="SHARED" display="none">
+    <text x="15" y="70">SHARED_HIDDEN_B</text>
+  </g>
+  <g data-layer="SHARED">
+    <text x="15" y="60">SHARED_VISIBLE_B</text>
+  </g>
+</svg>"#;
+
+    let path_a = tmp.path("vis_then_hid.svg");
+    let path_b = tmp.path("hid_then_vis.svg");
+    std::fs::write(&path_a, svg_vis_then_hid).unwrap();
+    std::fs::write(&path_b, svg_hid_then_vis).unwrap();
+
+    for (sheet_name, path) in [("order_a", &path_a), ("order_b", &path_b)] {
+        registry
+            .call(
+                "doc.import_drawing",
+                json!({ "path": path.display().to_string(), "sheet_name": sheet_name }),
+                &mut session,
+                &ui,
+            )
+            .expect("import mixed visibility SVG");
+    }
+
+    let out_a = tmp.path("out_a.svg");
+    let out_b = tmp.path("out_b.svg");
+    for (sheet_name, out_path) in [("order_a", &out_a), ("order_b", &out_b)] {
+        registry
+            .call(
+                "doc.export_drawing_sheet",
+                json!({ "sheet": sheet_name, "path": out_path.display().to_string() }),
+                &mut session,
+                &ui,
+            )
+            .expect("export mixed visibility sheet");
+    }
+
+    let exported_a = std::fs::read_to_string(&out_a).unwrap();
+    assert!(
+        exported_a.contains("ANON_VISIBLE_A")
+            && exported_a.contains("SHARED_VISIBLE_A")
+            && exported_a.contains("<line"),
+        "visible entities/notes must survive visible-then-hidden ordering: {exported_a}"
+    );
+    assert!(
+        !exported_a.contains("ANON_HIDDEN_A")
+            && !exported_a.contains("SHARED_HIDDEN_A")
+            && !exported_a.contains("<circle"),
+        "hidden groups/elements must be excluded in visible-then-hidden ordering: {exported_a}"
+    );
+
+    let exported_b = std::fs::read_to_string(&out_b).unwrap();
+    assert!(
+        exported_b.contains("ANON_VISIBLE_B")
+            && exported_b.contains("SHARED_VISIBLE_B")
+            && exported_b.contains("<line"),
+        "visible entities/notes must survive hidden-then-visible ordering: {exported_b}"
+    );
+    assert!(
+        !exported_b.contains("ANON_HIDDEN_B")
+            && !exported_b.contains("SHARED_HIDDEN_B")
+            && !exported_b.contains("<circle"),
+        "hidden groups must be excluded in hidden-then-visible ordering: {exported_b}"
+    );
+}

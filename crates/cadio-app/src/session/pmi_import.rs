@@ -1014,7 +1014,7 @@ pub(super) fn resolve_imported_drawing_sheet(
     };
 
     for ent in &imported.entities {
-        if !is_layer_visible(&ent.layer) {
+        if !ent.visible || !is_layer_visible(&ent.layer) {
             continue;
         }
         let linetype = ent.linetype;
@@ -1095,7 +1095,7 @@ pub(super) fn resolve_imported_drawing_sheet(
 
     let mut callouts = Vec::new();
     for c in &imported.callouts {
-        if !is_layer_visible(&c.layer) {
+        if !c.visible || !is_layer_visible(&c.layer) {
             continue;
         }
         if c.vertices_mm.len() >= 2 {
@@ -1154,7 +1154,7 @@ pub(super) fn resolve_imported_drawing_sheet(
     // Preserve ordinary imported text notes (DXF TEXT/MTEXT and non-callout SVG <text>) so
     // manufacturing notes survive drawing-sheet exports without duplicating dimension callouts.
     for note in &imported.texts {
-        if !is_layer_visible(&note.layer) {
+        if !note.visible || !is_layer_visible(&note.layer) {
             continue;
         }
         let trimmed = note.text.trim();

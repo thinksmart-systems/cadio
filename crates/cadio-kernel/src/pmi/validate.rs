@@ -645,7 +645,14 @@ fn measure_frame_deviation(
                     "position requires at least one datum".to_owned(),
                 ));
             }
-            measure_position(body, face, surface, &samples, datums, frame.diameter_zone)
+            measure_position(
+                &frame.id,
+                face,
+                surface,
+                &samples,
+                datums,
+                frame.diameter_zone,
+            )
         }
         SemanticGdtKind::Runout { total } => {
             let primary = *datums.first().ok_or_else(|| {
@@ -802,7 +809,7 @@ fn perpendicular_span(points: &[Point3], d_dir: Vector3) -> f64 {
 }
 
 fn measure_position(
-    body: &Body,
+    frame_id: &str,
     face: &Face,
     surface: &SurfaceDef,
     samples: &[Point3],
@@ -810,62 +817,62 @@ fn measure_position(
     diameter_zone: bool,
 ) -> Result<f64, (PmiViolationKind, String)> {
     let mult = if diameter_zone { 2.0 } else { 1.0 };
-    if let Some((t_orig, t_dir)) = surface_axis(surface) {
-        let mut worst = 0.0_f64;
-        for datum in datums {
-            let dev = match *datum {
-                ResolvedDatumGeom::Axis {
-                    origin: d_orig,
-                    dir: d_dir,
-                } => mult * axis_max_radial_offset(samples, t_orig, t_dir, d_orig, d_dir),
-                ResolvedDatumGeom::Plane { normal: d_n, .. }
-                | ResolvedDatumGeom::CenterPlane { normal: d_n, .. } => {
-                    let span = projection_span(samples, t_dir);
-                    if t_dir.dot(d_n).abs() >= std::f64::consts::FRAC_1_SQRT_2 {
-                        // Axis is nominally perpendicular to datum plane.
-                        span * t_dir.cross(d_n).length()
-                    } else {
-                        // Axis is nominally parallel to secondary/tertiary datum plane.
-                        span * t_dir.dot(d_n).abs()
-                    }
-                }
-            };
-            worst = worst.max(dev);
-        }
-        return Ok(worst);
+    let Some((t_orig, t_dir)) = surface_axis(surface) else {
+        // Without explicit nominal basic location dimensions on the frame, measuring a planar
+        // or freeform face's projection span checks only flatness/orientation and would falsely
+        // certify laterally displaced faces as `Valid`.
+        return Err((
+            PmiViolationKind::UnsupportedEvaluation,
+            format!(
+                "frame `{frame_id}` (POS) on non-axial target face `{}` requires nominal basic \
+                 location dimensions; refusing to certify from orientation/flatness alone",
+                face.id
+            ),
+        ));
+    };
+
+    // Coaxial cylinder-to-datum-axis position has an exact zero nominal radial offset; without a
+    // nominally coaxial datum axis (e.g. planar datums only or a cross-axis), lateral location
+    // depends on basic dimensions not carried by the frame.
+    let has_coaxial_axis_datum = datums.iter().any(|datum| {
+        matches!(
+            datum,
+            ResolvedDatumGeom::Axis { dir: d_dir, .. }
+                if t_dir.dot(*d_dir).abs() >= std::f64::consts::FRAC_1_SQRT_2
+        )
+    });
+    if !has_coaxial_axis_datum {
+        return Err((
+            PmiViolationKind::UnsupportedEvaluation,
+            format!(
+                "frame `{frame_id}` (POS) requires a coaxial datum axis or explicit nominal basic \
+                 dimensions to evaluate lateral location; refusing to certify from orientation alone"
+            ),
+        ));
     }
-    if let Some(t_n) = face_unit_normal(body, face, surface) {
-        let mut worst = 0.0_f64;
-        for datum in datums {
-            let dev = match *datum {
-                ResolvedDatumGeom::Plane { normal: d_n, .. }
-                | ResolvedDatumGeom::CenterPlane { normal: d_n, .. } => {
-                    // Nominal face is either parallel or perpendicular to datum plane.
-                    let dot = t_n.dot(d_n).abs();
-                    if dot >= std::f64::consts::FRAC_1_SQRT_2 {
-                        projection_span(samples, d_n)
-                    } else {
-                        let perp = (t_n - d_n * t_n.dot(d_n)).normalized().unwrap_or(t_n);
-                        projection_span(samples, perp)
-                    }
+
+    let mut worst = 0.0_f64;
+    for datum in datums {
+        let dev = match *datum {
+            ResolvedDatumGeom::Axis {
+                origin: d_orig,
+                dir: d_dir,
+            } => mult * axis_max_radial_offset(samples, t_orig, t_dir, d_orig, d_dir),
+            ResolvedDatumGeom::Plane { normal: d_n, .. }
+            | ResolvedDatumGeom::CenterPlane { normal: d_n, .. } => {
+                let span = projection_span(samples, t_dir);
+                if t_dir.dot(d_n).abs() >= std::f64::consts::FRAC_1_SQRT_2 {
+                    // Axis is nominally perpendicular to datum plane.
+                    span * t_dir.cross(d_n).length()
+                } else {
+                    // Axis is nominally parallel to secondary/tertiary datum plane.
+                    span * t_dir.dot(d_n).abs()
                 }
-                ResolvedDatumGeom::Axis { dir: d_dir, .. } => {
-                    let dot = t_n.dot(d_dir).abs();
-                    if dot >= std::f64::consts::FRAC_1_SQRT_2 {
-                        projection_span(samples, d_dir)
-                    } else {
-                        plane_parallel_to_axis_error(samples, t_n, d_dir)
-                    }
-                }
-            };
-            worst = worst.max(dev);
-        }
-        return Ok(worst);
+            }
+        };
+        worst = worst.max(dev);
     }
-    Err((
-        PmiViolationKind::IncompatibleTargetGeometry,
-        format!("position target face `{}` cannot be evaluated", face.id),
-    ))
+    Ok(worst)
 }
 
 fn extract_datum_geom(

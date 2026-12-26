@@ -802,3 +802,107 @@ fn profile_of_surface_reports_unsupported_instead_of_certifying_by_self_projecti
             .any(|v| v.kind == PmiViolationKind::UnknownDatumReference)
     );
 }
+
+#[test]
+fn position_without_coaxial_datum_axis_or_on_planar_face_reports_unsupported() {
+    // Build a plate with an off-center bore at (10, 0) plus a centered bore at (0, 0).
+    let plate = build_holed_plate();
+    let offset_tool = cadio_kernel::extrude::extrude_on(
+        &Profile::circle(3.0),
+        Plane {
+            origin: Point3::new(10.0, 0.0, 0.0),
+            ..Plane::xy()
+        },
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("offset bore tool");
+    let two_hole = cut(&plate, &offset_tool).expect("plate with two holes");
+
+    let bot = find_face_by_normal(&two_hole, Vector3::new(0.0, 0.0, -1.0));
+    let top = find_face_by_normal(&two_hole, Vector3::new(0.0, 0.0, 1.0));
+    let side_x = find_face_by_normal(&two_hole, Vector3::new(1.0, 0.0, 0.0));
+    let cyls = find_cylindrical_faces(&two_hole);
+    let displaced_bore = cyls[0].0; // R = 3 at (10, 0)
+    let center_bore = cyls[1].0; // R = 5 at (0, 0)
+
+    let datums = vec![
+        DatumFeature {
+            id: "d_a".to_owned(),
+            label: 'A',
+            anchor: PmiAnchor::face("p", bot),
+            datum_kind: DatumGeometryKind::Plane,
+        },
+        DatumFeature {
+            id: "d_b".to_owned(),
+            label: 'B',
+            anchor: PmiAnchor::face("p", center_bore),
+            datum_kind: DatumGeometryKind::Axis,
+        },
+        DatumFeature {
+            id: "d_c".to_owned(),
+            label: 'C',
+            anchor: PmiAnchor::face("p", side_x),
+            datum_kind: DatumGeometryKind::Plane,
+        },
+    ];
+    let frames = vec![
+        // 1. Displaced bore against planar-only datums [A, C]: cannot evaluate lateral offset
+        //    without basic dimensions -> MUST report Unsupported, never Valid.
+        SemanticFeatureControlFrame {
+            id: "pos_planar_datums".to_owned(),
+            standard: PmiStandard::AsmeY14_5,
+            characteristic: SemanticGdtKind::Position,
+            diameter_zone: true,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A'), DatumRefEntry::new('C')],
+            target: PmiAnchor::face("p", displaced_bore),
+        },
+        // 2. Planar target face against planar datum [A]: cannot evaluate location without basic
+        //    dimensions -> MUST report Unsupported, never Valid.
+        SemanticFeatureControlFrame {
+            id: "pos_planar_target".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Position,
+            diameter_zone: false,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("p", top),
+        },
+        // 3. Coaxial bore against [A, B (axis)]: radial offset IS directly measurable -> Valid.
+        SemanticFeatureControlFrame {
+            id: "pos_coaxial_axis".to_owned(),
+            standard: PmiStandard::AsmeY14_5,
+            characteristic: SemanticGdtKind::Position,
+            diameter_zone: true,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A'), DatumRefEntry::new('B')],
+            target: PmiAnchor::face("p", center_bore),
+        },
+    ];
+
+    let rep = validate_pmi(&[("p", &two_hole)], &datums, &frames);
+    assert!(!rep.valid);
+    assert_eq!(rep.frames[0].status, PmiFrameStatus::Unsupported);
+    assert!(rep.frames[0].measured_deviation_mm.is_none());
+    assert!(
+        rep.frames[0]
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
+    );
+    assert_eq!(rep.frames[1].status, PmiFrameStatus::Unsupported);
+    assert!(rep.frames[1].measured_deviation_mm.is_none());
+    assert!(
+        rep.frames[1]
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
+    );
+    assert_eq!(rep.frames[2].status, PmiFrameStatus::Valid);
+    assert!(rep.frames[2].measured_deviation_mm.unwrap() <= 1e-9);
+}
