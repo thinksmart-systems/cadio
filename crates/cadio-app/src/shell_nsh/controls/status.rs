@@ -14,6 +14,8 @@ struct StatusSnapshot {
     sketch: Option<usize>,
     projection: cadio_viewer::Projection,
     narrow: bool,
+    focus_compact: bool,
+    focus_ultra_narrow: bool,
     focus_mode: bool,
     focus_summary: String,
 }
@@ -95,6 +97,8 @@ pub(super) fn strip(
                 sketch: s.sketch_draft().map(|d| d.selection_count()),
                 projection: d.view().camera().projection(),
                 narrow: s.window_width < 970.,
+                focus_compact: (1.0..560.).contains(&s.window_width),
+                focus_ultra_narrow: (1.0..420.).contains(&s.window_width),
                 focus_mode: s.focus_mode(),
                 focus_summary,
             }
@@ -129,6 +133,8 @@ pub(super) fn strip(
                     sketch,
                     projection,
                     narrow,
+                    focus_compact,
+                    focus_ultra_narrow,
                     focus_mode,
                     focus_summary,
                 } = status.get();
@@ -168,7 +174,7 @@ pub(super) fn strip(
                         parts.bind_trigger(
                             row()
                                 .h(px(18.))
-                                .px(px(4.))
+                                .px(px(6.))
                                 .gap(px(4.))
                                 .flex_shrink_0()
                                 .rounded(ely_nsh_base::tokens::radius::NONE)
@@ -197,13 +203,19 @@ pub(super) fn strip(
                         Faces => ("Faces", "edges"),
                         Edges => ("Edges", "both"),
                     };
+                    let focus_projection_label = match (projection, focus_compact) {
+                        (cadio_viewer::Projection::Orthographic, true) => "Ortho",
+                        (cadio_viewer::Projection::Perspective, true) => "Persp",
+                        _ => projection_label,
+                    };
                     let telemetry = if focus_summary.trim().is_empty() {
                         "Ready".to_owned()
                     } else {
                         focus_summary
                     };
+                    let focus_field = || row().h(px(18.)).px(px(6.)).gap(px(4.));
                     return row()
-                        .gap(px(t.gap))
+                        .gap(px(2.))
                         .flex_1()
                         .min_w_0()
                         .child(
@@ -225,32 +237,34 @@ pub(super) fn strip(
                             json!({"filter": next_filter}),
                             "Selection filter · click to cycle".to_owned(),
                         ))
-                        .child(separated().style_when(move || narrow, |v| v.hidden()))
-                        .child(
-                            status_action(
-                                "status:projection",
-                                projection_label.to_owned(),
-                                "view.projection",
-                                json!({}),
-                                projection_tip,
-                            )
-                            .style_when(move || narrow, |v| v.hidden()),
-                        )
                         .child(separated())
-                        .child(pane(
-                            w,
-                            "status:unit",
-                            field()
-                                .flex_shrink_0()
-                                .tooltip(tooltip_text(t, unit_tip))
-                                .child(label(unit.into())),
+                        .child(status_action(
+                            "status:projection",
+                            focus_projection_label.to_owned(),
+                            "view.projection",
+                            json!({}),
+                            projection_tip,
                         ))
                         .child(separated())
                         .child(pane(
                             w,
-                            "status:revision",
-                            field().flex_shrink_0().child(label(format!("Rev {rev}"))),
-                        ));
+                            "status:unit",
+                            focus_field()
+                                .flex_shrink_0()
+                                .tooltip(tooltip_text(t, unit_tip))
+                                .child(label(unit.into())),
+                        ))
+                        .child(separated().style_when(move || focus_ultra_narrow, |v| v.hidden()))
+                        .child(
+                            pane(
+                                w,
+                                "status:revision",
+                                focus_field()
+                                    .flex_shrink_0()
+                                    .child(label(format!("Rev {rev}"))),
+                            )
+                            .style_when(move || focus_ultra_narrow, |v| v.hidden()),
+                        );
                 }
                 use cadio_viewer::PickFilter::*;
                 let (mode, next) = match filter {
@@ -381,7 +395,7 @@ pub(super) fn strip(
             .child(dynamic(move || {
                 let snap = status.get();
                 if snap.focus_mode {
-                    return view();
+                    return view().hidden();
                 }
                 let mode = match snap.source {
                     crate::session::Source::Empty => "Empty",

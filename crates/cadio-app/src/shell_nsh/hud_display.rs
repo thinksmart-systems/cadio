@@ -1,12 +1,14 @@
-//! Pure-viewport Focus Mode `Display ▾` trigger and anchored Swiss floating popover.
+//! Pure-viewport Focus Mode icon-only `Display & View` trigger and compact Swiss floating popover.
 //!
 //! Keeps local open state in a component-scoped `Signal<bool>` paired with `use_popover_parts`
 //! (`close_on_escape(true)` and `close_on_outside_click(true)`) so viewport display controls stay
 //! isolated from `Workbench` shell state while still honoring SDK semantics, Escape dismissal,
 //! outside-click dismissal, and theme/overlay lifecycle transitions.
+//!
+//! Projection and Selection Filter live solely in the interactive bottom status bar (Single Home).
 
 use crate::session::DisplayStyle;
-use cadio_viewer::{NamedView, PickFilter, Projection};
+use cadio_viewer::NamedView;
 use nsh_core::{PointerEvents, element::KeyOptions, keymap::When, prelude::*};
 use nsh_ui_sdk::{
     ButtonPartsConfig, PopoverParts, PopoverPartsConfig, use_button_parts, use_popover_parts,
@@ -16,8 +18,8 @@ use serde_json::{Value, json};
 use super::controls::{Window, named, pane, tooltip_text};
 use super::state::Workbench;
 
-const POPOVER_WIDTH: f32 = 236.0;
-const POPOVER_ESTIMATED_HEIGHT: f32 = 344.0;
+const POPOVER_WIDTH: f32 = 196.0;
+const POPOVER_ESTIMATED_HEIGHT: f32 = 232.0;
 
 #[derive(Clone, PartialEq)]
 struct DisplaySnapshot {
@@ -25,9 +27,7 @@ struct DisplaySnapshot {
     display: DisplayStyle,
     right_active: bool,
     grid: bool,
-    projection: Projection,
     marquee: bool,
-    filter: PickFilter,
     vp_w: f32,
     vp_h: f32,
     bar_w: f32,
@@ -147,12 +147,12 @@ pub(super) fn use_display_popover(w: Window, open: Signal<bool>) -> PopoverParts
     )
 }
 
-/// Compact `Display ▾` trigger button appended to the right end of the top-center Focus micro-bar.
+/// Icon-only `Display & View` trigger matching `RT`, `Section`, `Explode`, and `Measure`.
 pub(super) fn trigger(w: Window, open: Signal<bool>, popover: PopoverParts) -> View {
     let t = w.colors();
     let toggle_popover = popover.clone();
     let parts = use_button_parts(
-        ButtonPartsConfig::new("cadio.hud:display_trigger", "Display", move || {
+        ButtonPartsConfig::new("cadio.hud:display_trigger", "Display & View", move || {
             toggle_popover.toggle()
         })
         .disabled_fn(move || !w.read(can_open_display_popover)),
@@ -172,15 +172,11 @@ pub(super) fn trigger(w: Window, open: Signal<bool>, popover: PopoverParts) -> V
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .gap(px(4.))
+                .w(px(26.))
                 .h_full()
-                .px(px(8.))
                 .flex_shrink_0()
                 .cursor(Cursor::Pointer)
-                .tooltip(tooltip_text(
-                    t,
-                    "Viewport shading, camera & selection".to_owned(),
-                ))
+                .tooltip(tooltip_text(t, "Display & View".to_owned()))
                 .bg(move || {
                     if open.get() {
                         crate::theme::nsh::accent_soft()
@@ -207,35 +203,13 @@ pub(super) fn trigger(w: Window, open: Signal<bool>, popover: PopoverParts) -> V
                         colors.dim
                     };
                     cadio_icon(crate::icons::CadioIcon::DisplayLayers, ink, 13.)
-                }))
-                .child(
-                    text("Display")
-                        .text_size(px(t.text_caption))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            if open.get() {
-                                crate::theme::nsh::accent_ink()
-                            } else {
-                                crate::theme::nsh::dim()
-                            }
-                        }),
-                )
-                .child(dynamic(move || {
-                    let (is_open, dark) = icon_state.get();
-                    let colors = crate::theme::tokens(dark);
-                    let ink = if is_open {
-                        colors.accent_ink
-                    } else {
-                        colors.dim
-                    };
-                    super::focus::focus_icon(crate::icons::FocusIcon::ChevronDown, ink, 10.)
                 })),
         ),
     )
 }
 
 fn section_header(t: crate::theme::Tokens, label: &'static str) -> View {
-    view().px(px(10.)).pt(px(6.)).pb(px(3.)).child(
+    view().px(px(10.)).pt(px(5.)).pb(px(2.)).child(
         text(label)
             .text_size(px(t.text_micro))
             .font_weight(FontWeight::MEDIUM)
@@ -258,7 +232,6 @@ struct DisplayRowSpec {
     command: &'static str,
     params: Value,
     active: bool,
-    badge: Option<&'static str>,
 }
 
 fn display_row(w: Window, t: crate::theme::Tokens, spec: DisplayRowSpec) -> View {
@@ -270,7 +243,7 @@ fn display_row(w: Window, t: crate::theme::Tokens, spec: DisplayRowSpec) -> View
         move || w.run(command, run_params.clone()),
     ));
     let active = spec.active;
-    let ink = if active { t.accent_ink } else { t.dim };
+    let ink = if active { t.ink } else { t.dim };
     let mut item = view()
         .flex()
         .flex_row()
@@ -278,23 +251,11 @@ fn display_row(w: Window, t: crate::theme::Tokens, spec: DisplayRowSpec) -> View
         .justify_between()
         .gap(px(8.))
         .w_full()
-        .h(px(24.))
+        .h(px(23.))
         .px(px(10.))
         .cursor(Cursor::Pointer)
-        .bg(move || {
-            if active {
-                crate::theme::nsh::accent_soft()
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .hover(move |v| {
-            if active {
-                v.bg(crate::theme::nsh::accent_soft)
-            } else {
-                v.bg(crate::theme::nsh::secondary)
-            }
-        })
+        .bg(AdaptiveColor::TRANSPARENT)
+        .hover(|v| v.bg(crate::theme::nsh::secondary))
         .active(|v| v.bg(crate::theme::nsh::pressed))
         .child(
             view()
@@ -314,34 +275,14 @@ fn display_row(w: Window, t: crate::theme::Tokens, spec: DisplayRowSpec) -> View
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(move || {
-                            if active {
-                                crate::theme::nsh::accent_ink()
-                            } else {
-                                crate::theme::nsh::foreground()
-                            }
-                        }),
+                        .text_color(crate::theme::nsh::foreground),
                 ),
         );
-    if let Some(badge) = spec.badge {
-        item = item.child(
-            text(badge)
-                .font_family("monospace")
-                .tabular_nums()
-                .text_size(px(t.text_micro))
-                .text_color(move || {
-                    if active {
-                        crate::theme::nsh::accent_ink()
-                    } else {
-                        crate::theme::nsh::muted_foreground()
-                    }
-                }),
-        );
-    } else if active {
+    if active {
         item = item.child(cadio_icon(
             crate::icons::CadioIcon::Commit,
             t.accent_ink,
-            12.,
+            11.,
         ));
     }
     named(
@@ -350,74 +291,6 @@ fn display_row(w: Window, t: crate::theme::Tokens, spec: DisplayRowSpec) -> View
         Some(spec.command.to_owned()),
         Some(spec.params),
         parts.bind_trigger(item),
-    )
-}
-
-fn filter_segment(
-    w: Window,
-    t: crate::theme::Tokens,
-    name: &'static str,
-    label: &'static str,
-    filter_value: &'static str,
-    active: bool,
-    fixed_width: Option<f32>,
-) -> View {
-    let params = json!({"filter": filter_value});
-    let run_params = params.clone();
-    let parts = use_button_parts(ButtonPartsConfig::new(
-        format!("cadio.{name}"),
-        label,
-        move || w.run("select.filter", run_params.clone()),
-    ));
-    let mut cell = view()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .h(px(22.))
-        .px(px(6.))
-        .cursor(Cursor::Pointer)
-        .bg(move || {
-            if active {
-                crate::theme::nsh::accent_soft()
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .hover(move |v| {
-            if active {
-                v.bg(crate::theme::nsh::accent_soft)
-            } else {
-                v.bg(crate::theme::nsh::secondary)
-            }
-        })
-        .active(|v| v.bg(crate::theme::nsh::pressed))
-        .child(
-            text(label)
-                .text_size(px(t.text_micro))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(move || {
-                    if active {
-                        crate::theme::nsh::accent_ink()
-                    } else {
-                        crate::theme::nsh::dim()
-                    }
-                }),
-        );
-    cell = match fixed_width {
-        Some(width) => cell.w(px(width)).flex_shrink_0(),
-        None => cell.flex_1(),
-    };
-    named(
-        w,
-        name.to_owned(),
-        Some("select.filter".to_owned()),
-        Some(params),
-        parts.bind_trigger(cell),
     )
 }
 
@@ -452,7 +325,7 @@ pub(super) fn backdrop_overlay(w: Window, open: Signal<bool>, popover: PopoverPa
         }))
 }
 
-/// Anchored Swiss floating `Display` popover right-aligned directly underneath `Display ▾`.
+/// Anchored Swiss floating `Display` popover right-aligned directly underneath the icon trigger.
 pub(super) fn popover_card(
     w: Window,
     open: Signal<bool>,
@@ -476,7 +349,7 @@ pub(super) fn popover_card(
             let bar_w = s
                 .handles
                 .get("viewport:views")
-                .map_or(415.0, |h| h.width.max(POPOVER_WIDTH));
+                .map_or(350.0, |h| h.width.max(POPOVER_WIDTH));
             let section_bar_visible =
                 v.section().enabled && !s.print_preview().enabled() && !s.panels().explode;
             DisplaySnapshot {
@@ -484,9 +357,7 @@ pub(super) fn popover_card(
                 display: v.display(),
                 right_active,
                 grid: v.grid(),
-                projection: c.projection(),
                 marquee: s.panels().marquee,
-                filter: v.selection().filter(),
                 vp_w,
                 vp_h,
                 bar_w,
@@ -570,7 +441,7 @@ pub(super) fn popover_card(
                 ),
             ];
 
-            let mut content = view().flex().flex_col().w_full().pb(px(6.));
+            let mut content = view().flex().flex_col().w_full().pt(px(2.)).pb(px(4.));
             content = content.child(section_header(t, "Shading"));
             for (name, label, icon, style_key, style_enum) in shading_styles {
                 content = content.child(display_row(
@@ -583,15 +454,25 @@ pub(super) fn popover_card(
                         command: "view.style",
                         params: json!({"style": style_key}),
                         active: snap.display == style_enum,
-                        badge: None,
                     },
                 ));
             }
 
-            let ortho = snap.projection == Projection::Orthographic;
             content = content
                 .child(hairline())
-                .child(section_header(t, "Camera"))
+                .child(section_header(t, "View"))
+                .child(display_row(
+                    w,
+                    t,
+                    DisplayRowSpec {
+                        name: "hud:display:camera:grid",
+                        label: "Grid",
+                        icon: crate::icons::CadioIcon::ViewGrid,
+                        command: "view.toggle_grid",
+                        params: json!({}),
+                        active: snap.grid,
+                    },
+                ))
                 .child(display_row(
                     w,
                     t,
@@ -602,7 +483,6 @@ pub(super) fn popover_card(
                         command: "view.named",
                         params: json!({"name": "right"}),
                         active: snap.right_active,
-                        badge: None,
                     },
                 ))
                 .child(display_row(
@@ -615,37 +495,8 @@ pub(super) fn popover_card(
                         command: "view.normal_to",
                         params: json!({}),
                         active: false,
-                        badge: None,
                     },
                 ))
-                .child(display_row(
-                    w,
-                    t,
-                    DisplayRowSpec {
-                        name: "hud:display:camera:grid",
-                        label: "Grid",
-                        icon: crate::icons::CadioIcon::ViewGrid,
-                        command: "view.toggle_grid",
-                        params: json!({}),
-                        active: snap.grid,
-                        badge: None,
-                    },
-                ))
-                .child(display_row(
-                    w,
-                    t,
-                    DisplayRowSpec {
-                        name: "hud:display:camera:projection",
-                        label: "Projection",
-                        icon: crate::icons::CadioIcon::Projection,
-                        command: "view.projection",
-                        params: json!({}),
-                        active: ortho,
-                        badge: Some(if ortho { "Ortho" } else { "Persp" }),
-                    },
-                ))
-                .child(hairline())
-                .child(section_header(t, "Selection"))
                 .child(display_row(
                     w,
                     t,
@@ -656,51 +507,8 @@ pub(super) fn popover_card(
                         command: "select.box_mode",
                         params: json!({}),
                         active: snap.marquee,
-                        badge: None,
                     },
-                ))
-                .child(
-                    view().w_full().px(px(8.)).pt(px(4.)).child(
-                        view()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .w_full()
-                            .h(px(24.))
-                            .bg(crate::theme::nsh::muted)
-                            .border(px(1.))
-                            .border_color(crate::theme::nsh::border)
-                            .child(filter_segment(
-                                w,
-                                t,
-                                "hud:display:filter:both",
-                                "Faces + Edges",
-                                "both",
-                                snap.filter == PickFilter::Both,
-                                Some(102.0),
-                            ))
-                            .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
-                            .child(filter_segment(
-                                w,
-                                t,
-                                "hud:display:filter:faces",
-                                "Faces",
-                                "faces",
-                                snap.filter == PickFilter::Faces,
-                                None,
-                            ))
-                            .child(view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border))
-                            .child(filter_segment(
-                                w,
-                                t,
-                                "hud:display:filter:edges",
-                                "Edges",
-                                "edges",
-                                snap.filter == PickFilter::Edges,
-                                None,
-                            )),
-                    ),
-                );
+                ));
 
             let card_body = if max_h < POPOVER_ESTIMATED_HEIGHT {
                 view()

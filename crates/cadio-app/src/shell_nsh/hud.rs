@@ -469,7 +469,7 @@ fn compass_body(
             );
             bar = bar.child(btn);
         }
-        // Compact 4-icon Viewport Inspection Micro-Bar separated by a 1px hairline.
+        // Compact 5-icon Viewport Inspection & Display Micro-Bar separated by a 1px hairline.
         let inspect = computed(move || {
             w.changed.get();
             w.read(|s| {
@@ -635,7 +635,7 @@ fn compass_body(
     let compact = computed(move || {
         w.changed.get();
         w.read(|s| {
-            let threshold = if s.focus_mode() { 640. } else { 430. };
+            let threshold = if s.focus_mode() { 580. } else { 430. };
             (1.0..threshold).contains(&s.session().view().viewport().width)
         })
     });
