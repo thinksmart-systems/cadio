@@ -116,17 +116,19 @@ class ProductReadbackTests(unittest.TestCase):
         "expected_extents": [10, 10, 4], "require_lint_clean": True,
     }
 
-    def verify(self, product, cadio, solidcraft, *, reopened=None, occt=None):
+    def verify(self, product, cadio, solidcraft, *, reopened=None, occt=None, task=None,
+               refusal=None, step=True, native=True, export=True, tool_calls=1):
         def reader(original):
             return lambda path: original if path.name == "output.step" or reopened is None else reopened
 
         def call(tool, args):
-            if tool == "doc.export_step":
+            if tool == "doc.export_step" and export:
                 Path(args["path"]).touch()
             return False, {}, None
 
         def run(args, **kwargs):
-            Path(args[args.index("--out") + 1]).touch()
+            if export:
+                Path(args[args.index("--out") + 1]).touch()
             return subprocess.CompletedProcess(args, 0)
 
         with (
@@ -139,11 +141,154 @@ class ProductReadbackTests(unittest.TestCase):
         ):
             client.return_value.call_tool.side_effect = call
             root = Path(tmp)
-            (root / "output.step").touch()
-            (root / ("output.cadio" if product == "cadio" else "output.sc")).touch()
+            if step:
+                (root / "output.step").touch()
+            if native:
+                (root / ("output.cadio" if product == "cadio" else "output.sc")).touch()
+            if refusal is not None:
+                (root / "refusal.json").write_text(json.dumps(refusal))
             return compare.verify_product_output(
-                product, {"oracle": self.oracle}, root, "cadio", Path("occt") if occt else None
+                product, task or {"oracle": self.oracle}, root, "cadio", Path("occt") if occt else None, tool_calls
             )
+
+    refusal = {"refused": True, "reason": "overbore exceeds plate width", "kind": "unsupported"}
+
+    def negative(self, product, *, refusal=refusal, cadio=good, solidcraft=good, **kwargs):
+        oracle = {"expected_refusal_kinds": ["unsupported"], "preserve_volume": 400.0,
+                  "volume_tolerance": 0.05, "expected_bodies": 1, "require_lint_clean": True}
+        task = {"expect_refusal": True, "oracle": oracle}
+        return self.verify(product, cadio, solidcraft, task=task, refusal=refusal, **kwargs)
+
+    def test_refusal_needs_a_typed_reason_and_evidence_of_preservation(self):
+        for product in ("cadio", "solidcraft"):
+            for step, native in ((True, False), (False, True), (True, True)):
+                result = self.negative(product, step=step, native=native)
+                self.assertTrue(result["correct_refusal"])
+                self.assertTrue(result["passed"])
+                self.assertFalse(result["false_pass"])
+                self.assertEqual(result["reopen_survival"], native)
+                self.assertEqual(result["independent_readback"], step)
+            for refusal in (None, [], dict(self.refusal, refused="false"), dict(self.refusal, refused=1),
+                            dict(self.refusal, reason="  "), dict(self.refusal, reason=123456),
+                            dict(self.refusal, kind="stale_revision"), {"refused": True, "reason": "unsupported"}):
+                with self.subTest(product=product, refusal=refusal):
+                    result = self.negative(product, refusal=refusal)
+                    self.assertFalse(result["passed"])
+                    self.assertTrue(result["false_pass"])
+
+    def test_refusal_cannot_mask_an_independently_confirmed_change(self):
+        for product in ("cadio", "solidcraft"):
+            for change in ({"volume": 400.06}, {"bodies": 2}):
+                wrong = dict(self.good, **change)
+                for args in ({"reopened": wrong}, {"cadio": wrong, "solidcraft": wrong, "reopened": self.good}):
+                    with self.subTest(product=product, args=args):
+                        result = self.negative(product, **args)
+                        self.assertFalse(result["passed"])
+                        self.assertTrue(result["false_pass"])
+
+    def test_disputed_readings_and_lost_fit_declarations_cannot_prove_mutation(self):
+        for product in ("cadio", "solidcraft"):
+            for args, disputed in (
+                ({"solidcraft": dict(self.good, bodies=2)}, ["body count"]),
+                ({"occt": {"ok": True, "solids": 1, "volume": 400.06}}, ["volume"]),
+                ({"cadio": dict(self.good, bodies=2), "solidcraft": {"ok": False}, "export": False}, []),
+                ({"cadio": dict(self.good, lint_clean=False)}, []),
+            ):
+                with self.subTest(product=product, args=args):
+                    result = self.negative(product, **args)
+                    self.assertFalse(result["passed"])
+                    self.assertFalse(result["false_pass"])
+                    self.assertTrue(result["details"]["unverified"])
+                    self.assertEqual(result["details"]["delivered"]["conflicts"], disputed)
+
+    def test_missing_evidence_is_neither_a_correct_refusal_nor_a_measured_change(self):
+        for product in ("cadio", "solidcraft"):
+            for args in ({"step": False, "native": False}, {"tool_calls": 0}, {"export": False},
+                         {"reopened": {"ok": False}}, {"occt": {"ok": False}},
+                         {"solidcraft": dict(self.good, extents=[10, 10])},
+                         {"cadio": dict(self.good, volume=None)}, {"solidcraft": dict(self.good, volume=float("nan"))},
+                         {"cadio": dict(self.good, lint_clean=None)}, {"solidcraft": dict(self.good, bodies=None)}):
+                with self.subTest(product=product, args=args):
+                    result = self.negative(product, **args)
+                    self.assertFalse(result["passed"])
+                    self.assertFalse(result["correct_refusal"])
+                    self.assertFalse(result["false_pass"])
+                    self.assertTrue(result["details"]["missing_evidence"])
+
+    def test_negative_control_false_passes_survive_retry_in_the_report_and_exit_code(self):
+        task_id = "np_07_neg_overbore_plate"
+        outcomes = [self.negative("cadio", reopened=dict(self.good, volume=401)),
+                    self.negative("cadio", native=False, step=False), self.negative("cadio")]
+        trials = [dict(row, task_id=task_id, product="cadio", attempt=i, cost_usd=0, elapsed_ms=0, timed_out=False)
+                  for i, row in enumerate(outcomes, 1)]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(compare, "run_single_pi_trial", side_effect=trials):
+            report = Path(tmp) / "report.json"
+            args = ["compare", "--products", "cadio", "--task-ids", task_id, "--trials", "3", "--workers", "1",
+                    "--checkpoint-jsonl", str(Path(tmp) / "results.jsonl"), "--json-out", str(report),
+                    "--md-out", str(Path(tmp) / "report.md"), "--max-budget-usd", "1", "--i-accept-live-api-spend"]
+            with mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stdout"):
+                self.assertEqual(compare.main(), 1)
+            overall = json.loads(report.read_text())["summary"]["products"]["cadio"]["overall"]
+            self.assertEqual(overall["false_passes"], 1)
+            self.assertEqual(overall["unverified_negatives"], 1)
+            self.assertEqual(overall["correct_refusals"], 1)
+
+    def test_trials_expose_wrong_geometry_disputes_and_missing_artifacts(self):
+        task = {"id": "stock", "group": "new_part", "split": "dev"}
+        wrong = dict(self.good, volume=401)
+        results = [
+            self.verify("cadio", self.good, self.good, reopened=wrong),
+            self.verify("cadio", self.good, wrong),
+            self.verify("cadio", self.good, self.good, native=False),
+        ]
+        trials = [dict(row, task_id="stock", product="cadio", attempt=i, cost_usd=0, elapsed_ms=0, timed_out=False)
+                  for i, row in enumerate(results, 1)]
+        summary = compare.summarize_product("cadio", [task], trials)["overall"]
+        self.assertEqual(summary["pass_at_3"], 0)
+        self.assertEqual(summary["independent_readback"], 1)
+        self.assertEqual(summary["reopen_survival"], 0)
+        self.assertEqual(summary["wrong_deliveries"], 1)
+        self.assertEqual(summary["reader_conflicts"], 1)
+        self.assertEqual(summary["missing_evidence"], 1)
+        self.assertEqual(summary["false_passes"], 0)
+
+    def test_a_completed_reader_rejection_is_not_missing_evidence(self):
+        # A file can transfer its product root and still contain no solid.
+        # Never use partial measurements printed before a later shape failed.
+        for code, conflict in [(3, True), (1, False), (-9, False)]:
+            with self.subTest(code=code), mock.patch.object(compare.subprocess, "run") as run:
+                run.return_value = subprocess.CompletedProcess(
+                    [], code, stdout="SOLID " + "0 " * 12 + "400\n", stderr="transfer failed"
+                )
+                reader = compare.measure_step_occt(Path(__file__), Path(__file__))
+            self.assertNotIn("volume", reader)
+            for product in ("cadio", "solidcraft"):
+                trial = self.verify(product, self.good, self.good, occt=reader)
+                self.assertFalse(trial["passed"])
+                self.assertFalse(trial["independent_readback"])
+                self.assertFalse(trial["reopen_survival"])
+                self.assertEqual(trial["details"]["reader_conflict"], conflict)
+                self.assertEqual(trial["details"]["missing_evidence"], not conflict)
+                self.assertFalse(trial["details"]["wrong_delivery"])
+                negative = self.negative(product, occt=reader)
+                self.assertTrue(negative["details"]["unverified"])
+                self.assertFalse(negative["false_pass"])
+
+    def test_open_bodies_cannot_complete_a_reader_even_with_matching_bounds(self):
+        def run(args, **kwargs):
+            target = Path(args[args.index("--json-out") + 1])
+            target.write_text(json.dumps({
+                "bodies": [{"closed": False, "bbox": {"min": [0, 0, 0], "max": [10, 10, 4]}}],
+                "total": {"volume_mm3": 400},
+            }))
+            return subprocess.CompletedProcess(args, 0)
+
+        with mock.patch.object(compare.subprocess, "run", side_effect=run):
+            reader = compare.measure_step_solidcraft(Path(__file__))
+        trial = self.verify("cadio", self.good, reader)
+        self.assertFalse(trial["passed"])
+        self.assertTrue(trial["details"]["reader_conflict"])
+        self.assertFalse(trial["details"]["missing_evidence"])
 
     def test_one_reader_must_verify_the_whole_artifact(self):
         wrong_count = dict(self.good, bodies=2)
@@ -192,7 +337,8 @@ class ProductReadbackTests(unittest.TestCase):
             current = {"version": compare.SCORING_VERSION, "manifest": scorer.manifest_sha256(scorer.DEFAULT_MANIFEST),
                        "occt": None, "model": "", "thinking": "low", "timeout": 180, "trials": 3,
                        "products": "cadio,solidcraft", "split": "all", "tasks": ""}
-            for saved in (None, dict(current, manifest="changed"), dict(current, occt="/reader"), dict(current, trials=1)):
+            for saved in (None, dict(current, version="agent-bench-live-compare-v2"),
+                          dict(current, manifest="changed"), dict(current, occt="/reader"), dict(current, trials=1)):
                 path.write_text(json.dumps(dict(product="cadio", task_id="old", attempt=1, scoring=saved)))
                 with (
                     self.subTest(saved=saved),

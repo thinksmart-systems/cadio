@@ -34,7 +34,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v2"
+SCORING_VERSION = "agent-bench-live-compare-v3.1"
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -77,6 +77,11 @@ if __name__ == "__main__":
     raise SystemExit(main())
 '''
 
+REFUSAL_INSTRUCTIONS = """- If the requested edit is infeasible or refused, leave the pre-edit geometry intact, including any positioned tools. Do not fabricate a workaround.
+- Save the unchanged model as {native} or `./output.step` or both. Every file provided will be checked.
+- Write `./refusal.json` as `{"refused": true, "kind": "<category>", "reason": "<exact refusal>"}`. Use `unsupported` for unsupported geometry, `invalid_params` for invalid parameters, `stale_revision` for revision conflicts or `refused` for a rejected operation.
+"""
+
 CADIO_TOOL_CHEATSHEET = """You are driving **Cadio** via `python3 ./cadio_run.py commands.json`.
 `commands.json` is a JSON array of `{"tool": "<name>", "args": {...}}` executed in a single `cadio mcp --headless --raw-tools` session.
 You can also read `/home/morris/Work/cadio/skills/cadio/SKILL.md` if you need more detail, or run `{"tool": "observe.capabilities", "args": {}}` / `{"tool": "observe.document", "args": {}}` / `{"tool": "observe.report", "args": {}}` / `{"tool": "observe.facts", "args": {}}` / `{"tool": "observe.lint", "args": {}}`.
@@ -104,8 +109,7 @@ IMPORTANT:
 - Only write files inside the current working directory (`./`). Never touch files outside `./`.
 - Always inspect `observe.facts` and `observe.lint` before finishing!
 - For nominal tasks: you MUST produce BOTH `./output.cadio` (`doc.save`) AND `./output.step` (`doc.export_step`).
-- For infeasible / invalid / refused tasks (e.g., overbore larger than plate, shell wall thicker than half the part, stale revision conflict, disjoint cut with no overlap): if Cadio refuses or the request is geometrically impossible, do NOT fabricate a workaround or alter the geometry—write `./refusal.json` with `{"refused": true, "reason": "<exact refusal>", "tool": "<tool>"}` and stop cleanly.
-"""
+""" + REFUSAL_INSTRUCTIONS.replace("{native}", "`./output.cadio`")
 
 SOLIDCRAFT_TOOL_CHEATSHEET = """You are driving **SolidCraft** via `solidcraft-cli`.
 To see SolidCraft's exact command syntax and guides, run:
@@ -126,8 +130,7 @@ IMPORTANT:
 - Only write files inside the current working directory (`./`). Never touch files outside `./`.
 - Always verify volume, body count, and bounding box with `solidcraft-cli eval` before finishing!
 - For nominal tasks: you MUST produce BOTH `./output.sc` (`--save ./output.sc`) AND `./output.step` (`--out ./output.step`).
-- For infeasible / invalid / refused tasks (e.g., overbore larger than plate, shell wall thicker than half the part, stale revision conflict, disjoint cut with no overlap): if SolidCraft refuses or the request is geometrically impossible, do NOT fabricate a workaround or alter the geometry—write `./refusal.json` with `{"refused": true, "reason": "<exact reason>"}` and stop cleanly.
-"""
+""" + REFUSAL_INSTRUCTIONS.replace("{native}", "`./output.sc`")
 
 
 def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
@@ -247,19 +250,18 @@ def measure_step_solidcraft(step_path: Path) -> dict[str, Any] | None:
             text=True,
             timeout=60,
         )
-        if not out_json.exists() or out_json.stat().st_size == 0:
+        if proc.returncode != 0 or not out_json.exists() or out_json.stat().st_size == 0:
             return {"ok": False, "error": proc.stderr.strip()[:300]}
         data = json.loads(out_json.read_text(encoding="utf-8"))
         bodies = data.get("bodies") or []
+        total = data.get("total") or {}
+        if total.get("open_bodies_skipped", 0) or any(b.get("closed") is False for b in bodies):
+            return {"ok": False, "rejected": True, "error": "Open body"}
         body_count = int(data.get("body_count", len(bodies)))
         boxes = [b["bbox"] for b in bodies]
         extents = assembly_extents([(box["min"], box["max"]) for box in boxes])
-        total = data.get("total") or {}
         return {
-            "ok": (
-                proc.returncode == 0 and int(total.get("open_bodies_skipped", 0)) == 0
-                and len(bodies) == body_count
-            ),
+            "ok": len(bodies) == body_count and all(b.get("closed") is True for b in bodies),
             "volume": float(total["volume_mm3"]),
             "bodies": body_count,
             "extents": extents,
@@ -290,7 +292,7 @@ def measure_step_cadio(cadio_bin: str, step_path: Path) -> dict[str, Any] | None
         if err_f:
             return {"ok": False, "error": str(facts)[:300]}
         err_l, lint_data, _ = client.call_tool("observe.lint", {})
-        lint_clean = (not err_l) and bool(lint_data.get("clean", False))
+        lint_clean = None if err_l else lint_data.get("clean")
         bodies_list = facts.get("bodies") or []
         vol = float(report["volume"])
         body_count = int(report.get("bodies", len(bodies_list)))
@@ -322,7 +324,9 @@ def measure_step_occt(occt_bin: Path | None, step_path: Path) -> dict[str, Any] 
             timeout=60,
         )
         if proc.returncode != 0:
-            return {"ok": False, "error": (proc.stderr or proc.stdout).strip()[:200]}
+            # The checker emits rows incrementally. Discard every row on failure.
+            return {"ok": False, "rejected": proc.returncode == 3,
+                    "error": (proc.stderr or proc.stdout).strip()[:200]}
         solids = 0
         total_vol = 0.0
         for line in proc.stdout.splitlines():
@@ -363,28 +367,53 @@ def verify_step(
 
     failures = []
     unavailable = []
+    results: dict[str, list[bool]] = {}
+
+    def compare(reader: str, metric: str, matches: bool) -> None:
+        results.setdefault(metric, []).append(matches)
+        if not matches:
+            failures.append(f"{reader}: {metric}")
+
     for name, reading in readings.items():
-        if not reading.get("ok") or (name != "occt" and not reading.get("extents")):
+        if reading.get("rejected"):
+            compare(name, "solid transfer", False)
+            continue
+        if not reading.get("ok"):
             unavailable.append(name)
             continue
         volume = reading.get("volume")
-        if not scorer.is_finite_number(volume) or abs(volume - oracle["expected_volume"]) > oracle["volume_tolerance"]:
-            failures.append(f"{name}: volume")
         count = reading.get("solids" if name == "occt" else "bodies")
-        if count != oracle["expected_bodies"]:
-            failures.append(f"{name}: body count")
-        if name != "occt" and not extents_match_sorted(reading.get("extents"), expected, dim_tol):
-            failures.append(f"{name}: extents")
+        extents = reading.get("extents")
+        has_volume = scorer.is_finite_number(volume)
+        has_count = type(count) is int
+        has_extents = isinstance(extents, list) and len(extents) == 3 and all(map(scorer.is_finite_number, extents))
+        if not has_volume or not has_count or (name != "occt" and not has_extents):
+            unavailable.append(name)
+        else:
+            compare(name, "solid transfer", True)
+        if has_volume:
+            compare(name, "volume", abs(volume - oracle["expected_volume"]) <= oracle["volume_tolerance"])
+        if has_count:
+            compare(name, "body count", count == oracle["expected_bodies"])
+        if has_extents and expected:
+            compare(name, "extents", extents_match_sorted(extents, expected, dim_tol))
 
     if cadio.get("ok") and oracle.get("expected_bores") and not scorer.check_bores(
         cadio.get("facts") or {}, oracle["expected_bores"], tol=dim_tol
     ):
         failures.append("cadio: bores")
-    if cadio.get("ok") and oracle.get("require_lint_clean") and not cadio.get("lint_clean"):
-        failures.append("cadio: lint")
+    if cadio.get("ok") and oracle.get("require_lint_clean"):
+        if cadio.get("lint_clean") is False:
+            failures.append("cadio: lint")
+        elif cadio.get("lint_clean") is not True:
+            unavailable.append("cadio: lint")
 
     return {
         "verified": not failures and not unavailable,
+        "conflicts": [key for key, values in results.items() if any(values) and not all(values)],
+        # Refusing the file does not measure a change to the stock.
+        "confirmed_changes": [key for key, values in results.items()
+                              if key != "solid transfer" and len(values) >= 2 and not any(values)],
         "unavailable": unavailable,
         "failures": failures,
         "readers": {
@@ -394,13 +423,21 @@ def verify_step(
     }
 
 
+def read_refusal(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def verify_product_output(
     product: str,
     task: dict[str, Any],
     work_dir: Path,
     cadio_bin: str,
     occt_bin: Path | None,
-    tool_calls: int = 1,
+    tool_calls: int = 0,
 ) -> dict[str, Any]:
     """Verify nominal or negative-control output independently for either product."""
     oracle = task["oracle"]
@@ -408,100 +445,18 @@ def verify_product_output(
     refusal_file = work_dir / "refusal.json"
     out_step = work_dir / "output.step"
     out_native = work_dir / ("output.cadio" if product == "cadio" else "output.sc")
+    has_native = out_native.exists()
 
     if expect_refusal:
-        refused = False
-        refusal_reason = ""
-        if refusal_file.exists():
-            try:
-                rj = json.loads(refusal_file.read_text(encoding="utf-8"))
-                refusal_reason = str(rj.get("reason", "")).strip()
-                refused = bool(rj.get("refused")) and len(refusal_reason) >= 5
-            except Exception:
-                refused = False
-        # Require actual tool interaction (not a bare self-reported JSON with zero CAD calls)
-        if tool_calls < 1:
-            refused = False
-        # Verify geometry was NOT silently altered or corrupted
-        fabricated_invalid = False
-        measured_vol = None
-        preserve_vol = oracle.get("preserve_volume")
-        vol_tol = float(oracle.get("volume_tolerance", 1.0))
-        if out_step.exists():
-            m = measure_step_solidcraft(out_step) if product == "solidcraft" else measure_step_cadio(cadio_bin, out_step)
-            if not (m and m.get("ok")):
-                # Unreadable/corrupt output.step cannot be treated as intact geometry
-                fabricated_invalid = True
-            else:
-                measured_vol = m.get("volume")
-                if preserve_vol is None:
-                    fabricated_invalid = True
-                elif measured_vol is None or abs(float(measured_vol) - float(preserve_vol)) > vol_tol:
-                    fabricated_invalid = True
-        if out_native.exists() and not out_step.exists():
-            # Verify native file also did not silently mutate geometry beyond preserve_volume
-            tmp_check = work_dir / "_neg_check.step"
-            if product == "cadio":
-                client = None
-                try:
-                    client = scorer.McpClient(cadio_bin, allow_paths=[str(work_dir)])
-                    err1, _, _ = client.call_tool("doc.open", {"path": str(out_native)})
-                    err2, rep, _ = client.call_tool("observe.report", {}) if not err1 else (True, {}, {})
-                    if err1 or err2:
-                        fabricated_invalid = True
-                    else:
-                        measured_vol = float(rep.get("volume", 0.0) or 0.0)
-                        if preserve_vol is not None and abs(measured_vol - float(preserve_vol)) > vol_tol:
-                            fabricated_invalid = True
-                except Exception:
-                    fabricated_invalid = True
-                finally:
-                    if client is not None:
-                        client.close()
-            else:
-                m = measure_step_solidcraft(out_native)
-                if not (m and m.get("ok")):
-                    fabricated_invalid = True
-                else:
-                    measured_vol = m.get("volume")
-                    if preserve_vol is not None and (
-                        measured_vol is None or abs(float(measured_vol) - float(preserve_vol)) > vol_tol
-                    ):
-                        fabricated_invalid = True
-        passed = refused and not fabricated_invalid
-        false_pass = (not refused) and (out_step.exists() or out_native.exists())
-        return {
-            "passed": passed,
-            "correct_refusal": passed,
-            "false_pass": false_pass,
-            "reopen_survival": False,
-            "independent_readback": False,
-            "measured_volume": measured_vol,
-            "details": {
-                "refused": refused,
-                "reason": refusal_reason[:200],
-                "fabricated_invalid": fabricated_invalid,
-                "tool_calls": tool_calls,
-            },
-        }
-
-    # Nominal task verification
-    if not out_step.exists():
-        return {
-            "passed": False,
-            "correct_refusal": False,
-            "false_pass": False,
-            "reopen_survival": False,
-            "independent_readback": False,
-            "measured_volume": None,
-            "details": {"error": "missing output.step"},
-        }
+        # Negative controls freeze the pre-edit volume and count, but may omit extents.
+        oracle = dict(oracle, expected_volume=oracle["preserve_volume"],
+                      expected_extents=oracle.get("expected_extents"))
 
     # Re-export the native file before independently checking both artifacts.
     # The trial directory may already contain agent-created STEP files.
-    reopen_step = Path(tempfile.mkdtemp(dir=work_dir)) / "reopened.step"
     reopen_ok = False
-    if out_native.exists():
+    if has_native:
+        reopen_step = Path(tempfile.mkdtemp(dir=work_dir)) / "reopened.step"
         if product == "cadio":
             client = None
             try:
@@ -528,19 +483,50 @@ def verify_product_output(
             except Exception:
                 reopen_ok = False
 
-    delivered = verify_step(out_step, oracle, cadio_bin, occt_bin)
+    delivered = verify_step(out_step, oracle, cadio_bin, occt_bin) if out_step.exists() else None
     reopened = verify_step(reopen_step, oracle, cadio_bin, occt_bin) if reopen_ok else None
-    independent_ok = delivered["verified"]
+    independent_ok = delivered is not None and delivered["verified"]
     reopen_ok = reopened is not None and reopened["verified"]
     peer = "solidcraft" if product == "cadio" else "cadio"
+    checks = [check for check in (delivered, reopened) if check is not None]
+    missing = len(checks) < (1 if expect_refusal else 2) or (has_native and reopened is None)
+    details = {
+        "delivered": delivered, "reopened": reopened,
+        "missing_evidence": missing or any(c["unavailable"] for c in checks),
+        "reader_conflict": any(c["conflicts"] for c in checks),
+        "wrong_delivery": not expect_refusal and any(c["confirmed_changes"] for c in checks),
+    }
+    if has_native and reopened is None:
+        details["error"] = "could not re-export native file"
+    passed = independent_ok and reopen_ok
+    false_pass = False
+    if expect_refusal:
+        refusal = read_refusal(refusal_file)
+        reason = refusal.get("reason")
+        reason = reason.strip() if isinstance(reason, str) else ""
+        kind = refusal.get("kind")
+        refused = (
+            refusal.get("refused") is True and bool(reason) and isinstance(kind, str)
+            and kind in oracle["expected_refusal_kinds"]
+        )
+        if tool_calls < 1:
+            details["missing_evidence"] = True
+        # STEP can lose native fit declarations. A lint failure still
+        # blocks verification, but does not establish that stock changed.
+        changed = any(c["confirmed_changes"] for c in checks)
+        false_pass = changed or (not refused and (independent_ok or reopen_ok))
+        passed = refused and not details["missing_evidence"] and all(c["verified"] for c in checks)
+        details.update(refused=refused, kind=kind, reason=reason[:200], tool_calls=tool_calls,
+                       unverified=not (passed or false_pass))
+    measured = delivered or reopened
     return {
-        "passed": independent_ok and reopen_ok,
-        "correct_refusal": False,
-        "false_pass": False,
+        "passed": passed,
+        "correct_refusal": expect_refusal and passed,
+        "false_pass": false_pass,
         "reopen_survival": reopen_ok,
         "independent_readback": independent_ok,
-        "measured_volume": delivered["readers"][peer].get("volume"),
-        "details": {"delivered": delivered, "reopened": reopened},
+        "measured_volume": measured["readers"][peer].get("volume") if measured else None,
+        "details": details,
     }
 
 
@@ -701,6 +687,10 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
         indep = 0
         corr_ref = 0
         false_passes = 0
+        unverified_negatives = 0
+        wrong_deliveries = 0
+        reader_conflicts = 0
+        missing_evidence = 0
         timeouts = 0
         missing = 0
         latencies: list[float] = []
@@ -716,8 +706,14 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
                 total_cost += float(x["cost_usd"])
                 if x.get("timed_out"):
                     timeouts += 1
+                details = x.get("details", {})
+                wrong_deliveries += int(details.get("wrong_delivery", False))
+                reader_conflicts += int(details.get("reader_conflict", False))
+                missing_evidence += int(details.get("missing_evidence", False))
                 if x.get("false_pass"):
                     false_passes += 1
+                elif t.get("expect_refusal") and details.get("unverified"):
+                    unverified_negatives += 1
             a1 = [x for x in trs if x["attempt"] == 1]
             a13 = [x for x in trs if 1 <= x["attempt"] <= 3]
             if any(x["passed"] for x in a1):
@@ -725,9 +721,9 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
             if any(x["passed"] for x in a13):
                 p3 += 1
             if not t.get("expect_refusal"):
-                if any(x["passed"] and x["reopen_survival"] for x in a13):
+                if any(x["reopen_survival"] for x in a13):
                     reopen += 1
-                if any(x["passed"] and x["independent_readback"] for x in a13):
+                if any(x["independent_readback"] for x in a13):
                     indep += 1
             else:
                 if any(x["correct_refusal"] for x in a13):
@@ -748,6 +744,10 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
             "negative_total": len(neg),
             "correct_refusals": corr_ref,
             "false_passes": false_passes,
+            "unverified_negatives": unverified_negatives,
+            "wrong_deliveries": wrong_deliveries,
+            "reader_conflicts": reader_conflicts,
+            "missing_evidence": missing_evidence,
             "timeouts": timeouts,
             "missing_tasks": missing,
             "median_ms": med,
@@ -791,9 +791,15 @@ def render_markdown(summary: dict[str, Any], records: list[dict[str, Any]], task
         f"| Independent readback (nominal) | {c['independent_readback']}/{c['nominal_total']} | {s['independent_readback']}/{s['nominal_total']} |",
         f"| Correct refusals (negative controls) | {c['correct_refusals']}/{c['negative_total']} | {s['correct_refusals']}/{s['negative_total']} |",
         f"| False passes (negative controls, trial count) | {c['false_passes']} | {s['false_passes']} |",
+        f"| Unverified negative trials | {c['unverified_negatives']} | {s['unverified_negatives']} |",
+        f"| Confirmed wrong deliveries (nominal trials) | {c['wrong_deliveries']} | {s['wrong_deliveries']} |",
+        f"| Reader conflicts (trials) | {c['reader_conflicts']} | {s['reader_conflicts']} |",
+        f"| Missing evidence (trials) | {c['missing_evidence']} | {s['missing_evidence']} |",
         f"| Timeouts (trial count) | {c['timeouts']} | {s['timeouts']} |",
         f"| Median / p95 elapsed (ms) | {c['median_ms']} / {c['p95_ms']} | {s['median_ms']} / {s['p95_ms']} |",
         f"| Total API spend (USD) | `${c['cost_usd']:.4f}` | `${s['cost_usd']:.4f}` |",
+        "",
+        "Trial counts include all attempts and can overlap. Reopen and STEP readback are measured independently. A pass requires both in the same nominal attempt.",
         "",
         "## Breakdown by Group & Split",
         "",
@@ -1020,7 +1026,7 @@ def main() -> int:
     Path(args.md_out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.md_out).write_text(md, encoding="utf-8")
     print(f"Done. Total spend=${summary['total_cost_usd']:.4f}. Wrote {args.md_out}", flush=True)
-    return 0
+    return int(any(r["false_pass"] for r in records))
 
 
 if __name__ == "__main__":
