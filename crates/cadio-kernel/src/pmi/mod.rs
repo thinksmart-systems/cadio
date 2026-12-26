@@ -11,7 +11,7 @@ pub mod validate;
 
 pub use project::{
     ProjectedDatumFlag, ProjectedFcfBox, ProjectedViewPmi, ViewSheetTransform,
-    project_pmi_to_sheet_view, project_pmi_to_view,
+    project_pmi_to_sheet_view, project_pmi_to_sheet_view_with_break, project_pmi_to_view,
 };
 pub use validate::{
     PmiDatumEvaluation, PmiFrameEvaluation, PmiFrameStatus, PmiValidationReport, PmiViolation,

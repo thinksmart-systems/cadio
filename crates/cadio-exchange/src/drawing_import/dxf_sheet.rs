@@ -268,31 +268,35 @@ pub fn import_dxf_drawing_str(
                     );
                 }
             }
-            "SPLINE" => {
-                let (pts, achieved_err) = sample_dxf_spline(fields, to_mm, chord_tol, *start_line)?;
-                let closed = (field_i32(fields, 70).unwrap_or(0) & 1) != 0;
-                if pts.len() >= 2 {
-                    content.entities.push(ImportedDrawingEntity {
-                        layer: layer.clone(),
-                        linetype: semantic,
-                        curve: ImportedCurve2D::Polyline {
-                            points: pts,
-                            closed,
-                        },
-                    });
-                    report.record_approximated("SPLINE", achieved_err.max(chord_tol));
-                    if achieved_err > chord_tol + 1e-6 {
-                        report.record_unmapped(
-                            "SPLINE",
-                            &layer,
-                            format!("line {start_line}"),
-                            format!(
-                                "achieved chord deviation {achieved_err:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
-                            ),
-                        );
+            "SPLINE" => match sample_dxf_spline(fields, to_mm, chord_tol, *start_line)? {
+                DxfSplineSample::BoundedNurbs {
+                    points,
+                    achieved_error_mm,
+                } => {
+                    let closed = (field_i32(fields, 70).unwrap_or(0) & 1) != 0;
+                    if points.len() >= 2 {
+                        content.entities.push(ImportedDrawingEntity {
+                            layer: layer.clone(),
+                            linetype: semantic,
+                            curve: ImportedCurve2D::Polyline { points, closed },
+                        });
+                        report.record_approximated("SPLINE", achieved_error_mm.max(chord_tol));
+                        if achieved_error_mm > chord_tol + 1e-6 {
+                            report.record_unmapped(
+                                "SPLINE",
+                                &layer,
+                                format!("line {start_line}"),
+                                format!(
+                                    "achieved chord deviation {achieved_error_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
+                                ),
+                            );
+                        }
                     }
                 }
-            }
+                DxfSplineSample::Unmapped { reason } => {
+                    report.record_unmapped("SPLINE", &layer, format!("line {start_line}"), reason);
+                }
+            },
             "TEXT" | "MTEXT" => {
                 let x = field_opt_f64(fields, 10).unwrap_or(0.0) * to_mm;
                 let y = field_opt_f64(fields, 20).unwrap_or(0.0) * to_mm;
@@ -943,12 +947,22 @@ fn sample_ellipse(
     )
 }
 
+enum DxfSplineSample {
+    BoundedNurbs {
+        points: Vec<[f64; 2]>,
+        achieved_error_mm: f64,
+    },
+    Unmapped {
+        reason: String,
+    },
+}
+
 fn sample_dxf_spline(
     fields: &[(i32, String, usize)],
     to_mm: f64,
     chord_tol: f64,
     start_line: usize,
-) -> Result<(Vec<[f64; 2]>, f64), DrawingImportError> {
+) -> Result<DxfSplineSample, DrawingImportError> {
     let degree = field_i32(fields, 71).unwrap_or(3).max(1) as usize;
     let mut knots = Vec::new();
     let mut ctrl_pts: Vec<Point3> = Vec::new();
@@ -996,15 +1010,12 @@ fn sample_dxf_spline(
 
     if ctrl_pts.len() >= 2 {
         let deg = degree.min(ctrl_pts.len() - 1);
-        let w = if weights.len() == ctrl_pts.len() {
-            weights
-        } else {
+        let w = if weights.is_empty() {
             vec![1.0; ctrl_pts.len()]
-        };
-        let valid_knots = knots.len() == ctrl_pts.len() + deg + 1;
-        let k_vec = if valid_knots {
-            knots
         } else {
+            weights
+        };
+        let k_vec = if knots.is_empty() {
             let n = ctrl_pts.len();
             let mut k = vec![0.0; deg + 1];
             let interior = n.saturating_sub(deg + 1);
@@ -1013,18 +1024,30 @@ fn sample_dxf_spline(
             }
             k.extend(std::iter::repeat_n(1.0, deg + 1));
             k
+        } else {
+            knots
         };
-        if let Ok(curve) = NurbsCurve::new(deg, ctrl_pts.clone(), w, k_vec) {
-            let flat = cadio_kernel::flatten_nurbs_curve_2d(&curve, chord_tol);
-            return Ok((
-                flat.points.into_iter().map(|p| [p.x, p.y]).collect(),
-                flat.max_achieved_error,
-            ));
+        match NurbsCurve::new(deg, ctrl_pts, w, k_vec) {
+            Ok(curve) => {
+                let flat = cadio_kernel::flatten_nurbs_curve_2d(&curve, chord_tol);
+                return Ok(DxfSplineSample::BoundedNurbs {
+                    points: flat.points.into_iter().map(|p| [p.x, p.y]).collect(),
+                    achieved_error_mm: flat.max_achieved_error,
+                });
+            }
+            Err(err) => {
+                return Ok(DxfSplineSample::Unmapped {
+                    reason: format!(
+                        "invalid NURBS SPLINE definition ({err}); cannot approximate within bounded chord tolerance"
+                    ),
+                });
+            }
         }
-        return Ok((ctrl_pts.iter().map(|p| [p.x, p.y]).collect(), 0.0));
     }
     if fit_pts.len() >= 2 {
-        return Ok((fit_pts, 0.0));
+        return Ok(DxfSplineSample::Unmapped {
+            reason: "fit-point-only DXF SPLINE without control points/knots cannot be flattened with a bounded chord tolerance".to_owned(),
+        });
     }
     Err(DrawingImportError::Malformed {
         line: start_line,

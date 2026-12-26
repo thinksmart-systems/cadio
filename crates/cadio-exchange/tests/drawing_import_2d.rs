@@ -1147,3 +1147,142 @@ fn svg_sheared_circle_honors_exact_singular_value_chord_tolerance() {
         "sheared circle max chord error must stay <= 0.05 mm, got {max_err:.6} mm"
     );
 }
+
+#[test]
+fn dxf_fit_point_only_and_malformed_knot_splines_report_unmapped_not_zero_error() {
+    let dxf = "\
+0
+SECTION
+2
+HEADER
+9
+$ACADVER
+1
+AC1024
+9
+$INSUNITS
+70
+4
+0
+ENDSEC
+0
+SECTION
+2
+ENTITIES
+0
+LINE
+8
+VISIBLE
+10
+0.0
+20
+0.0
+11
+100.0
+21
+0.0
+0
+SPLINE
+8
+FIT_ONLY
+70
+8
+71
+3
+11
+0.0
+21
+0.0
+11
+50.0
+21
+40.0
+11
+100.0
+21
+0.0
+0
+SPLINE
+8
+BAD_KNOTS
+70
+8
+71
+3
+40
+0.0
+40
+1.0
+40
+0.5
+40
+1.0
+40
+1.0
+40
+1.0
+40
+1.0
+40
+1.0
+10
+0.0
+20
+0.0
+10
+30.0
+20
+40.0
+10
+60.0
+20
+40.0
+10
+100.0
+20
+0.0
+0
+ENDSEC
+0
+EOF
+";
+    let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, Some(0.05))
+        .expect("import fit-point & malformed DXF");
+    let content = sheet.imported.expect("imported content");
+    assert_eq!(
+        content.entities.len(),
+        1,
+        "only the valid LINE should be emitted; unverified fit-point-only and invalid-knot splines must not emit unverified polylines"
+    );
+    assert_eq!(
+        report
+            .approximated_counts
+            .get("SPLINE")
+            .copied()
+            .unwrap_or(0),
+        0,
+        "fit-point-only / malformed-knot SPLINE must not be reported as a tolerance-bounded approximation"
+    );
+    assert_eq!(
+        report.unmapped_entities.len(),
+        2,
+        "both fit-point-only and malformed-knot SPLINEs must appear in unmapped_entities: {:?}",
+        report.unmapped_entities
+    );
+    assert!(
+        report
+            .unmapped_entities
+            .iter()
+            .any(|u| u.entity_type == "SPLINE" && u.layer == "FIT_ONLY"),
+        "fit-point-only SPLINE must be recorded unmapped: {:?}",
+        report.unmapped_entities
+    );
+    assert!(
+        report
+            .unmapped_entities
+            .iter()
+            .any(|u| u.entity_type == "SPLINE" && u.layer == "BAD_KNOTS"),
+        "malformed-knot SPLINE must be recorded unmapped: {:?}",
+        report.unmapped_entities
+    );
+}

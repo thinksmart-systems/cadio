@@ -9,7 +9,7 @@ use cadio_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::hlr::{ProjectionView, project_point_to_view};
+use crate::hlr::{BreakCoordinateMap, ProjectionView, project_point_to_view};
 
 use super::validate::{average_point, resolve_pmi_anchor, sample_face_points};
 
@@ -215,6 +215,32 @@ pub fn project_pmi_to_sheet_view(
     sheet_view_bounds: ([f64; 2], [f64; 2]),
     transform: ViewSheetTransform,
 ) -> ProjectedViewPmi {
+    project_pmi_to_sheet_view_with_break(
+        view_name,
+        view,
+        bodies,
+        datums,
+        frames,
+        sheet_view_bounds,
+        transform,
+        None,
+    )
+}
+
+/// Project semantic PMI datums and feature control frames into placed sheet 2D millimetres,
+/// optionally remapping 2D view anchors through an orthographic [`BreakCoordinateMap`] before
+/// applying `transform`.
+#[allow(clippy::too_many_arguments)]
+pub fn project_pmi_to_sheet_view_with_break(
+    view_name: &str,
+    view: ProjectionView,
+    bodies: &[(&str, &Body)],
+    datums: &[DatumFeature],
+    frames: &[SemanticFeatureControlFrame],
+    sheet_view_bounds: ([f64; 2], [f64; 2]),
+    transform: ViewSheetTransform,
+    break_map: Option<&BreakCoordinateMap>,
+) -> ProjectedViewPmi {
     let body_map: BTreeMap<String, &Body> = bodies
         .iter()
         .map(|(name, body)| ((*name).to_owned(), *body))
@@ -244,7 +270,8 @@ pub fn project_pmi_to_sheet_view(
             continue;
         };
         let p_view = project_point_to_view([center_3d.x, center_3d.y, center_3d.z], view);
-        let anchor_2d = transform.map_point(p_view);
+        let p_mapped = break_map.map_or(p_view, |m| m.map_point(p_view));
+        let anchor_2d = transform.map_point(p_mapped);
         if anchor_2d.iter().all(|v| v.is_finite()) {
             datum_candidates.push((datum.label, datum, anchor_2d));
         }
@@ -295,7 +322,8 @@ pub fn project_pmi_to_sheet_view(
             continue;
         };
         let p_view = project_point_to_view([center_3d.x, center_3d.y, center_3d.z], view);
-        let anchor_2d = transform.map_point(p_view);
+        let p_mapped = break_map.map_or(p_view, |m| m.map_point(p_view));
+        let anchor_2d = transform.map_point(p_mapped);
         if anchor_2d.iter().all(|v| v.is_finite()) {
             frame_candidates.push((frame, anchor_2d));
         }

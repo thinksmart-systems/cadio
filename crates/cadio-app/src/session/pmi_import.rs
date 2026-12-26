@@ -12,7 +12,7 @@ use cadio_kernel::hlr::{
 };
 use cadio_kernel::pmi::{
     PmiDatumEvaluation, PmiFrameEvaluation, PmiFrameStatus, PmiValidationReport, PmiViolation,
-    PmiViolationKind, ProjectedViewPmi, ViewSheetTransform, project_pmi_to_sheet_view,
+    PmiViolationKind, ProjectedViewPmi, ViewSheetTransform, project_pmi_to_sheet_view_with_break,
     project_pmi_to_view, resolve_pmi_anchor, validate_pmi_with_unit_scale,
 };
 use cadio_model::commands::{
@@ -492,101 +492,115 @@ impl Session {
                 continue;
             };
             let scale = view_spec.placement().scale;
-            let (proj_view, v_lo, view_datums, view_frames) = if let DrawingViewSpec::Detail {
-                parent,
-                crop,
-                label,
-                ..
-            } = view_spec
-            {
-                let parent_proj = sheet_spec
-                    .views
-                    .get(parent.as_str())
-                    .and_then(|parent_spec| {
-                        project_view_for_pmi(sheet_spec, parent, parent_spec, &body_refs, tol, 1)
+            let (proj_view, v_lo, break_map, view_datums, view_frames) =
+                if let DrawingViewSpec::Detail {
+                    parent,
+                    crop,
+                    label,
+                    ..
+                } = view_spec
+                {
+                    let (parent_proj, parent_break_map) = sheet_spec
+                        .views
+                        .get(parent.as_str())
+                        .and_then(|parent_spec| {
+                            project_view_for_pmi(
+                                sheet_spec,
+                                parent,
+                                parent_spec,
+                                &body_refs,
+                                tol,
+                                1,
+                            )
+                        })
+                        .map_or((None, None), |(p, m)| (Some(p), m));
+                    let proj_view = parent_proj
+                        .as_ref()
+                        .map(|p| p.view)
+                        .unwrap_or_else(|| resolve_pmi_view_projection(sheet_spec, view_spec));
+                    let raw = project_pmi_to_view(
+                        &view.name,
+                        proj_view,
+                        &body_refs,
+                        &self.document.pmi.datums,
+                        &self.document.pmi.frames,
+                    );
+                    let map_parent =
+                        |pt: [f64; 2]| parent_break_map.as_ref().map_or(pt, |m| m.map_point(pt));
+                    let kept_datum_ids: BTreeSet<&str> = raw
+                        .datums
+                        .iter()
+                        .filter(|d| point_in_detail_crop(map_parent(d.anchor_2d), *crop))
+                        .map(|d| d.datum_id.as_str())
+                        .collect();
+                    let kept_frame_ids: BTreeSet<&str> = raw
+                        .frames
+                        .iter()
+                        .filter(|f| point_in_detail_crop(map_parent(f.anchor_2d), *crop))
+                        .map(|f| f.frame_id.as_str())
+                        .collect();
+                    let kept_datums: Vec<DatumFeature> = self
+                        .document
+                        .pmi
+                        .datums
+                        .iter()
+                        .filter(|d| kept_datum_ids.contains(d.id.as_str()))
+                        .cloned()
+                        .collect();
+                    let kept_frames: Vec<SemanticFeatureControlFrame> = self
+                        .document
+                        .pmi
+                        .frames
+                        .iter()
+                        .filter(|f| kept_frame_ids.contains(f.id.as_str()))
+                        .cloned()
+                        .collect();
+                    if kept_datums.is_empty() && kept_frames.is_empty() {
+                        continue;
+                    }
+                    // `hlr::detail_view` shifts clipped curves by `-crop.center_mm()` before
+                    // computing `detail.bounds_min`; add `crop.center_mm()` back so `v_lo` is in
+                    // the parent view's 2D coordinate frame matching `project_point_to_view`
+                    // (after any parent orthographic break remap).
+                    let center = crop.center_mm();
+                    let parent_proj = parent_proj.unwrap_or_else(|| {
+                        cadio_kernel::hlr::project_scene(&body_refs, proj_view, tol)
                     });
-                let proj_view = parent_proj
-                    .as_ref()
-                    .map(|p| p.view)
-                    .unwrap_or_else(|| resolve_pmi_view_projection(sheet_spec, view_spec));
-                let raw = project_pmi_to_view(
-                    &view.name,
-                    proj_view,
-                    &body_refs,
-                    &self.document.pmi.datums,
-                    &self.document.pmi.frames,
-                );
-                let kept_datum_ids: BTreeSet<&str> = raw
-                    .datums
-                    .iter()
-                    .filter(|d| point_in_detail_crop(d.anchor_2d, *crop))
-                    .map(|d| d.datum_id.as_str())
-                    .collect();
-                let kept_frame_ids: BTreeSet<&str> = raw
-                    .frames
-                    .iter()
-                    .filter(|f| point_in_detail_crop(f.anchor_2d, *crop))
-                    .map(|f| f.frame_id.as_str())
-                    .collect();
-                let kept_datums: Vec<DatumFeature> = self
-                    .document
-                    .pmi
-                    .datums
-                    .iter()
-                    .filter(|d| kept_datum_ids.contains(d.id.as_str()))
-                    .cloned()
-                    .collect();
-                let kept_frames: Vec<SemanticFeatureControlFrame> = self
-                    .document
-                    .pmi
-                    .frames
-                    .iter()
-                    .filter(|f| kept_frame_ids.contains(f.id.as_str()))
-                    .cloned()
-                    .collect();
-                if kept_datums.is_empty() && kept_frames.is_empty() {
-                    continue;
-                }
-                // `hlr::detail_view` shifts clipped curves by `-crop.center_mm()` before
-                // computing `detail.bounds_min`; add `crop.center_mm()` back so `v_lo` is in
-                // the parent view's 2D coordinate frame matching `project_point_to_view`.
-                let center = crop.center_mm();
-                let parent_proj = parent_proj.unwrap_or_else(|| {
-                    cadio_kernel::hlr::project_scene(&body_refs, proj_view, tol)
-                });
-                let v_lo = cadio_kernel::hlr::detail_view(&parent_proj, *crop, 1.0, label, tol)
-                    .ok()
-                    .filter(|d| !d.segments.is_empty())
-                    .map(|d| [center[0] + d.bounds_min[0], center[1] + d.bounds_min[1]])
-                    .unwrap_or_else(|| detail_crop_min_mm(*crop));
-                (proj_view, v_lo, kept_datums, kept_frames)
-            } else {
-                let proj =
-                    project_view_for_pmi(sheet_spec, &view.name, view_spec, &body_refs, tol, 0);
-                let proj_view = proj
-                    .as_ref()
-                    .map(|p| p.view)
-                    .unwrap_or_else(|| resolve_pmi_view_projection(sheet_spec, view_spec));
-                let v_lo = proj
-                    .as_ref()
-                    .filter(|p| !p.segments.is_empty())
-                    .map(|p| p.bounds_min)
-                    .or_else(|| pmi_scene_view_min(&body_refs, proj_view))
-                    .unwrap_or([0.0, 0.0]);
-                (
-                    proj_view,
-                    v_lo,
-                    self.document.pmi.datums.clone(),
-                    self.document.pmi.frames.clone(),
-                )
-            };
+                    let v_lo = cadio_kernel::hlr::detail_view(&parent_proj, *crop, 1.0, label, tol)
+                        .ok()
+                        .filter(|d| !d.segments.is_empty())
+                        .map(|d| [center[0] + d.bounds_min[0], center[1] + d.bounds_min[1]])
+                        .unwrap_or_else(|| detail_crop_min_mm(*crop));
+                    (proj_view, v_lo, parent_break_map, kept_datums, kept_frames)
+                } else {
+                    let (proj, break_map) =
+                        project_view_for_pmi(sheet_spec, &view.name, view_spec, &body_refs, tol, 0)
+                            .map_or((None, None), |(p, m)| (Some(p), m));
+                    let proj_view = proj
+                        .as_ref()
+                        .map(|p| p.view)
+                        .unwrap_or_else(|| resolve_pmi_view_projection(sheet_spec, view_spec));
+                    let v_lo = proj
+                        .as_ref()
+                        .filter(|p| !p.segments.is_empty())
+                        .map(|p| p.bounds_min)
+                        .or_else(|| pmi_scene_view_min(&body_refs, proj_view))
+                        .unwrap_or([0.0, 0.0]);
+                    (
+                        proj_view,
+                        v_lo,
+                        break_map,
+                        self.document.pmi.datums.clone(),
+                        self.document.pmi.frames.clone(),
+                    )
+                };
 
             let transform = ViewSheetTransform {
                 sheet_origin_mm: view.bounds_mm.0,
                 view_bounds_min: v_lo,
                 scale,
             };
-            let projected = project_pmi_to_sheet_view(
+            let projected = project_pmi_to_sheet_view_with_break(
                 &view.name,
                 proj_view,
                 &body_refs,
@@ -594,6 +608,7 @@ impl Session {
                 &view_frames,
                 view.bounds_mm,
                 transform,
+                break_map.as_ref(),
             );
             if !projected.is_empty() {
                 projected_views.push(projected);
@@ -696,7 +711,10 @@ fn project_view_for_pmi(
     scene: &[(&str, &Body)],
     tol: Tolerance,
     depth: usize,
-) -> Option<cadio_kernel::hlr::DrawingProjection> {
+) -> Option<(
+    cadio_kernel::hlr::DrawingProjection,
+    Option<cadio_kernel::hlr::BreakCoordinateMap>,
+)> {
     if depth >= 8 {
         return None;
     }
@@ -705,18 +723,17 @@ fn project_view_for_pmi(
             let proj =
                 cadio_kernel::hlr::project_scene(scene, super::drawing::view_projection(spec), tol);
             if breaks.is_empty() {
-                Some(proj)
+                Some((proj, None))
             } else {
                 cadio_kernel::hlr::apply_break_view(view_name, &proj, breaks)
                     .ok()
-                    .map(|b| b.projection)
-                    .or(Some(proj))
+                    .map(|b| (b.projection, Some(b.mapper)))
+                    .or(Some((proj, None)))
             }
         }
-        DrawingViewSpec::Isometric { .. } => Some(cadio_kernel::hlr::project_scene(
-            scene,
-            cadio_kernel::hlr::ProjectionView::Iso,
-            tol,
+        DrawingViewSpec::Isometric { .. } => Some((
+            cadio_kernel::hlr::project_scene(scene, cadio_kernel::hlr::ProjectionView::Iso, tol),
+            None,
         )),
         DrawingViewSpec::Section {
             plane_origin_mm,
@@ -727,18 +744,23 @@ fn project_view_for_pmi(
         } => {
             let plane =
                 cadio_kernel::hlr::SectionPlane::new(*plane_origin_mm, *plane_normal).ok()?;
-            Some(cadio_kernel::hlr::project_section_view(
-                scene,
-                plane,
-                cadio_kernel::hlr::ProjectionView::Custom {
-                    direction: *direction,
-                    up: *up,
-                },
-                tol,
+            Some((
+                cadio_kernel::hlr::project_section_view(
+                    scene,
+                    plane,
+                    cadio_kernel::hlr::ProjectionView::Custom {
+                        direction: *direction,
+                        up: *up,
+                    },
+                    tol,
+                ),
+                None,
             ))
         }
         DrawingViewSpec::Auxiliary { direction, up, .. } => {
-            cadio_kernel::hlr::auxiliary_view(scene, *direction, *up, tol).ok()
+            cadio_kernel::hlr::auxiliary_view(scene, *direction, *up, tol)
+                .ok()
+                .map(|p| (p, None))
         }
         DrawingViewSpec::Detail {
             parent,
@@ -747,11 +769,11 @@ fn project_view_for_pmi(
             ..
         } => {
             let parent_spec = sheet.views.get(parent.as_str())?;
-            let parent_proj =
+            let (parent_proj, parent_mapper) =
                 project_view_for_pmi(sheet, parent, parent_spec, scene, tol, depth + 1)?;
             let detail =
                 cadio_kernel::hlr::detail_view(&parent_proj, *crop, 1.0, label, tol).ok()?;
-            Some(detail.to_projection(parent_proj.view))
+            Some((detail.to_projection(parent_proj.view), parent_mapper))
         }
     }
 }

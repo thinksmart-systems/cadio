@@ -1263,3 +1263,231 @@ fn detail_view_pmi_inherits_parent_top_projection_and_clips_to_crop() {
         "detail FCF box {fcf_origin:?} must stay beside detail view on sheet ({sheet_w}x{sheet_h})"
     );
 }
+
+#[test]
+fn broken_orthographic_view_remaps_pmi_anchors_across_break_gap() {
+    let tmp = TempDirGuard::new("mbd_pmi_broken_view");
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // Long 180 mm beam (x in [-90, +90]) with two end bosses at x = -80 and x = +80.
+    let _beam = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 180.0, "height": 12.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("beam");
+    let body_left = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 12.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("left boss")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": body_left, "x": -80.0, "y": 0.0, "z": 10.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("place left boss");
+    let body_right = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 12.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("right boss")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": body_right, "x": 80.0, "y": 0.0, "z": 10.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("place right boss");
+
+    let left_raw = session
+        .document_feature(&body_left)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let right_raw = session
+        .document_feature(&body_right)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let left_top = find_planar_face(&left_raw, Vector3::new(0.0, 0.0, 1.0));
+    let right_top = find_planar_face(&right_raw, Vector3::new(0.0, 0.0, 1.0));
+
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_right",
+                "label": "A",
+                "body_id": body_right,
+                "face_id": right_top,
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("datum on right boss");
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_left",
+                "characteristic": { "kind": "flatness" },
+                "tolerance_mm": 0.03,
+                "body_id": body_left,
+                "face_id": left_top
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("fcf on left boss");
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_right",
+                "characteristic": { "kind": "flatness" },
+                "tolerance_mm": 0.06,
+                "body_id": body_right,
+                "face_id": right_top
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("fcf on right boss");
+
+    registry
+        .call(
+            "doc.create_drawing_sheet",
+            json!({ "name": "broken_sheet", "size": "a4" }),
+            &mut session,
+            &ui,
+        )
+        .expect("create sheet");
+    registry
+        .call(
+            "doc.add_drawing_view",
+            json!({
+                "sheet": "broken_sheet",
+                "view": "front",
+                "kind": "orthographic",
+                "direction": "front",
+                "origin_mm": [20.0, 40.0],
+                "scale": 1.0
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("add front view");
+    // Remove x in [-40, +40] with 8 mm gap => shortening = 72 mm; shortened width = 108 mm.
+    registry
+        .call(
+            "doc.add_drawing_break",
+            json!({
+                "sheet": "broken_sheet",
+                "view": "front",
+                "orientation": "horizontal",
+                "start_mm": -40.0,
+                "end_mm": 40.0,
+                "gap_mm": 8.0,
+                "style": "zigzag"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("add horizontal break");
+
+    let resolved = session
+        .resolve_drawing_sheet("broken_sheet", false)
+        .expect("resolve broken sheet");
+    let front_bounds = resolved
+        .sheet
+        .views
+        .iter()
+        .find(|v| v.name == "front")
+        .expect("front view")
+        .bounds_mm;
+    assert!(
+        ((front_bounds.1[0] - front_bounds.0[0]) - 108.0).abs() <= 1e-3,
+        "broken view width must shorten to 108 mm, got {front_bounds:?}"
+    );
+
+    let projected = session.projected_pmi_for_resolved_sheet("broken_sheet", &resolved.sheet);
+    let front_pmi = projected
+        .iter()
+        .find(|v| v.view_name == "front")
+        .expect("front PMI");
+    let fcf_left = front_pmi
+        .frames
+        .iter()
+        .find(|f| f.frame_id == "fcf_left")
+        .expect("fcf_left");
+    let fcf_right = front_pmi
+        .frames
+        .iter()
+        .find(|f| f.frame_id == "fcf_right")
+        .expect("fcf_right");
+    let datum_right = front_pmi
+        .datums
+        .iter()
+        .find(|d| d.datum_id == "datum_right")
+        .expect("datum_right");
+
+    // Left boss center x = -80 -> sheet x = 20 + (-80 - -90) = 30.0 mm.
+    assert!(
+        (fcf_left.anchor_2d[0] - 30.0).abs() <= 1e-3,
+        "left anchor x must stay at 30.0 mm, got {:?}",
+        fcf_left.anchor_2d
+    );
+    // Right boss center x = +80 -> shortened x = 80 - 72 = +8 -> sheet x = 20 + (8 - -90) = 118.0 mm
+    // (unshortened would wrongly sit at 190.0 mm, 62 mm past the broken view right edge 128.0 mm!).
+    assert!(
+        (fcf_right.anchor_2d[0] - 118.0).abs() <= 1e-3,
+        "right FCF anchor must shift across break to 118.0 mm, got {:?}",
+        fcf_right.anchor_2d
+    );
+    assert!(
+        (datum_right.anchor_2d[0] - 118.0).abs() <= 1e-3,
+        "right datum anchor must shift across break to 118.0 mm, got {:?}",
+        datum_right.anchor_2d
+    );
+    assert!(
+        fcf_right.anchor_2d[0] >= front_bounds.0[0] && fcf_right.anchor_2d[0] <= front_bounds.1[0],
+        "right FCF anchor {:?} must lie inside shortened view bounds {front_bounds:?}",
+        fcf_right.anchor_2d
+    );
+
+    // End-to-end SVG export succeeds with both broken-view FCF values rendered.
+    let svg_path = tmp.path("broken_pmi.svg");
+    registry
+        .call(
+            "doc.export_drawing_sheet",
+            json!({ "sheet": "broken_sheet", "path": svg_path.display().to_string() }),
+            &mut session,
+            &ui,
+        )
+        .expect("export broken sheet");
+    let svg = std::fs::read_to_string(&svg_path).unwrap();
+    assert!(svg.contains("0.03") && svg.contains("0.06"));
+}
