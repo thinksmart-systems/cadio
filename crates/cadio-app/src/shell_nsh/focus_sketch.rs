@@ -12,12 +12,13 @@ use super::controls::{Window, named, pane};
 use super::state::Workbench;
 use nsh_core::{
     PointerEvents,
-    element::{KeyOptions, on_key_with},
+    element::{KeyOptions, input, on_key_with},
     keymap::When,
     prelude::*,
 };
 use nsh_ui_sdk::{
-    ButtonPartsConfig, PopoverParts, PopoverPartsConfig, use_button_parts, use_popover_parts,
+    ButtonPartsConfig, InputPartsConfig, PopoverParts, PopoverPartsConfig, use_button_parts,
+    use_input_parts, use_popover_parts,
 };
 use serde_json::{Value, json};
 
@@ -47,6 +48,119 @@ fn conflicting_overlay_open(wb: &Workbench) -> bool {
         || wb.workspace.focus_parts
         || wb.workspace.focus_history
         || wb.workspace.focus_parameters
+}
+
+fn format_depth(depth: f64) -> String {
+    let s = format!("{depth:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Compact inline or overflow extrusion-depth control (`focus:sketch:depth` -> `sketch.set_depth`).
+fn sketch_depth_control(w: Window, show_label: bool) -> View {
+    let t = w.colors();
+    let depth_draft: Signal<Option<String>> = signal(None);
+    let depth_invalid: Signal<bool> = signal(false);
+    let depth_sig = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            let d = s.sketch_draft()?;
+            Some((format_depth(d.depth()), s.session().unit().as_str()))
+        })
+    });
+    let depth_parts = use_input_parts(InputPartsConfig::new(
+        "cadio.focus:sketch:depth",
+        "Extrude depth",
+        move || depth_sig.get().map(|(d, _)| d).unwrap_or_default(),
+        move |raw| {
+            let trimmed = raw.trim();
+            let val = trimmed
+                .parse::<f64>()
+                .map_err(|_| "enter a positive depth".to_owned())?;
+            if !val.is_finite() || val <= 0.0 {
+                return Err("depth must be positive".to_owned());
+            }
+            let res = w.run("sketch.set_depth", json!({"depth": val}));
+            if res.is_ok() {
+                let _ = depth_draft.try_set(None);
+                let _ = depth_invalid.try_set(false);
+            }
+            res
+        },
+    ));
+    let depth_submit = depth_parts.clone();
+    let field_w = if show_label { 52.0 } else { 42.0 };
+    let depth_field = depth_parts
+        .bind_text_input(
+            input()
+                .test_id("focus:sketch:depth")
+                .value(move || {
+                    if let Some(draft) = depth_draft.get() {
+                        return draft;
+                    }
+                    depth_sig.get().map(|(d, _)| d).unwrap_or_default()
+                })
+                .w(px(field_w))
+                .h(px(22.))
+                .px(px(5.))
+                .font_family("monospace")
+                .text_size(px(t.text_micro))
+                .bg(crate::theme::nsh::secondary)
+                .border(px(1.))
+                .border_color(move || {
+                    if depth_invalid.get() {
+                        crate::theme::nsh::destructive()
+                    } else {
+                        crate::theme::nsh::border()
+                    }
+                })
+                .rounded(ely_nsh_base::tokens::radius::NONE)
+                .text_color(crate::theme::nsh::foreground),
+        )
+        .on_change(move |v: &str| {
+            let _ = depth_draft.try_set(Some(v.to_owned()));
+            let _ = depth_invalid.try_set(false);
+        })
+        .on_submit(move |v: &str| match depth_submit.set_value(v) {
+            Ok(()) => {
+                let _ = depth_draft.try_set(None);
+                let _ = depth_invalid.try_set(false);
+            }
+            Err(_) => {
+                let _ = depth_invalid.try_set(true);
+            }
+        });
+
+    let mut row = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .flex_shrink_0();
+    if show_label {
+        row = row.w_full().justify_between().px(px(8.)).py(px(3.)).child(
+            text("Depth")
+                .text_size(px(t.text_micro))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(crate::theme::nsh::muted_foreground),
+        );
+    } else {
+        row = row.px(px(2.));
+    }
+    row.child(
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(3.))
+            .child(depth_field)
+            .child(
+                text(move || depth_sig.get().map_or("mm", |(_, u)| u))
+                    .test_id("focus:sketch:depth_unit")
+                    .font_family("monospace")
+                    .text_size(px(t.text_micro))
+                    .text_color(crate::theme::nsh::muted_foreground),
+            ),
+    )
 }
 
 fn v_divider() -> View {
@@ -375,6 +489,13 @@ fn overflow_popover_menu(
     };
 
     let mut rows = view().flex().flex_col().w_full().py(px(3.));
+    rows = rows.child(sketch_depth_control(w, true)).child(
+        view()
+            .w_full()
+            .h(px(1.))
+            .my(px(2.))
+            .bg(crate::theme::nsh::border),
+    );
     if compact {
         rows = rows
             .child(overflow_row(
@@ -1005,17 +1126,19 @@ pub(in crate::shell_nsh) fn sketch_toolbar(w: Window) -> View {
                                     .then(|| json!({}))
                             },
                         ))
-                        .child(v_divider())
-                        .child(finish_bar_btn(w))
-                        .child(reactive_bar_btn(
-                            w,
-                            "focus:sketch:cancel",
-                            "Cancel",
-                            false,
-                            "sketch.cancel",
-                            |_| false,
-                            |wb| wb.sketch_open().then(|| json!({})),
-                        ));
+                        .child(v_divider());
+                    if !s.narrow {
+                        bar = bar.child(sketch_depth_control(w, false)).child(v_divider());
+                    }
+                    bar = bar.child(finish_bar_btn(w)).child(reactive_bar_btn(
+                        w,
+                        "focus:sketch:cancel",
+                        "Cancel",
+                        false,
+                        "sketch.cancel",
+                        |_| false,
+                        |wb| wb.sketch_open().then(|| json!({})),
+                    ));
 
                     pane(w, "focus:sketch_bar", bar)
                 })),

@@ -330,13 +330,33 @@ fn focus_sketch_single_row_bar_auto_ortho_plane_chip_and_contextual_constraint_r
             "Single-row Focus Sketch bar must expose `{handle}` inline on 1440px viewport"
         );
     }
-    // Verify wide-viewport `C-Rect` switches active tool to `center_rect` cleanly.
+    // Verify wide-viewport `C-Rect` switches active tool to `center_rect` cleanly, and
+    // inline `Depth` control (`cadio.focus:sketch:depth`) updates extrusion depth before Finish.
     a.click("focus:sketch:tool:center_rect");
     a.frame();
     assert_eq!(
         a.call("observe.sketch", json!({})).unwrap()["tool"],
         "center_rect"
     );
+    let set_depth = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:sketch:depth", "action": "setValue", "args": ["24"]}]}),
+        )
+        .unwrap();
+    assert_eq!(set_depth["ok"], json!(true), "set_depth: {set_depth}");
+    let bad_depth = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:sketch:depth", "action": "setValue", "args": ["0"]}]}),
+        )
+        .unwrap();
+    assert_eq!(
+        bad_depth["ok"],
+        json!(false),
+        "Non-positive sketch depth must be rejected: {bad_depth}"
+    );
+    a.frame();
     a.click("focus:sketch:line");
     a.frame();
     let bar_rect = a.handle("focus:sketch_bar");
@@ -1056,6 +1076,18 @@ fn focus_p1_popovers_respect_conflicting_overlays_filters_units_and_compact_view
     assert!(narrow_sketch.handle("focus:sketch:snap").width > 0.0);
     assert!(narrow_sketch.handle("focus:sketch:project_picked").width > 0.0);
     assert!(narrow_sketch.handle("focus:sketch:tool:center_rect").width > 0.0);
+    let narrow_depth = narrow_sketch
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:sketch:depth", "action": "setValue", "args": ["18"]}]}),
+        )
+        .unwrap();
+    assert_eq!(
+        narrow_depth["ok"],
+        json!(true),
+        "narrow_depth: {narrow_depth}"
+    );
+    narrow_sketch.frame();
 
     // Escape closes ONLY the narrow overflow menu while keeping Sketch open.
     assert!(narrow_sketch.keyboard_chord("escape"));
