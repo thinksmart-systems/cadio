@@ -569,6 +569,7 @@ pub(super) fn blend_tangent_variable_chain_with_continuity(
     }
 
     finalize_blend_body(
+        body,
         sink,
         occupants,
         &ordered.iter().map(|&(e, _)| e).collect::<Vec<_>>(),

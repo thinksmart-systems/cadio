@@ -723,7 +723,7 @@ fn assemble_variable_miter_pair(
             }
         }
     }
-    finalize_blend_body(sink, occupants, &[e0_id, e1_id], tolerance)
+    finalize_blend_body(body, sink, occupants, &[e0_id, e1_id], tolerance)
 }
 
 pub(super) fn blend_variable_corner_component(

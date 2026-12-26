@@ -50,8 +50,8 @@ use std::f64::consts::TAU;
 
 use cadio_model::{
     Body, BodyIndex, BodyKind, Builder, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face,
-    Loop, NurbsSurface, Point2, Point3, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance,
-    TopologyChange, TopologyJournal, Vector3, Vertex,
+    Loop, NurbsSurface, Point2, Point3, Sense, Shell, SolidBoundary, SurfaceDef, SurfaceRef,
+    Tolerance, TopologyChange, TopologyJournal, Vector3, Vertex,
 };
 
 use crate::capability::Capability;
@@ -856,7 +856,24 @@ fn directed(edge: &Edge, sense: Sense) -> (EntityId, EntityId) {
     }
 }
 
-/// Every edge id and face id the body states, plus the one after the largest of them.
+/// A blend changes the faces of each input shell in place, keeping the
+/// shell order and its material owner, including an unstated owner.
+fn rebuilt_shells(body: &Body, occupants: Vec<Vec<Face>>) -> Result<Vec<Shell>, KernelError> {
+    if occupants.len() != body.shells.len() {
+        return Err(refuse("a blend must preserve the input shells"));
+    }
+    Ok(body
+        .shells
+        .iter()
+        .zip(occupants)
+        .map(|(shell, faces)| Shell {
+            faces,
+            boundary: shell.boundary,
+        })
+        .collect())
+}
+
+/// Solid owners share the ID space used for newly created topology.
 fn first_free_id(body: &Body) -> u64 {
     let mut next = body.id.value() + 1;
     for vertex in &body.vertices {
@@ -865,8 +882,13 @@ fn first_free_id(body: &Body) -> u64 {
     for edge in &body.edges {
         next = next.max(edge.id.value() + 1);
     }
-    for face in body.shells.iter().flat_map(|shell| &shell.faces) {
-        next = next.max(face.id.value() + 1);
+    for shell in &body.shells {
+        if let Some(SolidBoundary::Outer(owner) | SolidBoundary::Void(owner)) = shell.boundary {
+            next = next.max(owner.value() + 1);
+        }
+        for face in &shell.faces {
+            next = next.max(face.id.value() + 1);
+        }
     }
     next
 }

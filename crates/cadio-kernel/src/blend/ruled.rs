@@ -316,7 +316,7 @@ pub(super) fn ruled(
         // A blend rebuilds the boundary, so the body it produces was not swept: saying it was
         // would be a fact about a profile that no longer describes it.
         sweep: None,
-        shells: occupants.into_iter().map(Shell::new).collect(),
+        shells: rebuilt_shells(body, occupants)?,
         edges: cutter.sink.edges,
         vertices: cutter.sink.vertices,
         surfaces: cutter.sink.surfaces,

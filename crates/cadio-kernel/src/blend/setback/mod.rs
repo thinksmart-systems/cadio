@@ -14,6 +14,7 @@ use mixed_valence::{
 };
 
 pub(in crate::blend) fn finalize_blend_body(
+    body: &Body,
     mut sink: Sink,
     occupants: Vec<Vec<Face>>,
     deleted_edges: &[EntityId],
@@ -54,7 +55,7 @@ pub(in crate::blend) fn finalize_blend_body(
         id: body_id,
         kind: BodyKind::Solid,
         sweep: None,
-        shells: occupants.into_iter().map(Shell::new).collect(),
+        shells: rebuilt_shells(body, occupants)?,
         edges: sink.edges,
         vertices: sink.vertices,
         surfaces: sink.surfaces,
@@ -672,5 +673,5 @@ pub(in crate::blend) fn vertex_setback_blend_per_edge(
         shell.extend(new_faces);
     }
 
-    finalize_blend_body(sink, occupants, &cycle.ordered_edges, tolerance)
+    finalize_blend_body(body, sink, occupants, &cycle.ordered_edges, tolerance)
 }

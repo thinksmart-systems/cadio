@@ -674,6 +674,91 @@ fn shelling_records_which_material_each_cavity_removes() {
 }
 
 #[test]
+fn edge_blends_preserve_the_owner_of_an_enclosed_cut_through_step() {
+    use cadio_exchange::write_step;
+    use cadio_kernel::{
+        Limit,
+        blend::{BlendResult, RadiusLaw, chamfer_edges, fillet_edges_variable},
+        capability::BooleanOperation::Removal,
+        classify::{PointLocation, classify_point},
+        extrude,
+        fuse::general_fuse,
+    };
+    use cadio_model::{Body, Point3, Profile, SolidBoundary, Tolerance, TopologyChange, Unit};
+
+    let tol = Tolerance::default();
+    let stock =
+        |profile, z| extrude(&profile, Limit::offset(z), Limit::offset(z), tol).expect("solid");
+    let block = stock(Profile::rectangle(10., 10.), 5.);
+    let tool = stock(Profile::circle(0.15), 2.).translated([4.3, 4.3, -2.]);
+    let mut hollow = general_fuse(&block, &tool, Removal, tol)
+        .expect("enclosed cut")
+        .body;
+    hollow.shells.reverse();
+    let edge_at = |p: Point3| {
+        hollow
+            .edges
+            .iter()
+            .find(|e| hollow.curves[e.curve.0].point_at(0.5).distance(p) < tol.linear())
+            .expect("outer edge")
+            .id
+    };
+    let x = edge_at(Point3::new(0., 5., 5.));
+    let z = edge_at(Point3::new(5., 5., 0.));
+    let law = RadiusLaw::Table(vec![(0., 1.), (0.5, 2.), (1., 1.)]);
+    let rounded = fillet_edges_variable(&hollow, &[x, z], law, tol).expect("variable fillet");
+    let beveled = chamfer_edges(&hollow, &[z], 0.25, tol).expect("chamfer");
+    let boundaries = |body: &Body| body.shells.iter().map(|s| s.boundary).collect::<Vec<_>>();
+    let transfer = |name, edit: BlendResult| {
+        assert_eq!(boundaries(&edit.body), boundaries(&hollow));
+        for shell in &hollow.shells {
+            if let Some(SolidBoundary::Outer(id)) = shell.boundary {
+                assert!(
+                    !edit
+                        .journal
+                        .changes()
+                        .contains(&TopologyChange::Created { id })
+                );
+            }
+        }
+        let path = write_temp_step(name, "");
+        write_step(&path, &edit.body, Unit::Millimetre).expect("export edited cavity");
+        let (restored, report) = read_step_with_report(&path).expect("reopen edited cavity");
+        std::fs::remove_file(path).expect("cleanup");
+        assert!(report.diagnostic.closed);
+        validate::validate(&restored).expect("valid edited solid");
+        let [a, b] = restored.shells.as_slice() else {
+            panic!("expected one exterior and one cavity")
+        };
+        assert!(matches!(
+            (a.boundary, b.boundary),
+            (Some(SolidBoundary::Outer(owner)), Some(SolidBoundary::Void(inner)))
+            | (Some(SolidBoundary::Void(inner)), Some(SolidBoundary::Outer(owner))) if owner == inner
+        ));
+        assert_eq!(
+            classify_point(&restored, Point3::new(4.3, 4.3, -2.), tol),
+            Ok(PointLocation::Outside)
+        );
+        assert_eq!(
+            classify_point(&restored, Point3::new(0., 0., 0.), tol),
+            Ok(PointLocation::Inside)
+        );
+        restored
+    };
+    transfer("miter.step", rounded);
+    let back = transfer("bevel.step", beveled);
+    let expected = 1000. - 4. * std::f64::consts::PI * 0.15_f64.powi(2) - 5. * 0.25_f64.powi(2);
+    assert!((mass::try_volume(&back).expect("chamfered volume") - expected).abs() < 1e-7);
+    for shell in &mut hollow.shells {
+        shell.boundary = None;
+    }
+    let unowned = chamfer_edges(&hollow, &[z], 0.25, tol)
+        .expect("unowned stock")
+        .body;
+    assert!(unowned.shells.iter().all(|s| s.boundary.is_none()));
+}
+
+#[test]
 fn internal_cuts_keep_their_owner_across_reassembly_and_reordered_transfer() {
     use cadio_exchange::write_step;
     use cadio_kernel::{
