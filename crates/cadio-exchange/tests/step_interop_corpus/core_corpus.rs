@@ -875,3 +875,188 @@ fn corpus_d_dirty_step_heal_repair_secondary_edit_mass_and_reexport() {
         cut_through_hole(&sliver_healed, Hole::at(0.0, 0.0, 2.5)).expect("cut hole after sliver");
     validate(&sliver_holed).expect("holed sliver-healed body validates");
 }
+
+#[test]
+fn mixed_unit_assembly_resolves_sheet_and_wire_units_from_owning_representation() {
+    // Mixed-unit STEP assembly declaring an INCH conversion unit (making the file-wide unit 25.4 mm)
+    // alongside millimetre sheet (SHELL_BASED_SURFACE_MODEL) and millimetre wire (GEOMETRIC_CURVE_SET)
+    // representations plus an inch wire representation. Sheet and wire geometry must scale by their
+    // owning representation's context, not the file-wide INCH fallback.
+    let step = "\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('Mixed-unit assembly with mm sheet, mm wire, and inch wire'),'2;1');
+FILE_NAME('mixed_sheet_wire.step','2026-12-26T00:00:00',('Cadio'),('Cadio'),'cadio','test','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=APPLICATION_CONTEXT('automotive design');
+#2=PRODUCT_CONTEXT('',#1,'mechanical');
+#3=PRODUCT_DEFINITION_CONTEXT('part',#1,'design');
+#10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#11=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#12=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#13=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#10,#11,#12))REPRESENTATION_CONTEXT('mm_ctx','3D'));
+#14=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#10);
+#15=(CONVERSION_BASED_UNIT('INCH',#14)LENGTH_UNIT()NAMED_UNIT(*));
+#16=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#15,#11,#12))REPRESENTATION_CONTEXT('inch_ctx','3D'));
+#20=CARTESIAN_POINT('',(0.,0.,0.));
+#21=DIRECTION('',(0.,0.,1.));
+#22=DIRECTION('',(1.,0.,0.));
+#23=AXIS2_PLACEMENT_3D('',#20,#21,#22);
+#30=PRODUCT('asm_root','asm_root','',(#2));
+#31=PRODUCT_DEFINITION_FORMATION('','',#30);
+#32=PRODUCT_DEFINITION('d_root','',#31,#3);
+#33=PRODUCT_DEFINITION_SHAPE('','',#32);
+#34=SHAPE_REPRESENTATION('asm_root',(#23),#13);
+#35=SHAPE_DEFINITION_REPRESENTATION(#33,#34);
+#100=CARTESIAN_POINT('',(0.,0.,0.));
+#101=CARTESIAN_POINT('',(10.,0.,0.));
+#102=CARTESIAN_POINT('',(10.,10.,0.));
+#103=CARTESIAN_POINT('',(0.,10.,0.));
+#104=VERTEX_POINT('',#100);
+#105=VERTEX_POINT('',#101);
+#106=VERTEX_POINT('',#102);
+#107=VERTEX_POINT('',#103);
+#108=DIRECTION('',(1.,0.,0.));
+#109=DIRECTION('',(0.,1.,0.));
+#110=DIRECTION('',(-1.,0.,0.));
+#111=DIRECTION('',(0.,-1.,0.));
+#112=VECTOR('',#108,10.);
+#113=VECTOR('',#109,10.);
+#114=VECTOR('',#110,10.);
+#115=VECTOR('',#111,10.);
+#116=LINE('',#100,#112);
+#117=LINE('',#101,#113);
+#118=LINE('',#102,#114);
+#119=LINE('',#103,#115);
+#120=EDGE_CURVE('',#104,#105,#116,.T.);
+#121=EDGE_CURVE('',#105,#106,#117,.T.);
+#122=EDGE_CURVE('',#106,#107,#118,.T.);
+#123=EDGE_CURVE('',#107,#104,#119,.T.);
+#124=ORIENTED_EDGE('',*,*,#120,.T.);
+#125=ORIENTED_EDGE('',*,*,#121,.T.);
+#126=ORIENTED_EDGE('',*,*,#122,.T.);
+#127=ORIENTED_EDGE('',*,*,#123,.T.);
+#128=EDGE_LOOP('',(#124,#125,#126,#127));
+#129=FACE_OUTER_BOUND('',#128,.T.);
+#130=PLANE('',#23);
+#131=ADVANCED_FACE('',(#129),#130,.T.);
+#132=OPEN_SHELL('',(#131));
+#133=SHELL_BASED_SURFACE_MODEL('mm_patch',(#132));
+#140=PRODUCT('mm_sheet','mm_sheet','',(#2));
+#141=PRODUCT_DEFINITION_FORMATION('','',#140);
+#142=PRODUCT_DEFINITION('d_sheet','',#141,#3);
+#143=PRODUCT_DEFINITION_SHAPE('','',#142);
+#144=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('mm_sheet',(#133,#23),#13);
+#145=SHAPE_DEFINITION_REPRESENTATION(#143,#144);
+#200=CARTESIAN_POINT('',(0.,0.,0.));
+#201=CARTESIAN_POINT('',(15.,0.,0.));
+#202=POLYLINE('',(#200,#201));
+#203=GEOMETRIC_CURVE_SET('mm_wire_set',(#202));
+#210=PRODUCT('mm_wire','mm_wire','',(#2));
+#211=PRODUCT_DEFINITION_FORMATION('','',#210);
+#212=PRODUCT_DEFINITION('d_mm_wire','',#211,#3);
+#213=PRODUCT_DEFINITION_SHAPE('','',#212);
+#214=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('mm_wire',(#203,#23),#13);
+#215=SHAPE_DEFINITION_REPRESENTATION(#213,#214);
+#300=CARTESIAN_POINT('',(0.,0.,0.));
+#301=CARTESIAN_POINT('',(1.,0.,0.));
+#302=POLYLINE('',(#300,#301));
+#303=GEOMETRIC_CURVE_SET('inch_wire_set',(#302));
+#310=PRODUCT('inch_wire','inch_wire','',(#2));
+#311=PRODUCT_DEFINITION_FORMATION('','',#310);
+#312=PRODUCT_DEFINITION('d_inch_wire','',#311,#3);
+#313=PRODUCT_DEFINITION_SHAPE('','',#312);
+#314=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('inch_wire',(#303,#23),#16);
+#315=SHAPE_DEFINITION_REPRESENTATION(#313,#314);
+#400=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u_sheet','u_sheet','',#32,#142,$);
+#401=PRODUCT_DEFINITION_SHAPE('','',#400);
+#402=ITEM_DEFINED_TRANSFORMATION('','',#23,#23);
+#403=(REPRESENTATION_RELATIONSHIP('','',#144,#34)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#402)SHAPE_REPRESENTATION_RELATIONSHIP());
+#404=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#403,#401);
+#410=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u_mm_wire','u_mm_wire','',#32,#212,$);
+#411=PRODUCT_DEFINITION_SHAPE('','',#410);
+#412=ITEM_DEFINED_TRANSFORMATION('','',#23,#23);
+#413=(REPRESENTATION_RELATIONSHIP('','',#214,#34)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#412)SHAPE_REPRESENTATION_RELATIONSHIP());
+#414=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#413,#411);
+#420=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u_inch_wire','u_inch_wire','',#32,#312,$);
+#421=PRODUCT_DEFINITION_SHAPE('','',#420);
+#422=ITEM_DEFINED_TRANSFORMATION('','',#23,#23);
+#423=(REPRESENTATION_RELATIONSHIP('','',#314,#34)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#422)SHAPE_REPRESENTATION_RELATIONSHIP());
+#424=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#423,#421);
+ENDSEC;
+END-ISO-10303-21;
+";
+
+    let file = TempFile::new("mixed_sheet_wire.step");
+    std::fs::write(file.path(), step).expect("write mixed-unit sheet/wire STEP");
+    let (asm, _report) =
+        cadio_exchange::step::read_assembly_with_report_as(file.path(), Unit::Millimetre)
+            .expect("import mixed-unit sheet/wire assembly");
+    assert_eq!(asm.instances.len(), 3, "expected 3 instances");
+
+    let by_name = |name: &str| {
+        asm.instances
+            .iter()
+            .find(|inst| inst.name == name)
+            .unwrap_or_else(|| panic!("missing instance {name}"))
+    };
+
+    let mm_sheet = by_name("mm_sheet");
+    assert_eq!(mm_sheet.body.kind, cadio_model::BodyKind::Sheet);
+    let max_x_sheet = mm_sheet
+        .body
+        .vertices
+        .iter()
+        .map(|v| v.point.x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let max_y_sheet = mm_sheet
+        .body
+        .vertices
+        .iter()
+        .map(|v| v.point.y)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (max_x_sheet - 10.0).abs() < 1e-6 && (max_y_sheet - 10.0).abs() < 1e-6,
+        "mm_sheet scaled wrongly: ({max_x_sheet}, {max_y_sheet})"
+    );
+
+    let mm_wire = by_name("mm_wire");
+    assert_eq!(mm_wire.body.kind, cadio_model::BodyKind::Wire);
+    let mm_wire_len = mm_wire
+        .body
+        .curve(mm_wire.body.edges[0].curve)
+        .expect("mm_wire curve")
+        .point_at(0.0)
+        .distance(
+            mm_wire
+                .body
+                .curve(mm_wire.body.edges[0].curve)
+                .expect("mm_wire curve")
+                .point_at(1.0),
+        );
+    assert!(
+        (mm_wire_len - 15.0).abs() < 1e-6,
+        "mm_wire length {mm_wire_len} vs 15.0 mm"
+    );
+
+    let inch_wire = by_name("inch_wire");
+    assert_eq!(inch_wire.body.kind, cadio_model::BodyKind::Wire);
+    let inch_wire_len = inch_wire
+        .body
+        .curve(inch_wire.body.edges[0].curve)
+        .expect("inch_wire curve")
+        .point_at(0.0)
+        .distance(
+            inch_wire
+                .body
+                .curve(inch_wire.body.edges[0].curve)
+                .expect("inch_wire curve")
+                .point_at(1.0),
+        );
+    assert!(
+        (inch_wire_len - 25.4).abs() < 1e-6,
+        "inch_wire length {inch_wire_len} vs 25.4 mm"
+    );
+}

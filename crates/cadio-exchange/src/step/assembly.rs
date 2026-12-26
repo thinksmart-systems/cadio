@@ -1013,14 +1013,14 @@ impl Part21 {
                 .copied()
                 .collect();
             if !solids.is_empty() {
-                return Some(DefinitionShape::Shells(rep_id, solids, false));
+                return Some(DefinitionShape::Shells(rep_id, rep_id, solids, false));
             }
             for item in &rep_items {
                 if let Some(shells) = self.surface_model_shells.get(item) {
-                    return Some(DefinitionShape::Shells(*item, shells.clone(), true));
+                    return Some(DefinitionShape::Shells(rep_id, *item, shells.clone(), true));
                 }
                 if let Some(wire_items) = self.wire_sets.get(item) {
-                    return Some(DefinitionShape::Wire(*item, wire_items.clone()));
+                    return Some(DefinitionShape::Wire(rep_id, *item, wire_items.clone()));
                 }
             }
             if rep_name == "NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION" {
@@ -1031,7 +1031,7 @@ impl Part21 {
                     })
                     .collect();
                 if !direct_shells.is_empty() {
-                    return Some(DefinitionShape::Shells(rep_id, direct_shells, true));
+                    return Some(DefinitionShape::Shells(rep_id, rep_id, direct_shells, true));
                 }
             }
             for (name, args) in self.records.values() {

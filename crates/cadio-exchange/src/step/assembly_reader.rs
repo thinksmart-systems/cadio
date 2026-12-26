@@ -131,7 +131,7 @@ impl Part21 {
             }
             products.insert(pd, product);
         }
-        let mut part_cache: BTreeMap<u64, (Body, StepSewingDiagnostic)> = BTreeMap::new();
+        let mut part_cache: BTreeMap<(u64, u64), (Body, StepSewingDiagnostic)> = BTreeMap::new();
         let mut total_edges = 0usize;
         let mut paired_edges = 0usize;
         let mut open_edges = 0usize;
@@ -149,13 +149,13 @@ impl Part21 {
             children_by_parent: &'a BTreeMap<u64, Vec<(u64, u64, String)>>,
             owners: &'a RepresentationOwners,
             products: &'a BTreeMap<u64, (String, String)>,
-            part_cache: &'a mut BTreeMap<u64, (Body, StepSewingDiagnostic)>,
+            part_cache: &'a mut BTreeMap<(u64, u64), (Body, StepSewingDiagnostic)>,
             total_edges: &'a mut usize,
             paired_edges: &'a mut usize,
             open_edges: &'a mut usize,
             all_closed: &'a mut bool,
             warnings: &'a mut Vec<String>,
-            seen_parts: &'a mut BTreeSet<u64>,
+            seen_parts: &'a mut BTreeSet<(u64, u64)>,
             instances: &'a mut Vec<Instance>,
         }
 
@@ -171,17 +171,18 @@ impl Part21 {
             let (product_id, name) = &ctx.products[&node_pd];
             if let Some(shape) = ctx.part.definition_shape(node_pd) {
                 let body = {
-                    let cache_key = match &shape {
-                        DefinitionShape::Shells(key, _, _) => *key,
-                        DefinitionShape::Wire(key, _) => *key,
+                    let (rep_id, cache_key) = match &shape {
+                        DefinitionShape::Shells(rep_id, key, _, _) => (*rep_id, *key),
+                        DefinitionShape::Wire(rep_id, key, _) => (*rep_id, *key),
                     };
-                    if let Some((cached, _)) = ctx.part_cache.get(&cache_key) {
+                    let part_key = (rep_id, cache_key);
+                    if let Some((cached, _)) = ctx.part_cache.get(&part_key) {
                         cached.clone()
                     } else {
                         let rep_scale =
-                            millimetres_per(ctx.unit) / ctx.part.rep_length_unit(cache_key)?;
+                            millimetres_per(ctx.unit) / ctx.part.rep_length_unit(rep_id)?;
                         let (built_body, diag) = match shape {
-                            DefinitionShape::Shells(_, shell_refs, false) => {
+                            DefinitionShape::Shells(_, _, shell_refs, false) => {
                                 match ctx.part.build_solid_shells_with_scale(
                                     ctx.unit,
                                     rep_scale,
@@ -210,7 +211,7 @@ impl Part21 {
                                     }
                                 }
                             }
-                            DefinitionShape::Shells(_, shell_refs, true) => {
+                            DefinitionShape::Shells(_, _, shell_refs, true) => {
                                 let (mut raw, import_warnings) =
                                     ctx.part.build_shells_with_scale_and_warnings(
                                         ctx.unit,
@@ -224,7 +225,7 @@ impl Part21 {
                                 d.closed = false;
                                 (raw, d)
                             }
-                            DefinitionShape::Wire(_, item_refs) => {
+                            DefinitionShape::Wire(_, _, item_refs) => {
                                 let (raw, import_warnings) = ctx
                                     .part
                                     .build_wire_with_scale_and_warnings(rep_scale, &item_refs)?;
@@ -233,14 +234,14 @@ impl Part21 {
                                 (raw, d)
                             }
                         };
-                        if ctx.seen_parts.insert(cache_key) {
+                        if ctx.seen_parts.insert(part_key) {
                             *ctx.total_edges += diag.total_edges;
                             *ctx.paired_edges += diag.paired_edges;
                             *ctx.open_edges += diag.open_edges;
                             *ctx.all_closed &= diag.closed;
                             ctx.warnings.extend(diag.warnings.clone());
                         }
-                        ctx.part_cache.insert(cache_key, (built_body.clone(), diag));
+                        ctx.part_cache.insert(part_key, (built_body.clone(), diag));
                         built_body
                     }
                 };

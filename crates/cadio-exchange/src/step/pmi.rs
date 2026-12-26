@@ -1,8 +1,10 @@
 use super::*;
 
 pub(super) enum DefinitionShape {
-    Shells(u64, Vec<u64>, bool),
-    Wire(u64, Vec<u64>),
+    /// `(owning_rep_id, geometry_cache_key, shell_refs, force_sheet)`
+    Shells(u64, u64, Vec<u64>, bool),
+    /// `(owning_rep_id, geometry_cache_key, wire_item_refs)`
+    Wire(u64, u64, Vec<u64>),
 }
 
 pub(super) type RigidTransform = ([f64; 3], [[f64; 3]; 3], u64);
