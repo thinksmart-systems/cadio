@@ -185,4 +185,7 @@ assert_pass \
 # 5. Release & macOS bundling self-tests (offline).
 assert_pass "release: test_release_publish.py" python3 "$ROOT/scripts/tests/test_release_publish.py"
 
+# Keep the comparison scorer offline. No model, API key or CAD installation is needed.
+assert_pass "benchmark: frozen task scoring" python3 -B "$ROOT/scripts/tests/test_agent_bench.py"
+
 printf 'Governance scripts self-test passed.\n'
