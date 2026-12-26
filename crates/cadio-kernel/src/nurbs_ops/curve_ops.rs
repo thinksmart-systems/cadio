@@ -2,11 +2,11 @@
 //! trimming/splitting, and mixed-degree concatenation built on [`crate::nurbs_ops`].
 
 use cadio_model::nurbs::NurbsCurve;
-use cadio_model::{NurbsCurve2, Point2, Point3};
+use cadio_model::{CurveDef, NurbsCurve2, Point2, Point3, Vector3};
 
 use crate::error::KernelError;
 
-use super::{elevate_curve_degree, insert_curve_knot, refused, split_curve};
+use super::{elevate_curve_degree, fit_cubic_curve, insert_curve_knot, refused, split_curve};
 
 /// Reverse the parameterization of a clamped 3D `NurbsCurve` without altering its geometry.
 pub fn reverse_nurbs_curve(curve: &NurbsCurve) -> Result<NurbsCurve, KernelError> {
@@ -373,4 +373,184 @@ pub fn concatenate_nurbs_curves(segments: &[NurbsCurve]) -> Result<NurbsCurve, K
     knots.push(1.0);
     NurbsCurve::new(target_degree, control, weights, knots)
         .map_err(|_| refused("concatenating NURBS segments produced an invalid spline"))
+}
+
+/// Finite-difference unit tangent on any [`CurveDef`] over normalized `t in [0, 1]`.
+fn curve_tangent(curve: &CurveDef, t: f64) -> Option<Vector3> {
+    let h = 1e-6;
+    let (a, b) = if t < h {
+        (t, (t + h).min(1.0))
+    } else if t > 1.0 - h {
+        ((t - h).max(0.0), t)
+    } else {
+        (t - h, t + h)
+    };
+    let dt = b - a;
+    if dt <= 0.0 {
+        return None;
+    }
+    ((curve.point_at(b) - curve.point_at(a)) * (1.0 / dt)).normalized()
+}
+
+/// Offset a 3D [`CurveDef`] along `(ref_direction × tangent(u)).normalized() * distance`,
+/// matching ISO 10303-42 §4.5.55 `OFFSET_CURVE_3D`.
+///
+/// Analytic `Line` and coplanar `Circle` curves return exact analytic [`CurveDef`]s; general
+/// curves are fitted with a tolerance-bounded cubic B-spline via [`fit_cubic_curve`].
+pub fn offset_curve_3d(
+    basis: &CurveDef,
+    distance: f64,
+    ref_direction: Vector3,
+) -> Result<CurveDef, KernelError> {
+    if !distance.is_finite() {
+        return Err(refused("non-finite 3D curve offset distance"));
+    }
+    let Some(ref_dir) = ref_direction.normalized() else {
+        return Err(refused("degenerate 3D curve offset reference direction"));
+    };
+    if distance.abs() <= 1e-12 {
+        return Ok(basis.clone());
+    }
+    match basis {
+        CurveDef::Line {
+            origin,
+            direction,
+            length,
+        } => {
+            let offset_dir = ref_dir.cross(*direction).normalized().ok_or_else(|| {
+                refused("3D offset line direction parallel to reference direction")
+            })?;
+            Ok(CurveDef::Line {
+                origin: *origin + offset_dir * distance,
+                direction: *direction,
+                length: *length,
+            })
+        }
+        CurveDef::Circle {
+            centre,
+            normal,
+            radius,
+            start,
+            span,
+        } if ref_dir.cross(*normal).length() < 1e-6 => {
+            let p0 = basis.point_at(0.0);
+            let radial = (p0 - *centre)
+                .normalized()
+                .ok_or_else(|| refused("degenerate basis circle for 3D offset"))?;
+            let sign_span = if *span >= 0.0 { 1.0 } else { -1.0 };
+            let tangent = normal.cross(radial) * sign_span;
+            let off_dir = ref_dir.cross(tangent).normalized().ok_or_else(|| {
+                refused("3D offset circle tangent parallel to reference direction")
+            })?;
+            let new_radius = *radius + off_dir.dot(radial) * distance;
+            if !(new_radius.is_finite() && new_radius > 1e-9) {
+                return Err(refused("3D offset collapses circle radius to non-positive"));
+            }
+            Ok(CurveDef::Circle {
+                centre: *centre,
+                normal: *normal,
+                radius: new_radius,
+                start: *start,
+                span: *span,
+            })
+        }
+        other => {
+            let eval_offset = |t: f64| -> Option<Point3> {
+                let pt = other.point_at(t);
+                let tan = curve_tangent(other, t)?;
+                let off = ref_dir.cross(tan).normalized()?;
+                let res = pt + off * distance;
+                (res.x.is_finite() && res.y.is_finite() && res.z.is_finite()).then_some(res)
+            };
+            for i in 0..=16 {
+                let t = i as f64 / 16.0;
+                if eval_offset(t).is_none() {
+                    return Err(refused(
+                        "3D offset curve tangent is degenerate or parallel to reference direction",
+                    ));
+                }
+            }
+            let p0 = eval_offset(0.0)
+                .ok_or_else(|| refused("degenerate start point on 3D offset curve"))?;
+            let p1 = eval_offset(1.0)
+                .ok_or_else(|| refused("degenerate end point on 3D offset curve"))?;
+            let chord = p0.distance(p1).max(1.0);
+            let tol = (chord * 1e-5).clamp(1e-6, 1e-3);
+            let fitted = fit_cubic_curve(|t| eval_offset(t).unwrap_or(p0), tol, 64)?;
+            Ok(CurveDef::Nurbs(fitted))
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "unit tests fail fast")]
+mod tests {
+    use std::f64::consts::FRAC_PI_2;
+
+    use cadio_model::nurbs::NurbsCurve;
+    use cadio_model::{CurveDef, Point3, Vector3};
+
+    use super::offset_curve_3d;
+
+    #[test]
+    fn offset_curve_3d_line_and_coplanar_circle_follow_cross_product_sign() {
+        let line = CurveDef::Line {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            direction: Vector3::new(1.0, 0.0, 0.0),
+            length: 10.0,
+        };
+        // +Z x +X = +Y -> offset +3 along +Y.
+        let shifted =
+            offset_curve_3d(&line, 3.0, Vector3::new(0.0, 0.0, 1.0)).expect("line offset");
+        assert!(shifted.point_at(0.0).distance(Point3::new(0.0, 3.0, 0.0)) < 1e-12);
+        assert!(shifted.point_at(1.0).distance(Point3::new(10.0, 3.0, 0.0)) < 1e-12);
+
+        // CCW circle in XY with normal +Z: at (R, 0, 0) tangent is +Y; +Z x +Y = -X (inward).
+        let circle = CurveDef::Circle {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            radius: 10.0,
+            start: 0.0,
+            span: FRAC_PI_2,
+        };
+        let inward = offset_curve_3d(&circle, 2.0, Vector3::new(0.0, 0.0, 1.0)).expect("inward");
+        assert!(matches!(inward, CurveDef::Circle { radius, .. } if (radius - 8.0).abs() < 1e-12));
+        let outward = offset_curve_3d(&circle, -2.0, Vector3::new(0.0, 0.0, 1.0)).expect("outward");
+        assert!(
+            matches!(outward, CurveDef::Circle { radius, .. } if (radius - 12.0).abs() < 1e-12)
+        );
+    }
+
+    #[test]
+    fn offset_curve_3d_fits_spline_and_refuses_degenerate_inputs() {
+        let spline = NurbsCurve::new(
+            2,
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(5.0, 5.0, 0.0),
+                Point3::new(10.0, 0.0, 0.0),
+            ],
+            vec![1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+        .expect("quadratic spline");
+        let basis = CurveDef::Nurbs(spline);
+        let offset =
+            offset_curve_3d(&basis, 1.5, Vector3::new(0.0, 0.0, 1.0)).expect("spline offset");
+        // At t = 0.5, curve point is (5, 2.5, 0) with horizontal tangent +X, so +Z x +X = +Y.
+        assert!(
+            offset.point_at(0.5).distance(Point3::new(5.0, 4.0, 0.0)) < 1e-3,
+            "mid={:?}",
+            offset.point_at(0.5)
+        );
+
+        let parallel_line = CurveDef::Line {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            direction: Vector3::new(0.0, 0.0, 1.0),
+            length: 5.0,
+        };
+        assert!(offset_curve_3d(&parallel_line, 1.0, Vector3::new(0.0, 0.0, 1.0)).is_err());
+        assert!(offset_curve_3d(&basis, f64::NAN, Vector3::new(0.0, 0.0, 1.0)).is_err());
+        assert!(offset_curve_3d(&basis, 1.0, Vector3::ZERO).is_err());
+    }
 }

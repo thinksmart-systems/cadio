@@ -388,8 +388,14 @@ impl Part21 {
                         depth + 1,
                     )?;
                     let ref_dir = self.axis_at(ref_direction)?;
-                    let offset_sub =
-                        offset_curve_def(offset_ref, trimmed_basis, distance / scale, ref_dir)?;
+                    let offset_sub = cadio_kernel::nurbs_ops::offset_curve_3d(
+                        &trimmed_basis,
+                        distance / scale,
+                        ref_dir,
+                    )
+                    .map_err(|e| {
+                        StepError::Unsupported(format!("OFFSET_CURVE_3D #{offset_ref}: {e}"))
+                    })?;
                     return if sense {
                         Ok(offset_sub)
                     } else {
@@ -509,7 +515,8 @@ impl Part21 {
         let d = distance / scale;
         let inner = self.unwrap_curve_alias(basis)?;
         let basis_def = self.curve_entity_to_def_depth(inner, scale, depth + 1)?;
-        offset_curve_def(number, basis_def, d, ref_dir)
+        cadio_kernel::nurbs_ops::offset_curve_3d(&basis_def, d, ref_dir)
+            .map_err(|e| StepError::Unsupported(format!("OFFSET_CURVE_3D #{number}: {e}")))
     }
 
     /// Resolve a `COMPOSITE_CURVE` of ordered `COMPOSITE_CURVE_SEGMENT`s, validating endpoint
@@ -708,7 +715,7 @@ impl Part21 {
     /// - `B_SPLINE_CURVE_WITH_KNOTS`: `[first_knot, last_knot]`
     /// - `CIRCLE` / `ELLIPSE`: `[0, TAU / angle_scale]`
     /// - `OFFSET_CURVE_3D`: inherits basis curve domain
-    /// - `TRIMMED_CURVE`: native span of the trimmed curve (`[0, span]`)
+    /// - `TRIMMED_CURVE`: inherited trimmed interval `[lo, hi]` on its basis curve
     fn step_curve_param_domain(
         &self,
         curve_ref: u64,
@@ -1070,8 +1077,7 @@ impl Part21 {
                         "2D NURBS knot multiplicities do not match {expected_knots} expected knots"
                     )));
                 };
-                let Ok(spline) =
-                    cadio_model::NurbsCurve2::new(degree, points, weights, expanded)
+                let Ok(spline) = cadio_model::NurbsCurve2::new(degree, points, weights, expanded)
                 else {
                     return Ok(PcurveDecode::Fallback(
                         "invalid 2D NURBS knot vector".to_owned(),
