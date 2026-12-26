@@ -95,22 +95,46 @@ fn collect_parts(wb: &Workbench) -> (Vec<FocusPartRow>, Option<String>) {
         .filter_map(|f| f.occurrence().map(|occ| occ.definition))
         .collect();
     let mut consumed_boolean_operands: BTreeSet<String> = BTreeSet::new();
+    let mut depended_on_ids: BTreeSet<String> = BTreeSet::new();
     for f in features {
-        if let Some(recipe) = &f.recipe
-            && matches!(
-                recipe.command.as_str(),
-                cadio_model::commands::BOOLEAN | cadio_model::commands::CUT
-            )
-        {
+        let Some(recipe) = &f.recipe else {
+            continue;
+        };
+        if matches!(
+            recipe.command.as_str(),
+            cadio_model::commands::BOOLEAN | cadio_model::commands::CUT
+        ) {
             for key in ["a", "b", "target", "tool"] {
-                if let Some(operand) = recipe.params[key].as_str() {
+                if let Some(operand) = recipe.params[key].as_str()
+                    && operand != f.id
+                {
                     consumed_boolean_operands.insert(operand.to_owned());
+                    depended_on_ids.insert(operand.to_owned());
                 }
             }
             if let Some(tools) = recipe.params["tools"].as_array() {
-                for operand in tools.iter().filter_map(serde_json::Value::as_str) {
+                for operand in tools
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .filter(|id| *id != f.id)
+                {
                     consumed_boolean_operands.insert(operand.to_owned());
+                    depended_on_ids.insert(operand.to_owned());
                 }
+            }
+        } else if recipe.command == cadio_model::commands::SHELL
+            && let Some(target) = recipe.params["id"].as_str()
+            && target != f.id
+        {
+            depended_on_ids.insert(target.to_owned());
+        }
+        if let Some(projections) = recipe.params["projections"].as_array() {
+            for entity in projections
+                .iter()
+                .filter_map(|p| p["entity"].as_str())
+                .filter(|id| *id != f.id)
+            {
+                depended_on_ids.insert(entity.to_owned());
             }
         }
     }
@@ -141,7 +165,9 @@ fn collect_parts(wb: &Workbench) -> (Vec<FocusPartRow>, Option<String>) {
             let can_edit_sketch = doc.sketch_edit_data(&f.id).is_ok();
             let can_zoom = !f.suppressed && f.body.is_some();
             let can_suppress = true;
-            let can_delete = !has_mate && !referenced_definitions.contains(f.id.as_str());
+            let can_delete = !has_mate
+                && !referenced_definitions.contains(f.id.as_str())
+                && !depended_on_ids.contains(f.id.as_str());
             FocusPartRow {
                 id: f.id.clone(),
                 title: clean_name(&f.name, &f.id),
@@ -357,16 +383,35 @@ pub(super) fn parts_card(w: Window) -> View {
         move || filter_query.get_untracked(),
         move |val| {
             filter_query.set(val.to_owned());
+            if active_menu_id.get_untracked().is_some() {
+                let _ = active_menu_id.try_set(None);
+            }
             Ok(())
         },
     ));
     let snapshot = computed(move || {
         w.changed.get();
         w.read(|s| {
-            let max_h = (s.session().view().viewport().height * 0.65).clamp(240.0, 560.0);
+            let vp = s.session().view().viewport();
+            let max_h = (vp.height * 0.65).clamp(240.0, 560.0);
             let (rows, isolated) = collect_parts(s);
-            (rows, isolated, max_h)
+            (rows, isolated, max_h, vp.width.round())
         })
+    });
+    effect(move || {
+        w.changed.get();
+        let q = filter_query.get().trim().to_ascii_lowercase();
+        let (rows, _, _, _) = snapshot.get();
+        let Some(target_id) = active_menu_id.get_untracked() else {
+            return;
+        };
+        let blocked = w.read(super::focus_parts_actions::conflicting_parts_overlay_open);
+        let visible = rows
+            .iter()
+            .any(|r| r.id == target_id && part_matches_query(r, &q));
+        if blocked || !visible {
+            let _ = active_menu_id.try_set(None);
+        }
     });
     let t = w.colors();
     let close_btn = card_close_button(w, "focus:parts:close", "Close parts");
@@ -394,7 +439,7 @@ pub(super) fn parts_card(w: Window) -> View {
                 .gap(px(6.))
                 .child(
                     text(move || {
-                        let (rows, _, _) = snapshot.get();
+                        let (rows, _, _, _) = snapshot.get();
                         let q = filter_query.get().trim().to_ascii_lowercase();
                         let total = rows.len();
                         let matched = if q.is_empty() {
@@ -440,7 +485,7 @@ pub(super) fn parts_card(w: Window) -> View {
         .max_h(move || px((snapshot.get().2 - 68.0).max(160.0)))
         .min_h(px(0.))
         .child(dynamic(move || {
-            let (rows, isolated, _) = snapshot.get();
+            let (rows, isolated, _, _) = snapshot.get();
             let q = filter_query.get().trim().to_ascii_lowercase();
             let mut list = view().flex().flex_col();
 

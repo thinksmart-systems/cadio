@@ -17,6 +17,23 @@ use serde_json::{Value, json};
 use super::controls::{Window, named, pane};
 use super::focus::focus_icon;
 use super::focus_panels::PANEL_WIDTH;
+use super::state::Workbench;
+
+const ACTION_MENU_WIDTH: f32 = 156.0;
+
+pub(super) fn conflicting_parts_overlay_open(wb: &Workbench) -> bool {
+    !wb.focus_mode()
+        || !wb.focus_parts_open()
+        || wb.palette
+        || wb.switcher
+        || wb.picker
+        || wb.share_open
+        || wb.ribbon_menu.is_some()
+        || wb.quit_dialog
+        || wb.closing_tab().is_some()
+        || wb.menu.is_some()
+        || wb.agent_bar_expanded()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FocusPartRow {
@@ -55,7 +72,12 @@ pub(super) fn part_row_view(
     let select_parts = use_button_parts(ButtonPartsConfig::new(
         format!("cadio.{select_name}"),
         title.clone(),
-        move || w.run("select.entity", select_run_params.clone()),
+        move || {
+            if active_menu_id.get_untracked().is_some() {
+                let _ = active_menu_id.try_set(None);
+            }
+            w.run("select.entity", select_run_params.clone())
+        },
     ));
     let mut title_text = text(title.clone())
         .truncate()
@@ -120,7 +142,12 @@ pub(super) fn part_row_view(
     let vis_parts = use_button_parts(ButtonPartsConfig::new(
         format!("cadio.{vis_name}"),
         vis_label,
-        move || w.run("doc.set_hidden", vis_run_params.clone()),
+        move || {
+            if active_menu_id.get_untracked().is_some() {
+                let _ = active_menu_id.try_set(None);
+            }
+            w.run("doc.set_hidden", vis_run_params.clone())
+        },
     ));
     let vis_icon = if hidden {
         crate::icons::FocusIcon::EyeOff
@@ -162,7 +189,12 @@ pub(super) fn part_row_view(
     let iso_parts = use_button_parts(ButtonPartsConfig::new(
         format!("cadio.{iso_name}"),
         iso_label,
-        move || w.run(iso_cmd, iso_run_params.clone()),
+        move || {
+            if active_menu_id.get_untracked().is_some() {
+                let _ = active_menu_id.try_set(None);
+            }
+            w.run(iso_cmd, iso_run_params.clone())
+        },
     ));
     let iso_btn = named(
         w,
@@ -244,11 +276,13 @@ pub(super) fn part_row_view(
                 })
                 .opacity(move || if more_open.get() { 1.0_f32 } else { 0.6_f32 })
                 .hover(move |v| {
-                    if more_open.get() {
-                        v.opacity(1.0_f32).bg(crate::theme::nsh::accent_soft)
-                    } else {
-                        v.opacity(1.0_f32).bg(crate::theme::nsh::secondary)
-                    }
+                    v.opacity(1.0_f32).bg(move || {
+                        if more_open.get() {
+                            crate::theme::nsh::accent_soft()
+                        } else {
+                            crate::theme::nsh::secondary()
+                        }
+                    })
                 })
                 .child(text("•••").text_size(px(t.text_micro)).text_color(move || {
                     if more_open.get() {
@@ -370,7 +404,8 @@ pub(super) fn row_actions_backdrop(
     active_menu_id: Signal<Option<String>>,
 ) -> impl IntoElement {
     dynamic(move || {
-        if active_menu_id.get().is_none() {
+        w.changed.get();
+        if active_menu_id.get().is_none() || w.read(conflicting_parts_overlay_open) {
             return view().pointer_events(PointerEvents::None);
         }
         pane(
@@ -392,21 +427,24 @@ pub(super) fn row_actions_backdrop(
 pub(super) fn row_actions_popover(
     w: Window,
     popover: PopoverParts,
-    snapshot: Memo<(Vec<FocusPartRow>, Option<String>, f32)>,
+    snapshot: Memo<(Vec<FocusPartRow>, Option<String>, f32, f32)>,
     active_menu_id: Signal<Option<String>>,
 ) -> impl IntoElement {
     dynamic(move || {
         let Some(target_id) = active_menu_id.get() else {
             return view().pointer_events(PointerEvents::None);
         };
-        let (rows, _, max_h) = snapshot.get();
+        if w.read(conflicting_parts_overlay_open) {
+            return view().pointer_events(PointerEvents::None);
+        }
+        let (rows, _, max_h, vp_w) = snapshot.get();
         let Some(row) = rows.into_iter().find(|r| r.id == target_id) else {
-            active_menu_id.set(None);
             return view().pointer_events(PointerEvents::None);
         };
         let t = w.colors();
 
-        // Dismiss only the row actions popover on Escape; the Parts card stays open.
+        // Dismiss only the row actions popover on Escape when no higher overlay is active;
+        // the Parts card stays open.
         on_key_with(
             "escape",
             KeyOptions {
@@ -414,7 +452,9 @@ pub(super) fn row_actions_popover(
                 ..Default::default()
             },
             move |_| {
-                active_menu_id.set(None);
+                if !w.read(conflicting_parts_overlay_open) {
+                    let _ = active_menu_id.try_set(None);
+                }
             },
         );
 
@@ -441,7 +481,7 @@ pub(super) fn row_actions_popover(
         let mut menu = view()
             .flex()
             .flex_col()
-            .w(px(156.))
+            .w(px(ACTION_MENU_WIDTH))
             .py(px(2.))
             .rounded(ely_nsh_base::tokens::radius::NONE)
             .bg(crate::theme::nsh::card)
@@ -524,9 +564,13 @@ pub(super) fn row_actions_popover(
                 active_menu_id,
             ));
 
+        let desired_right = 12.0 + PANEL_WIDTH + 6.0;
+        let max_right = (vp_w - ACTION_MENU_WIDTH - 8.0).max(8.0);
+        let right_px = desired_right.min(max_right);
+
         view()
             .absolute()
-            .right(px(12. + PANEL_WIDTH + 6.))
+            .right(px(right_px))
             .top(px(top_y))
             .pointer_events(PointerEvents::Auto)
             .child(pane(

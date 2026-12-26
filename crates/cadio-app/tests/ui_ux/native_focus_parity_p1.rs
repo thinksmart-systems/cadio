@@ -184,6 +184,10 @@ fn focus_multibody_and_multipick_adaptive_rail_booleans_mate_and_shortcuts() {
         "Mate on MultiPick rail must open the Mate Wizard in Focus Task Card"
     );
     assert!(
+        a.text_count("Mate") > 0,
+        "Mate Wizard Focus Task Card must title itself `Mate`, not generic `Tool`"
+    );
+    assert!(
         a.has("task:ui.mate_wizard:kind:coincident"),
         "Mate Wizard controls must be visible in Focus Task Card"
     );
@@ -645,4 +649,166 @@ fn focus_parts_card_row_actions_suppress_unsuppress_zoom_edit_sketch_and_delete(
     assert!(a.has("focus:sketch_bar"));
     let sketch = a.call("observe.sketch", json!({})).unwrap();
     assert_eq!(sketch["edit_target"], profile_id);
+}
+
+#[test]
+fn focus_p1_popovers_respect_conflicting_overlays_filters_units_and_compact_viewports() {
+    // 1. Sketch `More ▾`: short-window vertical clamping, dynamic document unit (`in`),
+    //    and auto-close without stealing Escape when Agent Bar / Command Palette opens.
+    let mut short_sketch = Mounted::sized_focus(Workbench::new(), 1200., 360.);
+    short_sketch
+        .call("doc.new", json!({"unit": "in", "discard": true}))
+        .unwrap();
+    short_sketch
+        .call("sketch.begin", json!({"plane": "xy", "tool": "line"}))
+        .unwrap();
+    short_sketch.frame();
+    short_sketch.click("focus:sketch:more");
+    short_sketch.frame();
+    assert!(short_sketch.has("focus:sketch:more_popover"));
+    let more_rect = short_sketch.handle("focus:sketch:more_popover");
+    assert!(
+        more_rect.y >= 0.0 && more_rect.y + more_rect.height <= 360.0,
+        "Sketch More popover must clamp inside 360px viewport height: {more_rect:?}"
+    );
+    assert!(
+        short_sketch.text_count("in") > 0,
+        "Depth unit label must reflect the live document unit (`in`), not hardcoded `mm`"
+    );
+
+    // Opening Agent Bar (`⌘I`) auto-closes `More ▾` so Escape dismisses Agent Bar cleanly.
+    assert!(short_sketch.keyboard_chord("mod+i"));
+    short_sketch.frame();
+    assert!(
+        !short_sketch.has("focus:sketch:more_popover"),
+        "Opening Agent Bar must auto-close Sketch More popover"
+    );
+    assert!(short_sketch.state.borrow().agent_bar_expanded());
+    assert!(short_sketch.keyboard_chord("escape"));
+    short_sketch.frame();
+    assert!(
+        !short_sketch.state.borrow().agent_bar_expanded(),
+        "Escape must close Agent Bar without being stolen by Sketch More"
+    );
+
+    // Reopen `More ▾`, then open Command Palette -> auto-closes `More ▾`, Escape closes Palette.
+    short_sketch.click("focus:sketch:more");
+    short_sketch.frame();
+    assert!(short_sketch.has("focus:sketch:more_popover"));
+    short_sketch.call("ui.palette", json!({})).unwrap();
+    short_sketch.frame();
+    assert!(
+        !short_sketch.has("focus:sketch:more_popover"),
+        "Opening Command Palette must auto-close Sketch More popover"
+    );
+    assert!(short_sketch.has("palette:modal"));
+    assert!(short_sketch.keyboard_chord("escape"));
+    short_sketch.frame();
+    assert!(
+        !short_sketch.has("palette:modal"),
+        "Escape must dismiss Command Palette cleanly"
+    );
+
+    // 2. Focus `Parts` `•••` popover: narrow-viewport left clamping, filter staleness,
+    //    inside-card row click dismissal, and Agent Bar Escape non-theft.
+    let mut narrow_parts = Mounted::sized_focus(Workbench::new(), 400., 640.);
+    let alpha = narrow_parts
+        .call(
+            "doc.create_body",
+            json!({"width": 16.0, "height": 16.0, "above": 5.0, "below": 1.0}),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    narrow_parts
+        .call(
+            "doc.rename_feature",
+            json!({"id": alpha, "name": "alpha_housing"}),
+        )
+        .unwrap();
+    let beta = narrow_parts
+        .call(
+            "doc.create_body",
+            json!({"width": 12.0, "height": 12.0, "above": 5.0, "below": 1.0}),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    narrow_parts
+        .call(
+            "doc.rename_feature",
+            json!({"id": beta, "name": "beta_cover"}),
+        )
+        .unwrap();
+
+    narrow_parts.click("workspace:parts");
+    narrow_parts.frame();
+    narrow_parts.click(&format!("focus:parts:more:{alpha}"));
+    narrow_parts.frame();
+    assert!(narrow_parts.has("focus:parts:actions_popover"));
+    let menu_rect = narrow_parts.handle("focus:parts:actions_popover");
+    assert!(
+        menu_rect.x >= 0.0 && menu_rect.x + menu_rect.width <= 400.0,
+        "Parts row action popover must clamp inside 400px viewport width: {menu_rect:?}"
+    );
+
+    // Filtering out `alpha_housing` immediately closes its `•••` menu.
+    let filter_out = narrow_parts
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:parts:filter", "action": "setQuery", "args": ["beta"]}]}),
+        )
+        .unwrap();
+    assert_eq!(filter_out["ok"], json!(true), "filter_out: {filter_out}");
+    narrow_parts.frame();
+    assert!(
+        !narrow_parts.has("focus:parts:actions_popover"),
+        "Filtering out the targeted part must close the open row action popover"
+    );
+
+    // Clear filter, open menu on `alpha`, then click `beta`'s visibility eye -> closes menu cleanly.
+    narrow_parts
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:parts:filter", "action": "setQuery", "args": [""]}]}),
+        )
+        .unwrap();
+    narrow_parts.frame();
+    narrow_parts.click(&format!("focus:parts:more:{alpha}"));
+    narrow_parts.frame();
+    assert!(narrow_parts.has("focus:parts:actions_popover"));
+    narrow_parts.click(&format!("focus:parts:vis:{beta}"));
+    narrow_parts.frame();
+    assert!(
+        !narrow_parts.has("focus:parts:actions_popover"),
+        "Clicking another part row control must dismiss the open row action popover"
+    );
+
+    // Reopen menu on `alpha`, then open Agent Bar -> auto-closes menu so Escape is not stolen
+    // by the row action popover (first Escape reaches Workbench::escape_overlay -> closes Parts,
+    // second Escape closes Agent Bar).
+    narrow_parts.click(&format!("focus:parts:more:{alpha}"));
+    narrow_parts.frame();
+    assert!(narrow_parts.has("focus:parts:actions_popover"));
+    assert!(narrow_parts.keyboard_chord("mod+i"));
+    narrow_parts.frame();
+    assert!(
+        !narrow_parts.has("focus:parts:actions_popover"),
+        "Opening Agent Bar must auto-close Parts row action popover"
+    );
+    assert!(narrow_parts.state.borrow().agent_bar_expanded());
+    assert!(narrow_parts.keyboard_chord("escape"));
+    narrow_parts.frame();
+    assert!(
+        !narrow_parts.has("focus:parts_card"),
+        "First Escape must reach Workbench::escape_overlay (closing Parts) without being stolen"
+    );
+    assert!(narrow_parts.keyboard_chord("escape"));
+    narrow_parts.frame();
+    assert!(
+        !narrow_parts.state.borrow().agent_bar_expanded(),
+        "Second Escape must close Agent Bar cleanly"
+    );
 }

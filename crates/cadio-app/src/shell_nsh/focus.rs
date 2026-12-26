@@ -692,6 +692,7 @@ pub(super) fn task_card(w: Window) -> View {
                     "ui.begin_mirror" => "Mirror".to_owned(),
                     "ui.begin_pattern" => "Pattern".to_owned(),
                     "ui.begin_loft" => "Loft".to_owned(),
+                    "ui.mate_wizard" => "Mate".to_owned(),
                     _ => "Tool".to_owned(),
                 }
             } else if s.panels().measure {

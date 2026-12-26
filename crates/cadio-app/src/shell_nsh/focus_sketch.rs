@@ -30,8 +30,28 @@ struct FocusSketchBarState {
 #[derive(Clone, PartialEq)]
 struct FocusSketchMoreState {
     depth: f64,
+    unit: &'static str,
     selected: usize,
     dof_label: String,
+    vp_w: f32,
+    vp_h: f32,
+}
+
+fn conflicting_overlay_open(wb: &Workbench) -> bool {
+    !wb.sketch_open()
+        || !wb.focus_mode()
+        || wb.palette
+        || wb.switcher
+        || wb.picker
+        || wb.share_open
+        || wb.ribbon_menu.is_some()
+        || wb.quit_dialog
+        || wb.closing_tab().is_some()
+        || wb.menu.is_some()
+        || wb.agent_bar_expanded()
+        || wb.workspace.focus_parts
+        || wb.workspace.focus_history
+        || wb.workspace.focus_parameters
 }
 
 const CONSTRAINT_GRID: &[(&str, &str)] = &[
@@ -289,11 +309,13 @@ fn more_trigger_btn(w: Window, popover: PopoverParts, open: Signal<bool>) -> Vie
             }
         })
         .hover(move |v| {
-            if open.get() {
-                v.bg(crate::theme::nsh::accent_soft())
-            } else {
-                v.bg(crate::theme::nsh::secondary())
-            }
+            v.bg(move || {
+                if open.get() {
+                    crate::theme::nsh::accent_soft()
+                } else {
+                    crate::theme::nsh::secondary()
+                }
+            })
         })
         .child(
             text("More ▾")
@@ -324,9 +346,10 @@ fn more_popover_card(
 ) -> View {
     let t = w.colors();
     let depth_draft: Signal<Option<String>> = signal(None);
+    let depth_invalid: Signal<bool> = signal(false);
 
-    // Dismiss only the More popover on Escape while it is open; once unmounted,
-    // Escape returns cleanly to cancelling Sketch selection/session.
+    // Dismiss only the More popover on Escape while it is open and no higher overlay
+    // is active; once unmounted, Escape returns cleanly to Sketch selection/session.
     on_key_with(
         "escape",
         KeyOptions {
@@ -334,7 +357,9 @@ fn more_popover_card(
             ..Default::default()
         },
         move |_| {
-            more_open.set(false);
+            if !w.read(conflicting_overlay_open) {
+                let _ = more_open.try_set(false);
+            }
         },
     );
 
@@ -360,6 +385,7 @@ fn more_popover_card(
             let res = w.run("sketch.set_depth", json!({"depth": val}));
             if res.is_ok() {
                 depth_draft.set(None);
+                depth_invalid.set(false);
             }
             res
         },
@@ -384,15 +410,26 @@ fn more_popover_card(
                 .text_size(px(t.text_micro))
                 .bg(crate::theme::nsh::secondary)
                 .border(px(1.))
-                .border_color(crate::theme::nsh::border)
+                .border_color(move || {
+                    if depth_invalid.get() {
+                        crate::theme::nsh::destructive()
+                    } else {
+                        crate::theme::nsh::border()
+                    }
+                })
                 .text_color(crate::theme::nsh::foreground),
         )
         .on_change(move |v: &str| {
             depth_draft.set(Some(v.to_owned()));
+            depth_invalid.set(false);
         })
-        .on_submit(move |v: &str| {
-            if depth_submit.set_value(v).is_ok() {
+        .on_submit(move |v: &str| match depth_submit.set_value(v) {
+            Ok(()) => {
                 depth_draft.set(None);
+                depth_invalid.set(false);
+            }
+            Err(_) => {
+                depth_invalid.set(true);
             }
         });
 
@@ -627,7 +664,8 @@ fn more_popover_card(
                 )
                 .child(depth_field)
                 .child(
-                    text("mm")
+                    text(move || more_state.get().map_or("mm", |s| s.unit))
+                        .test_id("focus:sketch:depth_unit")
                         .font_family("monospace")
                         .text_size(px(t.text_micro))
                         .text_color(crate::theme::nsh::muted_foreground),
@@ -726,20 +764,41 @@ fn more_popover_card(
         constraints_section = constraints_section.child(r);
     }
 
-    let card = view()
-        .w(px(344.))
+    let card_body = view()
         .p(px(10.))
         .flex()
         .flex_col()
         .gap(px(8.))
+        .child(tools_and_modifiers)
+        .child(plane_and_depth)
+        .child(constraints_section);
+
+    let card = view()
+        .w(move || {
+            let vp_w = more_state.get().map_or(1280.0, |s| s.vp_w);
+            px(344.0_f32.min((vp_w - 24.0).max(240.0)))
+        })
+        .max_h(move || {
+            let vp_h = more_state.get().map_or(720.0, |s| s.vp_h);
+            px((vp_h - 106.0).max(120.0))
+        })
+        .overflow_hidden()
+        .flex()
+        .flex_col()
         .rounded(ely_nsh_base::tokens::radius::NONE)
         .border(ely_nsh_base::tokens::stroke::HAIRLINE)
         .border_color(crate::theme::nsh::border)
         .bg(crate::theme::nsh::card)
         .pointer_events(PointerEvents::Auto)
-        .child(tools_and_modifiers)
-        .child(plane_and_depth)
-        .child(constraints_section);
+        .child(
+            scroll()
+                .max_h(move || {
+                    let vp_h = more_state.get().map_or(720.0, |s| s.vp_h);
+                    px((vp_h - 106.0).max(120.0))
+                })
+                .min_h(px(0.))
+                .child(card_body),
+        );
 
     pane(w, "focus:sketch:more_popover", popover.bind_content(card))
 }
@@ -750,16 +809,19 @@ pub(in crate::shell_nsh) fn sketch_toolbar(w: Window) -> View {
     let more_open = signal(false);
     let more_popover = use_popover_parts(
         PopoverPartsConfig::from_signal("cadio.focus:sketch:more", "More sketch tools", more_open)
-            .disabled_fn(move || !w.read(Workbench::sketch_open)),
+            .disabled_fn(move || w.read(conflicting_overlay_open)),
     );
 
-    let sketch_open = computed(move || {
+    effect(move || {
         w.changed.get();
-        let open = w.read(Workbench::sketch_open);
-        if !open && more_open.get_untracked() {
-            more_open.set(false);
+        if w.read(conflicting_overlay_open) && more_open.get_untracked() {
+            let _ = more_open.try_set(false);
         }
-        open
+    });
+
+    let can_show_more = computed(move || {
+        w.changed.get();
+        !w.read(conflicting_overlay_open)
     });
 
     let bar_state = computed(move || {
@@ -783,15 +845,19 @@ pub(in crate::shell_nsh) fn sketch_toolbar(w: Window) -> View {
         w.changed.get();
         w.read(|s| {
             let draft = s.sketch_draft()?;
+            let vp = s.session().view().viewport();
             Some(FocusSketchMoreState {
                 depth: draft.depth(),
+                unit: s.session().unit().as_str(),
                 selected: draft.selection_count(),
                 dof_label: draft.telemetry("dof"),
+                vp_w: vp.width.round(),
+                vp_h: vp.height.round(),
             })
         })
     });
 
-    let show_popover = computed(move || sketch_open.get() && more_open.get());
+    let show_popover = computed(move || can_show_more.get() && more_open.get());
     let backdrop_popover = more_popover.clone();
     let card_popover = more_popover.clone();
     let trigger_popover = more_popover;
