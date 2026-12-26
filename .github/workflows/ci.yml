@@ -131,7 +131,7 @@ jobs:
           CARGO_NET_OFFLINE: "false"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          just fmt-check static-checks ast-check governance-test spec-check deny unused-deps formal-check fuzz-check
+          just fmt-check fast-check deny unused-deps formal-check fuzz-check
 
   macos-check:
     name: macOS Workspace Check (cargo check --workspace)
