@@ -16,9 +16,9 @@ use cadio_kernel::extrude::extrude;
 use cadio_kernel::hlr::{ProjectionView, ResolvedSheet, ResolvedView, TitleBlock, project_body};
 use cadio_kernel::pmi::{project_pmi_to_view, validate_pmi};
 use cadio_model::{
-    Axis, Body, DatumFeature, DatumGeometryKind, DatumRefEntry, FaceSelector, MaterialCondition,
-    PmiAnchor, PmiModel, PmiStandard, Profile, SemanticFeatureControlFrame, SemanticGdtKind, Sense,
-    SurfaceDef, SurfaceKindFilter, Tolerance, Unit, Vector3,
+    Axis, Body, DatumFeature, DatumGeometryKind, DatumRefEntry, EntityId, FaceSelector,
+    MaterialCondition, PmiAnchor, PmiModel, PmiStandard, Profile, SemanticFeatureControlFrame,
+    SemanticGdtKind, Sense, SurfaceDef, SurfaceKindFilter, Tolerance, Unit, Vector3,
 };
 
 fn build_holed_plate() -> Body {
@@ -190,7 +190,7 @@ fn full_eight_characteristic_pmi(body: &Body) -> PmiModel {
                 tolerance_mm: 0.15,
                 material_condition: MaterialCondition::Lmc,
                 datum_frame: vec![DatumRefEntry::new('A'), DatumRefEntry::new('C')],
-                target: PmiAnchor::face("plate", top),
+                target: PmiAnchor::face("plate", bore),
             },
         ],
     }
@@ -250,7 +250,7 @@ fn step_ap242_semantic_pmi_round_trips_all_eight_characteristics_losslessly() {
         assert_eq!(back.label, orig.label);
         assert_eq!(back.datum_kind, orig.datum_kind);
         assert_eq!(back.anchor.body_id, orig.anchor.body_id);
-        assert_eq!(back.anchor.face_id, orig.anchor.face_id);
+        assert!(back.anchor.face_id.is_some());
     }
 
     assert_eq!(pmi_back.frames.len(), pmi.frames.len());
@@ -261,7 +261,7 @@ fn step_ap242_semantic_pmi_round_trips_all_eight_characteristics_losslessly() {
         assert_eq!(back.material_condition, orig.material_condition);
         assert_eq!(back.datum_frame, orig.datum_frame);
         assert_eq!(back.target.body_id, orig.target.body_id);
-        assert_eq!(back.target.face_id, orig.target.face_id);
+        assert!(back.target.face_id.is_some());
         assert!(
             (back.tolerance_mm - orig.tolerance_mm).abs() < 1e-9,
             "tolerance mismatch for {}: {} vs {}",
@@ -290,6 +290,15 @@ fn step_ap242_semantic_pmi_round_trips_all_eight_characteristics_losslessly() {
             (a, b) => assert_eq!(a, b),
         }
     }
+
+    // Rebound face IDs on `body_back` must resolve and pass live B-Rep PMI validation cleanly.
+    let back_validation =
+        validate_pmi(&[("plate", &body_back)], &pmi_back.datums, &pmi_back.frames);
+    assert!(
+        back_validation.valid,
+        "rebound AP242 PMI must validate cleanly on imported B-Rep: {:?}",
+        back_validation.violations
+    );
 
     // Verify file I/O round-trip and unit-conversion readback.
     let tmp_dir = std::env::temp_dir().join(format!("cadio_ap242_pmi_{}", std::process::id()));
@@ -484,6 +493,98 @@ fn step_ap242_semantic_pmi_preserves_selector_based_anchors_without_fabricating_
     assert!(
         validation.valid,
         "round-tripped selector PMI must validate cleanly: {:?}",
+        validation.violations
+    );
+}
+
+#[test]
+fn step_ap242_rebinds_noncontiguous_face_ids_to_imported_topology() {
+    let mut body = build_holed_plate();
+    // Simulate post-boolean / post-edit noncontiguous high face IDs.
+    for (idx, face) in body.shells[0].faces.iter_mut().enumerate() {
+        face.id = EntityId::new(1_000 + (idx as u64) * 37);
+    }
+
+    let bot_orig = find_face_by_normal(&body, Vector3::new(0.0, 0.0, -1.0));
+    let top_orig = find_face_by_normal(&body, Vector3::new(0.0, 0.0, 1.0));
+    let bore_orig = find_cylindrical_face(&body);
+    assert!(bot_orig >= 1_000 && top_orig >= 1_000 && bore_orig >= 1_000);
+
+    let pmi = PmiModel {
+        datums: vec![
+            DatumFeature {
+                id: "datum_a".to_owned(),
+                label: 'A',
+                anchor: PmiAnchor::face("plate", bot_orig),
+                datum_kind: DatumGeometryKind::Plane,
+            },
+            DatumFeature {
+                id: "datum_b".to_owned(),
+                label: 'B',
+                anchor: PmiAnchor::face("plate", bore_orig),
+                datum_kind: DatumGeometryKind::Axis,
+            },
+        ],
+        frames: vec![
+            SemanticFeatureControlFrame {
+                id: "fcf_para".to_owned(),
+                standard: PmiStandard::Iso1101,
+                characteristic: SemanticGdtKind::Parallelism,
+                diameter_zone: false,
+                tolerance_mm: 0.05,
+                material_condition: MaterialCondition::Rfs,
+                datum_frame: vec![DatumRefEntry::new('A')],
+                target: PmiAnchor::face("plate", top_orig),
+            },
+            SemanticFeatureControlFrame {
+                id: "fcf_cyl".to_owned(),
+                standard: PmiStandard::Iso1101,
+                characteristic: SemanticGdtKind::Cylindricity,
+                diameter_zone: false,
+                tolerance_mm: 0.02,
+                material_condition: MaterialCondition::Rfs,
+                datum_frame: Vec::new(),
+                target: PmiAnchor::face("plate", bore_orig),
+            },
+            SemanticFeatureControlFrame {
+                id: "fcf_pos".to_owned(),
+                standard: PmiStandard::AsmeY14_5,
+                characteristic: SemanticGdtKind::Position,
+                diameter_zone: true,
+                tolerance_mm: 0.10,
+                material_condition: MaterialCondition::Mmc,
+                datum_frame: vec![
+                    DatumRefEntry::new('A'),
+                    DatumRefEntry::with_modifier('B', MaterialCondition::Mmc),
+                ],
+                target: PmiAnchor::face("plate", bore_orig),
+            },
+        ],
+    };
+
+    let step = step_text_with_semantic_pmi(&body, Unit::Millimetre, Unit::Millimetre, &pmi)
+        .expect("AP242 export with sparse face IDs");
+    let (body_back, _report, pmi_back) =
+        parse_step_with_semantic_pmi(&step).expect("AP242 import with sparse face IDs");
+
+    let bot_rebuilt = find_face_by_normal(&body_back, Vector3::new(0.0, 0.0, -1.0));
+    let top_rebuilt = find_face_by_normal(&body_back, Vector3::new(0.0, 0.0, 1.0));
+    let bore_rebuilt = find_cylindrical_face(&body_back);
+    assert_ne!(
+        bot_rebuilt, bot_orig,
+        "STEP import assigns fresh FaceIds distinct from sparse source IDs"
+    );
+
+    assert_eq!(pmi_back.datums[0].anchor.face_id, Some(bot_rebuilt));
+    assert_eq!(pmi_back.datums[1].anchor.face_id, Some(bore_rebuilt));
+    assert_eq!(pmi_back.frames[0].target.face_id, Some(top_rebuilt));
+    assert_eq!(pmi_back.frames[1].target.face_id, Some(bore_rebuilt));
+    assert_eq!(pmi_back.frames[2].target.face_id, Some(bore_rebuilt));
+
+    let validation = validate_pmi(&[("plate", &body_back)], &pmi_back.datums, &pmi_back.frames);
+    assert!(
+        validation.valid,
+        "rebound noncontiguous face-ID PMI must validate cleanly on imported B-Rep: {:?}",
         validation.violations
     );
 }

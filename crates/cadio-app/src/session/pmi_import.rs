@@ -472,7 +472,9 @@ impl Session {
         if sheet_spec.imported.is_some() {
             return Vec::new();
         }
-        let placed_bodies = self.placed_pmi_bodies();
+        // Match `resolve_drawing_sheet` visibility exactly so hidden bodies neither skew
+        // sheet view offsets nor emit PMI annotations onto exported sheets.
+        let placed_bodies = self.drawing_scene();
         if placed_bodies.is_empty() {
             return Vec::new();
         }

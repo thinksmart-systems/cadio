@@ -231,3 +231,227 @@ pub(super) fn parse_svg_transform(raw: &str, line: usize) -> Result<Affine2D, Dr
     }
     Ok(acc)
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AlignAxis {
+    Min,
+    Mid,
+    Max,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreserveAspectRatio {
+    None,
+    Align {
+        x: AlignAxis,
+        y: AlignAxis,
+        slice: bool,
+    },
+}
+
+impl Default for PreserveAspectRatio {
+    fn default() -> Self {
+        Self::Align {
+            x: AlignAxis::Mid,
+            y: AlignAxis::Mid,
+            slice: false,
+        }
+    }
+}
+
+/// Parse an SVG 1.1 `preserveAspectRatio` attribute (e.g. `"xMidYMid meet"`, `"none"`,
+/// `"xMaxYMin slice"`, with optional leading `"defer"`).
+pub(super) fn parse_preserve_aspect_ratio(
+    raw: &str,
+    line: usize,
+) -> Result<PreserveAspectRatio, DrawingImportError> {
+    let mut parts = raw.split_ascii_whitespace();
+    let Some(first) = parts.next() else {
+        return Ok(PreserveAspectRatio::default());
+    };
+    let align_tok = if first == "defer" {
+        parts.next().unwrap_or("xMidYMid")
+    } else {
+        first
+    };
+    if align_tok == "none" {
+        if parts.next().is_some() {
+            return Err(DrawingImportError::Malformed {
+                line,
+                what: format!("unexpected token after `none` in preserveAspectRatio `{raw}`"),
+            });
+        }
+        return Ok(PreserveAspectRatio::None);
+    }
+    let (x, y) = match align_tok {
+        "xMinYMin" => (AlignAxis::Min, AlignAxis::Min),
+        "xMidYMin" => (AlignAxis::Mid, AlignAxis::Min),
+        "xMaxYMin" => (AlignAxis::Max, AlignAxis::Min),
+        "xMinYMid" => (AlignAxis::Min, AlignAxis::Mid),
+        "xMidYMid" => (AlignAxis::Mid, AlignAxis::Mid),
+        "xMaxYMid" => (AlignAxis::Max, AlignAxis::Mid),
+        "xMinYMax" => (AlignAxis::Min, AlignAxis::Max),
+        "xMidYMax" => (AlignAxis::Mid, AlignAxis::Max),
+        "xMaxYMax" => (AlignAxis::Max, AlignAxis::Max),
+        other => {
+            return Err(DrawingImportError::Malformed {
+                line,
+                what: format!("invalid SVG preserveAspectRatio alignment `{other}`"),
+            });
+        }
+    };
+    let slice = match parts.next() {
+        None | Some("meet") => false,
+        Some("slice") => true,
+        Some(other) => {
+            return Err(DrawingImportError::Malformed {
+                line,
+                what: format!("invalid SVG preserveAspectRatio meetOrSlice `{other}`"),
+            });
+        }
+    };
+    if parts.next().is_some() {
+        return Err(DrawingImportError::Malformed {
+            line,
+            what: format!("trailing tokens in SVG preserveAspectRatio `{raw}`"),
+        });
+    }
+    Ok(PreserveAspectRatio::Align { x, y, slice })
+}
+
+/// Complete SVG 1.1 viewport-to-sheet-mm mapping combining `width`, `height`, `viewBox`,
+/// and `preserveAspectRatio` (`meet` / `slice` / `none`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SvgViewport {
+    pub(super) width_mm: f64,
+    pub(super) height_mm: f64,
+    pub(super) sx: f64,
+    pub(super) sy: f64,
+    pub(super) tx_mm: f64,
+    pub(super) ty_mm: f64,
+    pub(super) vb_x: f64,
+    pub(super) vb_y: f64,
+}
+
+impl SvgViewport {
+    pub(super) fn default_a4(mm_per_px: f64) -> Self {
+        Self {
+            width_mm: 297.0,
+            height_mm: 210.0,
+            sx: mm_per_px,
+            sy: mm_per_px,
+            tx_mm: 0.0,
+            ty_mm: 0.0,
+            vb_x: 0.0,
+            vb_y: 0.0,
+        }
+    }
+
+    pub(super) fn from_svg_attrs(
+        w_mm: Option<f64>,
+        h_mm: Option<f64>,
+        view_box: Option<[f64; 4]>,
+        par: PreserveAspectRatio,
+        mm_per_px: f64,
+        line: usize,
+    ) -> Result<Self, DrawingImportError> {
+        if let Some(w) = w_mm
+            && w <= 0.0
+        {
+            return Err(DrawingImportError::Malformed {
+                line,
+                what: "SVG width must be positive".to_owned(),
+            });
+        }
+        if let Some(h) = h_mm
+            && h <= 0.0
+        {
+            return Err(DrawingImportError::Malformed {
+                line,
+                what: "SVG height must be positive".to_owned(),
+            });
+        }
+
+        let Some([vx, vy, vw, vh]) = view_box else {
+            return Ok(Self {
+                width_mm: w_mm.unwrap_or(297.0),
+                height_mm: h_mm.unwrap_or(210.0),
+                sx: mm_per_px,
+                sy: mm_per_px,
+                tx_mm: 0.0,
+                ty_mm: 0.0,
+                vb_x: 0.0,
+                vb_y: 0.0,
+            });
+        };
+
+        let (width_mm, height_mm) = match (w_mm, h_mm) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, w * (vh / vw)),
+            (None, Some(h)) => (h * (vw / vh), h),
+            (None, None) => (vw, vh),
+        };
+
+        let raw_sx = width_mm / vw;
+        let raw_sy = height_mm / vh;
+        let (sx, sy, tx_mm, ty_mm) = match par {
+            PreserveAspectRatio::None => (raw_sx, raw_sy, 0.0, 0.0),
+            PreserveAspectRatio::Align { x, y, slice } => {
+                let s = if slice {
+                    raw_sx.max(raw_sy)
+                } else {
+                    raw_sx.min(raw_sy)
+                };
+                let tx = match x {
+                    AlignAxis::Min => 0.0,
+                    AlignAxis::Mid => 0.5 * (width_mm - vw * s),
+                    AlignAxis::Max => width_mm - vw * s,
+                };
+                let ty = match y {
+                    AlignAxis::Min => 0.0,
+                    AlignAxis::Mid => 0.5 * (height_mm - vh * s),
+                    AlignAxis::Max => height_mm - vh * s,
+                };
+                (s, s, tx, ty)
+            }
+        };
+
+        Ok(Self {
+            width_mm,
+            height_mm,
+            sx,
+            sy,
+            tx_mm,
+            ty_mm,
+            vb_x: vx,
+            vb_y: vy,
+        })
+    }
+
+    /// Affine transform from SVG user units directly into Y-down viewport millimetres.
+    pub(super) fn to_mm_affine(self) -> Affine2D {
+        Affine2D {
+            a: self.sx,
+            b: 0.0,
+            c: 0.0,
+            d: self.sy,
+            e: self.tx_mm - self.sx * self.vb_x,
+            f: self.ty_mm - self.sy * self.vb_y,
+        }
+    }
+
+    /// Map a point already in Y-down viewport millimetres into Y-up sheet millimetres.
+    pub(super) fn mm_down_to_sheet(self, pt_mm_down: [f64; 2]) -> [f64; 2] {
+        [pt_mm_down[0], self.height_mm - pt_mm_down[1]]
+    }
+
+    /// Map a user-space point through `xform` and this viewport into Y-up sheet millimetres.
+    pub(super) fn map_user_point(self, xform: Affine2D, pt: [f64; 2]) -> [f64; 2] {
+        let total = self.to_mm_affine().then(xform);
+        self.mm_down_to_sheet(total.apply(pt))
+    }
+
+    pub(super) fn avg_user_to_mm(self) -> f64 {
+        0.5 * (self.sx + self.sy)
+    }
+}

@@ -876,3 +876,107 @@ EOF
     let last = *pts.last().unwrap();
     assert!((last[0] - 10_000.0).abs() < 1e-9 && (last[1] - 0.0).abs() < 1e-9);
 }
+
+#[test]
+fn svg_viewport_honors_preserve_aspect_ratio_meet_slice_and_none() {
+    // 1. Default xMidYMid meet: width=200mm, height=100mm, viewBox="0 0 100 100"
+    //    => scale=1.0, tx=50mm, ty=0mm.
+    let svg_meet = r#"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 100 100">
+  <line x1="0" y1="0" x2="100" y2="100" />
+  <circle cx="50" cy="50" r="20" />
+</svg>
+"#;
+    let (sheet_meet, _) =
+        import_svg_drawing_str(svg_meet, Unit::Millimetre, Some(0.05)).expect("SVG meet");
+    let ents = &sheet_meet.imported.as_ref().unwrap().entities;
+    match &ents[0].curve {
+        ImportedCurve2D::Line { start, end } => {
+            assert!((start[0] - 50.0).abs() < 1e-6 && (start[1] - 100.0).abs() < 1e-6);
+            assert!((end[0] - 150.0).abs() < 1e-6 && (end[1] - 0.0).abs() < 1e-6);
+        }
+        other => panic!("expected Line, got {other:?}"),
+    }
+    match &ents[1].curve {
+        ImportedCurve2D::Circle { center, radius } => {
+            assert!((center[0] - 100.0).abs() < 1e-6 && (center[1] - 50.0).abs() < 1e-6);
+            assert!((radius - 20.0).abs() < 1e-6);
+        }
+        other => panic!("expected Circle, got {other:?}"),
+    }
+
+    // 2. preserveAspectRatio="none": independent sx=2.0, sy=1.0 => (50,25) -> sheet (100,75),
+    //    and <circle> stretches anisotropically into an approximated elliptical polyline.
+    let svg_none = r#"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 100 100" preserveAspectRatio="none">
+  <line x1="0" y1="25" x2="50" y2="25" />
+  <circle cx="50" cy="50" r="10" />
+</svg>
+"#;
+    let (sheet_none, report_none) =
+        import_svg_drawing_str(svg_none, Unit::Millimetre, Some(0.05)).expect("SVG none");
+    let ents_none = &sheet_none.imported.as_ref().unwrap().entities;
+    match &ents_none[0].curve {
+        ImportedCurve2D::Line { start, end } => {
+            assert!((start[0] - 0.0).abs() < 1e-6 && (start[1] - 75.0).abs() < 1e-6);
+            assert!((end[0] - 100.0).abs() < 1e-6 && (end[1] - 75.0).abs() < 1e-6);
+        }
+        other => panic!("expected Line, got {other:?}"),
+    }
+    assert!(
+        matches!(
+            ents_none[1].curve,
+            ImportedCurve2D::Polyline { closed: true, .. }
+        ),
+        "anisotropic preserveAspectRatio=none must flatten <circle> to elliptical polyline"
+    );
+    assert!(report_none.total_approximated() >= 1);
+
+    // 3. preserveAspectRatio="xMaxYMax slice": scale=2.0, tx=0mm, ty=-100mm.
+    let svg_slice = r#"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMax slice">
+  <line x1="50" y1="100" x2="100" y2="50" />
+</svg>
+"#;
+    let (sheet_slice, _) =
+        import_svg_drawing_str(svg_slice, Unit::Millimetre, Some(0.05)).expect("SVG slice");
+    match &sheet_slice.imported.as_ref().unwrap().entities[0].curve {
+        ImportedCurve2D::Line { start, end } => {
+            // (50,100) -> x=100, y_down=-100+200=100 -> sheet (100, 0)
+            // (100,50) -> x=200, y_down=-100+100=0   -> sheet (200, 100)
+            assert!((start[0] - 100.0).abs() < 1e-6 && (start[1] - 0.0).abs() < 1e-6);
+            assert!((end[0] - 200.0).abs() < 1e-6 && (end[1] - 100.0).abs() < 1e-6);
+        }
+        other => panic!("expected Line, got {other:?}"),
+    }
+}
+
+#[test]
+fn svg_skips_uninstantiated_defs_and_reports_unmapped_use() {
+    let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <defs>
+    <circle id="hidden_proto" cx="50" cy="50" r="20" />
+    <g id="nested_proto"><line x1="0" y1="0" x2="100" y2="100" /></g>
+  </defs>
+  <symbol id="sym_proto"><rect x="1" y="1" width="10" height="10" /></symbol>
+  <clipPath id="clip_proto"><rect x="0" y="0" width="50" height="50" /></clipPath>
+  <line x1="10" y1="10" x2="90" y2="10" />
+  <use href="#hidden_proto" x="5" y="5" />
+</svg>
+"##;
+    let (sheet, report) =
+        import_svg_drawing_str(svg, Unit::Millimetre, Some(0.05)).expect("SVG with defs");
+    let content = sheet.imported.as_ref().expect("imported SVG content");
+    assert_eq!(
+        content.entities.len(),
+        1,
+        "only the top-level rendered <line> should be imported; <defs>/<symbol>/<clipPath> must be skipped"
+    );
+    assert!(matches!(
+        content.entities[0].curve,
+        ImportedCurve2D::Line { .. }
+    ));
+    assert_eq!(report.unmapped_entities.len(), 1);
+    assert_eq!(report.unmapped_entities[0].entity_type, "<use>");
+}

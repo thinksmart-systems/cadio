@@ -15,9 +15,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use cadio_model::{
-    Axis, Body, DatumFeature, DatumGeometryKind, DatumRefEntry, FaceSelector, MaterialCondition,
-    PmiAnchor, PmiModel, PmiStandard, SemanticFeatureControlFrame, SemanticGdtKind, SurfaceDef,
-    SurfaceKindFilter, Unit,
+    Axis, Body, DatumFeature, DatumGeometryKind, DatumRefEntry, EntityId, FaceSelector,
+    MaterialCondition, PmiAnchor, PmiModel, PmiStandard, SemanticFeatureControlFrame,
+    SemanticGdtKind, SolidBoundary, SurfaceDef, SurfaceKindFilter, Unit,
 };
 
 use super::pmi::{emit_unit_entities, named_item};
@@ -103,7 +103,15 @@ pub fn step_text_with_semantic_pmi(
     let solids = emit_body_brep(&mut entities, body, geom_scale)?;
     let shape = product::part_shape(&mut entities, application, prod_ctx, unit_ref, &solids);
     if !pmi.is_empty() {
-        emit_semantic_pmi_entities(&mut entities, shape, unit_ref, pmi_mm_to_file, pmi)?;
+        let face_ordinals = body_face_ordinals(body);
+        emit_semantic_pmi_entities(
+            &mut entities,
+            shape,
+            unit_ref,
+            pmi_mm_to_file,
+            pmi,
+            &face_ordinals,
+        )?;
     }
 
     let mut text = String::with_capacity(entities.lines.len() * 96);
@@ -176,7 +184,7 @@ fn build_semantic_pmi_result(
     target_unit: Unit,
 ) -> Result<(Body, StepImportReport, PmiModel), StepError> {
     let (body, diagnostic) = part.build_with_diagnostic(target_unit)?;
-    let pmi = extract_semantic_pmi(part)?;
+    let pmi = extract_semantic_pmi(part, &body)?;
     let part_name = part.primary_part_name();
     let color_rgb = part.primary_color_rgb();
     Ok((
@@ -429,10 +437,50 @@ fn decode_face_selector_bytes(bytes: &[u8], pos: &mut usize, depth: usize) -> Op
     }
 }
 
-fn encode_anchor_tag(anchor: &PmiAnchor) -> String {
+/// Compute the `(reconstructed_shell_idx, face_idx)` ordinal map for every face in `body`,
+/// matching the exact shell order emitted by `emit_body_brep` (outer shell followed by its
+/// voids) and rebuilt by `Part21::build_with_diagnostic`.
+fn body_face_ordinals(body: &Body) -> BTreeMap<u64, (usize, usize)> {
+    let mut outers: Vec<(Option<EntityId>, usize)> = Vec::new();
+    let mut voids_by_owner: BTreeMap<EntityId, Vec<usize>> = BTreeMap::new();
+    for (idx, shell) in body.shells.iter().enumerate() {
+        match shell.boundary {
+            Some(SolidBoundary::Void(owner)) => {
+                voids_by_owner.entry(owner).or_default().push(idx);
+            }
+            Some(SolidBoundary::Outer(owner)) => outers.push((Some(owner), idx)),
+            None => outers.push((None, idx)),
+        }
+    }
+    let mut shell_order = Vec::with_capacity(body.shells.len());
+    for (owner, s_idx) in outers {
+        shell_order.push(s_idx);
+        if let Some(id) = owner
+            && let Some(vs) = voids_by_owner.remove(&id)
+        {
+            shell_order.extend(vs);
+        }
+    }
+    for vs in voids_by_owner.into_values() {
+        shell_order.extend(vs);
+    }
+
+    let mut ordinals = BTreeMap::new();
+    for (reconstructed_shell_idx, orig_shell_idx) in shell_order.into_iter().enumerate() {
+        for (face_idx, face) in body.shells[orig_shell_idx].faces.iter().enumerate() {
+            ordinals.insert(face.id.value(), (reconstructed_shell_idx, face_idx));
+        }
+    }
+    ordinals
+}
+
+fn encode_anchor_tag(anchor: &PmiAnchor, face_ordinals: &BTreeMap<u64, (usize, usize)>) -> String {
     let mut parts = vec![format!("body={}", step_escape(&anchor.body_id))];
     if let Some(fid) = anchor.face_id {
         parts.push(format!("face={fid}"));
+        if let Some(&(s_idx, f_idx)) = face_ordinals.get(&fid) {
+            parts.push(format!("face_ord={s_idx}:{f_idx}"));
+        }
     }
     if let Some(aid) = anchor.anchor_id.as_deref() {
         parts.push(format!("anchor={}", step_escape(aid)));
@@ -445,13 +493,14 @@ fn encode_anchor_tag(anchor: &PmiAnchor) -> String {
     parts.join(";")
 }
 
-fn decode_anchor_tag(tag: &str, fallback_body: &str) -> PmiAnchor {
+fn decode_anchor_tag(tag: &str, fallback_body: &str, body: &Body) -> PmiAnchor {
     let mut body_id = if fallback_body.is_empty() {
         "part".to_owned()
     } else {
         fallback_body.to_owned()
     };
     let mut face_id = None;
+    let mut face_ord: Option<(usize, usize)> = None;
     let mut anchor_id = None;
     let mut selector: Option<FaceSelector> = None;
     let mut matched_kv = false;
@@ -466,6 +515,15 @@ fn decode_anchor_tag(tag: &str, fallback_body: &str) -> PmiAnchor {
                 "face" => {
                     if let Ok(id) = v.trim().parse::<u64>() {
                         face_id = Some(id);
+                        matched_kv = true;
+                    }
+                }
+                "face_ord" => {
+                    if let Some((s_str, f_str)) = v.trim().split_once(':')
+                        && let (Ok(s_idx), Ok(f_idx)) =
+                            (s_str.parse::<usize>(), f_str.parse::<usize>())
+                    {
+                        face_ord = Some((s_idx, f_idx));
                         matched_kv = true;
                     }
                 }
@@ -487,6 +545,16 @@ fn decode_anchor_tag(tag: &str, fallback_body: &str) -> PmiAnchor {
                 _ => {}
             }
         }
+    }
+
+    if let Some((s_idx, f_idx)) = face_ord
+        && let Some(rebuilt_id) = body
+            .shells
+            .get(s_idx)
+            .and_then(|shell| shell.faces.get(f_idx))
+            .map(|face| face.id.value())
+    {
+        face_id = Some(rebuilt_id);
     }
 
     if !matched_kv {
@@ -572,6 +640,7 @@ pub(super) fn emit_semantic_pmi_entities(
     unit_ref: u64,
     pmi_mm_to_file: f64,
     pmi: &PmiModel,
+    face_ordinals: &BTreeMap<u64, (usize, usize)>,
 ) -> Result<(), StepError> {
     let mut datum_refs: BTreeMap<char, u64> = BTreeMap::new();
     for datum in &pmi.datums {
@@ -581,7 +650,7 @@ pub(super) fn emit_semantic_pmi_entities(
         let d_id = step_escape(&datum.id);
         let desc = format!(
             "{};kind={}",
-            encode_anchor_tag(&datum.anchor),
+            encode_anchor_tag(&datum.anchor, face_ordinals),
             datum.datum_kind.as_str()
         );
         entities.add("DATUM_FEATURE", format!("'{d_id}','{desc}',#{pds},.T."));
@@ -597,7 +666,7 @@ pub(super) fn emit_semantic_pmi_entities(
             .validate()
             .map_err(|err| StepError::Unsupported(err.to_string()))?;
         let f_id = step_escape(&frame.id);
-        let target_tag = encode_anchor_tag(&frame.target);
+        let target_tag = encode_anchor_tag(&frame.target, face_ordinals);
         let aspect = entities.add("SHAPE_ASPECT", format!("'{target_tag}','',#{pds},.T."));
 
         let scaled_tol = frame.tolerance_mm * pmi_mm_to_file;
@@ -961,7 +1030,7 @@ fn parse_standard_from_desc(desc: &str) -> Option<PmiStandard> {
     None
 }
 
-fn extract_semantic_pmi(part: &Part21) -> Result<PmiModel, StepError> {
+fn extract_semantic_pmi(part: &Part21, body: &Body) -> Result<PmiModel, StepError> {
     let fallback_body = part
         .primary_part_name()
         .unwrap_or_else(|| "part".to_owned());
@@ -981,7 +1050,7 @@ fn extract_semantic_pmi(part: &Part21) -> Result<PmiModel, StepError> {
         } else {
             name.clone()
         };
-        let anchor = decode_anchor_tag(desc, &fallback_body);
+        let anchor = decode_anchor_tag(desc, &fallback_body, body);
         let datum_kind = decode_datum_kind(desc);
         datums.push(DatumFeature {
             id,
@@ -1008,7 +1077,7 @@ fn extract_semantic_pmi(part: &Part21) -> Result<PmiModel, StepError> {
 
         let target =
             if let Some((sa_name, _sa_desc, _)) = part.shape_aspects.get(&parsed.aspect_ref) {
-                decode_anchor_tag(sa_name, &fallback_body)
+                decode_anchor_tag(sa_name, &fallback_body, body)
             } else {
                 PmiAnchor::named(&fallback_body, "face:0")
             };

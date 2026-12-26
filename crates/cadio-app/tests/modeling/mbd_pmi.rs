@@ -852,3 +852,188 @@ fn pmi_validate_converts_inch_document_geometry_to_millimetres() {
         "inch deviation must be scaled to mm (~{expected_mm:.5} mm), got {measured_mm:.5} mm"
     );
 }
+
+#[test]
+fn sheet_pmi_projection_excludes_hidden_bodies_and_keeps_alignment() {
+    let tmp = TempDirGuard::new("wave4c_pmi_hidden_body_sheet");
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    let body_vis = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 40.0, "height": 30.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("visible body")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let vis_raw = session
+        .document_feature(&body_vis)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let vis_bot = find_planar_face(&vis_raw, Vector3::new(0.0, 0.0, -1.0));
+
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_vis",
+                "label": "A",
+                "body_id": body_vis,
+                "face_id": vis_bot,
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("visible datum A");
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_vis_flat",
+                "characteristic": { "kind": "flatness" },
+                "tolerance_mm": 0.05,
+                "body_id": body_vis,
+                "face_id": vis_bot
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("visible flatness FCF");
+
+    registry
+        .call(
+            "doc.create_drawing_sheet",
+            json!({ "name": "vis_sheet", "size": "a4" }),
+            &mut session,
+            &ui,
+        )
+        .expect("create sheet");
+    registry
+        .call(
+            "doc.add_drawing_view",
+            json!({
+                "sheet": "vis_sheet",
+                "view": "front",
+                "kind": "orthographic",
+                "direction": "front",
+                "origin_mm": [100.0, 100.0],
+                "scale": 1.0
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("add front view");
+
+    // Baseline export with only body_vis in the document.
+    let svg_baseline_path = tmp.path("baseline.svg");
+    registry
+        .call(
+            "doc.export_drawing_sheet",
+            json!({ "sheet": "vis_sheet", "path": svg_baseline_path.display().to_string() }),
+            &mut session,
+            &ui,
+        )
+        .expect("export baseline sheet");
+    let svg_baseline = std::fs::read_to_string(&svg_baseline_path).unwrap();
+    assert!(svg_baseline.contains("0.05"));
+
+    // Add a distant second body with its own datum & distinct FCF (0.77 mm), then hide it!
+    let body_hidden = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 40.0, "height": 30.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("second body")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": body_hidden, "x": -150.0, "y": 0.0, "z": -80.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("place distant second body");
+    let hid_raw = session
+        .document_feature(&body_hidden)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let hid_bot = find_planar_face(&hid_raw, Vector3::new(0.0, 0.0, -1.0));
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_hid",
+                "label": "Z",
+                "body_id": body_hidden,
+                "face_id": hid_bot,
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("hidden datum Z");
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_hid_flat",
+                "characteristic": { "kind": "flatness" },
+                "tolerance_mm": 0.77,
+                "body_id": body_hidden,
+                "face_id": hid_bot
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("hidden FCF 0.77");
+    registry
+        .call(
+            "doc.set_hidden",
+            json!({ "id": body_hidden, "hidden": true }),
+            &mut session,
+            &ui,
+        )
+        .expect("hide second body");
+
+    // 1. Sheet export with hidden second body must match the single-body baseline byte-for-byte
+    //    (zero hidden PMI annotations and zero view-offset skew!).
+    let svg_with_hidden_path = tmp.path("with_hidden.svg");
+    registry
+        .call(
+            "doc.export_drawing_sheet",
+            json!({ "sheet": "vis_sheet", "path": svg_with_hidden_path.display().to_string() }),
+            &mut session,
+            &ui,
+        )
+        .expect("export sheet with hidden body");
+    let svg_with_hidden = std::fs::read_to_string(&svg_with_hidden_path).unwrap();
+    assert!(
+        !svg_with_hidden.contains("0.77"),
+        "hidden body FCF must not appear on exported sheet"
+    );
+    assert_eq!(
+        svg_with_hidden, svg_baseline,
+        "hidden body must not skew visible PMI sheet alignment or emit annotations"
+    );
+
+    // 2. observe.pmi_validate still validates all non-suppressed active bodies (including hidden).
+    let obs = registry
+        .call("observe.pmi_validate", json!({}), &mut session, &ui)
+        .expect("observe.pmi_validate");
+    assert_eq!(obs.result["valid"], json!(true));
+    assert_eq!(obs.result["frames"].as_array().unwrap().len(), 2);
+}

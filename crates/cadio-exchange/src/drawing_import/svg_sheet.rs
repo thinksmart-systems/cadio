@@ -24,7 +24,9 @@ use cadio_model::{
     ImportedTextNote, Point2, Unit,
 };
 
-use super::svg_transform::{Affine2D, parse_svg_transform};
+use super::svg_transform::{
+    Affine2D, PreserveAspectRatio, SvgViewport, parse_preserve_aspect_ratio, parse_svg_transform,
+};
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
 
 const MM_PER_INCH: f64 = 25.4;
@@ -83,10 +85,7 @@ pub fn import_svg_drawing_str(
     }];
     let mut skip_unmapped_depth = 0usize;
 
-    let mut width_mm = 297.0_f64;
-    let mut height_mm = 210.0_f64;
-    let mut view_box: Option<[f64; 4]> = None;
-    let mut user_to_mm = MM_PER_PX;
+    let mut viewport = SvgViewport::default_a4(MM_PER_PX);
 
     let mut content = ImportedDrawingContent {
         format: ImportedDrawingFormat::Svg11,
@@ -153,17 +152,15 @@ pub fn import_svg_drawing_str(
                             .get("height")
                             .map(|s| parse_css_len_mm(s, line))
                             .transpose()?;
-                        view_box = attrs
+                        let vb = attrs
                             .get("viewBox")
                             .map(|s| parse_view_box(s, line))
                             .transpose()?;
-                        user_to_mm = resolve_user_to_mm(w, h, view_box, line)?;
-                        width_mm = w
-                            .or_else(|| view_box.map(|vb| vb[2] * user_to_mm))
-                            .unwrap_or(297.0);
-                        height_mm = h
-                            .or_else(|| view_box.map(|vb| vb[3] * user_to_mm))
-                            .unwrap_or(210.0);
+                        let par = match attrs.get("preserveAspectRatio") {
+                            Some(raw) => parse_preserve_aspect_ratio(raw, line)?,
+                            None => PreserveAspectRatio::default(),
+                        };
+                        viewport = SvgViewport::from_svg_attrs(w, h, vb, par, MM_PER_PX, line)?;
                     }
                     "g" => {
                         let layer = attrs
@@ -244,22 +241,12 @@ pub fn import_svg_drawing_str(
                         }
                     }
                     "line" => {
-                        let x1 = parse_coord(attrs.get("x1"), user_to_mm, 0.0, line)?;
-                        let y1 = parse_coord(attrs.get("y1"), user_to_mm, 0.0, line)?;
-                        let x2 = parse_coord(attrs.get("x2"), user_to_mm, 0.0, line)?;
-                        let y2 = parse_coord(attrs.get("y2"), user_to_mm, 0.0, line)?;
-                        let start = svg_to_sheet(
-                            elem_xform.apply([x1, y1]),
-                            view_box,
-                            user_to_mm,
-                            height_mm,
-                        );
-                        let end = svg_to_sheet(
-                            elem_xform.apply([x2, y2]),
-                            view_box,
-                            user_to_mm,
-                            height_mm,
-                        );
+                        let x1 = parse_coord(attrs.get("x1"), viewport.sx, 0.0, line)?;
+                        let y1 = parse_coord(attrs.get("y1"), viewport.sy, 0.0, line)?;
+                        let x2 = parse_coord(attrs.get("x2"), viewport.sx, 0.0, line)?;
+                        let y2 = parse_coord(attrs.get("y2"), viewport.sy, 0.0, line)?;
+                        let start = viewport.map_user_point(elem_xform, [x1, y1]);
+                        let end = viewport.map_user_point(elem_xform, [x2, y2]);
                         let sem = entity_semantic(&cur_ctx, &attrs);
                         ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
                         content.entities.push(ImportedDrawingEntity {
@@ -270,19 +257,16 @@ pub fn import_svg_drawing_str(
                         report.record_preserved("line");
                     }
                     "rect" => {
-                        let x = parse_coord(attrs.get("x"), user_to_mm, 0.0, line)?;
-                        let y = parse_coord(attrs.get("y"), user_to_mm, 0.0, line)?;
-                        let w = parse_coord(attrs.get("width"), user_to_mm, 0.0, line)?;
-                        let h = parse_coord(attrs.get("height"), user_to_mm, 0.0, line)?;
+                        let x = parse_coord(attrs.get("x"), viewport.sx, 0.0, line)?;
+                        let y = parse_coord(attrs.get("y"), viewport.sy, 0.0, line)?;
+                        let w = parse_coord(attrs.get("width"), viewport.sx, 0.0, line)?;
+                        let h = parse_coord(attrs.get("height"), viewport.sy, 0.0, line)?;
                         let sem = entity_semantic(&cur_ctx, &attrs);
                         ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
-                        let map_pt = |pt: [f64; 2]| {
-                            svg_to_sheet(elem_xform.apply(pt), view_box, user_to_mm, height_mm)
-                        };
-                        let p0 = map_pt([x, y]);
-                        let p1 = map_pt([x + w, y]);
-                        let p2 = map_pt([x + w, y + h]);
-                        let p3 = map_pt([x, y + h]);
+                        let p0 = viewport.map_user_point(elem_xform, [x, y]);
+                        let p1 = viewport.map_user_point(elem_xform, [x + w, y]);
+                        let p2 = viewport.map_user_point(elem_xform, [x + w, y + h]);
+                        let p3 = viewport.map_user_point(elem_xform, [x, y + h]);
                         content.entities.push(ImportedDrawingEntity {
                             layer: cur_ctx.layer.clone(),
                             linetype: sem,
@@ -294,9 +278,9 @@ pub fn import_svg_drawing_str(
                         report.record_preserved("rect");
                     }
                     "circle" => {
-                        let cx = parse_coord(attrs.get("cx"), user_to_mm, 0.0, line)?;
-                        let cy = parse_coord(attrs.get("cy"), user_to_mm, 0.0, line)?;
-                        let r = parse_coord(attrs.get("r"), user_to_mm, 0.0, line)?;
+                        let cx = parse_coord(attrs.get("cx"), viewport.sx, 0.0, line)?;
+                        let cy = parse_coord(attrs.get("cy"), viewport.sy, 0.0, line)?;
+                        let r = parse_coord(attrs.get("r"), viewport.avg_user_to_mm(), 0.0, line)?;
                         if r <= 0.0 {
                             return Err(DrawingImportError::Malformed {
                                 line,
@@ -305,26 +289,20 @@ pub fn import_svg_drawing_str(
                         }
                         let sem = entity_semantic(&cur_ctx, &attrs);
                         ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
-                        if let Some(uni) = elem_xform.uniform_scale() {
-                            let center = svg_to_sheet(
-                                elem_xform.apply([cx, cy]),
-                                view_box,
-                                user_to_mm,
-                                height_mm,
-                            );
+                        let total = viewport.to_mm_affine().then(elem_xform);
+                        if let Some(uni_mm) = total.uniform_scale() {
+                            let center = viewport.mm_down_to_sheet(total.apply([cx, cy]));
                             content.entities.push(ImportedDrawingEntity {
                                 layer: cur_ctx.layer.clone(),
                                 linetype: sem,
                                 curve: ImportedCurve2D::Circle {
                                     center,
-                                    radius: r * uni * user_to_mm,
+                                    radius: r * uni_mm,
                                 },
                             });
                             report.record_preserved("circle");
                         } else {
-                            let tol_user = (chord_tol
-                                / (elem_xform.max_linear_scale() * user_to_mm))
-                                .max(1e-9);
+                            let tol_user = (chord_tol / total.max_linear_scale()).max(1e-9);
                             let flat = sample_ellipse_arc_2d(
                                 Point2::new(cx, cy),
                                 r,
@@ -337,14 +315,7 @@ pub fn import_svg_drawing_str(
                             let mut pts: Vec<[f64; 2]> = flat
                                 .points
                                 .into_iter()
-                                .map(|p| {
-                                    svg_to_sheet(
-                                        elem_xform.apply([p.x, p.y]),
-                                        view_box,
-                                        user_to_mm,
-                                        height_mm,
-                                    )
-                                })
+                                .map(|p| viewport.mm_down_to_sheet(total.apply([p.x, p.y])))
                                 .collect();
                             if pts.len() > 2 {
                                 pts.pop();
@@ -361,18 +332,18 @@ pub fn import_svg_drawing_str(
                         }
                     }
                     "ellipse" => {
-                        let cx = parse_coord(attrs.get("cx"), user_to_mm, 0.0, line)?;
-                        let cy = parse_coord(attrs.get("cy"), user_to_mm, 0.0, line)?;
-                        let rx = parse_coord(attrs.get("rx"), user_to_mm, 0.0, line)?;
-                        let ry = parse_coord(attrs.get("ry"), user_to_mm, 0.0, line)?;
+                        let cx = parse_coord(attrs.get("cx"), viewport.sx, 0.0, line)?;
+                        let cy = parse_coord(attrs.get("cy"), viewport.sy, 0.0, line)?;
+                        let rx = parse_coord(attrs.get("rx"), viewport.sx, 0.0, line)?;
+                        let ry = parse_coord(attrs.get("ry"), viewport.sy, 0.0, line)?;
                         if rx <= 0.0 || ry <= 0.0 {
                             return Err(DrawingImportError::Malformed {
                                 line,
                                 what: format!("<ellipse> radii must be positive, got ({rx}, {ry})"),
                             });
                         }
-                        let tol_user =
-                            (chord_tol / (elem_xform.max_linear_scale() * user_to_mm)).max(1e-9);
+                        let total = viewport.to_mm_affine().then(elem_xform);
+                        let tol_user = (chord_tol / total.max_linear_scale()).max(1e-9);
                         let flat = sample_ellipse_arc_2d(
                             Point2::new(cx, cy),
                             rx,
@@ -385,14 +356,7 @@ pub fn import_svg_drawing_str(
                         let mut pts: Vec<[f64; 2]> = flat
                             .points
                             .into_iter()
-                            .map(|p| {
-                                svg_to_sheet(
-                                    elem_xform.apply([p.x, p.y]),
-                                    view_box,
-                                    user_to_mm,
-                                    height_mm,
-                                )
-                            })
+                            .map(|p| viewport.mm_down_to_sheet(total.apply([p.x, p.y])))
                             .collect();
                         if pts.len() > 2 {
                             pts.pop();
@@ -419,9 +383,7 @@ pub fn import_svg_drawing_str(
                                 })?;
                         let pts: Vec<[f64; 2]> = parse_points(raw, line)?
                             .into_iter()
-                            .map(|p| {
-                                svg_to_sheet(elem_xform.apply(p), view_box, user_to_mm, height_mm)
-                            })
+                            .map(|p| viewport.map_user_point(elem_xform, p))
                             .collect();
                         if pts.len() >= 2 {
                             let sem = entity_semantic(&cur_ctx, &attrs);
@@ -446,9 +408,8 @@ pub fn import_svg_drawing_str(
                             })?;
                         let sem = entity_semantic(&cur_ctx, &attrs);
                         ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
-                        let (curves, approximated) = parse_svg_path_curves(
-                            d, elem_xform, view_box, user_to_mm, height_mm, chord_tol, line,
-                        )?;
+                        let (curves, approximated) =
+                            parse_svg_path_curves(d, elem_xform, viewport, chord_tol, line)?;
                         for curve in curves {
                             content.entities.push(ImportedDrawingEntity {
                                 layer: cur_ctx.layer.clone(),
@@ -463,10 +424,9 @@ pub fn import_svg_drawing_str(
                         }
                     }
                     "text" => {
-                        let x = parse_coord(attrs.get("x"), user_to_mm, 0.0, line)?;
-                        let y = parse_coord(attrs.get("y"), user_to_mm, 0.0, line)?;
-                        let pos =
-                            svg_to_sheet(elem_xform.apply([x, y]), view_box, user_to_mm, height_mm);
+                        let x = parse_coord(attrs.get("x"), viewport.sx, 0.0, line)?;
+                        let y = parse_coord(attrs.get("y"), viewport.sy, 0.0, line)?;
+                        let pos = viewport.map_user_point(elem_xform, [x, y]);
                         let font_mm = attrs
                             .get("font-size")
                             .and_then(|s| parse_css_len_mm(s, line).ok())
@@ -484,8 +444,14 @@ pub fn import_svg_drawing_str(
                         }
                     }
                     "tspan" => {}
-                    "defs" | "style" => {
-                        // Non-geometric container.
+                    "defs" | "style" | "symbol" | "clipPath" | "mask" | "marker" | "pattern" => {
+                        // Non-rendered SVG definition container: skip its entire subtree so
+                        // uninstantiated primitives do not leak onto the imported sheet.
+                        if !self_closing {
+                            skip_unmapped_depth = 1;
+                            tag_stack.push(local.to_owned());
+                        }
+                        continue;
                     }
                     "foreignObject" | "filter" | "script" | "image" | "animate"
                     | "animateTransform" | "video" | "audio" => {
@@ -538,6 +504,9 @@ pub fn import_svg_drawing_str(
                 }
             }
             XmlNode::Text(chunk) => {
+                if skip_unmapped_depth > 0 {
+                    continue;
+                }
                 if let Some((_, _, _, _, _, ref mut buf)) = active_text {
                     buf.push_str(&chunk);
                 } else if let Some((_, ref mut buf)) = active_meta_field {
@@ -664,7 +633,10 @@ pub fn import_svg_drawing_str(
     }
 
     report.layer_count = content.layers.len();
-    let mut sheet = DrawingSheet::new(sheet_size_from_extents(width_mm, height_mm));
+    let mut sheet = DrawingSheet::new(sheet_size_from_extents(
+        viewport.width_mm,
+        viewport.height_mm,
+    ));
     sheet = sheet.with_view(
         "imported",
         DrawingViewSpec::orthographic(StandardView::Front, Placement::default()),
@@ -890,21 +862,6 @@ fn ensure_svg_layer(
         });
 }
 
-fn svg_to_sheet(
-    pt: [f64; 2],
-    view_box: Option<[f64; 4]>,
-    user_to_mm: f64,
-    height_mm: f64,
-) -> [f64; 2] {
-    let (ox, oy, y_span) = match view_box {
-        Some([vx, vy, _, vh]) => (vx, vy, vh * user_to_mm),
-        None => (0.0, 0.0, height_mm),
-    };
-    let x_mm = (pt[0] - ox) * user_to_mm;
-    let y_down_mm = (pt[1] - oy) * user_to_mm;
-    [x_mm, y_span - y_down_mm]
-}
-
 fn parse_css_len_mm(raw: &str, line: usize) -> Result<f64, DrawingImportError> {
     let s = raw.trim();
     let (num_str, factor) = if let Some(n) = s.strip_suffix("mm") {
@@ -959,36 +916,6 @@ fn parse_view_box(raw: &str, line: usize) -> Result<[f64; 4], DrawingImportError
         });
     }
     Ok([nums[0], nums[1], nums[2], nums[3]])
-}
-
-fn resolve_user_to_mm(
-    w_mm: Option<f64>,
-    h_mm: Option<f64>,
-    vb: Option<[f64; 4]>,
-    line: usize,
-) -> Result<f64, DrawingImportError> {
-    if let Some(v) = vb {
-        if let Some(w) = w_mm {
-            if w <= 0.0 {
-                return Err(DrawingImportError::Malformed {
-                    line,
-                    what: "SVG width must be positive".to_owned(),
-                });
-            }
-            return Ok(w / v[2]);
-        }
-        if let Some(h) = h_mm {
-            if h <= 0.0 {
-                return Err(DrawingImportError::Malformed {
-                    line,
-                    what: "SVG height must be positive".to_owned(),
-                });
-            }
-            return Ok(h / v[3]);
-        }
-        return Ok(1.0);
-    }
-    Ok(MM_PER_PX)
 }
 
 fn parse_coord(
@@ -1052,13 +979,10 @@ fn extract_numeric_mm(text: &str) -> Option<f64> {
 
 /// Parse an SVG `<path d="...">` into exact lines/arcs/polylines plus tolerance-bounded
 /// flattened Bézier and elliptical-arc polylines.
-#[allow(clippy::too_many_arguments)]
 fn parse_svg_path_curves(
     d: &str,
     xform: Affine2D,
-    view_box: Option<[f64; 4]>,
-    user_to_mm: f64,
-    height_mm: f64,
+    viewport: SvgViewport,
     chord_tol_mm: f64,
     line: usize,
 ) -> Result<(Vec<ImportedCurve2D>, bool), DrawingImportError> {
@@ -1070,7 +994,8 @@ fn parse_svg_path_curves(
     let mut curves = Vec::new();
     let mut approx = false;
 
-    let map = |p: [f64; 2]| svg_to_sheet(xform.apply(p), view_box, user_to_mm, height_mm);
+    let total = viewport.to_mm_affine().then(xform);
+    let map = |p: [f64; 2]| viewport.mm_down_to_sheet(total.apply(p));
     let next_num = |idx: &mut usize| -> Result<f64, DrawingImportError> {
         let tok = tokens
             .get(*idx)
@@ -1230,7 +1155,7 @@ fn parse_svg_path_curves(
                     sweep_flag != 0.0,
                 ) {
                     let is_circle = (param.rx - param.ry).abs() <= 1e-6 * param.rx.max(1.0);
-                    if is_circle && let Some(uni) = xform.uniform_scale() {
+                    if is_circle && let Some(uni_mm) = total.uniform_scale() {
                         let center = map([param.center.x, param.center.y]);
                         let p_start = map(cur);
                         let mid_u = param.point_at(param.start_rad + 0.5 * param.sweep_rad);
@@ -1248,14 +1173,13 @@ fn parse_svg_path_curves(
                         };
                         curves.push(ImportedCurve2D::Arc {
                             center,
-                            radius: param.rx * uni * user_to_mm,
+                            radius: param.rx * uni_mm,
                             start_angle_rad,
                             end_angle_rad,
                             ccw: true,
                         });
                     } else {
-                        let tol_user =
-                            (chord_tol_mm / (xform.max_linear_scale() * user_to_mm)).max(1e-9);
+                        let tol_user = (chord_tol_mm / total.max_linear_scale()).max(1e-9);
                         let flat = sample_ellipse_arc_2d(
                             param.center,
                             param.rx,
