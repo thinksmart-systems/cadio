@@ -236,9 +236,10 @@ pub(super) fn blend_two_edge_miter_variable(
             // Otherwise check clearance to the two tangent rays and
             // the arc. Both tests are convex in (a,b,R), so every
             // control point must pass the same test.
+            let rise = slope.abs() * along;
             let section = |p: Point3| {
                 let delta = p - v_corner_pt;
-                let local = r + slope * station(p) + slope.abs() * along;
+                let local = r + slope * station(p);
                 (delta.dot(u), delta.dot(v), local)
             };
             // The support planes are local. Remote arms of a concave
@@ -248,21 +249,28 @@ pub(super) fn blend_two_edge_miter_variable(
                 hull.iter().all(|&p| (p - v_corner_pt).dot(axis) < -margin)
                     || hull
                         .iter()
-                        .all(|&p| (p - v_corner_pt).dot(axis) > section(p).2 + margin)
+                        .all(|&p| (p - v_corner_pt).dot(axis) > section(p).2 + rise + margin)
             }) {
                 return true;
             }
+            // For each first-quadrant unit normal n the supporting line
+            // gives n·(a,b) - (n.x+n.y-1)R. Its spatial gradient has norm
+            // at most hypot(1, (√2-1)*slope). A ball cannot use its full
+            // radius both along the spine and across it at the same point.
+            let spatial_margin = pad * 1_f64.hypot((std::f64::consts::SQRT_2 - 1.) * slope) + tol;
             hull.iter()
                 .copied()
                 .map(section)
-                .all(|(a, b, local)| a + b > local + std::f64::consts::SQRT_2 * margin)
+                .all(|(a, b, local)| a + b > local + rise + std::f64::consts::SQRT_2 * margin)
                 || hull.iter().copied().map(section).all(|(a, b, local)| {
-                    let gap = if a.min(b) >= local {
-                        a.min(b)
-                    } else {
-                        local - (local - a).max(0.).hypot((local - b).max(0.))
+                    let gap = |radius: f64| {
+                        if a.min(b) >= radius {
+                            a.min(b)
+                        } else {
+                            radius - (radius - a).max(0.).hypot((radius - b).max(0.))
+                        }
                     };
-                    gap > margin
+                    gap(local + rise) > margin || gap(local) > spatial_margin
                 })
         };
         // A curved interior can enter the roll even when its entire
