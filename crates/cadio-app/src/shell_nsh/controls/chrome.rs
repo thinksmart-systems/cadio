@@ -214,7 +214,8 @@ pub(super) fn app_bar(w: Window) -> View {
     }
     if focus_mode {
         let focus_switch = super::super::focus::mode_switch(w, false);
-        if centered {
+        let focus_centered = centered && w.read(|s| s.window_width >= 1180.);
+        if focus_centered {
             bar = bar.child(
                 view()
                     .absolute()
@@ -249,6 +250,7 @@ pub(super) fn app_bar(w: Window) -> View {
                 .child(super::super::focus_panels::parts_toggle(w))
                 .child(super::super::focus_panels::history_toggle(w))
                 .child(super::super::focus::parameters_toggle(w))
+                .child(super::super::focus_dock::inspect_toggle(w))
                 .child(export_btn)
                 .child(super::super::share::trigger(w))
                 .child(view().px(px(4.)).child(vdiv()))
@@ -259,6 +261,7 @@ pub(super) fn app_bar(w: Window) -> View {
                 .child(super::super::focus_panels::parts_toggle(w))
                 .child(super::super::focus_panels::history_toggle(w))
                 .child(super::super::focus::parameters_toggle(w))
+                .child(super::super::focus_dock::inspect_toggle(w))
                 .child(commands_btn)
                 .child(theme_btn);
         }
@@ -437,11 +440,13 @@ fn focus_export_button(w: Window) -> View {
             }
         })
         .hover(move |v| {
-            if open.get() {
-                v.bg(crate::theme::nsh::accent_soft)
-            } else {
-                v.bg(crate::theme::nsh::secondary)
-            }
+            v.bg(move || {
+                if open.get() {
+                    crate::theme::nsh::accent_soft()
+                } else {
+                    crate::theme::nsh::secondary()
+                }
+            })
         })
         .child(
             text("Export")

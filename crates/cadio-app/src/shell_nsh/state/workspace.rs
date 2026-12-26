@@ -1,3 +1,4 @@
+use super::super::focus_dock::FocusDrawer;
 use super::*;
 use crate::workspace::{Mode, Sheet};
 
@@ -24,12 +25,300 @@ impl Workbench {
         self.share_open = false;
         self.palette = false;
         self.focus_create = false;
+        self.focus_inspect_popover = false;
         if self.workspace.focus {
             self.switcher = false;
             self.workspace.focus_parameters = false;
             self.workspace.focus_parts = false;
             self.workspace.focus_history = false;
         }
+    }
+
+    /// Active on-demand right drawer in Focus Mode (`None` when idle or in Pro mode).
+    pub(in crate::shell_nsh) fn active_focus_drawer(&self) -> Option<FocusDrawer> {
+        if !self.workspace.focus || self.start {
+            return None;
+        }
+        match self.focus_drawer? {
+            FocusDrawer::Code => self.panels().source.then_some(FocusDrawer::Code),
+            FocusDrawer::Diff => self.review().open.then_some(FocusDrawer::Diff),
+            FocusDrawer::Agent => self.agent_open.then_some(FocusDrawer::Agent),
+            FocusDrawer::Design => self
+                .session()
+                .design()
+                .is_some()
+                .then_some(FocusDrawer::Design),
+            FocusDrawer::DrawingInspector => self
+                .drawing()
+                .is_open()
+                .then_some(FocusDrawer::DrawingInspector),
+            FocusDrawer::Bom => self.panels().bom.then_some(FocusDrawer::Bom),
+            FocusDrawer::Inspector => Some(FocusDrawer::Inspector),
+        }
+    }
+
+    /// Whether the Focus-mode `Inspect ▾` popover is eligible to display/open.
+    pub(in crate::shell_nsh) fn can_open_focus_inspect(&self) -> bool {
+        self.workspace.focus
+            && !self.start
+            && !self.quit_dialog
+            && self.closing_tab().is_none()
+            && self.menu.is_none()
+    }
+
+    /// Whether the Focus-mode `Inspect ▾` popover is currently open.
+    pub fn focus_inspect_popover_open(&self) -> bool {
+        self.focus_inspect_popover && self.can_open_focus_inspect()
+    }
+
+    /// Whether a stale `focus_inspect_popover` flag is blocked by a modal overlay.
+    pub(in crate::shell_nsh) fn has_stale_focus_inspect_popover(&self) -> bool {
+        self.focus_inspect_popover && !self.can_open_focus_inspect()
+    }
+
+    /// Open or close the Focus-mode `Inspect ▾` popover while preserving any open right drawer.
+    pub(in crate::shell_nsh) fn set_focus_inspect_popover(&mut self, open: bool) {
+        if open {
+            if !self.can_open_focus_inspect() {
+                self.focus_inspect_popover = false;
+                return;
+            }
+            self.close_focus_popovers();
+            self.focus_inspect_popover = true;
+        } else {
+            self.focus_inspect_popover = false;
+        }
+    }
+
+    /// Close the active Focus-mode right drawer and synchronize its backing toggle state.
+    pub(in crate::shell_nsh) fn close_focus_drawer(&mut self) -> bool {
+        let active = self.active_focus_drawer();
+        self.focus_drawer = None;
+        let Some(drawer) = active else {
+            return false;
+        };
+        match drawer {
+            FocusDrawer::Code => {
+                self.tabs[self.active].panels.source = false;
+                self.cancel_source_scrub();
+            }
+            FocusDrawer::Diff => {
+                self.tabs[self.active].review.open = false;
+            }
+            FocusDrawer::Agent => {
+                self.agent_open = false;
+                self.workspace.review = false;
+            }
+            FocusDrawer::Bom => {
+                self.tabs[self.active].panels.bom = false;
+            }
+            FocusDrawer::Design | FocusDrawer::DrawingInspector | FocusDrawer::Inspector => {}
+        }
+        true
+    }
+
+    /// Open a Focus-mode right drawer with strict mutual exclusion against cards, popovers, and tasks.
+    pub(in crate::shell_nsh) fn open_focus_drawer(&mut self, drawer: FocusDrawer) {
+        if !self.workspace.focus {
+            return;
+        }
+        if self.focus_drawer != Some(drawer) {
+            self.close_focus_drawer();
+        }
+        self.close_focus_popovers();
+        self.dismiss_focus_task_card();
+        self.focus_drawer = Some(drawer);
+    }
+
+    pub(super) fn on_focus_design_opened(&mut self) {
+        if self.workspace.focus && self.session().design().is_some() {
+            self.open_focus_drawer(FocusDrawer::Design);
+        }
+    }
+
+    pub(super) fn on_focus_source_command(&mut self, id: &str, params: &Value) {
+        self.workspace.review = false;
+        if self.panels().source {
+            self.agent_open = false;
+            self.workspace.sheet = Sheet::Side;
+            self.workspace.layout_mut(Mode::Code).side = true;
+            if !matches!(self.ribbon.as_str(), "Sketch" | "Drawing") {
+                self.ribbon = "Model".into();
+            }
+            if self.workspace.focus {
+                self.open_focus_drawer(FocusDrawer::Code);
+            }
+        } else {
+            self.cancel_source_scrub();
+            if self.workspace.focus && self.focus_drawer == Some(FocusDrawer::Code) {
+                let to_inspector = id == "ui.source_mode"
+                    && params["mode"]
+                        .as_str()
+                        .is_some_and(|m| m.eq_ignore_ascii_case("inspector"));
+                if to_inspector {
+                    self.open_focus_drawer(FocusDrawer::Inspector);
+                } else {
+                    self.focus_drawer = None;
+                }
+            }
+        }
+    }
+
+    pub(super) fn dispatch_review_command(
+        &mut self,
+        id: &str,
+        params: &Value,
+        policy: Option<&Policy>,
+    ) -> Option<Result<CallOutcome, CommandError>> {
+        if !matches!(
+            id,
+            "doc.patch" | "doc.compare" | "ui.toggle_diff" | "ui.patch_accept" | "ui.patch_reject"
+        ) {
+            return None;
+        }
+        let prev_open = self.review().open;
+        let toggle_focus_diff = self.workspace.focus && id == "ui.toggle_diff";
+        if toggle_focus_diff {
+            let want_open = self.active_focus_drawer() != Some(FocusDrawer::Diff);
+            self.tabs[self.active].review.open = !want_open;
+        }
+        let result = self.review_command(id, params, policy)?;
+        if result.is_err() && toggle_focus_diff {
+            self.tabs[self.active].review.open = prev_open;
+            return Some(result);
+        }
+        if result.is_ok() && self.workspace.focus {
+            match id {
+                "ui.toggle_diff" => {
+                    self.focus_inspect_popover = false;
+                    if self.review().open {
+                        self.open_focus_drawer(FocusDrawer::Diff);
+                    } else if self.focus_drawer == Some(FocusDrawer::Diff) {
+                        self.focus_drawer = None;
+                    }
+                }
+                "doc.compare" => {
+                    self.open_focus_drawer(FocusDrawer::Diff);
+                }
+                _ => {}
+            }
+        }
+        Some(result)
+    }
+
+    pub(super) fn dispatch_toggle_panel(
+        &mut self,
+        id: &str,
+        params: Value,
+    ) -> Result<CallOutcome, CommandError> {
+        let mut ui = self.command_snapshot();
+        if self.workspace.focus {
+            match id {
+                "ui.toggle_text" => {
+                    ui.text_open = self.active_focus_drawer() == Some(FocusDrawer::Code);
+                }
+                "ui.toggle_bom" => {
+                    ui.bom_open = self.active_focus_drawer() == Some(FocusDrawer::Bom);
+                }
+                _ => {}
+            }
+        }
+        let tab = &mut self.tabs[self.active];
+        let out = self.registry.call(id, params, &mut tab.session, &ui)?;
+        let open = out.result["open"].as_bool().unwrap_or(false);
+        match id {
+            "ui.toggle_text" => {
+                tab.panels.source = open;
+                self.focus_inspect_popover = false;
+                self.on_focus_source_command(id, &json!({}));
+            }
+            "ui.toggle_bom" => {
+                tab.panels.bom = open;
+                self.focus_inspect_popover = false;
+                if self.workspace.focus {
+                    if open {
+                        self.open_focus_drawer(FocusDrawer::Bom);
+                    } else if self.focus_drawer == Some(FocusDrawer::Bom) {
+                        self.focus_drawer = None;
+                    }
+                }
+            }
+            _ => {
+                tab.panels.measure = open;
+                if open && self.workspace.focus {
+                    self.close_focus_popovers();
+                    self.close_focus_drawer();
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn dispatch_drawing_view(
+        &mut self,
+        params: Value,
+    ) -> Result<CallOutcome, CommandError> {
+        let was_open = self.drawing().is_open();
+        let ui = self.command_snapshot();
+        let tab = &mut self.tabs[self.active];
+        let mut out =
+            self.registry
+                .call("ui.drawing_view", params.clone(), &mut tab.session, &ui)?;
+        tab.drawing.command(&tab.session, &params, &mut out.result);
+        let now_open = self.drawing().is_open();
+        if now_open {
+            self.focus_create = false;
+            self.focus_inspect_popover = false;
+            if self.workspace.focus
+                && (!was_open || params.get("open").and_then(Value::as_bool) == Some(true))
+            {
+                self.open_focus_drawer(FocusDrawer::DrawingInspector);
+            }
+        } else {
+            self.focus_inspect_popover = false;
+            if self.focus_drawer == Some(FocusDrawer::DrawingInspector) {
+                self.focus_drawer = None;
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn dispatch_agent_or_theme(
+        &mut self,
+        id: &str,
+        params: Value,
+    ) -> Result<CallOutcome, CommandError> {
+        let mut ui = self.command_snapshot();
+        if id == "ui.toggle_agent" && self.workspace.focus {
+            ui.agent_open = self.active_focus_drawer() == Some(FocusDrawer::Agent);
+        }
+        let out = self
+            .registry
+            .call(id, params, &mut self.tabs[self.active].session, &ui)?;
+        if id == "ui.toggle_agent" {
+            if self.workspace.focus {
+                let open = out.result["open"].as_bool().unwrap_or(!ui.agent_open);
+                self.agent_open = open;
+                self.focus_inspect_popover = false;
+                if open {
+                    self.open_focus_drawer(FocusDrawer::Agent);
+                } else {
+                    self.workspace.review = false;
+                    if self.focus_drawer == Some(FocusDrawer::Agent) {
+                        self.focus_drawer = None;
+                    }
+                }
+            } else {
+                self.agent_open = !self.agent_open;
+                if !self.agent_open {
+                    self.workspace.review = false;
+                }
+            }
+        } else {
+            self.follow_system = false;
+            self.dark = !self.dark;
+        }
+        Ok(out)
     }
 
     pub(in crate::shell_nsh) fn close_explode_popover(&mut self) {
@@ -50,7 +339,13 @@ impl Workbench {
     }
 
     pub(super) fn escape_overlay(&mut self) -> Option<&'static str> {
-        if self.share_open {
+        if !self.can_open_focus_inspect() {
+            self.focus_inspect_popover = false;
+        }
+        if self.focus_inspect_popover_open() {
+            self.focus_inspect_popover = false;
+            Some("focus_inspect_popover")
+        } else if self.share_open {
             self.share_open = false;
             Some("share")
         } else if self.ribbon_menu.take().is_some() {
@@ -98,6 +393,8 @@ impl Workbench {
         } else if self.dismiss_review() {
             self.workspace.agent_bar_refine = false;
             Some("patch")
+        } else if self.workspace.focus && self.close_focus_drawer() {
+            Some("focus_dock")
         } else if self.tabs[self.active].pin.active_target.is_some() {
             self.clear_active_pin();
             Some("pin_target")
@@ -128,6 +425,9 @@ impl Workbench {
         let next = (self.ribbon_menu != Some(menu)).then_some(menu);
         if next.is_some() {
             self.close_focus_popovers();
+            if self.workspace.focus {
+                self.close_focus_drawer();
+            }
         }
         self.ribbon_menu = next;
         done(json!({"menu": menu.as_str(), "open": self.ribbon_menu.is_some()}))
@@ -137,6 +437,9 @@ impl Workbench {
         let next = !self.share_open;
         if next {
             self.close_focus_popovers();
+            if self.workspace.focus {
+                self.close_focus_drawer();
+            }
         }
         self.share_open = next;
         done(json!({"open": self.share_open}))
@@ -235,6 +538,7 @@ impl Workbench {
                 return;
             }
             self.close_focus_popovers();
+            self.close_focus_drawer();
             self.workspace.agent_bar_expanded = false;
             self.workspace.agent_bar_refine = false;
             self.tabs[self.active].panels.pin_mode = false;
@@ -254,6 +558,7 @@ impl Workbench {
         self.workspace.agent_bar_expanded = !self.workspace.agent_bar_expanded;
         if self.workspace.agent_bar_expanded {
             self.focus_create = false;
+            self.focus_inspect_popover = false;
         } else {
             self.workspace.agent_bar_refine = false;
         }
@@ -390,16 +695,61 @@ impl Workbench {
             "workspace:focus" => {
                 self.start = false;
                 ws.focus = true;
+                self.focus_inspect_popover = false;
+                if self.ribbon == "Drawing" {
+                    self.ribbon = "Model".into();
+                }
+                self.focus_drawer = self
+                    .drawing()
+                    .is_open()
+                    .then_some(FocusDrawer::DrawingInspector);
             }
             "workspace:pro" => {
                 self.start = false;
                 ws.focus = false;
                 self.focus_create = false;
+                self.focus_inspect_popover = false;
+                self.focus_drawer = None;
+                if self.drawing().is_open() {
+                    self.ribbon = "Drawing".into();
+                }
             }
             "focus:create_trigger" => {
                 self.start = false;
                 let next = !(self.workspace.focus && self.focus_create);
                 self.set_focus_create(next);
+            }
+            "focus:inspect_trigger" => {
+                self.start = false;
+                let next = !(self.workspace.focus && self.focus_inspect_popover_open());
+                self.set_focus_inspect_popover(next);
+            }
+            "workspace:focus_inspector" | "focus:inspect:inspector" => {
+                self.start = false;
+                let will_open = !(self.workspace.focus
+                    && self.active_focus_drawer() == Some(FocusDrawer::Inspector));
+                self.workspace.focus = true;
+                if will_open {
+                    self.open_focus_drawer(FocusDrawer::Inspector);
+                } else {
+                    self.close_focus_drawer();
+                }
+            }
+            "workspace:focus_design" | "focus:inspect:design" => {
+                self.start = false;
+                if self.session().design().is_some() {
+                    let will_open = !(self.workspace.focus
+                        && self.active_focus_drawer() == Some(FocusDrawer::Design));
+                    self.workspace.focus = true;
+                    if will_open {
+                        self.open_focus_drawer(FocusDrawer::Design);
+                    } else {
+                        self.close_focus_drawer();
+                    }
+                }
+            }
+            "focus:dock:close" => {
+                self.close_focus_drawer();
             }
             "workspace:parameters" | "focus:parameters:close" => {
                 self.start = false;
@@ -411,6 +761,7 @@ impl Workbench {
                 if will_open {
                     self.close_focus_popovers();
                     self.dismiss_focus_task_card();
+                    self.close_focus_drawer();
                 }
                 self.workspace.focus = true;
                 self.workspace.focus_parameters = will_open;
@@ -425,6 +776,7 @@ impl Workbench {
                 if will_open {
                     self.close_focus_popovers();
                     self.dismiss_focus_task_card();
+                    self.close_focus_drawer();
                 }
                 self.workspace.focus = true;
                 self.workspace.focus_parts = will_open;
@@ -439,6 +791,7 @@ impl Workbench {
                 if will_open {
                     self.close_focus_popovers();
                     self.dismiss_focus_task_card();
+                    self.close_focus_drawer();
                 }
                 self.workspace.focus = true;
                 self.workspace.focus_history = will_open;
@@ -448,6 +801,7 @@ impl Workbench {
                 ws.agent_bar_expanded = !ws.agent_bar_expanded;
                 if ws.agent_bar_expanded {
                     self.focus_create = false;
+                    self.focus_inspect_popover = false;
                 } else {
                     ws.agent_bar_refine = false;
                 }
@@ -456,6 +810,7 @@ impl Workbench {
                 self.start = false;
                 ws.agent_bar_expanded = true;
                 self.focus_create = false;
+                self.focus_inspect_popover = false;
             }
             "workspace:agent_bar_close" | "agent_bar:close" => {
                 ws.agent_bar_expanded = false;
@@ -466,8 +821,10 @@ impl Workbench {
                 ws.agent_bar_expanded = true;
                 ws.agent_bar_refine = true;
                 self.focus_create = false;
+                self.focus_inspect_popover = false;
             }
             "workspace:pin_mode" | "agent_bar:pin_mode" => {
+                self.focus_inspect_popover = false;
                 self.toggle_pin_mode();
             }
             "agent_bar:pin_clear" => {
@@ -476,6 +833,9 @@ impl Workbench {
             "workspace:model" | "workspace:code" | "workspace:review" => {
                 self.start = false;
                 ws.focus = false;
+                self.focus_create = false;
+                self.focus_inspect_popover = false;
+                self.focus_drawer = None;
                 if !matches!(self.ribbon.as_str(), "Sketch" | "Drawing") {
                     self.ribbon = "Model".into();
                 }

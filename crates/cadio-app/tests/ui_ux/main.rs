@@ -53,6 +53,9 @@ mod native_drawing_links;
 mod native_focus;
 
 #[cfg(feature = "nsh-workbench")]
+mod native_focus_parity_p0;
+
+#[cfg(feature = "nsh-workbench")]
 mod native_focus_create;
 
 #[cfg(feature = "nsh-workbench")]
