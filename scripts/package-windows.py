@@ -107,6 +107,18 @@ def stage_windows_installer(dest, profile="release"):
     shutil.copy2(target / subdir / "cadio-installer.exe", Path(dest) / "cadio-installer.exe")
 
 
+def stage_installer_and_checksums(archive):
+    """Use the release manifest's exact two-space separator on every host."""
+    out = archive.parent
+    installer = out / "install.ps1"
+    shutil.copyfile(ROOT / "scripts" / installer.name, installer)
+    checksums = {path.name: sha256_file(path) for path in (archive, installer)}
+    (out / "checksums.txt").write_text(
+        "".join(f"{sha}  {name}\n" for name, sha in checksums.items()), encoding="utf-8", newline="\n"
+    )
+    return checksums[archive.name]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", required=True, type=Path)
@@ -176,23 +188,18 @@ def main():
         create_windows_zip(bundle, archive)
         bundle.rename(out / "Cadio")
 
-    installer = out / "install.ps1"
-    shutil.copyfile(ROOT / "scripts" / installer.name, installer)
-    checksums = {path.name: sha256_file(path) for path in (archive, installer)}
+    sha = stage_installer_and_checksums(archive)
     manifest = build_manifest(
         version=version,
         channel=a.channel,
         triple=triple,
         archive_name=archive.name,
-        sha256_hex=checksums[archive.name],
+        sha256_hex=sha,
         size_bytes=archive.stat().st_size,
         commit=a.commit,
     )
     feed_name = "latest.json" if a.channel == "stable" else "beta.json"
     (out / feed_name).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    (out / "checksums.txt").write_text(
-        "".join(f"{sha}  {name}\n" for name, sha in checksums.items()), encoding="utf-8", newline="\n"
-    )
     print(archive)
 
 

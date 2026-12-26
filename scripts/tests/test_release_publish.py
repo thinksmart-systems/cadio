@@ -10,7 +10,6 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("publish_release", Path(__file__).resolve().parents[1]/"publish-release.py")
 release = importlib.util.module_from_spec(SPEC)
@@ -268,41 +267,17 @@ class ReleaseTest(unittest.TestCase):
         spec.loader.exec_module(windows)
 
         version = "0.1.0-beta.42"
-        out = self.root / "windows"
-        binaries = self.root / "release"
-        binaries.mkdir()
-        for name in ("cadio.exe", "cadio-installer.exe"):
-            (binaries / name).write_bytes(b"MZ-placeholder")
-        metadata = json.dumps({
-            "target_directory": str(self.root),
-            "packages": [{"name": "cadio-app", "version": "0.1.0"}],
-        })
-        argv = ["package-windows", "--out", str(out), "--channel", "beta", "--version", version]
-        with (
-            patch.object(sys, "argv", argv),
-            patch.object(windows.platform, "system", return_value="Windows"),
-            patch.object(windows.platform, "machine", return_value="AMD64"),
-            patch.object(windows, "stage_resources"),
-            patch.object(windows.subprocess, "run"),
-            patch.object(windows.subprocess, "check_output", side_effect=[metadata, metadata, f"cadio {version}"]),
-        ):
-            windows.main()
-
-        # Merge the actual Windows files and checksum lines with the other platforms.
         folder = self.candidate(version)
-        archive = next(out.glob("*.zip"))
-        self.assertEqual((out / "install.ps1").read_bytes(), (scripts / "install.ps1").read_bytes())
-        for asset in (archive, out / "install.ps1"):
-            (folder / asset.name).write_bytes(asset.read_bytes())
-        manifest = json.loads((folder / "beta.json").read_bytes())
-        manifest["targets"].update(json.loads((out / "beta.json").read_bytes())["targets"])
-        (folder / "beta.json").write_text(json.dumps(manifest))
+        archive = next(folder.glob("*-pc-windows-msvc.zip"))
         checks = folder / "checksums.txt"
         other = [
             line for line in checks.read_text().splitlines()
             if not line.endswith((archive.name, "install.ps1"))
         ]
-        checks.write_bytes(("\n".join(other) + "\n").encode() + (out / "checksums.txt").read_bytes())
+        digest = windows.stage_installer_and_checksums(archive)
+        self.assertEqual(digest, release.digest(archive))
+        self.assertEqual((folder / "install.ps1").read_bytes(), (scripts / "install.ps1").read_bytes())
+        checks.write_bytes(("\n".join(other) + "\n").encode() + checks.read_bytes())
         release.verify(folder, version, "beta", self.server.repo)
         checks.write_bytes(checks.read_bytes().replace(b"  install.ps1", b" *install.ps1"))
         with self.assertRaisesRegex(ValueError, "invalid release checksum list"):
