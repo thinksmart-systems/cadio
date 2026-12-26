@@ -221,6 +221,89 @@ fn connected_two_edge_chain_variable_fillets_validate_and_close() {
     )
     .expect("sharp 2-edge miter variable fillet");
     validate::validate(&res_miter.body).expect("valid miter chain");
+    let body = &res_miter.body;
+    // Integrate the two normal-section losses separately. At depth y
+    // the overlap is bounded by z = R(x) - sqrt(y*(2*R(x)-y)) and its
+    // counterpart with the axes exchanged. Their intersection varies
+    // with y even though the radius at the shared vertex is 1.5.
+    let expected = 1000. - 20. * (1. - std::f64::consts::PI / 4.) * 7. / 3. + 0.323094694486;
+    let measured = mass::try_volume(body).expect("miter volume");
+    assert!(
+        (measured - expected).abs() < 2e-5,
+        "{measured} vs {expected}"
+    );
+    let strips: Vec<_> = body
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .filter_map(|f| {
+            if let Some(cadio_model::SurfaceDef::Nurbs(p)) = body.surface(f.surface) {
+                Some((f, p))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(strips.len(), 2);
+    let common = strips[0].0.loops[0]
+        .coedges
+        .iter()
+        .find(|c| {
+            strips[1].0.loops[0]
+                .coedges
+                .iter()
+                .any(|d| d.edge == c.edge)
+        })
+        .expect("the two strips share one miter");
+    let seam = body.edge(common.edge).expect("seam edge");
+    let curve = body.curve(seam.curve).expect("seam curve");
+    // The spine is ordered from the first free endpoint. The radius
+    // depends on physical distance along that spine, not on surface u.
+    let first_z = corner(&box_b, 5., 5., -5.).value() < corner(&box_b, -5., 5., 5.).value();
+    let slope = if first_z { 0.05 } else { -0.05 };
+    let residual = |p: Point3| {
+        let (x, y, z) = (5. - p.x, 5. - p.y, 5. - p.z);
+        let rx = 1.5 + slope * x;
+        let rz = 1.5 - slope * z;
+        [
+            ((z - rx).hypot(y - rx) - rx).abs(),
+            ((x - rz).hypot(y - rz) - rz).abs(),
+        ]
+    };
+    for (face, patch) in strips {
+        let surface = body.surface(face.surface).expect("ribbon surface");
+        for coedge in &face.loops[0].coedges {
+            let edge = body.edge(coedge.edge).expect("ribbon edge");
+            assert!(cadio_kernel::pcurve::agrees(
+                surface,
+                body.curve(edge.curve).expect("ribbon curve"),
+                coedge.pcurve.as_ref().expect("ribbon pcurve"),
+                edge.tolerance.linear()
+            ));
+        }
+        let fit = cadio_kernel::nurbs::TrimProjection::new(patch);
+        let (gap, _) = fit.curve(curve).expect("seam projection");
+        assert!(gap <= seam.tolerance.linear(), "miter gap {gap}");
+        for i in 1..10 {
+            for j in 1..10 {
+                let p =
+                    cadio_kernel::nurbs::evaluate(patch, f64::from(i) / 10., f64::from(j) / 10.).0;
+                let [a, b] = residual(p);
+                assert!(
+                    a.min(b) <= seam.tolerance.linear(),
+                    "off both rolls at {p:?}: {a}, {b}"
+                );
+            }
+        }
+    }
+    for i in 0..=64 {
+        let p = curve.point_at(f64::from(i) / 64.);
+        let [a, b] = residual(p);
+        assert!(
+            a.max(b) <= seam.tolerance.linear(),
+            "off common cut at {p:?}: {a}, {b}"
+        );
+    }
     let mesh_miter =
         tessellate::tessellate(&res_miter.body, res_miter.body.tolerance).expect("mesh");
     assert!(
@@ -798,5 +881,135 @@ fn opposite_blends_consume_one_support_without_reversing_its_boundary() {
             }
             assert!(blend(&body, &order, 3.01, tol).is_err());
         }
+    }
+}
+
+#[test]
+fn a_miter_preserves_the_full_roll_and_cannot_consume_the_third_edge() {
+    for width in [8., 1.] {
+        let body = box_body(14., width, 10.);
+        let y = width / 2.;
+        let joint = corner(&body, 7., y, 5.);
+        let a = edge_between(&body, joint, corner(&body, 7., y, -5.));
+        let b = edge_between(&body, joint, corner(&body, -7., y, 5.));
+        let result = fillet_edges_variable(
+            &body,
+            &[b, a],
+            RadiusLaw::Linear { start: 1., end: 1. },
+            Tolerance::default(),
+        );
+        if width == 1. {
+            assert!(result.is_err(), "no contact length remains");
+            continue;
+        }
+        let rounded = result.expect("two straight rolls").body;
+        // Two extruded corner losses overlap at the joint. Integrating
+        // the square of the removed width gives 5/3 - pi/2 at radius 1.
+        let pi = std::f64::consts::PI;
+        let expected = 14. * width * 10. - 24. * (1. - pi / 4.) + (5. / 3. - pi / 2.);
+        let volume = mass::try_volume(&rounded).expect("miter volume");
+        assert!((volume - expected).abs() < 2e-5, "{volume} vs {expected}");
+        let mesh = tessellate::tessellate(&rounded, rounded.tolerance).expect("mesh");
+        assert!(tessellate::is_closed(&mesh));
+        assert!((tessellate::mesh_volume(&mesh) - expected).abs() < 0.01);
+    }
+}
+
+#[test]
+fn sharp_pair_never_extends_a_support_or_substitutes_a_different_profile() {
+    use cadio_kernel::blend::{BlendContinuity, fillet_edges_variable_with_continuity};
+    let body = box_body(10., 4., 10.);
+    let v = corner(&body, 5., 2., 5.);
+    let edges = [
+        edge_between(&body, v, corner(&body, -5., 2., 5.)),
+        edge_between(&body, v, corner(&body, 5., 2., -5.)),
+    ];
+    for (law, continuity) in [
+        (
+            RadiusLaw::Linear { start: 1., end: 5. },
+            BlendContinuity::G1Circular,
+        ),
+        (
+            RadiusLaw::Linear { start: 1., end: 2. },
+            BlendContinuity::G2Curvature,
+        ),
+        (
+            RadiusLaw::Table(vec![(0., 1.), (0.25, 1.), (0.26, 2.), (0.27, 1.), (1., 1.)]),
+            BlendContinuity::G1Circular,
+        ),
+    ] {
+        let result = fillet_edges_variable_with_continuity(
+            &body,
+            &edges,
+            law.clone(),
+            continuity,
+            Tolerance::default(),
+        );
+        assert!(
+            result.is_err(),
+            "unexpected acceptance of {law:?} {continuity:?}"
+        );
+    }
+
+    // A bottom blind bore misses both rails but crosses the R1 end arc
+    // centered at (4, 4) on the bottom cap.
+    let tol = Tolerance::default();
+    for (offset, allowed) in [(4.7, false), (4.55, true)] {
+        let drill = extrude(
+            &Profile::circle(0.15),
+            Limit::offset(3.),
+            Limit::offset(3.),
+            tol,
+        )
+        .expect("drill")
+        .translated([offset, offset, -3.]);
+        let bored = cadio_kernel::cut(&box_body(10., 10., 10.), &drill).expect("blind bore");
+        let joint = corner(&bored, 5., 5., 5.);
+        let edges = [
+            edge_between(&bored, joint, corner(&bored, 5., 5., -5.)),
+            edge_between(&bored, joint, corner(&bored, -5., 5., 5.)),
+        ];
+        let law = RadiusLaw::Linear { start: 1., end: 1. };
+        assert_eq!(
+            fillet_edges_variable(&bored, &edges, law, tol).is_ok(),
+            allowed
+        );
+    }
+}
+
+#[test]
+fn a_miter_cannot_bridge_a_notch_in_its_support() {
+    let points = [
+        (-5., -5.),
+        (-2., -5.),
+        (-2., 4.5),
+        (0., 4.5),
+        (0., -5.),
+        (5., -5.),
+        (5., 5.),
+        (-5., 5.),
+    ]
+    .map(|(x, y)| Point2::new(x, y));
+    let mut body = extrude(
+        &Profile::polyline(&points).expect("notched profile"),
+        Limit::offset(5.),
+        Limit::offset(5.),
+        Tolerance::default(),
+    )
+    .expect("notched solid");
+    body.sweep = None;
+    let v = corner(&body, 5., 5., 5.);
+    let edges = [
+        edge_between(&body, v, corner(&body, -5., 5., 5.)),
+        edge_between(&body, v, corner(&body, 5., -5., 5.)),
+    ];
+    for (r, valid) in [(0.25, true), (1., false)] {
+        let result = fillet_edges_variable(
+            &body,
+            &edges,
+            RadiusLaw::Linear { start: r, end: r },
+            Tolerance::default(),
+        );
+        assert_eq!(result.is_ok(), valid, "radius {r}");
     }
 }
