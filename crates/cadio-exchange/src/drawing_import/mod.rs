@@ -431,4 +431,38 @@ mod tests {
         assert_eq!(texts, vec!["DRILL", "REAM H7", "BORE Ø12", "TAP"]);
         assert!(imported.texts.iter().all(|t| t.visible));
     }
+
+    #[test]
+    fn svg_style_blocks_and_filter_attributes_are_explicitly_reported_unmapped() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <style>.hidden { display: none; }</style>
+  <defs>
+    <style>.muted { visibility: hidden; }</style>
+    <filter id="f1"><feGaussianBlur stdDeviation="2"/></filter>
+  </defs>
+  <g id="OUTLINE">
+    <line x1="0" y1="0" x2="50" y2="0" filter="none"/>
+    <rect x="0" y="0" width="20" height="20" filter="url(#f1)"/>
+    <circle cx="20" cy="20" r="5" style="filter: blur(2px)"/>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("valid SVG with style blocks and filter attributes");
+        let imported = sheet.imported.as_ref().expect("imported content");
+        assert_eq!(imported.entities.len(), 1);
+        assert_eq!(report.preserved_counts.get("line").copied(), Some(1));
+        assert!(!report.preserved_counts.contains_key("rect"));
+        assert!(!report.preserved_counts.contains_key("circle"));
+
+        let kinds: Vec<&str> = report
+            .unmapped_entities
+            .iter()
+            .map(|u| u.entity_type.as_str())
+            .collect();
+        assert_eq!(kinds, vec!["<style>", "<style>", "<rect>", "<circle>"]);
+        assert!(report.unmapped_entities[2].reason.contains("filter"));
+        assert!(report.unmapped_entities[3].reason.contains("filter"));
+    }
 }

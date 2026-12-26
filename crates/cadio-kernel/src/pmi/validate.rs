@@ -592,7 +592,19 @@ fn measure_frame_deviation(
                     ),
                 )
             })?;
-            Ok(radial_span(&samples, origin, axis))
+            super::runout::measure_runout(
+                &frame.id,
+                frame.characteristic.ascii_tag(),
+                body,
+                face,
+                surface,
+                &samples,
+                origin,
+                axis,
+                true,
+                frame.tolerance_mm,
+                mm_per_unit,
+            )
         }
         SemanticGdtKind::Parallelism => {
             let primary = *datums.first().ok_or_else(|| {
@@ -678,6 +690,7 @@ fn measure_frame_deviation(
             };
             super::runout::measure_runout(
                 &frame.id,
+                frame.characteristic.ascii_tag(),
                 body,
                 face,
                 surface,

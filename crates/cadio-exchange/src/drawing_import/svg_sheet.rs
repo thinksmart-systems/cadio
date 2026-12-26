@@ -195,6 +195,7 @@ pub fn import_svg_drawing_str(
         transform: Affine2D::identity(),
     }];
     let mut skip_unmapped_depth = 0usize;
+    let mut skip_is_defs = false;
 
     let mut viewport = SvgViewport::default_a4(MM_PER_PX);
 
@@ -230,6 +231,16 @@ pub fn import_svg_drawing_str(
             } => {
                 let local = local_tag_name(&name);
                 if skip_unmapped_depth > 0 {
+                    if skip_is_defs && local == "style" {
+                        report.record_unmapped(
+                            "<style>",
+                            group_stack
+                                .last()
+                                .map_or_else(|| "0".to_owned(), |g| g.layer.clone()),
+                            format!("line:{line}"),
+                            "SVG <style> stylesheet rules are unsupported on 2D engineering import; selector/class visibility and styling are not applied",
+                        );
+                    }
                     if !self_closing {
                         skip_unmapped_depth += 1;
                         tag_stack.push(local.to_owned());
@@ -945,11 +956,26 @@ pub fn import_svg_drawing_str(
                             }
                         }
                     }
-                    "defs" | "style" | "symbol" | "clipPath" | "mask" | "marker" | "pattern" => {
+                    "style" => {
+                        report.record_unmapped(
+                            "<style>",
+                            cur_ctx.layer.clone(),
+                            format!("line:{line}"),
+                            "SVG <style> stylesheet rules are unsupported on 2D engineering import; selector/class visibility and styling are not applied",
+                        );
+                        if !self_closing {
+                            skip_unmapped_depth = 1;
+                            skip_is_defs = false;
+                            tag_stack.push(local.to_owned());
+                        }
+                        continue;
+                    }
+                    "defs" | "symbol" | "clipPath" | "mask" | "marker" | "pattern" => {
                         // Non-rendered SVG definition container: skip its entire subtree so
                         // uninstantiated primitives do not leak onto the imported sheet.
                         if !self_closing {
                             skip_unmapped_depth = 1;
+                            skip_is_defs = local == "defs";
                             tag_stack.push(local.to_owned());
                         }
                         continue;
@@ -1046,6 +1072,9 @@ pub fn import_svg_drawing_str(
                 }
                 if skip_unmapped_depth > 0 {
                     skip_unmapped_depth -= 1;
+                    if skip_unmapped_depth == 0 {
+                        skip_is_defs = false;
+                    }
                     continue;
                 }
                 if local == "g" || local == "metadata" {

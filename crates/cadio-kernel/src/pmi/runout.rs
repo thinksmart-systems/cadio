@@ -51,8 +51,9 @@ impl AngularDomain {
     }
 }
 
-/// Measure exact circular (`total == false`) or total (`total == true`) radial runout of `face`
-/// relative to datum axis `(datum_origin, datum_dir)` (assumed unit length).
+/// Measure exact circular (`total == false`) or total (`total == true`) radial deviation of `face`
+/// relative to reference axis `(datum_origin, datum_dir)` (assumed unit length) — used for both
+/// `Runout` (datum axis) and `Cylindricity` (the feature's own axis with `total == true`).
 ///
 /// Analytic axis-aligned cylinders and cones are solved in closed form / to machine precision.
 /// Non-analytic revolved or obliquely-trimmed faces sample generator knots and knot midpoints
@@ -61,6 +62,7 @@ impl AngularDomain {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn measure_runout(
     frame_id: &str,
+    characteristic_tag: &str,
     body: &Body,
     face: &Face,
     surface: &SurfaceDef,
@@ -74,6 +76,7 @@ pub(super) fn measure_runout(
     if let Some((c_orig, c_dir, radius)) = unwrap_cylinder(surface) {
         return measure_cylinder_runout(
             frame_id,
+            characteristic_tag,
             body,
             face,
             samples,
@@ -92,6 +95,7 @@ pub(super) fn measure_runout(
     {
         return measure_cone_runout(
             frame_id,
+            characteristic_tag,
             body,
             face,
             samples,
@@ -108,6 +112,7 @@ pub(super) fn measure_runout(
 
     measure_general_revolved_runout(
         frame_id,
+        characteristic_tag,
         body,
         face,
         surface,
@@ -389,6 +394,7 @@ where
 #[allow(clippy::too_many_arguments)]
 fn measure_cylinder_runout(
     frame_id: &str,
+    characteristic_tag: &str,
     body: &Body,
     face: &Face,
     samples: &[Point3],
@@ -414,6 +420,7 @@ fn measure_cylinder_runout(
             measure_trimmed_boundary_runout(body, face, samples, datum_origin, datum_dir, total);
         return certify_sampled_runout(
             frame_id,
+            characteristic_tag,
             face,
             sampled,
             None,
@@ -569,6 +576,7 @@ fn measure_cylinder_runout(
 #[allow(clippy::too_many_arguments)]
 fn measure_cone_runout(
     frame_id: &str,
+    characteristic_tag: &str,
     body: &Body,
     face: &Face,
     samples: &[Point3],
@@ -592,6 +600,7 @@ fn measure_cone_runout(
             measure_trimmed_boundary_runout(body, face, samples, datum_origin, datum_dir, total);
         return certify_sampled_runout(
             frame_id,
+            characteristic_tag,
             face,
             sampled,
             None,
@@ -710,6 +719,7 @@ fn measure_cone_runout(
 #[allow(clippy::too_many_arguments)]
 fn measure_general_revolved_runout(
     frame_id: &str,
+    characteristic_tag: &str,
     body: &Body,
     face: &Face,
     surface: &SurfaceDef,
@@ -728,6 +738,7 @@ fn measure_general_revolved_runout(
     ) {
         return certify_sampled_runout(
             frame_id,
+            characteristic_tag,
             face,
             base_span,
             None,
@@ -812,6 +823,7 @@ fn measure_general_revolved_runout(
     };
     certify_sampled_runout(
         frame_id,
+        characteristic_tag,
         face,
         sampled,
         certified_upper,
@@ -821,8 +833,10 @@ fn measure_general_revolved_runout(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn certify_sampled_runout(
     frame_id: &str,
+    characteristic_tag: &str,
     face: &Face,
     sampled: f64,
     certified_upper: Option<f64>,
@@ -849,7 +863,7 @@ fn certify_sampled_runout(
     Err((
         PmiViolationKind::UnsupportedEvaluation,
         format!(
-            "frame `{frame_id}` (RUNOUT) on {surface_desc} face `{}` sampled {:.6} mm within \
+            "frame `{frame_id}` ({characteristic_tag}) on {surface_desc} face `{}` sampled {:.6} mm within \
              tol {:.6} mm, but {detail}; refusing to certify from fixed samples",
             face.id,
             sampled * mm_per_unit,

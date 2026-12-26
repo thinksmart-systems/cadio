@@ -571,13 +571,13 @@ pub(super) fn svg_text_scale_and_rotation(total: Affine2D) -> (f64, f64) {
 }
 
 /// Return `Some((property, value))` when an SVG element carries an active (non-`"none"`)
-/// `clip-path` or `mask` via inline CSS `style` or presentation attribute. Inline CSS `style`
-/// takes precedence over the corresponding presentation attribute.
+/// `clip-path`, `mask`, or `filter` via inline CSS `style` or presentation attribute. Inline CSS
+/// `style` takes precedence over the corresponding presentation attribute.
 pub(super) fn svg_unmapped_clip_or_mask(
     attrs: &std::collections::BTreeMap<String, String>,
 ) -> Option<(&'static str, String)> {
     let style = attrs.get("style").map(String::as_str);
-    for prop in ["clip-path", "mask"] {
+    for prop in ["clip-path", "mask", "filter"] {
         let effective = style
             .and_then(|s| inline_css_prop(s, prop))
             .or_else(|| attrs.get(prop).map(String::as_str))

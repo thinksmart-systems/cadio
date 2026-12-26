@@ -1253,29 +1253,47 @@ fn revolved_nurbs_narrow_shoulder_never_falsely_certifies_runout() {
         anchor: PmiAnchor::face("datum", datum_face),
         datum_kind: DatumGeometryKind::Axis,
     }];
-    let frames = vec![SemanticFeatureControlFrame {
-        id: "rev_tot_runout".to_owned(),
-        standard: PmiStandard::Iso1101,
-        characteristic: SemanticGdtKind::Runout { total: true },
-        diameter_zone: false,
-        tolerance_mm: 0.10,
-        material_condition: MaterialCondition::Rfs,
-        datum_frame: vec![DatumRefEntry::new('A')],
-        target: PmiAnchor::face("shaft", target_face),
-    }];
+    let frames = vec![
+        SemanticFeatureControlFrame {
+            id: "rev_tot_runout".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Runout { total: true },
+            diameter_zone: false,
+            tolerance_mm: 0.10,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("shaft", target_face),
+        },
+        SemanticFeatureControlFrame {
+            id: "rev_cylindricity".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Cylindricity,
+            diameter_zone: false,
+            tolerance_mm: 0.10,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: Vec::new(),
+            target: PmiAnchor::face("shaft", target_face),
+        },
+    ];
 
     let rep = validate_pmi(
         &[("datum", &datum_cyl), ("shaft", &shaft)],
         &datums,
         &frames,
     );
-    assert!(!rep.valid, "1 mm shoulder must fail 0.1 mm total runout");
-    assert_eq!(rep.frames[0].status, PmiFrameStatus::OutOfTolerance);
     assert!(
-        (rep.frames[0].measured_deviation_mm.unwrap() - 1.0).abs() < 1e-6,
-        "expected 1.0 mm shoulder runout, got {:?}",
-        rep.frames[0].measured_deviation_mm
+        !rep.valid,
+        "1 mm shoulder must fail 0.1 mm total runout and cylindricity"
     );
+    for idx in [0, 1] {
+        assert_eq!(rep.frames[idx].status, PmiFrameStatus::OutOfTolerance);
+        assert!(
+            (rep.frames[idx].measured_deviation_mm.unwrap() - 1.0).abs() < 1e-6,
+            "frame {} expected 1.0 mm shoulder deviation, got {:?}",
+            rep.frames[idx].frame_id,
+            rep.frames[idx].measured_deviation_mm
+        );
+    }
 
     // Rational degree-2 shoulder whose sampled peak is small (<= 0.50 mm) while its active
     // control-polygon radial upper bound is 1.0 mm (> 0.50 mm): MUST report `Unsupported`,
@@ -1338,6 +1356,26 @@ fn revolved_nurbs_narrow_shoulder_never_falsely_certifies_runout() {
             datum_frame: vec![DatumRefEntry::new('A')],
             target: PmiAnchor::face("rat", rat_face),
         },
+        SemanticFeatureControlFrame {
+            id: "rat_cyl_unsup".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Cylindricity,
+            diameter_zone: false,
+            tolerance_mm: 0.50,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: Vec::new(),
+            target: PmiAnchor::face("rat", rat_face),
+        },
+        SemanticFeatureControlFrame {
+            id: "rat_cyl_valid".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Cylindricity,
+            diameter_zone: false,
+            tolerance_mm: 1.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: Vec::new(),
+            target: PmiAnchor::face("rat", rat_face),
+        },
     ];
     let rat_rep = validate_pmi(
         &[("datum", &datum_cyl), ("rat", &rational_shaft)],
@@ -1352,4 +1390,12 @@ fn revolved_nurbs_narrow_shoulder_never_falsely_certifies_runout() {
             .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
     );
     assert_eq!(rat_rep.frames[1].status, PmiFrameStatus::Valid);
+    assert_eq!(rat_rep.frames[2].status, PmiFrameStatus::Unsupported);
+    assert!(
+        rat_rep.frames[2]
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
+    );
+    assert_eq!(rat_rep.frames[3].status, PmiFrameStatus::Valid);
 }
