@@ -45,6 +45,7 @@ mod literals;
 mod lowering;
 mod methods;
 mod part_methods;
+mod pmi_methods;
 mod primitive_methods;
 mod selector_methods;
 mod sheet_metal_methods;
@@ -75,6 +76,7 @@ use assembly_methods::{
 };
 use helpers::{UserStructDef, eval_comparison, expect_into_deg, parse_material_path};
 use lowering::{build_evaluated_design, locked_placement_meta};
+use pmi_methods::TrackedFcf;
 use selector_methods::{TrackedEdgeQuery, TrackedFaceQuery};
 use sheet_metal_methods::TrackedSheetMetal;
 use tracked::{
@@ -688,6 +690,7 @@ struct TrackedOutlineProfile {
 enum Value {
     Unit,
     Bool(bool),
+    Char(char),
     Int {
         value: i64,
         span_line: usize,
@@ -760,6 +763,11 @@ enum Value {
     RotaryConvention(cadio_model::RotaryConvention),
     CamSetup(Box<crate::CamSetup>),
     Axis3D(cadio_model::Axis3D),
+    PmiStandard(cadio_model::PmiStandard),
+    DatumGeometryKind(cadio_model::DatumGeometryKind),
+    MaterialCondition(cadio_model::MaterialCondition),
+    PmiDatum(Box<crate::Datum>),
+    PmiFcf(Box<TrackedFcf>),
     Command(TrackedCommand),
     Rule(Rule),
     Process(Process),

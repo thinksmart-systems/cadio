@@ -127,13 +127,15 @@ pub fn svg_resolved_sheet_with_welds(
                 fmt_num(label[0]),
                 fmt_num(label[1])
             ));
-            callout.push(format!(
-                "<text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"{}\" font-weight=\"bold\" fill=\"#333333\" stroke=\"none\">{}</text>",
-                fmt_num(label[0] + 1.5),
-                fmt_num(label[1] - 1.0),
-                fmt_num(text_h),
-                escape_xml(&item.label)
-            ));
+            if !item.label.trim().is_empty() {
+                callout.push(format!(
+                    "<text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"{}\" font-weight=\"bold\" fill=\"#333333\" stroke=\"none\">{}</text>",
+                    fmt_num(label[0] + 1.5),
+                    fmt_num(label[1] - 1.0),
+                    fmt_num(text_h),
+                    escape_xml(&item.label)
+                ));
+            }
         }
         let label_at = flip([view.bounds_mm.0[0], view.bounds_mm.0[1] - text_h * 2.0]);
         callout.push(format!(
@@ -225,8 +227,7 @@ fn render_resolved_annotation_svg(
     gdt: &mut Vec<String>,
     balloons: &mut Vec<String>,
 ) {
-    let label =
-        cadio_kernel::hlr::annotation_label(&annotation.geometry, annotation.tolerance, true);
+    let label = cadio_kernel::hlr::resolved_annotation_label(annotation, true);
     match &annotation.geometry {
         AnnotationGeometry::Linear {
             start_mm,
@@ -363,18 +364,43 @@ fn render_resolved_annotation_svg(
         } => {
             let a = flip(*anchor_mm);
             let k = flip(*knee_mm);
+            let has_stem = (knee_mm[0] - anchor_mm[0]).hypot(knee_mm[1] - anchor_mm[1]) > 1e-9;
+            if has_stem {
+                dimensions.push(format!(
+                    "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"/>",
+                    fmt_num(a[0]),
+                    fmt_num(a[1]),
+                    fmt_num(k[0]),
+                    fmt_num(k[1])
+                ));
+            }
+            let note_h = annotation
+                .text_height_mm
+                .filter(|h| h.is_finite() && *h > 0.0)
+                .map(&radius)
+                .unwrap_or(text_h);
+            let (tx, ty) = if has_stem {
+                (k[0] + 1.0, k[1] - 1.0)
+            } else {
+                (k[0], k[1])
+            };
+            let rot_attr = annotation
+                .text_rotation_deg
+                .filter(|r| r.is_finite() && r.abs() > 1e-6)
+                .map(|r| {
+                    format!(
+                        " transform=\"rotate({} {} {})\"",
+                        fmt_num(-r),
+                        fmt_num(tx),
+                        fmt_num(ty)
+                    )
+                })
+                .unwrap_or_default();
             dimensions.push(format!(
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"/>",
-                fmt_num(a[0]),
-                fmt_num(a[1]),
-                fmt_num(k[0]),
-                fmt_num(k[1])
-            ));
-            dimensions.push(format!(
-                "<text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"{}\" fill=\"#1E3A8A\" stroke=\"none\">{}</text>",
-                fmt_num(k[0] + 1.0),
-                fmt_num(k[1] - 1.0),
-                fmt_num(text_h),
+                "<text x=\"{}\" y=\"{}\"{rot_attr} font-family=\"sans-serif\" font-size=\"{}\" fill=\"#1E3A8A\" stroke=\"none\">{}</text>",
+                fmt_num(tx),
+                fmt_num(ty),
+                fmt_num(note_h),
                 escape_xml(text)
             ));
         }

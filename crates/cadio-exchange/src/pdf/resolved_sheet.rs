@@ -122,14 +122,16 @@ pub fn pdf_resolved_sheet_bytes_with_welds(
                 fmt_pt(label[0]),
                 fmt_pt(label[1])
             );
-            let _ = writeln!(
-                ops.labels,
-                "BT /F2 {} Tf {} {} Td ({}) Tj ET",
-                fmt_pt(text_h),
-                fmt_pt(label[0] + text_h * 0.4),
-                fmt_pt(label[1] - text_h * 0.4),
-                encode_pdf_winansi(&item.label)
-            );
+            if !item.label.trim().is_empty() {
+                let _ = writeln!(
+                    ops.labels,
+                    "BT /F2 {} Tf {} {} Td ({}) Tj ET",
+                    fmt_pt(text_h),
+                    fmt_pt(label[0] + text_h * 0.4),
+                    fmt_pt(label[1] - text_h * 0.4),
+                    encode_pdf_winansi(&item.label)
+                );
+            }
         }
         let label_at = map([
             view.bounds_mm.0[0],
@@ -208,8 +210,7 @@ fn emit_pdf_resolved_annotation(
 ) {
     let map = |p: [f64; 2]| [p[0] * scale, p[1] * scale];
     // The label a renderer states is the measured value with its tolerance, never a second guess.
-    let label =
-        cadio_kernel::hlr::annotation_label(&annotation.geometry, annotation.tolerance, true);
+    let label = cadio_kernel::hlr::resolved_annotation_label(annotation, true);
     match &annotation.geometry {
         AnnotationGeometry::Linear {
             start_mm,
@@ -334,20 +335,48 @@ fn emit_pdf_resolved_annotation(
         } => {
             let a = map(*anchor_mm);
             let k = map(*knee_mm);
-            let _ = writeln!(
-                ops.dimensions,
-                "{} {} m {} {} l S",
-                fmt_pt(a[0]),
-                fmt_pt(a[1]),
-                fmt_pt(k[0]),
-                fmt_pt(k[1])
-            );
-            emit_resolved_label_pdf(
-                &mut ops.labels,
-                [k[0] + text_h * 0.5, k[1] + text_h * 0.4],
-                text_h,
-                text,
-            );
+            let has_stem = (knee_mm[0] - anchor_mm[0]).hypot(knee_mm[1] - anchor_mm[1]) > 1e-9;
+            if has_stem {
+                let _ = writeln!(
+                    ops.dimensions,
+                    "{} {} m {} {} l S",
+                    fmt_pt(a[0]),
+                    fmt_pt(a[1]),
+                    fmt_pt(k[0]),
+                    fmt_pt(k[1])
+                );
+            }
+            let note_h = annotation
+                .text_height_mm
+                .filter(|h| h.is_finite() && *h > 0.0)
+                .map(|h| h * scale)
+                .unwrap_or(text_h);
+            let pos = if has_stem {
+                [k[0] + note_h * 0.5, k[1] + note_h * 0.4]
+            } else {
+                k
+            };
+            if let Some(rot_deg) = annotation
+                .text_rotation_deg
+                .filter(|r| r.is_finite() && r.abs() > 1e-6)
+                && !text.trim().is_empty()
+            {
+                let (sin_r, cos_r) = rot_deg.to_radians().sin_cos();
+                let _ = writeln!(
+                    ops.labels,
+                    "BT /F1 {} Tf {} {} {} {} {} {} Tm ({}) Tj ET",
+                    fmt_pt(note_h),
+                    fmt_pt(cos_r),
+                    fmt_pt(sin_r),
+                    fmt_pt(-sin_r),
+                    fmt_pt(cos_r),
+                    fmt_pt(pos[0]),
+                    fmt_pt(pos[1]),
+                    encode_pdf_winansi(text)
+                );
+            } else {
+                emit_resolved_label_pdf(&mut ops.labels, pos, note_h, text);
+            }
         }
         AnnotationGeometry::BomBalloon {
             anchor_mm,

@@ -1115,6 +1115,10 @@ fn tile_glyph(id: &str, params: &Value) -> CadioIcon {
         ("doc.cut_hole", _) => CadioIcon::CutHole,
         ("doc.union_rod", _) => CadioIcon::UnionRod,
         ("doc.fit", _) => CadioIcon::FitTolerance,
+        (cadio_model::commands::ADD_DATUM_FEATURE, _)
+        | (cadio_model::commands::ADD_FCF, _)
+        | (cadio_model::commands::OBSERVE_PMI_VALIDATE, _) => CadioIcon::FitTolerance,
+        (cadio_model::commands::IMPORT_DRAWING, _) => CadioIcon::Drawing,
         ("doc.boolean", _) | (cadio_model::commands::PARTITION, _) => CadioIcon::BooleanCombine,
         ("doc.combine_union", _) => CadioIcon::BooleanUnion,
         ("doc.combine_removal", _) => CadioIcon::BooleanSubtract,

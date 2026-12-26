@@ -433,6 +433,7 @@ fn wave25_import_subassembly_cadio_step_policy_and_scoped_allowlist() {
         "doc.export_stl",
         "doc.export_svg",
         "doc.import_assembly",
+        "doc.import_drawing",
         "doc.import_dxf",
         "doc.import_step",
         "doc.import_subassembly",

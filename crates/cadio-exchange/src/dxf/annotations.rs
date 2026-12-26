@@ -124,6 +124,7 @@ fn sheet_text(at: [f64; 2], height: f64, text: &str, layer: &str, scale: f64) ->
         layer: layer.to_owned(),
         position: [at[0] * scale, at[1] * scale],
         height: height * scale,
+        rotation_deg: 0.0,
         text: text.to_owned(),
     }
 }
@@ -180,16 +181,18 @@ pub fn dxf_resolved_sheet_text(sheet: &ResolvedSheet) -> Result<String, DxfSheet
                 LAYER_CALLOUT,
                 scale,
             ));
-            entities.push(sheet_text(
-                [
-                    callout.label_anchor[0],
-                    callout.label_anchor[1] + text_h * 0.4,
-                ],
-                text_h,
-                &callout.label,
-                LAYER_CALLOUT,
-                scale,
-            ));
+            if !callout.label.trim().is_empty() {
+                entities.push(sheet_text(
+                    [
+                        callout.label_anchor[0],
+                        callout.label_anchor[1] + text_h * 0.4,
+                    ],
+                    text_h,
+                    &callout.label,
+                    LAYER_CALLOUT,
+                    scale,
+                ));
+            }
         }
         entities.push(sheet_text(
             [view.bounds_mm.0[0], view.bounds_mm.0[1] - text_h * 2.2],
@@ -349,14 +352,30 @@ fn emit_dxf_resolved_annotation(
             knee_mm,
             text,
         } => {
-            entities.push(sheet_line(*anchor_mm, *knee_mm, layer, scale));
-            entities.push(sheet_text(
-                [knee_mm[0] + text_h * 0.4, knee_mm[1] + text_h * 0.4],
-                text_h,
-                text,
-                LAYER_DIMENSIONS,
-                scale,
-            ));
+            let has_stem = (knee_mm[0] - anchor_mm[0]).hypot(knee_mm[1] - anchor_mm[1]) > 1e-9;
+            if has_stem {
+                entities.push(sheet_line(*anchor_mm, *knee_mm, layer, scale));
+            }
+            let note_h = annotation
+                .text_height_mm
+                .filter(|h| h.is_finite() && *h > 0.0)
+                .unwrap_or(text_h);
+            let rot_deg = annotation
+                .text_rotation_deg
+                .filter(|r| r.is_finite())
+                .unwrap_or(0.0);
+            let pos = if has_stem {
+                [knee_mm[0] + note_h * 0.4, knee_mm[1] + note_h * 0.4]
+            } else {
+                *knee_mm
+            };
+            entities.push(DxfEntity::Text {
+                layer: LAYER_DIMENSIONS.to_owned(),
+                position: [pos[0] * scale, pos[1] * scale],
+                height: note_h * scale,
+                rotation_deg: rot_deg,
+                text: text.clone(),
+            });
         }
         AnnotationGeometry::BomBalloon {
             anchor_mm,
@@ -377,8 +396,7 @@ fn emit_dxf_resolved_annotation(
     }
 
     if let Some(at) = label_at {
-        let label =
-            cadio_kernel::hlr::annotation_label(&annotation.geometry, annotation.tolerance, false);
+        let label = cadio_kernel::hlr::resolved_annotation_label(annotation, false);
         if !label.trim().is_empty() {
             entities.push(sheet_text(at, text_h, &label, LAYER_DIMENSIONS, scale));
         }
@@ -475,6 +493,7 @@ pub(super) fn emit_dxf_toleranced_dim(
                         0.5 * (p1[1] + p2[1]) + ny * sign * text_h * 0.8,
                     ],
                     height: text_h,
+                    rotation_deg: 0.0,
                     text: label,
                 });
             }
@@ -513,6 +532,7 @@ pub(super) fn emit_dxf_toleranced_dim(
                     layer: LAYER_DIMENSIONS.to_owned(),
                     position: [knee[0].min(shelf[0]) + text_h * 0.2, knee[1] + text_h * 0.3],
                     height: text_h,
+                    rotation_deg: 0.0,
                     text: label,
                 });
             }
@@ -657,6 +677,7 @@ pub(super) fn emit_dxf_fcf(
         layer: LAYER_GDT.to_owned(),
         position: [cur_x + text_h * 0.25, by + (box_h - text_h) * 0.5],
         height: text_h,
+        rotation_deg: 0.0,
         text: zone_text,
     });
     cur_x += zone_w;
@@ -671,6 +692,7 @@ pub(super) fn emit_dxf_fcf(
             layer: LAYER_GDT.to_owned(),
             position: [cur_x + datum_w * 0.32, by + (box_h - text_h) * 0.5],
             height: text_h,
+            rotation_deg: 0.0,
             text: dxf_ascii_sanitize(datum),
         });
         cur_x += datum_w;
@@ -704,6 +726,7 @@ pub(super) fn emit_dxf_datum(
         layer: LAYER_GDT.to_owned(),
         position: [cx - text_h * 0.3, cy - text_h * 0.45],
         height: text_h,
+        rotation_deg: 0.0,
         text: dxf_ascii_sanitize(&datum.label),
     });
 }

@@ -570,6 +570,7 @@ fn parse_entities_section(
                     layer,
                     position: [x1, y1],
                     height: h,
+                    rotation_deg: start_angle.unwrap_or(0.0),
                     text: text_val.unwrap_or_default(),
                 });
             }

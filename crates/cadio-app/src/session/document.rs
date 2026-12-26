@@ -33,6 +33,7 @@ impl Default for Document {
             weld_butt_ends: std::collections::BTreeMap::new(),
             sheet_metals: std::collections::BTreeMap::new(),
             sketches_3d: std::collections::BTreeMap::new(),
+            pmi: cadio_model::PmiModel::default(),
             cam_toolpaths: std::collections::BTreeMap::new(),
             cam_toolpath_sources: std::collections::BTreeMap::new(),
         }
@@ -277,6 +278,7 @@ impl Session {
             weld_butt_ends: evaluated.weld_butt_ends,
             sheet_metals: evaluated.sheet_metals,
             sketches_3d: evaluated.sketches_3d,
+            pmi: evaluated.pmi,
             cam_toolpaths: evaluated.cam_toolpaths,
             cam_toolpath_sources: evaluated.cam_toolpath_sources,
         };

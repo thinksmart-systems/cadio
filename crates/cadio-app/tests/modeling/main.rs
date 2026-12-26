@@ -12,6 +12,7 @@ mod coupled_assembly_mates;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod curved_boolean;
 mod custom_features;
+mod drawing_import;
 mod drawing_polish;
 mod example_delivery;
 mod four_edge;
@@ -20,6 +21,8 @@ mod import_assembly;
 mod interop_and_drawing;
 mod linked_step_placements;
 mod mass_properties;
+mod mbd_pmi;
+mod mbd_pmi_step;
 mod modal_cae;
 mod mold_castings;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]

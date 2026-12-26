@@ -329,6 +329,21 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
             return p.validate();
         }
+        ADD_DATUM_FEATURE => {
+            let d: AddDatumFeatureParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return d.validate();
+        }
+        ADD_FCF => {
+            let f: AddFcfParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return f.validate();
+        }
+        IMPORT_DRAWING => {
+            let imp: ImportDrawingParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return imp.validate();
+        }
         GENERATE_TOOLPATH => {
             let tp: GenerateToolpathParams =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;

@@ -29,8 +29,21 @@ pub(super) fn run(
     let path = resolve_export_path(ctx, params.path, "step")?;
     let write_part = |id: &str| {
         let (id, body) = export_body(ctx, Some(id))?;
-        cadio_exchange::write_step(Path::new(&path), &body, ctx.session.unit())
+        let pmi = ctx.session.pmi_model_for_body(&id);
+        if pmi.is_empty() {
+            cadio_exchange::write_step(Path::new(&path), &body, ctx.session.unit())
+                .map_err(|e| CommandError::Refused(e.to_string()))?;
+        } else {
+            cadio_exchange::write_step_with_semantic_pmi_for_body(
+                Path::new(&path),
+                &body,
+                &id,
+                ctx.session.unit(),
+                cadio_model::Unit::Millimetre,
+                &pmi,
+            )
             .map_err(|e| CommandError::Refused(e.to_string()))?;
+        }
         Ok(ExportStepResult::Part {
             path: path.clone(),
             id,
@@ -55,6 +68,13 @@ pub(super) fn run(
             .any(|f| f.occurrence().is_some() || is_assembly_definition(f))
     {
         return write_part(&part.definition);
+    }
+    if !ctx.session.pmi_model().is_empty() {
+        return Err(CommandError::Refused(
+            "assembly STEP export does not yet preserve semantic MBD/PMI annotations; pass `id` \
+             to export a single annotated part with STEP AP242 PMI"
+                .to_owned(),
+        ));
     }
     let parts: Vec<_> = model
         .parts

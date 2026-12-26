@@ -13,6 +13,7 @@ pub mod custom_feature;
 pub mod diff;
 pub mod document;
 pub mod drawing;
+pub mod drawing_import;
 pub mod drawing_polish;
 pub mod expression;
 pub mod geometry;
@@ -25,6 +26,7 @@ pub mod occurrence;
 pub mod orientation;
 pub mod pcurve;
 pub mod plane;
+pub mod pmi;
 pub mod routing;
 pub mod selector;
 pub mod sheet_metal;
@@ -63,6 +65,11 @@ pub use drawing::{
     DrawingViewSpec, FeatureId, LinetypeSemantic, Placement, SheetSize, StandardView,
     ToleranceSpec,
 };
+pub use drawing_import::{
+    DrawingImportError, DrawingImportReport, ImportedCallout, ImportedCurve2D, ImportedDimension,
+    ImportedDrawingContent, ImportedDrawingEntity, ImportedDrawingFormat, ImportedLayer,
+    ImportedTextNote, ImportedTitleBlock, UnmappedDrawingEntity,
+};
 pub use expression::{
     ExpressionError, apply_binding, evaluate_expression, evaluate_parameters, is_valid_identifier,
     parse_binding_target, referenced_identifiers,
@@ -87,6 +94,10 @@ pub use occurrence::{
 };
 pub use pcurve::{NurbsCurve2, PCurve};
 pub use plane::Plane;
+pub use pmi::{
+    DatumFeature, DatumGeometryKind, DatumRefEntry, MaterialCondition, PmiAnchor, PmiError,
+    PmiModel, PmiStandard, SemanticFeatureControlFrame, SemanticGdtKind, format_pmi_number,
+};
 pub use routing::{
     BendViolationEntry, FittingBomRow, FittingSpec, HarnessBomRow, HarnessSpec, PipeSpec,
     PipeSpoolBomRow, RoutingBomReport, RoutingClashEntry, WireCutListRow, WireSpec,
