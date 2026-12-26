@@ -554,7 +554,7 @@ def run_single_pi_trial(
     timeout_sec: int,
     thinking: str,
     model_arg: str | None,
-    baseline_step_cache: dict[str, Path],
+    baseline_step_cache: dict[str, bytes],
 ) -> dict[str, Any]:
     """Execute one isolated `pi` trial for `product` on `task`."""
     t0 = time.monotonic()
@@ -578,15 +578,11 @@ def run_single_pi_trial(
             if fixture_rel:
                 src = repo_root / fixture_rel
                 if fixture_rel.endswith(".cadio"):
-                    cached = baseline_step_cache.get(fixture_rel)
-                    if cached and cached.exists():
-                        shutil.copy2(cached, work_dir / "input.step")
-                        input_note = (
-                            "The existing design geometry has been exported to `./input.step`. "
-                            "Load it with `--in ./input.step` in `solidcraft-cli run` (and inspect with `solidcraft-cli eval ./input.step`)."
-                        )
-                    else:
-                        input_note = "Baseline STEP export failed; report refusal if unable to load."
+                    (work_dir / "input.step").write_bytes(baseline_step_cache[fixture_rel])
+                    input_note = (
+                        "The existing design geometry has been exported to `./input.step`. "
+                        "Load it with `--in ./input.step` in `solidcraft-cli run` (and inspect with `solidcraft-cli eval ./input.step`)."
+                    )
                 else:
                     shutil.copy2(src, work_dir / "input.step")
                     input_note = "The input STEP file is at `./input.step`. Load it with `--in ./input.step` in `solidcraft-cli run`."
@@ -891,7 +887,14 @@ def main() -> int:
     repo_root = Path(args.repo_root).resolve()
     cadio_bin = str((repo_root / args.cadio_bin).resolve()) if not Path(args.cadio_bin).is_absolute() else args.cadio_bin
     occt_bin = Path(args.occt_bin).resolve() if args.occt_bin else None
-    manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+    manifest = scorer.load_manifest(Path(args.manifest))
+    scoring = {
+        "version": SCORING_VERSION,
+        "manifest": scorer.manifest_sha256(Path(args.manifest)),
+        "occt": str(occt_bin) if occt_bin else None,
+        "model": args.model, "thinking": args.thinking, "timeout": args.timeout_sec,
+        "trials": args.trials, "products": args.products, "split": args.split, "tasks": args.task_ids,
+    }
     tasks = manifest["tasks"]
     if args.split != "all":
         tasks = [t for t in tasks if t["split"] == args.split]
@@ -911,24 +914,11 @@ def main() -> int:
             if not line.strip():
                 continue
             r = json.loads(line)
-            if r.get("scoring_version") != SCORING_VERSION:
+            if r.get("scoring") != scoring:
                 ap.error("Checkpoint uses different scoring rules. Choose a new --checkpoint-jsonl path.")
             records.append(r)
             done_keys.add((r["product"], r["task_id"], int(r["attempt"])))
             spent_usd += float(r.get("cost_usd", 0.0))
-
-    # Pre-export `.cadio` fixtures to `.step` once for SolidCraft fairness
-    baseline_dir = ckpt_path.parent / "_baseline_steps"
-    baseline_dir.mkdir(parents=True, exist_ok=True)
-    baseline_step_cache: dict[str, Path] = {}
-    if "solidcraft" in products:
-        for t in tasks:
-            rel = t.get("fixture_path")
-            if rel and rel.endswith(".cadio") and rel not in baseline_step_cache:
-                out_s = baseline_dir / (Path(rel).stem + ".step")
-                if not out_s.exists():
-                    export_cadio_fixture_to_step(cadio_bin, repo_root / rel, out_s)
-                baseline_step_cache[rel] = out_s
 
     # Schedule remaining jobs (interleave products/attempts for balanced progress)
     jobs: list[tuple[str, dict[str, Any], int]] = []
@@ -937,6 +927,17 @@ def main() -> int:
             for p in products:
                 if (p, t["id"], attempt) not in done_keys:
                     jobs.append((p, t, attempt))
+
+    # Derive each input from the current fixture, never from an earlier trial directory.
+    baseline_step_cache: dict[str, bytes] = {}
+    for product, task, _ in jobs:
+        rel = task.get("fixture_path")
+        if product == "solidcraft" and rel and rel.endswith(".cadio") and rel not in baseline_step_cache:
+            with tempfile.TemporaryDirectory() as tmp:
+                baseline = Path(tmp) / (Path(rel).stem + ".step")
+                if not export_cadio_fixture_to_step(cadio_bin, repo_root / rel, baseline):
+                    ap.error(f"Cannot prepare the starting STEP for {rel}")
+                baseline_step_cache[rel] = baseline.read_bytes()
 
     print(f"Scheduled {len(jobs)} jobs ({len(done_keys)} resumed, spent=${spent_usd:.4f}, cap=${args.max_budget_usd:.2f})", flush=True)
     lock = threading.Lock()
@@ -978,7 +979,7 @@ def main() -> int:
             with lock:
                 reserved_usd = max(0.0, reserved_usd - held)
         with lock:
-            rec["scoring_version"] = SCORING_VERSION
+            rec["scoring"] = scoring
             records.append(rec)
             spent_usd += float(rec["cost_usd"])
             with ckpt_path.open("a", encoding="utf-8") as fh:
