@@ -17,7 +17,7 @@ pub fn cache(home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(".cache"))
         .join("cadio")
 }
-pub fn identity(bundle: &Path) -> Result<String> {
+pub fn identity(bundle: &Path) -> Result<BundleIdentity> {
     let info = read(&bundle.join("share/cadio/release.json"))?;
     let mut header = [0; 20];
     File::open(bundle.join(EXE))?.read_exact(&mut header)?;
@@ -32,10 +32,16 @@ pub fn identity(bundle: &Path) -> Result<String> {
             && u16::from_le_bytes([header[18], header[19]]) == machine,
         "incorrect product or ELF architecture"
     );
-    Ok(info["version"]
+    let version = info["version"]
         .as_str()
         .context("missing release version")?
-        .to_owned())
+        .to_owned();
+    let commit = info["commit"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok(BundleIdentity { version, commit })
 }
 pub fn signature(_: &Path) -> Result<Option<String>> {
     Ok(None)

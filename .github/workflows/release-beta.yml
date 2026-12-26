@@ -24,6 +24,11 @@ on:
         type: boolean
         required: false
         default: false
+      channel_neutral:
+        description: "Package channel-neutral bundles eligible for zero-rebuild Stable promote (defaults to repo var CADIO_CHANNEL_NEUTRAL_BETA)"
+        type: boolean
+        required: false
+        default: false
       alan_bundle_version:
         description: "Optional Alan host bundle SemVer (without leading v)"
         type: string
@@ -49,6 +54,8 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      channel_neutral: ${{ steps.meta.outputs.channel_neutral }}
       commit_sha: ${{ steps.meta.outputs.commit_sha }}
       target_sha: ${{ steps.meta.outputs.target_sha }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
@@ -70,6 +77,8 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_REQUIRE_SIGN_MACOS: ${{ inputs.require_sign_macos }}
+          INPUT_CHANNEL_NEUTRAL: ${{ inputs.channel_neutral }}
+          VAR_CHANNEL_NEUTRAL_BETA: ${{ vars.CADIO_CHANNEL_NEUTRAL_BETA }}
         run: |
           python3 - <<'PY'
           import datetime, os, pathlib, re, subprocess, tomllib
@@ -93,7 +102,8 @@ jobs:
           if not run_number.isdigit() or int(run_number) <= 0:
               raise SystemExit(f"Invalid github.run_number: {run_number!r}")
 
-          version = f"{base}-beta.{yyyymmdd}.{int(run_number)}"
+          build_number = f"{yyyymmdd}.{int(run_number)}"
+          version = f"{base}-beta.{build_number}"
           tag = "beta"
           target_sha = os.environ["GITHUB_SHA"].strip()
           commit_sha = target_sha[:7]
@@ -110,14 +120,35 @@ jobs:
               raise SystemExit(f"Publish the rolling beta from main (got {ref!r}).")
           req_sign = os.environ.get("INPUT_REQUIRE_SIGN_MACOS", "false").lower() == "true"
 
+          # Two-step rollout for channel-neutral beta bundles:
+          # 1. Default (CADIO_CHANNEL_NEUTRAL_BETA != 'true' and channel_neutral != true):
+          #    publish a transition beta carrying the updated cadio-installer while keeping
+          #    CadioReleaseVersion / release.json at the full beta version so pre-existing
+          #    beta updaters accept it without breakage.
+          # 2. Cutover (set repo var CADIO_CHANNEL_NEUTRAL_BETA=true or pass
+          #    workflow_dispatch channel_neutral=true): publish channel-neutral bundles
+          #    (base X.Y.Z + CadioBuildCommit) eligible for zero-rebuild Stable promote.
+          channel_neutral = (
+              os.environ.get("VAR_CHANNEL_NEUTRAL_BETA", "").strip().lower() == "true"
+              or (
+                  event_name == "workflow_dispatch"
+                  and os.environ.get("INPUT_CHANNEL_NEUTRAL", "").strip().lower() == "true"
+              )
+          )
+
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"version={version}\n")
               fh.write(f"tag={tag}\n")
+              fh.write(f"build_number={build_number}\n")
+              fh.write(f"channel_neutral={'true' if channel_neutral else 'false'}\n")
               fh.write(f"commit_sha={commit_sha}\n")
               fh.write(f"target_sha={target_sha}\n")
               fh.write(f"should_publish={'true' if should_publish else 'false'}\n")
               fh.write(f"require_sign_macos={'true' if req_sign else 'false'}\n")
-          print(f"Resolved beta version={version} tag={tag} commit={commit_sha} should_publish={should_publish}")
+          print(
+              f"Resolved beta version={version} tag={tag} build={build_number} "
+              f"channel_neutral={channel_neutral} commit={commit_sha} should_publish={should_publish}"
+          )
           PY
 
   release:
@@ -128,6 +159,8 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
       tag: ${{ needs.prepare.outputs.tag }}
       channel: beta
+      build_number: ${{ needs.prepare.outputs.build_number }}
+      channel_neutral: ${{ needs.prepare.outputs.channel_neutral == 'true' }}
       commit_sha: ${{ needs.prepare.outputs.commit_sha }}
       target_sha: ${{ needs.prepare.outputs.target_sha }}
       should_publish: ${{ needs.prepare.outputs.should_publish == 'true' }}

@@ -10,7 +10,7 @@ pub fn default_dir(_: &Path) -> PathBuf {
 pub fn cache(home: &Path) -> PathBuf {
     home.join("Library/Caches/Cadio")
 }
-pub fn identity(bundle: &Path) -> Result<String> {
+pub fn identity(bundle: &Path) -> Result<BundleIdentity> {
     let plist = plist::Value::from_file(bundle.join("Contents/Info.plist"))?;
     let dict = plist.as_dictionary().context("invalid Info.plist")?;
     let field = |k: &str| dict.get(k).and_then(plist::Value::as_string);
@@ -26,7 +26,14 @@ pub fn identity(bundle: &Path) -> Result<String> {
         v.split('-').next() == Some(base),
         "inconsistent bundle version"
     );
-    Ok(v.to_owned())
+    let commit = field("CadioBuildCommit")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok(BundleIdentity {
+        version: v.to_owned(),
+        commit,
+    })
 }
 pub fn signature(bundle: &Path) -> Result<Option<String>> {
     run(Command::new("/usr/bin/codesign")

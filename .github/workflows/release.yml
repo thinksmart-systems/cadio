@@ -1,3 +1,6 @@
+# Full-rebuild Stable release workflow (emergency fallback).
+# For normal Stable releases, use `.github/workflows/promote-stable.yml` to promote a verified
+# signed/notarized beta build byte-for-byte on ubuntu-latest without rebuilding or re-signing.
 name: Release
 
 on:
@@ -46,6 +49,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      build_number: ${{ steps.meta.outputs.build_number }}
       commit_sha: ${{ steps.meta.outputs.commit_sha }}
       target_sha: ${{ steps.meta.outputs.target_sha }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
@@ -60,12 +64,13 @@ jobs:
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           GITHUB_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_REQUIRE_SIGN_MACOS: ${{ inputs.require_sign_macos }}
         run: |
           python3 - <<'PY'
-          import os, pathlib, re, tomllib
+          import datetime, os, pathlib, re, tomllib
 
           cargo = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
           version = cargo["workspace"]["package"]["version"].strip()
@@ -78,6 +83,11 @@ jobs:
           ref_name = os.environ["REF_NAME"]
           target_sha = os.environ["GITHUB_SHA"].strip()
           commit_sha = target_sha[:7]
+          yyyymmdd = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d")
+          run_number = os.environ["RUN_NUMBER"].strip()
+          if not run_number.isdigit() or int(run_number) <= 0:
+              raise SystemExit(f"Invalid github.run_number: {run_number!r}")
+          build_number = f"{yyyymmdd}.{int(run_number)}"
           input_tag = os.environ.get("INPUT_TAG", "").strip()
           dry_run = os.environ.get("INPUT_DRY_RUN", "true").lower() == "true"
           req_sign = os.environ.get("INPUT_REQUIRE_SIGN_MACOS", "false").lower() == "true"
@@ -97,11 +107,12 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"version={version}\n")
               fh.write(f"tag={tag}\n")
+              fh.write(f"build_number={build_number}\n")
               fh.write(f"commit_sha={commit_sha}\n")
               fh.write(f"target_sha={target_sha}\n")
               fh.write(f"should_publish={'true' if should_publish else 'false'}\n")
               fh.write(f"require_sign_macos={'true' if req_sign else 'false'}\n")
-          print(f"Resolved stable version={version} tag={tag} commit={commit_sha} should_publish={should_publish}")
+          print(f"Resolved stable version={version} tag={tag} build={build_number} commit={commit_sha} should_publish={should_publish}")
           PY
 
   release:
@@ -112,6 +123,8 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
       tag: ${{ needs.prepare.outputs.tag }}
       channel: stable
+      build_number: ${{ needs.prepare.outputs.build_number }}
+      channel_neutral: true
       commit_sha: ${{ needs.prepare.outputs.commit_sha }}
       target_sha: ${{ needs.prepare.outputs.target_sha }}
       should_publish: ${{ needs.prepare.outputs.should_publish == 'true' }}
