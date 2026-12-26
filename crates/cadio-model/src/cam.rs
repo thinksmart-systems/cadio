@@ -361,6 +361,9 @@ impl CamOperation {
                 stepover_mm,
                 axial_depth_mm,
             } => {
+                if tool.kind != ToolKind::FlatEndMill {
+                    return Err("Facing requires a `flat_end_mill` tool specification".to_owned());
+                }
                 if !stock_z_top_mm.is_finite() || !target_z_mm.is_finite() {
                     return Err("Facing Z bounds must be finite".to_owned());
                 }
@@ -369,13 +372,16 @@ impl CamOperation {
                         "Facing `stock_z_top_mm` ({stock_z_top_mm}) must be >= `target_z_mm` ({target_z_mm})"
                     ));
                 }
-                if !stepover_mm.is_finite()
-                    || *stepover_mm <= 0.0
-                    || *stepover_mm > tool.diameter_mm
-                {
+                let flat_dia = (tool.diameter_mm - 2.0 * tool.corner_radius_mm).max(0.0);
+                if flat_dia <= 1e-9 {
+                    return Err(
+                        "Facing requires a flat cutting bottom (`corner_radius_mm < diameter_mm / 2`)"
+                            .to_owned(),
+                    );
+                }
+                if !stepover_mm.is_finite() || *stepover_mm <= 0.0 || *stepover_mm > flat_dia {
                     return Err(format!(
-                        "Facing `stepover_mm` ({stepover_mm}) must be in (0, tool.diameter_mm={}]",
-                        tool.diameter_mm
+                        "Facing `stepover_mm` ({stepover_mm}) must be in (0, flat_bottom_diameter={flat_dia}]"
                     ));
                 }
                 if !axial_depth_mm.is_finite() || *axial_depth_mm <= 0.0 {
@@ -391,18 +397,26 @@ impl CamOperation {
                 axial_depth_mm,
                 finish_allowance_mm,
             } => {
+                if tool.kind != ToolKind::FlatEndMill {
+                    return Err(
+                        "Pocket25D requires a `flat_end_mill` tool specification".to_owned()
+                    );
+                }
                 if *floor_face_id == 0 {
                     return Err(
                         "Pocket25D `floor_face_id` must be a valid non-zero face ID".to_owned()
                     );
                 }
-                if !stepover_mm.is_finite()
-                    || *stepover_mm <= 0.0
-                    || *stepover_mm > tool.diameter_mm
-                {
+                let flat_dia = (tool.diameter_mm - 2.0 * tool.corner_radius_mm).max(0.0);
+                if flat_dia <= 1e-9 {
+                    return Err(
+                        "Pocket25D requires a flat cutting bottom (`corner_radius_mm < diameter_mm / 2`)"
+                            .to_owned(),
+                    );
+                }
+                if !stepover_mm.is_finite() || *stepover_mm <= 0.0 || *stepover_mm > flat_dia {
                     return Err(format!(
-                        "Pocket25D `stepover_mm` ({stepover_mm}) must be in (0, tool.diameter_mm={}]",
-                        tool.diameter_mm
+                        "Pocket25D `stepover_mm` ({stepover_mm}) must be in (0, flat_bottom_diameter={flat_dia}]"
                     ));
                 }
                 if !axial_depth_mm.is_finite() || *axial_depth_mm <= 0.0 {
@@ -424,6 +438,11 @@ impl CamOperation {
                 axial_depth_mm,
                 ..
             } => {
+                if tool.kind != ToolKind::FlatEndMill {
+                    return Err(
+                        "Contour25D requires a `flat_end_mill` tool specification".to_owned()
+                    );
+                }
                 if profile_face_id.is_none() && edge_ids.is_empty() {
                     return Err(
                         "Contour25D requires either `profile_face_id` or non-empty `edge_ids`"
@@ -447,6 +466,9 @@ impl CamOperation {
                 peck_depth_mm,
                 retract_z_mm,
             } => {
+                if tool.kind != ToolKind::Drill {
+                    return Err("DrillCycle requires a `drill` tool specification".to_owned());
+                }
                 if hole_face_ids.is_empty() {
                     return Err("DrillCycle requires at least one hole face ID".to_owned());
                 }

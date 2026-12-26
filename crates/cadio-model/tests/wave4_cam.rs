@@ -162,4 +162,60 @@ fn invalid_tool_and_cam_operations_refuse_upfront() {
         }),
     };
     assert!(nested.validate(&flat).is_err());
+
+    // Incompatible tool shapes rejected across every operation kind (including bull-nose stepover).
+    let drill = ToolSpec::drill(3, 6.0, 30.0, 3_000.0, 180.0);
+    let facing = CamOperation::Facing {
+        stock_z_top_mm: 2.0,
+        target_z_mm: 0.0,
+        stepover_mm: 3.0,
+        axial_depth_mm: 1.0,
+    };
+    assert!(facing.validate(&ball).is_err());
+    assert!(facing.validate(&drill).is_err());
+    let bull_nose = flat.clone().with_corner_radius_mm(2.0); // flat bottom = 6 - 4 = 2 mm
+    assert!(facing.validate(&bull_nose).is_err()); // stepover 3 mm > 2 mm flat bottom
+    assert!(
+        CamOperation::Facing {
+            stock_z_top_mm: 2.0,
+            target_z_mm: 0.0,
+            stepover_mm: 2.0,
+            axial_depth_mm: 1.0,
+        }
+        .validate(&bull_nose)
+        .is_ok()
+    );
+    assert!(
+        facing
+            .validate(&flat.clone().with_corner_radius_mm(3.0))
+            .is_err()
+    );
+
+    let pocket = CamOperation::Pocket25D {
+        floor_face_id: 7,
+        stepover_mm: 3.0,
+        axial_depth_mm: 1.0,
+        finish_allowance_mm: 0.0,
+    };
+    assert!(pocket.validate(&ball).is_err());
+    assert!(pocket.validate(&drill).is_err());
+    assert!(pocket.validate(&bull_nose).is_err());
+
+    let contour = CamOperation::Contour25D {
+        profile_face_id: Some(7),
+        edge_ids: vec![],
+        depth_mm: 5.0,
+        axial_depth_mm: 2.5,
+        climb: true,
+    };
+    assert!(contour.validate(&ball).is_err());
+    assert!(contour.validate(&drill).is_err());
+
+    let drill_op = CamOperation::DrillCycle {
+        hole_face_ids: vec![9],
+        peck_depth_mm: None,
+        retract_z_mm: 5.0,
+    };
+    assert!(drill_op.validate(&flat).is_err());
+    assert!(drill_op.validate(&ball).is_err());
 }
