@@ -483,6 +483,8 @@ fn parse_entities_section(
         let mut y1 = 0.0f64;
         let mut x2 = 0.0f64;
         let mut y2 = 0.0f64;
+        let mut has_align_pt = false;
+        let mut halign: u8 = 0;
         let mut radius = None;
         let mut start_angle = None;
         let mut end_angle = None;
@@ -497,11 +499,25 @@ fn parse_entities_section(
                 8 => layer = ev.clone(),
                 10 => x1 = parse_f64(ev)?,
                 20 => y1 = parse_f64(ev)?,
-                11 => x2 = parse_f64(ev)?,
-                21 => y2 = parse_f64(ev)?,
+                11 => {
+                    x2 = parse_f64(ev)?;
+                    has_align_pt = true;
+                }
+                21 => {
+                    y2 = parse_f64(ev)?;
+                    has_align_pt = true;
+                }
                 40 => radius = Some(parse_f64(ev)?),
                 50 => start_angle = Some(parse_f64(ev)?),
                 51 => end_angle = Some(parse_f64(ev)?),
+                72 => {
+                    halign = ev
+                        .trim()
+                        .parse::<i32>()
+                        .ok()
+                        .filter(|v| (0..=2).contains(v))
+                        .unwrap_or(0) as u8;
+                }
                 _ => {}
             }
         }
@@ -566,12 +582,18 @@ fn parse_entities_section(
                         what: format!("TEXT height must be positive, got {h}"),
                     });
                 }
+                let position = if halign != 0 && has_align_pt {
+                    [x2, y2]
+                } else {
+                    [x1, y1]
+                };
                 entities.push(DxfEntity::Text {
                     layer,
-                    position: [x1, y1],
+                    position,
                     height: h,
                     rotation_deg: start_angle.unwrap_or(0.0),
                     text: text_val.unwrap_or_default(),
+                    halign,
                 });
             }
             other => {

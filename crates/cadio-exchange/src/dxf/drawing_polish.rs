@@ -42,6 +42,7 @@ pub(super) fn emit_bom_balloon_dxf(
         ],
         height: text_h * scale,
         rotation_deg: 0.0,
+        halign: 0,
         text: label,
     });
 }

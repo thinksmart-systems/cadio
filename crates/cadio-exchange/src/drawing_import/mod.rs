@@ -565,4 +565,157 @@ mod tests {
         assert_eq!(imported.texts[2].text, "SCALED");
         assert!((imported.texts[2].height_mm - 18.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn svg_text_anchor_inherits_and_round_trips_through_svg_dxf_and_pdf() {
+        use cadio_kernel::hlr::{ResolvedAnnotation, ResolvedSheet, ResolvedView, TitleBlock};
+        use cadio_model::drawing::{AnnotationGeometry, LinetypeSemantic, ToleranceSpec};
+
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100" text-anchor="middle">
+  <g id="NOTES">
+    <text x="50" y="20">CENTER</text>
+  </g>
+  <g id="ALIGNED" style="text-anchor: end">
+    <text x="80" y="40">RIGHT<tspan x="85" y="50">SPAN</tspan></text>
+    <text x="10" y="60" text-anchor="start">LEFT</text>
+  </g>
+</svg>"##;
+
+        let (sheet, _report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with inherited and overridden text-anchor");
+        let imported = sheet.imported.as_ref().expect("imported content");
+        assert_eq!(imported.texts.len(), 4);
+        assert_eq!(imported.texts[0].text, "CENTER");
+        assert_eq!(imported.texts[0].text_anchor.as_deref(), Some("middle"));
+        assert_eq!(imported.texts[1].text, "RIGHT");
+        assert_eq!(imported.texts[1].text_anchor.as_deref(), Some("end"));
+        assert_eq!(imported.texts[2].text, "SPAN");
+        assert_eq!(imported.texts[2].text_anchor.as_deref(), Some("end"));
+        assert_eq!(imported.texts[3].text, "LEFT");
+        assert_eq!(imported.texts[3].text_anchor, None);
+
+        let annotations: Vec<ResolvedAnnotation> = imported
+            .texts
+            .iter()
+            .map(|note| ResolvedAnnotation {
+                geometry: AnnotationGeometry::LeaderNote {
+                    anchor_mm: note.position_mm,
+                    knee_mm: note.position_mm,
+                    text: note.text.clone(),
+                },
+                tolerance: ToleranceSpec::None,
+                datums: Vec::new(),
+                linetype: LinetypeSemantic::Dimension,
+                label_override: None,
+                text_height_mm: Some(note.height_mm),
+                text_rotation_deg: Some(note.rotation_deg),
+                text_anchor: note.text_anchor.clone(),
+            })
+            .collect();
+        let resolved = ResolvedSheet {
+            size_mm: [100.0, 100.0],
+            title_block: TitleBlock::default(),
+            views: vec![ResolvedView {
+                name: "imported".to_owned(),
+                label: "IMPORTED".to_owned(),
+                bounds_mm: ([0.0, 0.0], [100.0, 100.0]),
+                curves: Vec::new(),
+                callouts: Vec::new(),
+                annotations,
+            }],
+        };
+
+        // SVG round-trip preserves text-anchor attributes.
+        let svg_out = crate::svg::svg_resolved_sheet(&resolved).expect("SVG export");
+        assert!(svg_out.contains("text-anchor=\"middle\""));
+        assert!(svg_out.contains("text-anchor=\"end\""));
+        let (re_svg, _) =
+            import_svg_drawing_str(&svg_out, Unit::Millimetre, None).expect("re-import SVG");
+        let re_svg_texts = &re_svg.imported.as_ref().expect("re-imported SVG").texts;
+        assert!(
+            re_svg_texts
+                .iter()
+                .any(|t| t.text == "CENTER" && t.text_anchor.as_deref() == Some("middle"))
+        );
+        assert!(
+            re_svg_texts
+                .iter()
+                .any(|t| t.text == "RIGHT" && t.text_anchor.as_deref() == Some("end"))
+        );
+
+        // DXF round-trip preserves group 72 alignment + alignment point (11/21).
+        let dxf_out = crate::dxf::dxf_resolved_sheet_text(&resolved).expect("DXF export");
+        let dxf_drawing = crate::dxf::read_dxf_str(&dxf_out).expect("read exported DXF");
+        assert!(dxf_drawing.entities.iter().any(|e| matches!(
+            e,
+            crate::dxf::DxfEntity::Text { text, halign: 1, position, .. }
+                if text == "CENTER" && (position[0] - 50.0).abs() < 1e-3
+        )));
+        assert!(dxf_drawing.entities.iter().any(|e| matches!(
+            e,
+            crate::dxf::DxfEntity::Text { text, halign: 2, position, .. }
+                if text == "RIGHT" && (position[0] - 80.0).abs() < 1e-3
+        )));
+        let (re_dxf, _) =
+            super::import_dxf_drawing_str(&dxf_out, Unit::Millimetre, None).expect("re-import DXF");
+        let re_dxf_texts = &re_dxf.imported.as_ref().expect("re-imported DXF").texts;
+        assert!(
+            re_dxf_texts
+                .iter()
+                .any(|t| t.text == "CENTER" && t.text_anchor.as_deref() == Some("middle"))
+        );
+        assert!(
+            re_dxf_texts
+                .iter()
+                .any(|t| t.text == "RIGHT" && t.text_anchor.as_deref() == Some("end"))
+        );
+
+        // PDF export renders valid bytes and shifts middle/end anchors left of the nominal X.
+        let pdf_bytes = crate::pdf::pdf_resolved_sheet_bytes(&resolved).expect("PDF export");
+        let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+        assert!(pdf_text.starts_with("%PDF-1.4"));
+        assert!(pdf_text.contains("(CENTER) Tj"));
+        assert!(pdf_text.contains("(RIGHT) Tj"));
+        assert!(pdf_text.contains("(LEFT) Tj"));
+    }
+
+    #[test]
+    fn svg_cdata_preserves_literal_text_without_entity_unescaping_and_rejects_unterminated() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <title><![CDATA[PLATE &lt;A&gt;]]></title>
+  <style><![CDATA[.hid { display: none; } /* a > b */]]></style>
+  <g id="NOTES">
+    <text x="10" y="20">DRILL &#216;10 <![CDATA[THRU &amp; <RAW>]]></text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with XML CDATA sections");
+        let imported = sheet.imported.as_ref().expect("imported content");
+        assert_eq!(imported.texts.len(), 1);
+        assert_eq!(imported.texts[0].text, "DRILL Ø10 THRU &amp; <RAW>");
+        assert_eq!(
+            imported.title_block.title.as_deref(),
+            Some("PLATE &lt;A&gt;")
+        );
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "<style>"),
+            "style block with CDATA must still be reported unmapped"
+        );
+
+        let unterminated = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm">
+  <text x="10" y="20"><![CDATA[unterminated</text>
+</svg>"##;
+        let err = import_svg_drawing_str(unterminated, Unit::Millimetre, None)
+            .expect_err("unterminated CDATA must return Malformed");
+        assert!(
+            matches!(err, cadio_model::DrawingImportError::Malformed { ref what, .. } if what.contains("CDATA")),
+            "expected Malformed CDATA error, got {err:?}"
+        );
+    }
 }

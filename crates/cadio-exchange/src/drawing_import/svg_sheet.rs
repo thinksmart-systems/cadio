@@ -42,6 +42,7 @@ enum XmlNode {
         line: usize,
     },
     Text(String),
+    Cdata(String),
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +56,7 @@ struct GroupContext {
     in_metadata: bool,
     transform: Affine2D,
     font_size_user: Option<f64>,
+    text_anchor: Option<String>,
 }
 
 fn resolve_svg_visibility(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> (bool, bool) {
@@ -92,6 +94,26 @@ fn resolve_svg_font_size(
         .or(parent_font_user)
 }
 
+/// Resolve an element's inherited or explicit `text-anchor` (`"middle"`, `"end"`, or default
+/// `"start"` represented as `None`), honoring inline CSS `style` precedence over presentation
+/// attributes.
+fn resolve_svg_text_anchor(
+    attrs: &BTreeMap<String, String>,
+    parent_anchor: Option<&str>,
+) -> Option<String> {
+    let raw = attrs
+        .get("style")
+        .and_then(|s| inline_css_prop(s, "text-anchor"))
+        .or_else(|| attrs.get("text-anchor").map(String::as_str))
+        .map(str::trim);
+    match raw {
+        Some(v) if v.eq_ignore_ascii_case("middle") => Some("middle".to_owned()),
+        Some(v) if v.eq_ignore_ascii_case("end") => Some("end".to_owned()),
+        Some(v) if v.eq_ignore_ascii_case("start") => None,
+        _ => parent_anchor.map(str::to_owned),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SvgTextRun {
     layer: String,
@@ -99,6 +121,7 @@ struct SvgTextRun {
     font_user: f64,
     font_mm: f64,
     rot_deg: f64,
+    text_anchor: Option<String>,
     field_tag: Option<String>,
     in_title_block: bool,
     visible: bool,
@@ -123,7 +146,7 @@ fn emit_svg_text_run(
     content: &mut ImportedDrawingContent,
     report: &mut DrawingImportReport,
 ) {
-    let trimmed = unescape_xml(run.buf.trim());
+    let trimmed = run.buf.trim().to_owned();
     if trimmed.is_empty() {
         return;
     }
@@ -168,6 +191,7 @@ fn emit_svg_text_run(
             rotation_deg: run.rot_deg,
             text: trimmed,
             visible: run.visible,
+            text_anchor: run.text_anchor,
         });
         report.record_preserved("dimension_text");
     } else if ly_up.contains("CALLOUT") || ly_up.contains("BALLOON") {
@@ -185,6 +209,7 @@ fn emit_svg_text_run(
             rotation_deg: run.rot_deg,
             text: trimmed,
             visible: run.visible,
+            text_anchor: run.text_anchor,
         });
         report.record_preserved("callout_text");
     } else {
@@ -195,6 +220,7 @@ fn emit_svg_text_run(
             rotation_deg: run.rot_deg,
             text: trimmed,
             visible: run.visible,
+            text_anchor: run.text_anchor,
         });
         report.record_preserved("text");
     }
@@ -228,6 +254,7 @@ pub fn import_svg_drawing_str(
         in_metadata: false,
         transform: Affine2D::identity(),
         font_size_user: None,
+        text_anchor: None,
     }];
     let mut skip_unmapped_depth = 0usize;
     let mut skip_is_defs = false;
@@ -292,6 +319,7 @@ pub fn import_svg_drawing_str(
                     in_metadata: false,
                     transform: Affine2D::identity(),
                     font_size_user: None,
+                    text_anchor: None,
                 });
                 let (elem_display_none, elem_vis) = resolve_svg_visibility(&cur_ctx, &attrs);
                 let elem_effective_visible = !elem_display_none && elem_vis;
@@ -377,6 +405,7 @@ pub fn import_svg_drawing_str(
                             root.visible = elem_vis;
                             root.transform = elem_xform;
                             root.font_size_user = resolve_svg_font_size(&attrs, None, line);
+                            root.text_anchor = resolve_svg_text_anchor(&attrs, None);
                             if let Some(dash) = attrs
                                 .get("stroke-dasharray")
                                 .filter(|d| !d.eq_ignore_ascii_case("none"))
@@ -447,6 +476,8 @@ pub fn import_svg_drawing_str(
                         if !self_closing {
                             let font_size_user =
                                 resolve_svg_font_size(&attrs, cur_ctx.font_size_user, line);
+                            let text_anchor =
+                                resolve_svg_text_anchor(&attrs, cur_ctx.text_anchor.as_deref());
                             group_stack.push(GroupContext {
                                 layer,
                                 dash,
@@ -457,6 +488,7 @@ pub fn import_svg_drawing_str(
                                 in_metadata: cur_ctx.in_metadata,
                                 transform: elem_xform,
                                 font_size_user,
+                                text_anchor,
                             });
                         }
                     }
@@ -816,6 +848,8 @@ pub fn import_svg_drawing_str(
                         let font_user = resolve_svg_font_size(&attrs, cur_ctx.font_size_user, line)
                             .unwrap_or(default_font_user);
                         let font_mm = (font_user * text_scale).max(0.5);
+                        let text_anchor =
+                            resolve_svg_text_anchor(&attrs, cur_ctx.text_anchor.as_deref());
                         let field_tag = attrs.get("data-field").cloned();
                         if !self_closing {
                             active_text = Some(ActiveTextState {
@@ -829,6 +863,7 @@ pub fn import_svg_drawing_str(
                                     font_user,
                                     font_mm,
                                     rot_deg,
+                                    text_anchor,
                                     field_tag,
                                     in_title_block: cur_ctx.in_title_block,
                                     visible: elem_effective_visible,
@@ -956,12 +991,17 @@ pub fn import_svg_drawing_str(
                             state.cursor_user = [new_x, new_y];
                             let pos_mm = viewport.map_user_point(state.xform, [new_x, new_y]);
                             if !self_closing {
+                                let text_anchor = resolve_svg_text_anchor(
+                                    &attrs,
+                                    parent_run.text_anchor.as_deref(),
+                                );
                                 state.runs.push(SvgTextRun {
                                     layer: parent_run.layer.clone(),
                                     pos_mm,
                                     font_user,
                                     font_mm: (font_user * state.text_scale).max(0.5),
                                     rot_deg: parent_run.rot_deg,
+                                    text_anchor,
                                     field_tag: attrs
                                         .get("data-field")
                                         .cloned()
@@ -1050,10 +1090,15 @@ pub fn import_svg_drawing_str(
                     tag_stack.push(local.to_owned());
                 }
             }
-            XmlNode::Text(chunk) => {
+            node @ (XmlNode::Text(_) | XmlNode::Cdata(_)) => {
                 if skip_unmapped_depth > 0 {
                     continue;
                 }
+                let decoded = match node {
+                    XmlNode::Text(raw) => unescape_xml(&raw),
+                    XmlNode::Cdata(literal) => literal,
+                    XmlNode::Open { .. } | XmlNode::Close { .. } => continue,
+                };
                 if let Some(ref mut state) = active_text {
                     let (cur_disp_none, cur_vis) = state
                         .visibility_stack
@@ -1065,15 +1110,15 @@ pub fn import_svg_drawing_str(
                         let suppressed_hidden_span =
                             in_span && (cur_disp_none || (!cur_vis && cur_run.visible));
                         if !suppressed_hidden_span {
-                            cur_run.buf.push_str(&chunk);
-                            if !chunk.trim().is_empty() {
+                            cur_run.buf.push_str(&decoded);
+                            if !decoded.trim().is_empty() {
                                 cur_run.has_non_ws_text = true;
                                 state.has_emitted_text = true;
                             }
                         }
                     }
                 } else if let Some((_, ref mut buf)) = active_meta_field {
-                    buf.push_str(&chunk);
+                    buf.push_str(&decoded);
                 }
             }
             XmlNode::Close { name, line } => {
@@ -1120,9 +1165,7 @@ pub fn import_svg_drawing_str(
                         emit_svg_text_run(run, &mut content, &mut report);
                     }
                 } else if let Some((key, val)) = active_meta_field.take() {
-                    content
-                        .title_block
-                        .insert_tag(&key, unescape_xml(val.trim()));
+                    content.title_block.insert_tag(&key, val.trim().to_owned());
                 }
             }
         }
@@ -1186,6 +1229,22 @@ fn tokenize_svg_nodes(text: &str) -> Result<Vec<XmlNode>, DrawingImportError> {
                     .filter(|&b| b == b'\n')
                     .count();
                 i += 4 + end + 3;
+                continue;
+            }
+            if text[i..].starts_with("<![CDATA[") {
+                let Some(end) = text[i + 9..].find("]]>") else {
+                    return Err(DrawingImportError::Malformed {
+                        line: start_line,
+                        what: "unterminated XML CDATA section".to_owned(),
+                    });
+                };
+                let body = &text[i + 9..i + 9 + end];
+                line += text[i..i + 9 + end + 3]
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .count();
+                i += 9 + end + 3;
+                out.push(XmlNode::Cdata(body.to_owned()));
                 continue;
             }
             if text[i..].starts_with("<?") || text[i..].starts_with("<!") {

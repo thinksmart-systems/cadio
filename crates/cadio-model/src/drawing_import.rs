@@ -100,6 +100,8 @@ pub struct ImportedTextNote {
     pub height_mm: f64,
     #[serde(default)]
     pub rotation_deg: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_anchor: Option<String>,
     pub text: String,
     #[serde(default = "default_true")]
     pub visible: bool,

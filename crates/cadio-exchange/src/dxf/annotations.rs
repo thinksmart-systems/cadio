@@ -125,6 +125,7 @@ fn sheet_text(at: [f64; 2], height: f64, text: &str, layer: &str, scale: f64) ->
         position: [at[0] * scale, at[1] * scale],
         height: height * scale,
         rotation_deg: 0.0,
+        halign: 0,
         text: text.to_owned(),
     }
 }
@@ -369,11 +370,17 @@ fn emit_dxf_resolved_annotation(
             } else {
                 *knee_mm
             };
+            let halign = match annotation.text_anchor.as_deref() {
+                Some("middle") => 1,
+                Some("end") => 2,
+                _ => 0,
+            };
             entities.push(DxfEntity::Text {
                 layer: LAYER_DIMENSIONS.to_owned(),
                 position: [pos[0] * scale, pos[1] * scale],
                 height: note_h * scale,
                 rotation_deg: rot_deg,
+                halign,
                 text: text.clone(),
             });
         }
@@ -494,6 +501,7 @@ pub(super) fn emit_dxf_toleranced_dim(
                     ],
                     height: text_h,
                     rotation_deg: 0.0,
+                    halign: 0,
                     text: label,
                 });
             }
@@ -533,6 +541,7 @@ pub(super) fn emit_dxf_toleranced_dim(
                     position: [knee[0].min(shelf[0]) + text_h * 0.2, knee[1] + text_h * 0.3],
                     height: text_h,
                     rotation_deg: 0.0,
+                    halign: 0,
                     text: label,
                 });
             }
@@ -678,6 +687,7 @@ pub(super) fn emit_dxf_fcf(
         position: [cur_x + text_h * 0.25, by + (box_h - text_h) * 0.5],
         height: text_h,
         rotation_deg: 0.0,
+        halign: 0,
         text: zone_text,
     });
     cur_x += zone_w;
@@ -693,6 +703,7 @@ pub(super) fn emit_dxf_fcf(
             position: [cur_x + datum_w * 0.32, by + (box_h - text_h) * 0.5],
             height: text_h,
             rotation_deg: 0.0,
+            halign: 0,
             text: dxf_ascii_sanitize(datum),
         });
         cur_x += datum_w;
@@ -727,6 +738,7 @@ pub(super) fn emit_dxf_datum(
         position: [cx - text_h * 0.3, cy - text_h * 0.45],
         height: text_h,
         rotation_deg: 0.0,
+        halign: 0,
         text: dxf_ascii_sanitize(&datum.label),
     });
 }

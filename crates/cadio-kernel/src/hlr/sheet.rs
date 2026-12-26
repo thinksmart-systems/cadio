@@ -489,6 +489,8 @@ pub struct ResolvedAnnotation {
     pub text_height_mm: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_rotation_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_anchor: Option<String>,
 }
 
 /// One view placed on a resolved sheet.
@@ -1006,6 +1008,7 @@ pub(super) fn place_drafts(
                 label_override: draft.label_overrides[index].clone(),
                 text_height_mm: None,
                 text_rotation_deg: None,
+                text_anchor: None,
             });
         }
 

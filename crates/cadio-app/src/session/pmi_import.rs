@@ -1192,6 +1192,7 @@ pub(super) fn resolve_imported_drawing_sheet(
             label_override: ann.label_override.clone(),
             text_height_mm: None,
             text_rotation_deg: None,
+            text_anchor: None,
         });
     }
     // Preserve ordinary imported text notes (DXF TEXT/MTEXT and non-callout SVG <text>) so
@@ -1223,6 +1224,7 @@ pub(super) fn resolve_imported_drawing_sheet(
                 .then_some(note.height_mm),
             text_rotation_deg: (note.rotation_deg.is_finite() && note.rotation_deg.abs() > 1e-6)
                 .then_some(note.rotation_deg),
+            text_anchor: note.text_anchor.clone(),
         });
     }
 

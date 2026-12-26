@@ -387,6 +387,7 @@ fn drawing_import_report_and_sheet_extension_roundtrip() {
         position_mm: [10.0, 10.0],
         height_mm: 3.5,
         rotation_deg: 0.0,
+        text_anchor: None,
         text: "BREAK EDGES".to_owned(),
         visible: true,
     });

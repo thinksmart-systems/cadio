@@ -396,8 +396,13 @@ fn render_resolved_annotation_svg(
                     )
                 })
                 .unwrap_or_default();
+            let anchor_attr = match annotation.text_anchor.as_deref() {
+                Some("middle") => " text-anchor=\"middle\"",
+                Some("end") => " text-anchor=\"end\"",
+                _ => "",
+            };
             dimensions.push(format!(
-                "<text x=\"{}\" y=\"{}\"{rot_attr} font-family=\"sans-serif\" font-size=\"{}\" fill=\"#1E3A8A\" stroke=\"none\">{}</text>",
+                "<text x=\"{}\" y=\"{}\"{rot_attr}{anchor_attr} font-family=\"sans-serif\" font-size=\"{}\" fill=\"#1E3A8A\" stroke=\"none\">{}</text>",
                 fmt_num(tx),
                 fmt_num(ty),
                 fmt_num(note_h),

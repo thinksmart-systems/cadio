@@ -334,8 +334,31 @@ pub fn import_dxf_drawing_str(
                 }
             },
             "TEXT" | "MTEXT" => {
-                let x = field_opt_f64(fields, 10).unwrap_or(0.0) * to_mm;
-                let y = field_opt_f64(fields, 20).unwrap_or(0.0) * to_mm;
+                let halign = field_i32(fields, 72).unwrap_or(0);
+                let use_align_pt = etype == "TEXT" && (halign == 1 || halign == 2);
+                let x = (if use_align_pt {
+                    field_opt_f64(fields, 11).or_else(|| field_opt_f64(fields, 10))
+                } else {
+                    field_opt_f64(fields, 10)
+                })
+                .unwrap_or(0.0)
+                    * to_mm;
+                let y = (if use_align_pt {
+                    field_opt_f64(fields, 21).or_else(|| field_opt_f64(fields, 20))
+                } else {
+                    field_opt_f64(fields, 20)
+                })
+                .unwrap_or(0.0)
+                    * to_mm;
+                let text_anchor = if etype == "TEXT" {
+                    match halign {
+                        1 => Some("middle".to_owned()),
+                        2 => Some("end".to_owned()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
                 let h = (field_opt_f64(fields, 40).unwrap_or(3.0) * to_mm).max(0.5);
                 let rot = field_opt_f64(fields, 50).unwrap_or(0.0);
                 let raw_text = collect_mtext_string(fields);
@@ -347,6 +370,7 @@ pub fn import_dxf_drawing_str(
                         position_mm: [x, y],
                         height_mm: h,
                         rotation_deg: rot,
+                        text_anchor,
                         text: cleaned,
                         visible: ent_visible,
                     });

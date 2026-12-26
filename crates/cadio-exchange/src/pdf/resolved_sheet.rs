@@ -351,11 +351,26 @@ fn emit_pdf_resolved_annotation(
                 .filter(|h| h.is_finite() && *h > 0.0)
                 .map(|h| h * scale)
                 .unwrap_or(text_h);
-            let pos = if has_stem {
+            let mut pos = if has_stem {
                 [k[0] + note_h * 0.5, k[1] + note_h * 0.4]
             } else {
                 k
             };
+            let anchor_shift = match annotation.text_anchor.as_deref() {
+                Some("middle") => 0.5,
+                Some("end") => 1.0,
+                _ => 0.0,
+            };
+            if anchor_shift > 0.0 && !text.trim().is_empty() {
+                let est_w = text.chars().count() as f64 * note_h * 0.56;
+                let rot_rad = annotation
+                    .text_rotation_deg
+                    .filter(|r| r.is_finite())
+                    .unwrap_or(0.0)
+                    .to_radians();
+                pos[0] -= anchor_shift * est_w * rot_rad.cos();
+                pos[1] -= anchor_shift * est_w * rot_rad.sin();
+            }
             if let Some(rot_deg) = annotation
                 .text_rotation_deg
                 .filter(|r| r.is_finite() && r.abs() > 1e-6)

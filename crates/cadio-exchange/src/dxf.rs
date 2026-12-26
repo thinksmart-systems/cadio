@@ -147,6 +147,8 @@ pub enum DxfEntity {
         position: [f64; 2],
         height: f64,
         rotation_deg: f64,
+        /// DXF group 72 horizontal text justification (`0` = left/start, `1` = center, `2` = right).
+        halign: u8,
         text: String,
     },
 }
