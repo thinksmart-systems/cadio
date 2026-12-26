@@ -521,6 +521,7 @@ fn compass_body(
                 format!("cadio.{btn_name}"),
                 label,
                 move || {
+                    let _ = display_open.try_set(false);
                     if cmd == "view.section" {
                         w.workbench_event(|s| {
                             s.close_explode_popover();
@@ -633,7 +634,10 @@ fn compass_body(
     };
     let compact = computed(move || {
         w.changed.get();
-        w.read(|s| (1.0..430.).contains(&s.session().view().viewport().width))
+        w.read(|s| {
+            let threshold = if s.focus_mode() { 640. } else { 430. };
+            (1.0..threshold).contains(&s.session().view().viewport().width)
+        })
     });
     let zoom = if focus_mode {
         let mut stack = view()

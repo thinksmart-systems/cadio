@@ -28,7 +28,10 @@ struct DisplaySnapshot {
     projection: Projection,
     marquee: bool,
     filter: PickFilter,
+    vp_w: f32,
     vp_h: f32,
+    bar_w: f32,
+    section_bar_visible: bool,
 }
 
 fn can_open_display_popover(wb: &Workbench) -> bool {
@@ -47,10 +50,21 @@ fn conflicting_overlay_open(wb: &Workbench) -> bool {
         || wb.palette
         || wb.share_open
         || wb.ribbon_menu.is_some()
+        || wb.menu.is_some()
         || wb.focus_create_open()
         || wb.focus_parts_open()
         || wb.focus_history_open()
         || wb.focus_parameters_open()
+        || wb.panels().explode
+        || wb.panels().measure
+        || wb.agent_bar_expanded()
+        || wb.pin_mode()
+        || wb.active_pin_target().is_some()
+        || wb.task.is_some()
+        || wb.typed.active().is_some()
+        || wb.session().pending().is_some()
+        || wb.mate_preview.is_some()
+        || wb.review().pending.is_some()
 }
 
 fn cadio_icon(icon: crate::icons::CadioIcon, color: crate::theme::Rgba, size: f32) -> View {
@@ -71,10 +85,20 @@ fn cadio_icon(icon: crate::icons::CadioIcon, color: crate::theme::Rgba, size: f3
 
 /// Register the `cadio.hud:display_popover` controller and lifecycle auto-close effect.
 pub(super) fn use_display_popover(w: Window, open: Signal<bool>) -> PopoverParts {
+    let section_at_open = signal(false);
     effect(move || {
         w.changed.get();
-        if open.get_untracked() && w.read(conflicting_overlay_open) {
-            let _ = open.try_set(false);
+        if open.get_untracked() {
+            let section_on_open = section_at_open.get_untracked();
+            let should_close = w.read(|s| {
+                let section_now =
+                    s.session().view().section().enabled && !s.print_preview().enabled();
+                let section_toggled_while_open = section_now && !section_on_open;
+                conflicting_overlay_open(s) || section_toggled_while_open || s.status == "ui.escape"
+            });
+            if should_close {
+                let _ = open.try_set(false);
+            }
         }
     });
 
@@ -89,8 +113,24 @@ pub(super) fn use_display_popover(w: Window, open: Signal<bool>) -> PopoverParts
                         let _ = open.try_set(false);
                         return Err("display popover unavailable".to_owned());
                     }
+                    let sec_active = w.read(|s| {
+                        s.session().view().section().enabled && !s.print_preview().enabled()
+                    });
+                    let _ = section_at_open.try_set(sec_active);
                     w.workbench_event(|s| {
                         s.close_focus_popovers();
+                        s.close_explode_popover();
+                        s.dismiss_focus_task_card();
+                        s.menu = None;
+                        if s.agent_bar_expanded() {
+                            s.toggle_agent_bar();
+                        }
+                        if s.pin_mode() {
+                            s.set_pin_mode(false);
+                        }
+                        if s.status == "ui.escape" {
+                            s.status.clear();
+                        }
                         Ok(())
                     });
                 }
@@ -149,11 +189,13 @@ pub(super) fn trigger(w: Window, open: Signal<bool>, popover: PopoverParts) -> V
                     }
                 })
                 .hover(move |v| {
-                    if open.get() {
-                        v.bg(crate::theme::nsh::accent_soft)
-                    } else {
-                        v.bg(crate::theme::nsh::secondary)
-                    }
+                    v.bg(move || {
+                        if open.get() {
+                            crate::theme::nsh::accent_soft()
+                        } else {
+                            crate::theme::nsh::secondary()
+                        }
+                    })
                 })
                 .active(|v| v.bg(crate::theme::nsh::pressed))
                 .child(dynamic(move || {
@@ -427,10 +469,16 @@ pub(super) fn popover_card(
             right_cam.set_named_view(NamedView::Right);
             let right_active = (right_cam.yaw() - c.yaw()).cos() > 0.9999
                 && (right_cam.pitch() - c.pitch()).abs() < 0.01;
-            let vp_h = s
+            let (vp_w, vp_h) = s.handles.get("viewport").map_or_else(
+                || (v.viewport().width, v.viewport().height),
+                |h| (h.width, h.height),
+            );
+            let bar_w = s
                 .handles
-                .get("viewport")
-                .map_or_else(|| v.viewport().height, |h| h.height);
+                .get("viewport:views")
+                .map_or(415.0, |h| h.width.max(POPOVER_WIDTH));
+            let section_bar_visible =
+                v.section().enabled && !s.print_preview().enabled() && !s.panels().explode;
             DisplaySnapshot {
                 dark: s.dark,
                 display: v.display(),
@@ -439,15 +487,31 @@ pub(super) fn popover_card(
                 projection: c.projection(),
                 marquee: s.panels().marquee,
                 filter: v.selection().filter(),
+                vp_w,
                 vp_h,
+                bar_w,
+                section_bar_visible,
             }
         })
     });
 
     view()
         .absolute()
-        .top(px(30.))
-        .right(px(0.))
+        .top(move || {
+            let top = if snapshot.get().section_bar_visible {
+                62.0
+            } else {
+                30.0
+            };
+            px(top)
+        })
+        .right(move || {
+            let snap = snapshot.get();
+            let vp_w = if snap.vp_w > 0.0 { snap.vp_w } else { 1440.0 };
+            let bar_right = (vp_w + snap.bar_w) * 0.5;
+            let overflow = (bar_right - (vp_w - 8.0)).max(0.0);
+            px(overflow)
+        })
         .z_index(26)
         .pointer_events(PointerEvents::BoxNone)
         .child(dynamic(move || {
@@ -467,9 +531,13 @@ pub(super) fn popover_card(
             );
             let snap = snapshot.get();
             let t = crate::theme::tokens(snap.dark);
+            let vp_w = if snap.vp_w > 0.0 { snap.vp_w } else { 1440.0 };
             let vp_h = if snap.vp_h > 0.0 { snap.vp_h } else { 800.0 };
             let bar_top = if compact.get() { 98.0 } else { 10.0 };
-            let max_h = (vp_h - (bar_top + 30.0) - 12.0).max(120.0);
+            let popover_top = if snap.section_bar_visible { 62.0 } else { 30.0 };
+            let avail_h = (vp_h - (bar_top + popover_top) - 8.0).max(32.0);
+            let popover_w = POPOVER_WIDTH.min((vp_w - 16.0).max(160.0));
+            let max_h = avail_h;
 
             let shading_styles = [
                 (
@@ -636,8 +704,9 @@ pub(super) fn popover_card(
 
             let card_body = if max_h < POPOVER_ESTIMATED_HEIGHT {
                 view()
-                    .w(px(POPOVER_WIDTH))
+                    .w(px(popover_w))
                     .max_h(px(max_h))
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .rounded(ely_nsh_base::tokens::radius::NONE)
@@ -645,10 +714,15 @@ pub(super) fn popover_card(
                     .border(px(1.))
                     .border_color(crate::theme::nsh::border)
                     .pointer_events(PointerEvents::Auto)
-                    .child(scroll().max_h(px((max_h - 2.0).max(96.0))).child(content))
+                    .child(
+                        scroll()
+                            .max_h(px((max_h - 2.0).max(28.0)))
+                            .min_h(px(0.))
+                            .child(content),
+                    )
             } else {
                 view()
-                    .w(px(POPOVER_WIDTH))
+                    .w(px(popover_w))
                     .flex()
                     .flex_col()
                     .rounded(ely_nsh_base::tokens::radius::NONE)

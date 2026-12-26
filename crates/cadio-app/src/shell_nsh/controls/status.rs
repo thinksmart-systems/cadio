@@ -135,7 +135,13 @@ pub(super) fn strip(
                 let dot = |ink: fn() -> nsh_core::element::AdaptiveColor| {
                     view().size(px(6.)).rounded_full().bg(ink)
                 };
-                let separated = || view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border);
+                let separated = || {
+                    view()
+                        .w(px(1.))
+                        .h(px(12.))
+                        .flex_shrink_0()
+                        .bg(crate::theme::nsh::border)
+                };
                 let label = |value: String| {
                     text(value)
                         .tabular_nums()
@@ -235,6 +241,7 @@ pub(super) fn strip(
                             w,
                             "status:unit",
                             field()
+                                .flex_shrink_0()
                                 .tooltip(tooltip_text(t, unit_tip))
                                 .child(label(unit.into())),
                         ))
@@ -242,7 +249,7 @@ pub(super) fn strip(
                         .child(pane(
                             w,
                             "status:revision",
-                            field().child(label(format!("Rev {rev}"))),
+                            field().flex_shrink_0().child(label(format!("Rev {rev}"))),
                         ));
                 }
                 use cadio_viewer::PickFilter::*;
@@ -328,6 +335,7 @@ pub(super) fn strip(
                         w,
                         "status:unit",
                         field()
+                            .flex_shrink_0()
                             .tooltip(tooltip_text(t, unit_tip))
                             .child(label(unit.into())),
                     ))
@@ -335,7 +343,7 @@ pub(super) fn strip(
                     .child(pane(
                         w,
                         "status:revision",
-                        field().child(label(format!("Rev {rev}"))),
+                        field().flex_shrink_0().child(label(format!("Rev {rev}"))),
                     ))
                     .child(separated())
                     .child(pane(

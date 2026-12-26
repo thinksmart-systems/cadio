@@ -122,9 +122,25 @@ fn default_solid_body_id(wb: &Workbench) -> Option<String> {
         .map(|f| f.id.clone())
 }
 
+fn default_cut_hole_box_id(wb: &Workbench) -> Option<String> {
+    wb.session()
+        .computed_features()
+        .iter()
+        .rev()
+        .find(|f| {
+            f.body.is_some()
+                && !f.suppressed
+                && f.recipe
+                    .as_ref()
+                    .is_some_and(|r| r.command == cadio_model::commands::CREATE_BODY)
+        })
+        .map(|f| f.id.clone())
+}
+
 fn more_modify_arrange_actions(wb: &Workbench) -> Vec<CreateAction> {
+    let default_box = default_cut_hole_box_id(wb);
     let default_body = default_solid_body_id(wb);
-    let cut_hole_params = match &default_body {
+    let cut_hole_params = match &default_box {
         Some(id) => json!({"command": "doc.cut_hole", "params": {"id": id}}),
         None => json!({"command": "doc.cut_hole"}),
     };
@@ -507,6 +523,7 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
             .top(px(y))
             .w(px(popover_w))
             .max_h(px(max_popover_h))
+            .overflow_hidden()
             .py(px(3.))
             .flex()
             .flex_col()
@@ -514,33 +531,65 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
             .bg(crate::theme::nsh::card)
             .border(px(1.))
             .border_color(crate::theme::nsh::border);
-        for action in actions {
-            if action.divider_before {
-                menu = menu.child(divider());
-            }
-            menu = menu.child(popover_row(w, action, more_open, false));
-        }
-        menu = menu
-            .child(divider())
-            .child(more_toggle_row(w, more_open, expanded));
-        if expanded {
+        if expanded && max_popover_h < 256.0 {
             let shapes = w.read(more_shape_actions);
             let modify_arrange = w.read(more_modify_arrange_actions);
-            let mut extra = view().flex().flex_col().w_full().pb(px(2.));
-            extra = extra.child(popover_section_label(t, "Shapes"));
-            for action in shapes {
-                extra = extra.child(popover_row(w, action, more_open, true));
+            let mut body = view().flex().flex_col().w_full().pb(px(2.));
+            for action in actions {
+                if action.divider_before {
+                    body = body.child(divider());
+                }
+                body = body.child(popover_row(w, action, more_open, false));
             }
-            extra = extra
+            body = body
+                .child(divider())
+                .child(more_toggle_row(w, more_open, expanded))
+                .child(divider())
+                .child(popover_section_label(t, "Shapes"));
+            for action in shapes {
+                body = body.child(popover_row(w, action, more_open, true));
+            }
+            body = body
                 .child(divider())
                 .child(popover_section_label(t, "Modify & Arrange"));
             for action in modify_arrange {
-                extra = extra.child(popover_row(w, action, more_open, true));
+                body = body.child(popover_row(w, action, more_open, true));
             }
-            let scroll_max_h = (max_popover_h - collapsed_h - 8.0).max(96.0);
+            menu = menu.child(
+                scroll()
+                    .max_h(px((max_popover_h - 8.0).max(64.0)))
+                    .min_h(px(0.))
+                    .child(body),
+            );
+        } else {
+            for action in actions {
+                if action.divider_before {
+                    menu = menu.child(divider());
+                }
+                menu = menu.child(popover_row(w, action, more_open, false));
+            }
             menu = menu
                 .child(divider())
-                .child(scroll().max_h(px(scroll_max_h)).min_h(px(0.)).child(extra));
+                .child(more_toggle_row(w, more_open, expanded));
+            if expanded {
+                let shapes = w.read(more_shape_actions);
+                let modify_arrange = w.read(more_modify_arrange_actions);
+                let mut extra = view().flex().flex_col().w_full().pb(px(2.));
+                extra = extra.child(popover_section_label(t, "Shapes"));
+                for action in shapes {
+                    extra = extra.child(popover_row(w, action, more_open, true));
+                }
+                extra = extra
+                    .child(divider())
+                    .child(popover_section_label(t, "Modify & Arrange"));
+                for action in modify_arrange {
+                    extra = extra.child(popover_row(w, action, more_open, true));
+                }
+                let scroll_max_h = (max_popover_h - collapsed_h - 10.0).max(48.0);
+                menu = menu
+                    .child(divider())
+                    .child(scroll().max_h(px(scroll_max_h)).min_h(px(0.)).child(extra));
+            }
         }
         let card = popover.bind_content(menu);
         view()

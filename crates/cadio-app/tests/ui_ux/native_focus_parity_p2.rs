@@ -141,7 +141,8 @@ fn focus_hud_display_popover_controls_and_dismissal() {
     );
     assert!(!a.has("hud:display_popover"));
 
-    // Open Display popover via SDK semantics (`cadio.hud:display_trigger`).
+    // Open Display popover via SDK semantics (`cadio.hud:display_trigger`) without rebuilding compass_body.
+    let trigger_node_before = a.node("hud:display_trigger");
     let open_out = a
         .sdk_call(
             "ui.sdk_act",
@@ -151,6 +152,11 @@ fn focus_hud_display_popover_controls_and_dismissal() {
     assert_eq!(open_out["ok"], json!(true), "open_out: {open_out}");
     a.frame();
     assert!(a.has("hud:display_popover"));
+    assert_eq!(
+        a.node("hud:display_trigger"),
+        trigger_node_before,
+        "toggling Display popover must not tear down compass_body"
+    );
 
     let pop = a.handle("hud:display_popover");
     assert!(
@@ -394,6 +400,93 @@ fn focus_hud_display_popover_controls_and_dismissal() {
         "outside click on backdrop must dismiss Display popover"
     );
 
+    // Programmatic `ui.escape`, `Agent Bar`, viewport context menu, and Explode/Section mutual exclusion.
+    a.click("hud:display_trigger");
+    assert!(a.has("hud:display_popover"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+    assert!(
+        !a.has("hud:display_popover"),
+        "programmatic ui.escape must dismiss Display popover"
+    );
+
+    a.click("hud:display_trigger");
+    assert!(a.has("hud:display_popover"));
+    a.state.borrow_mut().toggle_agent_bar();
+    a.frame();
+    assert!(
+        !a.has("hud:display_popover"),
+        "expanding Agent Bar must close Display popover so Escape stays with Agent Bar"
+    );
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+
+    a.click("hud:display_trigger");
+    assert!(a.has("hud:display_popover"));
+    a.call("ui.viewport_menu", json!({"x": 400.0, "y": 300.0}))
+        .unwrap();
+    a.frame();
+    assert!(
+        !a.has("hud:display_popover"),
+        "viewport context menu must close Display popover"
+    );
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+
+    a.click("hud:display_trigger");
+    assert!(a.has("hud:display_popover"));
+    a.click("focus:view:explode");
+    assert!(
+        !a.has("hud:display_popover"),
+        "clicking Explode must close Display popover"
+    );
+    assert!(a.has("focus:explode_popover"));
+    a.click("hud:display_trigger");
+    assert!(a.has("hud:display_popover"));
+    assert!(
+        !a.has("focus:explode_popover"),
+        "opening Display must close Explode popover"
+    );
+    a.click("focus:view:section");
+    assert!(
+        !a.has("hud:display_popover"),
+        "clicking Section must close Display popover"
+    );
+    assert!(a.has("focus:section_popover"));
+    // Opening Display while Section is active offsets Display cleanly below the Section bar.
+    a.click("hud:display_trigger");
+    assert!(a.has("hud:display_popover"));
+    let sec_pop = a.handle("focus:section_popover");
+    let disp_below_sec = a.handle("hud:display_popover");
+    assert!(
+        disp_below_sec.y >= sec_pop.y + sec_pop.height,
+        "Display popover must offset below active Section bar without overlap: disp={disp_below_sec:?}, sec={sec_pop:?}"
+    );
+    a.click("hud:display_backdrop");
+    a.click("focus:section:close");
+
+    // Narrow & short viewports: top bar drops below compass (<640px) and Display popover clamps inside viewport.
+    a.resize(520., 360.);
+    let compass = a.handle("viewport:compass");
+    let narrow_views = a.handle("viewport:views");
+    assert!(
+        narrow_views.y >= compass.y + compass.height,
+        "Focus top bar must drop below compass at 520px width: views={narrow_views:?}, compass={compass:?}"
+    );
+    a.resize(360., 240.);
+    a.click("hud:display_trigger");
+    assert!(a.has("hud:display_popover"));
+    let clamped_pop = a.handle("hud:display_popover");
+    let clamped_vp = a.handle("viewport");
+    assert!(
+        clamped_pop.x >= clamped_vp.x - 1.0
+            && clamped_pop.x + clamped_pop.width <= clamped_vp.x + clamped_vp.width + 1.0
+            && clamped_pop.y + clamped_pop.height <= clamped_vp.y + clamped_vp.height + 1.0,
+        "Display popover must clamp within narrow/short viewports: pop={clamped_pop:?}, vp={clamped_vp:?}"
+    );
+    a.click("hud:display_backdrop");
+    a.resize(1440., 900.);
+
     // Switching to Pro mode disables Display popover cleanly (no zombie open).
     a.click("workspace:pro");
     let denied = a
@@ -542,19 +635,77 @@ fn focus_create_more_features_expand_dispatch_and_reset_on_reopen() {
     }
 
     // Reopen after final task cancel: confirms collapsed default and short-window clamping when expanded.
-    a.resize(1200., 360.);
+    for (w, h) in [(1200., 360.), (1200., 220.)] {
+        a.resize(w, h);
+        a.click("focus:create_trigger");
+        assert!(a.has("focus:create_popover"));
+        assert!(
+            !a.has("focus:create:slot"),
+            "Create popover must start collapsed on reopen"
+        );
+        a.click("focus:create:more_toggle");
+        assert!(a.has("focus:create:slot"));
+        let short_pop = a.handle("focus:create_popover");
+        let short_vp = a.handle("viewport");
+        assert!(
+            short_pop.y + short_pop.height <= short_vp.y + short_vp.height + 1.0,
+            "expanded Create popover must clamp inside {w}x{h} viewport: pop={short_pop:?}, vp={short_vp:?}"
+        );
+        a.click("focus:create_backdrop");
+    }
+
+    // Cut Hole seeding strictly targets a cuttable `doc.create_body` box (skipping cylinders / holed boxes)
+    // and disables cleanly when only non-box bodies exist.
+    a.resize(1440., 900.);
+    a.call(
+        "doc.create_cylinder",
+        json!({"radius": 6.0, "height": 12.0}),
+    )
+    .unwrap();
+    a.frame();
     a.click("focus:create_trigger");
-    assert!(a.has("focus:create_popover"));
-    assert!(
-        !a.has("focus:create:slot"),
-        "Create popover must start collapsed on reopen"
-    );
     a.click("focus:create:more_toggle");
-    assert!(a.has("focus:create:slot"));
-    let short_pop = a.handle("focus:create_popover");
-    let short_vp = a.handle("viewport");
-    assert!(
-        short_pop.y + short_pop.height <= short_vp.y + short_vp.height + 1.0,
-        "expanded Create popover must clamp inside short viewports: pop={short_pop:?}, vp={short_vp:?}"
+    let hole_from_mixed = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:create:cut_hole", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(
+        hole_from_mixed["ok"],
+        json!(true),
+        "Cut Hole must target earlier box when latest feature is a cylinder: {hole_from_mixed}"
+    );
+    a.frame();
+    assert!(a.has("focus:task_card"));
+    // Committing the seeded Cut Hole must succeed (proving it targeted the box, not the cylinder).
+    a.call("ui.task_commit", json!({})).unwrap();
+    a.frame();
+
+    // Now the only box already has a hole and the other body is a cylinder: Cut Hole must disable cleanly.
+    a.click("focus:create_trigger");
+    a.click("focus:create:more_toggle");
+    let hole_disabled = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:create:cut_hole", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(
+        hole_disabled["ok"],
+        json!(false),
+        "Cut Hole must disable when no un-holed box exists: {hole_disabled}"
+    );
+    // Occurrence remains enabled because valid solid bodies exist.
+    let occ_ok = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:create:occurrence", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(
+        occ_ok["ok"],
+        json!(true),
+        "Occurrence must remain enabled when solid bodies exist: {occ_ok}"
     );
 }
