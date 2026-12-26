@@ -17,6 +17,8 @@ from native_resources import ROOT, sha256_file, stage_resources
 VERSION_RE = re.compile(
     r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?))?"
 )
+COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+TARGET_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 REPO_RELEASES = "https://github.com/thinksmart-systems/cadio/releases/download"
 
 
@@ -71,9 +73,28 @@ def create_windows_zip(bundle_dir, archive_path):
     return archive_path
 
 
-def build_manifest(version, channel, triple, archive_name, sha256_hex, size_bytes, commit=""):
+def validate_commit_and_sha(commit, target_sha):
+    if commit and not COMMIT_RE.fullmatch(commit):
+        raise ValueError(f"invalid commit SHA: {commit!r}")
+    if target_sha and not TARGET_SHA_RE.fullmatch(target_sha):
+        raise ValueError(f"invalid 40-char lowercase target_sha: {target_sha!r}")
+    if commit and target_sha and not target_sha.startswith(commit.lower()):
+        raise ValueError(f"commit {commit!r} is not a prefix of target_sha {target_sha!r}")
+
+
+def build_release_metadata(version, triple, *, commit="", channel_neutral=False):
+    numeric = version.split("-")[0]
+    bundle_version = numeric if (channel_neutral or "-beta." not in version) else version
+    meta = {"product": "cadio", "version": bundle_version, "target": triple}
+    if commit:
+        meta["commit"] = commit
+    return meta
+
+
+def build_manifest(version, channel, triple, archive_name, sha256_hex, size_bytes, commit="", target_sha=""):
     if not re.fullmatch(r"[0-9a-f]{64}", sha256_hex):
         raise ValueError("expected lowercase 64-digit SHA-256 hex digest")
+    validate_commit_and_sha(commit, target_sha)
     artifact = {
         "url": f"{REPO_RELEASES}/v{version}/{archive_name}",
         "sha256": sha256_hex,
@@ -88,6 +109,8 @@ def build_manifest(version, channel, triple, archive_name, sha256_hex, size_byte
     }
     if commit:
         manifest["commit"] = commit
+    if target_sha:
+        manifest["target_sha"] = target_sha
     return manifest
 
 
@@ -126,6 +149,8 @@ def main():
     p.add_argument("--channel", choices=["stable", "beta"], default="stable")
     p.add_argument("--version")
     p.add_argument("--commit", default="")
+    p.add_argument("--target-sha", default="")
+    p.add_argument("--channel-neutral", action="store_true")
     a = p.parse_args()
     if platform.system() != "Windows":
         p.error("requires Windows")
@@ -140,9 +165,18 @@ def main():
     version = a.version or base
     try:
         validate_version(version, base, a.channel)
+        validate_commit_and_sha(a.commit, a.target_sha)
         triple = target_triple()
     except ValueError as exc:
         p.error(str(exc))
+
+    release_meta = build_release_metadata(
+        version, triple, commit=a.commit, channel_neutral=a.channel_neutral
+    )
+    bundle_version = release_meta["version"]
+    build_env = {**os.environ, "CADIO_BUILD_VERSION": bundle_version}
+    if a.commit:
+        build_env["CADIO_BUILD_COMMIT"] = a.commit
 
     subprocess.run(
         [
@@ -160,7 +194,7 @@ def main():
             a.profile,
         ],
         cwd=ROOT,
-        env={**os.environ, "CADIO_BUILD_VERSION": version},
+        env=build_env,
         check=True,
     )
     binary = Path(meta["target_directory"]) / ("debug" if a.profile == "dev" else "release") / "cadio.exe"
@@ -178,12 +212,13 @@ def main():
         stage_resources(res)
         stage_windows_installer(bundle / "bin", profile=a.profile)
         (res / "release.json").write_text(
-            json.dumps({"product": "cadio", "version": version, "target": triple}),
+            json.dumps(release_meta),
             encoding="utf-8",
         )
+        expected_version_out = f"cadio {bundle_version} ({a.commit})" if a.commit else f"cadio {bundle_version}"
         got = subprocess.check_output([bundle / "bin" / "cadio.exe", "--version"], text=True).strip()
-        if got != f"cadio {version}":
-            raise ValueError(f"wrong executable version: expected 'cadio {version}', got {got!r}")
+        if got != expected_version_out:
+            raise ValueError(f"wrong executable version: expected {expected_version_out!r}, got {got!r}")
         archive = out / f"cadio-{version}-{triple}.zip"
         create_windows_zip(bundle, archive)
         bundle.rename(out / "Cadio")
@@ -197,6 +232,7 @@ def main():
         sha256_hex=sha,
         size_bytes=archive.stat().st_size,
         commit=a.commit,
+        target_sha=a.target_sha,
     )
     feed_name = "latest.json" if a.channel == "stable" else "beta.json"
     (out / feed_name).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

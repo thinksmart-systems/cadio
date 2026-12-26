@@ -1,0 +1,263 @@
+name: Promote Beta to Stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Target Stable SemVer X.Y.Z without 'v' (defaults to Cargo.toml [workspace.package].version on promoted commit)"
+        type: string
+        required: false
+        default: ""
+      source_beta_version:
+        description: "Source beta version without 'v' (defaults to current rolling beta/beta.json version)"
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: "Verify and assemble Stable release bundle without creating tag or publishing GitHub Release"
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: promote-stable
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote Beta to Stable (ubuntu-latest, zero rebuild)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Refresh main branch and tags
+        run: git fetch --tags --force origin main
+
+      - name: Download verified beta release artifacts
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_SOURCE_BETA_VERSION: ${{ inputs.source_beta_version }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/cadio-promote"
+          beta_dir="$work/beta-assets"
+          rolling_dir="$work/rolling"
+          mkdir -p "$beta_dir" "$rolling_dir"
+
+          rolling_manifest=""
+          if [ -z "${INPUT_SOURCE_BETA_VERSION:-}" ]; then
+            gh release view beta --repo "$GITHUB_REPOSITORY" \
+              --json tagName,isDraft,isPrerelease,targetCommitish,assets \
+              > "$work/rolling-beta-release.json"
+            jq -e '.tagName == "beta" and .isDraft == false and .isPrerelease == true
+              and any(.assets[]; .name == "beta.json" and .state == "uploaded")' \
+              "$work/rolling-beta-release.json" >/dev/null
+            gh release download beta --repo "$GITHUB_REPOSITORY" --dir "$rolling_dir" --pattern beta.json
+            rolling_sha="$(sha256sum "$rolling_dir/beta.json" | awk '{print $1}')"
+            jq -e --arg digest "sha256:$rolling_sha" \
+              'any(.assets[]; .name == "beta.json" and .state == "uploaded" and .digest == $digest)' \
+              "$work/rolling-beta-release.json" >/dev/null
+            beta_ver="$(jq -er '.version' "$rolling_dir/beta.json")"
+            rolling_manifest="$rolling_dir/beta.json"
+          else
+            beta_ver="$INPUT_SOURCE_BETA_VERSION"
+          fi
+
+          if [[ ! "$beta_ver" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?$ ]]; then
+            echo "error: invalid beta version (expected X.Y.Z-beta.N without leading 'v'): '$beta_ver'" >&2
+            exit 1
+          fi
+
+          beta_tag="v${beta_ver}"
+          gh release view "$beta_tag" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,isPrerelease,targetCommitish,assets \
+            > "$work/beta-release.json"
+
+          gh release download "$beta_tag" --repo "$GITHUB_REPOSITORY" --dir "$beta_dir" \
+            --pattern beta.json \
+            --pattern checksums.txt \
+            --pattern install.sh \
+            --pattern install.ps1 \
+            --pattern signing-proof-aarch64-apple-darwin.txt \
+            --pattern notary-aarch64-apple-darwin.json \
+            --pattern "cadio-${beta_ver}-aarch64-apple-darwin.zip" \
+            --pattern "cadio-${beta_ver}-x86_64-unknown-linux-gnu.tar.gz" \
+            --pattern "cadio-${beta_ver}-x86_64-pc-windows-msvc.zip"
+
+          {
+            echo "beta_ver=$beta_ver"
+            echo "rolling_manifest=$rolling_manifest"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify provenance and assemble Stable bundle
+        id: promote
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SOURCE_BETA_VERSION: ${{ inputs.source_beta_version }}
+          ROLLING_MANIFEST: ${{ steps.download.outputs.rolling_manifest }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/cadio-promote"
+          rm -rf release-assets
+          extra_args=()
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            extra_args+=(--version "$INPUT_VERSION")
+          fi
+          if [ -n "${INPUT_SOURCE_BETA_VERSION:-}" ]; then
+            extra_args+=(--source-beta-version "$INPUT_SOURCE_BETA_VERSION")
+          fi
+          if [ -n "${ROLLING_MANIFEST:-}" ]; then
+            extra_args+=(--rolling-beta-manifest "$ROLLING_MANIFEST")
+          fi
+
+          python3 scripts/promote-release.py \
+            --beta-dir "$work/beta-assets" \
+            --beta-release-json "$work/beta-release.json" \
+            --require-release-digest \
+            --output-dir release-assets \
+            --repo-root . \
+            --main-ref origin/main \
+            --check-remote-tags \
+            --check-source-tag \
+            --repo "$REPO" \
+            --summary-out "$work/promotion-summary.json" \
+            "${extra_args[@]}"
+
+          {
+            echo "version=$(jq -er '.version' "$work/promotion-summary.json")"
+            echo "tag=$(jq -er '.tag' "$work/promotion-summary.json")"
+            echo "promoted_from=$(jq -er '.promoted_from' "$work/promotion-summary.json")"
+            echo "target_sha=$(jq -er '.target_sha' "$work/promotion-summary.json")"
+            echo "commit=$(jq -er '.commit' "$work/promotion-summary.json")"
+            echo "macos_archive=$(jq -er '.targets["aarch64-apple-darwin"].archive' "$work/promotion-summary.json")"
+            echo "macos_sha256=$(jq -er '.targets["aarch64-apple-darwin"].sha256' "$work/promotion-summary.json")"
+            echo "macos_bin_sha256=$(jq -er '.targets["aarch64-apple-darwin"].binary_sha256' "$work/promotion-summary.json")"
+            echo "linux_archive=$(jq -er '.targets["x86_64-unknown-linux-gnu"].archive' "$work/promotion-summary.json")"
+            echo "linux_sha256=$(jq -er '.targets["x86_64-unknown-linux-gnu"].sha256' "$work/promotion-summary.json")"
+            echo "linux_bin_sha256=$(jq -er '.targets["x86_64-unknown-linux-gnu"].binary_sha256' "$work/promotion-summary.json")"
+            echo "windows_archive=$(jq -er '.targets["x86_64-pc-windows-msvc"].archive' "$work/promotion-summary.json")"
+            echo "windows_sha256=$(jq -er '.targets["x86_64-pc-windows-msvc"].sha256' "$work/promotion-summary.json")"
+            echo "windows_bin_sha256=$(jq -er '.targets["x86_64-pc-windows-msvc"].binary_sha256' "$work/promotion-summary.json")"
+          } >> "$GITHUB_OUTPUT"
+
+          cat release-assets/latest.json
+          cat release-assets/checksums.txt
+
+      - name: Upload promoted Stable bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: cadio-stable-${{ steps.promote.outputs.version }}-promoted-bundle
+          path: release-assets/
+          if-no-files-found: error
+
+      - name: Create non-force tag and publish Stable GitHub Release
+        if: inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.promote.outputs.tag }}
+          VERSION: ${{ steps.promote.outputs.version }}
+          TARGET_SHA: ${{ steps.promote.outputs.target_sha }}
+          PROMOTED_FROM: ${{ steps.promote.outputs.promoted_from }}
+        run: |
+          set -euo pipefail
+
+          # Only allow publishing Stable from main (dry-run is permitted from any branch).
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            echo "error: publish Stable promotion only from refs/heads/main (got '${GITHUB_REF:-}')" >&2
+            exit 1
+          fi
+
+          # Refuse if tag already exists remotely or if a non-adoptable GitHub Release already exists.
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
+            echo "error: remote tag $TAG already exists" >&2
+            exit 1
+          fi
+          if existing="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,targetCommitish,assets 2>/dev/null)"; then
+            jq -e --arg tag "$TAG" --arg sha "$TARGET_SHA" '
+              .tagName == $tag
+              and .isDraft == true
+              and .isPrerelease == false
+              and (.assets | length == 0)
+              and (.targetCommitish == "" or .targetCommitish == "main" or .targetCommitish == $sha)
+            ' <<< "$existing" >/dev/null || {
+              echo "error: existing GitHub Release $TAG cannot be safely adopted" >&2
+              exit 1
+            }
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" "$TARGET_SHA" -m "Cadio $TAG (promoted from $PROMOTED_FROM)"
+          git push origin "refs/tags/$TAG"
+
+          python3 scripts/publish-release.py release-assets \
+            --repo "$GITHUB_REPOSITORY" \
+            --channel stable \
+            --sha "$TARGET_SHA"
+
+          # Read-back verification of published release state, latest pointer, and every asset digest.
+          published="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,targetCommitish,assets)"
+          jq -e --arg tag "$TAG" --arg sha "$TARGET_SHA" \
+            '.tagName == $tag and .isDraft == false and .isPrerelease == false and .targetCommitish == $sha' \
+            <<< "$published" >/dev/null
+
+          for path in release-assets/*; do
+            name="$(basename "$path")"
+            expected="sha256:$(sha256sum "$path" | awk '{print $1}')"
+            jq -e --arg name "$name" --arg digest "$expected" \
+              'any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest)' \
+              <<< "$published" >/dev/null
+          done
+
+          latest_tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName')"
+          if [ "$latest_tag" != "$TAG" ]; then
+            echo "error: GitHub latest release is '$latest_tag', expected '$TAG'" >&2
+            exit 1
+          fi
+
+          readback="$(mktemp -d)"
+          trap 'rm -rf "$readback"' EXIT
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$readback" \
+            --pattern latest.json --pattern checksums.txt
+          cmp release-assets/latest.json "$readback/latest.json"
+          cmp release-assets/checksums.txt "$readback/checksums.txt"
+
+      - name: Write job summary
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          VERSION: ${{ steps.promote.outputs.version }}
+          TAG: ${{ steps.promote.outputs.tag }}
+          PROMOTED_FROM: ${{ steps.promote.outputs.promoted_from }}
+          TARGET_SHA: ${{ steps.promote.outputs.target_sha }}
+          MACOS_ARCHIVE: ${{ steps.promote.outputs.macos_archive }}
+          MACOS_SHA256: ${{ steps.promote.outputs.macos_sha256 }}
+          MACOS_BIN_SHA256: ${{ steps.promote.outputs.macos_bin_sha256 }}
+          LINUX_ARCHIVE: ${{ steps.promote.outputs.linux_archive }}
+          LINUX_SHA256: ${{ steps.promote.outputs.linux_sha256 }}
+          LINUX_BIN_SHA256: ${{ steps.promote.outputs.linux_bin_sha256 }}
+          WINDOWS_ARCHIVE: ${{ steps.promote.outputs.windows_archive }}
+          WINDOWS_SHA256: ${{ steps.promote.outputs.windows_sha256 }}
+          WINDOWS_BIN_SHA256: ${{ steps.promote.outputs.windows_bin_sha256 }}
+        run: |
+          {
+            echo "### Cadio Zero-Rebuild Stable Promotion"
+            echo ""
+            echo "- **Mode**: \`$([ "$DRY_RUN" = "true" ] && echo "dry-run (not published)" || echo "published")\`"
+            echo "- **Stable Release**: \`$TAG\` (\`$VERSION\`)"
+            echo "- **Promoted From Beta**: \`$PROMOTED_FROM\`"
+            echo "- **Commit**: \`$TARGET_SHA\`"
+            echo ""
+            echo "| Target | Promoted Archive | Archive SHA-256 (byte-for-byte) | Binary SHA-256 |"
+            echo "| --- | --- | --- | --- |"
+            echo "| \`aarch64-apple-darwin\` | \`$MACOS_ARCHIVE\` | \`$MACOS_SHA256\` | \`$MACOS_BIN_SHA256\` |"
+            echo "| \`x86_64-unknown-linux-gnu\` | \`$LINUX_ARCHIVE\` | \`$LINUX_SHA256\` | \`$LINUX_BIN_SHA256\` |"
+            echo "| \`x86_64-pc-windows-msvc\` | \`$WINDOWS_ARCHIVE\` | \`$WINDOWS_SHA256\` | \`$WINDOWS_BIN_SHA256\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

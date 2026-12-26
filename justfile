@@ -12,7 +12,7 @@ default:
     @just --list
 
 # Check repository structure and code without network access.
-check: deterministic-collections test-layout source-size arch-check governance-test ast-check fmt-check clippy deny installer-check test doc-check spec-check
+check: deterministic-collections test-layout source-size arch-check governance-test release-check ast-check fmt-check clippy deny installer-check test doc-check spec-check
 
 # Fast inner-loop static, architectural, spec, governance, and AST checks.
 fast-check: static-checks governance-test spec-check ast-check
@@ -188,10 +188,16 @@ governance-test:
 deny:
     cargo deny check
 
-# Gate the standalone `tools/cadio-installer` updater crate with clippy and cargo-deny.
+# Gate the standalone `tools/cadio-installer` updater crate with tests, clippy, and cargo-deny.
 installer-check:
+    {{cargo}} test --manifest-path tools/cadio-installer/Cargo.toml --offline --locked
     {{cargo}} clippy --manifest-path tools/cadio-installer/Cargo.toml --all-targets --offline --locked -- -D warnings
     cargo deny --manifest-path tools/cadio-installer/Cargo.toml --config tools/cadio-installer/deny.toml check
+
+# Run offline release publication and zero-rebuild promotion test suites.
+release-check:
+    python3 scripts/tests/test_release_publish.py
+    python3 scripts/tests/test_promote_release.py
 
 # Check standalone fuzz targets compile.
 fuzz-check:

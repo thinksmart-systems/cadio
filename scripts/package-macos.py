@@ -19,6 +19,9 @@ APP_ID = "systems.thinksmart.cadio"
 VERSION_RE = re.compile(
     r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?))?"
 )
+BUILD_NUMBER_RE = re.compile(r"^\d+(?:\.\d+){0,2}$")
+COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+TARGET_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 def run(*cmd, **kwargs):
@@ -70,7 +73,75 @@ def codesign_commands(app, sign_args):
     ]
 
 
-def write_signing_proof(path, *, version, target, signed, notarized, notary_status, team_id=""):
+def validate_commit_and_sha(commit, target_sha):
+    if commit and not COMMIT_RE.fullmatch(commit):
+        raise ValueError(f"invalid commit SHA: {commit!r}")
+    if target_sha and not TARGET_SHA_RE.fullmatch(target_sha):
+        raise ValueError(f"invalid 40-char lowercase target_sha: {target_sha!r}")
+    if commit and target_sha and not target_sha.startswith(commit.lower()):
+        raise ValueError(f"commit {commit!r} is not a prefix of target_sha {target_sha!r}")
+
+
+def build_info_plist(version, *, build_number="", commit="", channel_neutral=False):
+    numeric = version.split("-")[0]
+    is_neutral = channel_neutral or ("-beta." not in version)
+    build = build_number or (version.split("-beta.")[-1] if "-beta." in version else numeric)
+    if not BUILD_NUMBER_RE.fullmatch(build):
+        raise ValueError(f"invalid Apple CFBundleVersion {build!r}")
+    plist = {
+        "CFBundleIdentifier": APP_ID,
+        "CFBundleName": "Cadio",
+        "CFBundleDisplayName": "Cadio",
+        "CFBundleExecutable": "cadio",
+        "CFBundleIconFile": "Cadio.icns",
+        "CFBundlePackageType": "APPL",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleVersion": build,
+        "CFBundleShortVersionString": numeric,
+        "NSHighResolutionCapable": True,
+        "CFBundleDocumentTypes": [
+            {
+                "CFBundleTypeName": "Cadio document",
+                "CFBundleTypeRole": "Editor",
+                "LSItemContentTypes": ["systems.thinksmart.cadio.document"],
+                "LSHandlerRank": "Owner",
+            }
+        ],
+        "UTExportedTypeDeclarations": [
+            {
+                "UTTypeIdentifier": "systems.thinksmart.cadio.document",
+                "UTTypeDescription": "Cadio document",
+                "UTTypeConformsTo": ["public.plain-text"],
+                "UTTypeTagSpecification": {
+                    "public.filename-extension": ["cadio"],
+                    "public.mime-type": "application/x-cadio",
+                },
+            }
+        ],
+    }
+    if not is_neutral:
+        plist["CadioReleaseVersion"] = version
+    if commit:
+        plist["CadioBuildCommit"] = commit
+    return plist
+
+
+def write_signing_proof(
+    path,
+    *,
+    version,
+    target,
+    signed,
+    notarized,
+    notary_status,
+    team_id="",
+    bundle_version="",
+    cf_bundle_version="",
+    commit="",
+    target_sha="",
+    notary_id="",
+    archive_sha256="",
+):
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "product=cadio",
@@ -82,6 +153,18 @@ def write_signing_proof(path, *, version, target, signed, notarized, notary_stat
     ]
     if signed and team_id:
         lines.append(f"team_id={team_id}")
+    if bundle_version:
+        lines.append(f"bundle_version={bundle_version}")
+    if cf_bundle_version:
+        lines.append(f"cf_bundle_version={cf_bundle_version}")
+    if commit:
+        lines.append(f"commit={commit}")
+    if target_sha:
+        lines.append(f"target_sha={target_sha}")
+    if notary_id:
+        lines.append(f"notary_id={notary_id}")
+    if archive_sha256:
+        lines.append(f"archive_sha256={archive_sha256}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -92,6 +175,9 @@ def main():
     parser.add_argument("--channel", choices=["stable", "beta"], default="stable")
     parser.add_argument("--version")
     parser.add_argument("--commit", default="")
+    parser.add_argument("--target-sha", default="")
+    parser.add_argument("--build-number", default="")
+    parser.add_argument("--channel-neutral", action="store_true")
     parser.add_argument("--sign-proof-out", type=Path)
     parser.add_argument("--notary-json-out", type=Path)
     parser.add_argument("--public", action="store_true", help="sign and notarize with configured Apple credentials")
@@ -116,12 +202,23 @@ def main():
     version = a.version or package["version"]
     try:
         validate_version(version, package["version"], a.channel)
+        validate_commit_and_sha(a.commit, a.target_sha)
+        plist = build_info_plist(
+            version,
+            build_number=a.build_number,
+            commit=a.commit,
+            channel_neutral=a.channel_neutral,
+        )
     except ValueError as exc:
         parser.error(str(exc))
     machine = {"arm64":"aarch64","x86_64":"x86_64"}[platform.machine()]
     target = machine + "-apple-darwin"
     if a.public and a.channel == "stable" and version != package["version"]: parser.error("unexpected stable version")
-    env = {**os.environ, "CADIO_BUILD_VERSION":version}
+    numeric = version.split("-")[0]
+    bundle_version = numeric if (a.channel_neutral or a.channel == "stable") else version
+    env = {**os.environ, "CADIO_BUILD_VERSION": bundle_version}
+    if a.commit:
+        env["CADIO_BUILD_COMMIT"] = a.commit
     run("cargo","build","--locked","-p","cadio-app","--bin","cadio","--no-default-features","--features","nsh",
         "--profile",a.profile,cwd=ROOT,env=env)
     binary = Path(meta["target_directory"]) / ("release" if a.profile == "release" else "debug") / "cadio"
@@ -129,6 +226,7 @@ def main():
     out.mkdir(parents=True,exist_ok=True)
     archive = out / f"cadio-{version}-{target}.zip"
     notary_status = "skipped"
+    notary_id = ""
     team_id = ""
     with tempfile.TemporaryDirectory(dir=out, prefix=".package-") as tmp:
         stage = Path(tmp)
@@ -150,18 +248,6 @@ def main():
                 out_icon = icons / ("icon_%dx%d%s.png" % (logical,logical,"@2x" if scale == 2 else ""))
                 run("/usr/bin/sips","-s","format","png","-z",str(logical*scale),str(logical*scale),str(res/"cadio-icon.svg"),"--out",str(out_icon))
         run("/usr/bin/iconutil","-c","icns",str(icons),"-o",str(res/"Cadio.icns"))
-        numeric = version.split("-")[0]
-        build = version.split("-beta.")[-1] if "-beta." in version else numeric
-        plist = {"CFBundleIdentifier":APP_ID,"CFBundleName":"Cadio","CFBundleDisplayName":"Cadio",
-                 "CFBundleExecutable":"cadio","CFBundleIconFile":"Cadio.icns","CFBundlePackageType":"APPL","CFBundleInfoDictionaryVersion":"6.0",
-                 "CFBundleVersion":build,"CFBundleShortVersionString":numeric,
-                 "CadioReleaseVersion":version,"NSHighResolutionCapable":True,
-                 "CFBundleDocumentTypes":[{"CFBundleTypeName":"Cadio document","CFBundleTypeRole":"Editor",
-                        "LSItemContentTypes":["systems.thinksmart.cadio.document"],"LSHandlerRank":"Owner"}],
-                 "UTExportedTypeDeclarations":[{"UTTypeIdentifier":"systems.thinksmart.cadio.document",
-                        "UTTypeDescription":"Cadio document","UTTypeConformsTo":["public.plain-text"],
-                        "UTTypeTagSpecification":{"public.filename-extension":["cadio"],
-                                                  "public.mime-type":"application/x-cadio"}}]}
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
         run("/usr/bin/plutil","-lint",str(app/"Contents/Info.plist"))
         keychain = os.environ.get("CADIO_SIGN_KEYCHAIN")
@@ -169,8 +255,10 @@ def main():
         sign = ["--options","runtime","--timestamp",*sign_extra,"--sign",identity] if a.public else ["--sign","-"]
         for cmd in codesign_commands(app, sign):
             run(*cmd)
+        expected_version_out = f"cadio {bundle_version} ({a.commit})" if a.commit else f"cadio {bundle_version}"
         actual = subprocess.check_output([macos/"cadio","--version"],text=True).strip()
-        if actual != "cadio " + version: raise ValueError(f"executable version mismatch: {actual}")
+        if actual != expected_version_out:
+            raise ValueError(f"executable version mismatch: expected {expected_version_out!r}, got {actual!r}")
         def pack(output):
             run("/usr/bin/ditto","-c","-k","--sequesterRsrc","--keepParent",str(app),str(output))
         if a.public:
@@ -192,6 +280,7 @@ def main():
             raw_json = raw_notary[raw_notary.find("{"):] if "{" in raw_notary else raw_notary
             result = json.loads(raw_json)
             notary_status = result.get("status", "Unknown")
+            notary_id = str(result.get("id", "")).strip()
             if notary_status != "Accepted":
                 raise ValueError(f"Apple did not accept the package (status={notary_status})")
             run("xcrun","stapler","staple",str(app))
@@ -206,6 +295,10 @@ def main():
             if local_app.exists():
                 raise ValueError("use a fresh --out directory; refusing to replace an existing app")
             app.rename(local_app)
+    sha = hashlib.sha256()
+    with archive.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024*1024),b""): sha.update(chunk)
+    archive_sha = sha.hexdigest()
     if sign_proof_out:
         write_signing_proof(
             sign_proof_out,
@@ -215,17 +308,22 @@ def main():
             notarized=a.public,
             notary_status=notary_status,
             team_id=team_id,
+            bundle_version=bundle_version,
+            cf_bundle_version=plist["CFBundleVersion"],
+            commit=a.commit,
+            target_sha=a.target_sha,
+            notary_id=notary_id,
+            archive_sha256=archive_sha,
         )
-    sha = hashlib.sha256()
-    with archive.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024*1024),b""): sha.update(chunk)
     url = f"https://github.com/thinksmart-systems/cadio/releases/download/v{version}/{archive.name}"
-    artifact = {"url":url,"sha256":sha.hexdigest(),"signed":a.public,"notarized":a.public}
+    artifact = {"url":url,"sha256":archive_sha,"signed":a.public,"notarized":a.public}
     manifest = {"schema_version":1,"product":"cadio","channel":a.channel,"version":version,"targets":{target:artifact}}
     if a.commit:
         manifest["commit"] = a.commit
+    if a.target_sha:
+        manifest["target_sha"] = a.target_sha
     (out / ("latest.json" if a.channel=="stable" else "beta.json")).write_text(json.dumps(manifest,indent=2)+"\n")
-    (out/"checksums.txt").write_text(f"{sha.hexdigest()}  {archive.name}\n")
+    (out/"checksums.txt").write_text(f"{archive_sha}  {archive.name}\n")
     print(archive)
 
 

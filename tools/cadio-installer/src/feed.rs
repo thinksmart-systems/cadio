@@ -46,7 +46,7 @@ impl Install {
         args: &Args,
         scratch: &Path,
         home: &Path,
-    ) -> Result<Option<PathBuf>> {
+    ) -> Result<Option<(PathBuf, String)>> {
         let channel = &self.channel;
         let target = format!("{}-{}", env::consts::ARCH, platform::TRIPLE);
         let pin = args
@@ -179,10 +179,14 @@ impl Install {
             ensure!(regular(&helper), "release lacks native installer");
             platform::verify_pe_executable(&helper)?;
         }
-        ensure!(
-            inspect(&app)?.0 == raw,
-            "bundle version does not match manifest"
-        );
-        Ok(Some(app))
+        let (bundle_id, _) = inspect(&app)?;
+        bundle_matches_manifest(
+            &bundle_id,
+            raw,
+            channel,
+            manifest["commit"].as_str(),
+            manifest["target_sha"].as_str(),
+        )?;
+        Ok(Some((app, raw.to_owned())))
     }
 }
