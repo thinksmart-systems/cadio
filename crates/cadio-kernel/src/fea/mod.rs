@@ -10,6 +10,7 @@
 
 mod assemble;
 mod mesh;
+pub mod modal;
 mod solver;
 mod types;
 
@@ -17,6 +18,10 @@ use std::collections::BTreeSet;
 
 use cadio_model::{Body, FaceId};
 
+pub use modal::{
+    ModalConvergence, ModalMaterial, ModalMeshStats, ModalMode, ModalRequest, ModalResult,
+    default_modal_mesh_config, euler_bernoulli_cantilever_first_hz, solve_modal_analysis,
+};
 pub use types::{
     EARLY_WARNING_DISCLAIMER, FaceLoad, FaceLoadKind, FeaConvergence, FeaError, FeaMaterial,
     FeaMeshConfig, FeaMeshStats, FeaNodeResult, FeaRequest, FeaResult, FeaSurfaceVertex,

@@ -41,6 +41,7 @@ mod pipeline;
 mod presentation;
 mod render;
 mod sketch3d_overlay;
+pub mod streaming_lod;
 mod stress_heatmap;
 mod studio;
 mod transmission;

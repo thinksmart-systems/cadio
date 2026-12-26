@@ -50,6 +50,7 @@ pub(super) enum SeedKind {
     WithSheetMetal,
     WithSketch3D,
     WithSubdSolid,
+    WithCamToolpath,
 }
 
 /// Undo semantics for a command: `DocUndo` (`doc.undo`), `DesignUndo` (`design.undo`), `ReadOnly`,

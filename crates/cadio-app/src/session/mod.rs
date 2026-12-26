@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 mod booleans;
 pub mod brep_scope;
 pub mod builtin;
+pub mod cam_modal;
 pub mod command;
 mod custom_features;
 pub mod design;
@@ -58,11 +59,13 @@ pub mod rebuild_cache;
 pub mod sheet_metal;
 pub mod sketch3d;
 pub mod sketch_constraints;
+pub mod streaming_cache;
 mod stress_overlay;
 mod surface_diagnostics;
 pub mod weldment;
 
 pub use builtin::builtin;
+pub use cam_modal::*;
 pub use command::{
     CallCtx, CallOutcome, Command, CommandError, Group, ParamCheck, Registry, Requirement,
 };
@@ -857,43 +860,10 @@ struct Document {
     /// Persisted sheet metal flange/bend graphs keyed by feature ID (part of undo snapshots).
     sheet_metals: std::collections::BTreeMap<String, cadio_model::SheetMetalModel>,
     sketches_3d: std::collections::BTreeMap<String, cadio_model::Sketch3D>,
-}
-
-impl Default for Document {
-    fn default() -> Self {
-        Self {
-            id: cadio_model::DocumentId::new("document")
-                .unwrap_or_else(|e| panic!("constant document id invalid: {e}")),
-            name: "Untitled document".to_owned(),
-            layout: None,
-            units: Unit::Millimetre,
-            source: Source::Fixture,
-            features: Vec::new(),
-            feature_aliases: std::collections::BTreeMap::new(),
-            next_feature: 1,
-            parameters: std::collections::BTreeMap::new(),
-            bindings: std::collections::BTreeMap::new(),
-            configurations: std::collections::BTreeMap::new(),
-            active_configuration: None,
-            evaluated_parameters: std::collections::BTreeMap::new(),
-            evaluated_bindings: std::collections::BTreeMap::new(),
-            authored_rust_source: None,
-            ast_bindings: None,
-            declared_params: Vec::new(),
-            mates: Vec::new(),
-            solved_mates: None,
-            base_placements: std::collections::BTreeMap::new(),
-            subassemblies: Vec::new(),
-            title_block: cadio_kernel::hlr::TitleBlock::default(),
-            drawing_sheets: std::collections::BTreeMap::new(),
-            custom_features: Vec::new(),
-            entity_materials: std::collections::BTreeMap::new(),
-            weld_callouts: Vec::new(),
-            weld_butt_ends: std::collections::BTreeMap::new(),
-            sheet_metals: std::collections::BTreeMap::new(),
-            sketches_3d: std::collections::BTreeMap::new(),
-        }
-    }
+    cam_toolpaths: std::collections::BTreeMap<String, cadio_model::Toolpath>,
+    /// Deterministic geometry fingerprints of each CAM toolpath's mm-normalized source body at
+    /// generation time, used to reject stale G-code exports if the source body moves or changes.
+    cam_toolpath_sources: std::collections::BTreeMap<String, u64>,
 }
 
 pub struct Session {

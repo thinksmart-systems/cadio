@@ -131,6 +131,8 @@ struct UsedImports {
     sketch3d: bool,
     mold: bool,
     routing: bool,
+    cam_dsl: bool,
+    cam_indexed: bool,
     axis3d: bool,
     profile: bool,
     weldment: bool,
@@ -369,6 +371,14 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         design_imports.push("Sketch3D");
         design_imports.push("Sketch3DRef");
     }
+    if imports.cam_dsl {
+        design_imports.push("CamSetup");
+        design_imports.push("ToolSpec");
+    }
+    if imports.cam_indexed {
+        design_imports.push("CamWorkPlane");
+        design_imports.push("RotaryConvention");
+    }
     if imports.joint_kind {
         design_imports.push("JointKind");
     }
@@ -488,6 +498,7 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
 }
 
 mod assembly_advanced;
+mod cam;
 mod emit_helpers;
 mod expr;
 mod features;
@@ -606,6 +617,17 @@ fn emit_part_body(
                 w,
                 imports,
                 bindings,
+                part_name,
+                record_index,
+                record,
+                feature_id,
+                &entity_ids,
+            )
+            .map(|created| (created, Vec::new()))
+        } else if record.command == cadio_model::commands::GENERATE_TOOLPATH {
+            cam::emit_cam_feature(
+                w,
+                imports,
                 part_name,
                 record_index,
                 record,

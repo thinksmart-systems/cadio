@@ -611,6 +611,7 @@ fn reviewed_scoped_commands() -> std::collections::BTreeSet<String> {
         "doc.export_drawing_sheet",
         "doc.export_dxf",
         "doc.export_flat_pattern_dxf",
+        "doc.export_gcode",
         "doc.export_svg",
         "doc.export_pdf",
         "doc.export_gltf",
