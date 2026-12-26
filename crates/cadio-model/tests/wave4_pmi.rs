@@ -464,3 +464,50 @@ fn format_pmi_number_preserves_sub_0001_tolerances_without_truncating_to_zero() 
     assert_eq!(fine_fcf.zone_label_utf8(), "0.00016");
     assert_eq!(fine_fcf.zone_label_ascii(), "0.00016");
 }
+
+#[test]
+fn profile_of_surface_unilateral_zone_labels_render_standard_disposition() {
+    let make = |standard: PmiStandard, bilateral: bool, unequal_outer_mm: Option<f64>| {
+        SemanticFeatureControlFrame {
+            id: "f_prof".to_owned(),
+            standard,
+            characteristic: SemanticGdtKind::ProfileOfSurface {
+                bilateral,
+                unequal_outer_mm,
+            },
+            diameter_zone: false,
+            tolerance_mm: 0.10,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("p", 1),
+        }
+    };
+
+    // Equal bilateral profile omits disposition suffix.
+    let iso_bilat = make(PmiStandard::Iso1101, true, None);
+    assert_eq!(iso_bilat.zone_label_utf8(), "0.10");
+    assert_eq!(iso_bilat.zone_label_ascii(), "0.10");
+
+    // Unilateral profile (`bilateral: false, unequal_outer_mm: None`) emits explicit 0 disposition.
+    let iso_unilat = make(PmiStandard::Iso1101, false, None);
+    assert_eq!(iso_unilat.zone_label_utf8(), "0.10 UZ 0");
+    assert_eq!(iso_unilat.zone_label_ascii(), "0.10 UZ 0");
+    assert_ne!(iso_unilat.zone_label_utf8(), iso_bilat.zone_label_utf8());
+
+    let gb_unilat = make(PmiStandard::GbT1182, false, None);
+    assert_eq!(gb_unilat.zone_label_utf8(), "0.10 UZ 0");
+    assert_eq!(gb_unilat.zone_label_ascii(), "0.10 UZ 0");
+
+    let asme_unilat = make(PmiStandard::AsmeY14_5, false, None);
+    assert_eq!(asme_unilat.zone_label_utf8(), "0.10 \u{24CA} 0");
+    assert_eq!(asme_unilat.zone_label_ascii(), "0.10 (U) 0");
+
+    // Unequal bilateral/unilateral outer allowance keeps standard-specific marker and value.
+    let asme_unequal = make(PmiStandard::AsmeY14_5, false, Some(0.04));
+    assert_eq!(asme_unequal.zone_label_utf8(), "0.10 \u{24CA} 0.04");
+    assert_eq!(asme_unequal.zone_label_ascii(), "0.10 (U) 0.04");
+
+    let iso_unequal = make(PmiStandard::Iso1101, false, Some(0.04));
+    assert_eq!(iso_unequal.zone_label_utf8(), "0.10 UZ 0.04");
+    assert_eq!(iso_unequal.zone_label_ascii(), "0.10 UZ 0.04");
+}

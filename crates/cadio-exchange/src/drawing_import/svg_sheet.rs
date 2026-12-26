@@ -25,7 +25,7 @@ use super::svg_transform::{
     parse_coord, parse_css_len_mm, parse_hex_color, parse_points, parse_preserve_aspect_ratio,
     parse_single_tspan_coord, parse_svg_path_curves, parse_svg_transform, parse_view_box,
     resolve_svg_visibility_attrs, rounded_rect_path_d, svg_text_scale_and_rotation,
-    svg_unmapped_clip_or_mask,
+    svg_unmapped_clip_or_mask, unescape_xml,
 };
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
 
@@ -117,6 +117,7 @@ fn resolve_svg_text_anchor(
 #[derive(Clone, Debug)]
 struct SvgTextRun {
     layer: String,
+    line: usize,
     pos_mm: [f64; 2],
     font_user: f64,
     font_mm: f64,
@@ -126,6 +127,8 @@ struct SvgTextRun {
     in_title_block: bool,
     visible: bool,
     has_non_ws_text: bool,
+    after_positioned_tspan: bool,
+    reported_trailing_after_tspan: bool,
     buf: String,
 }
 
@@ -859,6 +862,7 @@ pub fn import_svg_drawing_str(
                                 has_emitted_text: false,
                                 runs: vec![SvgTextRun {
                                     layer: cur_ctx.layer.clone(),
+                                    line,
                                     pos_mm: pos,
                                     font_user,
                                     font_mm,
@@ -868,6 +872,8 @@ pub fn import_svg_drawing_str(
                                     in_title_block: cur_ctx.in_title_block,
                                     visible: elem_effective_visible,
                                     has_non_ws_text: false,
+                                    after_positioned_tspan: false,
+                                    reported_trailing_after_tspan: false,
                                     buf: String::new(),
                                 }],
                                 tspan_is_positioned: Vec::new(),
@@ -958,6 +964,9 @@ pub fn import_svg_drawing_str(
                                 None
                             };
                             if let Some(reason) = unresolvable_reason {
+                                if let Some(cur) = state.runs.last_mut() {
+                                    cur.after_positioned_tspan = true;
+                                }
                                 report.record_unmapped(
                                     "<tspan>",
                                     cur_ctx.layer.clone(),
@@ -975,14 +984,17 @@ pub fn import_svg_drawing_str(
                             let opt_dx = parsed_dx.ok().flatten();
                             let opt_dy = parsed_dy.ok().flatten();
                             // Flush any buffered prefix text on the enclosing run before switching
-                            // to the positioned `<tspan>` coordinates.
-                            if let Some(cur) = state.runs.last_mut()
-                                && !cur.buf.trim().is_empty()
-                            {
-                                let mut flushed = cur.clone();
-                                flushed.buf = std::mem::take(&mut cur.buf);
-                                cur.has_non_ws_text = false;
-                                emit_svg_text_run(flushed, &mut content, &mut report);
+                            // to the positioned `<tspan>` coordinates, and mark the enclosing run
+                            // so trailing parent text after `</tspan>` is not merged back at the
+                            // stale pre-span origin.
+                            if let Some(cur) = state.runs.last_mut() {
+                                cur.after_positioned_tspan = true;
+                                if !cur.buf.trim().is_empty() {
+                                    let mut flushed = cur.clone();
+                                    flushed.buf = std::mem::take(&mut cur.buf);
+                                    cur.has_non_ws_text = false;
+                                    emit_svg_text_run(flushed, &mut content, &mut report);
+                                }
                             }
                             let new_x =
                                 opt_x.unwrap_or(state.cursor_user[0]) + opt_dx.unwrap_or(0.0);
@@ -997,6 +1009,7 @@ pub fn import_svg_drawing_str(
                                 );
                                 state.runs.push(SvgTextRun {
                                     layer: parent_run.layer.clone(),
+                                    line,
                                     pos_mm,
                                     font_user,
                                     font_mm: (font_user * state.text_scale).max(0.5),
@@ -1009,6 +1022,8 @@ pub fn import_svg_drawing_str(
                                     in_title_block: parent_run.in_title_block,
                                     visible: !span_disp_none && span_vis,
                                     has_non_ws_text: false,
+                                    after_positioned_tspan: false,
+                                    reported_trailing_after_tspan: false,
                                     buf: String::new(),
                                 });
                                 state.tspan_is_positioned.push(true);
@@ -1110,10 +1125,24 @@ pub fn import_svg_drawing_str(
                         let suppressed_hidden_span =
                             in_span && (cur_disp_none || (!cur_vis && cur_run.visible));
                         if !suppressed_hidden_span {
-                            cur_run.buf.push_str(&decoded);
-                            if !decoded.trim().is_empty() {
-                                cur_run.has_non_ws_text = true;
-                                state.has_emitted_text = true;
+                            if cur_run.after_positioned_tspan {
+                                if !decoded.trim().is_empty()
+                                    && !cur_run.reported_trailing_after_tspan
+                                {
+                                    cur_run.reported_trailing_after_tspan = true;
+                                    report.record_unmapped(
+                                        "<text>",
+                                        cur_run.layer.clone(),
+                                        format!("line:{}", cur_run.line),
+                                        "trailing text after positioned <tspan> depends on font glyph advance metrics; skipped without merging into preceding run",
+                                    );
+                                }
+                            } else {
+                                cur_run.buf.push_str(&decoded);
+                                if !decoded.trim().is_empty() {
+                                    cur_run.has_non_ws_text = true;
+                                    state.has_emitted_text = true;
+                                }
                             }
                         }
                     }
@@ -1384,60 +1413,6 @@ fn parse_tag_header(
 
 fn local_tag_name(name: &str) -> &str {
     name.rsplit_once(':').map_or(name, |(_, local)| local)
-}
-
-fn unescape_xml(raw: &str) -> String {
-    if !raw.contains('&') {
-        return raw.to_owned();
-    }
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after_amp = &rest[amp + 1..];
-        if let Some(semi) = after_amp.find(';') {
-            let entity = &after_amp[..semi];
-            let decoded = match entity {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                _ => decode_xml_char_ref(entity),
-            };
-            if let Some(ch) = decoded {
-                out.push(ch);
-                rest = &after_amp[semi + 1..];
-                continue;
-            }
-        }
-        out.push('&');
-        rest = after_amp;
-    }
-    out.push_str(rest);
-    out
-}
-
-fn decode_xml_char_ref(entity: &str) -> Option<char> {
-    let digits = entity.strip_prefix('#')?;
-    let code = if let Some(hex) = digits
-        .strip_prefix('x')
-        .or_else(|| digits.strip_prefix('X'))
-    {
-        if hex.is_empty() {
-            return None;
-        }
-        u32::from_str_radix(hex, 16).ok()?
-    } else {
-        if digits.is_empty() {
-            return None;
-        }
-        digits.parse::<u32>().ok()?
-    };
-    if code == 0 {
-        return None;
-    }
-    char::from_u32(code)
 }
 
 fn extract_titleblock_attrs(

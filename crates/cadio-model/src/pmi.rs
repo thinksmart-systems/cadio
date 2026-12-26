@@ -496,7 +496,7 @@ impl SemanticFeatureControlFrame {
         Ok(())
     }
 
-    /// Format the tolerance compartment text in UTF-8 (e.g. `Ø0.05Ⓜ`, `0.10 Ⓤ 0.04`).
+    /// Format the tolerance compartment text in UTF-8 (e.g. `Ø0.05Ⓜ`, `0.10 Ⓤ 0.04`, `0.10 UZ 0`).
     pub fn zone_label_utf8(&self) -> String {
         let mut out = String::new();
         if self.diameter_zone {
@@ -505,17 +505,26 @@ impl SemanticFeatureControlFrame {
         out.push_str(&format_pmi_number(self.tolerance_mm));
         out.push_str(self.material_condition.symbol_utf8());
         if let SemanticGdtKind::ProfileOfSurface {
-            unequal_outer_mm: Some(outer),
-            ..
+            bilateral,
+            unequal_outer_mm,
         } = self.characteristic
         {
-            out.push_str(" \u{24CA} ");
-            out.push_str(&format_pmi_number(outer));
+            let marker = match self.standard {
+                PmiStandard::AsmeY14_5 => " \u{24CA} ",
+                PmiStandard::Iso1101 | PmiStandard::GbT1182 => " UZ ",
+            };
+            if let Some(outer) = unequal_outer_mm {
+                out.push_str(marker);
+                out.push_str(&format_pmi_number(outer));
+            } else if !bilateral {
+                out.push_str(marker);
+                out.push('0');
+            }
         }
         out
     }
 
-    /// Format the tolerance compartment text in pure 7-bit ASCII (e.g. `%%c0.05(M)`).
+    /// Format the tolerance compartment text in pure 7-bit ASCII (e.g. `%%c0.05(M)`, `0.10 (U) 0`).
     pub fn zone_label_ascii(&self) -> String {
         let mut out = String::new();
         if self.diameter_zone {
@@ -524,12 +533,21 @@ impl SemanticFeatureControlFrame {
         out.push_str(&format_pmi_number(self.tolerance_mm));
         out.push_str(self.material_condition.ascii_tag());
         if let SemanticGdtKind::ProfileOfSurface {
-            unequal_outer_mm: Some(outer),
-            ..
+            bilateral,
+            unequal_outer_mm,
         } = self.characteristic
         {
-            out.push_str(" UZ ");
-            out.push_str(&format_pmi_number(outer));
+            let marker = match self.standard {
+                PmiStandard::AsmeY14_5 => " (U) ",
+                PmiStandard::Iso1101 | PmiStandard::GbT1182 => " UZ ",
+            };
+            if let Some(outer) = unequal_outer_mm {
+                out.push_str(marker);
+                out.push_str(&format_pmi_number(outer));
+            } else if !bilateral {
+                out.push_str(marker);
+                out.push('0');
+            }
         }
         out
     }

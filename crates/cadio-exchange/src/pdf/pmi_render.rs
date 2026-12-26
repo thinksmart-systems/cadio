@@ -188,7 +188,7 @@ fn emit_fcf_box_pdf(fcf: &ProjectedFcfBox, scale: f64, out: &mut String) {
         .zone_label_utf8()
         .replace('\u{24C2}', "(M)")
         .replace('\u{24C1}', "(L)")
-        .replace('\u{24CA}', "UZ");
+        .replace('\u{24CA}', "(U)");
     let _ = writeln!(
         out,
         "BT /F1 {} Tf {} {} Td ({}) Tj ET",

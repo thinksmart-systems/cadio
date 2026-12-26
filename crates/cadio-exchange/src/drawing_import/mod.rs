@@ -718,4 +718,40 @@ mod tests {
             "expected Malformed CDATA error, got {err:?}"
         );
     }
+
+    #[test]
+    fn svg_trailing_text_after_positioned_tspan_reports_unmapped_without_merging() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES">
+    <text x="10" y="20">A<tspan x="30">B</tspan>C</text>
+    <text x="10" y="40">X<tspan x="30">Y</tspan>   <tspan x="60">Z</tspan></text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with trailing text after positioned tspan");
+        let imported = sheet.imported.as_ref().expect("imported content");
+        let labels: Vec<&str> = imported.texts.iter().map(|t| t.text.as_str()).collect();
+        // `A` at x=10, `B` at x=30, `X` at x=10, `Y` at x=30, `Z` at x=60; trailing `C` is NOT merged into `A`.
+        assert_eq!(labels, vec!["A", "B", "X", "Y", "Z"]);
+        assert!((imported.texts[0].position_mm[0] - 10.0).abs() < 1e-6);
+        assert!((imported.texts[1].position_mm[0] - 30.0).abs() < 1e-6);
+        assert!((imported.texts[4].position_mm[0] - 60.0).abs() < 1e-6);
+
+        assert_eq!(
+            report.unmapped_entities.len(),
+            1,
+            "only trailing non-whitespace text `C` should be reported unmapped, not whitespace between positioned spans: {:?}",
+            report.unmapped_entities
+        );
+        assert_eq!(report.unmapped_entities[0].entity_type, "<text>");
+        assert!(
+            report.unmapped_entities[0]
+                .reason
+                .contains("positioned <tspan>"),
+            "unexpected reason: {}",
+            report.unmapped_entities[0].reason
+        );
+    }
 }
