@@ -2,7 +2,11 @@
 //! `Parameters` floating card hand-crafted on `nsh-core` and Cadio Kubai tokens.
 
 use super::controls::{Window, named, pane};
-use super::state::Workbench;
+use super::focus_param_tabs::{
+    add_config_button, configs_body, mates_body, params_tab_strip, params_tab_visibility,
+    resolve_params_tab,
+};
+use super::state::{FocusParamsTab, Workbench};
 use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, RangePartsConfig, use_button_parts, use_slider_parts};
 use serde_json::json;
@@ -14,7 +18,7 @@ use std::sync::{
 pub(in crate::shell_nsh) use super::focus_sketch::sketch_toolbar;
 
 /// Right-hand `Parameters` floating card width in Focus mode (points).
-pub(super) const DRAWER_WIDTH: f32 = 252.0;
+pub(super) const DRAWER_WIDTH: f32 = 268.0;
 
 /// Render a crisp `16×16` monochrome Focus Mode SVG icon tinted with `color`.
 pub(in crate::shell_nsh) fn focus_icon(
@@ -419,16 +423,25 @@ pub(super) fn parameters_toggle(w: Window) -> View {
 }
 
 /// Top-right floating quiet Swiss `Parameters` instrument card in Focus mode
-/// (`252px` wide, whisper-light `1px` border hairline, compact single-row header).
+/// (`268px` wide, whisper-light `1px` border hairline, adaptive `Params | Mates | Configs` tabs).
 pub(super) fn parameters_drawer(w: Window) -> View {
     let header_meta = computed(move || {
         w.changed.get();
         w.read(|s| {
             let session = s.session();
             let max_h = (session.view().viewport().height * 0.65).clamp(240.0, 560.0);
-            (source_sync_label(session), max_h)
+            let (has_mates, has_configs) = params_tab_visibility(s);
+            let active_tab = resolve_params_tab(s.focus_params_tab(), has_mates, has_configs);
+            (
+                source_sync_label(session),
+                max_h,
+                has_mates,
+                has_configs,
+                active_tab,
+            )
         })
     });
+    let max_h = computed(move || header_meta.get().1);
     let rows_memo = computed(move || {
         w.changed.get();
         w.read(|s| collect_focus_parameters(s.session()))
@@ -518,33 +531,66 @@ pub(super) fn parameters_drawer(w: Window) -> View {
                         .text_size(px(t.text_micro))
                         .text_color(crate::theme::nsh::muted_foreground),
                 )
+                .child(dynamic(move || {
+                    let (_, _, has_mates, has_configs, _) = header_meta.get();
+                    if !has_mates && !has_configs {
+                        add_config_button(w, true)
+                    } else {
+                        view()
+                    }
+                }))
                 .child(close_btn),
         );
 
-    let drawer_body = scroll()
-        .max_h(move || px((header_meta.get().1 - 40.0).max(160.0)))
-        .min_h(px(0.))
-        .child(dynamic(move || {
-            let (_, keys) = row_keys.get();
-            let mut list = view().flex().flex_col();
-            if keys.is_empty() {
-                return list.child(
-                    view().px(px(12.)).py(px(10.)).child(
-                        text("No declared #[param] parameters in this document.")
-                            .text_size(px(t.text_caption))
-                            .text_color(crate::theme::nsh::dim),
-                    ),
-                );
-            }
-            let initial_rows = rows_memo.get_untracked();
-            let count = keys.len();
-            for (idx, (name, _, _, _, _)) in keys.into_iter().enumerate() {
-                if let Some(row) = initial_rows.iter().find(|r| r.name == name).cloned() {
-                    list = list.child(parameter_row(w, rows_memo, row, idx == 0, idx + 1 == count));
-                }
-            }
-            list
-        }));
+    let adaptive_tabs = dynamic(move || {
+        let (_, _, has_mates, has_configs, active_tab) = header_meta.get();
+        if has_mates || has_configs {
+            params_tab_strip(w, active_tab, has_mates, has_configs)
+        } else {
+            view()
+        }
+    });
+
+    let tab_body = dynamic(move || match header_meta.get().4 {
+        FocusParamsTab::Params => view().flex().flex_col().w_full().min_w_0().child(
+            scroll()
+                .max_h(move || {
+                    let (_, h, has_mates, has_configs, _) = header_meta.get();
+                    let chrome = if has_mates || has_configs { 68.0 } else { 40.0 };
+                    px((h - chrome).max(160.0))
+                })
+                .min_h(px(0.))
+                .child(dynamic(move || {
+                    let (_, keys) = row_keys.get();
+                    let mut list = view().flex().flex_col();
+                    if keys.is_empty() {
+                        return list.child(
+                            view().px(px(12.)).py(px(10.)).child(
+                                text("No declared #[param] parameters in this document.")
+                                    .text_size(px(t.text_caption))
+                                    .text_color(crate::theme::nsh::dim),
+                            ),
+                        );
+                    }
+                    let initial_rows = rows_memo.get_untracked();
+                    let count = keys.len();
+                    for (idx, (name, _, _, _, _)) in keys.into_iter().enumerate() {
+                        if let Some(row) = initial_rows.iter().find(|r| r.name == name).cloned() {
+                            list = list.child(parameter_row(
+                                w,
+                                rows_memo,
+                                row,
+                                idx == 0,
+                                idx + 1 == count,
+                            ));
+                        }
+                    }
+                    list
+                })),
+        ),
+        FocusParamsTab::Mates => mates_body(w, max_h),
+        FocusParamsTab::Configs => configs_body(w, max_h),
+    });
 
     view()
         .absolute()
@@ -564,7 +610,8 @@ pub(super) fn parameters_drawer(w: Window) -> View {
                 .border(px(1.))
                 .border_color(crate::theme::nsh::border)
                 .child(card_header)
-                .child(drawer_body),
+                .child(adaptive_tabs)
+                .child(tab_body),
         ))
 }
 

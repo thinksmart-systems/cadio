@@ -244,13 +244,14 @@ pub(super) fn app_bar(w: Window) -> View {
         let export_btn = focus_export_button(w);
         let theme_btn = focus_theme_button(w);
         let vdiv = || view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border);
-        let mut cluster = row().gap(px(4.)).flex_shrink_0().window_drag(false);
+        let mut cluster = row().gap(px(3.)).flex_shrink_0().window_drag(false);
         if w.read(|s| s.window_width >= 760.) {
             cluster = cluster
                 .child(super::super::focus_panels::parts_toggle(w))
                 .child(super::super::focus_panels::history_toggle(w))
                 .child(super::super::focus::parameters_toggle(w))
-                .child(super::super::focus_dock::inspect_toggle(w))
+                .child(super::super::focus_dock::code_toggle(w))
+                .child(view().px(px(4.)).child(vdiv()))
                 .child(export_btn)
                 .child(super::super::share::trigger(w))
                 .child(view().px(px(4.)).child(vdiv()))
@@ -261,7 +262,7 @@ pub(super) fn app_bar(w: Window) -> View {
                 .child(super::super::focus_panels::parts_toggle(w))
                 .child(super::super::focus_panels::history_toggle(w))
                 .child(super::super::focus::parameters_toggle(w))
-                .child(super::super::focus_dock::inspect_toggle(w))
+                .child(super::super::focus_dock::code_toggle(w))
                 .child(commands_btn)
                 .child(theme_btn);
         }

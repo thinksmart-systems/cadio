@@ -491,10 +491,6 @@ mod palette;
 pub(super) mod ribbon;
 mod status;
 
-pub(super) fn bom_panel(w: Window) -> View {
-    assembly_browser::bill(w)
-}
-
 pub(super) fn drawing_inspector_panel(w: Window) -> View {
     provide_agent_scope(AgentScope::section("inspector"));
     super::drawing::inspector(w, catalog::panel(w, "inspector"))
@@ -1152,7 +1148,9 @@ pub(super) fn workbench_with_camera(
                 && !s.sketch_open()
                 && !s.drawing().is_open()
                 && (s.task.is_some()
-                    || s.typed.active().is_some()
+                    || s.typed
+                        .active()
+                        .is_some_and(|(cmd, _)| cmd != "ui.config_draft")
                     || s.session().pending().is_some()
                     || s.panels().measure)
         })
@@ -1477,7 +1475,6 @@ pub(super) fn workbench_with_camera(
         .child(ribbon::menu_overlay(w))
         .child(super::share::popover_overlay(w))
         .child(super::focus_create::popover_overlay(w))
-        .child(super::focus_dock::inspect_popover_overlay(w))
 }
 
 mod documents;

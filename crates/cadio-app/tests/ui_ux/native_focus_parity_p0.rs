@@ -1,11 +1,16 @@
-//! Behavior-driven UI tests for Focus Mode P0 Pro Parity:
-//! - Idle Focus Mode remains 100% full-bleed with zero persistent right-dock chrome;
-//! - Quiet `Inspect ▾` top-bar trigger & anchored Swiss popover (`cadio.focus:inspect_popover`);
-//! - On-demand Swiss right drawers in Focus Mode for `Code`, `BOM`, `Inspector`, `2D Drawing`
-//!   (auto-opening `Drawing Inspector`), `Compare & Diff`, `Agent Journal`, and `Design`;
-//! - Strict mutual exclusion across `Parts`, `History`, `Parameters`, `Inspect ▾`,
-//!   `Focus Right Drawer`, `Export`, `Share`, `Switcher`, `Create +`, and `Task Card`, plus
-//!   `×` close, `Escape` dismissal, and zero zombie-reopen across modal confirmations.
+//! Behavior-driven UI tests for Focus Cohesion Redesign — Wave A:
+//! - Idle Focus Mode remains 100% full-bleed with zero persistent right-dock chrome and ZERO `Inspect ▾`;
+//! - Unified top-bar right cluster (`Parts · History · Parameters · Code | Export · Share | Commands · Theme`)
+//!   with quiet `Code` toggle (`cadio.focus:code_trigger`, `⌘E`) and `Export -> 2D Drawing ↗`;
+//! - Shell-free single-header `Code` drawer (zero double header, whisper `Rust · Program` tabs,
+//!   no Pro `Split`/`Inspector` controls) and single-header `Design` drawer;
+//! - Dissolved `Inspector` into single-home Swiss tabs inside `Parts` (`Parts | BOM | Check`),
+//!   `History` (`Timeline | Diff | Agent`), and adaptive `Parameters` (`Params | Mates | Configs`),
+//!   with `ui.toggle_bom`, `ui.toggle_diff`, and `ui.toggle_agent` routing cleanly to their host cards;
+//! - Native 100% full-bleed Focus `2D Drawing` mode with sleek top-center floating bar, inline
+//!   `Section` X/Y/Z + offset sub-strip, bottom-right zoom stack, and ZERO auto-opened 280px side drawer;
+//! - Strict mutual exclusion across all Focus cards, `Code`, `Export`, `Share`, `Switcher`,
+//!   `Create +`, `Task Card`, `Escape` dismissal, and dirty-close confirmations.
 
 use crate::native_gestures::Mounted;
 use cadio_app::shell_nsh::state::Workbench;
@@ -21,9 +26,15 @@ mod design_fixture;
 fn seed_assembly_doc(a: &mut Mounted) {
     let source = r#"use cadio_design::prelude::*;
 
+#[param(range = 24.0..=80.0)]
+const PLATE_W: f64 = 40.0;
+
+#[param(range = 0.0..360.0)]
+const HINGE_DEG: Angle = 25.0.deg();
+
 pub fn plate() -> Part {
     Part::new("plate")
-        .box_("body", 40.0.mm(), 28.0.mm(), 4.0.mm(), 4.0.mm())
+        .box_("body", PLATE_W.mm(), 28.0.mm(), 4.0.mm(), 4.0.mm())
         .material(Material::BrushedAluminum)
 }
 
@@ -36,7 +47,8 @@ pub fn fixture() -> Assembly {
         let p = asm.place(plate, Placement::origin()).grounded();
         let c1 = asm.place(post, Placement::at_x(12.0.mm()));
         let _c2 = asm.place(post, Placement::at_x(-12.0.mm()));
-        asm.revolute("hinge", p.origin(), c1.origin());
+        asm.revolute("hinge", p.origin(), c1.origin())
+            .driven(HINGE_DEG);
     })
 }
 "#;
@@ -46,14 +58,15 @@ pub fn fixture() -> Assembly {
 }
 
 #[test]
-fn focus_idle_is_full_bleed_and_inspect_popover_exposes_all_pro_drawers() {
+fn focus_idle_unified_topbar_shell_free_code_and_full_bleed_drawing() {
     let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
     seed_assembly_doc(&mut a);
 
-    // Idle Focus Mode stays 100% full-bleed with zero right-dock chrome.
+    // 1. Idle Focus Mode stays 100% full-bleed with zero `Inspect ▾` and zero right-dock chrome.
     assert!(a.state.borrow().focus_mode());
-    assert!(!a.has("focus:dock"));
+    assert!(!a.has("focus:inspect_trigger"));
     assert!(!a.has("focus:inspect_popover"));
+    assert!(!a.has("focus:dock"));
     assert!(!a.has("panel:properties"));
     let vp = a.handle("viewport");
     assert!(
@@ -61,11 +74,11 @@ fn focus_idle_is_full_bleed_and_inspect_popover_exposes_all_pro_drawers() {
         "idle Focus viewport must stay 100% full-bleed: {vp:?}"
     );
 
-    // Top-bar right cluster order: Parts < History < Parameters < Inspect < Export < Share < Commands < Theme.
+    // Top-bar right cluster order: Parts < History < Parameters < Code < Export < Share < Commands < Theme.
     let parts = a.handle("workspace:parts");
     let history = a.handle("workspace:history_panel");
     let params = a.handle("workspace:parameters");
-    let inspect = a.handle("focus:inspect_trigger");
+    let code = a.handle("focus:code_trigger");
     let export = a.handle("appbar:topbar_export");
     let share = a.handle("appbar:share");
     let cmd = a.handle("appbar:palette");
@@ -73,118 +86,51 @@ fn focus_idle_is_full_bleed_and_inspect_popover_exposes_all_pro_drawers() {
     assert!(
         parts.x < history.x
             && history.x < params.x
-            && params.x < inspect.x
-            && inspect.x < export.x
+            && params.x < code.x
+            && code.x < export.x
             && export.x < share.x
             && share.x < cmd.x
             && cmd.x < theme.x,
         "unexpected Focus top-bar cluster ordering"
     );
 
-    // Open `Inspect ▾` via SDK semantics and verify anchoring + semantic items.
-    let open = a
+    // 2. Quiet `Code` trigger (`cadio.focus:code_trigger`) opens shell-free single-header Code drawer.
+    let open_code = a
         .sdk_call(
             "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.focus:inspect_trigger", "action": "press"}]}),
+            json!({"steps": [{"ref": "cadio.focus:code_trigger", "action": "press"}]}),
         )
-        .expect("press Inspect trigger");
-    assert_eq!(open["ok"], json!(true), "open: {open}");
+        .expect("press Code trigger");
+    assert_eq!(open_code["ok"], json!(true), "open_code: {open_code}");
     a.frame();
-
-    assert!(a.has("focus:inspect_popover"));
-    let pop = a.handle("focus:inspect_popover");
-    assert!(
-        pop.y >= inspect.y + inspect.height,
-        "Inspect popover must anchor directly beneath top-bar trigger: pop={pop:?}, trigger={inspect:?}"
-    );
-    assert!(
-        ((pop.x + pop.width) - (inspect.x + inspect.width)).abs() <= 2.0,
-        "Inspect popover right edge must align directly under Inspect trigger: pop={pop:?}, trigger={inspect:?}"
-    );
-    assert!(
-        pop.x >= 8.0 && pop.x + pop.width <= 1436.0,
-        "Inspect popover must stay cleanly inside window bounds: {pop:?}"
-    );
-    for handle in [
-        "focus:inspect:code",
-        "focus:inspect:bom",
-        "focus:inspect:inspector",
-        "focus:inspect:drawing",
-        "focus:inspect:diff",
-        "focus:inspect:agent",
-    ] {
-        assert!(
-            a.handle(handle).width > 0.0,
-            "Inspect popover must expose `{handle}`"
-        );
-    }
-
-    let snap = a
-        .sdk_call("ui.sdk_snapshot", json!({}))
-        .unwrap()
-        .to_string();
-    for fragment in [
-        "\"component\":\"popover\",\"label\":\"Inspect\"",
-        "\"open\":true",
-        "\"label\":\"Code\"",
-        "\"label\":\"BOM\"",
-        "\"label\":\"Inspector (Materials · Mates · Mass)\"",
-        "\"label\":\"2D Drawing\"",
-        "\"label\":\"Compare & Diff\"",
-        "\"label\":\"Agent Journal\"",
-    ] {
-        assert!(
-            snap.contains(fragment),
-            "sdk_snapshot must publish `{fragment}`: {snap}"
-        );
-    }
-
-    // Close via SDK popover `close` action, then reopen and dismiss via Escape.
-    let close = a
-        .sdk_call(
-            "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.focus:inspect_popover", "action": "close"}]}),
-        )
-        .expect("close Inspect popover");
-    assert_eq!(close["ok"], json!(true), "close: {close}");
-    a.frame();
-    assert!(!a.has("focus:inspect_popover"));
-
-    a.click("focus:inspect_trigger");
-    assert!(a.has("focus:inspect_popover"));
-    let esc = a.call("ui.escape", json!({})).unwrap();
-    assert_eq!(esc["escaped"], json!("focus_inspect_popover"));
-    a.frame();
-    assert!(!a.has("focus:inspect_popover"));
-}
-
-#[test]
-fn focus_on_demand_right_drawers_unblock_all_pro_panels_without_leaving_focus() {
-    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
-    seed_assembly_doc(&mut a);
-
-    // 1. Code editor via ⌘K (`ui.palette_run`) + `ui.set_text` + `×` close + Escape.
-    a.call("ui.palette_run", json!({"command": "ui.toggle_text"}))
-        .unwrap();
-    a.frame();
-    assert!(
-        a.state.borrow().focus_mode(),
-        "ui.toggle_text must keep Focus Mode active"
-    );
+    assert!(a.state.borrow().focus_mode());
     assert!(a.has("focus:dock"));
     assert!(a.has("focus:dock:code"));
     assert!(a.has("text:pane"));
+    assert!(a.has("source:mode:rust"));
+    assert!(a.has("source:mode:program"));
+    assert!(a.has("source:rust:edit"));
+    assert!(a.has("source:copy_rust"));
+    assert!(a.has("focus:dock:close"));
+    assert!(
+        !a.has("dock:split") && !a.has("source:inspector"),
+        "Pro-only Split/Inspector buttons must stay hidden in Focus Code drawer"
+    );
+    // Single-row header verification: mode toggle, Edit, Copy, and × sit on the SAME row!
+    let mode_rust = a.handle("source:mode:rust");
+    let edit_btn = a.handle("source:rust:edit");
+    let close_btn = a.handle("focus:dock:close");
+    assert!(
+        (mode_rust.y - close_btn.y).abs() <= 10.0 && (edit_btn.y - close_btn.y).abs() <= 10.0,
+        "Code drawer must render a single-row header: rust={mode_rust:?} edit={edit_btn:?} close={close_btn:?}"
+    );
     assert!(
         a.handle("viewport").width < 1120.0,
         "open Code drawer must claim right-dock width beside the viewport"
     );
-    // Re-opening Inspect ▾ while Code is open keeps Code visible and shows its active checkmark.
-    a.click("focus:inspect_trigger");
-    assert!(a.has("focus:inspect_popover"));
-    assert!(a.has("focus:dock:code"));
-    assert!(a.text_count("✓") >= 1);
-    a.click("focus:inspect:code");
-    assert!(!a.has("focus:inspect_popover"));
+
+    // Pressing `Code` again closes it and restores 100% full-bleed viewport.
+    a.click("focus:code_trigger");
     assert!(!a.has("focus:dock"));
     assert!(!a.has("text:pane"));
     assert!(
@@ -192,122 +138,336 @@ fn focus_on_demand_right_drawers_unblock_all_pro_panels_without_leaving_focus() 
         "closing Code must restore 100% full-bleed viewport"
     );
 
-    // `ui.set_text` opens Code directly in Focus Mode, and Escape dismisses it cleanly.
+    // `ui.palette_run(ui.toggle_text)` and `ui.set_text` also open Code directly; Escape closes it.
+    a.call("ui.palette_run", json!({"command": "ui.toggle_text"}))
+        .unwrap();
+    a.frame();
+    assert!(a.has("focus:dock:code"));
+    a.click("focus:dock:close");
+    assert!(!a.has("focus:dock"));
+
     let current_text = a.state.borrow().displayed_source();
     a.call("ui.set_text", json!({"text": current_text}))
         .unwrap();
     a.frame();
-    assert!(a.state.borrow().focus_mode());
     assert!(a.has("focus:dock:code"));
-    assert!(a.has("text:pane"));
     let esc_code = a.call("ui.escape", json!({})).unwrap();
     assert_eq!(esc_code["escaped"], json!("focus_dock"));
     a.frame();
     assert!(!a.has("focus:dock"));
 
-    // 2. BOM via ⌘K (`ui.toggle_bom`) + `×` close.
-    a.call("ui.palette_run", json!({"command": "ui.toggle_bom"}))
-        .unwrap();
-    a.frame();
-    assert!(a.state.borrow().focus_mode());
-    assert!(a.has("focus:dock:bom"));
-    assert!(a.has("bom"));
-    assert!(a.text_count("Bill of materials") > 0);
-    a.click("focus:dock:close");
-    assert!(!a.has("focus:dock"));
-    assert!(!a.has("bom"));
-
-    // 3. Focus Inspector via `Inspect ▾` (`cadio.focus:inspect:inspector`) exposes Materials, Mates,
-    //    Mass, Configurations/Units/Provenance inside Focus Mode without cluttering idle canvas.
-    a.click("focus:inspect_trigger");
-    let open_insp = a
-        .sdk_call(
-            "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.focus:inspect:inspector", "action": "press"}]}),
-        )
-        .expect("open Focus Inspector");
-    assert_eq!(open_insp["ok"], json!(true), "open_insp: {open_insp}");
-    a.frame();
-    assert!(a.state.borrow().focus_mode());
-    assert!(!a.has("focus:inspect_popover"));
-    assert!(a.has("focus:dock:inspector"));
-    assert!(a.has("panel:properties"));
-    assert!(a.has("properties"));
+    // 3. `Export` popover surfaces `2D Drawing ↗` at the top above export formats.
+    a.click("appbar:topbar_export");
+    assert!(a.has("ribbon:menu:export"));
+    let drawing_item = a.handle("focus:export:drawing");
+    let step_item = a.handle("toolbar:doc.export_step");
     assert!(
-        a.text_count("Mates") > 0 || a.text_count("Kinematics") > 0 || a.text_count("hinge") > 0,
-        "Focus Inspector must surface mates & kinematics"
+        drawing_item.y < step_item.y,
+        "2D Drawing must sit above STEP in Focus Export popover: drawing={drawing_item:?}, step={step_item:?}"
     );
-    let esc_insp = a.call("ui.escape", json!({})).unwrap();
-    assert_eq!(esc_insp["escaped"], json!("focus_dock"));
-    a.frame();
-    assert!(!a.has("focus:dock"));
-    assert!(!a.has("panel:properties"));
 
-    // Direct `system.press` on `workspace:focus_inspector` also toggles the Focus Inspector drawer.
-    a.press("workspace:focus_inspector").unwrap();
-    a.frame();
-    assert!(a.has("focus:dock:inspector"));
-    a.press("workspace:focus_inspector").unwrap();
-    a.frame();
-    assert!(!a.has("focus:dock"));
-
-    // 4. Compare & Diff via ⌘K (`ui.toggle_diff`) + `×` close.
-    a.call("ui.palette_run", json!({"command": "ui.toggle_diff"}))
-        .unwrap();
-    a.frame();
+    // Clicking `2D Drawing ↗` closes Export popover and opens 100% full-bleed Focus 2D Drawing
+    // with ZERO auto-opened 280px Drawing Inspector.
+    a.click("focus:export:drawing");
     assert!(a.state.borrow().focus_mode());
-    assert!(a.has("focus:dock:diff"));
-    assert!(a.has("diff:panel"));
-    a.click("focus:dock:close");
-    assert!(!a.has("focus:dock"));
-    assert!(!a.has("diff:panel"));
-
-    // 5. Agent Journal via ⌘K (`ui.toggle_agent`) + Escape close.
-    a.call("ui.palette_run", json!({"command": "ui.toggle_agent"}))
-        .unwrap();
-    a.frame();
-    assert!(a.state.borrow().focus_mode());
-    assert!(a.has("focus:dock:agent"));
-    assert!(a.has("agent:journal"));
-    let esc_agent = a.call("ui.escape", json!({})).unwrap();
-    assert_eq!(esc_agent["escaped"], json!("focus_dock"));
-    a.frame();
-    assert!(!a.has("focus:dock"));
-    assert!(!a.has("agent:journal"));
-
-    // 6. 2D Drawing via `Inspect ▾ -> 2D Drawing` opens BOTH `drawing::panel` AND `Drawing Inspector`.
-    a.click("focus:inspect_trigger");
-    a.click("focus:inspect:drawing");
-    assert!(a.state.borrow().focus_mode());
-    assert!(a.has("drawing:close"), "2D Drawing toolbar must mount");
+    assert!(!a.has("ribbon:menu:export"));
     assert!(
-        a.has("focus:dock:drawing"),
-        "2D Drawing must automatically open Drawing Inspector in Focus Mode"
+        !a.has("focus:dock"),
+        "2D Drawing must NOT auto-open right dock"
     );
-    assert!(a.has("drawing:inspector"));
-    // Dismissing Drawing Inspector via Esc keeps 2D Drawing open full-bleed, and `Inspect ▾ -> Drawing Inspector`
-    // reopens the inspector in 1 click without toggling 2D Drawing off.
-    let esc_draw = a.call("ui.escape", json!({})).unwrap();
-    assert_eq!(esc_draw["escaped"], json!("focus_dock"));
+    assert!(
+        !a.has("drawing:inspector"),
+        "2D Drawing must NOT auto-open empty 280px Drawing Inspector in Focus Mode"
+    );
+    assert!(a.has("drawing:view"));
+    let draw_view = a.handle("drawing:view");
+    assert!(
+        draw_view.width >= 1438.0,
+        "Focus 2D Drawing canvas must stay 100% full-bleed: {draw_view:?}"
+    );
+
+    // Sleek top-center floating bar + bottom-right Focus zoom stack.
+    let bar = a.handle("drawing:toolbar");
+    assert!(
+        bar.x > 300.0 && (bar.x + bar.width) < 1140.0,
+        "Focus 2D Drawing bar must float centered at top: {bar:?}"
+    );
+    for handle in [
+        "drawing:zoom_fit",
+        "drawing:toggle_section",
+        "drawing:export_pdf",
+        "drawing:export_svg",
+        "drawing:export_dxf",
+        "drawing:close",
+        "drawing:zoom_stack",
+        "drawing:zoom_in",
+        "drawing:zoom_out",
+        "drawing:zoom_reset",
+    ] {
+        assert!(
+            a.handle(handle).width > 0.0,
+            "Focus 2D Drawing must mount `{handle}`"
+        );
+    }
+
+    // Clicking `Section` reveals the inline X / Y / Z + offset sub-strip right below the bar.
+    assert!(!a.has("drawing:section_bar"));
+    a.click("drawing:toggle_section");
+    assert!(a.has("drawing:section_bar"));
+    let sub = a.handle("drawing:section_bar");
+    assert!(
+        sub.y >= bar.y + bar.height,
+        "inline Section sub-strip must appear directly below floating drawing bar: sub={sub:?}, bar={bar:?}"
+    );
+    for handle in [
+        "drawing:axis:x",
+        "drawing:axis:y",
+        "drawing:axis:z",
+        "drawing:section_offset_dec",
+        "drawing:section_offset_inc",
+    ] {
+        assert!(
+            a.has(handle),
+            "inline Section sub-strip must expose `{handle}`"
+        );
+    }
+
+    // Repeated `system.press("drawing:zoom_in")` must step zoom dynamically (never stuck at 125%).
+    assert!(a.text_count("100%") > 0);
+    a.press("drawing:zoom_in").unwrap();
     a.frame();
-    assert!(!a.has("focus:dock"));
-    assert!(a.has("drawing:close"));
-    a.click("focus:inspect_trigger");
-    assert!(a.has("focus:inspect:drawing_inspector"));
-    a.click("focus:inspect:drawing_inspector");
-    assert!(!a.has("focus:inspect_popover"));
-    assert!(a.has("focus:dock:drawing"));
-    assert!(a.has("drawing:inspector"));
-    // Closing 2D Drawing returns to 100% full-bleed 3D canvas.
-    a.call("ui.drawing_view", json!({"open": false})).unwrap();
+    assert!(a.text_count("125%") > 0, "1st zoom_in should reach 125%");
+    a.press("drawing:zoom_in").unwrap();
     a.frame();
+    assert!(
+        a.text_count("156%") > 0,
+        "2nd zoom_in must increment past 125% to 156%"
+    );
+    a.press("drawing:zoom_out").unwrap();
+    a.frame();
+    assert!(
+        a.text_count("125%") > 0,
+        "zoom_out must step back from 156% to 125%"
+    );
+
+    // Clicking `Done` closes 2D Drawing and restores 100% full-bleed 3D viewport.
+    a.click("drawing:close");
+    assert!(!a.has("drawing:view"));
     assert!(!a.has("focus:dock"));
-    assert!(!a.has("drawing:inspector"));
     assert!(a.handle("viewport").width >= 1438.0);
 }
 
 #[test]
-fn focus_design_project_mounts_design_drawer_and_reopens_from_inspect() {
+fn focus_parts_history_parameters_tabs_dissolve_inspector() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    seed_assembly_doc(&mut a);
+
+    // 1. `Parts` card: `Parts | BOM | Check` tabs + quiet row actions.
+    a.click("workspace:parts");
+    assert!(a.has("focus:parts_card"));
+    assert!(a.has("focus:parts:tab:parts"));
+    assert!(a.has("focus:parts:tab:bom"));
+    assert!(a.has("focus:parts:tab:check"));
+    assert!(
+        a.handles()
+            .iter()
+            .any(|h| h.name.starts_with("focus:parts:vis:")),
+        "Parts rows must expose quiet eye toggle handles"
+    );
+
+    // `ui.toggle_bom` via ⌘K opens `Parts` directly on `BOM` tab without any right dock.
+    a.click("focus:parts:close");
+    assert!(!a.has("focus:parts_card"));
+    a.call("ui.palette_run", json!({"command": "ui.toggle_bom"}))
+        .unwrap();
+    a.frame();
+    assert!(a.state.borrow().focus_mode());
+    assert!(!a.has("focus:dock"));
+    assert!(a.has("focus:parts_card"));
+    assert!(a.has("bom"));
+    assert!(
+        a.handles().iter().any(|h| h.name.starts_with("bom:row:")),
+        "BOM tab must list assembly occurrences"
+    );
+
+    // Switching to `Check` tab mounts geometry summary + socket-dispatchable Interference & Connectivity checks.
+    a.click("focus:parts:tab:check");
+    assert!(a.has("focus:parts:check_panel"));
+    assert!(a.has("focus:parts:check:clash"));
+    assert!(a.has("focus:parts:check:lint"));
+    assert!(a.text_count("Volume") > 0 && a.text_count("Surface area") > 0);
+    a.press("focus:parts:check:clash")
+        .expect("system.press focus:parts:check:clash must run observe.clash");
+    a.frame();
+    assert!(a.has("focus:parts:check:clash_result"));
+    a.press("focus:parts:check:lint")
+        .expect("system.press focus:parts:check:lint must run observe.lint");
+    a.frame();
+    assert!(a.has("focus:parts:check:lint_result"));
+
+    // 2. `History` card: `Timeline | Diff | Agent` tabs.
+    a.call("ui.palette_run", json!({"command": "ui.toggle_diff"}))
+        .unwrap();
+    a.frame();
+    assert!(a.state.borrow().focus_mode());
+    assert!(!a.has("focus:dock"));
+    assert!(!a.has("focus:parts_card"));
+    assert!(a.has("focus:history_card"));
+    assert!(a.has("focus:history:tab:timeline"));
+    assert!(a.has("focus:history:tab:diff"));
+    assert!(a.has("focus:history:tab:agent"));
+    assert!(a.has("diff:panel"));
+
+    // `ui.toggle_agent` switches `History` directly onto `Agent` tab.
+    a.call("ui.palette_run", json!({"command": "ui.toggle_agent"}))
+        .unwrap();
+    a.frame();
+    assert!(a.has("focus:history_card"));
+    assert!(!a.has("focus:dock"));
+    assert!(a.has("agent:journal"));
+    assert!(a.has("agent:filter:all"));
+
+    // Switching back to `Timeline` shows rollback transport cleanly.
+    a.click("focus:history:tab:timeline");
+    assert!(a.has("focus:history:start"));
+    assert!(!a.has("agent:journal"));
+    a.click("focus:history:close");
+    assert!(!a.has("focus:history_card"));
+
+    // 3. `Parameters` card adaptive tabs: `Params | Mates | Configs`.
+    // Assembly doc has mates -> `Params | Mates` tab strip mounts; `Configs` stays hidden until added.
+    a.click("workspace:parameters");
+    assert!(a.has("focus:parameters_drawer"));
+    assert!(a.has("focus:params:tab:params"));
+    assert!(a.has("focus:params:tab:mates"));
+    assert!(
+        !a.has("focus:params:tab:configs"),
+        "Configs tab should stay hidden when no named configurations exist"
+    );
+
+    a.click("focus:params:tab:mates");
+    assert!(a.has("focus:params:mates_panel"));
+    assert!(a.has("inspector:mates"));
+    assert!(a.has("inspector:sweep"));
+    assert!(
+        a.text_count("hinge") > 0,
+        "Mates tab must surface assembly mates"
+    );
+    assert!(
+        a.text_count("Kinematic Sweep") > 0 && a.text_count("KINE...") == 0,
+        "Mates tab must display full Kinematic Sweep heading without truncation"
+    );
+
+    // Dragging the scalar mate DOF chip must preserve drag origin across `ui.mate_preview` updates
+    // and echo intermediate `mate_input` text in `mate:preview:value`.
+    let dof_rect = a.handle("inspector:mate:dof:hinge");
+    let dof_node = a.node("inspector:mate:dof:hinge");
+    let cx = dof_rect.x + dof_rect.width * 0.5;
+    let cy = dof_rect.y + dof_rect.height * 0.5;
+    a.touch(dof_node, nsh_core::TouchPhase::Start, cx, cy);
+    a.mouse_move(
+        "inspector:mate:dof:hinge",
+        dof_rect.width * 0.5 + 20.0,
+        dof_rect.height * 0.5,
+        Some(nsh_core::MouseButton::Left),
+    );
+    assert!(a.has("mate:preview"));
+    let mid_val: f64 = a
+        .input_value("mate:preview:value")
+        .parse()
+        .expect("numeric mid drag preview");
+    assert!(
+        (mid_val - 25.0).abs() > 1.0,
+        "dragging inspector:mate:dof:hinge must update mate_preview mid-drag: {mid_val}"
+    );
+    a.mouse_move(
+        "inspector:mate:dof:hinge",
+        dof_rect.width * 0.5 + 40.0,
+        dof_rect.height * 0.5,
+        Some(nsh_core::MouseButton::Left),
+    );
+    let further_val: f64 = a
+        .input_value("mate:preview:value")
+        .parse()
+        .expect("numeric further drag preview");
+    assert!(
+        (further_val - mid_val).abs() > 1.0,
+        "continuing drag must keep incrementing from original anchor: mid={mid_val}, further={further_val}"
+    );
+    a.touch(dof_node, nsh_core::TouchPhase::End, cx + 40.0, cy);
+
+    // Intermediate non-numeric draft text in `mate:preview:value` must echo from `s.mate_input`,
+    // and socket-driven `system.press("mate:commit")` must forward the live preview value.
+    a.call("ui.mate_preview", json!({"id": "hinge", "value": 30.0}))
+        .unwrap();
+    a.frame();
+    assert!(a.has("mate:preview"));
+    a.submit("mate:preview:value", "45.");
+    assert_eq!(
+        a.input_value("mate:preview:value"),
+        "45.",
+        "mate:preview:value must echo intermediate draft text from s.mate_input"
+    );
+    a.submit("mate:preview:value", "35");
+    a.press("mate:commit")
+        .expect("system.press mate:commit must forward live value and succeed");
+    a.frame();
+    assert!(!a.has("mate:preview"));
+
+    // Clicking `+ Config` keeps Parameters open on the `Configs` tab with the inline draft form,
+    // and socket-driven `system.press("focus:params:config_save")` saves the entered name.
+    a.click("focus:params:add_config");
+    assert!(
+        a.has("focus:parameters_drawer") && a.has("focus:params:config_draft"),
+        "clicking + Config must keep Parameters open on Configs tab with inline draft form"
+    );
+    a.change_text("focus:params:config_name", "narrow");
+    a.press("focus:params:config_save")
+        .expect("system.press focus:params:config_save must forward entered name");
+    a.frame();
+    assert!(!a.has("focus:params:config_draft"));
+    assert!(a.has("inspector:config:narrow"));
+
+    // Adding a configuration exposes the `Configs` tab and displays `base` + named config.
+    a.call(
+        "doc.set_configuration",
+        json!({"name": "wide", "parameters": {"PLATE_W": 60.0}}),
+    )
+    .expect("save configuration");
+    a.frame();
+    assert!(a.has("focus:params:tab:configs"));
+    a.click("focus:params:tab:configs");
+    assert!(a.has("focus:params:configs_panel"));
+    assert!(a.has("inspector:config:wide"));
+    assert!(a.text_count("base") > 0);
+}
+
+#[test]
+fn focus_parameters_hides_tab_strip_on_simple_single_body_document() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    a.call(
+        "doc.create_body",
+        json!({"width": 32.0, "height": 22.0, "above": 6.0, "below": 2.0}),
+    )
+    .unwrap();
+    a.frame();
+
+    a.click("workspace:parameters");
+    assert!(a.has("focus:parameters_drawer"));
+    assert!(
+        !a.has("focus:params:tab:params")
+            && !a.has("focus:params:tab:mates")
+            && !a.has("focus:params:tab:configs"),
+        "simple single-body document must omit Parameters tab strip clutter"
+    );
+    assert!(
+        a.has("focus:params:add_config"),
+        "compact + Config affordance should remain accessible in header"
+    );
+}
+
+#[test]
+fn focus_design_project_mounts_single_header_design_drawer_and_reopens() {
     let dir = design_fixture::fixture_copy("focus-p0-design");
     let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
     a.call(
@@ -326,6 +486,7 @@ fn focus_design_project_mounts_design_drawer_and_reopens_from_inspect() {
         "opening a Design project in Focus Mode must mount the Design drawer"
     );
     assert!(a.has("design"));
+    assert!(a.has("focus:dock:close"));
 
     // Escape dismisses Design drawer without unloading the Design project.
     let esc = a.call("ui.escape", json!({})).unwrap();
@@ -334,11 +495,9 @@ fn focus_design_project_mounts_design_drawer_and_reopens_from_inspect() {
     assert!(!a.has("focus:dock"));
     assert!(a.state.borrow().session().design().is_some());
 
-    // `Inspect ▾` exposes `Design` while a design project is loaded and reopens it in 1 click.
-    a.click("focus:inspect_trigger");
-    assert!(a.has("focus:inspect:design"));
-    a.click("focus:inspect:design");
-    assert!(!a.has("focus:inspect_popover"));
+    // `workspace:focus_design` reopens the Design drawer cleanly in Focus Mode.
+    a.press("workspace:focus_design").unwrap();
+    a.frame();
     assert!(a.has("focus:dock:design"));
     assert!(a.has("design"));
 
@@ -346,7 +505,7 @@ fn focus_design_project_mounts_design_drawer_and_reopens_from_inspect() {
 }
 
 #[test]
-fn focus_inspect_and_right_drawer_mutual_exclusion_no_zombie_and_pro_transition() {
+fn focus_cards_and_code_drawer_mutual_exclusion_no_zombie_and_pro_transition() {
     let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
     a.call(
         "doc.create_body",
@@ -355,7 +514,7 @@ fn focus_inspect_and_right_drawer_mutual_exclusion_no_zombie_and_pro_transition(
     .unwrap();
     a.frame();
 
-    // 1. Complete mutual exclusion across Parts, History, Parameters, Export, Share, Switcher, Create +.
+    // 1. Complete mutual exclusion across Parts, History, Parameters, Code, Export, Share, Create +.
     for other in [
         "workspace:parts",
         "workspace:history_panel",
@@ -365,41 +524,18 @@ fn focus_inspect_and_right_drawer_mutual_exclusion_no_zombie_and_pro_transition(
         "focus:create_trigger",
     ] {
         // Open Code drawer, then open `other`: Code drawer must close cleanly.
-        a.call("ui.toggle_text", json!({})).unwrap();
-        a.frame();
+        a.click("focus:code_trigger");
         assert!(a.has("focus:dock:code"));
 
         a.press(other).unwrap();
         a.frame();
         assert!(
             !a.has("focus:dock"),
-            "opening `{other}` must close active Focus right drawer"
-        );
-        assert!(
-            !a.has("focus:inspect_popover"),
-            "opening `{other}` must close Inspect popover"
+            "opening `{other}` must close active Focus Code drawer"
         );
 
-        // Opening Inspect ▾ must close `other`.
-        a.click("focus:inspect_trigger");
-        assert!(a.has("focus:inspect_popover"));
-        assert!(!a.has("focus:parts_card"));
-        assert!(!a.has("focus:history_card"));
-        assert!(!a.has("focus:parameters_drawer"));
-        assert!(!a.has("ribbon:menu:export"));
-        assert!(!a.has("share:popover"));
-        assert!(!a.has("focus:create_popover"));
-
-        // Opening `other` while Inspect ▾ is open must close Inspect ▾.
-        a.press(other).unwrap();
-        a.frame();
-        assert!(
-            !a.has("focus:inspect_popover"),
-            "opening `{other}` must close Inspect popover"
-        );
         // Opening Code drawer must close `other`.
-        a.call("ui.toggle_text", json!({})).unwrap();
-        a.frame();
+        a.click("focus:code_trigger");
         assert!(a.has("focus:dock:code"));
         assert!(!a.has("focus:parts_card"));
         assert!(!a.has("focus:history_card"));
@@ -413,163 +549,93 @@ fn focus_inspect_and_right_drawer_mutual_exclusion_no_zombie_and_pro_transition(
     // Mutual exclusion with Document Switcher and Focus Task Card.
     a.call("ui.toggle_bom", json!({})).unwrap();
     a.frame();
-    assert!(a.has("focus:dock:bom"));
+    assert!(a.has("focus:parts_card") && a.has("bom"));
     a.call("ui.switcher", json!({})).unwrap();
     a.frame();
-    assert!(!a.has("focus:dock"));
+    assert!(!a.has("focus:parts_card"));
     assert!(a.has("switcher:new_tab"));
-    a.click("focus:inspect_trigger");
-    assert!(a.has("focus:inspect_popover"));
+    a.click("focus:code_trigger");
+    assert!(a.has("focus:dock:code"));
     assert!(!a.has("switcher:new_tab"));
 
-    // Expanding the Agent Bar (`⌘I`) dismisses Inspect ▾ so its backdrop never occludes the bar,
-    // and opening Inspect ▾ symmetrically dismisses Agent Bar and Pin Mode.
+    // Expanding Agent Bar (`⌘I`) / Pin Mode dismisses floating cards symmetrically.
+    a.call("ui.toggle_diff", json!({})).unwrap();
+    a.frame();
+    assert!(a.has("focus:history_card"));
     a.state.borrow_mut().toggle_agent_bar();
     a.frame();
-    assert!(!a.has("focus:inspect_popover"));
+    assert!(!a.has("focus:history_card"));
     assert!(a.state.borrow().agent_bar_expanded());
     a.state.borrow_mut().set_pin_mode(true);
     a.frame();
     assert!(a.state.borrow().pin_mode());
-    a.click("focus:inspect_trigger");
-    assert!(a.has("focus:inspect_popover"));
+    a.click("workspace:parts");
+    assert!(a.has("focus:parts_card"));
     assert!(!a.state.borrow().agent_bar_expanded());
     assert!(!a.state.borrow().pin_mode());
 
-    // Hovering a source line (`ui.source_hover`) must NOT close Inspect ▾ or hijack another drawer
-    // even when Pro mode previously left `panels.source == true`.
-    a.call("ui.toggle_text", json!({})).unwrap();
-    a.frame();
-    assert!(a.has("focus:dock:code"));
-    a.click("focus:inspect_trigger");
-    assert!(a.has("focus:inspect_popover"));
-    a.call("ui.source_hover", json!({"line": 1})).unwrap();
-    a.frame();
-    assert!(
-        a.has("focus:inspect_popover"),
-        "ui.source_hover must never dismiss an open Inspect popover"
-    );
-    a.click("focus:inspect_trigger");
-    assert!(!a.has("focus:inspect_popover"));
+    // Hovering a source line (`ui.source_hover`) must NOT hijack an open Focus card even if
+    // Pro mode previously left `panels.source == true`.
     a.click("workspace:pro");
     a.call("ui.toggle_text", json!({})).unwrap();
     a.frame();
     a.click("workspace:focus");
     assert!(!a.has("focus:dock"));
-    a.press("workspace:focus_inspector").unwrap();
-    a.frame();
-    assert!(a.has("focus:dock:inspector"));
+    a.click("workspace:parts");
+    assert!(a.has("focus:parts_card"));
     a.call("ui.source_hover", json!({"line": 1})).unwrap();
     a.frame();
     assert!(
-        a.has("focus:dock:inspector") && !a.has("focus:dock:code"),
-        "ui.source_hover must never hijack an open Focus drawer when panels.source lingered from Pro"
+        a.has("focus:parts_card") && !a.has("focus:dock:code"),
+        "ui.source_hover must never hijack an open Focus card when panels.source lingered from Pro"
     );
-    a.click("focus:dock:close");
-    a.click("focus:inspect_trigger");
-    assert!(a.has("focus:inspect_popover"));
+    a.click("focus:parts:close");
 
-    // Single-key shortcuts must not fire while Inspect ▾ is open (only Escape dismisses it).
-    a.keyboard_chord("s");
-    a.frame();
-    assert!(
-        a.call("observe.sketch", json!({})).unwrap()["tool"].is_null(),
-        "single-key shortcut `s` must stay blocked behind an open Inspect popover"
-    );
-    assert!(a.has("focus:inspect_popover"));
-
-    // Launching a Focus Task Card (`Box`) closes both Inspect ▾ and any Focus right drawer.
-    a.click("focus:inspect:bom");
-    assert!(a.has("focus:dock:bom"));
+    // Launching a Focus Task Card closes Code drawer, and opening Code closes Task Card cleanly.
+    a.click("focus:code_trigger");
+    assert!(a.has("focus:dock:code"));
     a.call("ui.task", json!({"command": "doc.create_body"}))
         .unwrap();
     a.frame();
     assert!(!a.has("focus:dock"));
     assert!(a.has("focus:task_card"));
-    // Opening a right drawer while Task Card is active dismisses the Task Card cleanly.
-    a.call("ui.toggle_text", json!({})).unwrap();
-    a.frame();
+    a.click("focus:code_trigger");
     assert!(!a.has("focus:task_card"));
     assert!(a.has("focus:dock:code"));
+    a.click("focus:dock:close");
 
-    // Layered Escape: with both Code drawer and Inspect ▾ open, 1st Esc closes popover, 2nd Esc closes drawer.
-    a.click("focus:inspect_trigger");
-    assert!(a.has("focus:inspect_popover"));
-    assert!(a.has("focus:dock:code"));
-    let esc1 = a.call("ui.escape", json!({})).unwrap();
-    assert_eq!(esc1["escaped"], json!("focus_inspect_popover"));
-    a.frame();
-    assert!(!a.has("focus:inspect_popover"));
-    assert!(a.has("focus:dock:code"));
-    let esc2 = a.call("ui.escape", json!({})).unwrap();
-    assert_eq!(esc2["escaped"], json!("focus_dock"));
-    a.frame();
-    assert!(!a.has("focus:dock"));
-
-    // Dirty tab close confirmation must block Inspect popover without eating Escape or zombie-reopening.
-    a.click("focus:inspect_trigger");
-    assert!(a.has("focus:inspect_popover"));
+    // Dirty tab close confirmation must block Code drawer without zombie-reopening after Escape.
     a.click("appbar:switcher");
-    assert!(!a.has("focus:inspect_popover"));
     a.click("appbar:tab:close:0");
     assert!(a.has("confirm:close"));
-    assert!(!a.has("focus:inspect_popover"));
-    a.click("focus:inspect_trigger");
+    a.click("focus:code_trigger");
     assert!(
-        !a.has("focus:inspect_popover"),
-        "Inspect popover must stay blocked while dirty-close confirmation is open"
+        !a.has("focus:dock"),
+        "Code drawer must stay blocked while dirty-close confirmation is open"
     );
     let esc_confirm = a.call("ui.escape", json!({})).unwrap();
     assert_eq!(esc_confirm["escaped"], json!("confirm"));
     a.frame();
     assert!(!a.has("confirm:close"));
     assert!(
-        !a.has("focus:inspect_popover"),
-        "Inspect popover must not zombie-reopen after dismissing close confirmation"
+        !a.has("focus:dock"),
+        "Code drawer must not zombie-reopen after dismissing close confirmation"
     );
 
-    // Pro (agent open) -> Focus starts clean & full-bleed; 1st `ui.toggle_agent` in Focus opens Agent drawer.
+    // Pro (agent open) -> Focus starts clean & full-bleed; 1st `ui.toggle_agent` opens History/Agent.
     a.click("workspace:pro");
     a.call("ui.toggle_agent", json!({})).unwrap();
     a.frame();
     assert!(a.has("agent:journal"));
     a.click("workspace:focus");
     assert!(!a.has("focus:dock"));
+    assert!(!a.has("focus:history_card"));
     assert!(!a.has("agent:journal"));
     assert!(a.handle("viewport").width >= 1438.0);
     a.call("ui.toggle_agent", json!({})).unwrap();
     a.frame();
     assert!(
-        a.has("focus:dock:agent") && a.has("agent:journal"),
-        "first ui.toggle_agent in Focus must open Agent Journal even if Pro previously had it open"
+        a.has("focus:history_card") && a.has("agent:journal") && !a.has("focus:dock"),
+        "first ui.toggle_agent in Focus must open History/Agent even if Pro previously had it open"
     );
-}
-
-#[test]
-fn focus_inspect_popover_scrolls_and_clamps_on_short_viewport() {
-    let mut a = Mounted::sized_focus(Workbench::new(), 1200., 220.);
-    a.call(
-        "doc.create_body",
-        json!({"width": 32.0, "height": 22.0, "above": 6.0, "below": 2.0}),
-    )
-    .unwrap();
-    a.frame();
-
-    a.click("focus:inspect_trigger");
-    assert!(a.has("focus:inspect_popover"));
-    let pop = a.handle("focus:inspect_popover");
-    assert!(
-        pop.y + pop.height <= 220.0,
-        "Inspect popover must clamp cleanly inside a short 220px viewport: {pop:?}"
-    );
-    for handle in [
-        "focus:inspect:code",
-        "focus:inspect:diff",
-        "focus:inspect:agent",
-    ] {
-        assert!(
-            a.has(handle),
-            "short-viewport Inspect popover must keep `{handle}` mounted inside its scroll container"
-        );
-    }
 }
