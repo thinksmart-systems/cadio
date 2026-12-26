@@ -198,6 +198,17 @@ pub(crate) fn generate_pocket_25d(
     // Machine inside-out so the cutter plunges near pocket center and spirals outward cleanly.
     rings.reverse();
 
+    // On nonconvex pockets (e.g. L-shaped or U-shaped floors), a narrow arm can collapse inward
+    // offsetting while a wider region still contains uncut machinable interior. Detect and clear
+    // any surviving uncovered interior with exact scanline-clipped raster passes!
+    let raster_passes = collect_uncovered_raster_passes(
+        &poly2,
+        &rings,
+        tool.radius_mm(),
+        inset_margin,
+        stepover_mm,
+    )?;
+
     let z_levels = if top_z > floor_z + 1e-6 {
         stepdown_levels(top_z, floor_z, axial_depth_mm)
     } else {
@@ -206,20 +217,54 @@ pub(crate) fn generate_pocket_25d(
 
     let mut moves = Vec::new();
     for z in z_levels {
-        let start = rings[0][0];
-        moves.push(ToolpathMove::Rapid {
-            to: [start.x, start.y, clear_z],
-        });
-        moves.push(ToolpathMove::Linear {
-            to: [start.x, start.y, z],
-            feed_mm_min: tool.plunge_mm_min,
-        });
+        let mut current_xy: Option<Point2> = None;
+
+        // Move cutter to `target` at depth `z`, retracting over `clear_z` whenever the straight
+        // link would cross outside the machinable pocket interior (e.g., across a U-shape peninsula).
+        let transition_to =
+            |moves: &mut Vec<ToolpathMove>, current_xy: &mut Option<Point2>, target: Point2| {
+                if let Some(prev) = *current_xy {
+                    if (prev.x - target.x).hypot(prev.y - target.y) <= 1e-9 {
+                        return;
+                    }
+                    if segment_inside_machinable(prev, target, &poly2, inset_margin) {
+                        moves.push(ToolpathMove::Linear {
+                            to: [target.x, target.y, z],
+                            feed_mm_min: tool.feed_mm_min,
+                        });
+                        *current_xy = Some(target);
+                        return;
+                    }
+                    moves.push(ToolpathMove::Rapid {
+                        to: [prev.x, prev.y, clear_z],
+                    });
+                }
+                moves.push(ToolpathMove::Rapid {
+                    to: [target.x, target.y, clear_z],
+                });
+                moves.push(ToolpathMove::Linear {
+                    to: [target.x, target.y, z],
+                    feed_mm_min: tool.plunge_mm_min,
+                });
+                *current_xy = Some(target);
+            };
+
+        // 1. Clear any surviving nonconvex interior core first.
+        for &(seg_a, seg_b) in &raster_passes {
+            transition_to(&mut moves, &mut current_xy, seg_a);
+            if (seg_b.x - seg_a.x).hypot(seg_b.y - seg_a.y) > 1e-9 {
+                moves.push(ToolpathMove::Linear {
+                    to: [seg_b.x, seg_b.y, z],
+                    feed_mm_min: tool.feed_mm_min,
+                });
+                current_xy = Some(seg_b);
+            }
+        }
+
+        // 2. Machine concentric rings inside-out to finish all pocket walls cleanly.
         for ring in &rings {
             let p0 = ring[0];
-            moves.push(ToolpathMove::Linear {
-                to: [p0.x, p0.y, z],
-                feed_mm_min: tool.feed_mm_min,
-            });
+            transition_to(&mut moves, &mut current_xy, p0);
             for pt in &ring[1..] {
                 moves.push(ToolpathMove::Linear {
                     to: [pt.x, pt.y, z],
@@ -230,11 +275,12 @@ pub(crate) fn generate_pocket_25d(
                 to: [p0.x, p0.y, z],
                 feed_mm_min: tool.feed_mm_min,
             });
+            current_xy = Some(p0);
         }
-        if let Some(last_ring) = rings.last() {
-            let p0 = last_ring[0];
+
+        if let Some(last) = current_xy {
             moves.push(ToolpathMove::Rapid {
-                to: [p0.x, p0.y, clear_z],
+                to: [last.x, last.y, clear_z],
             });
         }
     }
@@ -755,17 +801,357 @@ fn min_distance_to_polygon_edges_2d(p: Point2, poly: &[Point2]) -> f64 {
     for i in 0..n {
         let a = poly[i];
         let b = poly[(i + 1) % n];
-        let abx = b.x - a.x;
-        let aby = b.y - a.y;
-        let len_sq = abx * abx + aby * aby;
-        let t = if len_sq <= 1e-18 {
-            0.0
-        } else {
-            (((p.x - a.x) * abx + (p.y - a.y) * aby) / len_sq).clamp(0.0, 1.0)
-        };
-        let cx = a.x + t * abx;
-        let cy = a.y + t * aby;
-        best = best.min((p.x - cx).hypot(p.y - cy));
+        best = best.min(point_segment_distance_2d(p, a, b));
     }
     best
+}
+
+fn point_segment_distance_2d(p: Point2, a: Point2, b: Point2) -> f64 {
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let len_sq = abx * abx + aby * aby;
+    let t = if len_sq <= 1e-18 {
+        0.0
+    } else {
+        (((p.x - a.x) * abx + (p.y - a.y) * aby) / len_sq).clamp(0.0, 1.0)
+    };
+    let cx = a.x + t * abx;
+    let cy = a.y + t * aby;
+    (p.x - cx).hypot(p.y - cy)
+}
+
+fn segments_intersect_2d(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
+    let orient = |p: Point2, q: Point2, r: Point2| -> f64 {
+        (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+    };
+    let on_seg = |p: Point2, q: Point2, r: Point2| -> bool {
+        r.x >= p.x.min(q.x) - 1e-9
+            && r.x <= p.x.max(q.x) + 1e-9
+            && r.y >= p.y.min(q.y) - 1e-9
+            && r.y <= p.y.max(q.y) + 1e-9
+    };
+    let o1 = orient(a, b, c);
+    let o2 = orient(a, b, d);
+    let o3 = orient(c, d, a);
+    let o4 = orient(c, d, b);
+    if (o1 > 1e-12 && o2 < -1e-12 || o1 < -1e-12 && o2 > 1e-12)
+        && (o3 > 1e-12 && o4 < -1e-12 || o3 < -1e-12 && o4 > 1e-12)
+    {
+        return true;
+    }
+    (o1.abs() <= 1e-12 && on_seg(a, b, c))
+        || (o2.abs() <= 1e-12 && on_seg(a, b, d))
+        || (o3.abs() <= 1e-12 && on_seg(c, d, a))
+        || (o4.abs() <= 1e-12 && on_seg(c, d, b))
+}
+
+fn segment_segment_distance_2d(a: Point2, b: Point2, c: Point2, d: Point2) -> f64 {
+    if segments_intersect_2d(a, b, c, d) {
+        return 0.0;
+    }
+    point_segment_distance_2d(a, c, d)
+        .min(point_segment_distance_2d(b, c, d))
+        .min(point_segment_distance_2d(c, a, b))
+        .min(point_segment_distance_2d(d, a, b))
+}
+
+/// Exact test for whether the entire 2D segment `a -> b` stays inside `poly` with clearance
+/// `>= inset_margin` from every pocket wall.
+fn segment_inside_machinable(a: Point2, b: Point2, poly: &[Point2], inset_margin: f64) -> bool {
+    if !point_in_polygon_2d(a, poly) || !point_in_polygon_2d(b, poly) {
+        return false;
+    }
+    let required = (inset_margin - 1e-4).max(0.0);
+    let n = poly.len();
+    for i in 0..n {
+        if segment_segment_distance_2d(a, b, poly[i], poly[(i + 1) % n]) < required {
+            return false;
+        }
+    }
+    true
+}
+
+/// Exact horizontal line `Y = y` intersection with the closed capsule of radius `radius` around `a-b`.
+fn capsule_x_interval(a: Point2, b: Point2, y: f64, radius: f64) -> Option<(f64, f64)> {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+
+    let dya = (y - a.y).abs();
+    if dya <= radius {
+        let dx = (radius * radius - dya * dya).max(0.0).sqrt();
+        lo = lo.min(a.x - dx);
+        hi = hi.max(a.x + dx);
+    }
+
+    let dyb = (y - b.y).abs();
+    if dyb <= radius {
+        let dx = (radius * radius - dyb * dyb).max(0.0).sqrt();
+        lo = lo.min(b.x - dx);
+        hi = hi.max(b.x + dx);
+    }
+
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len = dx.hypot(dy);
+    if len > 1e-12 {
+        let nx = (-dy / len) * radius;
+        let ny = (dx / len) * radius;
+        let corners = [
+            Point2::new(a.x + nx, a.y + ny),
+            Point2::new(b.x + nx, b.y + ny),
+            Point2::new(b.x - nx, b.y - ny),
+            Point2::new(a.x - nx, a.y - ny),
+        ];
+        for i in 0..4 {
+            let p0 = corners[i];
+            let p1 = corners[(i + 1) % 4];
+            if (p0.y - y).abs() <= 1e-12 && (p1.y - y).abs() <= 1e-12 {
+                lo = lo.min(p0.x.min(p1.x));
+                hi = hi.max(p0.x.max(p1.x));
+            } else if (p0.y <= y && p1.y >= y) || (p1.y <= y && p0.y >= y) {
+                let denom = p1.y - p0.y;
+                if denom.abs() > 1e-15 {
+                    let t = ((y - p0.y) / denom).clamp(0.0, 1.0);
+                    let x_int = p0.x + t * (p1.x - p0.x);
+                    lo = lo.min(x_int);
+                    hi = hi.max(x_int);
+                }
+            }
+        }
+    }
+
+    if lo <= hi && lo.is_finite() && hi.is_finite() {
+        Some((lo, hi))
+    } else {
+        None
+    }
+}
+
+fn polygon_scanline_intervals(poly: &[Point2], y: f64) -> Vec<(f64, f64)> {
+    let n = poly.len();
+    let mut xs = Vec::new();
+    let mut j = n - 1;
+    for i in 0..n {
+        let pi = poly[i];
+        let pj = poly[j];
+        if (pi.y > y) != (pj.y > y) {
+            let x_int = pj.x + (y - pj.y) * (pi.x - pj.x) / (pi.y - pj.y);
+            xs.push(x_int);
+        }
+        j = i;
+    }
+    xs.sort_by(f64::total_cmp);
+    let mut out = Vec::with_capacity(xs.len() / 2);
+    for &[x0, x1] in xs.as_chunks::<2>().0 {
+        if x1 > x0 + 1e-9 {
+            out.push((x0, x1));
+        }
+    }
+    out
+}
+
+fn subtract_forbidden_intervals(
+    mut valid: Vec<(f64, f64)>,
+    forbidden: &[(f64, f64)],
+) -> Vec<(f64, f64)> {
+    for &(flo, fhi) in forbidden {
+        let mut next = Vec::with_capacity(valid.len());
+        for (a, b) in valid {
+            if fhi <= a || flo >= b {
+                next.push((a, b));
+            } else {
+                if flo > a + 1e-9 {
+                    next.push((a, flo));
+                }
+                if fhi < b - 1e-9 {
+                    next.push((fhi, b));
+                }
+            }
+        }
+        valid = next;
+        if valid.is_empty() {
+            break;
+        }
+    }
+    valid
+}
+
+/// Exact horizontal intervals on `Y = y` belonging to `{p in poly : dist(p, d_poly) >= inset_margin}`.
+fn machinable_scanline_intervals(poly: &[Point2], y: f64, inset_margin: f64) -> Vec<(f64, f64)> {
+    let valid = polygon_scanline_intervals(poly, y);
+    if valid.is_empty() {
+        return valid;
+    }
+    let m_strict = (inset_margin - 1e-6).max(0.0);
+    let n = poly.len();
+    let mut forbidden = Vec::with_capacity(n);
+    for i in 0..n {
+        if let Some(iv) = capsule_x_interval(poly[i], poly[(i + 1) % n], y, m_strict) {
+            forbidden.push(iv);
+        }
+    }
+    subtract_forbidden_intervals(valid, &forbidden)
+}
+
+fn min_distance_to_segments_2d(p: Point2, segs: &[(Point2, Point2)]) -> f64 {
+    let mut best = f64::INFINITY;
+    for &(a, b) in segs {
+        best = best.min(point_segment_distance_2d(p, a, b));
+    }
+    best
+}
+
+fn row_uncovered_segments(
+    poly: &[Point2],
+    ring_segs: &[(Point2, Point2)],
+    y: f64,
+    tool_r: f64,
+    inset_margin: f64,
+) -> Vec<(Point2, Point2)> {
+    let intervals = machinable_scanline_intervals(poly, y, inset_margin);
+    if intervals.is_empty() {
+        return Vec::new();
+    }
+    let probe_step = (tool_r * 0.5).clamp(0.1, 1.0);
+    let overlap_pad = (tool_r * 0.5).max(0.25);
+    let mut out = Vec::new();
+
+    for (xa, xb) in intervals {
+        let len = (xb - xa).max(0.0);
+        let n_probes = (len / probe_step).ceil().max(1.0) as usize;
+        let mut run_start: Option<f64> = None;
+        let mut run_end: f64 = xa;
+
+        for i in 0..=n_probes {
+            let x = if i == n_probes {
+                xb
+            } else {
+                xa + len * (i as f64 / n_probes as f64)
+            };
+            let uncovered =
+                min_distance_to_segments_2d(Point2::new(x, y), ring_segs) > tool_r - 1e-4;
+            if uncovered {
+                if run_start.is_none() {
+                    run_start = Some(x);
+                }
+                run_end = x;
+            } else if let Some(u_lo) = run_start.take() {
+                let cut_lo = (u_lo - overlap_pad).max(xa);
+                let cut_hi = (run_end + overlap_pad).min(xb);
+                out.push((Point2::new(cut_lo, y), Point2::new(cut_hi, y)));
+            }
+        }
+        if let Some(u_lo) = run_start {
+            let cut_lo = (u_lo - overlap_pad).max(xa);
+            let cut_hi = (run_end + overlap_pad).min(xb);
+            out.push((Point2::new(cut_lo, y), Point2::new(cut_hi, y)));
+        }
+    }
+
+    out
+}
+
+/// Detect and clear any surviving machinable interior left uncovered after concentric ring collapse
+/// (e.g. when a narrow arm on a nonconvex L/T/U pocket collapses while a wide region remains uncut).
+///
+/// Returns an empty list for pockets already completely covered by `rings`.
+fn collect_uncovered_raster_passes(
+    poly: &[Point2],
+    rings: &[Vec<Point2>],
+    tool_r: f64,
+    inset_margin: f64,
+    stepover_mm: f64,
+) -> Result<Vec<(Point2, Point2)>, CamError> {
+    let mut y_min = f64::INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+    for p in poly {
+        y_min = y_min.min(p.y);
+        y_max = y_max.max(p.y);
+    }
+    let y_lo = y_min + inset_margin;
+    let y_hi = y_max - inset_margin;
+    if !y_lo.is_finite() || !y_hi.is_finite() || y_hi < y_lo - 1e-7 {
+        return Ok(Vec::new());
+    }
+
+    let mut ring_segs = Vec::new();
+    for ring in rings {
+        let m = ring.len();
+        for i in 0..m {
+            ring_segs.push((ring[i], ring[(i + 1) % m]));
+        }
+    }
+
+    let scan_step = stepover_mm.min((tool_r * 1.5).max(1e-3));
+    let span = (y_hi - y_lo).max(0.0);
+    let scan_count = (span / scan_step).ceil().max(1.0) as usize;
+    if scan_count > MAX_POCKET_RINGS {
+        // Check coarse probe rows first so already-cleared convex pockets never spuriously refuse.
+        let coarse_step = span / (MAX_POCKET_RINGS as f64);
+        let has_uncovered = sample_span(y_lo, y_hi, coarse_step)
+            .into_iter()
+            .any(|y| !row_uncovered_segments(poly, &ring_segs, y, tool_r, inset_margin).is_empty());
+        if has_uncovered {
+            return Err(CamError::InvalidParameters {
+                reason: format!(
+                    "pocket_25d surviving nonconvex interior requires {scan_count} clearing scanlines (> {MAX_POCKET_RINGS}) at stepover {stepover_mm:.4} mm; \
+                     increase stepover_mm or use a larger cutter"
+                ),
+            });
+        }
+        return Ok(Vec::new());
+    }
+
+    let mut raw_segs: Vec<(Point2, Point2)> = Vec::new();
+    for y in sample_span(y_lo, y_hi, scan_step) {
+        raw_segs.extend(row_uncovered_segments(
+            poly,
+            &ring_segs,
+            y,
+            tool_r,
+            inset_margin,
+        ));
+    }
+    if raw_segs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Order passes deterministically by greedy safe-link continuation: stays inside one branch
+    // (zig-zagging smoothly with zero retracts) before retracting across a nonconvex peninsula.
+    let mut used = vec![false; raw_segs.len()];
+    let mut ordered = Vec::with_capacity(raw_segs.len());
+    let mut cur = raw_segs[0].1;
+    used[0] = true;
+    ordered.push(raw_segs[0]);
+
+    for _ in 1..raw_segs.len() {
+        let mut best: Option<(usize, bool, bool, f64)> = None;
+        for (idx, &(a, b)) in raw_segs.iter().enumerate() {
+            if used[idx] {
+                continue;
+            }
+            for (flip, start_pt) in [(false, a), (true, b)] {
+                let d = (cur.x - start_pt.x).hypot(cur.y - start_pt.y);
+                let safe = segment_inside_machinable(cur, start_pt, poly, inset_margin);
+                let better = match best {
+                    None => true,
+                    Some((_, _, best_safe, best_d)) => {
+                        (safe && !best_safe) || (safe == best_safe && d < best_d - 1e-9)
+                    }
+                };
+                if better {
+                    best = Some((idx, flip, safe, d));
+                }
+            }
+        }
+        if let Some((idx, flip, _, _)) = best {
+            used[idx] = true;
+            let (a, b) = raw_segs[idx];
+            let seg = if flip { (b, a) } else { (a, b) };
+            cur = seg.1;
+            ordered.push(seg);
+        }
+    }
+
+    Ok(ordered)
 }

@@ -199,35 +199,53 @@ impl BRepGougeChecker {
                             start[2].max(to[2]) + tool.flute_length_mm + gouge_tolerance_mm,
                         ),
                     );
-                    if swept_aabb.intersects(&self.body_bounds)
-                        && self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb))
-                    {
-                        let seg_len = super::dist3(start, *to);
-                        // Uncapped fine sampling: step <= min(r * 0.5, 1.0) so narrow raised
-                        // features (e.g. a 2 mm boss on a 1,000 mm pass) are never skipped!
-                        let max_step = (r * 0.5).clamp(0.05, 1.0);
-                        let steps = (seg_len / max_step).ceil().max(1.0) as usize;
-                        for s in 0..=steps {
-                            let t = s as f64 / steps as f64;
-                            let cl = Point3::new(
-                                start[0] + (to[0] - start[0]) * t,
-                                start[1] + (to[1] - start[1]) * t,
-                                start[2] + (to[2] - start[2]) * t,
-                            );
-                            sample_count += 1;
-                            if let Some((face_id, pen)) =
-                                self.check_cutter_at(tool, cl, gouge_tolerance_mm)
-                            {
-                                if pen > max_gouge {
-                                    max_gouge = pen;
-                                }
-                                if pen > gouge_tolerance_mm {
-                                    return Err(CamError::GougeDetected {
-                                        operation: operation.to_owned(),
-                                        move_index: move_idx,
-                                        face_id,
-                                        penetration_mm: pen,
-                                    });
+                    if swept_aabb.intersects(&self.body_bounds) {
+                        let has_boundary_overlap =
+                            self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb));
+                        let mid = [
+                            0.5 * (start[0] + to[0]),
+                            0.5 * (start[1] + to[1]),
+                            0.5 * (start[2] + to[2]),
+                        ];
+                        let wholly_embedded = !has_boundary_overlap
+                            && (self.is_strictly_inside(
+                                Point3::new(start[0], start[1], start[2]),
+                                gouge_tolerance_mm,
+                            ) || self.is_strictly_inside(
+                                Point3::new(mid[0], mid[1], mid[2]),
+                                gouge_tolerance_mm,
+                            ) || self.is_strictly_inside(
+                                Point3::new(to[0], to[1], to[2]),
+                                gouge_tolerance_mm,
+                            ));
+                        if has_boundary_overlap || wholly_embedded {
+                            let seg_len = super::dist3(start, *to);
+                            // Uncapped fine sampling: step <= min(r * 0.5, 1.0) so narrow raised
+                            // features (e.g. a 2 mm boss on a 1,000 mm pass) are never skipped!
+                            let max_step = (r * 0.5).clamp(0.05, 1.0);
+                            let steps = (seg_len / max_step).ceil().max(1.0) as usize;
+                            for s in 0..=steps {
+                                let t = s as f64 / steps as f64;
+                                let cl = Point3::new(
+                                    start[0] + (to[0] - start[0]) * t,
+                                    start[1] + (to[1] - start[1]) * t,
+                                    start[2] + (to[2] - start[2]) * t,
+                                );
+                                sample_count += 1;
+                                if let Some((face_id, pen)) =
+                                    self.check_cutter_at(tool, cl, gouge_tolerance_mm)
+                                {
+                                    if pen > max_gouge {
+                                        max_gouge = pen;
+                                    }
+                                    if pen > gouge_tolerance_mm {
+                                        return Err(CamError::GougeDetected {
+                                            operation: operation.to_owned(),
+                                            move_index: move_idx,
+                                            face_id,
+                                            penetration_mm: pen,
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -257,43 +275,64 @@ impl BRepGougeChecker {
                             start[2].max(to[2]) + tool.flute_length_mm + gouge_tolerance_mm,
                         ),
                     );
-                    if swept_aabb.intersects(&self.body_bounds)
-                        && self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb))
-                    {
+                    if swept_aabb.intersects(&self.body_bounds) {
                         let a0 = (start[1] - cy).atan2(start[0] - cx);
                         let a1 = (to[1] - cy).atan2(to[0] - cx);
                         let mut da = if *clockwise { a0 - a1 } else { a1 - a0 };
                         while da <= 1e-9 {
                             da += std::f64::consts::TAU;
                         }
-                        let max_step = (tool_r * 0.5).clamp(0.05, 1.0);
-                        let steps = (arc_r * da / max_step).ceil().max(4.0) as usize;
-                        for s in 0..=steps {
-                            let frac = s as f64 / steps as f64;
-                            let ang = if *clockwise {
-                                a0 - da * frac
-                            } else {
-                                a0 + da * frac
-                            };
-                            let cl = Point3::new(
-                                cx + arc_r * ang.cos(),
-                                cy + arc_r * ang.sin(),
-                                start[2] + (to[2] - start[2]) * frac,
-                            );
-                            sample_count += 1;
-                            if let Some((face_id, pen)) =
-                                self.check_cutter_at(tool, cl, gouge_tolerance_mm)
-                            {
-                                if pen > max_gouge {
-                                    max_gouge = pen;
-                                }
-                                if pen > gouge_tolerance_mm {
-                                    return Err(CamError::GougeDetected {
-                                        operation: operation.to_owned(),
-                                        move_index: move_idx,
-                                        face_id,
-                                        penetration_mm: pen,
-                                    });
+                        let has_boundary_overlap =
+                            self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb));
+                        let mid_ang = if *clockwise {
+                            a0 - da * 0.5
+                        } else {
+                            a0 + da * 0.5
+                        };
+                        let mid_pt = Point3::new(
+                            cx + arc_r * mid_ang.cos(),
+                            cy + arc_r * mid_ang.sin(),
+                            0.5 * (start[2] + to[2]),
+                        );
+                        let wholly_embedded = !has_boundary_overlap
+                            && (self.is_strictly_inside(
+                                Point3::new(start[0], start[1], start[2]),
+                                gouge_tolerance_mm,
+                            ) || self.is_strictly_inside(mid_pt, gouge_tolerance_mm)
+                                || self.is_strictly_inside(
+                                    Point3::new(to[0], to[1], to[2]),
+                                    gouge_tolerance_mm,
+                                ));
+                        if has_boundary_overlap || wholly_embedded {
+                            let max_step = (tool_r * 0.5).clamp(0.05, 1.0);
+                            let steps = (arc_r * da / max_step).ceil().max(4.0) as usize;
+                            for s in 0..=steps {
+                                let frac = s as f64 / steps as f64;
+                                let ang = if *clockwise {
+                                    a0 - da * frac
+                                } else {
+                                    a0 + da * frac
+                                };
+                                let cl = Point3::new(
+                                    cx + arc_r * ang.cos(),
+                                    cy + arc_r * ang.sin(),
+                                    start[2] + (to[2] - start[2]) * frac,
+                                );
+                                sample_count += 1;
+                                if let Some((face_id, pen)) =
+                                    self.check_cutter_at(tool, cl, gouge_tolerance_mm)
+                                {
+                                    if pen > max_gouge {
+                                        max_gouge = pen;
+                                    }
+                                    if pen > gouge_tolerance_mm {
+                                        return Err(CamError::GougeDetected {
+                                            operation: operation.to_owned(),
+                                            move_index: move_idx,
+                                            face_id,
+                                            penetration_mm: pen,
+                                        });
+                                    }
                                 }
                             }
                         }

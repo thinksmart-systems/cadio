@@ -8,8 +8,8 @@ use cadio_kernel::cam::{
 };
 use cadio_kernel::{BooleanOperation, Hole, Limit, cut_through_hole, extrude, extrude_on};
 use cadio_model::{
-    Axis, Body, CamOperation, CamWorkPlane, FaceId, Plane, Point3, Profile, RotaryConvention,
-    Sense, SurfaceDef, Tolerance, ToolSpec, ToolpathMove, Unit, Vector3,
+    Axis, Body, CamOperation, CamWorkPlane, FaceId, Plane, Point2, Point3, Profile,
+    RotaryConvention, Segment, Sense, SurfaceDef, Tolerance, ToolSpec, ToolpathMove, Unit, Vector3,
 };
 
 fn find_planar_face_by_normal_and_z(body: &Body, want_nz: f64, target_z: f64) -> FaceId {
@@ -982,4 +982,284 @@ fn drill_cycle_refuses_convex_exterior_cylinder_and_detects_solid_shaft_and_blin
         matches!(floor_err, CamError::GougeDetected { .. }),
         "expected GougeDetected for blind-hole floor punch-through, got {floor_err:?}"
     );
+}
+
+#[test]
+fn wholly_embedded_linear_and_arc_moves_inside_solid_detect_gouge() {
+    // Regression: 100 x 100 x 100 mm cube (`x,y in [-50, 50], z in [0, 100]`).
+    // A 2 mm cutter (5 mm flutes) executing a short Linear `(0,0,40)->(1,0,40)` or small Arc
+    // wholly embedded inside the cube overlaps ZERO boundary triangle AABBs, yet MUST trigger
+    // `CamError::GougeDetected` via solid interior containment!
+    let cube = make_box_z_0_to(100.0, 100.0, 100.0);
+    let flat2 = ToolSpec::flat_end_mill(1, 2.0, 5.0, 18_000.0, 600.0, 150.0);
+
+    let embedded_linear = cadio_model::Toolpath {
+        id: "embedded_lin".to_owned(),
+        name: "Embedded Linear".to_owned(),
+        body_id: "b_cube".to_owned(),
+        tool: flat2.clone(),
+        operation: CamOperation::Facing {
+            stock_z_top_mm: 101.0,
+            target_z_mm: 40.0,
+            stepover_mm: 1.0,
+            axial_depth_mm: 1.0,
+        },
+        unit: cadio_model::CamUnit::Millimetre,
+        safe_z_mm: 10.0,
+        gouge_tolerance_mm: 0.005,
+        moves: vec![
+            ToolpathMove::Rapid {
+                to: [0.0, 0.0, 40.0],
+            },
+            ToolpathMove::Linear {
+                to: [1.0, 0.0, 40.0],
+                feed_mm_min: 600.0,
+            },
+        ],
+        verification: cadio_model::CamVerificationSummary {
+            gouge_count: 0,
+            max_gouge_mm: 0.0,
+            gouge_tolerance_mm: 0.005,
+            max_measured_scallop_mm: None,
+            target_scallop_mm: None,
+            computed_stepover_mm: None,
+            cutting_move_count: 1,
+            total_cutting_length_mm: 1.0,
+            estimated_cycle_time_sec: 0.1,
+            indexed_rotary_deg: None,
+        },
+    };
+    let lin_err = verify_toolpath(&cube, &embedded_linear, 0.005)
+        .expect_err("wholly embedded Linear move inside 100 mm cube must detect gouge");
+    assert!(
+        matches!(lin_err, CamError::GougeDetected { .. }),
+        "expected GougeDetected for embedded linear move, got {lin_err:?}"
+    );
+
+    let embedded_arc = cadio_model::Toolpath {
+        id: "embedded_arc".to_owned(),
+        name: "Embedded Arc".to_owned(),
+        moves: vec![
+            ToolpathMove::Rapid {
+                to: [2.0, 0.0, 40.0],
+            },
+            ToolpathMove::Arc {
+                to: [-2.0, 0.0, 40.0],
+                center_offset_ij: [-2.0, 0.0],
+                clockwise: false,
+                feed_mm_min: 600.0,
+            },
+        ],
+        ..embedded_linear
+    };
+    let arc_err = verify_toolpath(&cube, &embedded_arc, 0.005)
+        .expect_err("wholly embedded Arc move inside 100 mm cube must detect gouge");
+    assert!(
+        matches!(arc_err, CamError::GougeDetected { .. }),
+        "expected GougeDetected for embedded arc move, got {arc_err:?}"
+    );
+}
+
+#[test]
+fn nonconvex_l_and_u_pockets_clear_surviving_interior_with_zero_gouge() {
+    let tol = Tolerance::default();
+
+    let profile_from_pts = |pts: &[(f64, f64)]| -> Profile {
+        let segs = (0..pts.len())
+            .map(|i| {
+                let (x0, y0) = pts[i];
+                let (x1, y1) = pts[(i + 1) % pts.len()];
+                Segment::Line {
+                    from: Point2::new(x0, y0),
+                    to: Point2::new(x1, y1),
+                }
+            })
+            .collect();
+        Profile::from_segments(segs)
+    };
+
+    let collect_floor_segments =
+        |tp: &cadio_model::Toolpath, floor_z: f64| -> Vec<([f64; 2], [f64; 2])> {
+            let mut segs = Vec::new();
+            let mut prev: Option<[f64; 3]> = None;
+            for mv in &tp.moves {
+                match mv {
+                    ToolpathMove::Rapid { to } => prev = Some(*to),
+                    ToolpathMove::Linear { to, .. } => {
+                        if let Some(p) = prev
+                            && (p[2] - floor_z).abs() < 0.05
+                            && (to[2] - floor_z).abs() < 0.05
+                        {
+                            segs.push(([p[0], p[1]], [to[0], to[1]]));
+                        }
+                        prev = Some(*to);
+                    }
+                    _ => prev = None,
+                }
+            }
+            segs
+        };
+
+    let point_seg_dist = |px: f64, py: f64, a: [f64; 2], b: [f64; 2]| -> f64 {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let len_sq = dx * dx + dy * dy;
+        let t = if len_sq <= 1e-18 {
+            0.0
+        } else {
+            (((px - a[0]) * dx + (py - a[1]) * dy) / len_sq).clamp(0.0, 1.0)
+        };
+        (px - (a[0] + t * dx)).hypot(py - (a[1] + t * dy))
+    };
+
+    // 1. Exact L-shaped pocket: `(0,0),(60,0),(60,10),(40,10),(40,60),(0,60)`, 6 mm cutter, 2 mm stepover.
+    //    Narrow arm collapses at 5 mm inset while wide arm `[0..40] x [0..60]` retains huge interior stock!
+    let stock_l = make_box_z_0_to(90.0, 90.0, 20.0).translated([30.0, 30.0, 0.0]);
+    let l_profile = profile_from_pts(&[
+        (0.0, 0.0),
+        (60.0, 0.0),
+        (60.0, 10.0),
+        (40.0, 10.0),
+        (40.0, 60.0),
+        (0.0, 60.0),
+    ]);
+    let pocket_plane = Plane::new(
+        Point3::new(0.0, 0.0, 18.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let l_cavity = extrude_on(
+        &l_profile,
+        pocket_plane,
+        Limit::offset(4.0),
+        Limit::offset(4.0),
+        tol,
+    )
+    .expect("L-pocket cavity");
+    let l_block = cadio_kernel::solid_boolean::combine_bodies(
+        &stock_l,
+        &l_cavity,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut L-pocket");
+    let l_floor = find_planar_face_by_normal_and_z(&l_block, 1.0, 14.0);
+    let flat6 = ToolSpec::flat_end_mill(1, 6.0, 25.0, 12_000.0, 900.0, 250.0);
+
+    let tp_l = generate_toolpath(
+        &l_block,
+        &CamRequest {
+            id: "l_pocket".to_owned(),
+            name: "L-Shaped Pocket".to_owned(),
+            body_id: "b_l".to_owned(),
+            tool: flat6.clone(),
+            operation: CamOperation::Pocket25D {
+                floor_face_id: l_floor.value(),
+                stepover_mm: 2.0,
+                axial_depth_mm: 6.0,
+                finish_allowance_mm: 0.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("L-shaped pocket must clear cleanly with zero gouge");
+    assert_eq!(tp_l.verification.gouge_count, 0);
+
+    let l_segs = collect_floor_segments(&tp_l, 14.0);
+    // Verify EVERY interior point of BOTH the wide arm `[3..=37] x [3..=57]` AND the narrow arm
+    // `[37..=57] x [3..=7]` is cleared within cutter radius R = 3.0 mm (zero uncut stock!).
+    for ix in 3..=37 {
+        for iy in 3..=57 {
+            let x = ix as f64;
+            let y = iy as f64;
+            let d = l_segs
+                .iter()
+                .map(|&(a, b)| point_seg_dist(x, y, a, b))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                d <= 3.0 + 1e-6,
+                "uncut L-pocket wide arm at ({x}, {y}): nearest pass {d:.3} mm > R=3.0 mm"
+            );
+        }
+    }
+    for ix in 37..=57 {
+        for iy in 3..=7 {
+            let x = ix as f64;
+            let y = iy as f64;
+            let d = l_segs
+                .iter()
+                .map(|&(a, b)| point_seg_dist(x, y, a, b))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                d <= 3.0 + 1e-6,
+                "uncut L-pocket narrow arm at ({x}, {y}): nearest pass {d:.3} mm > R=3.0 mm"
+            );
+        }
+    }
+
+    // 2. U-shaped pocket with a solid central peninsula `(20..40, 10..50)`: proves safe retract over
+    //    the peninsula between the two surviving arms with 0 gouges and complete clearing of both arms!
+    let stock_u = make_box_z_0_to(90.0, 90.0, 20.0).translated([30.0, 25.0, 0.0]);
+    let u_profile = profile_from_pts(&[
+        (0.0, 0.0),
+        (60.0, 0.0),
+        (60.0, 50.0),
+        (40.0, 50.0),
+        (40.0, 10.0),
+        (20.0, 10.0),
+        (20.0, 50.0),
+        (0.0, 50.0),
+    ]);
+    let u_cavity = extrude_on(
+        &u_profile,
+        pocket_plane,
+        Limit::offset(4.0),
+        Limit::offset(4.0),
+        tol,
+    )
+    .expect("U-pocket cavity");
+    let u_block = cadio_kernel::solid_boolean::combine_bodies(
+        &stock_u,
+        &u_cavity,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut U-pocket");
+    let u_floor = find_planar_face_by_normal_and_z(&u_block, 1.0, 14.0);
+
+    let tp_u = generate_toolpath(
+        &u_block,
+        &CamRequest {
+            id: "u_pocket".to_owned(),
+            name: "U-Shaped Pocket".to_owned(),
+            body_id: "b_u".to_owned(),
+            tool: flat6,
+            operation: CamOperation::Pocket25D {
+                floor_face_id: u_floor.value(),
+                stepover_mm: 2.0,
+                axial_depth_mm: 6.0,
+                finish_allowance_mm: 0.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("U-shaped pocket must clear both arms and safely retract over peninsula");
+    assert_eq!(tp_u.verification.gouge_count, 0);
+
+    let u_segs = collect_floor_segments(&tp_u, 14.0);
+    // Verify centers of both arms (`(10, 30)` and `(50, 30)`) are cleared within R = 3.0 mm!
+    for (cx, cy) in [(10.0, 30.0), (50.0, 30.0), (30.0, 5.0)] {
+        let d = u_segs
+            .iter()
+            .map(|&(a, b)| point_seg_dist(cx, cy, a, b))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            d <= 3.0 + 1e-6,
+            "uncut U-pocket region at ({cx}, {cy}): nearest pass {d:.3} mm > R=3.0 mm"
+        );
+    }
 }
