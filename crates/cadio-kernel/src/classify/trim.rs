@@ -162,6 +162,91 @@ impl<'a> PreparedFaceTrim<'a> {
         let at = self.surface.eval(uv.0, uv.1).point;
         self.chart.rim_within(at, self.bound)
     }
+
+    /// Return `true` when the interior of UV line segment `a -> b` exits the trimmed face (for
+    /// example by crossing a narrow internal hole or concave outer trim notch between stations).
+    pub(crate) fn segment_crosses_gap_uv(&self, a: (f64, f64), b: (f64, f64)) -> bool {
+        let mid = (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
+        if !self.contains_uv(mid) {
+            return true;
+        }
+        let mut ts = vec![0.0_f64, 1.0_f64];
+        let mut push_intersections = |p0: (f64, f64), p1: (f64, f64)| {
+            if let Some(t) = uv_segment_intersection_param(a, b, p0, p1)
+                && t > 1e-6
+                && t < 1.0 - 1e-6
+            {
+                ts.push(t);
+            }
+        };
+        let period_u = self.chart.period_u;
+        let seg_u_mid = 0.5 * (a.0 + b.0);
+        for rim in &self.chart.rims {
+            let len = rim.uv.len();
+            if len < 2 {
+                continue;
+            }
+            for edge in rim.uv.windows(2) {
+                let mut p0 = edge[0];
+                let mut p1 = edge[1];
+                if let Some(period) = period_u {
+                    let shift = ((seg_u_mid - 0.5 * (p0.0 + p1.0)) / period).round() * period;
+                    p0.0 += shift;
+                    p1.0 += shift;
+                }
+                push_intersections(p0, p1);
+            }
+            if super::rim_closed(&rim.uv) {
+                let mut p0 = rim.uv[len - 1];
+                let mut p1 = rim.uv[0];
+                if let Some(period) = period_u {
+                    let shift = ((seg_u_mid - 0.5 * (p0.0 + p1.0)) / period).round() * period;
+                    p0.0 += shift;
+                    p1.0 += shift;
+                }
+                if (p0.0 - p1.0).abs() > 1e-12 || (p0.1 - p1.1).abs() > 1e-12 {
+                    push_intersections(p0, p1);
+                }
+            }
+        }
+        ts.sort_by(f64::total_cmp);
+        for pair in ts.windows(2) {
+            if pair[1] - pair[0] <= 1e-6 {
+                continue;
+            }
+            let tm = 0.5 * (pair[0] + pair[1]);
+            let uv = (a.0 + (b.0 - a.0) * tm, a.1 + (b.1 - a.1) * tm);
+            if !self.contains_uv(uv) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn uv_segment_intersection_param(
+    a: (f64, f64),
+    b: (f64, f64),
+    c: (f64, f64),
+    d: (f64, f64),
+) -> Option<f64> {
+    let rx = b.0 - a.0;
+    let ry = b.1 - a.1;
+    let sx = d.0 - c.0;
+    let sy = d.1 - c.1;
+    let denom = rx * sy - ry * sx;
+    if denom.abs() <= 1e-14 {
+        return None;
+    }
+    let qpx = c.0 - a.0;
+    let qpy = c.1 - a.1;
+    let t = (qpx * sy - qpy * sx) / denom;
+    let u = (qpx * ry - qpy * rx) / denom;
+    if (-1e-7..=1.0 + 1e-7).contains(&t) && (-1e-7..=1.0 + 1e-7).contains(&u) {
+        Some(t.clamp(0.0, 1.0))
+    } else {
+        None
+    }
 }
 
 // A circle may have been split into arcs at its seam.

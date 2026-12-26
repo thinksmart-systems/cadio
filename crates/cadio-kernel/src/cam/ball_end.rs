@@ -348,18 +348,28 @@ fn finish_single_face(
                 let ball_center = s.point + n * r;
                 let cl = Point3::new(ball_center.x, ball_center.y, ball_center.z - r);
                 if let Some(&(_, pu, pv, p_center, _)) = current_seg.last() {
-                    refine_ball_chord(
-                        surface,
-                        &trim,
-                        sense_sign,
-                        min_nz,
-                        r,
-                        max_chord_err,
-                        (pu, pv, p_center),
-                        (u, v, ball_center),
-                        0,
-                        &mut current_seg,
-                    );
+                    if trim.segment_crosses_gap((pu, pv), (u, v)) {
+                        pass_segments.push((ip, std::mem::take(&mut current_seg)));
+                    } else {
+                        let mut sub_pts = Vec::new();
+                        let continuous = refine_ball_chord(
+                            surface,
+                            &trim,
+                            sense_sign,
+                            min_nz,
+                            r,
+                            max_chord_err,
+                            (pu, pv, p_center),
+                            (u, v, ball_center),
+                            0,
+                            &mut sub_pts,
+                        );
+                        if continuous {
+                            current_seg.extend(sub_pts);
+                        } else {
+                            pass_segments.push((ip, std::mem::take(&mut current_seg)));
+                        }
+                    }
                 }
                 current_seg.push((Some(ia), u, v, ball_center, cl));
             } else if !current_seg.is_empty() {
@@ -438,22 +448,32 @@ fn finish_single_face(
     // Emit zig-zag CL moves with safe retract when jumping across holes/trim gaps or distant rows.
     let mut moves = Vec::new();
     let mut forward = true;
-    let mut prev_end: Option<Point3> = None;
+    let mut prev_end: Option<(f64, f64, Point3)> = None;
     let mut prev_ip: Option<usize> = None;
     for &(ip, ref row) in &pass_segments {
-        let ordered: Vec<Point3> = if forward {
-            row.iter().map(|(_, _, _, _, cl)| *cl).collect()
+        if prev_ip.is_some_and(|p| p != ip) {
+            forward = !forward;
+        }
+        let ordered: Vec<(f64, f64, Point3)> = if forward {
+            row.iter().map(|&(_, u, v, _, cl)| (u, v, cl)).collect()
         } else {
-            row.iter().rev().map(|(_, _, _, _, cl)| *cl).collect()
+            row.iter()
+                .rev()
+                .map(|&(_, u, v, _, cl)| (u, v, cl))
+                .collect()
         };
-        let first = ordered[0];
+        let (first_u, first_v, first) = ordered[0];
         let split_across_gap = prev_ip == Some(ip);
         let needs_retract = match prev_end {
             None => true,
-            Some(pe) => split_across_gap || pe.distance(first) > stepover * 2.5,
+            Some((pu, pv, pe)) => {
+                split_across_gap
+                    || pe.distance(first) > stepover * 2.5
+                    || trim.segment_crosses_gap((pu, pv), (first_u, first_v))
+            }
         };
         if needs_retract {
-            if let Some(pe) = prev_end {
+            if let Some((_, _, pe)) = prev_end {
                 moves.push(ToolpathMove::Rapid {
                     to: [pe.x, pe.y, clear_z],
                 });
@@ -471,7 +491,7 @@ fn finish_single_face(
                 feed_mm_min: tool.feed_mm_min,
             });
         }
-        for cl in &ordered[1..] {
+        for &(_, _, cl) in &ordered[1..] {
             moves.push(ToolpathMove::Linear {
                 to: [cl.x, cl.y, cl.z],
                 feed_mm_min: tool.feed_mm_min,
@@ -479,9 +499,8 @@ fn finish_single_face(
         }
         prev_end = ordered.last().copied();
         prev_ip = Some(ip);
-        forward = !forward;
     }
-    if let Some(pe) = prev_end {
+    if let Some((_, _, pe)) = prev_end {
         moves.push(ToolpathMove::Rapid {
             to: [pe.x, pe.y, clear_z],
         });
@@ -492,6 +511,11 @@ fn finish_single_face(
 
 /// Adaptively bisect a ball-end CL chord in UV whenever surface curvature or boundary normal twist
 /// causes the linear ball-center chord to deviate from the exact offset surface beyond `max_err`.
+/// Adaptively bisect a ball-end CL chord in UV whenever surface curvature or boundary normal twist
+/// causes the linear ball-center chord to deviate from the exact offset surface beyond `max_err`.
+///
+/// Returns `false` if any interior midpoint exits the face trim or becomes too steep (`n.z <= min_nz`),
+/// signaling the caller to split the pass and retract safely across the gap.
 #[allow(clippy::too_many_arguments)]
 fn refine_ball_chord(
     surface: &SurfaceDef,
@@ -504,21 +528,21 @@ fn refine_ball_chord(
     end: (f64, f64, Point3),
     depth: usize,
     out: &mut Vec<(Option<usize>, f64, f64, Point3, Point3)>,
-) {
+) -> bool {
     if depth >= 6 {
-        return;
+        return true;
     }
     let um = 0.5 * (start.0 + end.0);
     let vm = 0.5 * (start.1 + end.1);
     if !trim.contains(um, vm) {
-        return;
+        return false;
     }
     let sm = surface.eval(um, vm);
     let Some(nm) = (sm.normal * sense_sign)
         .normalized()
         .filter(|n| n.z > min_nz)
     else {
-        return;
+        return false;
     };
     let cm = sm.point + nm * r;
     let chord_mid = Point3::new(
@@ -527,10 +551,10 @@ fn refine_ball_chord(
         0.5 * (start.2.z + end.2.z),
     );
     if chord_mid.distance(cm) <= max_err {
-        return;
+        return true;
     }
     let mid = (um, vm, cm);
-    refine_ball_chord(
+    if !refine_ball_chord(
         surface,
         trim,
         sense_sign,
@@ -541,7 +565,9 @@ fn refine_ball_chord(
         mid,
         depth + 1,
         out,
-    );
+    ) {
+        return false;
+    }
     let cl_m = Point3::new(cm.x, cm.y, cm.z - r);
     out.push((None, um, vm, cm, cl_m));
     refine_ball_chord(
@@ -555,7 +581,7 @@ fn refine_ball_chord(
         end,
         depth + 1,
         out,
-    );
+    )
 }
 
 struct FaceUvTrim<'a> {
@@ -575,6 +601,52 @@ impl FaceUvTrim<'_> {
         self.fallback_outer
             .as_ref()
             .is_none_or(|poly| point_in_or_on_uv_poly(Point2::new(u, v), poly))
+    }
+
+    fn segment_crosses_gap(&self, a: (f64, f64), b: (f64, f64)) -> bool {
+        if let Some(prepared) = &self.prepared {
+            return prepared.segment_crosses_gap_uv(a, b);
+        }
+        let Some(poly) = &self.fallback_outer else {
+            return false;
+        };
+        let mid = Point2::new(0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
+        if !point_in_or_on_uv_poly(mid, poly) {
+            return true;
+        }
+        let mut ts = vec![0.0_f64, 1.0_f64];
+        let n = poly.len();
+        for i in 0..n {
+            let c = poly[i];
+            let d = poly[(i + 1) % n];
+            let rx = b.0 - a.0;
+            let ry = b.1 - a.1;
+            let sx = d.x - c.x;
+            let sy = d.y - c.y;
+            let denom = rx * sy - ry * sx;
+            if denom.abs() <= 1e-14 {
+                continue;
+            }
+            let qpx = c.x - a.0;
+            let qpy = c.y - a.1;
+            let t = (qpx * sy - qpy * sx) / denom;
+            let u = (qpx * ry - qpy * rx) / denom;
+            if t > 1e-6 && t < 1.0 - 1e-6 && (-1e-7..=1.0 + 1e-7).contains(&u) {
+                ts.push(t);
+            }
+        }
+        ts.sort_by(f64::total_cmp);
+        for pair in ts.windows(2) {
+            if pair[1] - pair[0] <= 1e-6 {
+                continue;
+            }
+            let tm = 0.5 * (pair[0] + pair[1]);
+            let p = Point2::new(a.0 + (b.0 - a.0) * tm, a.1 + (b.1 - a.1) * tm);
+            if !point_in_or_on_uv_poly(p, poly) {
+                return true;
+            }
+        }
+        false
     }
 }
 

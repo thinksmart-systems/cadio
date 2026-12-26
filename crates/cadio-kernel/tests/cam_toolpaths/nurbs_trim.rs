@@ -371,4 +371,214 @@ fn ball_end_3axis_respects_nurbs_outer_and_internal_hole_trims() {
             );
         }
     }
+
+    // 3. Narrow internal hole (`R = 1.0 mm`, diameter `2.0 mm`) with coarse `step_along_mm = 6.0 mm`
+    //    (3x wider than the hole!): stations straddle the hole without landing inside it, yet
+    //    `BallEnd3Axis` MUST split each straddling pass and retract to `clear_z` so ZERO cutting
+    //    linear segments bridge across the excluded hole interior!
+    let narrow_plug = extrude_on(
+        &Profile::circle(1.0),
+        Plane::new(
+            Point3::new(10.0, 10.0, 5.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        tol,
+    )
+    .expect("narrow hole plug");
+    let narrow_holed_nurbs = cadio_kernel::solid_boolean::combine_bodies(
+        &slab,
+        &narrow_plug,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut narrow 2 mm hole into sculpted NURBS slab");
+    let narrow_face = find_nurbs_face(&narrow_holed_nurbs);
+    let tp_narrow = generate_toolpath(
+        &narrow_holed_nurbs,
+        &CamRequest {
+            id: "nurbs_narrow_hole".to_owned(),
+            name: "Narrow Hole NURBS Finish".to_owned(),
+            body_id: "b_nn".to_owned(),
+            tool: ToolSpec::ball_end_mill(2, 4.0, 20.0, 16_000.0, 1_000.0, 250.0),
+            operation: CamOperation::BallEnd3Axis {
+                target_face_ids: vec![narrow_face.value()],
+                target_scallop_mm: 0.02,
+                step_along_mm: 6.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("BallEnd3Axis on narrow-holed NURBS face must succeed");
+    assert_eq!(tp_narrow.verification.gouge_count, 0);
+
+    let mut retract_count_near_hole = 0usize;
+    let mut prev_pos: Option<[f64; 3]> = None;
+    for mv in &tp_narrow.moves {
+        match *mv {
+            ToolpathMove::Rapid { to } => {
+                if let Some(p) = prev_pos
+                    && to[2] > 18.0
+                    && (p[1] - 10.0).abs() <= 1.2
+                {
+                    retract_count_near_hole += 1;
+                }
+                prev_pos = Some(to);
+            }
+            ToolpathMove::Linear { to, .. } => {
+                if let Some(p) = prev_pos {
+                    // Ignore vertical plunge moves coming down from clear_z.
+                    if p[2] < 18.0 && to[2] < 18.0 {
+                        let dx = to[0] - p[0];
+                        let dy = to[1] - p[1];
+                        let len_sq = dx * dx + dy * dy;
+                        let t = if len_sq <= 1e-18 {
+                            0.0
+                        } else {
+                            (((10.0 - p[0]) * dx + (10.0 - p[1]) * dy) / len_sq).clamp(0.0, 1.0)
+                        };
+                        let cx = p[0] + t * dx;
+                        let cy = p[1] + t * dy;
+                        let dist_to_hole_center = (cx - 10.0).hypot(cy - 10.0);
+                        assert!(
+                            dist_to_hole_center >= 0.85,
+                            "cutting segment ({:.3},{:.3})->({:.3},{:.3}) bridged across narrow R=1.0 mm hole (min dist {dist_to_hole_center:.3} mm)",
+                            p[0],
+                            p[1],
+                            to[0],
+                            to[1]
+                        );
+                    }
+                }
+                prev_pos = Some(to);
+            }
+            _ => prev_pos = None,
+        }
+    }
+    assert!(
+        retract_count_near_hole >= 1,
+        "passes straddling the narrow R=1.0 mm hole must retract safely to clear_z"
+    );
+
+    // 4. Flat 24 x 24 x 10 mm block (`x,y in [0, 24]`) with narrow R = 1.0 mm hole at `(10.0, 12.0)`
+    //    (hole X-span `[9, 11]`) and `step_along_mm = 6.0` -> stations land at `x = 0, 6, 12, 18, 24`,
+    //    so BOTH endpoints AND the exact midpoint (`x = 9.0`) miss the hole interior! Only exact
+    //    UV rim-crossing detection splits the pass and retracts safely over `clear_z`.
+    let flat_stock = extrude_on(
+        &Profile::rectangle(24.0, 24.0),
+        Plane::new(
+            Point3::new(12.0, 12.0, 5.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        tol,
+    )
+    .expect("flat 24x24 stock");
+    let flat_plug = extrude_on(
+        &Profile::circle(1.0),
+        Plane::new(
+            Point3::new(10.0, 12.0, 5.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(8.0),
+        Limit::offset(8.0),
+        tol,
+    )
+    .expect("flat narrow hole plug");
+    let flat_holed = cadio_kernel::solid_boolean::combine_bodies(
+        &flat_stock,
+        &flat_plug,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut narrow hole in flat stock");
+    let flat_top = flat_holed
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .find(|f| {
+            matches!(
+                flat_holed.surfaces.get(f.surface.0),
+                Some(SurfaceDef::Plane { origin, normal })
+                    if (origin.z - 10.0).abs() < 0.25
+                        && (match f.sense { Sense::Forward => normal.z, Sense::Reversed => -normal.z }) > 0.999
+            )
+        })
+        .expect("flat top face")
+        .face_id();
+
+    let tp_flat_narrow = generate_toolpath(
+        &flat_holed,
+        &CamRequest {
+            id: "flat_narrow_hole".to_owned(),
+            name: "Flat Narrow Hole Finish".to_owned(),
+            body_id: "b_fn".to_owned(),
+            tool: ToolSpec::ball_end_mill(2, 4.0, 20.0, 16_000.0, 1_000.0, 250.0),
+            operation: CamOperation::BallEnd3Axis {
+                target_face_ids: vec![flat_top.value()],
+                target_scallop_mm: 0.02,
+                step_along_mm: 6.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("BallEnd3Axis on flat narrow-holed face must succeed");
+    assert_eq!(tp_flat_narrow.verification.gouge_count, 0);
+
+    let mut flat_retract_near_hole = 0usize;
+    let mut prev_flat: Option<[f64; 3]> = None;
+    for mv in &tp_flat_narrow.moves {
+        match *mv {
+            ToolpathMove::Rapid { to } => {
+                if let Some(p) = prev_flat
+                    && to[2] > 18.0
+                    && ((p[0] - 10.0).abs() <= 4.5 || (p[1] - 12.0).abs() <= 1.2)
+                {
+                    flat_retract_near_hole += 1;
+                }
+                prev_flat = Some(to);
+            }
+            ToolpathMove::Linear { to, .. } => {
+                if let Some(p) = prev_flat
+                    && p[2] < 18.0
+                    && to[2] < 18.0
+                {
+                    let dx = to[0] - p[0];
+                    let dy = to[1] - p[1];
+                    let len_sq = dx * dx + dy * dy;
+                    let t = if len_sq <= 1e-18 {
+                        0.0
+                    } else {
+                        (((10.0 - p[0]) * dx + (12.0 - p[1]) * dy) / len_sq).clamp(0.0, 1.0)
+                    };
+                    let cx = p[0] + t * dx;
+                    let cy = p[1] + t * dy;
+                    let dist = (cx - 10.0).hypot(cy - 12.0);
+                    assert!(
+                        dist >= 0.85,
+                        "flat cutting segment ({:.3},{:.3})->({:.3},{:.3}) bridged across narrow off-midpoint R=1.0 mm hole (min dist {dist:.3} mm)",
+                        p[0],
+                        p[1],
+                        to[0],
+                        to[1]
+                    );
+                }
+                prev_flat = Some(to);
+            }
+            _ => prev_flat = None,
+        }
+    }
+    assert!(
+        flat_retract_near_hole >= 1,
+        "flat passes straddling the off-midpoint R=1.0 mm hole must split and retract to clear_z"
+    );
 }
