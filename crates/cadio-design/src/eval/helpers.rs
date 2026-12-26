@@ -308,6 +308,23 @@ impl EvalCtx<'_> {
                 {
                     return Ok(Value::Sketch3DRef(crate::Sketch3DRef::new(sk_id.clone())));
                 }
+                if method == "mold_split"
+                    && let Some(Value::Str(split_id)) = args.first()
+                {
+                    let (core_local, cavity_local) = match args.get(2) {
+                        Some(Value::Vertical(v)) => match v.as_ref() {
+                            verticals_methods::VerticalValue::MoldSplit(b) => {
+                                b.resolved_local_output_ids(split_id)
+                            }
+                            _ => (format!("{split_id}_core"), format!("{split_id}_cavity")),
+                        },
+                        _ => (format!("{split_id}_core"), format!("{split_id}_cavity")),
+                    };
+                    return Ok(Value::Tuple(vec![
+                        Value::BodyRef(core_local),
+                        Value::BodyRef(cavity_local),
+                    ]));
+                }
                 if let Some(id) = created_id
                     && !matches!(method, "hide" | "set_constraints")
                 {

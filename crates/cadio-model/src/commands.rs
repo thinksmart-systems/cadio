@@ -150,6 +150,20 @@ pub const SKETCH3D_ADD_SPLINE: &str = "sketch3d.add_spline";
 pub const SKETCH3D_CONSTRAIN: &str = "sketch3d.constrain";
 /// Read-only inspection of a 3D sketch's solved coordinates, entities, DOF, and constraint status.
 pub const OBSERVE_SKETCH_3D: &str = "observe.sketch_3d";
+/// Isotropic or anisotropic thermal shrinkage compensation applied to a solid body.
+pub const MOLD_SHRINKAGE: &str = "doc.mold_shrinkage";
+/// Watertight core/cavity mold-block splitting via cellular partition.
+pub const MOLD_SPLIT: &str = "doc.mold_split";
+/// Read-only pull-direction draft-angle and undercut analysis on a solid body.
+pub const OBSERVE_DRAFT_ANALYSIS: &str = "observe.draft_analysis";
+/// `Sketch3D`-driven hollow pipe spool routing with minimum bend-radius enforcement.
+pub const CREATE_PIPE_ROUTE: &str = "doc.create_pipe_route";
+/// `Sketch3D`-driven multi-conductor wire harness routing with bundle sizing.
+pub const CREATE_WIRE_HARNESS: &str = "doc.create_wire_harness";
+/// Closed validated standard piping fitting (`Elbow`, `Tee`, or `Flange`) aligned to a 3D frame.
+pub const ADD_ROUTING_FITTING: &str = "doc.add_routing_fitting";
+/// Read-only pipe-spool BOM, wire cut list, fitting rollup, and clash/bend verification.
+pub const OBSERVE_ROUTING_BOM: &str = "observe.routing_bom";
 
 mod assembly;
 mod direct;
@@ -159,6 +173,7 @@ mod sheet_metal;
 mod sketch3d;
 pub mod sweep_law;
 mod validation;
+mod verticals;
 mod weldment;
 
 pub use assembly::{
@@ -205,6 +220,10 @@ use validation::{
     validate_fillet_tritangent, validate_fillet_variable, validate_fillet_vertex_setback,
     validate_heal, validate_loft, validate_move_faces, validate_offset_faces,
     validate_replace_face, validate_sweep,
+};
+pub use verticals::{
+    AddRoutingFittingParams, CreatePipeRouteParams, CreateWireHarnessParams, MoldShrinkageParams,
+    MoldSplitParams, ObserveDraftAnalysisParams, ObserveRoutingBomParams,
 };
 pub use weldment::{
     CopeMemberParams, TrimMemberKind, TrimMemberParams, WeldMemberParams, validate_weld_callout,

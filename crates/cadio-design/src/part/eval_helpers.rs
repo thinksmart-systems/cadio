@@ -40,13 +40,14 @@ impl Part {
         keys
     }
 
-    /// The keys of the bodies, profiles, and datums this feature reads.
+    /// The keys of the bodies, profiles, datums, and 3D sketches this feature reads.
     pub(super) fn parents(
         &self,
         feature: &Feature,
         built: &BTreeMap<String, (Body, u64)>,
         datum_keys: &BTreeMap<String, u64>,
         profile_keys: &BTreeMap<String, u64>,
+        sketch3d_keys: &BTreeMap<String, u64>,
     ) -> Result<Vec<u64>, crate::rules::Refusal> {
         let mut keys = Vec::new();
         let mut body_names: Vec<String> = Vec::new();
@@ -54,6 +55,14 @@ impl Part {
             if let Some(&k) = datum_keys
                 .get(name)
                 .or_else(|| datum_keys.get(&self.resolve(name)))
+            {
+                keys.push(k);
+            }
+        };
+        let push_sketch3d = |name: &str, keys: &mut Vec<u64>| {
+            if let Some(&k) = sketch3d_keys
+                .get(&self.resolve(name))
+                .or_else(|| sketch3d_keys.get(name))
             {
                 keys.push(k);
             }
@@ -133,6 +142,18 @@ impl Part {
                     })?;
                 body_names.push(params.id);
             }
+            cadio_model::commands::MOLD_SHRINKAGE | cadio_model::commands::MOLD_SPLIT => {
+                if let Some(id) = feature.params.get("id").and_then(Value::as_str) {
+                    body_names.push(id.to_owned());
+                }
+            }
+            cadio_model::commands::CREATE_PIPE_ROUTE
+            | cadio_model::commands::CREATE_WIRE_HARNESS
+            | cadio_model::commands::ADD_ROUTING_FITTING => {
+                if let Some(sk) = feature.params.get("sketch_3d").and_then(Value::as_str) {
+                    push_sketch3d(sk, &mut keys);
+                }
+            }
             FILLET => {
                 let params: FilletParams =
                     serde_json::from_value(feature.params.clone()).map_err(|error| {
@@ -199,6 +220,9 @@ impl Part {
                 if let Some(PlaneRef::Named(plane)) = &params.plane {
                     push_datum(plane, &mut keys);
                 }
+                if let Some(sk) = feature.params.get("sketch_3d").and_then(Value::as_str) {
+                    push_sketch3d(sk, &mut keys);
+                }
             }
             LOFT => {
                 let params: LoftParams =
@@ -255,6 +279,9 @@ impl Part {
                 }
                 if let Some(PlaneRef::Named(plane)) = &params.plane {
                     push_datum(plane, &mut keys);
+                }
+                if let Some(sk) = feature.params.get("sketch_3d").and_then(Value::as_str) {
+                    push_sketch3d(sk, &mut keys);
                 }
             }
             cadio_model::commands::SHELL => {

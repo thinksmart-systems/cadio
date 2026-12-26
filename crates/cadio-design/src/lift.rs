@@ -129,6 +129,8 @@ impl LiftedDesign {
 struct UsedImports {
     sketch: bool,
     sketch3d: bool,
+    mold: bool,
+    routing: bool,
     axis3d: bool,
     profile: bool,
     weldment: bool,
@@ -332,7 +334,17 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
     if imports.mate {
         design_imports.push("MateKind");
     }
+    if imports.mold {
+        design_imports.push("Mold");
+        design_imports.push("ShrinkageSpec");
+    }
     design_imports.push("Part");
+    if imports.routing {
+        design_imports.push("PipeRoute");
+        design_imports.push("RoutingFitting");
+        design_imports.push("WireHarness");
+        design_imports.push("WireSpec");
+    }
     if imports.placement {
         design_imports.push("Placement");
     }
@@ -465,6 +477,7 @@ mod pattern;
 mod project;
 mod selectors;
 mod sketch3d;
+mod verticals;
 
 use emit_helpers::*;
 use expr::*;
@@ -529,7 +542,7 @@ fn emit_part_body(
     let mut last_created_id: Option<String> = None;
     let mut known_datums: BTreeSet<String> = BTreeSet::new();
     let mut deferred_unlifted: Vec<(usize, &Record, String, Vec<String>)> = Vec::new();
-    let mut emitted = BTreeSet::new();
+    let mut emitted: BTreeSet<String> = BTreeSet::new();
 
     for &(record_index, record, _) in items {
         if consumed_constraints.contains(&record_index) || consumed_sketch3d.contains(&record_index)
@@ -553,6 +566,18 @@ fn emit_part_body(
                 &entity_ids,
                 grouped_sketch3d.get(&record_index),
             )
+            .map(|created| (created, Vec::new()))
+        } else if verticals::is_vertical_command(&record.command) {
+            verticals::emit_vertical_feature(
+                w,
+                imports,
+                part_name,
+                record_index,
+                record,
+                feature_id,
+                &entity_ids,
+                &emitted,
+            )
         } else {
             emit_part_feature(
                 w,
@@ -568,9 +593,10 @@ fn emit_part_body(
                 &known_datums,
                 &emitted,
             )
+            .map(|created| (created, Vec::new()))
         };
         match emit_result {
-            Ok(created_target) => {
+            Ok((created_target, extra_emitted)) => {
                 if let Some(previous) = record.resolved.get("beside").and_then(|ids| ids.first()) {
                     let local = strip_part_prefix(part_name, previous);
                     w.push_line(&format!(
@@ -578,7 +604,10 @@ fn emit_part_body(
                         rust_str(local)
                     ));
                 }
-                emitted.insert(feature_id);
+                if record.command != cadio_model::commands::MOLD_SPLIT {
+                    emitted.insert(feature_id.to_owned());
+                }
+                emitted.extend(extra_emitted);
                 if record.command == DATUM_PLANE {
                     known_datums.insert(feature_id.to_owned());
                     known_datums.insert(record.id.clone());

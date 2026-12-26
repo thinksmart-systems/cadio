@@ -46,6 +46,7 @@ impl Part {
         let mut profiles: BTreeMap<String, (Profile, cadio_model::Plane)> = BTreeMap::new();
         let mut profile_keys: BTreeMap<String, u64> = BTreeMap::new();
         let mut sketches_3d: BTreeMap<String, cadio_model::Sketch3D> = BTreeMap::new();
+        let mut sketch3d_keys: BTreeMap<String, u64> = BTreeMap::new();
         let mut sheet_metals: BTreeMap<String, cadio_model::SheetMetalModel> = BTreeMap::new();
         let mut current: Option<Body> = None;
         #[cfg_attr(not(feature = "std-fs"), allow(unused_mut))]
@@ -91,6 +92,46 @@ impl Part {
                     &feature.params,
                 )
                 .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                let target_sk =
+                    if feature.command.as_str() == cadio_model::commands::CREATE_SKETCH_3D {
+                        rec_id.clone()
+                    } else {
+                        feature
+                            .params
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(|s| self.resolve(s))
+                            .unwrap_or_else(|| rec_id.clone())
+                    };
+                let mut sk_parents: Vec<u64> = Vec::new();
+                if let Some(&prev) = sketch3d_keys.get(&target_sk) {
+                    sk_parents.push(prev);
+                }
+                if let Some(constraints) =
+                    feature.params.get("constraints").and_then(Value::as_array)
+                {
+                    for c in constraints {
+                        if let Some(plane) = c.get("plane").and_then(Value::as_str)
+                            && let Some(&dk) = datum_keys
+                                .get(plane)
+                                .or_else(|| datum_keys.get(&self.resolve(plane)))
+                        {
+                            sk_parents.push(dk);
+                        }
+                    }
+                }
+                let sk_key = crate::cache::key(
+                    cadio_kernel::VERSION,
+                    &sk_parents,
+                    &feature.command,
+                    &feature.params,
+                );
+                sketch3d_keys.insert(target_sk, sk_key);
+                if feature.command.as_str() == cadio_model::commands::CREATE_SKETCH_3D
+                    && let Some(name) = feature.params.get("name").and_then(Value::as_str)
+                {
+                    sketch3d_keys.insert(name.to_owned(), sk_key);
+                }
                 continue;
             }
             if feature.command.as_str() == DATUM_PLANE {
@@ -170,7 +211,7 @@ impl Part {
             };
             let key = crate::cache::key(
                 cadio_kernel::VERSION,
-                &self.parents(feature, &built, &datum_keys, &profile_keys)?,
+                &self.parents(feature, &built, &datum_keys, &profile_keys, &sketch3d_keys)?,
                 &feature.command,
                 &feature.params,
             );
@@ -281,7 +322,10 @@ impl Part {
                                     lineage: &mut selectors::NativeLineage,
                                     current: &mut Option<Body>,
                                     mut body: Body| {
-                lineage.record_feature(feature, &identity, built, &body);
+                let is_split = feature.command.as_str() == cadio_model::commands::MOLD_SPLIT;
+                if !is_split {
+                    lineage.record_feature(feature, &identity, built, &body);
+                }
                 if let Some(target) = &feature.target {
                     let target = self.resolve(target);
                     if feature.command != PLACE {
@@ -297,11 +341,60 @@ impl Part {
                 } else {
                     key
                 };
-                built.insert(identity.clone(), (body.clone(), key));
+                if !is_split {
+                    built.insert(identity.clone(), (body.clone(), key));
+                }
                 *current = Some(body);
             };
+            let is_mold_split = feature.command.as_str() == cadio_model::commands::MOLD_SPLIT;
+            let split_core_key = crate::cache::key(
+                cadio_kernel::VERSION,
+                &[key],
+                cadio_model::commands::MOLD_SPLIT,
+                &json!("core"),
+            );
+            let split_cavity_key = crate::cache::key(
+                cadio_kernel::VERSION,
+                &[key],
+                cadio_model::commands::MOLD_SPLIT,
+                &json!("cavity"),
+            );
+            let split_core_id = if is_mold_split {
+                feature
+                    .params
+                    .get("core_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            let split_cavity_id = if is_mold_split {
+                feature
+                    .params
+                    .get("cavity_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            } else {
+                None
+            };
             #[cfg(feature = "std-fs")]
-            if let Some(body) = cache.and_then(|cache| cache.get(key)) {
+            if is_mold_split {
+                if let Some((core_body, cavity_body)) = cache.and_then(|c| {
+                    let core = c.get(split_core_key)?;
+                    let cavity = c.get(split_cavity_key)?;
+                    Some((core, cavity))
+                }) {
+                    if let Some(cid) = &split_core_id {
+                        built.insert(cid.clone(), (core_body, split_core_key));
+                    }
+                    if let Some(cid) = &split_cavity_id {
+                        built.insert(cid.clone(), (cavity_body.clone(), split_cavity_key));
+                    }
+                    reused += 1;
+                    record_built(&mut built, &mut lineage, &mut current, cavity_body);
+                    continue;
+                }
+            } else if let Some(body) = cache.and_then(|cache| cache.get(key)) {
                 reused += 1;
                 record_built(&mut built, &mut lineage, &mut current, body);
                 continue;
@@ -311,7 +404,23 @@ impl Part {
             #[cfg(feature = "std-fs")]
             let _guard = cache.map(|cache| cache.guard(key));
             #[cfg(feature = "std-fs")]
-            if let Some(body) = cache.and_then(|cache| cache.get(key)) {
+            if is_mold_split {
+                if let Some((core_body, cavity_body)) = cache.and_then(|c| {
+                    let core = c.get(split_core_key)?;
+                    let cavity = c.get(split_cavity_key)?;
+                    Some((core, cavity))
+                }) {
+                    if let Some(cid) = &split_core_id {
+                        built.insert(cid.clone(), (core_body, split_core_key));
+                    }
+                    if let Some(cid) = &split_cavity_id {
+                        built.insert(cid.clone(), (cavity_body.clone(), split_cavity_key));
+                    }
+                    reused += 1;
+                    record_built(&mut built, &mut lineage, &mut current, cavity_body);
+                    continue;
+                }
+            } else if let Some(body) = cache.and_then(|cache| cache.get(key)) {
                 reused += 1;
                 record_built(&mut built, &mut lineage, &mut current, body);
                 continue;
@@ -1154,6 +1263,30 @@ impl Part {
                             self.refusal(&feature.command, feature, error.to_string())
                         })?
                 }
+                cadio_model::commands::MOLD_SHRINKAGE => {
+                    crate::mold::eval_mold_feature(self, feature, &mut built, key)?
+                }
+                cadio_model::commands::MOLD_SPLIT => {
+                    let (core_body, cavity_body) =
+                        crate::mold::eval_mold_split_bodies(self, feature, &built)?;
+                    if let Some(cid) = &split_core_id {
+                        built.insert(cid.clone(), (core_body.clone(), split_core_key));
+                    }
+                    if let Some(cid) = &split_cavity_id {
+                        built.insert(cid.clone(), (cavity_body.clone(), split_cavity_key));
+                    }
+                    #[cfg(feature = "std-fs")]
+                    if let Some(cache) = cache {
+                        cache.put(split_core_key, &core_body);
+                        cache.put(split_cavity_key, &cavity_body);
+                    }
+                    cavity_body
+                }
+                cadio_model::commands::CREATE_PIPE_ROUTE
+                | cadio_model::commands::CREATE_WIRE_HARNESS
+                | cadio_model::commands::ADD_ROUTING_FITTING => {
+                    crate::routing::eval_routing_feature(self, feature, &sketches_3d)?
+                }
                 other => {
                     return Err(self.refusal(
                         other,
@@ -1166,7 +1299,7 @@ impl Part {
                 }
             };
             #[cfg(feature = "std-fs")]
-            if let Some(cache) = cache {
+            if !is_mold_split && let Some(cache) = cache {
                 cache.put(key, &body);
             }
             rebuilt += 1;

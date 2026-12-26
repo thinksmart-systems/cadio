@@ -44,13 +44,13 @@ impl EvalCtx<'_> {
         id: &str,
         span: Span,
     ) -> Result<(), DslEvalError> {
-        FeatureId::new(part.name(), id).map_err(|err| self.source.err(span, err))?;
-        if let Some(existing) = part.features().iter().find(|f| f.id.feature() == id) {
+        let identity = FeatureId::new(part.name(), id).map_err(|err| self.source.err(span, err))?;
+        let qualified = identity.qualified();
+        if let Some(existing) = part.feature_claiming_id(&qualified) {
             return Err(self.source.err(
                 span,
                 format!(
-                    "duplicate feature id `{}/{id}` (first declared at {})",
-                    part.name(),
+                    "duplicate feature id `{qualified}` (first declared at {})",
                     existing.at
                 ),
             ));

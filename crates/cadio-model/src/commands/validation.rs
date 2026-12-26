@@ -264,6 +264,41 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
             return c.validate();
         }
+        MOLD_SHRINKAGE => {
+            let p: MoldShrinkageParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
+        MOLD_SPLIT => {
+            let p: MoldSplitParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
+        OBSERVE_DRAFT_ANALYSIS => {
+            let p: ObserveDraftAnalysisParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
+        CREATE_PIPE_ROUTE => {
+            let p: CreatePipeRouteParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
+        CREATE_WIRE_HARNESS => {
+            let p: CreateWireHarnessParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
+        ADD_ROUTING_FITTING => {
+            let p: AddRoutingFittingParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
+        OBSERVE_ROUTING_BOM => {
+            let p: ObserveRoutingBomParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return p.validate();
+        }
         SHELL => {
             let shell: ShellParams =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;

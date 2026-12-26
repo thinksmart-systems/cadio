@@ -51,6 +51,7 @@ mod sketch3d_methods;
 mod sketch_methods;
 mod standard_methods;
 mod tracked;
+mod verticals_methods;
 mod weldment_methods;
 use arguments::{
     TrackedSweepSpine, check_arity, clean_zero, expect_arc_target, expect_axis, expect_bool,
@@ -770,6 +771,7 @@ enum Value {
     BendDirection(cadio_model::BendDirection),
     StandardEnum(standard_methods::StandardEnumValue),
     StandardBuilder(Box<standard_methods::StandardBuilderValue>),
+    Vertical(Box<verticals_methods::VerticalValue>),
     ConstraintBuilderRef,
     DefaultMarker,
 }

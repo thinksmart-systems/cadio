@@ -308,7 +308,7 @@ impl Part {
                 reason,
             }))
         })?;
-        if let Some(first) = self.features.iter().find(|feature| feature.id == identity) {
+        if let Some(first) = self.feature_claiming_id(&identity.qualified()) {
             return Err(FeatureError::Duplicate(Box::new(Duplicate {
                 part: self.name.clone(),
                 feature: id.to_owned(),
@@ -378,7 +378,7 @@ impl Part {
                 reason,
             }))
         })?;
-        if let Some(first) = self.features.iter().find(|feature| feature.id == identity) {
+        if let Some(first) = self.feature_claiming_id(&identity.qualified()) {
             return Err(FeatureError::Duplicate(Box::new(Duplicate {
                 part: self.name.clone(),
                 feature: id.to_owned(),
@@ -499,6 +499,54 @@ impl Part {
         }
     }
 
+    /// Returns the first existing feature that owns `qualified_id` — either as its own feature ID
+    /// or as a generated multi-output ID (`core_id`/`cavity_id`) of `doc.mold_split`.
+    pub(crate) fn feature_claiming_id(&self, qualified_id: &str) -> Option<&Feature> {
+        self.features.iter().find(|feature| {
+            if feature.id.qualified() == qualified_id {
+                return true;
+            }
+            if feature.command == cadio_model::commands::MOLD_SPLIT {
+                let core = feature.params.get("core_id").and_then(Value::as_str);
+                let cavity = feature.params.get("cavity_id").and_then(Value::as_str);
+                return core == Some(qualified_id) || cavity == Some(qualified_id);
+            }
+            false
+        })
+    }
+
+    /// Push a validated vertical workbench feature (`mold`, `routing`) ensuring unique feature ID.
+    pub(crate) fn push_vertical_feature(&mut self, feature: Feature) -> Result<(), String> {
+        let qual = feature.id.qualified();
+        if let Some(existing) = self.feature_claiming_id(&qual) {
+            return Err(format!(
+                "duplicate feature id `{qual}` (already claimed by `{}` at {})",
+                existing.id.qualified(),
+                existing.at
+            ));
+        }
+        self.features.push(feature);
+        Ok(())
+    }
+
+    pub(crate) fn vertical_refusal(
+        &self,
+        capability: &str,
+        feature: &Feature,
+        reason: String,
+    ) -> crate::rules::Refusal {
+        self.refusal(capability, feature, reason)
+    }
+
+    pub(crate) fn built_body_for_vertical<'a>(
+        &self,
+        built: &'a BTreeMap<String, (Body, u64)>,
+        feature: &Feature,
+        name: &str,
+    ) -> Result<&'a Body, crate::rules::Refusal> {
+        self.built_body(built, feature, name)
+    }
+
     /// Lower this part to its records, each naming its own identity and line.
     ///
     /// This is lowering, not export: a record is what the program holds, and `Checked` is
@@ -522,6 +570,15 @@ impl Part {
                     record
                         .resolved
                         .insert("target".to_owned(), vec![target.clone()]);
+                }
+                if feature.command == cadio_model::commands::MOLD_SPLIT
+                    && let (Some(core_id), Some(cavity_id)) = (
+                        feature.params.get("core_id").and_then(Value::as_str),
+                        feature.params.get("cavity_id").and_then(Value::as_str),
+                    )
+                {
+                    record =
+                        record.resolving("created", [core_id.to_owned(), cavity_id.to_owned()]);
                 }
                 record
             })

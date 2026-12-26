@@ -7,6 +7,7 @@ mod seed;
 mod specs_modeling;
 mod specs_sketch_ui;
 mod specs_system_io;
+mod specs_verticals;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -390,6 +391,7 @@ fn contract_matrix() -> Vec<ContractSpec> {
     let mut specs = specs_system_io::specs();
     specs.extend(specs_modeling::specs());
     specs.extend(specs_sketch_ui::specs());
+    specs.extend(specs_verticals::specs());
     specs.extend(super::custom_feature_contracts::specs());
     specs.extend(super::sdk_bridge_contracts::specs());
     specs

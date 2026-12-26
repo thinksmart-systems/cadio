@@ -10,6 +10,9 @@ mod document;
 mod drawing;
 mod exchange;
 mod modeling;
+mod mold_routing;
+#[path = "mold_routing.rs"]
+pub(super) mod mold_routing_session;
 mod observe;
 pub(crate) mod observe_dfm;
 pub(crate) mod observe_fea;
@@ -41,6 +44,7 @@ pub use document::*;
 pub use drawing::*;
 pub use exchange::*;
 pub use modeling::*;
+pub use mold_routing_session::*;
 pub use observe::*;
 pub use observe_fea::*;
 pub use parameters::*;
@@ -175,6 +179,7 @@ pub fn builtin() -> Vec<Command> {
     weldment::commands(&mut commands);
     sheet_metal::commands(&mut commands);
     sketch3d::commands(&mut commands);
+    mold_routing::commands(&mut commands);
     document::history(&mut commands);
     commands
 }
