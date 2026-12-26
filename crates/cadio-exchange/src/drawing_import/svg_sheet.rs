@@ -24,8 +24,9 @@ use super::svg_transform::{
     Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, extract_numeric_mm, parse_coord,
     parse_css_len_mm, parse_hex_color, parse_points, parse_preserve_aspect_ratio,
     parse_single_tspan_coord, parse_svg_path_curves, parse_svg_transform, parse_view_box,
-    resolve_svg_font_size, resolve_svg_text_anchor, resolve_svg_visibility_attrs,
-    rounded_rect_path_d, svg_text_scale_and_rotation, svg_unmapped_clip_or_mask, unescape_xml,
+    resolve_svg_font_size, resolve_svg_text_anchor, resolve_svg_text_offsets,
+    resolve_svg_visibility_attrs, rounded_rect_path_d, svg_text_scale_and_rotation,
+    svg_unmapped_clip_or_mask, unescape_xml,
 };
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
 
@@ -787,9 +788,6 @@ pub fn import_svg_drawing_str(
                         }
                     }
                     "text" => {
-                        let x = parse_coord(attrs.get("x"), viewport.sx, 0.0, line)?;
-                        let y = parse_coord(attrs.get("y"), viewport.sy, 0.0, line)?;
-                        let pos = viewport.map_user_point(elem_xform, [x, y]);
                         let (text_scale, rot_deg) =
                             svg_text_scale_and_rotation(viewport.to_mm_affine().then(elem_xform));
                         let default_font_user = if text_scale > 1e-12 {
@@ -799,6 +797,26 @@ pub fn import_svg_drawing_str(
                         };
                         let font_user = resolve_svg_font_size(&attrs, cur_ctx.font_size_user, line)
                             .unwrap_or(default_font_user);
+                        let [opt_x, opt_y, opt_dx, opt_dy] =
+                            match resolve_svg_text_offsets(&attrs, font_user, line) {
+                                Ok(coords) => coords,
+                                Err(reason) => {
+                                    report.record_unmapped(
+                                        "<text>",
+                                        cur_ctx.layer.clone(),
+                                        format!("line:{line}"),
+                                        reason,
+                                    );
+                                    if !self_closing {
+                                        skip_unmapped_depth = 1;
+                                        tag_stack.push(local.to_owned());
+                                    }
+                                    continue;
+                                }
+                            };
+                        let ux = opt_x.unwrap_or(0.0) + opt_dx.unwrap_or(0.0);
+                        let uy = opt_y.unwrap_or(0.0) + opt_dy.unwrap_or(0.0);
+                        let pos = viewport.map_user_point(elem_xform, [ux, uy]);
                         let font_mm = (font_user * text_scale).max(0.5);
                         let text_anchor =
                             resolve_svg_text_anchor(&attrs, cur_ctx.text_anchor.as_deref());
@@ -807,7 +825,7 @@ pub fn import_svg_drawing_str(
                             active_text = Some(ActiveTextState {
                                 xform: elem_xform,
                                 text_scale,
-                                cursor_user: [x, y],
+                                cursor_user: [ux, uy],
                                 has_emitted_text: false,
                                 runs: vec![SvgTextRun {
                                     layer: cur_ctx.layer.clone(),

@@ -800,4 +800,43 @@ mod tests {
         assert_eq!(report.unmapped_entities[0].entity_type, "<tspan>");
         assert_eq!(report.unmapped_entities[1].entity_type, "<text>");
     }
+
+    #[test]
+    fn svg_text_applies_dx_dy_offsets_and_reports_unmapped_coord_lists_and_rotate() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES">
+    <text x="10" y="20" dx="5" dy="3">DRILL</text>
+    <text x="10" y="40" font-size="4" dx="1.5em" dy="-0.5em">EM_SHIFT</text>
+    <text x="10 20" y="60">LIST_X</text>
+    <text x="10" y="80" rotate="15">GLYPH_ROT</text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with text dx/dy offsets and unsupported coord list / rotate");
+        let imported = sheet.imported.as_ref().expect("imported content");
+        assert_eq!(imported.texts.len(), 2);
+
+        // 1. x=10+5=15, y=20+3=23 -> Y-up sheet [15, 77].
+        assert_eq!(imported.texts[0].text, "DRILL");
+        assert!((imported.texts[0].position_mm[0] - 15.0).abs() < 1e-6);
+        assert!((imported.texts[0].position_mm[1] - 77.0).abs() < 1e-6);
+
+        // 2. x=10 + 1.5*4 = 16, y=40 - 0.5*4 = 38 -> Y-up sheet [16, 62].
+        assert_eq!(imported.texts[1].text, "EM_SHIFT");
+        assert!((imported.texts[1].position_mm[0] - 16.0).abs() < 1e-6);
+        assert!((imported.texts[1].position_mm[1] - 62.0).abs() < 1e-6);
+
+        // 3 & 4. Multi-value x list and per-glyph rotate attribute are reported unmapped and skipped.
+        assert_eq!(report.unmapped_entities.len(), 2);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.entity_type == "<text>")
+        );
+        assert!(report.unmapped_entities[0].reason.contains("list"));
+        assert!(report.unmapped_entities[1].reason.contains("rotate"));
+    }
 }

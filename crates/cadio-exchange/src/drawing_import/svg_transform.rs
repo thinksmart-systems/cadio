@@ -747,6 +747,33 @@ pub(super) fn parse_single_tspan_coord(
         .map_err(|_| format!("unsupported coordinate `{tok}`"))
 }
 
+/// Resolve scalar `(x, y, dx, dy)` positioning attributes on `<text>` in local user units,
+/// rejecting per-glyph coordinate lists, unsupported units, and the per-glyph `rotate` attribute
+/// with an explicit diagnostic reason.
+pub(super) fn resolve_svg_text_offsets(
+    attrs: &std::collections::BTreeMap<String, String>,
+    font_user_units: f64,
+    line: usize,
+) -> Result<[Option<f64>; 4], String> {
+    if attrs.contains_key("rotate") {
+        return Err(
+            "<text> with per-glyph `rotate` attribute is unsupported; skipped without silently dropping rotation"
+                .to_owned(),
+        );
+    }
+    let parse_one = |name: &str| {
+        parse_single_tspan_coord(attrs.get(name), font_user_units, line).map_err(|e| {
+            format!("<text> `{name}` ({e}) cannot be resolved to a single text anchor; skipped")
+        })
+    };
+    Ok([
+        parse_one("x")?,
+        parse_one("y")?,
+        parse_one("dx")?,
+        parse_one("dy")?,
+    ])
+}
+
 /// Parse an SVG `<path d="...">` into exact lines/arcs/polylines plus tolerance-bounded
 /// flattened Bézier and elliptical-arc polylines.
 pub(super) fn parse_svg_path_curves(
