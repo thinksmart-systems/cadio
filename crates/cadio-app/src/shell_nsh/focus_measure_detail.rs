@@ -27,7 +27,7 @@ const CARD_WIDTH: f32 = 380.0;
 #[derive(Clone, PartialEq)]
 struct SourceProvenanceInfo {
     label: String,
-    jump_line: Option<u32>,
+    jump_target: Option<(String, u32)>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -141,19 +141,20 @@ fn collect_detail_snapshot(wb: &Workbench) -> Option<MeasureDetailSnapshot> {
             .or_else(|| Some(session.view().material_name().to_owned()));
         let provenance =
             if let Some(loc) = super::state::pin::resolve_source_location_for_entity(session, id) {
+                let label = format!("{}:{}", loc.file, loc.line);
                 SourceProvenanceInfo {
-                    label: format!("{}:{}", loc.file, loc.line),
-                    jump_line: Some(loc.line),
+                    label,
+                    jump_target: Some((loc.file, loc.line)),
                 }
             } else if let Some(recipe) = feature.recipe.as_ref() {
                 SourceProvenanceInfo {
                     label: format!("kernel · {}", recipe.command),
-                    jump_line: None,
+                    jump_target: None,
                 }
             } else {
                 SourceProvenanceInfo {
                     label: "kernel".to_owned(),
-                    jump_line: None,
+                    jump_target: None,
                 }
             };
         return Some(MeasureDetailSnapshot {
@@ -227,7 +228,7 @@ fn collect_detail_snapshot(wb: &Workbench) -> Option<MeasureDetailSnapshot> {
         material: None,
         provenance: SourceProvenanceInfo {
             label: format!("{doc_name} · {count} features"),
-            jump_line: None,
+            jump_target: None,
         },
         vp_w: vp.width.round(),
         vp_h: vp.height.round(),
@@ -524,7 +525,7 @@ pub(super) fn detail_card(
             rows = rows.child(kv_row(&t, "Material", mat.clone()));
         }
 
-        let provenance_row = if let Some(line) = snap.provenance.jump_line {
+        let provenance_row = if let Some((file, line)) = snap.provenance.jump_target.clone() {
             let jump_params = json!({"line": line});
             let run_params = jump_params.clone();
             let jump_parts = use_button_parts(ButtonPartsConfig::new(
@@ -532,6 +533,10 @@ pub(super) fn detail_card(
                 format!("Jump to {}", snap.provenance.label),
                 move || {
                     let _ = open.try_set(false);
+                    w.workbench_event(|s| {
+                        s.reveal_design_line(&file, line as usize);
+                        Ok(())
+                    });
                     w.run("ui.jump_source_line", run_params.clone())
                 },
             ));
