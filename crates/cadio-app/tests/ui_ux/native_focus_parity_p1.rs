@@ -1,14 +1,17 @@
-//! Behavior-driven UI tests for Focus Mode P1 Core Modeling Loops:
+//! Behavior-driven UI tests for Focus Mode Core Modeling Loops & Wave B Contextual Cohesion:
 //! 1. Multi-Selection Adaptive Context Rail (`SelectionKind::MultiBody` booleans + mate + `U`/`X`
-//!    shortcuts, and `SelectionKind::MultiPick` across multiple bodies);
-//! 2. Progressive Full-Feature Focus Sketch Toolbar (`Arc` + `More ▾` upward-anchored popover with
-//!    tools/modifiers, plane switcher, extrude depth input, explicit constraints, Escape/outside-click
-//!    dismissal, and full `ui.sdk_act` operability);
-//! 3. Full Feature Management inside Focus `Parts` Card (`•••` row action popover with `Edit Sketch`,
-//!    `Zoom to Fit`, `Suppress`/`Unsuppress` + suppressed indicator, and `Delete`).
+//!    shortcuts, `SelectionKind::MultiPick`, and clean de-duplicated Multi-Body Measurement Strip);
+//! 2. Zero-Obstruction Single-Row Focus Sketch Toolbar, Blank-Canvas Top-Left Plane Chip,
+//!    Auto-Orthographic 2D Sketch projection (+ restore on close/cancel), Narrow Overflow Menu,
+//!    and Contextual Sketch Constraints in the Mid-Left Adaptive Context Rail;
+//! 3. Semantic Modify/Arrange & Material in Face/Body Adaptive Context Rail (`Cut Hole`, `Draft`,
+//!    `Mirror`, `Pattern`, compact Swiss Material swatch popover) + Clickable Live Measurement
+//!    Strip expanding the upward-anchored Physical Properties & Provenance micro-card;
+//! 4. Full Feature Management inside Focus `Parts` Card (`•••` row action popover).
 
 use crate::native_gestures::Mounted;
 use cadio_app::shell_nsh::state::Workbench;
+use cadio_viewer::Projection;
 use serde_json::json;
 
 #[test]
@@ -44,7 +47,8 @@ fn focus_multibody_and_multipick_adaptive_rail_booleans_mate_and_shortcuts() {
         .unwrap();
 
     // 1. Selecting 2 bodies shows `SelectionKind::MultiBody` ("Bodies") rail with Boolean ops,
-    //    Mate, Measure, and Agent (and hides single-body Shell/Extrude).
+    //    Mate, Measure, and Agent, and pure geometry telemetry in the Measurement Strip
+    //    (zero duplicate `U Union · X Subtract` hint).
     a.call("select.entity", json!({"entity": box_a, "additive": false}))
         .unwrap();
     a.call("select.entity", json!({"entity": box_b, "additive": true}))
@@ -71,6 +75,8 @@ fn focus_multibody_and_multipick_adaptive_rail_booleans_mate_and_shortcuts() {
     assert!(a.has("focus:measurement_strip"));
     assert!(a.text_count("2 bodies") > 0);
     assert!(a.text_count("mm³") > 0);
+    assert_eq!(a.text_count("U Union"), 0);
+    assert_eq!(a.text_count("X Subtract"), 0);
     assert_eq!(a.text_count("Select 1 or 2 faces or edges"), 0);
 
     // 2. Pressing `U` opens Union task prefilled with `a = box_a`, `b = box_b`, commits cleanly.
@@ -222,9 +228,10 @@ fn focus_multibody_and_multipick_adaptive_rail_booleans_mate_and_shortcuts() {
 }
 
 #[test]
-fn focus_sketch_progressive_toolbar_arc_more_popover_and_sdk_act() {
+fn focus_sketch_single_row_bar_auto_ortho_plane_chip_and_contextual_constraint_rail() {
     let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
-    // Create a reference body first so we can verify `Project Picked` enables when geometry is picked.
+    // Create a reference body first in Perspective projection to verify both auto-Orthographic
+    // entry on a non-empty document and `Project Picked`.
     let ref_body = a
         .call(
             "doc.create_body",
@@ -234,96 +241,109 @@ fn focus_sketch_progressive_toolbar_arc_more_popover_and_sdk_act() {
         .as_str()
         .unwrap()
         .to_owned();
+    a.state
+        .borrow_mut()
+        .session_mut()
+        .view_mut()
+        .camera_mut()
+        .set_projection(Projection::Perspective);
+    assert_eq!(
+        a.state.borrow().session().view().camera().projection(),
+        Projection::Perspective
+    );
+
+    // 1. Sketch on Face on a non-empty Perspective document auto-switches to Orthographic,
+    //    hides the blank-canvas top-left Plane chip, and restores Perspective on cancel.
+    a.call("select.face", json!({"entity": ref_body, "index": 0}))
+        .unwrap();
+    a.call("sketch.begin", json!({"on_face": true, "tool": "line"}))
+        .unwrap();
+    a.frame();
+    assert_eq!(
+        a.state.borrow().session().view().camera().projection(),
+        Projection::Orthographic,
+        "Entering 2D Sketch on Face in a non-empty Perspective document must switch to Orthographic"
+    );
+    assert!(
+        !a.has("focus:sketch:plane_chip"),
+        "Plane XY/XZ/YZ chip must NOT appear when sketching on a host face"
+    );
+    a.call("sketch.cancel", json!({})).unwrap();
+    a.frame();
+    assert_eq!(
+        a.state.borrow().session().view().camera().projection(),
+        Projection::Perspective,
+        "Cancelling 2D Sketch must restore the original Perspective projection"
+    );
+
+    // 2. Unhosted blank-canvas Sketch on non-empty Perspective document:
+    //    switches to Orthographic, shows whisper-quiet top-left Plane chip, single-row bar with
+    //    ZERO giant 24-button `More ▾` box, and keeps left edge 100% quiet when 0 segments selected.
     a.call("select.entity", json!({"entity": ref_body}))
         .unwrap();
-
-    // Enter unhosted sketch in Focus mode.
     a.call("sketch.begin", json!({"plane": "xy", "tool": "line"}))
         .unwrap();
     a.frame();
+    assert_eq!(
+        a.state.borrow().session().view().camera().projection(),
+        Projection::Orthographic,
+        "Entering unhosted 2D Sketch on non-empty Perspective document must switch to Orthographic"
+    );
+    assert!(
+        a.handle("focus:sketch:plane_chip").width > 0.0,
+        "Blank-canvas unhosted sketch must expose top-left Plane chip"
+    );
+    assert!(a.handle("focus:sketch:plane:xy").width > 0.0);
+    assert!(a.handle("focus:sketch:plane:xz").width > 0.0);
+    assert!(a.handle("focus:sketch:plane:yz").width > 0.0);
+    assert!(
+        !a.has("focus:sketch:more") && !a.has("focus:sketch:more_popover"),
+        "Giant center-covering More ▾ popup must be completely eliminated"
+    );
+    assert!(
+        !a.has("focus:adaptive_rail"),
+        "Left edge must stay 100% quiet when 0 sketch segments are selected"
+    );
 
-    // Compact resting bar exposes all 8 core controls including Arc and More ▾; popover closed.
+    // Sleek single-row bottom bar exposes all drawing, modify, modifier, undo, and commit tools inline.
     for handle in [
         "focus:sketch_bar",
+        "focus:sketch:line",
         "focus:sketch:rect",
         "focus:sketch:circle",
-        "focus:sketch:line",
         "focus:sketch:arc",
+        "focus:sketch:tool:slot",
+        "focus:sketch:offset",
+        "focus:sketch:tool:trim",
+        "focus:sketch:tool:mirror",
         "focus:sketch:constraint",
-        "focus:sketch:more",
+        "focus:sketch:construction",
+        "focus:sketch:snap",
+        "focus:sketch:project_picked",
+        "focus:sketch:undo_point",
         "focus:sketch:finish",
         "focus:sketch:cancel",
     ] {
         assert!(
             a.handle(handle).width > 0.0,
-            "compact Focus Sketch toolbar must expose `{handle}`"
+            "Single-row Focus Sketch bar must expose `{handle}` inline on 1440px viewport"
         );
     }
-    assert!(!a.has("focus:sketch:more_popover"));
-    let bar_before = a.handle("focus:sketch_bar");
-
-    // Clicking Arc via SDK arms arc tool.
-    let arc_out = a
-        .sdk_call(
-            "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.focus:sketch:arc", "action": "press"}]}),
-        )
-        .unwrap();
-    assert_eq!(arc_out["ok"], json!(true), "arc_out: {arc_out}");
-
-    // Open `More ▾` popover via `ui.sdk_act` (`cadio.focus:sketch:more`).
-    let open_out = a
-        .sdk_call(
-            "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.focus:sketch:more", "action": "open"}]}),
-        )
-        .unwrap();
-    assert_eq!(open_out["ok"], json!(true), "open_out: {open_out}");
-    a.frame();
-
-    assert!(a.has("focus:sketch:more_popover"));
-    let pop = a.handle("focus:sketch:more_popover");
-    let bar_after = a.handle("focus:sketch_bar");
+    let bar_rect = a.handle("focus:sketch_bar");
     assert!(
-        (bar_after.y - bar_before.y).abs() <= 1.0,
-        "opening More popover must not shift sketch bar vertically: before={bar_before:?}, after={bar_after:?}"
-    );
-    assert!(
-        pop.y + pop.height <= bar_after.y + 1.0,
-        "More popover must anchor cleanly upward above sketch bar: pop={pop:?}, bar={bar_after:?}"
-    );
-    let xy_btn = a.handle("focus:sketch:plane:xy");
-    assert!(
-        xy_btn.width >= 30.0,
-        "Plane XY chip must have full fixed width without flex-basis collapse: {xy_btn:?}"
+        bar_rect.height <= 34.0,
+        "Focus Sketch bar must stay a sleek single-row strip: {bar_rect:?}"
     );
 
-    // Modifiers: Construction, Snap, Plane switcher (XY -> XZ -> XY), Depth input (`sketch.set_depth`),
-    // and Project Picked all work via `ui.sdk_act`.
-    let mods_out = a
+    // Switch Plane via top-left chip, toggle Snap & Construction, and Project Picked via SDK.
+    let plane_and_mods = a
         .sdk_call(
             "ui.sdk_act",
             json!({
                 "steps": [
                     {"ref": "cadio.focus:sketch:plane:xz", "action": "press"},
-                    {"ref": "cadio.focus:sketch:depth", "action": "setValue", "args": ["24"]},
                     {"ref": "cadio.focus:sketch:snap", "action": "press"},
-                    {"ref": "cadio.focus:sketch:construction", "action": "press"}
-                ]
-            }),
-        )
-        .unwrap();
-    assert_eq!(mods_out["ok"], json!(true), "mods_out: {mods_out}");
-    a.frame();
-    let obs = a.call("observe.sketch", json!({})).unwrap();
-    assert_eq!(obs["plane"], "xz");
-
-    // Toggle construction back off, switch plane back to XY, and test Project Picked.
-    let reset_and_project = a
-        .sdk_call(
-            "ui.sdk_act",
-            json!({
-                "steps": [
+                    {"ref": "cadio.focus:sketch:construction", "action": "press"},
                     {"ref": "cadio.focus:sketch:construction", "action": "press"},
                     {"ref": "cadio.focus:sketch:plane:xy", "action": "press"},
                     {"ref": "cadio.focus:sketch:project_picked", "action": "press"}
@@ -332,45 +352,32 @@ fn focus_sketch_progressive_toolbar_arc_more_popover_and_sdk_act() {
         )
         .unwrap();
     assert_eq!(
-        reset_and_project["ok"],
+        plane_and_mods["ok"],
         json!(true),
-        "reset_and_project: {reset_and_project}"
+        "plane_and_mods: {plane_and_mods}"
     );
     a.frame();
     let after_proj = a.call("observe.sketch", json!({})).unwrap();
     assert_eq!(after_proj["plane"], "xy");
     assert!(
         after_proj["projected"].as_u64().unwrap_or(0) > 0,
-        "Project Picked must project picked entity edges: {after_proj}"
+        "Project must project picked entity edges: {after_proj}"
     );
 
-    // Escape closes ONLY the More popover while leaving Sketch open.
-    assert!(a.keyboard_chord("escape"));
-    a.frame();
-    assert!(!a.has("focus:sketch:more_popover"));
-    assert!(a.call("observe.sketch", json!({})).unwrap()["tool"].is_string());
-
-    // Re-open via pointer click on `More ▾`, then outside-click backdrop dismisses popover.
-    a.click("focus:sketch:more");
-    assert!(a.has("focus:sketch:more_popover"));
-    a.click("focus:sketch:more_backdrop");
-    assert!(!a.has("focus:sketch:more_popover"));
-    assert!(a.call("observe.sketch", json!({})).unwrap()["tool"].is_string());
-
-    // Draw a closed 4-point contour via numeric input so Offset, Undo Point, and Constraints enable.
+    // 3. Draw a closed 4-point contour: top-left Plane chip disappears; Offset & Undo work inline.
     a.call("sketch.tool", json!({"tool": "line"})).unwrap();
     for pt in ["0,0", "20,0", "20,12", "0,12"] {
         a.call("sketch.input", json!({"value": pt})).unwrap();
     }
     a.frame();
-
-    // Open More popover and verify Undo Point & Offset work via SDK.
-    a.sdk_call(
-        "ui.sdk_act",
-        json!({"steps": [{"ref": "cadio.focus:sketch:more", "action": "open"}]}),
-    )
-    .unwrap();
-    a.frame();
+    assert!(
+        !a.has("focus:sketch:plane_chip"),
+        "Top-left Plane chip must disappear once geometry is drawn"
+    );
+    assert!(
+        !a.has("focus:adaptive_rail"),
+        "Left rail stays hidden until a sketch segment is selected"
+    );
     let offset_out = a
         .sdk_call(
             "ui.sdk_act",
@@ -387,68 +394,110 @@ fn focus_sketch_progressive_toolbar_arc_more_popover_and_sdk_act() {
     assert_eq!(undo_out["ok"], json!(true), "undo_out: {undo_out}");
     a.frame();
 
-    // Select 1 straight segment: Horizontal & Distance enable while Parallel stays disabled.
+    // 4. Select 1 straight line segment -> mid-left Adaptive Context Rail shows ONLY the 4 valid
+    //    single-line constraints (`Horizontal`, `Vertical`, `Distance`, `Fix Start`) + Clear Selection!
     a.call("sketch.select_segment", json!({"segment": 0}))
         .unwrap();
     a.frame();
-    let clear_btn = a.handle("focus:sketch:clear_selection");
-    assert!(
-        clear_btn.width >= 44.0,
-        "Constraints Clear button must have full fixed width without clipping: {clear_btn:?}"
-    );
-    let disabled_parallel = a
-        .sdk_call(
-            "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.focus:sketch:constrain:parallel", "action": "press"}]}),
-        )
-        .unwrap();
-    assert_eq!(
-        disabled_parallel["ok"],
-        json!(false),
-        "Parallel must stay disabled with only 1 segment selected"
-    );
+    assert!(a.has("focus:adaptive_rail"));
+    for valid in [
+        "focus:rail:constrain:h",
+        "focus:rail:constrain:v",
+        "focus:rail:constrain:dist",
+        "focus:rail:constrain:fixed",
+        "focus:rail:sketch_clear",
+    ] {
+        assert!(
+            a.handle(valid).width > 0.0,
+            "1-line Sketch rail must expose valid constraint `{valid}`"
+        );
+    }
+    for invalid in [
+        "focus:rail:constrain:parallel",
+        "focus:rail:constrain:perpendicular",
+        "focus:rail:constrain:eq",
+        "focus:rail:constrain:angle",
+        "focus:rail:constrain:coincident",
+        "focus:rail:constrain:radius",
+        "focus:rail:constrain:concentric",
+        "focus:rail:constrain:tangent",
+    ] {
+        assert!(
+            !a.has(invalid),
+            "1-line Sketch rail must omit invalid constraint `{invalid}` (zero disabled gray wall)"
+        );
+    }
+
+    // Apply Horizontal via SDK and verify constraint count grows.
     let horiz_out = a
         .sdk_call(
             "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.focus:sketch:constrain:h", "action": "press"}]}),
+            json!({"steps": [{"ref": "cadio.focus:rail:constrain:h", "action": "press"}]}),
         )
         .unwrap();
     assert_eq!(horiz_out["ok"], json!(true), "horiz_out: {horiz_out}");
     a.frame();
-    let constraints_after_h = a.call("observe.sketch", json!({})).unwrap()["constraints"]
+    let count_after_h = a.call("observe.sketch", json!({})).unwrap()["constraints"]
         .as_array()
         .unwrap()
         .len();
-    assert!(
-        constraints_after_h >= 1,
-        "pressing Horizontal must add a sketch constraint"
-    );
+    assert!(count_after_h >= 1);
 
-    // Select a second straight segment (0 and 2): Equal enables and applies cleanly via SDK.
+    // 5. Select a second non-adjacent line segment (0 & 2) -> mid-left rail switches strictly to
+    //    2-line constraints (`Parallel`, `Perpendicular`, `Equal`, `Angle`, `Coincident`).
     a.call("sketch.select_segment", json!({"segment": 2}))
         .unwrap();
     a.frame();
+    for valid in [
+        "focus:rail:constrain:parallel",
+        "focus:rail:constrain:perpendicular",
+        "focus:rail:constrain:eq",
+        "focus:rail:constrain:angle",
+        "focus:rail:constrain:coincident",
+        "focus:rail:sketch_clear",
+    ] {
+        assert!(
+            a.handle(valid).width > 0.0,
+            "2-line Sketch rail must expose valid constraint `{valid}`"
+        );
+    }
+    for invalid in [
+        "focus:rail:constrain:h",
+        "focus:rail:constrain:v",
+        "focus:rail:constrain:radius",
+        "focus:rail:constrain:tangent",
+    ] {
+        assert!(
+            !a.has(invalid),
+            "2-line Sketch rail must omit invalid constraint `{invalid}`"
+        );
+    }
     let eq_out = a
         .sdk_call(
             "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.focus:sketch:constrain:eq", "action": "press"}]}),
+            json!({"steps": [{"ref": "cadio.focus:rail:constrain:eq", "action": "press"}]}),
         )
         .unwrap();
     assert_eq!(eq_out["ok"], json!(true), "eq_out: {eq_out}");
     a.frame();
-    let constraints_after_eq = a.call("observe.sketch", json!({})).unwrap()["constraints"]
+    let count_after_eq = a.call("observe.sketch", json!({})).unwrap()["constraints"]
         .as_array()
         .unwrap()
         .len();
-    assert!(
-        constraints_after_eq > constraints_after_h,
-        "pressing Equal on 2 segments must add an Equal constraint"
-    );
+    assert!(count_after_eq > count_after_h);
 
-    // Finish commits the extruded profile with our customized depth (24 mm).
-    a.call("sketch.select_segment", json!({"clear": true}))
+    // Clear Selection via mid-left rail hides the constraint rail cleanly.
+    let clear_out = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:rail:sketch_clear", "action": "press"}]}),
+        )
         .unwrap();
+    assert_eq!(clear_out["ok"], json!(true), "clear_out: {clear_out}");
     a.frame();
+    assert!(!a.has("focus:adaptive_rail"));
+
+    // Finish commits the profile and restores Perspective projection.
     let finish_out = a
         .sdk_call(
             "ui.sdk_act",
@@ -458,7 +507,321 @@ fn focus_sketch_progressive_toolbar_arc_more_popover_and_sdk_act() {
     assert_eq!(finish_out["ok"], json!(true), "finish_out: {finish_out}");
     a.frame();
     assert!(a.call("observe.sketch", json!({})).unwrap()["tool"].is_null());
-    assert!(!a.has("focus:sketch:more_popover"));
+    assert_eq!(
+        a.state.borrow().session().view().camera().projection(),
+        Projection::Perspective,
+        "Finishing 2D Sketch must restore the original Perspective projection"
+    );
+
+    // 6. Arc / Circle contextual constraints in mid-left rail: draw a slot (2 lines + 2 arcs).
+    a.call("sketch.begin", json!({"plane": "xy", "tool": "slot"}))
+        .unwrap();
+    a.call("sketch.input", json!({"value": "0,0"})).unwrap();
+    a.call("sketch.input", json!({"value": "20,0"})).unwrap();
+    a.call("sketch.input", json!({"value": "8"})).unwrap();
+    a.frame();
+    let arcs: Vec<usize> = a.call("observe.sketch", json!({})).unwrap()["arcs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["segment"].as_u64().map(|n| n as usize))
+        .collect();
+    assert_eq!(arcs.len(), 2, "Slot profile must contain 2 arcs: {arcs:?}");
+    let line_seg = (0..4).find(|s| !arcs.contains(s)).unwrap();
+
+    // 1 arc selected -> Radius appears; line-only constraints omitted.
+    a.call("sketch.select_segment", json!({"segment": arcs[0]}))
+        .unwrap();
+    a.frame();
+    assert!(a.handle("focus:rail:constrain:radius").width > 0.0);
+    assert!(!a.has("focus:rail:constrain:h"));
+    assert!(!a.has("focus:rail:constrain:parallel"));
+
+    // 2 arcs selected -> Concentric & Equal appear.
+    a.call("sketch.select_segment", json!({"segment": arcs[1]}))
+        .unwrap();
+    a.frame();
+    assert!(a.handle("focus:rail:constrain:concentric").width > 0.0);
+    assert!(a.handle("focus:rail:constrain:eq").width > 0.0);
+    assert!(!a.has("focus:rail:constrain:parallel"));
+
+    // 1 line + 1 arc selected -> Tangent appears.
+    a.call("sketch.select_segment", json!({"clear": true}))
+        .unwrap();
+    a.call("sketch.select_segment", json!({"segment": line_seg}))
+        .unwrap();
+    a.call("sketch.select_segment", json!({"segment": arcs[0]}))
+        .unwrap();
+    a.frame();
+    assert!(a.handle("focus:rail:constrain:tangent").width > 0.0);
+    assert!(!a.has("focus:rail:constrain:radius"));
+    a.call("sketch.cancel", json!({})).unwrap();
+}
+
+#[test]
+fn focus_face_body_semantic_rail_material_popover_and_clickable_measurement_detail() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    let box_id = a
+        .call(
+            "doc.create_body",
+            json!({"width": 30.0, "height": 20.0, "above": 8.0, "below": 2.0}),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cyl_id = a
+        .call(
+            "doc.create_cylinder",
+            json!({"radius": 8.0, "height": 12.0}),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.call("doc.place", json!({"id": cyl_id, "x": 40.0}))
+        .unwrap();
+    a.frame();
+
+    // 1. Face selected on a `CREATE_BODY` box: exposes `Cut Hole` AND `Draft` in Face rail.
+    a.call("select.face", json!({"entity": box_id, "index": 0}))
+        .unwrap();
+    a.frame();
+    for handle in [
+        "focus:rail:extrude",
+        "focus:rail:offset",
+        "focus:rail:sketch",
+        "focus:rail:cut_hole",
+        "focus:rail:draft",
+        "focus:rail:measure",
+        "focus:rail:ask_agent",
+    ] {
+        assert!(
+            a.handle(handle).width > 0.0,
+            "Face rail on CREATE_BODY box must expose `{handle}`"
+        );
+    }
+    let hole_press = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:rail:cut_hole", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(hole_press["ok"], json!(true));
+    a.frame();
+    assert!(a.has("focus:task_card"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+
+    let draft_press = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:rail:draft", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(draft_press["ok"], json!(true));
+    a.frame();
+    assert!(a.has("focus:task_card"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+
+    // Face selected on Cylinder (non-CREATE_BODY): omits `Cut Hole`, keeps `Draft`.
+    a.call("select.face", json!({"entity": cyl_id, "index": 0}))
+        .unwrap();
+    a.frame();
+    assert!(!a.has("focus:rail:cut_hole"));
+    assert!(a.handle("focus:rail:draft").width > 0.0);
+
+    // 2. Body selected: exposes `Move`, `Fillet`, `Shell`, `Mirror`, `Pattern`, `Material`,
+    //    `Measure`, and `Agent`!
+    a.call("select.entity", json!({"entity": box_id})).unwrap();
+    a.frame();
+    for handle in [
+        "focus:rail:move",
+        "focus:rail:fillet",
+        "focus:rail:shell",
+        "focus:rail:mirror",
+        "focus:rail:pattern",
+        "focus:rail:material",
+        "focus:rail:measure",
+        "focus:rail:ask_agent",
+    ] {
+        assert!(
+            a.handle(handle).width > 0.0,
+            "Body rail must expose `{handle}`"
+        );
+    }
+
+    // Mirror & Pattern open their respective Focus Task Cards cleanly.
+    let mirror_press = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:rail:mirror", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(mirror_press["ok"], json!(true));
+    a.frame();
+    assert!(a.has("focus:task_card"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+
+    let pattern_press = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:rail:pattern", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(pattern_press["ok"], json!(true));
+    a.frame();
+    assert!(a.has("focus:task_card"));
+    a.call("ui.escape", json!({})).unwrap();
+    a.frame();
+
+    // 3. Material swatch popover opens beside Body rail, assigns per-body material in 1 click,
+    //    and dismisses cleanly on Escape / backdrop / conflicting overlay.
+    assert!(!a.has("focus:material_popover"));
+    let open_mat = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:rail:material", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(open_mat["ok"], json!(true), "open_mat: {open_mat}");
+    a.frame();
+    assert!(a.has("focus:material_popover"));
+    let rail_rect = a.handle("focus:adaptive_rail");
+    let mat_rect = a.handle("focus:material_popover");
+    assert!(
+        mat_rect.x >= rail_rect.x + rail_rect.width,
+        "Material swatch popover must open beside the Body rail: mat={mat_rect:?}, rail={rail_rect:?}"
+    );
+    let pick_al = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:material:brushed_aluminum", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(pick_al["ok"], json!(true), "pick_al: {pick_al}");
+    a.frame();
+    assert_eq!(
+        a.state
+            .borrow()
+            .session()
+            .entity_materials()
+            .get(&box_id)
+            .map(String::as_str),
+        Some("brushed_aluminum")
+    );
+    assert!(
+        a.handle("focus:material:reset").width > 0.0,
+        "Reset material button must appear when per-body override is active"
+    );
+
+    // Escape closes ONLY Material popover while keeping the body selected.
+    assert!(a.keyboard_chord("escape"));
+    a.frame();
+    assert!(!a.has("focus:material_popover"));
+    assert_eq!(
+        a.state.borrow().session().selected_feature_id(),
+        Some(box_id.as_str())
+    );
+
+    // Reopen Material popover, then open Agent Bar -> auto-closes Material popover cleanly.
+    a.click("focus:rail:material");
+    assert!(a.has("focus:material_popover"));
+    assert!(a.keyboard_chord("mod+i"));
+    a.frame();
+    assert!(!a.has("focus:material_popover"));
+    assert!(a.state.borrow().agent_bar_expanded());
+    assert!(a.keyboard_chord("escape"));
+    a.frame();
+    assert!(!a.state.borrow().agent_bar_expanded());
+
+    // 4. Clickable Live Measurement Strip toggles upward-anchored Physical Properties micro-card
+    //    without shifting the strip vertically.
+    assert!(a.has("focus:measurement_strip"));
+    assert!(a.handle("focus:measurement_detail_trigger").width > 0.0);
+    assert!(!a.has("focus:measure_detail_card"));
+    let strip_before = a.handle("focus:measurement_strip");
+
+    let open_detail = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:measurement_detail_trigger", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(open_detail["ok"], json!(true), "open_detail: {open_detail}");
+    a.frame();
+    assert!(a.has("focus:measure_detail_card"));
+    let card_rect = a.handle("focus:measure_detail_card");
+    let strip_after = a.handle("focus:measurement_strip");
+    assert!(
+        (strip_after.y - strip_before.y).abs() <= 1.0,
+        "Expanding Physical Properties card must not shift measurement strip: before={strip_before:?}, after={strip_after:?}"
+    );
+    assert!(
+        card_rect.y + card_rect.height <= strip_after.y + 1.0,
+        "Physical Properties card must anchor cleanly upward above measurement strip: card={card_rect:?}, strip={strip_after:?}"
+    );
+    for label in [
+        "Faces",
+        "Edges",
+        "Vertices",
+        "Volume",
+        "Surface area",
+        "Centroid",
+        "Principal inertia",
+        "Source",
+    ] {
+        assert!(
+            a.text_count(label) > 0,
+            "Physical Properties micro-card must display `{label}`"
+        );
+    }
+
+    // Escape closes ONLY Physical Properties card while keeping body selected.
+    assert!(a.keyboard_chord("escape"));
+    a.frame();
+    assert!(!a.has("focus:measure_detail_card"));
+    assert_eq!(
+        a.state.borrow().session().selected_feature_id(),
+        Some(box_id.as_str())
+    );
+
+    // Reopen and dismiss via outside backdrop click.
+    a.click("focus:measurement_detail_trigger");
+    assert!(a.has("focus:measure_detail_card"));
+    a.click("focus:measure_detail:backdrop");
+    assert!(!a.has("focus:measure_detail_card"));
+
+    // Authored Rust DSL provenance shows clickable `file:line` inside the micro-card.
+    let rust_src = r#"use cadio_design::prelude::*;
+
+pub fn mount_plate() -> Part {
+    Part::new("mount_plate").box_("plate", 30.0.mm(), 20.0.mm(), 4.0.mm(), 4.0.mm())
+}
+"#;
+    a.call("doc.apply_rust_dsl", json!({"source": rust_src}))
+        .unwrap();
+    let plate_id = a
+        .state
+        .borrow()
+        .session()
+        .computed_features()
+        .iter()
+        .find(|f| f.body.is_some())
+        .unwrap()
+        .id
+        .clone();
+    a.call("select.entity", json!({"entity": plate_id}))
+        .unwrap();
+    a.frame();
+    a.click("focus:measurement_detail_trigger");
+    assert!(a.has("focus:measure_detail_card"));
+    assert!(
+        a.handle("focus:measure_detail:source").width > 0.0,
+        "Authored Rust DSL body must expose clickable Source file:line provenance"
+    );
 }
 
 #[test]
@@ -653,61 +1016,61 @@ fn focus_parts_card_row_actions_suppress_unsuppress_zoom_edit_sketch_and_delete(
 
 #[test]
 fn focus_p1_popovers_respect_conflicting_overlays_filters_units_and_compact_viewports() {
-    // 1. Sketch `More ▾`: short-window vertical clamping, dynamic document unit (`in`),
-    //    and auto-close without stealing Escape when Agent Bar / Command Palette opens.
-    let mut short_sketch = Mounted::sized_focus(Workbench::new(), 1200., 360.);
-    short_sketch
-        .call("doc.new", json!({"unit": "in", "discard": true}))
-        .unwrap();
-    short_sketch
+    // 1. Narrow viewport (< 820px) Sketch overflow menu: compact 148px menu anchored above `•••`
+    //    (zero 24-button center box), Escape closes ONLY overflow menu, and conflicting overlays
+    //    auto-close without stealing Escape.
+    let mut narrow_sketch = Mounted::sized_focus(Workbench::new(), 720., 500.);
+    narrow_sketch
         .call("sketch.begin", json!({"plane": "xy", "tool": "line"}))
         .unwrap();
-    short_sketch.frame();
-    short_sketch.click("focus:sketch:more");
-    short_sketch.frame();
-    assert!(short_sketch.has("focus:sketch:more_popover"));
-    let more_rect = short_sketch.handle("focus:sketch:more_popover");
-    assert!(
-        more_rect.y >= 0.0 && more_rect.y + more_rect.height <= 360.0,
-        "Sketch More popover must clamp inside 360px viewport height: {more_rect:?}"
-    );
-    assert!(
-        short_sketch.text_count("in") > 0,
-        "Depth unit label must reflect the live document unit (`in`), not hardcoded `mm`"
-    );
+    narrow_sketch.frame();
+    assert!(narrow_sketch.handle("focus:sketch:overflow").width > 0.0);
+    assert!(!narrow_sketch.has("focus:sketch:construction"));
+    assert!(!narrow_sketch.has("focus:sketch:overflow_popover"));
 
-    // Opening Agent Bar (`⌘I`) auto-closes `More ▾` so Escape dismisses Agent Bar cleanly.
-    assert!(short_sketch.keyboard_chord("mod+i"));
-    short_sketch.frame();
+    narrow_sketch.click("focus:sketch:overflow");
+    narrow_sketch.frame();
+    assert!(narrow_sketch.has("focus:sketch:overflow_popover"));
+    let ov_rect = narrow_sketch.handle("focus:sketch:overflow_popover");
+    let bar_rect = narrow_sketch.handle("focus:sketch_bar");
     assert!(
-        !short_sketch.has("focus:sketch:more_popover"),
-        "Opening Agent Bar must auto-close Sketch More popover"
+        ov_rect.width <= 152.0 && ov_rect.y + ov_rect.height <= bar_rect.y + 1.0,
+        "Narrow Sketch overflow menu must be a tiny 148px menu anchored above the bar: ov={ov_rect:?}, bar={bar_rect:?}"
     );
-    assert!(short_sketch.state.borrow().agent_bar_expanded());
-    assert!(short_sketch.keyboard_chord("escape"));
-    short_sketch.frame();
-    assert!(
-        !short_sketch.state.borrow().agent_bar_expanded(),
-        "Escape must close Agent Bar without being stolen by Sketch More"
-    );
+    assert!(narrow_sketch.handle("focus:sketch:construction").width > 0.0);
+    assert!(narrow_sketch.handle("focus:sketch:snap").width > 0.0);
+    assert!(narrow_sketch.handle("focus:sketch:project_picked").width > 0.0);
+    assert!(narrow_sketch.handle("focus:sketch:tool:center_rect").width > 0.0);
 
-    // Reopen `More ▾`, then open Command Palette -> auto-closes `More ▾`, Escape closes Palette.
-    short_sketch.click("focus:sketch:more");
-    short_sketch.frame();
-    assert!(short_sketch.has("focus:sketch:more_popover"));
-    short_sketch.call("ui.palette", json!({})).unwrap();
-    short_sketch.frame();
-    assert!(
-        !short_sketch.has("focus:sketch:more_popover"),
-        "Opening Command Palette must auto-close Sketch More popover"
-    );
-    assert!(short_sketch.has("palette:modal"));
-    assert!(short_sketch.keyboard_chord("escape"));
-    short_sketch.frame();
-    assert!(
-        !short_sketch.has("palette:modal"),
-        "Escape must dismiss Command Palette cleanly"
-    );
+    // Escape closes ONLY the narrow overflow menu while keeping Sketch open.
+    assert!(narrow_sketch.keyboard_chord("escape"));
+    narrow_sketch.frame();
+    assert!(!narrow_sketch.has("focus:sketch:overflow_popover"));
+    assert!(narrow_sketch.call("observe.sketch", json!({})).unwrap()["tool"].is_string());
+
+    // Opening Agent Bar (`⌘I`) auto-closes overflow menu so Escape dismisses Agent Bar cleanly.
+    narrow_sketch.click("focus:sketch:overflow");
+    narrow_sketch.frame();
+    assert!(narrow_sketch.has("focus:sketch:overflow_popover"));
+    assert!(narrow_sketch.keyboard_chord("mod+i"));
+    narrow_sketch.frame();
+    assert!(!narrow_sketch.has("focus:sketch:overflow_popover"));
+    assert!(narrow_sketch.state.borrow().agent_bar_expanded());
+    assert!(narrow_sketch.keyboard_chord("escape"));
+    narrow_sketch.frame();
+    assert!(!narrow_sketch.state.borrow().agent_bar_expanded());
+
+    // Reopen overflow menu, then open Command Palette -> auto-closes overflow menu cleanly.
+    narrow_sketch.click("focus:sketch:overflow");
+    narrow_sketch.frame();
+    assert!(narrow_sketch.has("focus:sketch:overflow_popover"));
+    narrow_sketch.call("ui.palette", json!({})).unwrap();
+    narrow_sketch.frame();
+    assert!(!narrow_sketch.has("focus:sketch:overflow_popover"));
+    assert!(narrow_sketch.has("palette:modal"));
+    assert!(narrow_sketch.keyboard_chord("escape"));
+    narrow_sketch.frame();
+    assert!(!narrow_sketch.has("palette:modal"));
 
     // 2. Focus `Parts` `•••` popover: narrow-viewport left clamping, filter staleness,
     //    inside-card row click dismissal, and Agent Bar Escape non-theft.
@@ -786,9 +1149,7 @@ fn focus_p1_popovers_respect_conflicting_overlays_filters_units_and_compact_view
         "Clicking another part row control must dismiss the open row action popover"
     );
 
-    // Reopen menu on `alpha`, then open Agent Bar -> auto-closes menu so Escape is not stolen
-    // by the row action popover (first Escape reaches Workbench::escape_overlay -> closes Parts,
-    // second Escape closes Agent Bar).
+    // Reopen menu on `alpha`, then open Agent Bar -> auto-closes menu so Escape is not stolen.
     narrow_parts.click(&format!("focus:parts:more:{alpha}"));
     narrow_parts.frame();
     assert!(narrow_parts.has("focus:parts:actions_popover"));
