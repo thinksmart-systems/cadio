@@ -34,7 +34,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v3.1"
+SCORING_VERSION = "agent-bench-live-compare-v4.1"
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -237,7 +237,7 @@ def assembly_extents(boxes: list) -> list[float]:
     return [maxs[k] - mins[k] for k in range(3)]
 
 
-def measure_step_solidcraft(step_path: Path) -> dict[str, Any] | None:
+def measure_step_solidcraft(step_path: Path, *, walls: bool = False) -> dict[str, Any] | None:
     """Measure a STEP file independently via `solidcraft-cli eval`."""
     if not step_path.exists():
         return None
@@ -260,13 +260,29 @@ def measure_step_solidcraft(step_path: Path) -> dict[str, Any] | None:
         body_count = int(data.get("body_count", len(bodies)))
         boxes = [b["bbox"] for b in bodies]
         extents = assembly_extents([(box["min"], box["max"]) for box in boxes])
-        return {
-            "ok": len(bodies) == body_count and all(b.get("closed") is True for b in bodies),
+        result = {
+            "ok": (
+                total.get("open_bodies_skipped") == 0 and len(bodies) == body_count
+                and all(b.get("closed") is True for b in bodies)
+            ),
             "volume": float(total["volume_mm3"]),
             "bodies": body_count,
             "extents": extents,
             "faces": int(total.get("faces", 0)),
         }
+        if walls and result["ok"] and len(bodies) == 1:
+            command = {"command": "model.faces", "params": {"body": bodies[0]["name"]}}
+            response = subprocess.run(
+                ["solidcraft-cli", "run", "-", "--in", str(step_path), "--results", "--param-check", "strict"],
+                input=json.dumps({"commands": [command]}), capture_output=True, text=True, check=True, timeout=60,
+            )
+            [model] = json.loads(response.stdout)
+            planes = [
+                {"centroid": f["centroid"], "normal": f["plane_normal"], "area": f["area"]}
+                for f in model["faces"] if f.get("surface_type") == "plane" and f.get("exact") is True
+            ]
+            result["facts"] = {"bodies": [{"planes": planes}]}
+        return result
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:300]}
     finally:
@@ -355,7 +371,8 @@ def verify_step(
 ) -> dict[str, Any]:
     """Require complete, consistent STEP evidence for either producer."""
     cadio = measure_step_cadio(cadio_bin, path) or {}
-    solidcraft = measure_step_solidcraft(path) or {}
+    walls = oracle.get("expected_walls")
+    solidcraft = measure_step_solidcraft(path, walls=bool(walls)) or {}
     expected = oracle.get("expected_step_extents") or oracle["expected_extents"]
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
 
@@ -397,9 +414,16 @@ def verify_step(
             compare(name, "body count", count == oracle["expected_bodies"])
         if has_extents and expected:
             compare(name, "extents", extents_match_sorted(extents, expected, dim_tol))
+        if walls and name != "occt" and count == 1:
+            bodies = (reading.get("facts") or {}).get("bodies") or []
+            planes = bodies[0].get("planes") if len(bodies) == 1 else None
+            if not planes:
+                unavailable.append(f"{name}: walls")
+            else:
+                compare(name, "walls", scorer.check_walls(planes, walls, dim_tol))
 
     if cadio.get("ok") and oracle.get("expected_bores") and not scorer.check_bores(
-        cadio.get("facts") or {}, oracle["expected_bores"], tol=dim_tol
+        cadio.get("facts") or {}, oracle["expected_bores"], tol=float(oracle.get("dimension_tolerance", 0.15))
     ):
         failures.append("cadio: bores")
     if cadio.get("ok") and oracle.get("require_lint_clean"):

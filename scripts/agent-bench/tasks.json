@@ -1238,6 +1238,13 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_walls": [
+          {"centroid": [-3, 0, 6.5], "normal": [-1, 0, 0]},
+          {"centroid": [3, 0, 6.5], "normal": [1, 0, 0]},
+          {"centroid": [0, -3, 6.5], "normal": [0, -1, 0]},
+          {"centroid": [0, 3, 6.5], "normal": [0, 1, 0]},
+          {"centroid": [0, 0, 8], "normal": [0, 0, 1]}
+        ],
         "expected_extents": [
           20.0,
           10.0,
@@ -1514,6 +1521,13 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_walls": [
+          {"centroid": [5, 0, 6.5], "normal": [-1, 0, 0]},
+          {"centroid": [9, 0, 6.5], "normal": [1, 0, 0]},
+          {"centroid": [7, -2, 6.5], "normal": [0, -1, 0]},
+          {"centroid": [7, 2, 6.5], "normal": [0, 1, 0]},
+          {"centroid": [7, 0, 8], "normal": [0, 0, 1]}
+        ],
         "expected_extents": [
           20.0,
           10.0,
@@ -1586,6 +1600,12 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_walls": [
+          {"centroid": [5, 0, 0], "normal": [1, 0, 0]},
+          {"centroid": [9, 0, 0], "normal": [-1, 0, 0]},
+          {"centroid": [7, -2, 0], "normal": [0, 1, 0]},
+          {"centroid": [7, 2, 0], "normal": [0, -1, 0]}
+        ],
         "expected_extents": [
           20.0,
           10.0,

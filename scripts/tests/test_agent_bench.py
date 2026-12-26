@@ -70,6 +70,17 @@ class AgentBenchManifestTests(unittest.TestCase):
         errors_trimmed = scorer.validate_manifest(trimmed, REPO_ROOT)
         self.assertTrue(any("expected exactly 30" in e for e in errors_trimmed))
 
+    def test_expected_walls_require_a_single_body_and_finite_oriented_planes(self):
+        manifest = scorer.load_manifest()
+        oracle = next(t["oracle"] for t in manifest["tasks"] if "expected_walls" in t["oracle"])
+        wall = oracle["expected_walls"][0]
+        for count, walls in ((2, [wall]), (1, []), (1, wall), (1, [None]),
+                             (1, [dict(wall, normal=[0, 0, 2])]),
+                             (1, [dict(wall, centroid=[0, 0, float("nan")])])):
+            with self.subTest(count=count, walls=walls):
+                oracle.update(expected_bodies=count, expected_walls=walls)
+                self.assertTrue(any("expected_walls" in e for e in scorer.validate_manifest(manifest)))
+
 
 class AgentBenchGeometryChecksTests(unittest.TestCase):
     def test_wrong_aspect_plate_and_off_center_bore_fail_facts_checks(self) -> None:
@@ -109,6 +120,52 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         )
 
 
+    def test_wall_matches_only_coplanar_fragments_with_the_same_outward_normal(self):
+        wall = {"centroid": [5, 0, 0], "normal": [1, 0, 0]}
+        left = dict(wall, centroid=[5, -3, 0], area=1)
+        right = dict(wall, centroid=[5, 1, 0], area=3)
+        self.assertTrue(scorer.check_walls([right, left], [wall], 0.2))
+        for change in ({"normal": [-1, 0, 0]}, {"centroid": [5.1, 1, 0]}, {"area": 1},
+                       {"area": float("nan")}, {"normal": [2, 0, 0]}, {"centroid": [5, float("nan"), 0]}):
+            with self.subTest(change=change):
+                self.assertFalse(scorer.check_walls([left, dict(right, **change)], [wall], 0.2))
+
+    def test_every_offline_stage_checks_the_same_geometry_and_frozen_limits(self):
+        bore = {"diameter": 3, "center": [0, 0, 0], "axis": [0, 0, 1]}
+        wall = {"centroid": [5, 0, 0], "normal": [1, 0, 0]}
+        oracle = {"expected_volume": 400, "volume_tolerance": 0.05, "expected_bodies": 1,
+                  "expected_extents": [10, 10, 4], "expected_bores": [bore], "expected_walls": [wall],
+                  "require_reopen_survival": True, "require_step_readback": True, "require_lint_clean": True}
+        task = {"id": "plate", "expect_refusal": False, "oracle": oracle}
+
+        def session(volume=400, count=1, clean=True, dx=0, normal=None, bodies=1, x=5):
+            body = {"bounds": [[-5, -5, -2], [x, 5, 2]], "planes": [dict(wall, area=40, normal=normal or wall["normal"])],
+                    "cylinders": [dict(bore, kind="bore", center=[dx, 0, 0])]}
+            replies = {"observe.report": {"volume": volume, "bodies": count},
+                       "observe.facts": {"bodies": [body] * bodies}, "observe.lint": {"clean": clean}}
+
+            def call(tool, args):
+                if tool in ("doc.save", "doc.export_step"):
+                    Path(args["path"]).write_text("ISO-10303-21;\nEND-ISO-10303-21;")
+                return False, replies.get(tool, {}), {}
+
+            return mock.Mock(call_tool=call, timeout_sec=1)
+
+        def verify(index, **change):
+            sessions = [session(**(change if i == index else {})) for i in range(3)]
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(scorer, "McpClient", side_effect=sessions[1:]):
+                return scorer.verify_live_session(sessions[0], task, "", [tmp], Path(tmp), [])
+
+        self.assertTrue(verify(0)["passed"])
+        for stage in range(3):
+            for change in ({"volume": 400.06}, {"count": 2}, {"bodies": 2}, {"x": float("nan")},
+                           {"clean": False}, {"dx": 0.16}, {"dx": float("nan")}, {"normal": [-1, 0, 0]}):
+                with self.subTest(stage=stage, change=change):
+                    self.assertFalse(verify(stage, **change)["passed"])
+            with self.subTest(stage=stage, clean=None):
+                self.assertTrue(verify(stage, clean=None)["missing_check"])
+
+
 class ProductReadbackTests(unittest.TestCase):
     good = {"ok": True, "volume": 400.0, "bodies": 1, "extents": [10, 10, 4], "lint_clean": True}
     oracle = {
@@ -119,7 +176,7 @@ class ProductReadbackTests(unittest.TestCase):
     def verify(self, product, cadio, solidcraft, *, reopened=None, occt=None, task=None,
                refusal=None, step=True, native=True, export=True, tool_calls=1):
         def reader(original):
-            return lambda path: original if path.name == "output.step" or reopened is None else reopened
+            return lambda path, **kwargs: original if path.name == "output.step" or reopened is None else reopened
 
         def call(tool, args):
             if tool == "doc.export_step" and export:
@@ -289,6 +346,41 @@ class ProductReadbackTests(unittest.TestCase):
         self.assertFalse(trial["passed"])
         self.assertTrue(trial["details"]["reader_conflict"])
         self.assertFalse(trial["details"]["missing_evidence"])
+
+    def test_wall_location_is_checked_on_each_reader_and_native_reopen(self):
+        wall = {"centroid": [5, 0, 0], "normal": [1, 0, 0]}
+        task = {"oracle": dict(self.oracle, expected_walls=[wall])}
+
+        def reading(x):
+            planes = [dict(wall, centroid=[x, 0, 0], area=40.0)]
+            return dict(self.good, facts={"bodies": [{"planes": planes}]})
+
+        good = reading(5)
+        for product in ("cadio", "solidcraft"):
+            self.assertTrue(self.verify(product, good, good, task=task)["passed"])
+            for x in (-9, 4.5):
+                wrong = reading(x)
+                with self.subTest(product=product, wall=x):
+                    conflict = self.verify(product, good, wrong, task=task)
+                    self.assertFalse(conflict["passed"])
+                    self.assertEqual(conflict["details"]["delivered"]["conflicts"], ["walls"])
+                    drift = self.verify(product, good, good, reopened=wrong, task=task)
+                    self.assertTrue(drift["independent_readback"])
+                    self.assertFalse(drift["reopen_survival"])
+                    self.assertTrue(drift["details"]["wrong_delivery"])
+            missing = self.verify(product, good, self.good, task=task)
+            self.assertFalse(missing["passed"])
+            self.assertTrue(missing["details"]["missing_evidence"])
+
+    def test_an_open_body_is_not_evidence_of_material_even_if_eval_exits_cleanly(self):
+        def evaluate(args, **kwargs):
+            body = {"closed": False, "bbox": {"min": [0, 0, 0], "max": [10, 10, 4]}}
+            data = {"bodies": [body], "total": {"volume_mm3": 400, "open_bodies_skipped": 0}}
+            Path(args[args.index("--json-out") + 1]).write_text(json.dumps(data))
+            return subprocess.CompletedProcess(args, 0)
+
+        with mock.patch.object(subprocess, "run", side_effect=evaluate):
+            self.assertFalse(compare.measure_step_solidcraft(Path(__file__))["ok"])
 
     def test_one_reader_must_verify_the_whole_artifact(self):
         wrong_count = dict(self.good, bodies=2)

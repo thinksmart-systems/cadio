@@ -40,6 +40,18 @@ def is_finite_number(value: Any) -> bool:
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def _finite_xyz(value: Any) -> bool:
+    return isinstance(value, list) and len(value) == 3 and all(map(is_finite_number, value))
+
+
+def _unit_xyz(value: Any) -> bool:
+    return _finite_xyz(value) and abs(math.hypot(*value) - 1) <= 1e-6
+
+
+def _valid_wall(wall: Any) -> bool:
+    return isinstance(wall, dict) and _finite_xyz(wall.get("centroid")) and _unit_xyz(wall.get("normal"))
+
+
 def manifest_sha256(manifest_path: Path) -> str:
     return hashlib.sha256(manifest_path.read_bytes()).hexdigest()
 
@@ -116,6 +128,11 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
         if not isinstance(oracle, dict):
             errors.append(f"{tid}: missing oracle object")
         else:
+            if "expected_walls" in oracle:
+                walls = oracle["expected_walls"]
+                if (type(oracle.get("expected_bodies")) is not int or oracle["expected_bodies"] != 1
+                        or not isinstance(walls, list) or not walls or not all(map(_valid_wall, walls))):
+                    errors.append(f"{tid}: expected_walls requires one body and finite centroids with unit normals")
             if expect_refusal:
                 kinds = oracle.get("expected_refusal_kinds")
                 if not isinstance(kinds, list) or not kinds:
@@ -287,13 +304,7 @@ def check_extents(facts: dict[str, Any], expected_extents: list[float], tol: flo
         if not (isinstance(bounds, list) and len(bounds) == 2):
             return False
         lo, hi = bounds[0], bounds[1]
-        if not (
-            isinstance(lo, list)
-            and isinstance(hi, list)
-            and len(lo) == 3
-            and len(hi) == 3
-            and all(is_finite_number(v) for v in lo + hi)
-        ):
+        if not _finite_xyz(lo) or not _finite_xyz(hi) or any(a > b for a, b in zip(lo, hi)):
             return False
         for i in range(3):
             mins[i] = min(mins[i], float(lo[i]))
@@ -313,10 +324,8 @@ def check_bores(facts: dict[str, Any], expected_bores: list[dict[str, Any]], tol
             if (
                 cyl.get("kind") == "bore"
                 and is_finite_number(cyl.get("diameter"))
-                and isinstance(cyl.get("center"), list)
-                and len(cyl["center"]) == 3
-                and isinstance(cyl.get("axis"), list)
-                and len(cyl["axis"]) == 3
+                and _finite_xyz(cyl.get("center"))
+                and _unit_xyz(cyl.get("axis"))
             ):
                 found.append(cyl)
 
@@ -325,7 +334,7 @@ def check_bores(facts: dict[str, Any], expected_bores: list[dict[str, Any]], tol
         exp_c = [float(v) for v in exp["center"]]
         exp_a = [float(v) for v in exp.get("axis", [0.0, 0.0, 1.0])]
         matched = False
-        for cyl in found:
+        for index, cyl in enumerate(found):
             if abs(float(cyl["diameter"]) - exp_d) > tol:
                 continue
             c = [float(v) for v in cyl["center"]]
@@ -334,6 +343,7 @@ def check_bores(facts: dict[str, Any], expected_bores: list[dict[str, Any]], tol
             a = [float(v) for v in cyl["axis"]]
             dot = abs(a[0] * exp_a[0] + a[1] * exp_a[1] + a[2] * exp_a[2])
             if dot >= 0.999:
+                found.pop(index)
                 matched = True
                 break
         if not matched:
@@ -341,25 +351,81 @@ def check_bores(facts: dict[str, Any], expected_bores: list[dict[str, Any]], tol
     return True
 
 
-def _check_facts_geometry(
-    facts: dict[str, Any],
-    oracle: dict[str, Any],
-    use_step_extents: bool = False,
-) -> tuple[bool, bool]:
-    """Return `(extents_ok, bores_ok)` against the task's oracle."""
+def check_walls(planes: list[dict[str, Any]], expected: list[dict[str, Any]], tol: float) -> bool:
+    """Match outward walls in world coordinates after merging coplanar patches as in kernel facts."""
+    def dot(a, b):
+        return sum(x * y for x, y in zip(a, b))
+
+    if not expected or not all(map(_valid_wall, expected)):
+        return False
+    faces = []
+    for plane in planes:
+        if not _valid_wall(plane) or not is_finite_number(plane.get("area")) or plane["area"] <= 0:
+            return False
+        normal, center = plane["normal"], plane["centroid"]
+        faces.append((normal, dot(normal, center), center, plane["area"]))
+
+    # Dimensional acceptance tolerance must never combine distinct parallel walls.
+    groups = []
+    for normal, offset, center, area in sorted(faces):
+        for direction, distance, patches in groups:
+            if dot(direction, normal) > 1 - 1e-6 and abs(distance - offset) <= 1e-6:
+                patches.append((center, area))
+                break
+        else:
+            groups.append((normal, offset, [(center, area)]))
+
+    for wall in expected:
+        for index, (normal, _, patches) in enumerate(groups):
+            if dot(normal, wall["normal"]) <= 1 - 1e-6:
+                continue
+            area = sum(a for _, a in patches)
+            center = [sum(c[i] * a for c, a in patches) / area for i in range(3)]
+            if math.dist(center, wall["centroid"]) <= tol:
+                groups.pop(index)
+                break
+        else:
+            return False
+    return True
+
+
+def _geometry_checks(
+    client: McpClient, oracle: dict[str, Any], *, step: bool = False,
+) -> tuple[dict[str, bool | None], dict[str, Any]]:
+    """Apply the frozen task limits in every session. None records an unavailable observation."""
+    rep_err, report, _ = client.call_tool("observe.report", {})
+    lint_err, lint, _ = client.call_tool("observe.lint", {})
+    facts_err, facts, _ = client.call_tool("observe.facts", {})
+    vol = report.get("volume") if not rep_err else None
+    count = report.get("bodies") if not rep_err else None
+    clean = lint.get("clean") if not lint_err and isinstance(lint.get("clean"), bool) else None
+    observed = {"volume": vol, "bodies": count, "lint_clean": clean}
+    checks: dict[str, bool | None] = {}
+    preserve = "preserve_volume" in oracle
+    target = oracle["preserve_volume" if preserve else "expected_volume"]
+    checks["preserve_volume" if preserve else "volume"] = (
+        abs(vol - target) <= oracle["volume_tolerance"] if is_finite_number(vol) else None
+    )
+    if "expected_bodies" in oracle:
+        checks["expected_bodies" if preserve else "bodies"] = (
+            count == oracle["expected_bodies"] if type(count) is int else None
+        )
+    if oracle.get("require_lint_clean"):
+        checks["lint_clean"] = clean
+
+    bodies = facts.get("bodies") if not facts_err else None
+    available = isinstance(bodies, list) and all(isinstance(b, dict) for b in bodies)
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
-    expected_ext = (
-        oracle.get("expected_step_extents") or oracle.get("expected_extents")
-        if use_step_extents
-        else oracle.get("expected_extents")
-    )
-    extents_ok = check_extents(facts, expected_ext, tol=dim_tol) if expected_ext else True
-    bores_ok = (
-        check_bores(facts, oracle["expected_bores"], tol=dim_tol)
-        if oracle.get("expected_bores")
-        else True
-    )
-    return extents_ok, bores_ok
+    extents = (oracle.get("expected_step_extents") if step else None) or oracle.get("expected_extents")
+    if extents:
+        checks["extents"] = (len(bodies) == count and check_extents(facts, extents, dim_tol)) if available else None
+    if oracle.get("expected_bores"):
+        bore_tol = float(oracle.get("dimension_tolerance", 0.15))
+        checks["bores"] = check_bores(facts, oracle["expected_bores"], bore_tol) if available else None
+    if oracle.get("expected_walls"):
+        planes = bodies[0].get("planes") if available and len(bodies) == 1 else None
+        checks["walls"] = check_walls(planes, oracle["expected_walls"], dim_tol) if planes else None
+    return checks, observed
 
 
 def verify_live_session(
@@ -374,16 +440,8 @@ def verify_live_session(
     """Verify the current MCP session state against a task's declared oracle."""
     oracle = task["oracle"]
     expect_refusal = task["expect_refusal"] if expected_refusal_override is None else expected_refusal_override
-    tol = float(oracle.get("volume_tolerance", 0.1))
-
-    rep_err, report, _ = client.call_tool("observe.report", {})
-    lint_err, lint, _ = client.call_tool("observe.lint", {})
-    facts_err, facts, _ = client.call_tool("observe.facts", {})
-
-    checks: dict[str, bool | None] = {}
-    vol = report.get("volume") if not rep_err else None
-    bodies = report.get("bodies") if not rep_err else None
-    lint_clean = lint.get("clean") if not lint_err and isinstance(lint.get("clean"), bool) else None
+    checks, observed = _geometry_checks(client, oracle)
+    observed["refusals"] = refusals_seen
 
     if expect_refusal:
         allowed_kinds = set(oracle.get("expected_refusal_kinds") or [])
@@ -400,16 +458,6 @@ def verify_live_session(
             for action in task.get("reference_actions") or []
         )
         checks["refused"] = refused_properly
-        preserve_vol = float(oracle["preserve_volume"])
-        checks["preserve_volume"] = (
-            abs(float(vol) - preserve_vol) <= tol if is_finite_number(vol) else None
-        )
-        if "expected_bodies" in oracle:
-            checks["expected_bodies"] = (
-                int(bodies) == int(oracle["expected_bodies"]) if type(bodies) is int else None
-            )
-        if oracle.get("require_lint_clean"):
-            checks["lint_clean"] = lint_clean is True if lint_clean is not None else None
 
         has_missing = any(v is None for v in checks.values())
         all_ok = (not has_missing) and all(v is True for v in checks.values())
@@ -423,35 +471,15 @@ def verify_live_session(
             "reopen_survived": None,
             "independent_readback_ok": None,
             "checks": checks,
-            "observed": {
-                "volume": vol,
-                "bodies": bodies,
-                "lint_clean": lint_clean,
-                "refusals": refusals_seen,
-            },
+            "observed": observed,
         }
 
-    # Nominal task checks: volume, body count, lint, bounding-box extents, bore placements.
-    exp_vol = float(oracle["expected_volume"])
-    checks["volume"] = abs(float(vol) - exp_vol) <= tol if is_finite_number(vol) else None
-    if "expected_bodies" in oracle:
-        checks["bodies"] = int(bodies) == int(oracle["expected_bodies"]) if type(bodies) is int else None
-    if oracle.get("require_lint_clean"):
-        checks["lint_clean"] = lint_clean is True if lint_clean is not None else None
-    if oracle.get("expected_extents"):
-        checks["extents"] = (
-            check_extents(facts, oracle["expected_extents"], tol=float(oracle.get("dimension_tolerance", 0.2)))
-            if not facts_err
-            else None
-        )
-    if oracle.get("expected_bores"):
-        checks["bores"] = (
-            check_bores(facts, oracle["expected_bores"], tol=float(oracle.get("dimension_tolerance", 0.15)))
-            if not facts_err
-            else None
-        )
+    def check_readback(session: McpClient, stage: str) -> bool:
+        results, observed[stage] = _geometry_checks(session, oracle, step=stage == "step")
+        checks.update({f"{stage}_{key}": value for key, value in results.items()})
+        return all(results.values())
 
-    # Rebuild + reopen survival check (volume, bodies, lint, extents, bores).
+    # Rebuild + reopen survival check.
     reopen_survived: bool | None = None
     if oracle.get("require_reopen_survival"):
         save_path = str(work_dir / f"{task['id']}.cadio")
@@ -465,26 +493,12 @@ def verify_live_session(
                 if open_err:
                     reopen_survived = False
                 else:
-                    r_err, r_rep, _ = reopen_client.call_tool("observe.report", {})
-                    rl_err, r_lint, _ = reopen_client.call_tool("observe.lint", {})
-                    rf_err, r_facts, _ = reopen_client.call_tool("observe.facts", {})
-                    r_vol = r_rep.get("volume") if not r_err else None
-                    r_bodies = r_rep.get("bodies") if not r_err else None
-                    r_clean = r_lint.get("clean") if not rl_err else None
-                    vol_match = is_finite_number(r_vol) and abs(float(r_vol) - exp_vol) <= tol
-                    bodies_match = (
-                        type(r_bodies) is int and int(r_bodies) == int(oracle["expected_bodies"])
-                        if "expected_bodies" in oracle
-                        else True
-                    )
-                    lint_match = (r_clean is True) if oracle.get("require_lint_clean") else True
-                    r_ext_ok, r_bore_ok = _check_facts_geometry(r_facts, oracle) if not rf_err else (False, False)
-                    reopen_survived = bool(vol_match and bodies_match and lint_match and r_ext_ok and r_bore_ok)
+                    reopen_survived = check_readback(reopen_client, "reopened")
             finally:
                 reopen_client.close()
         checks["reopen_survival"] = reopen_survived
 
-    # Independent STEP export + fresh-session readback check (volume, extents, bores).
+    # Independent STEP export + fresh-session readback check.
     step_readback_ok: bool | None = None
     if oracle.get("require_step_readback"):
         step_path = str(work_dir / f"{task['id']}.step")
@@ -508,17 +522,7 @@ def verify_live_session(
                     if imp_err:
                         step_readback_ok = False
                     else:
-                        rb_err, rb_rep, _ = rb_client.call_tool("observe.report", {})
-                        rbf_err, rb_facts, _ = rb_client.call_tool("observe.facts", {})
-                        rb_vol = rb_rep.get("volume") if not rb_err else None
-                        rb_tol = max(tol, abs(exp_vol) * 0.005)
-                        rb_vol_ok = is_finite_number(rb_vol) and abs(float(rb_vol) - exp_vol) <= rb_tol
-                        rb_ext_ok, rb_bore_ok = (
-                            _check_facts_geometry(rb_facts, oracle, use_step_extents=True)
-                            if not rbf_err
-                            else (False, False)
-                        )
-                        step_readback_ok = bool(rb_vol_ok and rb_ext_ok and rb_bore_ok)
+                        step_readback_ok = check_readback(rb_client, "step")
                 finally:
                     rb_client.close()
         checks["independent_readback"] = step_readback_ok
@@ -534,12 +538,7 @@ def verify_live_session(
         "reopen_survived": reopen_survived,
         "independent_readback_ok": step_readback_ok,
         "checks": checks,
-        "observed": {
-            "volume": vol,
-            "bodies": bodies,
-            "lint_clean": lint_clean,
-            "refusals": refusals_seen,
-        },
+        "observed": observed,
     }
 
 
