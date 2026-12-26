@@ -258,6 +258,31 @@ class ReleaseTest(unittest.TestCase):
             self.publish(bad_notary)
         self.assertFalse(self.server.releases)
 
+    def test_windows_package_checksums_survive_the_release_merge(self):
+        scripts = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(scripts))
+        self.addCleanup(lambda: sys.path.remove(str(scripts)))
+        spec = importlib.util.spec_from_file_location("pkg_windows", scripts / "package-windows.py")
+        windows = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(windows)
+
+        version = "0.1.0-beta.42"
+        folder = self.candidate(version)
+        archive = next(folder.glob("*-pc-windows-msvc.zip"))
+        checks = folder / "checksums.txt"
+        other = [
+            line for line in checks.read_text().splitlines()
+            if not line.endswith((archive.name, "install.ps1"))
+        ]
+        digest = windows.stage_installer_and_checksums(archive)
+        self.assertEqual(digest, release.digest(archive))
+        self.assertEqual((folder / "install.ps1").read_bytes(), (scripts / "install.ps1").read_bytes())
+        checks.write_bytes(("\n".join(other) + "\n").encode() + checks.read_bytes())
+        release.verify(folder, version, "beta", self.server.repo)
+        checks.write_bytes(checks.read_bytes().replace(b"  install.ps1", b" *install.ps1"))
+        with self.assertRaisesRegex(ValueError, "invalid release checksum list"):
+            release.verify(folder, version, "beta", self.server.repo)
+
     def test_packaging_scripts_validate_beta_bases_and_proof_writer(self):
         scripts_dir = Path(__file__).resolve().parents[1]
         sys.path.insert(0, str(scripts_dir))
