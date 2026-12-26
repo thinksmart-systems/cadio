@@ -3,7 +3,7 @@
 //!   vertically centered) when nothing is selected, keeping the top-center viewport bar pure;
 //! - Anchored floating Swiss Create popover opening cleanly to the right of `+` (`Sketch`,
 //!   `Box`, `Cylinder`, whisper hairline divider, `Import STEP`, plus a quiet collapsible
-//!   `More features ▸` disclosure exposing remaining Pro Create / Modify / Arrange commands);
+//!   `More shapes ▸` disclosure exposing only true creation commands);
 //! - Quiet horizontal empty-document starter strip floating above the resting Agent Bar when
 //!   the active document has 0 solid bodies.
 
@@ -70,49 +70,6 @@ fn create_actions(wb: &Workbench) -> Vec<CreateAction> {
     ]
 }
 
-fn more_shape_actions(wb: &Workbench) -> Vec<CreateAction> {
-    let entries: [(&str, &str, &str, Value); 6] = [
-        (
-            "slot",
-            "Slot",
-            "ui.task",
-            json!({"command": "doc.create_slot"}),
-        ),
-        (
-            "revolve",
-            "Revolve",
-            "ui.task",
-            json!({"command": "doc.revolve"}),
-        ),
-        ("sweep", "Sweep", "ui.task", json!({"command": "doc.sweep"})),
-        ("loft", "Loft", "ui.begin_loft", json!({})),
-        (
-            "extrude_to_limit",
-            "Extrude to limit",
-            "ui.task",
-            json!({"command": "doc.extrude_to_limit"}),
-        ),
-        (
-            "datum_plane",
-            "Datum Plane",
-            "ui.task",
-            json!({"command": "doc.create_datum_plane"}),
-        ),
-    ];
-    entries
-        .into_iter()
-        .map(|(key, label, command, params)| CreateAction {
-            key,
-            label,
-            shortcut: "",
-            command,
-            enabled: wb.control_available(command, Some(&params)),
-            params,
-            divider_before: false,
-        })
-        .collect()
-}
-
 fn default_solid_body_id(wb: &Workbench) -> Option<String> {
     wb.session()
         .computed_features()
@@ -122,50 +79,69 @@ fn default_solid_body_id(wb: &Workbench) -> Option<String> {
         .map(|f| f.id.clone())
 }
 
-fn default_cut_hole_box_id(wb: &Workbench) -> Option<String> {
-    wb.session()
-        .computed_features()
-        .iter()
-        .rev()
-        .find(|f| {
-            f.body.is_some()
-                && !f.suppressed
-                && f.recipe
-                    .as_ref()
-                    .is_some_and(|r| r.command == cadio_model::commands::CREATE_BODY)
-        })
-        .map(|f| f.id.clone())
-}
-
-fn more_modify_arrange_actions(wb: &Workbench) -> Vec<CreateAction> {
-    let default_box = default_cut_hole_box_id(wb);
-    let default_body = default_solid_body_id(wb);
-    let cut_hole_params = match &default_box {
-        Some(id) => json!({"command": "doc.cut_hole", "params": {"id": id}}),
-        None => json!({"command": "doc.cut_hole"}),
-    };
-    let occurrence_params = match &default_body {
+fn more_shape_actions(wb: &Workbench) -> Vec<CreateAction> {
+    let occurrence_params = match default_solid_body_id(wb) {
         Some(id) => json!({"command": "doc.occurrence", "params": {"definition": id}}),
         None => json!({"command": "doc.occurrence"}),
     };
-    let entries: [(&str, &str, &str, Value); 5] = [
-        ("cut_hole", "Cut Hole", "ui.task", cut_hole_params),
-        ("draft", "Draft", "ui.begin_draft", json!({})),
-        ("mirror", "Mirror", "ui.begin_mirror", json!({})),
-        ("pattern", "Pattern", "ui.begin_pattern", json!({})),
-        ("occurrence", "Occurrence", "ui.task", occurrence_params),
+    let entries: [(&str, &str, &str, Value, bool); 7] = [
+        (
+            "slot",
+            "Slot",
+            "ui.task",
+            json!({"command": "doc.create_slot"}),
+            false,
+        ),
+        (
+            "revolve",
+            "Revolve",
+            "ui.task",
+            json!({"command": "doc.revolve"}),
+            false,
+        ),
+        (
+            "sweep",
+            "Sweep",
+            "ui.task",
+            json!({"command": "doc.sweep"}),
+            false,
+        ),
+        ("loft", "Loft", "ui.begin_loft", json!({}), false),
+        (
+            "extrude_to_limit",
+            "Extrude to limit",
+            "ui.task",
+            json!({"command": "doc.extrude_to_limit"}),
+            false,
+        ),
+        (
+            "datum_plane",
+            "Datum Plane",
+            "ui.task",
+            json!({"command": "doc.create_datum_plane"}),
+            true,
+        ),
+        (
+            "occurrence",
+            "Occurrence",
+            "ui.task",
+            occurrence_params,
+            false,
+        ),
     ];
     entries
         .into_iter()
-        .map(|(key, label, command, params)| CreateAction {
-            key,
-            label,
-            shortcut: "",
-            command,
-            enabled: wb.control_available(command, Some(&params)),
-            params,
-            divider_before: false,
-        })
+        .map(
+            |(key, label, command, params, divider_before)| CreateAction {
+                key,
+                label,
+                shortcut: "",
+                command,
+                enabled: wb.control_available(command, Some(&params)),
+                params,
+                divider_before,
+            },
+        )
         .collect()
 }
 
@@ -383,7 +359,7 @@ fn chevron_icon(expanded: bool, color: crate::theme::Rgba) -> View {
 
 fn more_toggle_row(w: Window, more_open: Signal<bool>, expanded: bool) -> View {
     let t = w.colors();
-    let label = "More features";
+    let label = "More shapes";
     let parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.focus:create:more_toggle",
         label,
@@ -424,15 +400,6 @@ fn more_toggle_row(w: Window, more_open: Signal<bool>, expanded: bool) -> View {
     )
 }
 
-fn popover_section_label(t: crate::theme::Tokens, label: &'static str) -> View {
-    view().px(px(10.)).pt(px(6.)).pb(px(2.)).child(
-        text(label)
-            .text_size(px(t.text_micro))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(crate::theme::nsh::muted_foreground),
-    )
-}
-
 /// Anchored floating Swiss Create popover opening to the right of the mid-left `+` trigger.
 pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
     let state = computed(move || {
@@ -469,9 +436,9 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
         }
         let expanded = more_open.get();
         let t = w.colors();
-        let popover_w = if expanded { 196.0_f32 } else { 180.0_f32 };
+        let popover_w = 180.0_f32;
         let collapsed_h = 160.0_f32;
-        let expanded_natural_h = 496.0_f32;
+        let expanded_natural_h = 356.0_f32;
         let (x, y, max_popover_h) = w.read(|s| {
             let vp_h = s.session().view().viewport().height;
             let avail_h = if vp_h > 32.0 {
@@ -533,7 +500,6 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
             .border_color(crate::theme::nsh::border);
         if expanded && max_popover_h < 256.0 {
             let shapes = w.read(more_shape_actions);
-            let modify_arrange = w.read(more_modify_arrange_actions);
             let mut body = view().flex().flex_col().w_full().pb(px(2.));
             for action in actions {
                 if action.divider_before {
@@ -544,15 +510,11 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
             body = body
                 .child(divider())
                 .child(more_toggle_row(w, more_open, expanded))
-                .child(divider())
-                .child(popover_section_label(t, "Shapes"));
+                .child(divider());
             for action in shapes {
-                body = body.child(popover_row(w, action, more_open, true));
-            }
-            body = body
-                .child(divider())
-                .child(popover_section_label(t, "Modify & Arrange"));
-            for action in modify_arrange {
+                if action.divider_before {
+                    body = body.child(divider());
+                }
                 body = body.child(popover_row(w, action, more_open, true));
             }
             menu = menu.child(
@@ -573,16 +535,11 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
                 .child(more_toggle_row(w, more_open, expanded));
             if expanded {
                 let shapes = w.read(more_shape_actions);
-                let modify_arrange = w.read(more_modify_arrange_actions);
                 let mut extra = view().flex().flex_col().w_full().pb(px(2.));
-                extra = extra.child(popover_section_label(t, "Shapes"));
                 for action in shapes {
-                    extra = extra.child(popover_row(w, action, more_open, true));
-                }
-                extra = extra
-                    .child(divider())
-                    .child(popover_section_label(t, "Modify & Arrange"));
-                for action in modify_arrange {
+                    if action.divider_before {
+                        extra = extra.child(divider());
+                    }
                     extra = extra.child(popover_row(w, action, more_open, true));
                 }
                 let scroll_max_h = (max_popover_h - collapsed_h - 10.0).max(48.0);
