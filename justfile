@@ -3,10 +3,41 @@
 export CARGO_TARGET_DIR := env("CARGO_TARGET_DIR", home_directory() / ".cache" / "cadio-target")
 export TMPDIR := env("TMPDIR", home_directory() / ".cache" / "cadiotmp")
 
-# Default to modest build concurrency and low scheduling priority so background gates
-# keep the desktop responsive; override with CADIO_JOBS=<n>.
-export CARGO_BUILD_JOBS := env("CADIO_JOBS", "2")
+# Default to auto-scaled build concurrency (CPUs - 2, minimum 4) and low scheduling
+# priority so background gates keep the desktop responsive; override with CADIO_JOBS=<n>.
+export CARGO_BUILD_JOBS := if env("CADIO_JOBS", "") != "" { env("CADIO_JOBS") } else { `c=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4); j=$((c - 2)); [ "$j" -lt 4 ] && j=4; echo "$j"` }
 cargo := if os() == "linux" { "nice -n 10 ionice -c 3 cargo" } else { "nice -n 10 cargo" }
+
+# Run independent read-only checks concurrently and emit deterministic output on completion.
+_parallel +recipes:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "$TMPDIR"
+    work="$(mktemp -d)"
+    pids=()
+    names=()
+    trap 'rm -rf "$work"' EXIT
+    trap 'kill "${pids[@]}" 2>/dev/null || true; exit 130' INT TERM
+    for recipe in {{recipes}}; do
+        names+=("$recipe")
+        just --justfile "{{justfile()}}" --working-directory "{{justfile_directory()}}" "$recipe" \
+            >"$work/$recipe.log" 2>&1 &
+        pids+=("$!")
+    done
+    status=0
+    for i in "${!pids[@]}"; do
+        rc=0
+        wait "${pids[i]}" || rc=$?
+        name="${names[i]}"
+        if (( rc != 0 )); then
+            status="$rc"
+            printf '=== FAIL: %s (exit %d) ===\n' "$name" "$rc" >&2
+            cat "$work/$name.log" >&2
+        elif [[ -s "$work/$name.log" ]]; then
+            cat "$work/$name.log"
+        fi
+    done
+    exit "$status"
 
 default:
     @just --list
@@ -14,8 +45,13 @@ default:
 # Check repository structure and code without network access.
 check: deterministic-collections test-layout source-size arch-check governance-test ast-check fmt-check clippy deny installer-check test doc-check spec-check
 
-# Fast inner-loop static, architectural, spec, governance, and AST checks.
-fast-check: static-checks governance-test spec-check ast-check
+# Fast inner-loop static, architectural, spec, governance, and AST checks (parallel).
+fast-check:
+    @just --justfile "{{justfile()}}" --working-directory "{{justfile_directory()}}" _parallel static-checks governance-test spec-check ast-check
+
+# Targeted inner-loop verification: parallel static checks + clippy + unit tests on affected crates.
+verify-fast base="origin/main":
+    python3 scripts/verify-changed.py --base {{base}}
 
 fmt:
     {{cargo}} fmt --all
@@ -30,11 +66,13 @@ test:
     @mkdir -p "$TMPDIR"
     if command -v cargo-nextest >/dev/null 2>&1; then \
         {{cargo}} nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked && \
-        {{cargo}} test --doc -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked; \
+        CADIO_DATA_HOME=$(mktemp -d) {{cargo}} nextest run -p cadio-app --lib --bins --offline --locked && \
+        {{cargo}} test --doc --workspace --offline --locked && \
+        CADIO_DATA_HOME=$(mktemp -d) {{cargo}} test -p cadio-app --tests --offline --locked -- --test-threads=1; \
     else \
-        {{cargo}} test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked; \
+        {{cargo}} test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --offline --locked && \
+        CADIO_DATA_HOME=$(mktemp -d) {{cargo}} test -p cadio-app --offline --locked -- --test-threads=1; \
     fi
-    CADIO_DATA_HOME=$(mktemp -d) {{cargo}} test -p cadio-app --offline --locked -- --test-threads=1
 
 doc-check:
     RUSTDOCFLAGS="-D warnings" {{cargo}} doc --workspace --no-deps --offline --locked
@@ -90,17 +128,20 @@ plan file:
 ui-check: ui-tokens ui-type ui-layering
     CADIO_DATA_HOME=$(mktemp -d) {{cargo}} test -p cadio-app --offline --locked -- --test-threads=1
 
-# Keep the pre-commit checks aligned with test-fast and CI.
-static-checks: deterministic-collections ui-tokens ui-type ui-layering test-layout source-size arch-check
+# Keep the pre-commit checks aligned with test-fast and CI (parallel).
+static-checks:
+    @just --justfile "{{justfile()}}" --working-directory "{{justfile_directory()}}" _parallel deterministic-collections ui-tokens ui-type ui-layering test-layout source-size arch-check
 
-# Fast gate: static checks plus workspace library unit tests.
-test-fast: static-checks governance-test spec-check
+# Fast gate: parallel static/governance/spec checks plus workspace library unit tests.
+test-fast:
+    @just --justfile "{{justfile()}}" --working-directory "{{justfile_directory()}}" _parallel static-checks governance-test spec-check
+    @mkdir -p "$TMPDIR"
     if command -v cargo-nextest >/dev/null 2>&1; then \
-        {{cargo}} nextest run -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --lib --offline --locked; \
+        CADIO_DATA_HOME=$(mktemp -d) {{cargo}} nextest run --workspace --lib --offline --locked; \
     else \
-        {{cargo}} test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --lib --offline --locked; \
+        {{cargo}} test -p cadio-model -p cadio-kernel -p cadio-exchange -p cadio-viewer -p cadio-design --lib --offline --locked && \
+        CADIO_DATA_HOME=$(mktemp -d) {{cargo}} test -p cadio-app --lib --offline --locked -- --test-threads=1; \
     fi
-    {{cargo}} test -p cadio-app --lib --offline --locked -- --test-threads=1
 
 # Keep cadio-app integration tests consolidated in the 6 domain suites (no stray top-level *.rs).
 test-layout:
@@ -132,34 +173,34 @@ test-dsl:
 
 # Core, session, and rendering code must use ordered collections (BTreeMap/BTreeSet) for K0 determinism.
 deterministic-collections:
-    @! grep -rnE '\b(HashMap|HashSet)\b' crates \
+    @! LC_ALL=C grep -rnE '\b(HashMap|HashSet)\b' crates \
         --include='*.rs' \
         --exclude='icons.rs' \
         --exclude-dir='tests' \
-        | grep -v '^\s*//' \
+        | LC_ALL=C grep -v '^\s*//' \
         || (echo "deterministic-collections: use BTreeMap/BTreeSet instead of HashMap/HashSet in crate src/ (K0 determinism)" && exit 1)
 
 # Feature code may not name a colour; every colour comes from theme tokens.
 ui-tokens:
-    @! grep -rnE 'rgba?\(0x|rgba?\([0-9]|#[0-9a-fA-F]{6}\b|Rgba::new\([[:space:]]*[0-9]' crates/cadio-app/src \
+    @! LC_ALL=C grep -rnE 'rgba?\(0x|rgba?\([0-9]|#[0-9a-fA-F]{6}\b|Rgba::new\([[:space:]]*[0-9]' crates/cadio-app/src \
         --include='*.rs' --exclude='theme.rs' \
-        | grep -v '^\s*//' \
+        | LC_ALL=C grep -v '^\s*//' \
         || (echo "ui-tokens: a colour literal escaped the theme module" && exit 1)
 
 # Every label comes from the type scale, not from a number at the call site.
 ui-type:
-    @! grep -rnE '(text_size|font_size)\((px\()?([0-9]|[.][0-9])' crates/cadio-app/src --include='*.rs' --exclude='theme.rs' \
-        | grep -v '^\s*//' \
+    @! LC_ALL=C grep -rnE '(text_size|font_size)\((px\()?([0-9]|[.][0-9])' crates/cadio-app/src --include='*.rs' --exclude='theme.rs' \
+        | LC_ALL=C grep -v '^\s*//' \
         || (echo "ui-type: a text size escaped the type scale" && exit 1)
 
 # No core crate and no session module may depend on a windowing toolkit.
 ui-layering:
-    @! grep -rnE '\bgpui|winit|wgpu|raw.window|nsh[-_](core|gpu|engine|platform|ui|base)' crates/cadio-model crates/cadio-kernel \
+    @! LC_ALL=C grep -rnE '\bgpui|winit|wgpu|raw.window|nsh[-_](core|gpu|engine|platform|ui|base)' crates/cadio-model crates/cadio-kernel \
         crates/cadio-exchange crates/cadio-viewer crates/cadio-design crates/cadio-app/src/session \
         --include='*.rs' --include='Cargo.toml' \
         || (echo "ui-layering: a core crate names a windowing toolkit" && exit 1)
-    @! grep -rln '\bwgpu' crates --include='*.rs' --include='Cargo.toml' \
-        | grep -vE '^crates/cadio-app/' \
+    @! LC_ALL=C grep -rln '\bwgpu' crates --include='*.rs' --include='Cargo.toml' \
+        | LC_ALL=C grep -vE '^crates/cadio-app/' \
         || (echo "ui-layering: wgpu is named outside cadio-app" && exit 1)
 
 # Enforce Rust source-size ratchet (1,500-line cap for new/untouched files; baselined files may only shrink).

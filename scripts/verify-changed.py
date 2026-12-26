@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Run parallel static checks + targeted clippy/unit tests on affected workspace crates."""
+
+from collections import deque
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+
+GLOBAL_FILES = {
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "justfile",
+    "deny.toml",
+    "mise.toml",
+}
+
+GLOBAL_PREFIXES = (
+    ".cargo/",
+    ".config/",
+    "scripts/",
+    "ast-grep/",
+    "tools/",
+    "fixtures/",
+)
+
+NON_CRATE_FILES = {
+    "README.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CONTEXT.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "LICENSE",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    ".gitignore",
+}
+
+NON_CRATE_PREFIXES = (
+    "docs/",
+    "website/",
+    "openspec/",
+    "formal/",
+    ".github/",
+    ".githooks/",
+    "skills/",
+    "examples/",
+)
+
+
+def run_capture(cmd, cwd):
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+
+
+def collect_changed_files(repo_root, base_ref):
+    """Return (changed_paths, base_resolved)."""
+    paths = set()
+    base_resolved = True
+
+    mb = run_capture(["git", "merge-base", base_ref, "HEAD"], cwd=repo_root)
+    if mb.returncode == 0 and mb.stdout.strip():
+        merge_base = mb.stdout.strip()
+        diff = run_capture(
+            ["git", "diff", "--name-only", "--no-renames", "-z", f"{merge_base}..HEAD"],
+            cwd=repo_root,
+        )
+        if diff.returncode == 0:
+            paths.update(p for p in diff.stdout.split("\0") if p)
+        else:
+            base_resolved = False
+    else:
+        base_resolved = False
+
+    for extra_cmd in (
+        ["git", "diff", "--name-only", "--no-renames", "-z"],
+        ["git", "diff", "--name-only", "--no-renames", "--cached", "-z"],
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+    ):
+        res = run_capture(extra_cmd, cwd=repo_root)
+        if res.returncode == 0:
+            paths.update(p for p in res.stdout.split("\0") if p)
+        else:
+            base_resolved = False
+
+    return sorted(p.replace(os.sep, "/") for p in paths), base_resolved
+
+
+def load_workspace_graph(repo_root):
+    res = run_capture(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+        cwd=repo_root,
+    )
+    if res.returncode != 0:
+        sys.stderr.write(res.stderr)
+        sys.exit(res.returncode)
+    meta = json.loads(res.stdout)
+    member_ids = set(meta["workspace_members"])
+    members = [p for p in meta["packages"] if p["id"] in member_ids]
+    member_names = {p["name"] for p in members}
+
+    crate_dirs = {}
+    for pkg in members:
+        rel_dir = os.path.relpath(os.path.dirname(pkg["manifest_path"]), repo_root)
+        crate_dirs[pkg["name"]] = rel_dir.replace(os.sep, "/").rstrip("/")
+
+    rdeps = {name: set() for name in member_names}
+    for pkg in members:
+        src = pkg["name"]
+        for dep in pkg.get("dependencies", []):
+            dep_name = dep["name"]
+            if dep_name in member_names:
+                rdeps[dep_name].add(src)
+
+    return sorted(member_names), crate_dirs, rdeps
+
+
+def compute_affected(changed_files, member_names, crate_dirs, rdeps, base_resolved):
+    if not base_resolved:
+        return True, list(member_names), "base ref unresolved"
+
+    direct = set()
+    for path in changed_files:
+        if path in GLOBAL_FILES or path.startswith(GLOBAL_PREFIXES):
+            return True, list(member_names), f"global path changed ({path})"
+        matched_crate = None
+        for name, cdir in crate_dirs.items():
+            if path == cdir or path.startswith(cdir + "/"):
+                matched_crate = name
+                break
+        if matched_crate is not None:
+            direct.add(matched_crate)
+            continue
+        if path in NON_CRATE_FILES or path.startswith(NON_CRATE_PREFIXES):
+            continue
+        return True, list(member_names), f"unclassified path changed ({path})"
+
+    if not direct:
+        return False, [], "no workspace crate files changed"
+
+    affected = set(direct)
+    queue = deque(direct)
+    while queue:
+        cur = queue.popleft()
+        for rev in rdeps.get(cur, ()):
+            if rev not in affected:
+                affected.add(rev)
+                queue.append(rev)
+
+    ordered = sorted(affected)
+    full = len(ordered) == len(member_names)
+    reason = f"{len(changed_files)} changed file(s) -> {len(direct)} direct crate(s)"
+    return full, ordered, reason
+
+
+def cargo_prefix():
+    sys_name = platform.system()
+    if sys_name == "Linux":
+        if shutil.which("ionice"):
+            return ["nice", "-n", "10", "ionice", "-c", "3", "cargo"]
+        return ["nice", "-n", "10", "cargo"]
+    if sys_name == "Windows":
+        return ["cargo"]
+    return ["nice", "-n", "10", "cargo"]
+
+
+def run_step(cmd, cwd, env=None):
+    print(f"+ {' '.join(cmd)}", flush=True)
+    res = subprocess.run(cmd, cwd=cwd, env=env)
+    if res.returncode != 0:
+        sys.exit(res.returncode)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default="origin/main", help="Git base ref (default: origin/main)")
+    parser.add_argument("--dry-run", action="store_true", help="Print affected crates and commands only")
+    args = parser.parse_args()
+
+    top = run_capture(["git", "rev-parse", "--show-toplevel"], cwd=os.getcwd())
+    if top.returncode != 0:
+        sys.stderr.write(top.stderr or "error: not inside a git repository\n")
+        sys.exit(1)
+    repo_root = top.stdout.strip()
+
+    changed_files, base_resolved = collect_changed_files(repo_root, args.base)
+    member_names, crate_dirs, rdeps = load_workspace_graph(repo_root)
+    full, affected, reason = compute_affected(
+        changed_files, member_names, crate_dirs, rdeps, base_resolved
+    )
+
+    scope_label = "full workspace" if full else (", ".join(affected) if affected else "none")
+    print(f"verify-fast: scope={scope_label} ({reason})", flush=True)
+
+    commands = [["just", "static-checks"]]
+    cargo = cargo_prefix()
+
+    if full or affected:
+        scope_flags = ["--workspace"] if full else [a for c in affected for a in ("-p", c)]
+        commands.append(
+            cargo + ["clippy", *scope_flags, "--all-targets", "--offline", "--locked", "--", "-D", "warnings"]
+        )
+        if shutil.which("cargo-nextest"):
+            commands.append(
+                cargo + ["nextest", "run", *scope_flags, "--lib", "--offline", "--locked"]
+            )
+        else:
+            core = [c for c in affected if c != "cadio-app"]
+            if core:
+                core_flags = [a for c in core for a in ("-p", c)]
+                commands.append(cargo + ["test", *core_flags, "--lib", "--offline", "--locked"])
+            if "cadio-app" in affected:
+                commands.append(
+                    cargo + ["test", "-p", "cadio-app", "--lib", "--offline", "--locked", "--", "--test-threads=1"]
+                )
+
+    if args.dry_run:
+        for cmd in commands:
+            print(f"[dry-run] {' '.join(cmd)}")
+        return
+
+    env = os.environ.copy()
+    tmpdir = env.get("TMPDIR")
+    if tmpdir:
+        os.makedirs(tmpdir, exist_ok=True)
+    data_home = tempfile.mkdtemp(prefix="cadio-verify-fast-", dir=tmpdir or None)
+    try:
+        env["CADIO_DATA_HOME"] = data_home
+        for cmd in commands:
+            run_step(cmd, cwd=repo_root, env=env)
+    finally:
+        shutil.rmtree(data_home, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

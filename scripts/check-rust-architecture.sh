@@ -9,7 +9,8 @@ BASELINE_REL="scripts/rust-dependency-baseline.txt"
 failed=0
 mkdir -p "${TMPDIR:-/tmp}"
 base_baseline="$(mktemp)"
-trap 'rm -f "$base_baseline"' EXIT
+metadata_json="$(mktemp)"
+trap 'rm -f "$base_baseline" "$metadata_json"' EXIT
 
 git_command=(git -C "$ROOT")
 if [[ -n "${CADIO_QUALITY_GIT_DIR:-}" ]]; then
@@ -68,48 +69,6 @@ validate_dependency_baseline() {
     ' "$baseline"
 }
 
-direct_cadio_dependencies() {
-    cargo tree -p "$1" --locked --all-features --depth 1 --edges normal --prefix none \
-        --no-dedupe \
-        --target all \
-        | awk 'NR > 1 && $1 ~ /^cadio-/ { print $1 }' \
-        | sort -u \
-        | paste -sd ' ' -
-}
-
-transitive_normal_dependencies() {
-    cargo tree -p "$1" --locked --all-features --edges normal --prefix none \
-        --target all \
-        | awk 'NR > 1 { print $1 }' \
-        | sort -u
-}
-
-check_dependencies() {
-    local package="$1"
-    local expected="$2"
-    local actual
-    actual="$(direct_cadio_dependencies "$package")"
-    if [[ "$actual" != "$expected" ]]; then
-        printf 'error: %s normal Cadio dependencies\n  expected: %s\n  actual:   %s\n' \
-            "$package" "${expected:-<none>}" "${actual:-<none>}" >&2
-        failed=1
-    fi
-}
-
-check_forbidden_deps() {
-    local package="$1"
-    shift
-    local deps
-    deps="$(transitive_normal_dependencies "$package")"
-    local forbidden
-    for forbidden in "$@"; do
-        if printf '%s\n' "$deps" | grep -Fqx "$forbidden"; then
-            printf 'error: %s must not depend on %s (direct or transitive)\n' "$package" "$forbidden" >&2
-            failed=1
-        fi
-    done
-}
-
 cd "$ROOT"
 
 validate_dependency_baseline "$BASELINE"
@@ -149,59 +108,159 @@ else
     printf 'Rust dependency ratchet baseline established relative to %s.\n' "$base_ref"
 fi
 
-dependency_expectations=()
-while IFS= read -r expectation; do
-    if [[ -z "$expectation" || "$expectation" == \#* ]]; then
-        continue
-    fi
-    dependency_expectations+=("$expectation")
-done < "$BASELINE"
-
-expected_packages="$({
-    for expectation in "${dependency_expectations[@]}"; do
-        printf '%s\n' "${expectation%%|*}"
-    done
-} | sort -u)"
-workspace_packages="$(
-    cargo tree --workspace --locked --all-features --depth 0 --prefix none \
-        | awk 'NF { print $1 }' \
-        | sort -u
-)"
-if [[ "$workspace_packages" != "$expected_packages" ]]; then
-    printf 'error: Rust architecture inventory does not cover the complete workspace\n' >&2
-    printf '  expected inventory:\n%s\n' "$expected_packages" >&2
-    printf '  actual workspace:\n%s\n' "$workspace_packages" >&2
-    failed=1
+if ! cargo metadata --offline --locked --all-features --format-version 1 >"$metadata_json" 2>/dev/null; then
+    cargo metadata --locked --all-features --format-version 1 >"$metadata_json"
 fi
 
-for expectation in "${dependency_expectations[@]}"; do
-    check_dependencies "${expectation%%|*}" "${expectation#*|}"
-done
+if ! python3 -S - "$BASELINE" "$metadata_json" <<'PY'
+from collections import deque
+import json
+import sys
+
+baseline_path, metadata_path = sys.argv[1], sys.argv[2]
+
+expectations = []
+with open(baseline_path, "r", encoding="utf-8") as f:
+    for raw in f:
+        line = raw.rstrip("\r\n")
+        if not line or line.startswith("#"):
+            continue
+        package, expected = line.split("|", 1)
+        expectations.append((package, expected))
+
+with open(metadata_path, "r", encoding="utf-8") as f:
+    meta = json.load(f)
+
+pkgs = {p["id"]: p for p in meta["packages"]}
+ws_ids = meta["workspace_members"]
+ws_id_by_name = {pkgs[pid]["name"]: pid for pid in ws_ids}
+nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+
+def is_normal_dep(dep):
+    kinds = dep.get("dep_kinds")
+    if not kinds:
+        return True
+    return any(dk.get("kind") is None for dk in kinds)
+
+def direct_cadio_dependencies(pkg_name):
+    pid = ws_id_by_name.get(pkg_name)
+    if pid is None or pid not in nodes:
+        return ""
+    deps = sorted({
+        pkgs[d["pkg"]]["name"]
+        for d in nodes[pid].get("deps", [])
+        if is_normal_dep(d) and pkgs[d["pkg"]]["name"].startswith("cadio-")
+    })
+    return " ".join(deps)
+
+trans_cache = {}
+def transitive_normal_dependencies(pkg_name):
+    if pkg_name in trans_cache:
+        return trans_cache[pkg_name]
+    pid = ws_id_by_name.get(pkg_name)
+    if pid is None or pid not in nodes:
+        trans_cache[pkg_name] = set()
+        return trans_cache[pkg_name]
+    visited = set()
+    queue = deque()
+    for d in nodes[pid].get("deps", []):
+        if is_normal_dep(d) and d["pkg"] not in visited:
+            visited.add(d["pkg"])
+            queue.append(d["pkg"])
+    while queue:
+        cur = queue.popleft()
+        for d in nodes[cur].get("deps", []):
+            if is_normal_dep(d) and d["pkg"] not in visited:
+                visited.add(d["pkg"])
+                queue.append(d["pkg"])
+    result = {pkgs[x]["name"] for x in visited}
+    trans_cache[pkg_name] = result
+    return result
+
+failed = False
+
+expected_packages = sorted({pkg for pkg, _ in expectations})
+workspace_packages = sorted({pkgs[pid]["name"] for pid in ws_ids})
+if workspace_packages != expected_packages:
+    print("error: Rust architecture inventory does not cover the complete workspace", file=sys.stderr)
+    print("  expected inventory:", file=sys.stderr)
+    for pkg in expected_packages:
+        print(pkg, file=sys.stderr)
+    print("  actual workspace:", file=sys.stderr)
+    for pkg in workspace_packages:
+        print(pkg, file=sys.stderr)
+    failed = True
+
+for package, expected in expectations:
+    actual = direct_cadio_dependencies(package)
+    if actual != expected:
+        print(
+            f"error: {package} normal Cadio dependencies\n"
+            f"  expected: {expected or '<none>'}\n"
+            f"  actual:   {actual or '<none>'}",
+            file=sys.stderr,
+        )
+        failed = True
 
 # Explicit architectural invariants from docs/architecture.md:
 # 1. cadio-model has zero workspace dependencies.
-model_cadio_deps="$(direct_cadio_dependencies cadio-model)"
-if [[ -n "$model_cadio_deps" ]]; then
-    printf 'error: cadio-model must have zero workspace dependencies (found: %s)\n' "$model_cadio_deps" >&2
-    failed=1
-fi
+model_cadio_deps = direct_cadio_dependencies("cadio-model")
+if model_cadio_deps:
+    print(
+        f"error: cadio-model must have zero workspace dependencies (found: {model_cadio_deps})",
+        file=sys.stderr,
+    )
+    failed = True
+
+def check_forbidden_deps(package, forbidden_list):
+    global failed
+    deps = transitive_normal_dependencies(package)
+    for forbidden in forbidden_list:
+        if forbidden in deps:
+            print(
+                f"error: {package} must not depend on {forbidden} (direct or transitive)",
+                file=sys.stderr,
+            )
+            failed = True
 
 # 2. cadio-exchange and cadio-viewer are mutually independent.
-check_forbidden_deps cadio-exchange cadio-viewer cadio-design cadio-app
-check_forbidden_deps cadio-viewer cadio-exchange cadio-design cadio-app
+check_forbidden_deps("cadio-exchange", ("cadio-viewer", "cadio-design", "cadio-app"))
+check_forbidden_deps("cadio-viewer", ("cadio-exchange", "cadio-design", "cadio-app"))
 
 # 3. cadio-kernel depends only on cadio-model among workspace crates.
-check_forbidden_deps cadio-kernel cadio-exchange cadio-viewer cadio-design cadio-app
+check_forbidden_deps("cadio-kernel", ("cadio-exchange", "cadio-viewer", "cadio-design", "cadio-app"))
+
+core_crates = ("cadio-model", "cadio-kernel", "cadio-exchange", "cadio-viewer", "cadio-design")
 
 # 4. Windowing and GPU toolkits stay confined to cadio-app (so future NSH + wgpu migration stays clean).
-for core_crate in cadio-model cadio-kernel cadio-exchange cadio-viewer cadio-design; do
-    check_forbidden_deps "$core_crate" gpui winit wgpu raw-window-handle nsh-core nsh-base nsh-gpu nsh-engine nsh-platform-macos nsh-platform-linux nsh-platform-windows nsh-ui-sdk nsh-ui-agent nsh-ui-behaviors
-done
+ui_gpu_crates = (
+    "gpui",
+    "winit",
+    "wgpu",
+    "raw-window-handle",
+    "nsh-core",
+    "nsh-base",
+    "nsh-gpu",
+    "nsh-engine",
+    "nsh-platform-macos",
+    "nsh-platform-linux",
+    "nsh-platform-windows",
+    "nsh-ui-sdk",
+    "nsh-ui-agent",
+    "nsh-ui-behaviors",
+)
+for core_crate in core_crates:
+    check_forbidden_deps(core_crate, ui_gpu_crates)
 
 # 5. Core crates stay free of cloud/network runtimes and HTTP clients (AGENTS.md).
-for core_crate in cadio-model cadio-kernel cadio-exchange cadio-viewer cadio-design; do
-    check_forbidden_deps "$core_crate" reqwest hyper tokio
-done
+for core_crate in core_crates:
+    check_forbidden_deps(core_crate, ("reqwest", "hyper", "tokio"))
+
+sys.exit(1 if failed else 0)
+PY
+then
+    failed=1
+fi
 
 if [[ "$failed" -ne 0 ]]; then
     exit 1
