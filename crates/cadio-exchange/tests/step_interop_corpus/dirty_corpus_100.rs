@@ -1086,3 +1086,101 @@ fn trimmed_curve_on_offset_curve_3d_preserves_native_parameters() {
             < 1e-6
     );
 }
+
+#[test]
+fn trimmed_curve_on_polyline_and_composite_preserves_step_domains() {
+    let tmp = TempDir::new("trimmed-poly-comp");
+    // ISO 10303-42:
+    //   - 4-point POLYLINE #20 has domain [0, 3]: (0,0)->(10,0)->(10,10)->(0,10)
+    //     * #21 trimmed [1.0, 2.0] (.T.) => (10,0,0) -> (10,10,0)
+    //     * #22 trimmed [1.5, 2.5] (.T.) => (10,5,0) -> (10,10,0) -> (5,10,0)
+    //     * #23 trimmed [2.0, 1.0] (.F.) => (10,10,0) -> (10,0,0)
+    //   - 2-segment COMPOSITE_CURVE #34 of two [0, 1] B-splines has accumulated domain [0, 2]:
+    //     * #35 trimmed [1.0, 2.0] (.T.) => segment 1: (10,0,0) -> (10,10,0)
+    //     * #36 trimmed [0.5, 1.5] (.T.) => (5,0,0) -> (10,5,0)
+    //   - Asymmetric COMPOSITE_CURVE #44 combining 3-point POLYLINE [0, 2] + [2, 10] B-spline
+    //     (span 8) => accumulated domain [0, 10]:
+    //     * #45 trimmed [2.0, 6.0] (.T.) => first half of segment 1: (10,10,0) -> (5,10,0)
+    //   - OFFSET_CURVE_3D of smooth 3-point collinear POLYLINE #48 (domain [0, 2]) trimmed [1, 2]:
+    //     * #47 => second segment offset by +1 along ref_dir(+Z) x +X = (0, +1, 0) => (10,1)..(20,1)
+    let step = "ISO-10303-21;\nHEADER;\n\
+         FILE_DESCRIPTION(('TRIMMED_CURVE on POLYLINE and COMPOSITE_CURVE STEP domains'),'2;1');\n\
+         FILE_NAME('trimmed_poly_comp.step','2026-12-26T00:00:00',('Cadio'),('Cadio'),'cadio','test','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n\
+         #3=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2))REPRESENTATION_CONTEXT('ctx','3D'));\n\
+         #10=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #11=CARTESIAN_POINT('',(10.,0.,0.));\n\
+         #12=CARTESIAN_POINT('',(10.,10.,0.));\n\
+         #13=CARTESIAN_POINT('',(0.,10.,0.));\n\
+         #15=CARTESIAN_POINT('',(20.,0.,0.));\n\
+         #14=DIRECTION('',(0.,0.,1.));\n\
+         #20=POLYLINE('',(#10,#11,#12,#13));\n\
+         #21=TRIMMED_CURVE('',#20,(PARAMETER_VALUE(1.)),(PARAMETER_VALUE(2.)),.T.,.PARAMETER.);\n\
+         #22=TRIMMED_CURVE('',#20,(PARAMETER_VALUE(1.5)),(PARAMETER_VALUE(2.5)),.T.,.PARAMETER.);\n\
+         #23=TRIMMED_CURVE('',#20,(PARAMETER_VALUE(2.)),(PARAMETER_VALUE(1.)),.F.,.PARAMETER.);\n\
+         #30=B_SPLINE_CURVE_WITH_KNOTS('',1,(#10,#11),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);\n\
+         #31=B_SPLINE_CURVE_WITH_KNOTS('',1,(#11,#12),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);\n\
+         #32=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#30);\n\
+         #33=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#31);\n\
+         #34=COMPOSITE_CURVE('',(#32,#33),.F.);\n\
+         #35=TRIMMED_CURVE('',#34,(PARAMETER_VALUE(1.)),(PARAMETER_VALUE(2.)),.T.,.PARAMETER.);\n\
+         #36=TRIMMED_CURVE('',#34,(PARAMETER_VALUE(0.5)),(PARAMETER_VALUE(1.5)),.T.,.PARAMETER.);\n\
+         #40=POLYLINE('',(#10,#11,#12));\n\
+         #41=B_SPLINE_CURVE_WITH_KNOTS('',1,(#12,#13),.UNSPECIFIED.,.F.,.F.,(2,2),(2.,10.),.UNSPECIFIED.);\n\
+         #42=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#40);\n\
+         #43=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#41);\n\
+         #44=COMPOSITE_CURVE('',(#42,#43),.F.);\n\
+         #45=TRIMMED_CURVE('',#44,(PARAMETER_VALUE(2.)),(PARAMETER_VALUE(6.)),.T.,.PARAMETER.);\n\
+         #48=POLYLINE('',(#10,#11,#15));\n\
+         #46=OFFSET_CURVE_3D('',#48,1.,.U.,#14);\n\
+         #47=TRIMMED_CURVE('',#46,(PARAMETER_VALUE(1.)),(PARAMETER_VALUE(2.)),.T.,.PARAMETER.);\n\
+         #50=GEOMETRIC_CURVE_SET('',(#21,#22,#23,#35,#36,#45,#47));\n\
+         ENDSEC;\nEND-ISO-10303-21;\n";
+
+    let path = tmp.path().join("trimmed_poly_comp.step");
+    fs::write(&path, step).expect("write trimmed_poly_comp.step");
+    let (wire, _) =
+        read_step_with_report(&path).expect("import trimmed POLYLINE and COMPOSITE_CURVE");
+    assert_eq!(wire.kind, BodyKind::Wire);
+    assert_eq!(wire.edges.len(), 7);
+    validate(&wire).expect("trimmed polyline/composite wire validates");
+
+    // 1. POLYLINE [1, 2] (.T.) => (10,0,0) -> (10,10,0)
+    let p12 = wire.curve(wire.edges[0].curve).expect("poly [1,2]");
+    assert!(p12.point_at(0.0).distance(Point3::new(10.0, 0.0, 0.0)) < 1e-6);
+    assert!(p12.point_at(1.0).distance(Point3::new(10.0, 10.0, 0.0)) < 1e-6);
+
+    // 2. POLYLINE [1.5, 2.5] (.T.) => (10,5,0) -> (10,10,0) -> (5,10,0)
+    let p_mid = wire.curve(wire.edges[1].curve).expect("poly [1.5,2.5]");
+    assert!(p_mid.point_at(0.0).distance(Point3::new(10.0, 5.0, 0.0)) < 1e-6);
+    assert!(p_mid.point_at(0.5).distance(Point3::new(10.0, 10.0, 0.0)) < 1e-6);
+    assert!(p_mid.point_at(1.0).distance(Point3::new(5.0, 10.0, 0.0)) < 1e-6);
+
+    // 3. POLYLINE [2, 1] (.F.) => (10,10,0) -> (10,0,0)
+    let p_rev = wire.curve(wire.edges[2].curve).expect("poly [2,1] rev");
+    assert!(p_rev.point_at(0.0).distance(Point3::new(10.0, 10.0, 0.0)) < 1e-6);
+    assert!(p_rev.point_at(1.0).distance(Point3::new(10.0, 0.0, 0.0)) < 1e-6);
+
+    // 4. 2-segment COMPOSITE_CURVE [1, 2] => segment 1: (10,0,0) -> (10,10,0)
+    let c12 = wire.curve(wire.edges[3].curve).expect("comp [1,2]");
+    assert!(c12.point_at(0.0).distance(Point3::new(10.0, 0.0, 0.0)) < 1e-6);
+    assert!(c12.point_at(1.0).distance(Point3::new(10.0, 10.0, 0.0)) < 1e-6);
+
+    // 5. 2-segment COMPOSITE_CURVE [0.5, 1.5] => (5,0,0) -> (10,5,0)
+    let c_mid = wire.curve(wire.edges[4].curve).expect("comp [0.5,1.5]");
+    assert!(c_mid.point_at(0.0).distance(Point3::new(5.0, 0.0, 0.0)) < 1e-6);
+    assert!(c_mid.point_at(0.5).distance(Point3::new(10.0, 0.0, 0.0)) < 1e-6);
+    assert!(c_mid.point_at(1.0).distance(Point3::new(10.0, 5.0, 0.0)) < 1e-6);
+
+    // 6. Asymmetric COMPOSITE_CURVE (POLYLINE[0,2] + B-spline[2,10]) trimmed [2, 6] => (10,10) -> (5,10)
+    let c_asym = wire.curve(wire.edges[5].curve).expect("asym comp [2,6]");
+    assert!(c_asym.point_at(0.0).distance(Point3::new(10.0, 10.0, 0.0)) < 1e-6);
+    assert!(c_asym.point_at(1.0).distance(Point3::new(5.0, 10.0, 0.0)) < 1e-6);
+
+    // 7. OFFSET_CURVE_3D of smooth 3-point POLYLINE (domain [0, 2]) trimmed [1.0, 2.0] => (10,1)..(20,1)
+    let p_off = wire.curve(wire.edges[6].curve).expect("offset poly [1,2]");
+    assert!(p_off.point_at(0.0).distance(Point3::new(10.0, 1.0, 0.0)) < 1e-4);
+    assert!(p_off.point_at(1.0).distance(Point3::new(20.0, 1.0, 0.0)) < 1e-4);
+}

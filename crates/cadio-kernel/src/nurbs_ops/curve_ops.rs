@@ -263,18 +263,65 @@ pub fn trim_nurbs_curve_2d(
     Ok(sub)
 }
 
-/// Concatenate arbitrary-degree clamped `NurbsCurve` segments into one clamped `NurbsCurve`,
-/// elevating lower-degree segments via [`elevate_curve_degree`] before joining knots on `[0, 1]`.
+/// Linearly remap a clamped 3D `NurbsCurve`'s knot vector onto `[new_start, new_end]` without
+/// altering its geometry.
+pub fn reparameterize_nurbs_curve(
+    curve: &NurbsCurve,
+    new_start: f64,
+    new_end: f64,
+) -> Result<NurbsCurve, KernelError> {
+    let [u0, u1] = curve.domain();
+    let old_span = u1 - u0;
+    let new_span = new_end - new_start;
+    if !(old_span.is_finite()
+        && old_span > 0.0
+        && new_span.is_finite()
+        && new_span > 1e-12
+        && new_start.is_finite()
+        && new_end.is_finite())
+    {
+        return Err(refused(
+            "reparameterizing a NURBS curve with a degenerate domain",
+        ));
+    }
+    let knots: Vec<f64> = curve
+        .knots
+        .iter()
+        .map(|&k| (new_start + ((k - u0) / old_span) * new_span).clamp(new_start, new_end))
+        .collect();
+    NurbsCurve::new(
+        curve.degree,
+        curve.control.clone(),
+        curve.weights.clone(),
+        knots,
+    )
+    .map_err(|_| refused("reparameterizing a NURBS curve produced an invalid knot vector"))
+}
+
+/// Concatenate arbitrary-degree clamped `NurbsCurve` segments into one clamped `NurbsCurve` on
+/// `[0, 1]`, elevating lower-degree segments via [`elevate_curve_degree`] and weighting each
+/// segment's knot share strictly in proportion to its own knot span.
 pub fn concatenate_nurbs_curves(segments: &[NurbsCurve]) -> Result<NurbsCurve, KernelError> {
     if segments.is_empty() {
         return Err(refused("concatenating an empty list of NURBS curves"));
     }
     if segments.len() == 1 {
-        return Ok(segments[0].clone());
+        let [u0, u1] = segments[0].domain();
+        if u0.abs() <= 1e-12 && (u1 - 1.0).abs() <= 1e-12 {
+            return Ok(segments[0].clone());
+        }
+        return reparameterize_nurbs_curve(&segments[0], 0.0, 1.0);
     }
     let target_degree = segments.iter().map(|s| s.degree).max().unwrap_or(1);
     let mut elevated = Vec::with_capacity(segments.len());
+    let mut spans = Vec::with_capacity(segments.len());
+    let mut total_span = 0.0_f64;
     for seg in segments {
+        let [u0, u1] = seg.domain();
+        let span = u1 - u0;
+        if !(span.is_finite() && span > 0.0) {
+            return Err(refused("a composite segment with a degenerate knot domain"));
+        }
         let delta = target_degree.saturating_sub(seg.degree);
         let cur = if delta == 0 {
             seg.clone()
@@ -282,24 +329,27 @@ pub fn concatenate_nurbs_curves(segments: &[NurbsCurve]) -> Result<NurbsCurve, K
             elevate_curve_degree(seg, delta)?
         };
         elevated.push(cur);
+        spans.push(span);
+        total_span += span;
     }
 
-    let n_segs = elevated.len();
     let mut control = Vec::new();
     let mut weights = Vec::new();
     let mut knots = Vec::new();
-    for (idx, seg) in elevated.iter().enumerate() {
-        let [u0, u1] = seg.domain();
-        let span = u1 - u0;
-        if !(span.is_finite() && span > 0.0) {
-            return Err(refused("a composite segment with a degenerate knot domain"));
-        }
-        let start = idx as f64 / n_segs as f64;
-        let end = (idx + 1) as f64 / n_segs as f64;
+    let mut cursor = 0.0_f64;
+    for (idx, (seg, span)) in elevated.iter().zip(spans).enumerate() {
+        let [u0, _] = seg.domain();
+        let start = cursor / total_span;
+        cursor += span;
+        let end = if idx + 1 == elevated.len() {
+            1.0
+        } else {
+            cursor / total_span
+        };
         let seg_knots: Vec<f64> = seg
             .knots
             .iter()
-            .map(|&k| start + ((k - u0) / span) * (end - start))
+            .map(|&k| (start + ((k - u0) / span) * (end - start)).clamp(start, end))
             .collect();
         if idx == 0 {
             control.extend_from_slice(&seg.control);

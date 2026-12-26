@@ -221,16 +221,30 @@ impl Part21 {
                 scale,
                 depth,
             ),
-            CurveEntity::Nurbs { .. }
-            | CurveEntity::Polyline { .. }
-            | CurveEntity::CompositeCurve { .. }
-            | CurveEntity::Trimmed { .. } => {
+            CurveEntity::Nurbs { .. } => {
                 let basis_nurbs = self.curve_ref_to_nurbs_depth(inner, scale, depth + 1)?;
                 let trimmed =
                     cadio_kernel::nurbs_ops::trim_nurbs_curve(&basis_nurbs, trims, [p0, p1], sense)
                         .map_err(|e| {
                             StepError::Unsupported(format!("TRIMMED_CURVE #{item_ref}: {e}"))
                         })?;
+                Ok(CurveDef::Nurbs(trimmed))
+            }
+            CurveEntity::Polyline { .. }
+            | CurveEntity::CompositeCurve { .. }
+            | CurveEntity::Trimmed { .. } => {
+                let basis_nurbs = self.curve_ref_to_nurbs_depth(inner, scale, depth + 1)?;
+                let [u_min, u_max] = self.step_curve_param_domain(inner, scale, depth + 1)?;
+                let [b_min, b_max] = basis_nurbs.domain();
+                let mapped_trims =
+                    map_trim_domain(item_ref, inner, trims, [u_min, u_max], [b_min, b_max])?;
+                let trimmed = cadio_kernel::nurbs_ops::trim_nurbs_curve(
+                    &basis_nurbs,
+                    mapped_trims,
+                    [p0, p1],
+                    sense,
+                )
+                .map_err(|e| StepError::Unsupported(format!("TRIMMED_CURVE #{item_ref}: {e}")))?;
                 Ok(CurveDef::Nurbs(trimmed))
             }
             CurveEntity::Alias { .. } => unreachable!("aliases were unwrapped"),
@@ -383,54 +397,19 @@ impl Part21 {
                 }
 
                 // For NURBS / polyline / composite / trimmed bases (and point-trimmed general
-                // offsets), map native basis parameters linearly into the offset spline's `[0, 1]`
-                // domain and pass point trims directly on the offset curve.
-                let basis_domain = match &base_entity {
-                    CurveEntity::Circle { .. } | CurveEntity::Ellipse { .. } => {
-                        let a = self.angle_scale();
-                        [0.0, std::f64::consts::TAU / a]
-                    }
-                    CurveEntity::Nurbs { .. }
-                    | CurveEntity::Polyline { .. }
-                    | CurveEntity::CompositeCurve { .. }
-                    | CurveEntity::Trimmed { .. } => {
-                        let bn = self.curve_ref_to_nurbs_depth(base_id, scale, depth + 1)?;
-                        bn.domain()
-                    }
-                    _ => [0.0, 1.0],
-                };
-                let [u_min, u_max] = basis_domain;
-                let u_span = u_max - u_min;
-                if !(u_span.is_finite() && u_span > 1e-12) {
-                    return Err(StepError::Unsupported(format!(
-                        "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref}: degenerate \
-                         basis parameter domain"
-                    )));
-                }
+                // offsets), map native basis parameters linearly into the offset spline's domain
+                // and pass point trims directly on the offset curve.
+                let basis_domain = self.step_curve_param_domain(base_id, scale, depth + 1)?;
                 let offset_nurbs = curve_def_to_nurbs(&offset_def).map_err(|e| {
                     StepError::Unsupported(format!("OFFSET_CURVE_3D #{offset_ref}: {e}"))
                 })?;
-                let [o_min, o_max] = offset_nurbs.domain();
-                let o_span = o_max - o_min;
-                let map_param = |opt: Option<f64>| -> Result<Option<f64>, StepError> {
-                    let Some(v) = opt else { return Ok(None) };
-                    if !v.is_finite() {
-                        return Err(StepError::Unsupported(format!(
-                            "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref}: \
-                             non-finite trim parameter"
-                        )));
-                    }
-                    let eps = u_span * 1e-6 + 1e-9;
-                    if v < u_min - eps || v > u_max + eps {
-                        return Err(StepError::Unsupported(format!(
-                            "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref}: trim \
-                             parameter {v} outside basis domain [{u_min}, {u_max}]"
-                        )));
-                    }
-                    let frac = ((v - u_min) / u_span).clamp(0.0, 1.0);
-                    Ok(Some(o_min + frac * o_span))
-                };
-                let mapped_trims = [map_param(trims[0])?, map_param(trims[1])?];
+                let mapped_trims = map_trim_domain(
+                    item_ref,
+                    offset_ref,
+                    trims,
+                    basis_domain,
+                    offset_nurbs.domain(),
+                )?;
                 let trimmed = cadio_kernel::nurbs_ops::trim_nurbs_curve(
                     &offset_nurbs,
                     mapped_trims,
@@ -725,6 +704,14 @@ impl Part21 {
                 .copied()
                 .ok_or_else(|| Self::missing(seg_ref, "COMPOSITE_CURVE_SEGMENT"))?;
             let mut nc = self.curve_ref_to_nurbs_depth(parent_ref, scale, depth + 1)?;
+            let [seg_lo, seg_hi] = self.step_curve_param_domain(parent_ref, scale, depth + 1)?;
+            let seg_span = seg_hi - seg_lo;
+            if seg_span.is_finite() && seg_span > 1e-12 {
+                nc = cadio_kernel::nurbs_ops::reparameterize_nurbs_curve(&nc, 0.0, seg_span)
+                    .map_err(|e| {
+                        StepError::Unsupported(format!("COMPOSITE_CURVE #{number}: {e}"))
+                    })?;
+            }
             if !same_sense {
                 nc = cadio_kernel::nurbs_ops::reverse_nurbs_curve(&nc).map_err(|e| {
                     StepError::Unsupported(format!("COMPOSITE_CURVE #{number}: {e}"))
@@ -878,6 +865,121 @@ impl Part21 {
         let def = self.curve_entity_to_def_depth(curve_ref, scale, depth)?;
         curve_def_to_nurbs(&def)
             .map_err(|e| StepError::Unsupported(format!("CURVE #{curve_ref}: {e}")))
+    }
+
+    /// Native ISO 10303-42 parameter domain `[u_min, u_max]` for a STEP curve entity:
+    /// - `POLYLINE` of `n` distinct points: `[0, n - 1]`
+    /// - `COMPOSITE_CURVE`: `[0, sum_i span_i]` accumulating each segment's native STEP span
+    /// - `B_SPLINE_CURVE_WITH_KNOTS`: `[first_knot, last_knot]`
+    /// - `CIRCLE` / `ELLIPSE`: `[0, TAU / angle_scale]`
+    /// - `OFFSET_CURVE_3D`: inherits basis curve domain
+    /// - `TRIMMED_CURVE`: native span of the trimmed curve (`[0, span]`)
+    fn step_curve_param_domain(
+        &self,
+        curve_ref: u64,
+        scale: f64,
+        depth: usize,
+    ) -> Result<[f64; 2], StepError> {
+        if depth > 8 {
+            return Err(StepError::Unsupported(format!(
+                "CURVE #{curve_ref}: cyclic or overly deep parameter domain chain"
+            )));
+        }
+        let id = self.unwrap_curve_alias(curve_ref)?;
+        let entity = self
+            .curve_entity(id)
+            .cloned()
+            .ok_or_else(|| Self::missing(id, "curve"))?;
+        match entity {
+            CurveEntity::Polyline { points } => {
+                let mut distinct = Vec::with_capacity(points.len());
+                for pt_ref in points {
+                    let pt = self.point_at(pt_ref, scale)?;
+                    if distinct
+                        .last()
+                        .is_none_or(|prev: &Point3| prev.distance(pt) > 1e-12)
+                    {
+                        distinct.push(pt);
+                    }
+                }
+                if distinct.len() < 2 {
+                    return Err(StepError::Unsupported(format!(
+                        "POLYLINE #{id} must have at least 2 distinct points"
+                    )));
+                }
+                Ok([0.0, (distinct.len() - 1) as f64])
+            }
+            CurveEntity::CompositeCurve { segments } => {
+                let mut total = 0.0_f64;
+                for seg_ref in segments {
+                    let (_, parent_ref) = self
+                        .composite_segments
+                        .get(&seg_ref)
+                        .copied()
+                        .ok_or_else(|| Self::missing(seg_ref, "COMPOSITE_CURVE_SEGMENT"))?;
+                    let [lo, hi] = self.step_curve_param_domain(parent_ref, scale, depth + 1)?;
+                    let span = hi - lo;
+                    if !(span.is_finite() && span > 1e-12) {
+                        return Err(StepError::Unsupported(format!(
+                            "COMPOSITE_CURVE #{id}: segment #{parent_ref} has degenerate domain"
+                        )));
+                    }
+                    total += span;
+                }
+                Ok([0.0, total])
+            }
+            CurveEntity::Nurbs { knots, .. } => {
+                let first = knots.first().copied().unwrap_or(0.0);
+                let last = knots.last().copied().unwrap_or(1.0);
+                Ok([first, last])
+            }
+            CurveEntity::Circle { .. } | CurveEntity::Ellipse { .. } => {
+                Ok([0.0, std::f64::consts::TAU / self.angle_scale()])
+            }
+            CurveEntity::Line { .. } => Ok([0.0, 1.0]),
+            CurveEntity::Offset3d { basis, .. } => {
+                self.step_curve_param_domain(basis, scale, depth + 1)
+            }
+            CurveEntity::Trimmed { .. } => {
+                let def = self.curve_entity_to_def_depth(id, scale, depth)?;
+                let span = match &def {
+                    CurveDef::Circle { span, .. } | CurveDef::Ellipse { span, .. } => {
+                        span.abs() / self.angle_scale()
+                    }
+                    CurveDef::Line { length, .. } => self
+                        .line_step_scale(id, scale)
+                        .map(|s| length / s)
+                        .unwrap_or(1.0),
+                    CurveDef::Nurbs(nc) => {
+                        let [a, b] = nc.domain();
+                        b - a
+                    }
+                    CurveDef::CylinderSeam { .. } => 1.0,
+                };
+                Ok([0.0, span.max(1e-12)])
+            }
+            CurveEntity::Parabola { .. } => Ok([0.0, 1.0]),
+            CurveEntity::Alias { .. } => unreachable!("aliases were unwrapped"),
+        }
+    }
+
+    /// Resolve the STEP parameter-unit scale (`VECTOR` magnitude / `scale`) of a `LINE`-based curve.
+    fn line_step_scale(&self, mut curve_ref: u64, scale: f64) -> Option<f64> {
+        for _ in 0..8 {
+            curve_ref = self.unwrap_curve_alias(curve_ref).ok()?;
+            match self.curve_entity(curve_ref)? {
+                CurveEntity::Line { vector, .. } => {
+                    let (_, mag) = self.vectors.get(vector).copied()?;
+                    let step_scale = mag / scale;
+                    return (step_scale.is_finite() && step_scale > 1e-12).then_some(step_scale);
+                }
+                CurveEntity::Trimmed { basis, .. } | CurveEntity::Offset3d { basis, .. } => {
+                    curve_ref = *basis;
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// Extract matching `PCURVE`s for a `SURFACE_CURVE` / `SEAM_CURVE` / `INTERSECTION_CURVE`
@@ -1219,6 +1321,44 @@ fn pcurve_conic_run(
         -delta.abs()
     };
     (low, span)
+}
+
+/// Linearly map STEP `PARAMETER_VALUE` trims from native basis domain `src` onto target NURBS
+/// knot domain `dst`, refusing out-of-range or non-finite parameters.
+fn map_trim_domain(
+    item_ref: u64,
+    basis_ref: u64,
+    trims: [Option<f64>; 2],
+    src: [f64; 2],
+    dst: [f64; 2],
+) -> Result<[Option<f64>; 2], StepError> {
+    let [u_min, u_max] = src;
+    let [o_min, o_max] = dst;
+    let u_span = u_max - u_min;
+    let o_span = o_max - o_min;
+    if !(u_span.is_finite() && u_span > 1e-12 && o_span.is_finite() && o_span > 1e-12) {
+        return Err(StepError::Unsupported(format!(
+            "TRIMMED_CURVE #{item_ref} on CURVE #{basis_ref}: degenerate parameter domain"
+        )));
+    }
+    let map_one = |opt: Option<f64>| -> Result<Option<f64>, StepError> {
+        let Some(v) = opt else { return Ok(None) };
+        if !v.is_finite() {
+            return Err(StepError::Unsupported(format!(
+                "TRIMMED_CURVE #{item_ref} on CURVE #{basis_ref}: non-finite trim parameter"
+            )));
+        }
+        let eps = u_span * 1e-6 + 1e-9;
+        if v < u_min - eps || v > u_max + eps {
+            return Err(StepError::Unsupported(format!(
+                "TRIMMED_CURVE #{item_ref} on CURVE #{basis_ref}: trim parameter {v} outside \
+                 basis domain [{u_min}, {u_max}]"
+            )));
+        }
+        let frac = ((v - u_min) / u_span).clamp(0.0, 1.0);
+        Ok(Some(o_min + frac * o_span))
+    };
+    Ok([map_one(trims[0])?, map_one(trims[1])?])
 }
 
 /// Finite-difference unit tangent on any `CurveDef` over `t in [0, 1]`.

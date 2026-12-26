@@ -25,8 +25,8 @@ use basis::*;
 pub use canonic::surface_to_canonic;
 pub use curve_ops::{
     concatenate_nurbs_curves, insert_knot_curve_2d, project_point_on_nurbs_curve,
-    project_point_on_nurbs_curve_2d, reverse_nurbs_curve, reverse_nurbs_curve_2d, split_curve_2d,
-    trim_nurbs_curve, trim_nurbs_curve_2d,
+    project_point_on_nurbs_curve_2d, reparameterize_nurbs_curve, reverse_nurbs_curve,
+    reverse_nurbs_curve_2d, split_curve_2d, trim_nurbs_curve, trim_nurbs_curve_2d,
 };
 pub use surface_ops::{
     concatenate_surfaces_u, concatenate_surfaces_v, extrapolate_surface, fill_n_sided_patch,
