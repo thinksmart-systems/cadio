@@ -37,6 +37,7 @@ mod focus_sketch;
 mod gizmo;
 pub use controls::workbench;
 mod hud;
+mod hud_display;
 mod input;
 mod inspector;
 mod journal;
