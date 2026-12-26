@@ -215,42 +215,122 @@ impl Session {
         &self.document.pmi
     }
 
-    /// Attach semantic MBD/PMI recovered from an imported STEP AP242 part into the active
-    /// document, disambiguating IDs if another feature already owns the same identifier.
-    ///
-    /// Callers must checkpoint before invoking this helper so `doc.undo` removes both the
-    /// imported body and its restored PMI atomically.
-    pub(super) fn attach_imported_step_pmi(&mut self, pmi: PmiModel) {
-        for mut datum in pmi.datums {
-            if self.document.pmi.datums.iter().any(|d| d.id == datum.id) {
-                let base = datum.id.clone();
+    /// Prepare semantic MBD/PMI recovered from an imported STEP AP242 part before mutating
+    /// document state:
+    /// - disambiguates colliding datum/frame IDs (keeping `external_*` provenance sets in sync),
+    /// - remaps colliding incoming datum letters to unused `A..=Z` letters together with every
+    ///   incoming frame's datum reference frame (`datum_frame`), and
+    /// - refuses cleanly before `checkpoint()`/`push_feature()` if all 26 datum letters are
+    ///   already in use so an import never partially mutates the document.
+    pub(super) fn prepare_imported_step_pmi(
+        &self,
+        mut imported: cadio_exchange::ImportedStepPmi,
+    ) -> Result<cadio_exchange::ImportedStepPmi, String> {
+        let mut used_datum_ids: BTreeSet<String> = self
+            .document
+            .pmi
+            .datums
+            .iter()
+            .map(|d| d.id.clone())
+            .collect();
+        let mut used_frame_ids: BTreeSet<String> = self
+            .document
+            .pmi
+            .frames
+            .iter()
+            .map(|f| f.id.clone())
+            .collect();
+        let existing_labels: BTreeSet<char> =
+            self.document.pmi.datums.iter().map(|d| d.label).collect();
+
+        // Validate that the incoming STEP file does not itself contain duplicate datum labels,
+        // and reserve non-colliding incoming labels first so remapping is minimal and deterministic.
+        let mut incoming_seen = BTreeSet::new();
+        let mut reserved_labels = existing_labels.clone();
+        for datum in &imported.pmi.datums {
+            if !incoming_seen.insert(datum.label) {
+                return Err(format!(
+                    "cannot import STEP semantic PMI: duplicate datum label `{}` in source STEP",
+                    datum.label
+                ));
+            }
+            if !existing_labels.contains(&datum.label) {
+                reserved_labels.insert(datum.label);
+            }
+        }
+
+        // Prefer standard ISO/ASME letters (skipping I, O, Q), then fall back to I/O/Q if needed.
+        let candidate_letters = ('A'..='Z')
+            .filter(|c| !matches!(c, 'I' | 'O' | 'Q'))
+            .chain(['I', 'O', 'Q']);
+
+        let mut label_remap: BTreeMap<char, char> = BTreeMap::new();
+        for datum in &mut imported.pmi.datums {
+            if existing_labels.contains(&datum.label) {
+                let Some(next_label) = candidate_letters
+                    .clone()
+                    .find(|c| !reserved_labels.contains(c))
+                else {
+                    return Err(
+                        "cannot import STEP semantic PMI: all 26 datum letters (A-Z) are already \
+                         in use in this document"
+                            .to_owned(),
+                    );
+                };
+                reserved_labels.insert(next_label);
+                label_remap.insert(datum.label, next_label);
+                datum.label = next_label;
+            }
+            if !used_datum_ids.insert(datum.id.clone()) {
+                let old_id = datum.id.clone();
                 let mut n = 2usize;
                 loop {
-                    let candidate = format!("{base}_{n}");
-                    if !self.document.pmi.datums.iter().any(|d| d.id == candidate) {
+                    let candidate = format!("{old_id}_{n}");
+                    if used_datum_ids.insert(candidate.clone()) {
+                        if imported.external_datum_ids.remove(&old_id) {
+                            imported.external_datum_ids.insert(candidate.clone());
+                        }
                         datum.id = candidate;
                         break;
                     }
                     n += 1;
                 }
             }
-            self.document.pmi.datums.push(datum);
         }
-        for mut frame in pmi.frames {
-            if self.document.pmi.frames.iter().any(|f| f.id == frame.id) {
-                let base = frame.id.clone();
+
+        for frame in &mut imported.pmi.frames {
+            for entry in &mut frame.datum_frame {
+                if let Some(&mapped) = label_remap.get(&entry.label) {
+                    entry.label = mapped;
+                }
+            }
+            if !used_frame_ids.insert(frame.id.clone()) {
+                let old_id = frame.id.clone();
                 let mut n = 2usize;
                 loop {
-                    let candidate = format!("{base}_{n}");
-                    if !self.document.pmi.frames.iter().any(|f| f.id == candidate) {
+                    let candidate = format!("{old_id}_{n}");
+                    if used_frame_ids.insert(candidate.clone()) {
+                        if imported.external_frame_ids.remove(&old_id) {
+                            imported.external_frame_ids.insert(candidate.clone());
+                        }
                         frame.id = candidate;
                         break;
                     }
                     n += 1;
                 }
             }
-            self.document.pmi.frames.push(frame);
         }
+
+        Ok(imported)
+    }
+
+    /// Append already-prepared and body-rebound STEP AP242 semantic PMI into the active document.
+    ///
+    /// Callers must call [`Self::checkpoint`] beforehand so `doc.undo` removes both the imported
+    /// body and its restored PMI atomically.
+    pub(super) fn apply_imported_step_pmi(&mut self, pmi: PmiModel) {
+        self.document.pmi.datums.extend(pmi.datums);
+        self.document.pmi.frames.extend(pmi.frames);
     }
 
     /// Subset of the active document's semantic MBD/PMI scoped to a single body `body_id`

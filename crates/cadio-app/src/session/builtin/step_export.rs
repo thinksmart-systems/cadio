@@ -69,6 +69,13 @@ pub(super) fn run(
     {
         return write_part(&part.definition);
     }
+    if !ctx.session.pmi_model().is_empty() {
+        return Err(CommandError::Refused(
+            "assembly STEP export does not yet preserve semantic MBD/PMI annotations; pass `id` \
+             to export a single annotated part with STEP AP242 PMI"
+                .to_owned(),
+        ));
+    }
     let parts: Vec<_> = model
         .parts
         .into_iter()

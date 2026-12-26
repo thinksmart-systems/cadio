@@ -421,3 +421,317 @@ fn cross_body_single_part_step_export_preserves_external_datum_anchor_on_import(
         "external datum_a in single-body session must report dangling_anchor: {d_a_eval}"
     );
 }
+
+#[test]
+fn assembly_step_export_refuses_silently_dropping_semantic_pmi() {
+    let tmp = TempDirGuard::new("mbd_pmi_assembly_export_refusal");
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    let body_a = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 30.0, "height": 20.0, "below": 4.0, "above": 4.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("body_a")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _body_b = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 20.0, "below": 4.0, "above": 4.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("body_b");
+    let a_raw = session
+        .document_feature(&body_a)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let a_bot = find_planar_face(&a_raw, Vector3::new(0.0, 0.0, -1.0));
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_a",
+                "label": "A",
+                "body_id": body_a,
+                "face_id": a_bot,
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("datum A");
+
+    // Multi-part STEP export without `id` must refuse rather than silently dropping PMI.
+    let asm_path = tmp.path("assembly_with_pmi.step");
+    let err = registry
+        .call(
+            "doc.export_step",
+            json!({ "path": asm_path.display().to_string() }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("assembly STEP export with semantic PMI must refuse explicitly");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("PMI") && msg.contains("id"),
+        "refusal should name semantic PMI and direct caller to pass `id`: {msg}"
+    );
+    assert!(
+        !asm_path.exists(),
+        "refused assembly STEP export must not create an output file on disk"
+    );
+
+    // Passing `id` for the single annotated part succeeds and preserves semantic PMI.
+    let single_path = tmp.path("single_part_with_pmi.step");
+    registry
+        .call(
+            "doc.export_step",
+            json!({ "path": single_path.display().to_string(), "id": body_a }),
+            &mut session,
+            &ui,
+        )
+        .expect("single-part STEP export with explicit `id` succeeds");
+    assert!(single_path.exists());
+}
+
+#[test]
+fn importing_same_annotated_step_twice_remaps_datum_labels_and_refuses_when_exhausted() {
+    let tmp = TempDirGuard::new("mbd_pmi_duplicate_step_import");
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut src = Session::new();
+
+    let plate = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 50.0, "height": 30.0, "below": 5.0, "above": 5.0 }),
+            &mut src,
+            &ui,
+        )
+        .expect("plate")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let holed = registry
+        .call(
+            "doc.cut_hole",
+            json!({ "id": plate, "radius": 5.0 }),
+            &mut src,
+            &ui,
+        )
+        .expect("holed plate")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body = src
+        .document_feature(&holed)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let bot = find_planar_face(&body, Vector3::new(0.0, 0.0, -1.0));
+    let top = find_planar_face(&body, Vector3::new(0.0, 0.0, 1.0));
+    let bore = find_cylindrical_face(&body);
+
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_a",
+                "label": "A",
+                "body_id": holed,
+                "face_id": bot,
+                "datum_kind": "plane"
+            }),
+            &mut src,
+            &ui,
+        )
+        .expect("datum A");
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_b",
+                "label": "B",
+                "body_id": holed,
+                "face_id": bore,
+                "datum_kind": "axis"
+            }),
+            &mut src,
+            &ui,
+        )
+        .expect("datum B");
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_para",
+                "characteristic": { "kind": "parallelism" },
+                "tolerance_mm": 0.05,
+                "datum_frame": [{ "label": "A" }],
+                "body_id": holed,
+                "face_id": top
+            }),
+            &mut src,
+            &ui,
+        )
+        .expect("parallelism");
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_pos",
+                "standard": "asme_y14_5",
+                "characteristic": { "kind": "position" },
+                "diameter_zone": true,
+                "tolerance_mm": 0.08,
+                "material_condition": "mmc",
+                "datum_frame": [
+                    { "label": "A" },
+                    { "label": "B", "modifier": "mmc" }
+                ],
+                "body_id": holed,
+                "face_id": bore
+            }),
+            &mut src,
+            &ui,
+        )
+        .expect("position");
+
+    let step_path = tmp.path("holed_annotated.step");
+    registry
+        .call(
+            "doc.export_step",
+            json!({ "path": step_path.display().to_string(), "id": holed }),
+            &mut src,
+            &ui,
+        )
+        .expect("export annotated STEP");
+
+    // 1. Import the same annotated STEP file TWICE into one session and shift part_2 by +80 mm.
+    let mut dst = Session::new();
+    let part_1 = registry
+        .call(
+            "doc.import_step",
+            json!({ "path": step_path.display().to_string() }),
+            &mut dst,
+            &ui,
+        )
+        .expect("first import")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let part_2 = registry
+        .call(
+            "doc.import_step",
+            json!({ "path": step_path.display().to_string() }),
+            &mut dst,
+            &ui,
+        )
+        .expect("second import remaps colliding datum labels")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": part_2, "x": 80.0, "y": 0.0, "z": 0.0 }),
+            &mut dst,
+            &ui,
+        )
+        .expect("shift second imported part");
+
+    let labels: Vec<char> = dst.pmi_model().datums.iter().map(|d| d.label).collect();
+    assert_eq!(labels, vec!['A', 'B', 'C', 'D']);
+
+    // Verify part_2's Position FCF references its own remapped datums C|D (not part_1's A|B).
+    let part_2_pos = dst
+        .pmi_model()
+        .frames
+        .iter()
+        .find(|f| f.target.body_id == part_2 && f.id.starts_with("fcf_pos"))
+        .expect("part_2 position FCF");
+    let part_2_refs: Vec<char> = part_2_pos.datum_frame.iter().map(|r| r.label).collect();
+    assert_eq!(part_2_refs, vec!['C', 'D']);
+    assert_ne!(part_1, part_2);
+
+    // Live validation passes on BOTH shifted parts (if part_2 referenced part_1's B axis 80 mm
+    // away, Position deviation would be ~160 mm out of tolerance!).
+    let obs = registry
+        .call("observe.pmi_validate", json!({}), &mut dst, &ui)
+        .expect("observe.pmi_validate on both imported parts");
+    assert_eq!(obs.result["valid"], json!(true), "report: {}", obs.result);
+    assert_eq!(obs.result["frames"].as_array().unwrap().len(), 4);
+    for frame in obs.result["frames"].as_array().unwrap() {
+        assert_eq!(frame["status"], json!("valid"), "frame: {frame}");
+    }
+
+    // 2. When all 26 datum letters (A..=Z) are exhausted, importing another annotated STEP part
+    //    must refuse cleanly BEFORE checkpoint/push_feature with zero document mutation.
+    let mut full = Session::new();
+    let base = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 20.0, "below": 5.0, "above": 5.0 }),
+            &mut full,
+            &ui,
+        )
+        .expect("base body")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base_body = full
+        .document_feature(&base)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let base_bot = find_planar_face(&base_body, Vector3::new(0.0, 0.0, -1.0));
+    for letter in 'A'..='Z' {
+        registry
+            .call(
+                "doc.add_datum_feature",
+                json!({
+                    "id": format!("d_{letter}"),
+                    "label": letter.to_string(),
+                    "body_id": base,
+                    "face_id": base_bot,
+                    "datum_kind": "plane"
+                }),
+                &mut full,
+                &ui,
+            )
+            .expect("fill datum letter");
+    }
+    let features_before = full.computed_features().len();
+    let rev_before = full.revision();
+    let pmi_before = full.pmi_model().clone();
+
+    let exhausted_err = registry
+        .call(
+            "doc.import_step",
+            json!({ "path": step_path.display().to_string() }),
+            &mut full,
+            &ui,
+        )
+        .expect_err("exhausted datum letters must refuse STEP PMI import");
+    assert!(
+        exhausted_err.to_string().contains("26 datum letters"),
+        "unexpected exhaustion error: {exhausted_err}"
+    );
+    assert_eq!(full.computed_features().len(), features_before);
+    assert_eq!(full.revision(), rev_before);
+    assert_eq!(full.pmi_model(), &pmi_before);
+}

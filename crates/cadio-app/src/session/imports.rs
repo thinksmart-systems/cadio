@@ -81,7 +81,7 @@ impl Session {
     ) -> Result<(Feature, cadio_exchange::StepImportReport), String> {
         let source = std::path::Path::new(path);
         let (input, bytes) = Input::read(path)?;
-        let (body, report, mut imported_pmi) =
+        let (body, report, imported_pmi) =
             cadio_exchange::step::parse_step_with_imported_pmi(&String::from_utf8_lossy(&bytes))
                 .map_err(|error| match error {
                     cadio_exchange::StepError::IsAssembly => {
@@ -97,15 +97,20 @@ impl Session {
                 self.unit().as_str()
             ));
         }
+        let prepared_pmi = if imported_pmi.pmi.is_empty() {
+            None
+        } else {
+            Some(self.prepare_imported_step_pmi(imported_pmi)?)
+        };
         let mut recipe = Recipe::new("doc.import_step", serde_json::json!({ "path": path }));
         recipe.inputs = [input].into();
         self.checkpoint();
         // The label also becomes the product name in a delivered assembly.
         let label = links::file_label(source);
         let id = self.push_feature(recipe, body, Some(format!("Imported {label}")));
-        if !imported_pmi.pmi.is_empty() {
-            imported_pmi.rebind_local_body(&id);
-            self.attach_imported_step_pmi(imported_pmi.pmi);
+        if let Some(mut prepared) = prepared_pmi {
+            prepared.rebind_local_body(&id);
+            self.apply_imported_step_pmi(prepared.pmi);
         }
         let feature = self
             .document_feature(&id)
