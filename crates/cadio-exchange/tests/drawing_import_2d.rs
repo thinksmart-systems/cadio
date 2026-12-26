@@ -1080,3 +1080,70 @@ EOF
     assert_eq!(report.unmapped_entities[0].layer, "FASTENERS");
     assert!(report.unmapped_entities[0].reason.contains("BOLT_SYMBOL"));
 }
+
+#[test]
+fn svg_sheared_circle_honors_exact_singular_value_chord_tolerance() {
+    // Shear matrix(1 0 1 1 0 0) has largest singular value sigma_max = (1 + sqrt(5)) / 2 ~= 1.618,
+    // larger than max column norm sqrt(2) ~= 1.414. Under 0.05 mm chord tolerance, every chord
+    // of the transformed radius-10 circle must stay within 0.05 mm of the true sheared ellipse.
+    let svg = r#"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <circle cx="20" cy="20" r="10" transform="matrix(1 0 1 1 0 0)" />
+</svg>
+"#;
+    let (sheet, report) =
+        import_svg_drawing_str(svg, Unit::Millimetre, Some(0.05)).expect("sheared SVG circle");
+    assert!(report.unmapped_entities.is_empty());
+    let pts = match &sheet.imported.as_ref().unwrap().entities[0].curve {
+        ImportedCurve2D::Polyline { points, closed } => {
+            assert!(*closed);
+            points
+        }
+        other => panic!("expected sheared circle polyline, got {other:?}"),
+    };
+    let n = pts.len();
+    assert!(n >= 40, "expected fine sheared subdivision, got {n} pts");
+
+    // Map each polyline segment midpoint back through the inverse of matrix(1 0 1 1 0 0)
+    // and check the true forward distance from the exact circle midpoint to the chord.
+    let true_pt = |theta: f64| -> [f64; 2] {
+        let ux = 20.0 + 10.0 * theta.cos();
+        let uy = 20.0 + 10.0 * theta.sin();
+        let sx = ux + uy;
+        let sy = uy;
+        [sx, 100.0 - sy]
+    };
+    let mut max_err = 0.0_f64;
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        // Inverse-map a and b to angles on the original circle.
+        let to_angle = |p: [f64; 2]| -> f64 {
+            let sy = 100.0 - p[1];
+            let sx = p[0];
+            let uy = sy;
+            let ux = sx - uy;
+            (uy - 20.0).atan2(ux - 20.0)
+        };
+        let th_a = to_angle(a);
+        let mut dth = to_angle(b) - th_a;
+        while dth <= -std::f64::consts::PI {
+            dth += std::f64::consts::TAU;
+        }
+        while dth > std::f64::consts::PI {
+            dth -= std::f64::consts::TAU;
+        }
+        let m = true_pt(th_a + 0.5 * dth);
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let len_sq = dx * dx + dy * dy;
+        let t = (((m[0] - a[0]) * dx + (m[1] - a[1]) * dy) / len_sq).clamp(0.0, 1.0);
+        let proj = [a[0] + t * dx, a[1] + t * dy];
+        let err = (m[0] - proj[0]).hypot(m[1] - proj[1]);
+        max_err = max_err.max(err);
+    }
+    assert!(
+        max_err <= 0.05 + 1e-6,
+        "sheared circle max chord error must stay <= 0.05 mm, got {max_err:.6} mm"
+    );
+}

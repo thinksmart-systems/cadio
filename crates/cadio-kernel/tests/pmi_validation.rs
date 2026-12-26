@@ -626,3 +626,79 @@ fn position_evaluates_secondary_datum_axis_and_parallelism_rejects_plane_perpend
     assert_eq!(ok_para.status, PmiFrameStatus::Valid);
     assert!(ok_para.measured_deviation_mm.unwrap() < 1e-9);
 }
+
+#[test]
+fn trimmed_nurbs_face_ignores_discarded_carrier_curvature_outside_trim() {
+    // Build a 10x10x10 mm box (top face spans x in [-5, 5], y in [-5, 5], z = 5).
+    // Attach a bilinear/piecewise-planar-on-[0,0.5] NURBS carrier whose u in [0, 0.5] region is
+    // strictly flat at z = 5.0 (covering x in [-5, 5], y in [-5, 5]), while its discarded
+    // carrier region u in (0.5, 1.0] rises steeply to z = 15.0!
+    let mut trimmed_box = extrude(
+        &Profile::rectangle(10.0, 10.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("box");
+    let top_id = find_face_by_normal(&trimmed_box, Vector3::new(0.0, 0.0, 1.0));
+
+    // Degree-1 in u with knot break at u = 0.5: strictly planar z = 5.0 on u in [0, 0.5],
+    // tilted ramp up to z = 15.0 on discarded carrier region u in [0.5, 1.0].
+    let carrier = NurbsSurface::new(
+        1,
+        1,
+        vec![
+            vec![Point3::new(-5.0, -5.0, 5.0), Point3::new(-5.0, 5.0, 5.0)],
+            vec![Point3::new(5.0, -5.0, 5.0), Point3::new(5.0, 5.0, 5.0)],
+            vec![Point3::new(15.0, -5.0, 15.0), Point3::new(15.0, 5.0, 15.0)],
+        ],
+        vec![vec![1.0; 2]; 3],
+        vec![0.0, 0.0, 0.5, 1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+    )
+    .expect("trimmed NURBS carrier");
+    let nurbs_idx = trimmed_box.surfaces.len();
+    trimmed_box.surfaces.push(SurfaceDef::nurbs(carrier));
+    for face in trimmed_box.shells[0].faces.iter_mut() {
+        if face.id.value() == top_id {
+            face.surface = cadio_model::SurfaceRef(nurbs_idx);
+            face.domain = Some(cadio_model::Domain {
+                u0: 0.0,
+                u1: 0.5,
+                v0: 0.0,
+                v1: 1.0,
+            });
+        }
+    }
+
+    let datums = vec![DatumFeature {
+        id: "d_trim".to_owned(),
+        label: 'A',
+        anchor: PmiAnchor::face("trimmed", top_id),
+        datum_kind: DatumGeometryKind::Plane,
+    }];
+    let frames = vec![SemanticFeatureControlFrame {
+        id: "f_trim_flat".to_owned(),
+        standard: PmiStandard::Iso1101,
+        characteristic: SemanticGdtKind::Flatness,
+        diameter_zone: false,
+        tolerance_mm: 0.05,
+        material_condition: MaterialCondition::Rfs,
+        datum_frame: Vec::new(),
+        target: PmiAnchor::face("trimmed", top_id),
+    }];
+
+    let rep = validate_pmi(&[("trimmed", &trimmed_box)], &datums, &frames);
+    assert!(
+        rep.valid,
+        "trimmed planar NURBS face must ignore discarded carrier curvature outside [0, 0.5]: {:?}",
+        rep.violations
+    );
+    assert!(rep.datums[0].valid);
+    assert_eq!(rep.frames[0].status, PmiFrameStatus::Valid);
+    assert!(
+        rep.frames[0].measured_deviation_mm.unwrap() < 1e-9,
+        "trimmed planar NURBS flatness must be ~0.0 mm, got {:?}",
+        rep.frames[0].measured_deviation_mm
+    );
+}

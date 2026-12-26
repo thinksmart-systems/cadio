@@ -563,7 +563,7 @@ fn measure_frame_deviation(
 
     match frame.characteristic {
         SemanticGdtKind::Flatness => {
-            let normal = face_unit_normal(face, surface).ok_or_else(|| {
+            let normal = face_unit_normal(body, face, surface).ok_or_else(|| {
                 (
                     PmiViolationKind::IncompatibleTargetGeometry,
                     format!("flatness target face `{}` has no surface normal", face.id),
@@ -590,7 +590,7 @@ fn measure_frame_deviation(
                     "parallelism requires a primary datum".to_owned(),
                 )
             })?;
-            measure_parallelism(face, surface, &samples, primary)
+            measure_parallelism(body, face, surface, &samples, primary)
         }
         SemanticGdtKind::Perpendicularity => {
             let primary = *datums.first().ok_or_else(|| {
@@ -599,7 +599,7 @@ fn measure_frame_deviation(
                     "perpendicularity requires a primary datum".to_owned(),
                 )
             })?;
-            measure_perpendicularity(face, surface, &samples, primary)
+            measure_perpendicularity(body, face, surface, &samples, primary)
         }
         SemanticGdtKind::Concentricity => {
             let primary = *datums.first().ok_or_else(|| {
@@ -636,7 +636,7 @@ fn measure_frame_deviation(
                     "position requires at least one datum".to_owned(),
                 ));
             }
-            measure_position(face, surface, &samples, datums, frame.diameter_zone)
+            measure_position(body, face, surface, &samples, datums, frame.diameter_zone)
         }
         SemanticGdtKind::Runout { total } => {
             let primary = *datums.first().ok_or_else(|| {
@@ -678,6 +678,7 @@ fn measure_frame_deviation(
 }
 
 fn measure_parallelism(
+    body: &Body,
     face: &Face,
     surface: &SurfaceDef,
     samples: &[Point3],
@@ -697,7 +698,7 @@ fn measure_parallelism(
             if let Some((_, t_dir)) = surface_axis(surface) {
                 let span = projection_span(samples, t_dir);
                 Ok(span * t_dir.cross(d_dir).length())
-            } else if let Some(t_n) = face_unit_normal(face, surface) {
+            } else if let Some(t_n) = face_unit_normal(body, face, surface) {
                 Ok(plane_parallel_to_axis_error(samples, t_n, d_dir))
             } else {
                 Err((
@@ -710,6 +711,7 @@ fn measure_parallelism(
 }
 
 fn measure_perpendicularity(
+    body: &Body,
     face: &Face,
     surface: &SurfaceDef,
     samples: &[Point3],
@@ -721,7 +723,7 @@ fn measure_perpendicularity(
             if let Some((_, t_dir)) = surface_axis(surface) {
                 let span = projection_span(samples, t_dir);
                 Ok(span * t_dir.cross(d_n).length())
-            } else if let Some(t_n) = face_unit_normal(face, surface) {
+            } else if let Some(t_n) = face_unit_normal(body, face, surface) {
                 let perp_component = t_n - d_n * t_n.dot(d_n);
                 if let Some(u) = perp_component.normalized() {
                     Ok(projection_span(samples, u))
@@ -778,6 +780,7 @@ fn perpendicular_span(points: &[Point3], d_dir: Vector3) -> f64 {
 }
 
 fn measure_position(
+    body: &Body,
     face: &Face,
     surface: &SurfaceDef,
     samples: &[Point3],
@@ -809,7 +812,7 @@ fn measure_position(
         }
         return Ok(worst);
     }
-    if let Some(t_n) = face_unit_normal(face, surface) {
+    if let Some(t_n) = face_unit_normal(body, face, surface) {
         let mut worst = 0.0_f64;
         for datum in datums {
             let dev = match *datum {
@@ -865,7 +868,7 @@ fn extract_datum_geom(
                 };
                 return Ok(ResolvedDatumGeom::Plane { normal: oriented });
             }
-            if let Some(n) = face_unit_normal(face, surface)
+            if let Some(n) = face_unit_normal(body, face, surface)
                 && matches!(surface, SurfaceDef::Nurbs(_))
             {
                 let pts = sample_face_points(body, face, surface);
@@ -888,7 +891,7 @@ fn extract_datum_geom(
             Ok(ResolvedDatumGeom::Axis { origin, dir })
         }
         DatumGeometryKind::CenterPlane => {
-            if let Some(n) = face_unit_normal(face, surface) {
+            if let Some(n) = face_unit_normal(body, face, surface) {
                 return Ok(ResolvedDatumGeom::CenterPlane { normal: n });
             }
             if let Some((origin, dir)) = surface_axis(surface) {
@@ -958,25 +961,21 @@ pub(crate) fn surface_axis(surface: &SurfaceDef) -> Option<(Point3, Vector3)> {
     }
 }
 
-fn face_unit_normal(face: &Face, surface: &SurfaceDef) -> Option<Vector3> {
+fn face_unit_normal(body: &Body, face: &Face, surface: &SurfaceDef) -> Option<Vector3> {
     let raw = match surface {
         SurfaceDef::Plane { normal, .. } => normal.normalized()?,
         SurfaceDef::Nurbs(patch) => {
-            let ([u0, u1], [v0, v1]) = patch.domain();
+            let uv_samples = nurbs_trimmed_uv_samples(body, face, patch, surface);
             let mut sum = Vector3::ZERO;
-            for iu in 1..=3 {
-                for iv in 1..=3 {
-                    let u = u0 + (u1 - u0) * (iu as f64 / 4.0);
-                    let v = v0 + (v1 - v0) * (iv as f64 / 4.0);
-                    let s = surface.eval(u, v);
-                    if s.normal.length() > 1e-12 {
-                        sum = sum + s.normal;
-                    }
+            for (u, v) in uv_samples {
+                let s = surface.eval(u, v);
+                if s.normal.length() > 1e-12 {
+                    sum = sum + s.normal;
                 }
             }
             sum.normalized()?
         }
-        SurfaceDef::Offset { base, .. } => return face_unit_normal(face, base),
+        SurfaceDef::Offset { base, .. } => return face_unit_normal(body, face, base),
         _ => return None,
     };
     Some(if face.sense == Sense::Reversed {
@@ -984,6 +983,156 @@ fn face_unit_normal(face: &Face, surface: &SurfaceDef) -> Option<Vector3> {
     } else {
         raw
     })
+}
+
+/// Sample interior `(u, v)` coordinates of a trimmed NURBS face restricted to `face.domain`
+/// and `face.loops` (inside the outer trim loop and outside any internal hole loops).
+fn nurbs_trimmed_uv_samples(
+    body: &Body,
+    face: &Face,
+    patch: &cadio_model::NurbsSurface,
+    surface: &SurfaceDef,
+) -> Vec<(f64, f64)> {
+    let ([dom_u0, dom_u1], [dom_v0, dom_v1]) = patch.domain();
+    let tol = body.tolerance.linear().max(1e-7);
+
+    let mut uv_loops: Vec<(bool, Vec<[f64; 2]>)> = Vec::new();
+    for ring in &face.loops {
+        let mut poly: Vec<[f64; 2]> = Vec::new();
+        for coedge in &ring.coedges {
+            if let Some(pc) = coedge.pcurve.as_ref() {
+                for step in 0..8 {
+                    let frac = step as f64 / 8.0;
+                    let t = if coedge.sense == Sense::Reversed {
+                        1.0 - frac
+                    } else {
+                        frac
+                    };
+                    let uv = pc.point_at(t);
+                    if uv.x.is_finite() && uv.y.is_finite() {
+                        poly.push([uv.x, uv.y]);
+                    }
+                }
+            } else if let Some(edge) = body.edge(coedge.edge)
+                && let Some(curve) = body.curve(edge.curve)
+            {
+                for step in 0..8 {
+                    let frac = step as f64 / 8.0;
+                    let t = if coedge.sense == Sense::Reversed {
+                        1.0 - frac
+                    } else {
+                        frac
+                    };
+                    let pt = curve.point_at(t);
+                    if let Some(proj) = surface.closest_point(pt, None, tol) {
+                        poly.push([proj.u, proj.v]);
+                    }
+                }
+            }
+        }
+        if poly.len() >= 3 {
+            uv_loops.push((ring.internal, poly));
+        }
+    }
+
+    let (u0, u1, v0, v1) = if let Some(fd) = face.domain {
+        let lo_u = fd.u0.min(fd.u1).clamp(dom_u0, dom_u1);
+        let hi_u = fd.u0.max(fd.u1).clamp(dom_u0, dom_u1);
+        let lo_v = fd.v0.min(fd.v1).clamp(dom_v0, dom_v1);
+        let hi_v = fd.v0.max(fd.v1).clamp(dom_v0, dom_v1);
+        (lo_u, hi_u, lo_v, hi_v)
+    } else if let Some((_, outer)) = uv_loops
+        .iter()
+        .find(|(internal, _)| !internal)
+        .or_else(|| uv_loops.first())
+    {
+        let mut lo_u = f64::INFINITY;
+        let mut hi_u = f64::NEG_INFINITY;
+        let mut lo_v = f64::INFINITY;
+        let mut hi_v = f64::NEG_INFINITY;
+        for &[u, v] in outer {
+            lo_u = lo_u.min(u);
+            hi_u = hi_u.max(u);
+            lo_v = lo_v.min(v);
+            hi_v = hi_v.max(v);
+        }
+        (
+            lo_u.clamp(dom_u0, dom_u1),
+            hi_u.clamp(dom_u0, dom_u1),
+            lo_v.clamp(dom_v0, dom_v1),
+            hi_v.clamp(dom_v0, dom_v1),
+        )
+    } else {
+        (dom_u0, dom_u1, dom_v0, dom_v1)
+    };
+
+    let has_outer_loop = uv_loops.iter().any(|(internal, _)| !internal) || !uv_loops.is_empty();
+    let mut samples = Vec::new();
+    for iu in 1..=5 {
+        for iv in 1..=5 {
+            let u = u0 + (u1 - u0) * (iu as f64 / 6.0);
+            let v = v0 + (v1 - v0) * (iv as f64 / 6.0);
+            if !has_outer_loop || uv_inside_face_loops([u, v], &uv_loops) {
+                samples.push((u, v));
+            }
+        }
+    }
+    // Fallback to boundary loop UV vertices if a narrow sliver missed all interior grid stations.
+    if samples.is_empty()
+        && let Some((_, outer)) = uv_loops
+            .iter()
+            .find(|(internal, _)| !internal)
+            .or_else(|| uv_loops.first())
+    {
+        for &[u, v] in outer {
+            samples.push((u.clamp(dom_u0, dom_u1), v.clamp(dom_v0, dom_v1)));
+        }
+    }
+    samples
+}
+
+fn uv_inside_face_loops(pt: [f64; 2], loops: &[(bool, Vec<[f64; 2]>)]) -> bool {
+    let mut in_outer = false;
+    let mut any_outer = false;
+    for (idx, (internal, poly)) in loops.iter().enumerate() {
+        let is_hole = *internal && idx > 0;
+        if !is_hole {
+            any_outer = true;
+            if point_in_uv_polygon(pt, poly) {
+                in_outer = true;
+            }
+        }
+    }
+    if any_outer && !in_outer {
+        return false;
+    }
+    for (idx, (internal, poly)) in loops.iter().enumerate() {
+        if *internal && idx > 0 && point_in_uv_polygon(pt, poly) {
+            return false;
+        }
+    }
+    true
+}
+
+fn point_in_uv_polygon(pt: [f64; 2], poly: &[[f64; 2]]) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let [xi, yi] = poly[i];
+        let [xj, yj] = poly[j];
+        let crosses = (yi > pt[1]) != (yj > pt[1]);
+        if crosses {
+            let x_intersect = xj + (pt[1] - yj) * (xi - xj) / (yi - yj);
+            if pt[0] < x_intersect {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
 }
 
 pub(crate) fn sample_face_points(body: &Body, face: &Face, surface: &SurfaceDef) -> Vec<Point3> {
@@ -1005,13 +1154,8 @@ pub(crate) fn sample_face_points(body: &Body, face: &Face, surface: &SurfaceDef)
         }
     }
     if let SurfaceDef::Nurbs(patch) = surface {
-        let ([u0, u1], [v0, v1]) = patch.domain();
-        for iu in 0..=4 {
-            for iv in 0..=4 {
-                let u = u0 + (u1 - u0) * (iu as f64 / 4.0);
-                let v = v0 + (v1 - v0) * (iv as f64 / 4.0);
-                pts.push(surface.eval(u, v).point);
-            }
+        for (u, v) in nurbs_trimmed_uv_samples(body, face, patch, surface) {
+            pts.push(surface.eval(u, v).point);
         }
     }
     pts

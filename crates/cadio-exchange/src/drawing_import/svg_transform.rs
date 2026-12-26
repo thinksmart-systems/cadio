@@ -55,11 +55,15 @@ impl Affine2D {
         ]
     }
 
-    /// Upper bound on linear stretch factor (used to bound chord tolerance under transform).
+    /// Exact largest singular value (`sigma_max`) of the 2x2 linear part `[[a, c], [b, d]]`,
+    /// guaranteeing chord-tolerance bounds remain valid under arbitrary rotations, scaling,
+    /// and shear (e.g. `matrix(1 0 1 1 0 0)` has `sigma_max = (1 + sqrt(5)) / 2`).
     pub(super) fn max_linear_scale(self) -> f64 {
-        let sx = self.a.hypot(self.b);
-        let sy = self.c.hypot(self.d);
-        sx.max(sy).max(1e-9)
+        let p = self.a * self.a + self.b * self.b;
+        let r = self.c * self.c + self.d * self.d;
+        let q = self.a * self.c + self.b * self.d;
+        let sigma_max = (0.5 * ((p + r) + (p - r).hypot(2.0 * q))).max(0.0).sqrt();
+        sigma_max.max(1e-9)
     }
 
     /// Returns `Some(scale)` when the linear part is an isotropic similarity (preserves circles).

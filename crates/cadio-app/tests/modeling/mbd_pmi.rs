@@ -1037,3 +1037,229 @@ fn sheet_pmi_projection_excludes_hidden_bodies_and_keeps_alignment() {
     assert_eq!(obs.result["valid"], json!(true));
     assert_eq!(obs.result["frames"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn detail_view_pmi_inherits_parent_top_projection_and_clips_to_crop() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // Two distinct bodies separated in Y (visible as distinct Y positions in Top view,
+    // whereas they would overlap in Front view!).
+    let body_near = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 20.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("near body")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body_far = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 20.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("far body")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": body_far, "x": 0.0, "y": 60.0, "z": 0.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("place far body at y=+60");
+
+    let near_raw = session
+        .document_feature(&body_near)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let far_raw = session
+        .document_feature(&body_far)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let near_top = find_planar_face(&near_raw, Vector3::new(0.0, 0.0, 1.0));
+    let far_top = find_planar_face(&far_raw, Vector3::new(0.0, 0.0, 1.0));
+
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_near",
+                "label": "A",
+                "body_id": body_near,
+                "face_id": near_top,
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("datum_near");
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_far",
+                "label": "B",
+                "body_id": body_far,
+                "face_id": far_top,
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("datum_far");
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_near",
+                "characteristic": { "kind": "flatness" },
+                "tolerance_mm": 0.04,
+                "body_id": body_near,
+                "face_id": near_top
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("fcf_near");
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_far",
+                "characteristic": { "kind": "flatness" },
+                "tolerance_mm": 0.09,
+                "body_id": body_far,
+                "face_id": far_top
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("fcf_far");
+
+    registry
+        .call(
+            "doc.create_drawing_sheet",
+            json!({ "name": "detail_sheet", "size": "a4" }),
+            &mut session,
+            &ui,
+        )
+        .expect("create sheet");
+    registry
+        .call(
+            "doc.add_drawing_view",
+            json!({
+                "sheet": "detail_sheet",
+                "view": "top_parent",
+                "kind": "orthographic",
+                "direction": "top",
+                "origin_mm": [20.0, 20.0],
+                "scale": 1.0
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("add top parent view");
+    // Detail view crops ONLY around body_far (y = +60 in Top view), excluding body_near (y = 0)!
+    registry
+        .call(
+            "doc.add_drawing_view",
+            json!({
+                "sheet": "detail_sheet",
+                "view": "detail_far",
+                "kind": "detail",
+                "parent": "top_parent",
+                "crop_center_mm": [0.0, 60.0],
+                "crop_radius_mm": 15.0,
+                "origin_mm": [150.0, 60.0],
+                "scale": 2.0
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("add detail view of top parent");
+
+    let resolved = session
+        .resolve_drawing_sheet("detail_sheet", false)
+        .expect("resolve detail sheet");
+    let projected = session.projected_pmi_for_resolved_sheet("detail_sheet", &resolved.sheet);
+    let detail_pmi = projected
+        .iter()
+        .find(|v| v.view_name == "detail_far")
+        .expect("detail_far must receive projected PMI from Top parent");
+    let datum_ids: Vec<&str> = detail_pmi
+        .datums
+        .iter()
+        .map(|d| d.datum_id.as_str())
+        .collect();
+    assert_eq!(
+        datum_ids,
+        vec!["datum_far"],
+        "detail view must inherit Top projection and clip out-of-crop datum_near"
+    );
+    let frame_ids: Vec<&str> = detail_pmi
+        .frames
+        .iter()
+        .map(|f| f.frame_id.as_str())
+        .collect();
+    assert_eq!(
+        frame_ids,
+        vec!["fcf_far"],
+        "detail view must inherit Top projection and clip out-of-crop fcf_near"
+    );
+
+    // Anchors must land strictly inside the detail view's resolved sheet footprint, and
+    // datum flags + FCF callout boxes must stay cleanly placed around the detail view on sheet.
+    let detail_view_bounds = resolved
+        .sheet
+        .views
+        .iter()
+        .find(|v| v.name == "detail_far")
+        .expect("detail_far view")
+        .bounds_mm;
+    let anchor = detail_pmi.frames[0].anchor_2d;
+    assert!(
+        anchor[0] >= detail_view_bounds.0[0] - 1.0
+            && anchor[0] <= detail_view_bounds.1[0] + 1.0
+            && anchor[1] >= detail_view_bounds.0[1] - 1.0
+            && anchor[1] <= detail_view_bounds.1[1] + 1.0,
+        "detail PMI anchor {anchor:?} must align inside detail view bounds {detail_view_bounds:?}"
+    );
+    let datum_anchor = detail_pmi.datums[0].anchor_2d;
+    assert!(
+        datum_anchor[0] >= detail_view_bounds.0[0] - 1.0
+            && datum_anchor[0] <= detail_view_bounds.1[0] + 1.0
+            && datum_anchor[1] >= detail_view_bounds.0[1] - 1.0
+            && datum_anchor[1] <= detail_view_bounds.1[1] + 1.0,
+        "detail datum anchor {datum_anchor:?} must align inside detail view bounds {detail_view_bounds:?}"
+    );
+    let [sheet_w, sheet_h] = resolved.sheet.size_mm;
+    let datum_pos = detail_pmi.datums[0].flag_pos_2d;
+    assert!(
+        datum_pos[0] > 0.0
+            && datum_pos[0] < sheet_w
+            && datum_pos[1] > 0.0
+            && datum_pos[1] < sheet_h,
+        "detail datum flag {datum_pos:?} must stay on sheet ({sheet_w}x{sheet_h})"
+    );
+    let fcf_origin = detail_pmi.frames[0].box_origin_2d;
+    assert!(
+        fcf_origin[0] > detail_view_bounds.1[0]
+            && fcf_origin[0] + detail_pmi.frames[0].width_mm < sheet_w
+            && fcf_origin[1] > 0.0
+            && fcf_origin[1] < sheet_h,
+        "detail FCF box {fcf_origin:?} must stay beside detail view on sheet ({sheet_w}x{sheet_h})"
+    );
+}

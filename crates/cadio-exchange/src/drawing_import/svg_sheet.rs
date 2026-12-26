@@ -325,6 +325,7 @@ pub fn import_svg_drawing_str(
                             if pts.len() > 2 {
                                 pts.pop();
                             }
+                            let achieved_mm = flat.max_achieved_error * total.max_linear_scale();
                             content.entities.push(ImportedDrawingEntity {
                                 layer: cur_ctx.layer.clone(),
                                 linetype: sem,
@@ -333,7 +334,17 @@ pub fn import_svg_drawing_str(
                                     closed: true,
                                 },
                             });
-                            report.record_approximated("circle", chord_tol);
+                            report.record_approximated("circle", achieved_mm.max(chord_tol));
+                            if achieved_mm > chord_tol + 1e-6 {
+                                report.record_unmapped(
+                                    "<circle>",
+                                    cur_ctx.layer.clone(),
+                                    format!("line:{line}"),
+                                    format!(
+                                        "achieved chord deviation {achieved_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
+                                    ),
+                                );
+                            }
                         }
                     }
                     "ellipse" => {
@@ -358,6 +369,7 @@ pub fn import_svg_drawing_str(
                             TAU,
                             tol_user,
                         );
+                        let achieved_mm = flat.max_achieved_error * total.max_linear_scale();
                         let mut pts: Vec<[f64; 2]> = flat
                             .points
                             .into_iter()
@@ -376,7 +388,17 @@ pub fn import_svg_drawing_str(
                                 closed: true,
                             },
                         });
-                        report.record_approximated("ellipse", chord_tol);
+                        report.record_approximated("ellipse", achieved_mm.max(chord_tol));
+                        if achieved_mm > chord_tol + 1e-6 {
+                            report.record_unmapped(
+                                "<ellipse>",
+                                cur_ctx.layer.clone(),
+                                format!("line:{line}"),
+                                format!(
+                                    "achieved chord deviation {achieved_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
+                                ),
+                            );
+                        }
                     }
                     "polyline" | "polygon" => {
                         let raw =
@@ -413,7 +435,7 @@ pub fn import_svg_drawing_str(
                             })?;
                         let sem = entity_semantic(&cur_ctx, &attrs);
                         ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
-                        let (curves, approximated) =
+                        let (curves, achieved_mm) =
                             parse_svg_path_curves(d, elem_xform, viewport, chord_tol, line)?;
                         for curve in curves {
                             content.entities.push(ImportedDrawingEntity {
@@ -422,8 +444,18 @@ pub fn import_svg_drawing_str(
                                 curve,
                             });
                         }
-                        if approximated {
-                            report.record_approximated("path_curve", chord_tol);
+                        if let Some(err_mm) = achieved_mm {
+                            report.record_approximated("path_curve", err_mm.max(chord_tol));
+                            if err_mm > chord_tol + 1e-6 {
+                                report.record_unmapped(
+                                    "<path>",
+                                    cur_ctx.layer.clone(),
+                                    format!("line:{line}"),
+                                    format!(
+                                        "achieved chord deviation {err_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
+                                    ),
+                                );
+                            }
                         } else {
                             report.record_preserved("path");
                         }
@@ -999,14 +1031,20 @@ fn parse_svg_path_curves(
     viewport: SvgViewport,
     chord_tol_mm: f64,
     line: usize,
-) -> Result<(Vec<ImportedCurve2D>, bool), DrawingImportError> {
+) -> Result<(Vec<ImportedCurve2D>, Option<f64>), DrawingImportError> {
     let tokens = tokenize_path_d(d);
     let mut i = 0usize;
     let mut cur = [0.0_f64, 0.0_f64];
     let mut start = [0.0_f64, 0.0_f64];
     let mut cmd: Option<char> = None;
     let mut curves = Vec::new();
-    let mut approx = false;
+    let mut approx_err: Option<f64> = None;
+    let mut record_approx = |err_mm: f64| {
+        approx_err = Some(match approx_err {
+            Some(prev) => prev.max(err_mm),
+            None => err_mm,
+        });
+    };
 
     let total = viewport.to_mm_affine().then(xform);
     let map = |p: [f64; 2]| viewport.mm_down_to_sheet(total.apply(p));
@@ -1119,7 +1157,7 @@ fn parse_svg_path_curves(
                     closed: false,
                 });
                 cur = p3;
-                approx = true;
+                record_approx(flat.max_achieved_error);
             }
             'Q' | 'q' => {
                 let x1 = next_num(&mut i)?;
@@ -1144,7 +1182,7 @@ fn parse_svg_path_curves(
                     closed: false,
                 });
                 cur = p2;
-                approx = true;
+                record_approx(flat.max_achieved_error);
             }
             'A' | 'a' => {
                 let rx = next_num(&mut i)?;
@@ -1209,7 +1247,7 @@ fn parse_svg_path_curves(
                             points: pts,
                             closed: false,
                         });
-                        approx = true;
+                        record_approx(flat.max_achieved_error * total.max_linear_scale());
                     }
                 } else {
                     curves.push(ImportedCurve2D::Line {
@@ -1237,7 +1275,7 @@ fn parse_svg_path_curves(
             }
         }
     }
-    Ok((curves, approx))
+    Ok((curves, approx_err))
 }
 
 fn tokenize_path_d(d: &str) -> Vec<String> {
