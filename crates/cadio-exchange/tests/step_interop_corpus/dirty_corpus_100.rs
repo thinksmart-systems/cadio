@@ -990,3 +990,93 @@ fn non_unit_knot_domain_composite_and_point_trimmed_splines() {
     assert!((p_start.x - 7.5).hypot(p_start.y - 1.5) < 1e-5);
     assert!((p_end.x - 2.5).hypot(p_end.y - 1.5) < 1e-5);
 }
+
+#[test]
+fn trimmed_curve_on_offset_curve_3d_preserves_native_parameters() {
+    let tmp = TempDir::new("trimmed-offset-params");
+    let frac_pi_2 = std::f64::consts::FRAC_PI_2;
+    // Parameter-trimmed OFFSET_CURVE_3D over:
+    //   1. CIRCLE (r=4, offset +1 -> r=5) trimmed with PARAMETER_VALUE(0) .. PARAMETER_VALUE(pi/2)
+    //      both sense=.T. and reversed sense=.F.
+    //   2. LINE (unit vector along +X, offset +2 along -Y via ref_dir=+Z) trimmed with
+    //      PARAMETER_VALUE(3.0) .. PARAMETER_VALUE(10.0) -> (3,-2,0)..(10,-2,0)
+    //   3. B_SPLINE_CURVE_WITH_KNOTS on non-unit knot domain [2.0, 10.0] offset +1.0 along -Y
+    //      trimmed with PARAMETER_VALUE(4.0) .. PARAMETER_VALUE(8.0).
+    let step = format!(
+        "ISO-10303-21;\nHEADER;\n\
+         FILE_DESCRIPTION(('TRIMMED_CURVE on OFFSET_CURVE_3D native parameters'),'2;1');\n\
+         FILE_NAME('trimmed_offset_params.step','2026-12-26T00:00:00',('Cadio'),('Cadio'),'cadio','test','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n\
+         #3=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2))REPRESENTATION_CONTEXT('ctx','3D'));\n\
+         #10=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #11=CARTESIAN_POINT('',(10.,0.,0.));\n\
+         #12=DIRECTION('',(1.,0.,0.));\n\
+         #13=DIRECTION('',(0.,0.,1.));\n\
+         #14=VECTOR('',#12,1.);\n\
+         #15=AXIS2_PLACEMENT_3D('',#10,#13,#12);\n\
+         #20=CIRCLE('',#15,4.);\n\
+         #21=OFFSET_CURVE_3D('',#20,1.,.F.,#13);\n\
+         #22=TRIMMED_CURVE('',#21,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({frac_pi_2})),.T.,.PARAMETER.);\n\
+         #23=TRIMMED_CURVE('',#21,(PARAMETER_VALUE({frac_pi_2})),(PARAMETER_VALUE(0.)),.F.,.PARAMETER.);\n\
+         #30=LINE('',#10,#14);\n\
+         #31=OFFSET_CURVE_3D('',#30,2.,.F.,#13);\n\
+         #32=TRIMMED_CURVE('',#31,(PARAMETER_VALUE(3.)),(PARAMETER_VALUE(10.)),.T.,.PARAMETER.);\n\
+         #40=B_SPLINE_CURVE_WITH_KNOTS('',1,(#10,#11),.UNSPECIFIED.,.F.,.F.,(2,2),(2.,10.),.UNSPECIFIED.);\n\
+         #41=OFFSET_CURVE_3D('',#40,1.,.F.,#13);\n\
+         #42=TRIMMED_CURVE('',#41,(PARAMETER_VALUE(4.)),(PARAMETER_VALUE(8.)),.T.,.PARAMETER.);\n\
+         #50=GEOMETRIC_CURVE_SET('',(#22,#23,#32,#42));\n\
+         ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+
+    let path = tmp.path().join("trimmed_offset_params.step");
+    fs::write(&path, step).expect("write trimmed_offset_params.step");
+    let (wire, _) = read_step_with_report(&path)
+        .expect("import parameter-trimmed OFFSET_CURVE_3D on CIRCLE/LINE/NURBS");
+    assert_eq!(wire.kind, BodyKind::Wire);
+    assert_eq!(wire.edges.len(), 4);
+    validate(&wire).expect("trimmed offset wire validates");
+
+    // 1. Quarter-arc of offset circle (r=5): (5,0,0) -> (0,5,0), mid = (5/sqrt(2), 5/sqrt(2), 0).
+    let arc_fwd = wire.curve(wire.edges[0].curve).expect("offset circle fwd");
+    let mid_exp = Point3::new(
+        5.0 * std::f64::consts::FRAC_1_SQRT_2,
+        5.0 * std::f64::consts::FRAC_1_SQRT_2,
+        0.0,
+    );
+    assert!(arc_fwd.point_at(0.0).distance(Point3::new(5.0, 0.0, 0.0)) < 1e-6);
+    assert!(arc_fwd.point_at(0.5).distance(mid_exp) < 1e-5);
+    assert!(arc_fwd.point_at(1.0).distance(Point3::new(0.0, 5.0, 0.0)) < 1e-6);
+
+    // 2. Reversed quarter-arc of offset circle: (0,5,0) -> (5,0,0), same midpoint.
+    let arc_rev = wire.curve(wire.edges[1].curve).expect("offset circle rev");
+    assert!(arc_rev.point_at(0.0).distance(Point3::new(0.0, 5.0, 0.0)) < 1e-6);
+    assert!(arc_rev.point_at(0.5).distance(mid_exp) < 1e-5);
+    assert!(arc_rev.point_at(1.0).distance(Point3::new(5.0, 0.0, 0.0)) < 1e-6);
+
+    // 3. Offset LINE trimmed [3, 10] -> (3,-2,0) .. (10,-2,0) (length 7).
+    let line_off = wire.curve(wire.edges[2].curve).expect("offset line");
+    assert!(line_off.point_at(0.0).distance(Point3::new(3.0, -2.0, 0.0)) < 1e-6);
+    assert!(
+        line_off
+            .point_at(1.0)
+            .distance(Point3::new(10.0, -2.0, 0.0))
+            < 1e-6
+    );
+
+    // 4. Offset non-[0,1] NURBS [2, 10] trimmed [4, 8] -> (2.5,-1,0) .. (7.5,-1,0).
+    let nurbs_off = wire.curve(wire.edges[3].curve).expect("offset nurbs");
+    assert!(
+        nurbs_off
+            .point_at(0.0)
+            .distance(Point3::new(2.5, -1.0, 0.0))
+            < 1e-4
+    );
+    assert!(
+        nurbs_off
+            .point_at(1.0)
+            .distance(Point3::new(7.5, -1.0, 0.0))
+            < 1e-4
+    );
+}

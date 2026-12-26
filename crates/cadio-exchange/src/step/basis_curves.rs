@@ -205,10 +205,25 @@ impl Part21 {
                 };
                 self.parabola_nurbs(inner, placement, focal_dist, None, Some((t0, t1)), scale)
             }
+            CurveEntity::Offset3d {
+                basis: off_basis,
+                distance,
+                ref_direction,
+            } => self.resolve_trimmed_offset_curve_3d(
+                item_ref,
+                inner,
+                off_basis,
+                distance,
+                ref_direction,
+                trims,
+                [p0, p1],
+                sense,
+                scale,
+                depth,
+            ),
             CurveEntity::Nurbs { .. }
             | CurveEntity::Polyline { .. }
             | CurveEntity::CompositeCurve { .. }
-            | CurveEntity::Offset3d { .. }
             | CurveEntity::Trimmed { .. } => {
                 let basis_nurbs = self.curve_ref_to_nurbs_depth(inner, scale, depth + 1)?;
                 let trimmed =
@@ -219,6 +234,209 @@ impl Part21 {
                 Ok(CurveDef::Nurbs(trimmed))
             }
             CurveEntity::Alias { .. } => unreachable!("aliases were unwrapped"),
+        }
+    }
+
+    /// Resolve a `TRIMMED_CURVE` whose basis is an `OFFSET_CURVE_3D`, preserving the offset
+    /// curve's inherited basis parameterization (`PARAMETER_VALUE` bounds in basis native units
+    /// and `CARTESIAN_POINT` bounds on the offset curve itself).
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_trimmed_offset_curve_3d(
+        &self,
+        item_ref: u64,
+        offset_ref: u64,
+        off_basis: u64,
+        distance: f64,
+        ref_direction: u64,
+        trims: [Option<f64>; 2],
+        points: [Option<Point3>; 2],
+        sense: bool,
+        scale: f64,
+        depth: usize,
+    ) -> Result<CurveDef, StepError> {
+        let [p0, p1] = points;
+        let base_id = self.unwrap_curve_alias(off_basis)?;
+        let Some(base_entity) = self.curve_entity(base_id).cloned() else {
+            return Err(Self::missing(base_id, "OFFSET_CURVE_3D basis curve"));
+        };
+        let offset_def = self.resolve_offset_curve_3d(
+            offset_ref,
+            off_basis,
+            distance,
+            ref_direction,
+            scale,
+            depth + 1,
+        )?;
+        match (&base_entity, &offset_def) {
+            (
+                CurveEntity::Line { vector, .. },
+                CurveDef::Line {
+                    origin: off_origin,
+                    direction: off_dir,
+                    ..
+                },
+            ) => {
+                let (_, mag) = self
+                    .vectors
+                    .get(vector)
+                    .copied()
+                    .ok_or_else(|| Self::missing(*vector, "vector"))?;
+                let step_scale = mag / scale;
+                let t0 = if let Some(pt) = p0 {
+                    (pt - *off_origin).dot(*off_dir)
+                } else {
+                    trims[0].unwrap_or(0.0) * step_scale
+                };
+                let t1 = if let Some(pt) = p1 {
+                    (pt - *off_origin).dot(*off_dir)
+                } else {
+                    trims[1].unwrap_or(1.0) * step_scale
+                };
+                if !t0.is_finite() || !t1.is_finite() {
+                    return Err(StepError::Unsupported(format!(
+                        "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref} has \
+                         non-finite trim parameter"
+                    )));
+                }
+                let pt0 = p0.unwrap_or_else(|| *off_origin + *off_dir * t0);
+                let pt1 = p1.unwrap_or_else(|| *off_origin + *off_dir * t1);
+                let (from, to) = match (sense, t0 <= t1) {
+                    (true, true) | (false, false) => (pt0, pt1),
+                    (true, false) | (false, true) => (pt1, pt0),
+                };
+                let length = from.distance(to);
+                if !(length.is_finite() && length > 1e-12) {
+                    return Err(StepError::Unsupported(format!(
+                        "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref} has zero \
+                         length"
+                    )));
+                }
+                let line_dir = (to - from).normalized().unwrap_or(*off_dir);
+                Ok(CurveDef::Line {
+                    origin: from,
+                    direction: line_dir,
+                    length,
+                })
+            }
+            (
+                CurveEntity::Circle { placement, .. },
+                CurveDef::Circle {
+                    centre,
+                    normal,
+                    radius: off_radius,
+                    ..
+                },
+            ) => {
+                let (_, _, x_axis) = self.frame_at(*placement, scale)?;
+                let y_axis = normal.cross(x_axis);
+                let angle_scale = self.angle_scale();
+                let from = p0.unwrap_or_else(|| {
+                    let t = trims[0].map(|v| v * angle_scale).unwrap_or(0.0);
+                    *centre + (x_axis * t.cos() + y_axis * t.sin()) * *off_radius
+                });
+                let to = p1.unwrap_or_else(|| {
+                    let t = trims[1]
+                        .map(|v| v * angle_scale)
+                        .unwrap_or(std::f64::consts::TAU);
+                    *centre + (x_axis * t.cos() + y_axis * t.sin()) * *off_radius
+                });
+                Ok(CurveDef::arc_between(
+                    *centre,
+                    *normal,
+                    *off_radius,
+                    from,
+                    to,
+                    sense,
+                ))
+            }
+            _ => {
+                // For general offset curves fitted on `[0, 1]`: when pure PARAMETER_VALUE trims
+                // target an analytic/parabolic basis, trim the basis curve first in its native
+                // parameterization (preserving forward tangent for offset direction) then offset.
+                if p0.is_none()
+                    && p1.is_none()
+                    && matches!(
+                        base_entity,
+                        CurveEntity::Circle { .. }
+                            | CurveEntity::Ellipse { .. }
+                            | CurveEntity::Parabola { .. }
+                    )
+                {
+                    let basis_trims = if sense { trims } else { [trims[1], trims[0]] };
+                    let trimmed_basis = self.resolve_trimmed_curve_3d(
+                        item_ref,
+                        base_id,
+                        basis_trims,
+                        [None, None],
+                        true,
+                        scale,
+                        depth + 1,
+                    )?;
+                    let ref_dir = self.axis_at(ref_direction)?;
+                    let offset_sub =
+                        offset_curve_def(offset_ref, trimmed_basis, distance / scale, ref_dir)?;
+                    return if sense {
+                        Ok(offset_sub)
+                    } else {
+                        reverse_curve_def(&offset_sub, 1e-6)
+                    };
+                }
+
+                // For NURBS / polyline / composite / trimmed bases (and point-trimmed general
+                // offsets), map native basis parameters linearly into the offset spline's `[0, 1]`
+                // domain and pass point trims directly on the offset curve.
+                let basis_domain = match &base_entity {
+                    CurveEntity::Circle { .. } | CurveEntity::Ellipse { .. } => {
+                        let a = self.angle_scale();
+                        [0.0, std::f64::consts::TAU / a]
+                    }
+                    CurveEntity::Nurbs { .. }
+                    | CurveEntity::Polyline { .. }
+                    | CurveEntity::CompositeCurve { .. }
+                    | CurveEntity::Trimmed { .. } => {
+                        let bn = self.curve_ref_to_nurbs_depth(base_id, scale, depth + 1)?;
+                        bn.domain()
+                    }
+                    _ => [0.0, 1.0],
+                };
+                let [u_min, u_max] = basis_domain;
+                let u_span = u_max - u_min;
+                if !(u_span.is_finite() && u_span > 1e-12) {
+                    return Err(StepError::Unsupported(format!(
+                        "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref}: degenerate \
+                         basis parameter domain"
+                    )));
+                }
+                let map_param = |opt: Option<f64>| -> Result<Option<f64>, StepError> {
+                    let Some(v) = opt else { return Ok(None) };
+                    if !v.is_finite() {
+                        return Err(StepError::Unsupported(format!(
+                            "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref}: \
+                             non-finite trim parameter"
+                        )));
+                    }
+                    let eps = u_span * 1e-6 + 1e-9;
+                    if v < u_min - eps || v > u_max + eps {
+                        return Err(StepError::Unsupported(format!(
+                            "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref}: trim \
+                             parameter {v} outside basis domain [{u_min}, {u_max}]"
+                        )));
+                    }
+                    Ok(Some(((v - u_min) / u_span).clamp(0.0, 1.0)))
+                };
+                let mapped_trims = [map_param(trims[0])?, map_param(trims[1])?];
+                let offset_nurbs = curve_def_to_nurbs(&offset_def).map_err(|e| {
+                    StepError::Unsupported(format!("OFFSET_CURVE_3D #{offset_ref}: {e}"))
+                })?;
+                let trimmed = cadio_kernel::nurbs_ops::trim_nurbs_curve(
+                    &offset_nurbs,
+                    mapped_trims,
+                    [p0, p1],
+                    sense,
+                )
+                .map_err(|e| StepError::Unsupported(format!("TRIMMED_CURVE #{item_ref}: {e}")))?;
+                Ok(CurveDef::Nurbs(trimmed))
+            }
         }
     }
 
@@ -473,107 +691,7 @@ impl Part21 {
         let d = distance / scale;
         let inner = self.unwrap_curve_alias(basis)?;
         let basis_def = self.curve_entity_to_def_depth(inner, scale, depth + 1)?;
-        if d.abs() <= 1e-12 {
-            return Ok(basis_def);
-        }
-        match basis_def {
-            CurveDef::Line {
-                origin,
-                direction,
-                length,
-            } => {
-                let offset_dir = direction.cross(ref_dir).normalized().ok_or_else(|| {
-                    StepError::Unsupported(format!(
-                        "OFFSET_CURVE_3D #{number}: LINE direction is parallel to ref_direction"
-                    ))
-                })?;
-                Ok(CurveDef::Line {
-                    origin: origin + offset_dir * d,
-                    direction,
-                    length,
-                })
-            }
-            CurveDef::Circle {
-                centre,
-                normal,
-                radius,
-                start,
-                span,
-            } if ref_dir.cross(normal).length() < 1e-6 => {
-                let p0 = CurveDef::Circle {
-                    centre,
-                    normal,
-                    radius,
-                    start,
-                    span,
-                }
-                .point_at(0.0);
-                let radial = (p0 - centre).normalized().ok_or_else(|| {
-                    StepError::Unsupported(format!(
-                        "OFFSET_CURVE_3D #{number}: degenerate basis CIRCLE"
-                    ))
-                })?;
-                let sign_span = if span >= 0.0 { 1.0 } else { -1.0 };
-                let tangent = normal.cross(radial) * sign_span;
-                let off_dir = tangent.cross(ref_dir).normalized().ok_or_else(|| {
-                    StepError::Unsupported(format!(
-                        "OFFSET_CURVE_3D #{number}: circle tangent parallel to ref_direction"
-                    ))
-                })?;
-                let new_radius = radius + off_dir.dot(radial) * d;
-                if !(new_radius.is_finite() && new_radius > 1e-9) {
-                    return Err(StepError::Unsupported(format!(
-                        "OFFSET_CURVE_3D #{number}: offset {d} collapses circle radius {radius} \
-                         to {new_radius}"
-                    )));
-                }
-                Ok(CurveDef::Circle {
-                    centre,
-                    normal,
-                    radius: new_radius,
-                    start,
-                    span,
-                })
-            }
-            other => {
-                let eval_offset = |t: f64| -> Option<Point3> {
-                    let pt = other.point_at(t);
-                    let tan = curve_tangent(&other, t)?;
-                    let off = tan.cross(ref_dir).normalized()?;
-                    let res = pt + off * d;
-                    (res.x.is_finite() && res.y.is_finite() && res.z.is_finite()).then_some(res)
-                };
-                // Pre-check that the offset frame is well-defined everywhere on [0, 1].
-                for i in 0..=16 {
-                    let t = i as f64 / 16.0;
-                    if eval_offset(t).is_none() {
-                        return Err(StepError::Unsupported(format!(
-                            "OFFSET_CURVE_3D #{number}: curve tangent is degenerate or parallel \
-                             to ref_direction at t={t:.3}"
-                        )));
-                    }
-                }
-                let p0 = eval_offset(0.0).ok_or_else(|| {
-                    StepError::Unsupported(format!(
-                        "OFFSET_CURVE_3D #{number}: degenerate start offset point"
-                    ))
-                })?;
-                let p1 = eval_offset(1.0).ok_or_else(|| {
-                    StepError::Unsupported(format!(
-                        "OFFSET_CURVE_3D #{number}: degenerate end offset point"
-                    ))
-                })?;
-                let chord = p0.distance(p1).max(1.0);
-                let tol = (chord * 1e-5).clamp(1e-6, 1e-3);
-                let fitted = cadio_kernel::nurbs_ops::fit_cubic_curve(
-                    |t| eval_offset(t).unwrap_or(p0),
-                    tol,
-                    64,
-                )
-                .map_err(|e| StepError::Unsupported(format!("OFFSET_CURVE_3D #{number}: {e}")))?;
-                Ok(CurveDef::Nurbs(fitted))
-            }
-        }
+        offset_curve_def(number, basis_def, d, ref_dir)
     }
 
     /// Resolve a `COMPOSITE_CURVE` of ordered `COMPOSITE_CURVE_SEGMENT`s, validating endpoint
@@ -1114,4 +1232,112 @@ fn curve_tangent(curve: &CurveDef, t: f64) -> Option<Vector3> {
         return None;
     }
     ((curve.point_at(b) - curve.point_at(a)) * (1.0 / dt)).normalized()
+}
+
+/// Apply a 3D offset `(T(u) x ref_dir).normalized() * d` to a resolved `CurveDef`.
+fn offset_curve_def(
+    number: u64,
+    basis_def: CurveDef,
+    d: f64,
+    ref_dir: Vector3,
+) -> Result<CurveDef, StepError> {
+    if d.abs() <= 1e-12 {
+        return Ok(basis_def);
+    }
+    match basis_def {
+        CurveDef::Line {
+            origin,
+            direction,
+            length,
+        } => {
+            let offset_dir = direction.cross(ref_dir).normalized().ok_or_else(|| {
+                StepError::Unsupported(format!(
+                    "OFFSET_CURVE_3D #{number}: LINE direction is parallel to ref_direction"
+                ))
+            })?;
+            Ok(CurveDef::Line {
+                origin: origin + offset_dir * d,
+                direction,
+                length,
+            })
+        }
+        CurveDef::Circle {
+            centre,
+            normal,
+            radius,
+            start,
+            span,
+        } if ref_dir.cross(normal).length() < 1e-6 => {
+            let p0 = CurveDef::Circle {
+                centre,
+                normal,
+                radius,
+                start,
+                span,
+            }
+            .point_at(0.0);
+            let radial = (p0 - centre).normalized().ok_or_else(|| {
+                StepError::Unsupported(format!(
+                    "OFFSET_CURVE_3D #{number}: degenerate basis CIRCLE"
+                ))
+            })?;
+            let sign_span = if span >= 0.0 { 1.0 } else { -1.0 };
+            let tangent = normal.cross(radial) * sign_span;
+            let off_dir = tangent.cross(ref_dir).normalized().ok_or_else(|| {
+                StepError::Unsupported(format!(
+                    "OFFSET_CURVE_3D #{number}: circle tangent parallel to ref_direction"
+                ))
+            })?;
+            let new_radius = radius + off_dir.dot(radial) * d;
+            if !(new_radius.is_finite() && new_radius > 1e-9) {
+                return Err(StepError::Unsupported(format!(
+                    "OFFSET_CURVE_3D #{number}: offset {d} collapses circle radius {radius} to \
+                     {new_radius}"
+                )));
+            }
+            Ok(CurveDef::Circle {
+                centre,
+                normal,
+                radius: new_radius,
+                start,
+                span,
+            })
+        }
+        other => {
+            let eval_offset = |t: f64| -> Option<Point3> {
+                let pt = other.point_at(t);
+                let tan = curve_tangent(&other, t)?;
+                let off = tan.cross(ref_dir).normalized()?;
+                let res = pt + off * d;
+                (res.x.is_finite() && res.y.is_finite() && res.z.is_finite()).then_some(res)
+            };
+            for i in 0..=16 {
+                let t = i as f64 / 16.0;
+                if eval_offset(t).is_none() {
+                    return Err(StepError::Unsupported(format!(
+                        "OFFSET_CURVE_3D #{number}: curve tangent is degenerate or parallel to \
+                         ref_direction at t={t:.3}"
+                    )));
+                }
+            }
+            let p0 = eval_offset(0.0).ok_or_else(|| {
+                StepError::Unsupported(format!(
+                    "OFFSET_CURVE_3D #{number}: degenerate start offset point"
+                ))
+            })?;
+            let p1 = eval_offset(1.0).ok_or_else(|| {
+                StepError::Unsupported(format!(
+                    "OFFSET_CURVE_3D #{number}: degenerate end offset point"
+                ))
+            })?;
+            let chord = p0.distance(p1).max(1.0);
+            let tol = (chord * 1e-5).clamp(1e-6, 1e-3);
+            let fitted =
+                cadio_kernel::nurbs_ops::fit_cubic_curve(|t| eval_offset(t).unwrap_or(p0), tol, 64)
+                    .map_err(|e| {
+                        StepError::Unsupported(format!("OFFSET_CURVE_3D #{number}: {e}"))
+                    })?;
+            Ok(CurveDef::Nurbs(fitted))
+        }
+    }
 }
