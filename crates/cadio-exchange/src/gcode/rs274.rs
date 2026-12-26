@@ -1,6 +1,7 @@
-//! Pure-ASCII ISO 6983 RS-274 G-code serializer (`%`, `O0001`, `G21`/`G20`, `G90 G17 G40 G49 G80`,
-//! `T<n> M06`, `S<rpm> M03`, `G00`/`G01`/`G02`/`G03`/`G81`/`G83`/`G80`, indexed `A`/`B`/`C` +
-//! `G68.2`/`G69`, `M05`/`M30`/`%`).
+//! Pure-ASCII ISO 6983 RS-274 G-code serializer (`%`, `O0001`, `G21`/`G20`,
+//! `G90 G17 G40 G49 G80`, `G94 G91.1 G98`, `T<n> M06`, `S<rpm> M03`,
+//! `G00`/`G01`/`G02`/`G03`/`G98 G81`/`G98 G83`/`G80`, indexed `A`/`B`/`C` + `G68.2`/`G69`,
+//! `M05`/`M30`/`%`).
 //!
 //! Byte-identical K0 determinism: unit- and tolerance-aware fixed-decimal coordinate formatting
 //! (`>= 3` decimals for `G21` mm, `>= 4` decimals for `G20` inches, stepping up to 6 decimals so
@@ -401,7 +402,7 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
     let _ = writeln!(out, "(CADIO RS-274 G-CODE)");
     let _ = writeln!(out, "{}", options.units.modal_code());
     let _ = writeln!(out, "G90 G17 G40 G49 G80");
-    let _ = writeln!(out, "G98");
+    let _ = writeln!(out, "G94 G91.1 G98");
 
     for tp in toolpaths {
         let safe_label = sanitize_comment(&tp.name);

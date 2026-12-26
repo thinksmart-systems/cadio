@@ -262,6 +262,7 @@ fn cam_commands_persist_replay_verify_and_export_byte_identical_rs274_gcode() {
     assert!(text1.starts_with("%\nO0001\n"));
     assert!(text1.contains("G21\n"));
     assert!(text1.contains("G90 G17 G40 G49 G80\n"));
+    assert!(text1.contains("G94 G91.1 G98\n"));
     assert!(text1.contains("G83 "));
     assert!(text1.contains("G80\n"));
     assert!(text1.contains("M05\nM30\n%\n"));
