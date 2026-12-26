@@ -26,6 +26,8 @@ Each entry in `tasks.json` declares:
   - Nominal tasks: `expected_volume`, `volume_tolerance`, `expected_bodies`, `expected_extents` (`[dx, dy, dz]`), optional `expected_step_extents`, optional `expected_bores` (`diameter`, `center`, `axis`), `require_lint_clean`, `require_reopen_survival`, `require_step_readback`
   - Negative controls: `expected_refusal_kinds`, `preserve_volume`, `volume_tolerance`, `expected_bodies`, `require_lint_clean`
 
+The optional `assembly` oracle freezes each placed body's world bounds and the required pairs as `[role, role, gap_mm]`. The tolerance in millimetres applies to each bound and gap. Both full STEP readers must match every placement uniquely. Cadio checks actual contact distances against the frozen pairs in live and reopened documents. For each disposable STEP import only, it records raw lint, reapplies the frozen fits and measures the pairs again. Unrelated warnings, missing pairs and lower bounds cannot certify a fit. The source documents remain untouched.
+
 The optional `expected_walls` check fixes planar wall centroids in world millimetres and outward unit normals for a single body. The reader combines coplanar patches by area, so splitting a wall or reordering faces does not change its position. A through-slot and a boss have opposite outward normals. The comparison checks each STEP independently with Cadio and SolidCraft, including a fresh export after opening the native file.
 
 The local-edit position checks add acceptance criteria to the existing requests. Always compare runs with the same manifest digest and verifier version. The archived results predate these checks.

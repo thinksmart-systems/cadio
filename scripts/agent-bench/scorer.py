@@ -128,6 +128,8 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
         if not isinstance(oracle, dict):
             errors.append(f"{tid}: missing oracle object")
         else:
+            if "assembly" in oracle and not _valid_assembly(oracle["assembly"], oracle.get("expected_bodies")):
+                errors.append(f"{tid}: invalid assembly placements or fit requirements")
             if "expected_walls" in oracle:
                 walls = oracle["expected_walls"]
                 if (type(oracle.get("expected_bodies")) is not int or oracle["expected_bodies"] != 1
@@ -389,17 +391,117 @@ def check_walls(planes: list[dict[str, Any]], expected: list[dict[str, Any]], to
     return True
 
 
+def _valid_bounds(box: Any) -> bool:
+    return (isinstance(box, list) and len(box) == 2 and all(map(_finite_xyz, box))
+            and all(lo < hi for lo, hi in zip(*box)))
+
+
+def _valid_assembly(layout: dict, count: int) -> bool:
+    if not isinstance(layout, dict):
+        return False
+    boxes, fits, tol = (layout.get(key) for key in ("bounds", "fits", "tolerance"))
+    if not (isinstance(boxes, dict) and len(boxes) == count and all(map(_valid_bounds, boxes.values()))
+            and isinstance(fits, list) and fits and is_finite_number(tol) and tol > 0):
+        return False
+    seen = set()
+    for fit in fits:
+        if not isinstance(fit, list) or len(fit) != 3:
+            return False
+        a, b, gap = fit
+        if not (all(isinstance(k, str) and k in boxes for k in (a, b)) and a != b
+                and is_finite_number(gap) and gap >= 0):
+            return False
+        seen.add(frozenset((a, b)))
+    return len(seen) == len(fits)
+
+
+def placed_indices(boxes: list, layout: dict) -> dict[str, int] | None:
+    """Match each required world-space box once, independent of export order and names."""
+    if len(boxes) != len(layout["bounds"]) or not all(map(_valid_bounds, boxes)):
+        return None
+    indices = {}
+    for role, target in layout["bounds"].items():
+        matches = [
+            i for i, box in enumerate(boxes)
+            if all(abs(x - y) <= layout["tolerance"] for p, q in zip(box, target) for x, y in zip(p, q))
+        ]
+        if len(matches) != 1:
+            return None
+        indices[role] = matches[0]
+    return indices if len(set(indices.values())) == len(boxes) else None
+
+
+def inspect_lint(client: McpClient, bodies: list | None, layout: dict | None, *, step: bool) -> dict:
+    """Measure frozen fits. Only a disposable STEP import may receive declarations."""
+    err, lint, _ = client.call_tool("observe.lint", {"include_contacts": True} if layout and not step else {})
+    clean = None if err else lint.get("clean")
+    result = {"lint_clean": clean if type(clean) is bool else None}
+    if not layout:
+        return result
+    result.update(fits=None, placements=None)
+    if bodies is None:
+        return result
+    indices = placed_indices([b.get("bounds") for b in bodies], layout)
+    ids = [b.get("id") for b in bodies]
+    result["placements"] = indices is not None
+    if step and not err:
+        result["raw_lint"] = lint
+    if (not indices or not all(isinstance(i, str) and i for i in ids)
+            or len(set(ids)) != len(ids) or result["lint_clean"] is None):
+        return result
+    pairs = [(ids[indices[a]], ids[indices[b]], d) for a, b, d in layout["fits"]]
+    tol = layout["tolerance"]
+    if step:
+        # The only findings a lost declaration can explain are near gaps
+        # on the specified pairs. Preserve all other failures.
+        findings = lint.get("findings") or []
+        declared = {frozenset((a, b)) for a, b, _ in pairs}
+        if not clean and (not findings or any(
+            f.get("code") != "near_gap" or frozenset(f.get("bodies", [])) not in declared
+            for f in findings
+        )):
+            return result
+        result["lint_clean"] = None
+        for a, b, gap in pairs:
+            err, _, _ = client.call_tool("doc.fit", {"a": a, "b": b, "declared": gap, "tolerance": tol})
+            if err:
+                return result
+        err, facts, _ = client.call_tool("observe.facts", {})
+        if err or facts.get("bodies") != bodies:
+            return result
+        err, lint, _ = client.call_tool("observe.lint", {"include_contacts": True})
+        if err:
+            return result
+        result["lint_clean"] = lint.get("clean")
+    measured = []
+    for a, b, target in pairs:
+        hits = [c for c in lint.get("contacts", []) if {c.get("a"), c.get("b")} == {a, b}]
+        if len(hits) != 1 or hits[0].get("gap_is_lower_bound") or not is_finite_number(hits[0].get("gap")):
+            return result
+        contact = hits[0]
+        if contact.get("state") not in ("CONTACT", "NEAR_GAP", "DISJOINT", "INTERSECTING"):
+            return result
+        measured.append(contact)
+        if contact["state"] == "INTERSECTING" or abs(contact["gap"] - target) > tol:
+            result.update(fits=False, failed_contact=contact)
+            return result
+    result.update(fits=True, contacts=measured)
+    return result
+
+
 def _geometry_checks(
     client: McpClient, oracle: dict[str, Any], *, step: bool = False,
 ) -> tuple[dict[str, bool | None], dict[str, Any]]:
     """Apply the frozen task limits in every session. None records an unavailable observation."""
     rep_err, report, _ = client.call_tool("observe.report", {})
-    lint_err, lint, _ = client.call_tool("observe.lint", {})
     facts_err, facts, _ = client.call_tool("observe.facts", {})
     vol = report.get("volume") if not rep_err else None
     count = report.get("bodies") if not rep_err else None
-    clean = lint.get("clean") if not lint_err and isinstance(lint.get("clean"), bool) else None
-    observed = {"volume": vol, "bodies": count, "lint_clean": clean}
+    bodies = facts.get("bodies") if not facts_err else None
+    available = isinstance(bodies, list) and all(isinstance(b, dict) for b in bodies)
+    layout = oracle.get("assembly")
+    lint = inspect_lint(client, bodies if available else None, layout, step=step)
+    observed = {"volume": vol, "bodies": count, **lint}
     checks: dict[str, bool | None] = {}
     preserve = "preserve_volume" in oracle
     target = oracle["preserve_volume" if preserve else "expected_volume"]
@@ -411,10 +513,11 @@ def _geometry_checks(
             count == oracle["expected_bodies"] if type(count) is int else None
         )
     if oracle.get("require_lint_clean"):
-        checks["lint_clean"] = clean
+        checks["lint_clean"] = lint["lint_clean"]
+    if layout:
+        checks["placements"] = lint["placements"]
+        checks["fits"] = lint["fits"]
 
-    bodies = facts.get("bodies") if not facts_err else None
-    available = isinstance(bodies, list) and all(isinstance(b, dict) for b in bodies)
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
     extents = (oracle.get("expected_step_extents") if step else None) or oracle.get("expected_extents")
     if extents:

@@ -82,6 +82,73 @@ class AgentBenchManifestTests(unittest.TestCase):
                 self.assertTrue(any("expected_walls" in e for e in scorer.validate_manifest(manifest)))
 
 
+class AgentBenchFitTests(unittest.TestCase):
+    layout = {
+        "tolerance": 0.001,
+        "bounds": {"box": [[0, 0, 0], [10, 10, 10]], "lid": [[0, 0, 10.1], [10, 10, 11]]},
+        "fits": [["box", "lid", 0.1]],
+    }
+    bodies = [{"id": "f7", "bounds": layout["bounds"]["lid"]}, {"id": "f3", "bounds": layout["bounds"]["box"]}]
+    gap = {"a": "f7", "b": "f3", "gap": 0.1, "state": "NEAR_GAP"}
+
+    def read(self, contacts, *, step=True, clean=True, bodies=None, fail_fit=False, other_warning=False):
+        client = mock.Mock()
+        def observe(tool, args):
+            if tool == "doc.fit":
+                self.assertEqual(args, {"a": "f3", "b": "f7", "declared": 0.1, "tolerance": 0.001})
+                return fail_fit, {}, None
+            if tool == "observe.facts":
+                return False, {"bodies": self.bodies}, None
+            self.assertEqual(tool, "observe.lint")
+            if not args.get("include_contacts"):
+                finding = {"code": "near_gap", "bodies": ["f3", "f8" if other_warning else "f7"]}
+                return False, {"clean": False, "findings": [finding]}, None
+            return False, {"clean": clean, "contacts": contacts}, None
+        client.call_tool.side_effect = observe
+        result = scorer.inspect_lint(client, self.bodies if bodies is None else bodies, self.layout, step=step)
+        if not step:
+            self.assertEqual([c.args[0] for c in client.call_tool.call_args_list], ["observe.lint"])
+        return result
+
+    def test_frozen_fits_require_actual_clearance_in_each_session(self):
+        for step in (False, True):
+            good = self.read([self.gap], step=step)
+            self.assertIs(good["fits"], True)
+            self.assertIs(good["lint_clean"], True)
+            if step:
+                self.assertIs(good["raw_lint"]["clean"], False)
+            for contacts in ([], [self.gap] * 2, [dict(self.gap, gap_is_lower_bound=True)],
+                             [dict(self.gap, gap=float("nan"))], [dict(self.gap, a="f8")],
+                             [dict(self.gap, state="UNVERIFIED")], [{"a": "f3", "b": "f7", "gap": 0.1}]):
+                self.assertIsNone(self.read(contacts, step=step)["fits"])
+            for change in ({"gap": 0.102}, {"gap": 0.098}, {"state": "INTERSECTING"}):
+                self.assertIs(self.read([dict(self.gap, **change)], step=step)["fits"], False)
+            self.assertIs(self.read([self.gap], step=step, clean=False)["lint_clean"], False)
+        self.assertIsNone(self.read([self.gap], fail_fit=True)["fits"])
+        self.assertIs(self.read([self.gap], other_warning=True)["lint_clean"], False)
+
+    def test_unmatched_or_ambiguous_placements_cannot_supply_a_fit(self):
+        shifted = copy.deepcopy(self.bodies)
+        shifted[0]["bounds"][0][2] += 0.01
+        for invalid in (shifted, self.bodies[:1], self.bodies[:1] * 2,
+                        [dict(b, id="f7") for b in self.bodies]):
+            self.assertIsNot(self.read([self.gap], bodies=invalid)["fits"], True)
+
+    def test_native_placements_need_facts(self):
+        client = mock.Mock()
+        client.call_tool.return_value = False, {"clean": True}, None
+        result = scorer.inspect_lint(client, None, self.layout, step=False)
+        self.assertIsNone(result["placements"])
+        self.assertIsNone(result["fits"])
+
+    def test_each_frozen_fit_names_distinct_placed_bodies(self):
+        manifest = scorer.load_manifest()
+        affected = [t["oracle"]["assembly"] for t in manifest["tasks"] if "assembly" in t["oracle"]]
+        self.assertEqual([len(a["fits"]) for a in affected], [19, 19])
+        affected[0]["fits"][0][0] = "missing"
+        self.assertTrue(any("assembly" in e for e in scorer.validate_manifest(manifest)))
+
+
 class AgentBenchGeometryChecksTests(unittest.TestCase):
     def test_wrong_aspect_plate_and_off_center_bore_fail_facts_checks(self) -> None:
         # Correct 20x10x4 plate with centered Ø6 bore.
@@ -192,7 +259,7 @@ class ProductReadbackTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(compare.scorer, "McpClient") as client,
             mock.patch.object(compare.subprocess, "run", side_effect=run),
-            mock.patch.object(compare, "measure_step_cadio", lambda _, path: reader(cadio)(path)),
+            mock.patch.object(compare, "measure_step_cadio", lambda _, path, layout: reader(cadio)(path)),
             mock.patch.object(compare, "measure_step_solidcraft", reader(solidcraft)),
             mock.patch.object(compare, "measure_step_occt", return_value=occt),
         ):
@@ -215,6 +282,24 @@ class ProductReadbackTests(unittest.TestCase):
                   "volume_tolerance": 0.05, "expected_bodies": 1, "require_lint_clean": True}
         task = {"expect_refusal": True, "oracle": oracle}
         return self.verify(product, cadio, solidcraft, task=task, refusal=refusal, **kwargs)
+
+    def test_assembly_verdict_requires_both_placed_readers_and_measured_gaps(self):
+        layout = AgentBenchFitTests.layout
+        task = {"oracle": dict(self.oracle, expected_bodies=2, assembly=layout)}
+        boxes = list(layout["bounds"].values())
+        good = dict(self.good, bounds=boxes, bodies=2, fits=True)
+        self.assertTrue(self.verify("solidcraft", good, dict(good, bounds=boxes[::-1]), task=task)["passed"])
+        missing = self.verify("solidcraft", dict(good, fits=None), good, task=task)
+        self.assertFalse(missing["passed"])
+        self.assertTrue(missing["details"]["missing_evidence"])
+        wrong = dict(good, bounds=[boxes[0]] * 2)
+        conflict = self.verify("solidcraft", good, wrong, task=task)
+        self.assertFalse(conflict["passed"])
+        self.assertTrue(conflict["details"]["reader_conflict"])
+        drift = self.verify("solidcraft", good, good, reopened=wrong, task=task)
+        self.assertTrue(drift["independent_readback"])
+        self.assertFalse(drift["reopen_survival"])
+        self.assertTrue(drift["details"]["wrong_delivery"])
 
     def test_refusal_needs_a_typed_reason_and_evidence_of_preservation(self):
         for product in ("cadio", "solidcraft"):
