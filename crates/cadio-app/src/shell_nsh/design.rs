@@ -10,9 +10,7 @@ use crate::{
     },
     source::active_design_file,
 };
-use nsh_core::{
-    AlertDialogRequest, DialogButton, DialogButtonStyle, file_dialog::OpenDialog, prelude::*,
-};
+use nsh_core::{AlertDialogRequest, DialogButton, DialogButtonStyle, prelude::*};
 use serde_json::{Value, json};
 
 #[derive(Clone, PartialEq)]
@@ -101,25 +99,22 @@ pub(super) fn open(w: Window) -> View {
                 }
                 let tab = w.read(Workbench::active_tab_id);
                 spawn(async move {
-                    let paths = match super::native_panel::open_paths(
-                        OpenDialog::folders().title("Open a Cadio design project"),
+                    let path = match super::native_panel::open_folder(
+                        file_dialog().title("Open a Cadio design project"),
                     )
                     .await
                     {
-                        Ok(Some(files)) => files,
+                        Ok(Some(folder)) => folder,
                         Ok(None) => return,
                         Err(e) => {
                             w.workbench_event(|_| Err(crate::session::CommandError::Refused(e)));
                             return;
                         }
                     };
-                    let Some(path) = paths.first() else {
-                        return;
-                    };
                     if tab != w.read(Workbench::active_tab_id) {
                         return;
                     }
-                    let (name, builder) = match inspect_builder(path) {
+                    let (name, builder) = match inspect_builder(&path) {
                         Ok(info) => info,
                         Err(e) => {
                             w.workbench_event(|_| {
@@ -128,7 +123,7 @@ pub(super) fn open(w: Window) -> View {
                             return;
                         }
                     };
-                    if !w.read(|s| s.session().is_design_builder_trusted(path, &builder)) {
+                    if !w.read(|s| s.session().is_design_builder_trusted(&path, &builder)) {
                         let answer = match super::native_panel::alert_dialog(AlertDialogRequest {
                             id: 0,
                             title: Some(format!("Trust the builder for {name}?")),
@@ -163,7 +158,7 @@ pub(super) fn open(w: Window) -> View {
                         }
                     }
                     if tab == w.read(Workbench::active_tab_id) {
-                        w.workbench_event(|s| s.open_design_directory(path, &builder));
+                        w.workbench_event(|s| s.open_design_directory(&path, &builder));
                     }
                 });
                 Ok(())

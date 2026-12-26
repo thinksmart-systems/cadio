@@ -20,17 +20,17 @@ nsh-workbench = ["dep:async-channel", "dep:ely-nsh-base", "dep:nsh-base", "dep:n
 
 [dependencies]
 async-channel = { version = "2", optional = true }
-ely-nsh-base = { version = "0.3.4", default-features = false, optional = true }
-nsh-base = { version = "=0.10.1", default-features = false, features = ["editor"], optional = true }
-nsh-core = { version = "=0.10.1", features = ["shader", "svg"], optional = true }
-nsh-gpu = { version = "=0.10.1", optional = true }
-nsh-ui-sdk = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.18.0", default-features = false, optional = true }
+ely-nsh-base = { version = "0.4.0", default-features = false, optional = true }
+nsh-base = { version = "=0.11.0", default-features = false, features = ["editor"], optional = true }
+nsh-core = { version = "=0.11.0", features = ["shader", "svg"], optional = true }
+nsh-gpu = { version = "=0.11.0", optional = true }
+nsh-ui-sdk = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.19.0", default-features = false, optional = true }
 cadio-model.workspace = true
 cadio-kernel.workspace = true
 cadio-viewer.workspace = true
 cadio-exchange.workspace = true
 cadio-design.workspace = true
-nsh-ui-agent = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.18.0", features = ["mcp"] }
+nsh-ui-agent = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.19.0", features = ["mcp"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
@@ -44,18 +44,18 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(unix)'.dependencies]
 alan-app-sdk = { git = "https://github.com/thinksmart-systems/alan", rev = "49327adec9757009b652f38cc822b03fed44ba18" }
-nsh-agent-mcp = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.18.0" }
+nsh-agent-mcp = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", tag = "v0.19.0" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "=0.10.1", default-features = false, features = ["shader", "svg"], optional = true }
+nsh-platform-macos = { version = "=0.11.0", default-features = false, features = ["shader", "svg"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "=0.10.1", default-features = false, features = ["shader", "svg"], optional = true }
+nsh-platform-linux = { version = "=0.11.0", default-features = false, features = ["shader", "svg"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 getrandom = "0.4"
-nsh-platform-windows = { version = "=0.10.1", default-features = false, features = ["shader", "svg"], optional = true }
+nsh-platform-windows = { version = "=0.11.0", default-features = false, features = ["shader", "svg"], optional = true }
 
 [dev-dependencies]
 resvg = { version = "0.48.1", default-features = false }

@@ -35,7 +35,7 @@ impl Viewport {
             && self.height > 0.0
             && self.width.is_finite()
             && self.height.is_finite();
-        usable.then(|| self.width / self.height)
+        usable.then_some(self.width / self.height)
     }
 }
 

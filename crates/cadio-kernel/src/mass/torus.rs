@@ -72,7 +72,7 @@ fn torus_is_box_patch(body: &Body, face: &Face, domain: cadio_model::Domain) -> 
     // A full turn along one axis, bounded by two circles along the other.
     let full_u = (domain.u1 - domain.u0 - std::f64::consts::TAU).abs() <= 1e-9;
     let full_v = (domain.v1 - domain.v0 - std::f64::consts::TAU).abs() <= 1e-9;
-    if (full_u || full_v)
+    (full_u || full_v)
         && face.loops.len() == 2
         && face.loops.iter().all(|loop_| {
             loop_.coedges.len() == 1
@@ -94,10 +94,6 @@ fn torus_is_box_patch(body: &Body, face: &Face, domain: cadio_model::Domain) -> 
                         }),
                 }
         })
-    {
-        return true;
-    }
-    false
 }
 
 /// Exact closed-form area and divergence volume term over `[u0, u1] × [v0, v1]` on a torus.

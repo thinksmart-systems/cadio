@@ -7,8 +7,7 @@
 use nsh_core::{
     AlertDialogRequest,
     element::{DialogAnswer, dialog},
-    file_dialog::{OpenDialog, SaveDialog},
-    prelude::{pick_paths, pick_save_path},
+    prelude::FileDialog,
 };
 use std::path::PathBuf;
 
@@ -30,19 +29,37 @@ pub(super) fn guard_save_panel() -> Result<(), String> {
     nsh_ui_sdk::suppress_during_agent_action(SAVE_PANEL_SURFACE, || ())
 }
 
-/// Guarded wrapper around `nsh_core::prelude::pick_paths`.
+/// Guarded wrapper around `FileDialog::open_file`.
 ///
-/// Checks `is_agent_action_in_progress()` before invoking `pick_paths` so direct
+/// Checks `is_agent_action_in_progress()` before invoking `open_file` so direct
 /// async callers under `with_agent_action_guard` never open a native panel.
-pub(super) async fn open_paths(request: OpenDialog) -> Result<Option<Vec<PathBuf>>, String> {
+pub(super) async fn open_file(request: FileDialog) -> Result<Option<PathBuf>, String> {
     guard_open_panel()?;
-    pick_paths(request).await
+    request.open_file().await
 }
 
-/// Guarded wrapper around `nsh_core::prelude::pick_save_path`.
-pub(super) async fn save_path(request: SaveDialog) -> Result<Option<PathBuf>, String> {
+/// Guarded wrapper around `FileDialog::open_files`.
+///
+/// Checks `is_agent_action_in_progress()` before invoking `open_files` so direct
+/// async callers under `with_agent_action_guard` never open a native panel.
+pub(super) async fn open_files(request: FileDialog) -> Result<Vec<PathBuf>, String> {
+    guard_open_panel()?;
+    request.open_files().await
+}
+
+/// Guarded wrapper around `FileDialog::open_folder`.
+///
+/// Checks `is_agent_action_in_progress()` before invoking `open_folder` so direct
+/// async callers under `with_agent_action_guard` never open a native panel.
+pub(super) async fn open_folder(request: FileDialog) -> Result<Option<PathBuf>, String> {
+    guard_open_panel()?;
+    request.open_folder().await
+}
+
+/// Guarded wrapper around `FileDialog::save_file`.
+pub(super) async fn save_file(request: FileDialog) -> Result<Option<PathBuf>, String> {
     guard_save_panel()?;
-    pick_save_path(request).await
+    request.save_file().await
 }
 
 /// Guarded wrapper around `nsh_core::element::dialog`.
@@ -91,13 +108,32 @@ mod tests {
 
     #[test]
     fn async_and_alert_panel_helpers_suppress_during_agent_action() {
-        nsh_ui_sdk::with_agent_action_guard(|| {
-            let open_err = pollster::block_on(open_paths(OpenDialog::files()))
-                .expect_err("open_paths must refuse during agent action");
-            assert!(open_err.contains(OPEN_PANEL_SURFACE), "{open_err}");
+        use nsh_core::prelude::file_dialog;
 
-            let save_err = pollster::block_on(save_path(SaveDialog::new()))
-                .expect_err("save_path must refuse during agent action");
+        nsh_ui_sdk::with_agent_action_guard(|| {
+            let open_file_err = pollster::block_on(open_file(file_dialog()))
+                .expect_err("open_file must refuse during agent action");
+            assert!(
+                open_file_err.contains(OPEN_PANEL_SURFACE),
+                "{open_file_err}"
+            );
+
+            let open_files_err = pollster::block_on(open_files(file_dialog()))
+                .expect_err("open_files must refuse during agent action");
+            assert!(
+                open_files_err.contains(OPEN_PANEL_SURFACE),
+                "{open_files_err}"
+            );
+
+            let open_folder_err = pollster::block_on(open_folder(file_dialog()))
+                .expect_err("open_folder must refuse during agent action");
+            assert!(
+                open_folder_err.contains(OPEN_PANEL_SURFACE),
+                "{open_folder_err}"
+            );
+
+            let save_err = pollster::block_on(save_file(file_dialog()))
+                .expect_err("save_file must refuse during agent action");
             assert!(save_err.contains(SAVE_PANEL_SURFACE), "{save_err}");
 
             let alert_err = match alert_dialog(AlertDialogRequest {

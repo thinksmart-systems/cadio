@@ -1,5 +1,5 @@
 //! Swiss / Orthographic Industrial top-bar `Share` visual showcase popover
-//! built with `ely-nsh-base 0.3.4` (`button`, `progress_bar`, `badge`, `tokens`).
+//! built with `ely-nsh-base 0.4.0` (`button`, `progress_bar`, `badge`, `tokens`).
 //!
 //! Strictly separated from CAD/fabrication `Export` (STEP, 3MF, STL, DXF), this
 //! popover dispatches offscreen renders via [`spawn_share_job`] against an immutable
@@ -21,10 +21,7 @@ use std::sync::{
 
 static NEXT_SHARE_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
-use nsh_core::{
-    file_dialog::{FileFilter, SaveDialog},
-    prelude::*,
-};
+use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, PopoverPartsConfig, use_button_parts, use_popover_parts};
 
 use super::controls::{Window, named, pane};
@@ -772,11 +769,11 @@ fn save_artifact_via_dialog(
     } else {
         "PNG Image"
     };
-    let request = SaveDialog::new()
+    let request = file_dialog()
         .file_name(artifact.suggested_filename.clone())
         .filter(FileFilter::new(filter_name, [ext]));
     spawn(async move {
-        match super::native_panel::save_path(request).await {
+        match super::native_panel::save_file(request).await {
             Ok(Some(path)) => match std::fs::write(&path, &artifact.bytes) {
                 Ok(()) => {
                     w.workbench_event(|s| {

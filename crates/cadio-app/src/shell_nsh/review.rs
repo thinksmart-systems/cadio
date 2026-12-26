@@ -83,16 +83,13 @@ fn choose(w: Window, id: &'static str, title: &'static str, error: Signal<String
             }
             let started = w.read(|s| s.active_tab_id());
             spawn(async move {
-                use nsh_core::file_dialog::{FileFilter, OpenDialog};
-                let dialog = OpenDialog::files()
+                let dialog = file_dialog()
                     .title(title)
                     .button_label(title)
                     .filter(FileFilter::new("Cadio documents", ["cadio"]));
-                match super::native_panel::open_paths(dialog).await {
-                    Ok(Some(files)) if started == w.read(|s| s.active_tab_id()) => {
-                        if let Some(path) = files.first() {
-                            error.set(w.run(id, json!({"path":path})).err().unwrap_or_default());
-                        }
+                match super::native_panel::open_file(dialog).await {
+                    Ok(Some(path)) if started == w.read(|s| s.active_tab_id()) => {
+                        error.set(w.run(id, json!({"path": path})).err().unwrap_or_default());
                     }
                     Ok(_) => {}
                     Err(why) => error.set(why),
