@@ -349,24 +349,17 @@ pub fn import_dxf_drawing_str(
             }
             "LEADER" | "MLEADER" => {
                 let callout = parse_dxf_leader(&layer, fields, to_mm);
-                let visible = content
-                    .layers
-                    .get(&layer)
-                    .map(|l| l.visible && !l.frozen)
-                    .unwrap_or(true);
-                if visible && callout.vertices_mm.len() >= 2 {
-                    let note_text = callout.text.clone().unwrap_or_else(|| "LEADER".to_owned());
-                    annotations.push(DrawingAnnotation::new(AnnotationGeometry::LeaderNote {
-                        anchor_mm: callout.vertices_mm[0],
-                        knee_mm: *callout
-                            .vertices_mm
-                            .last()
-                            .unwrap_or(&callout.vertices_mm[0]),
-                        text: note_text,
-                    }));
+                if callout.vertices_mm.len() >= 2 {
+                    content.callouts.push(callout);
+                    report.record_preserved(etype);
+                } else {
+                    report.record_unmapped(
+                        etype,
+                        &layer,
+                        format!("line {start_line}"),
+                        format!("DXF {etype} has fewer than 2 vertices"),
+                    );
                 }
-                content.callouts.push(callout);
-                report.record_preserved(etype);
             }
             "INSERT" => {
                 let block_name = field_str(fields, 2).unwrap_or("<unnamed>").to_owned();

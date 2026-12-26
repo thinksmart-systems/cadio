@@ -1108,3 +1108,106 @@ fn dxf_diameter_uses_midpoint_center_and_exports_explicit_text_overrides() {
         "exported DXF must carry all explicit DXF dimension text overrides in ASCII DXF syntax: {dxf_text}"
     );
 }
+
+#[test]
+fn dxf_leader_renders_single_callout_without_duplicate_lines_or_fabricated_label() {
+    let tmp = TempDirGuard::new("dxf_leader_single");
+    let mut session = Session::new();
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+
+    let dxf = concat!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+        "0\nSECTION\n2\nENTITIES\n",
+        // 1. Untexted 2-vertex LEADER: (10,10) -> (30,25) => exactly 1 line, zero text.
+        "0\nLEADER\n8\nCALLOUTS\n10\n10.0\n20\n10.0\n10\n30.0\n20\n25.0\n",
+        // 2. Texted 3-vertex MLEADER: (40,10) -> (50,20) -> (65,20) => exactly 2 lines, 1 label.
+        "0\nMLEADER\n8\nCALLOUTS\n10\n40.0\n20\n10.0\n10\n50.0\n20\n20.0\n10\n65.0\n20\n20.0\n304\nBREAK EDGE\n",
+        // 3. Degenerate 1-vertex LEADER => reported unmapped, not preserved.
+        "0\nLEADER\n8\nCALLOUTS\n10\n5.0\n20\n5.0\n",
+        "0\nENDSEC\n0\nEOF\n",
+    );
+    let dxf_path = tmp.path("leaders.dxf");
+    std::fs::write(&dxf_path, dxf).unwrap();
+
+    let import_out = registry
+        .call(
+            "doc.import_drawing",
+            json!({ "path": dxf_path.display().to_string(), "sheet_name": "leader_sheet" }),
+            &mut session,
+            &ui,
+        )
+        .expect("import DXF leaders");
+    assert_eq!(import_out.result["report"]["preserved_counts"]["LEADER"], 1);
+    assert_eq!(
+        import_out.result["report"]["preserved_counts"]["MLEADER"],
+        1
+    );
+    let unmapped = import_out.result["report"]["unmapped_entities"]
+        .as_array()
+        .expect("unmapped_entities");
+    assert_eq!(unmapped.len(), 1);
+    assert_eq!(unmapped[0]["entity_type"], "LEADER");
+
+    let svg_out = tmp.path("leader_sheet.svg");
+    let dxf_out = tmp.path("leader_sheet.dxf");
+    for out_path in [&svg_out, &dxf_out] {
+        registry
+            .call(
+                "doc.export_drawing_sheet",
+                json!({ "sheet": "leader_sheet", "path": out_path.display().to_string() }),
+                &mut session,
+                &ui,
+            )
+            .expect("export leader_sheet");
+    }
+
+    let svg_text = std::fs::read_to_string(&svg_out).unwrap();
+    assert!(
+        !svg_text.contains(">LEADER<"),
+        "untexted DXF LEADER must not emit fabricated 'LEADER' text in SVG: {svg_text}"
+    );
+    assert_eq!(
+        svg_text.matches("BREAK EDGE").count(),
+        1,
+        "texted MLEADER must render its label exactly once in SVG: {svg_text}"
+    );
+    // Count <line> inside the callout group: 1 segment (2-vertex) + 2 segments (3-vertex) = 3 lines.
+    let callout_group = svg_text
+        .split("<g id=\"callout\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</g>").next())
+        .expect("callout group in SVG");
+    assert_eq!(
+        callout_group.matches("<line ").count(),
+        3,
+        "expected exactly 3 leader line segments (1 + 2), got: {callout_group}"
+    );
+
+    let dxf_text = std::fs::read_to_string(&dxf_out).unwrap();
+    assert!(
+        !dxf_text.contains("\nLEADER\n"),
+        "untexted DXF LEADER must not emit fabricated 'LEADER' text in DXF: {dxf_text}"
+    );
+    assert_eq!(
+        dxf_text.matches("BREAK EDGE").count(),
+        1,
+        "texted MLEADER must emit its text once in DXF: {dxf_text}"
+    );
+    let parsed_dxf = cadio_exchange::read_dxf_str(&dxf_text).expect("parse exported leader DXF");
+    let callout_lines = parsed_dxf
+        .entities
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                cadio_exchange::DxfEntity::Line { layer, .. }
+                    if layer == cadio_exchange::LAYER_CALLOUT
+            )
+        })
+        .count();
+    assert_eq!(
+        callout_lines, 3,
+        "expected exactly 3 CALLOUT LINE entities in exported DXF, got {callout_lines}"
+    );
+}

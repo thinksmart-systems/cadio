@@ -709,14 +709,14 @@ fn decode_anchor_tag(
             face_id = Some(idx);
         } else if let Some(rest) = tag.strip_prefix("product:") {
             body_id = rest.trim().to_owned();
-            anchor_id = Some("top".to_owned());
+            anchor_id = Some("unassociated".to_owned());
         } else if !tag.trim().is_empty() {
             anchor_id = Some(tag.trim().to_owned());
         }
     }
 
     if face_id.is_none() && anchor_id.is_none() && selector.is_none() {
-        anchor_id = Some("face:0".to_owned());
+        anchor_id = Some("unassociated".to_owned());
     }
 
     (
@@ -1243,7 +1243,7 @@ fn extract_imported_pmi(
             if let Some((sa_name, _sa_desc, _)) = part.shape_aspects.get(&parsed.aspect_ref) {
                 decode_anchor_tag(sa_name, &fallback_body, body, coord_scale)
             } else {
-                (PmiAnchor::named(&fallback_body, "face:0"), false)
+                (PmiAnchor::named(&fallback_body, "unassociated"), false)
             };
 
         let mut standard = parse_standard_from_desc(&parsed.description).unwrap_or_default();

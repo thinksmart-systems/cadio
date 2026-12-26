@@ -797,3 +797,88 @@ fn step_ap242_scales_coord_selector_thresholds_across_inch_and_millimetre_units(
         in_val.violations
     );
 }
+
+#[test]
+fn step_ap242_unassociated_external_pmi_stays_dangling_not_bound_to_face_zero() {
+    let body = build_holed_plate();
+    let bot = find_face_by_normal(&body, Vector3::new(0.0, 0.0, -1.0));
+    let top = find_face_by_normal(&body, Vector3::new(0.0, 0.0, 1.0));
+    let pmi = PmiModel {
+        datums: vec![DatumFeature {
+            id: "d_ext".to_owned(),
+            label: 'A',
+            anchor: PmiAnchor::face("plate", bot),
+            datum_kind: DatumGeometryKind::Plane,
+        }],
+        frames: vec![SemanticFeatureControlFrame {
+            id: "f_flat".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Flatness,
+            diameter_zone: false,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: Vec::new(),
+            target: PmiAnchor::face("plate", top),
+        }],
+    };
+    let raw_step = step_text_with_semantic_pmi(&body, Unit::Millimetre, Unit::Millimetre, &pmi)
+        .expect("export base AP242 STEP");
+
+    // Simulate an external STEP AP242 file whose DATUM_FEATURE/DATUM descriptions and
+    // SHAPE_ASPECT name carry no Cadio face association (empty strings instead of `body=...`).
+    let unassociated_step: String = raw_step
+        .lines()
+        .map(|line| {
+            if let Some(eq) = line.find("=DATUM_FEATURE(") {
+                let prefix = &line[..eq];
+                let tail = line.rsplit_once(",#").map(|(_, t)| t).unwrap_or("");
+                format!("{prefix}=DATUM_FEATURE('d_ext','',#{tail}")
+            } else if let Some(eq) = line.find("=DATUM(") {
+                let prefix = &line[..eq];
+                let tail = line.rsplit_once(",#").map(|(_, t)| t).unwrap_or("");
+                format!("{prefix}=DATUM('d_ext','',#{tail}")
+            } else if let Some(eq) = line.find("=SHAPE_ASPECT(") {
+                let prefix = &line[..eq];
+                let tail = line.rsplit_once(",#").map(|(_, t)| t).unwrap_or("");
+                format!("{prefix}=SHAPE_ASPECT('','',#{tail}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let (body_back, _rep, pmi_back) =
+        parse_step_with_semantic_pmi(&unassociated_step).expect("parse unassociated AP242 STEP");
+    assert_eq!(pmi_back.datums.len(), 1);
+    assert_eq!(pmi_back.frames.len(), 1);
+    assert_eq!(pmi_back.datums[0].anchor.face_id, None);
+    assert_eq!(
+        pmi_back.datums[0].anchor.anchor_id.as_deref(),
+        Some("unassociated")
+    );
+    assert_eq!(pmi_back.frames[0].target.face_id, None);
+    assert_eq!(
+        pmi_back.frames[0].target.anchor_id.as_deref(),
+        Some("unassociated")
+    );
+
+    let report = validate_pmi(
+        &[(&pmi_back.frames[0].target.body_id, &body_back)],
+        &pmi_back.datums,
+        &pmi_back.frames,
+    );
+    assert!(
+        !report.valid,
+        "unassociated external STEP PMI must not silently bind to face:0 and validate"
+    );
+    assert_eq!(report.frames[0].status, PmiFrameStatus::Invalid);
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::DanglingAnchor),
+        "expected DanglingAnchor violation for unassociated STEP PMI, got {:?}",
+        report.violations
+    );
+}

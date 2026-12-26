@@ -180,16 +180,18 @@ pub fn dxf_resolved_sheet_text(sheet: &ResolvedSheet) -> Result<String, DxfSheet
                 LAYER_CALLOUT,
                 scale,
             ));
-            entities.push(sheet_text(
-                [
-                    callout.label_anchor[0],
-                    callout.label_anchor[1] + text_h * 0.4,
-                ],
-                text_h,
-                &callout.label,
-                LAYER_CALLOUT,
-                scale,
-            ));
+            if !callout.label.trim().is_empty() {
+                entities.push(sheet_text(
+                    [
+                        callout.label_anchor[0],
+                        callout.label_anchor[1] + text_h * 0.4,
+                    ],
+                    text_h,
+                    &callout.label,
+                    LAYER_CALLOUT,
+                    scale,
+                ));
+            }
         }
         entities.push(sheet_text(
             [view.bounds_mm.0[0], view.bounds_mm.0[1] - text_h * 2.2],

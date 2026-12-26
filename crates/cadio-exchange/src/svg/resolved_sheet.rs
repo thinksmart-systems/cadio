@@ -127,13 +127,15 @@ pub fn svg_resolved_sheet_with_welds(
                 fmt_num(label[0]),
                 fmt_num(label[1])
             ));
-            callout.push(format!(
-                "<text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"{}\" font-weight=\"bold\" fill=\"#333333\" stroke=\"none\">{}</text>",
-                fmt_num(label[0] + 1.5),
-                fmt_num(label[1] - 1.0),
-                fmt_num(text_h),
-                escape_xml(&item.label)
-            ));
+            if !item.label.trim().is_empty() {
+                callout.push(format!(
+                    "<text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"{}\" font-weight=\"bold\" fill=\"#333333\" stroke=\"none\">{}</text>",
+                    fmt_num(label[0] + 1.5),
+                    fmt_num(label[1] - 1.0),
+                    fmt_num(text_h),
+                    escape_xml(&item.label)
+                ));
+            }
         }
         let label_at = flip([view.bounds_mm.0[0], view.bounds_mm.0[1] - text_h * 2.0]);
         callout.push(format!(

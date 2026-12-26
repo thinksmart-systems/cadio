@@ -122,14 +122,16 @@ pub fn pdf_resolved_sheet_bytes_with_welds(
                 fmt_pt(label[0]),
                 fmt_pt(label[1])
             );
-            let _ = writeln!(
-                ops.labels,
-                "BT /F2 {} Tf {} {} Td ({}) Tj ET",
-                fmt_pt(text_h),
-                fmt_pt(label[0] + text_h * 0.4),
-                fmt_pt(label[1] - text_h * 0.4),
-                encode_pdf_winansi(&item.label)
-            );
+            if !item.label.trim().is_empty() {
+                let _ = writeln!(
+                    ops.labels,
+                    "BT /F2 {} Tf {} {} Td ({}) Tj ET",
+                    fmt_pt(text_h),
+                    fmt_pt(label[0] + text_h * 0.4),
+                    fmt_pt(label[1] - text_h * 0.4),
+                    encode_pdf_winansi(&item.label)
+                );
+            }
         }
         let label_at = map([
             view.bounds_mm.0[0],

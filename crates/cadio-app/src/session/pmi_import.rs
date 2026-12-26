@@ -1099,17 +1099,22 @@ pub(super) fn resolve_imported_drawing_sheet(
             continue;
         }
         if c.vertices_mm.len() >= 2 {
+            for pt in &c.vertices_mm {
+                grow(*pt);
+            }
+            // ResolvedCallout draws every curve in `boundary` plus one final segment from
+            // `attach` to `label_anchor`; put leading segments `0..len-2` in `boundary` and the
+            // final segment `(len-2 -> len-1)` in `(attach, label_anchor)` so no segment duplicates.
+            let last_idx = c.vertices_mm.len() - 1;
             let mut boundary = Vec::new();
-            for pair in c.vertices_mm.windows(2) {
-                grow(pair[0]);
-                grow(pair[1]);
+            for pair in c.vertices_mm[..last_idx].windows(2) {
                 boundary.push(ProjectedCurve2D::Line {
                     start: pair[0],
                     end: pair[1],
                 });
             }
-            let attach = c.vertices_mm[0];
-            let label_anchor = c.vertices_mm[c.vertices_mm.len() - 1];
+            let attach = c.vertices_mm[last_idx - 1];
+            let label_anchor = c.vertices_mm[last_idx];
             callouts.push(ResolvedCallout {
                 boundary,
                 attach,
