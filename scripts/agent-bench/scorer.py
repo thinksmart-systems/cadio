@@ -387,13 +387,17 @@ def verify_live_session(
 
     if expect_refusal:
         allowed_kinds = set(oracle.get("expected_refusal_kinds") or [])
-        expected_tools = {
-            a["tool"] for a in (task.get("reference_actions") or []) if isinstance(a.get("tool"), str)
-        }
+        # The harness has already established the starting state. Only the
+        # frozen request can prove this refusal, including its target and revision.
         refused_properly = any(
             r.get("kind") in allowed_kinds
-            and (not expected_tools or r.get("tool") in expected_tools)
+            and r.get("tool") == action["tool"]
+            and r.get("args") == action["args"]
+            # Python considers False equal to revision 0, unlike JSON.
+            and all(isinstance(r["args"][key], bool) == isinstance(value, bool)
+                    for key, value in action["args"].items())
             for r in refusals_seen
+            for action in task.get("reference_actions") or []
         )
         checks["refused"] = refused_properly
         preserve_vol = float(oracle["preserve_volume"])
