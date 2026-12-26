@@ -143,26 +143,28 @@ pub fn nurbs_to_subd_cage(body: &Body) -> Result<NurbsToSubdReport, KernelError>
             corners[c_idx] = v_idx;
         }
 
-        // Respect Face::sense so outward quad orientation stays consistent.
-        if face.sense == Sense::Reversed {
-            corners.reverse();
-        }
+        // In Cadio B-Rep, coedge loops are already consistently oriented across shared edges
+        // regardless of `face.sense`, so preserve loop order directly.
         quads.push(corners);
 
-        // Evaluate outward face normal at the midpoint of each edge for crease detection.
+        // Evaluate outward face normal at the midpoint of each edge for crease detection,
+        // keying strictly by the coedge's own endpoint vertex pair.
         if let Some(surface) = body.surface(face.surface) {
-            for (c_idx, coedge) in coedges.iter().enumerate() {
+            for coedge in coedges {
                 let Some(edge) = body.edge(coedge.edge) else {
                     continue;
                 };
                 let Some(curve) = body.curve(edge.curve) else {
                     continue;
                 };
+                let (start_vid, end_vid) = coedge_vertices(body, coedge)?;
+                let (Some(&a), Some(&b)) = (vertex_map.get(&start_vid), vertex_map.get(&end_vid))
+                else {
+                    continue;
+                };
                 let mid_pt = curve.point_at(0.5);
                 let normal = eval_face_normal_near(surface, face.sense, face.domain, mid_pt);
                 if let Some(n_hat) = normal {
-                    let a = corners[c_idx];
-                    let b = corners[(c_idx + 1) % 4];
                     let key = SubdCage::canonical_edge(a, b);
                     edge_normals.entry(key).or_default().push(n_hat);
                 }
@@ -186,10 +188,15 @@ pub fn nurbs_to_subd_cage(body: &Body) -> Result<NurbsToSubdReport, KernelError>
     }
 
     // 3. Build initial cage at limit vertices and validate topology upfront.
-    let base_cage = SubdCage::with_creases(limit_vertices.clone(), quads, creases.clone())
+    let mut base_cage = SubdCage::with_creases(limit_vertices.clone(), quads, creases.clone())
         .map_err(|_| KernelError::Degenerate {
             what: "extracted quad network is not a valid manifold Sub-D cage",
         })?;
+    if base_cage.is_closed() && base_cage.signed_volume() < 0.0 {
+        for q in &mut base_cage.quads {
+            q.reverse();
+        }
+    }
     let topo = SubdTopology::build(&base_cage).map_err(|_| KernelError::Degenerate {
         what: "extracted quad network failed topology build",
     })?;
@@ -225,12 +232,16 @@ pub fn nurbs_to_subd_cage(body: &Body) -> Result<NurbsToSubdReport, KernelError>
 }
 
 fn coedge_start_vertex(body: &Body, coedge: &Coedge) -> Result<EntityId, KernelError> {
+    Ok(coedge_vertices(body, coedge)?.0)
+}
+
+fn coedge_vertices(body: &Body, coedge: &Coedge) -> Result<(EntityId, EntityId), KernelError> {
     let edge = body.edge(coedge.edge).ok_or(KernelError::InvalidTopology {
         check: "coedge references missing edge",
     })?;
     Ok(match coedge.sense {
-        Sense::Forward => edge.vertices[0],
-        Sense::Reversed => edge.vertices[1],
+        Sense::Forward => (edge.vertices[0], edge.vertices[1]),
+        Sense::Reversed => (edge.vertices[1], edge.vertices[0]),
     })
 }
 

@@ -10,10 +10,12 @@
 use cadio_kernel::fairing::{
     AchievedContinuity, FairCurveOptions, FairSurfaceOptions, FairingBoundaryConstraint,
     MatchReference, MatchSurfaceRequest, SurfaceBoundarySide, SurfaceContinuityOrder,
-    evaluate_curve_d3, evaluate_surface_d3, fair_curve, fair_surface, match_surface_continuity,
-    measure_surface_continuity,
+    evaluate_curve_d3, evaluate_surface_d3, fair_curve, fair_surface, match_body_faces,
+    match_surface_continuity, measure_body_face_continuity, measure_surface_continuity,
 };
-use cadio_model::{NurbsCurve, NurbsSurface, Point3, SurfaceDef, Vector3};
+use cadio_kernel::shell::sheet_body_from_surfaces;
+use cadio_kernel::validate::validate;
+use cadio_model::{NurbsCurve, NurbsSurface, Point3, SurfaceDef, Tolerance, Vector3};
 
 fn clamped_uniform_knots(n: usize, degree: usize) -> Vec<f64> {
     let mut knots = vec![0.0; degree + 1];
@@ -551,4 +553,246 @@ fn match_surface_refuses_disconnected_and_collapsed_boundaries() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn fair_curve_and_surface_enforce_certified_delta_max_between_sample_stations() {
+    // Regression: sharp cubic Bezier whose true continuous peak occurs away from coarse samples.
+    let curve = NurbsCurve::new(
+        3,
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 10.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(3.0, 0.0, 0.0),
+        ],
+        vec![1.0; 4],
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+    )
+    .expect("cubic bezier");
+    let delta_max = 0.1;
+    let rep = fair_curve(
+        &curve,
+        &FairCurveOptions::new(FairingBoundaryConstraint::C0, delta_max),
+    )
+    .expect("fair sharp cubic bezier");
+    assert!(rep.final_energy < rep.initial_energy);
+    assert!(
+        rep.max_deviation <= delta_max,
+        "certified max_deviation {} exceeded {}",
+        rep.max_deviation,
+        delta_max
+    );
+    let mut dense_max = 0.0_f64;
+    for k in 0..=1000 {
+        let t = k as f64 / 1000.0;
+        dense_max = dense_max.max(curve.point_at(t).distance(rep.curve.point_at(t)));
+    }
+    assert!(
+        dense_max <= delta_max,
+        "dense curve deviation {dense_max} exceeded delta_max {delta_max}"
+    );
+    assert!(
+        dense_max <= rep.max_deviation + 1e-12,
+        "reported bound {} was below dense evaluated deviation {dense_max}",
+        rep.max_deviation
+    );
+
+    // Surface regression: sharp off-center interior spike on a single bicubic patch.
+    let mut ctrl = vec![vec![Point3::default(); 4]; 4];
+    for i in 0..4 {
+        for j in 0..4 {
+            let z = if i == 1 && j == 1 { 10.0 } else { 0.0 };
+            ctrl[i][j] = Point3::new(i as f64, j as f64, z);
+        }
+    }
+    let surf = NurbsSurface::new(
+        3,
+        3,
+        ctrl,
+        vec![vec![1.0; 4]; 4],
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+    )
+    .expect("sharp bicubic patch");
+    let srep = fair_surface(
+        &surf,
+        &FairSurfaceOptions::new(FairingBoundaryConstraint::C0, delta_max),
+    )
+    .expect("fair sharp bicubic patch");
+    assert!(srep.final_energy < srep.initial_energy);
+    assert!(
+        srep.max_deviation <= delta_max,
+        "certified surface max_deviation {} exceeded {}",
+        srep.max_deviation,
+        delta_max
+    );
+    let mut surf_dense_max = 0.0_f64;
+    for iu in 0..=100 {
+        let u = iu as f64 / 100.0;
+        for iv in 0..=100 {
+            let v = iv as f64 / 100.0;
+            let p0 = cadio_kernel::nurbs::evaluate(&surf, u, v).0;
+            let p1 = cadio_kernel::nurbs::evaluate(&srep.surface, u, v).0;
+            surf_dense_max = surf_dense_max.max(p0.distance(p1));
+        }
+    }
+    assert!(
+        surf_dense_max <= delta_max,
+        "dense surface deviation {surf_dense_max} exceeded delta_max {delta_max}"
+    );
+    assert!(
+        surf_dense_max <= srep.max_deviation + 1e-12,
+        "reported surface bound {} was below dense evaluated deviation {surf_dense_max}",
+        srep.max_deviation
+    );
+}
+
+#[test]
+fn match_body_faces_snaps_corner_vertices_within_c0_tol_and_enforces_1e_6_g0_threshold() {
+    let plane = SurfaceDef::plane(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+
+    // Gap of 5e-5 mm exceeds OpenSpec C0 threshold (1e-6 mm) -> g0_pass must be false.
+    let mut gap_ctrl = vec![vec![Point3::default(); 4]; 4];
+    for i in 0..4 {
+        for j in 0..4 {
+            gap_ctrl[i][j] = Point3::new(i as f64 * 5.0, j as f64 * 5.0, 5e-5);
+        }
+    }
+    let gap_surf = NurbsSurface::new(
+        3,
+        3,
+        gap_ctrl,
+        vec![vec![1.0; 4]; 4],
+        clamped_uniform_knots(4, 3),
+        clamped_uniform_knots(4, 3),
+    )
+    .expect("gap surf");
+    let gap_report = measure_surface_continuity(
+        &gap_surf,
+        SurfaceBoundarySide::LowU,
+        &MatchReference::Analytic(plane.clone()),
+        11,
+    )
+    .expect("measure 5e-5 gap");
+    assert!(
+        !gap_report.g0_pass,
+        "5e-5 mm gap must fail 1e-6 mm G0 threshold"
+    );
+    assert_eq!(gap_report.achieved_order, AchievedContinuity::None);
+
+    // Single-face NURBS sheet offset by 1e-4 mm (> body tolerance 1e-7, <= c0_tolerance 1e-3):
+    // match_body_faces must snap corner vertices & boundary curves cleanly and pass validate().
+    let mut off_ctrl = vec![vec![Point3::default(); 4]; 5];
+    for i in 0..5 {
+        let u = i as f64 / 4.0;
+        for j in 0..4 {
+            let v = j as f64 / 3.0;
+            off_ctrl[i][j] = Point3::new(
+                u * 20.0,
+                v * 20.0,
+                1e-4 + 3.0 * u + 2.0 * u * u + 1.5 * u * u * u,
+            );
+        }
+    }
+    let off_surf = NurbsSurface::new(
+        4,
+        3,
+        off_ctrl,
+        vec![vec![1.0; 4]; 5],
+        clamped_uniform_knots(5, 4),
+        clamped_uniform_knots(4, 3),
+    )
+    .expect("offset sheet surface");
+    let sheet = sheet_body_from_surfaces(&[off_surf], Tolerance::default()).expect("sheet body");
+    let (matched_body, report) = match_body_faces(
+        &sheet,
+        0,
+        None,
+        None,
+        Some(SurfaceBoundarySide::LowU),
+        Some(MatchReference::Analytic(plane)),
+        SurfaceContinuityOrder::G2,
+        FairingBoundaryConstraint::C0,
+        1e-3,
+    )
+    .expect("match_body_faces must succeed when snapping 1e-4 offset within c0_tolerance");
+    validate(&matched_body).expect("snapped body must pass validate() with updated vertices");
+    assert!(report.g0_pass && report.g1_pass && report.g2_pass);
+    assert!(report.max_position_gap <= 1e-6);
+
+    // Symmetric cross-body observation: (Analytic face A, NURBS face B).
+    let rect = cadio_model::Profile::rectangle(20.0, 20.0);
+    let block = cadio_kernel::extrude(
+        &rect,
+        cadio_kernel::Limit::offset(5.0),
+        cadio_kernel::Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("block")
+    .translated([0.0, 0.0, -5.0]);
+    let top_plane_face = block.shells[0]
+        .faces
+        .iter()
+        .find(|f| {
+            matches!(
+                block.surface(f.surface),
+                Some(SurfaceDef::Plane { origin, normal })
+                    if origin.z.abs() < 1e-6 && normal.z.abs() > 0.9
+            )
+        })
+        .expect("z=0 plane face on block");
+    let nurbs_face = &matched_body.shells[0].faces[0];
+    let sym = measure_body_face_continuity(&block, top_plane_face, &matched_body, nurbs_face, 11)
+        .expect("symmetric (Analytic, Nurbs) measure_body_face_continuity must succeed");
+    assert!(sym.g0_pass && sym.g1_pass && sym.g2_pass);
+
+    // Two-face stitched NURBS sheet offset by 1e-4 mm: snapping face 0's LowU onto z=0 moves a
+    // shared corner vertex incident to face 1's LowU edge; both faces & incident edges must stay
+    // watertight and pass validate().
+    let build_offset_patch = |y0: f64, y1: f64| -> NurbsSurface {
+        let mut ctrl = vec![vec![Point3::default(); 4]; 5];
+        for i in 0..5 {
+            let u = i as f64 / 4.0;
+            for j in 0..4 {
+                let v = j as f64 / 3.0;
+                ctrl[i][j] =
+                    Point3::new(u * 20.0, y0 + (y1 - y0) * v, 1e-4 + 2.0 * u + 1.0 * u * u);
+            }
+        }
+        NurbsSurface::new(
+            4,
+            3,
+            ctrl,
+            vec![vec![1.0; 4]; 5],
+            clamped_uniform_knots(5, 4),
+            clamped_uniform_knots(4, 3),
+        )
+        .expect("patch")
+    };
+    let two_sheet = sheet_body_from_surfaces(
+        &[
+            build_offset_patch(0.0, 20.0),
+            build_offset_patch(20.0, 40.0),
+        ],
+        Tolerance::default(),
+    )
+    .expect("two-face sheet");
+    let (two_matched, two_rep) = match_body_faces(
+        &two_sheet,
+        0,
+        None,
+        None,
+        Some(SurfaceBoundarySide::LowU),
+        Some(MatchReference::Analytic(SurfaceDef::plane(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        ))),
+        SurfaceContinuityOrder::G2,
+        FairingBoundaryConstraint::C0,
+        1e-3,
+    )
+    .expect("two-face stitched corner snap must succeed");
+    validate(&two_matched).expect("two-face stitched sheet must pass validate() after corner snap");
+    assert!(two_rep.g0_pass && two_rep.g1_pass && two_rep.g2_pass);
 }

@@ -9,6 +9,7 @@ use cadio_model::{
 use crate::curvature_comb::{CurvatureCombOptions, sample_edge_comb};
 use crate::error::KernelError;
 
+use super::deviation::{certified_curve_deviation_within, tighten_curve_deviation_bound};
 use super::{
     GAUSS6_NODES, GAUSS6_WEIGHTS, cholesky_solve_multi, evaluate_curve_d3, find_span, knot_spans,
     rational_curve_basis_d2,
@@ -145,9 +146,7 @@ pub fn fair_curve(
         g_rhs[2][fi] = -gz;
     }
 
-    let eval_params = dense_curve_eval_params(curve);
-    let orig_samples: Vec<Point3> = eval_params.iter().map(|&t| curve.point_at(t)).collect();
-
+    let safe_limit = options.delta_max * (1.0 - 1e-12);
     let base_lambda = options.smoothing_weight + (trace / m as f64).max(1.0) * 1e-10;
     let mut point_penalties = vec![base_lambda; m];
     let max_iters = options.max_iterations.max(1);
@@ -188,14 +187,13 @@ pub fn fair_curve(
             break;
         }
 
-        // First try binary line-search directly toward the unconstrained variational solution.
+        // First try certified binary line-search directly toward the unconstrained variational solution.
         let (feasible_ctrl, dev, energy) = line_search_curve(
             curve,
             &best_curve.control,
             &candidate_ctrl,
-            &eval_params,
-            &orig_samples,
-            options.delta_max,
+            safe_limit,
+            best_dev,
         )?;
         if energy < best_energy {
             best_energy = energy;
@@ -219,8 +217,8 @@ pub fn fair_curve(
             let p0 = curve.control[gi];
             let p1 = clamped_ctrl[gi];
             let dist = p0.distance(p1);
-            if dist > options.delta_max {
-                let s = options.delta_max / dist;
+            if dist > safe_limit {
+                let s = safe_limit / dist;
                 clamped_ctrl[gi] = Point3::new(
                     p0.x + (p1.x - p0.x) * s,
                     p0.y + (p1.y - p0.y) * s,
@@ -234,9 +232,8 @@ pub fn fair_curve(
                 curve,
                 &best_curve.control,
                 &clamped_ctrl,
-                &eval_params,
-                &orig_samples,
-                options.delta_max,
+                safe_limit,
+                best_dev,
             )?;
             if proj_energy < best_energy {
                 best_energy = proj_energy;
@@ -253,17 +250,8 @@ pub fn fair_curve(
             }
         }
 
-        let full_curve = NurbsCurve::new(
-            curve.degree,
-            candidate_ctrl.clone(),
-            curve.weights.clone(),
-            curve.knots.clone(),
-        )
-        .map_err(|_| KernelError::Degenerate {
-            what: "candidate faired curve failed spline validation",
-        })?;
-        let full_dev = max_curve_deviation(&full_curve, &eval_params, &orig_samples);
-        if full_dev <= options.delta_max {
+        let (full_ok, _) = certified_curve_deviation_within(curve, &candidate_ctrl, safe_limit);
+        if full_ok {
             break;
         }
 
@@ -284,12 +272,13 @@ pub fn fair_curve(
         }
     }
 
+    let reported_dev = tighten_curve_deviation_bound(curve, &best_curve.control, best_dev);
     let final_curvature_tv = curve_comb_total_variation(&best_curve);
     Ok(FairCurveReport {
         curve: best_curve,
         initial_energy,
         final_energy: best_energy,
-        max_deviation: best_dev,
+        max_deviation: reported_dev,
         initial_curvature_tv,
         final_curvature_tv,
         iterations,
@@ -320,34 +309,12 @@ fn assemble_curve_bending_gram(curve: &NurbsCurve) -> Vec<Vec<f64>> {
     h
 }
 
-fn dense_curve_eval_params(curve: &NurbsCurve) -> Vec<f64> {
-    let mut params = Vec::new();
-    let spans = knot_spans(&curve.knots, curve.degree, curve.control.len());
-    const SAMPLES_PER_SPAN: usize = 16;
-    for (idx, (a, b)) in spans.iter().enumerate() {
-        let start = usize::from(idx > 0);
-        for s in start..=SAMPLES_PER_SPAN {
-            params.push(a + (b - a) * (s as f64 / SAMPLES_PER_SPAN as f64));
-        }
-    }
-    params
-}
-
-fn max_curve_deviation(curve: &NurbsCurve, params: &[f64], orig_samples: &[Point3]) -> f64 {
-    params
-        .iter()
-        .zip(orig_samples)
-        .map(|(&t, &orig)| curve.point_at(t).distance(orig))
-        .fold(0.0_f64, f64::max)
-}
-
 fn line_search_curve(
     orig: &NurbsCurve,
     base_ctrl: &[Point3],
     target_ctrl: &[Point3],
-    params: &[f64],
-    orig_samples: &[Point3],
-    delta_max: f64,
+    safe_limit: f64,
+    base_dev: f64,
 ) -> Result<(Vec<Point3>, f64, f64), KernelError> {
     let blend = |alpha: f64| -> Vec<Point3> {
         base_ctrl
@@ -363,43 +330,44 @@ fn line_search_curve(
             .collect()
     };
 
-    let eval_alpha = |alpha: f64| -> Result<(Vec<Point3>, f64, f64), KernelError> {
-        let ctrl = blend(alpha);
+    let eval_energy = |ctrl: &[Point3]| -> Result<f64, KernelError> {
         let c = NurbsCurve::new(
             orig.degree,
-            ctrl.clone(),
+            ctrl.to_vec(),
             orig.weights.clone(),
             orig.knots.clone(),
         )
         .map_err(|_| KernelError::Degenerate {
             what: "line-search curve failed validation",
         })?;
-        let dev = max_curve_deviation(&c, params, orig_samples);
-        let energy = curve_bending_energy(&c)?;
-        Ok((ctrl, dev, energy))
+        curve_bending_energy(&c)
     };
 
-    let (ctrl1, dev1, e1) = eval_alpha(1.0)?;
-    if dev1 <= delta_max {
-        return Ok((ctrl1, dev1, e1));
+    let (ok1, ub1) = certified_curve_deviation_within(orig, target_ctrl, safe_limit);
+    if ok1 {
+        let energy = eval_energy(target_ctrl)?;
+        return Ok((target_ctrl.to_vec(), ub1, energy));
     }
 
     let mut lo = 0.0_f64;
     let mut hi = 1.0_f64;
-    let mut best = eval_alpha(0.0)?;
-    let safe_limit = delta_max * (1.0 - 1e-12);
+    let mut best_ctrl = base_ctrl.to_vec();
+    let mut best_ub = base_dev;
 
-    for _ in 0..48 {
+    for _ in 0..36 {
         let mid = 0.5 * (lo + hi);
-        let (ctrl, dev, energy) = eval_alpha(mid)?;
-        if dev <= safe_limit {
+        let ctrl = blend(mid);
+        let (ok, ub) = certified_curve_deviation_within(orig, &ctrl, safe_limit);
+        if ok {
             lo = mid;
-            best = (ctrl, dev, energy);
+            best_ctrl = ctrl;
+            best_ub = ub;
         } else {
             hi = mid;
         }
     }
-    Ok(best)
+    let energy = eval_energy(&best_ctrl)?;
+    Ok((best_ctrl, best_ub, energy))
 }
 
 /// Build a validated `BodyKind::Wire` carrying a single NURBS curve edge.

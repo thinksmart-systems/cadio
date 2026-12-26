@@ -413,3 +413,66 @@ fn subd_and_nurbs_to_subd_refuse_invalid_topologies_explicitly() {
         "triangular prism must be refused by nurbs_to_subd_cage"
     );
 }
+
+#[test]
+fn nurbs_to_subd_preserves_brep_coedge_winding_and_creases_across_mixed_face_senses() {
+    // A 4-sided profile with 3 lines + 1 concave `Turn::Cw` arc naturally produces a 6-quad
+    // extruded B-Rep solid whose concave cylindrical wall carries `Face::sense == Sense::Reversed`
+    // while adjacent planar faces carry `Sense::Forward`.
+    let concave_quad = cadio_model::Profile::from_segments(vec![
+        cadio_model::Segment::Line {
+            from: cadio_model::Point2::new(0.0, 0.0),
+            to: cadio_model::Point2::new(8.0, 0.0),
+        },
+        cadio_model::Segment::Line {
+            from: cadio_model::Point2::new(8.0, 0.0),
+            to: cadio_model::Point2::new(8.0, 8.0),
+        },
+        cadio_model::Segment::Arc {
+            centre: cadio_model::Point2::new(4.0, 11.0),
+            radius: 5.0,
+            from: cadio_model::Point2::new(8.0, 8.0),
+            to: cadio_model::Point2::new(0.0, 8.0),
+            turn: cadio_model::Turn::Cw,
+        },
+        cadio_model::Segment::Line {
+            from: cadio_model::Point2::new(0.0, 8.0),
+            to: cadio_model::Point2::new(0.0, 0.0),
+        },
+    ]);
+    let boxed = cadio_kernel::extrude(
+        &concave_quad,
+        cadio_kernel::Limit::offset(6.0),
+        cadio_kernel::Limit::offset(6.0),
+        Tolerance::default(),
+    )
+    .expect("extruded concave-quad solid");
+    validate(&boxed).expect("mixed-sense solid must be a valid B-Rep solid");
+
+    let has_reversed = boxed
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter())
+        .any(|f| f.sense == cadio_model::Sense::Reversed);
+    assert!(
+        has_reversed,
+        "test fixture should exercise mixed Face::sense values"
+    );
+
+    let extracted = nurbs_to_subd_cage(&boxed).expect("extract cage from mixed-sense solid");
+    assert!(extracted.is_closed);
+    assert_eq!(extracted.cage.vertices.len(), 8);
+    assert_eq!(extracted.cage.quads.len(), 6);
+    assert!(extracted.cage.validate().is_ok());
+    assert!(
+        extracted.cage.signed_volume() > 0.0,
+        "extracted closed cage must have positive outward volume, got {}",
+        extracted.cage.signed_volume()
+    );
+    assert_eq!(
+        extracted.cage.creases.len(),
+        12,
+        "all 12 sharp edges of the concave-quad solid must be detected as creases"
+    );
+    assert!(extracted.max_vertex_deviation < 1e-12);
+}

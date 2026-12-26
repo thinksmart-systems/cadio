@@ -13,6 +13,7 @@
 pub mod body_ops;
 pub mod continuity;
 pub mod curve;
+mod deviation;
 pub mod surface;
 
 pub use body_ops::{match_body_faces, measure_body_face_continuity};

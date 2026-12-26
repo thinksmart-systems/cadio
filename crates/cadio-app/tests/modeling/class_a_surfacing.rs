@@ -288,3 +288,221 @@ fn class_a_surfacing_refusals_leave_session_atomically_unchanged() {
         "refusals must not add partial features"
     );
 }
+
+#[test]
+fn body_mode_fair_curve_placed_match_inline_observe_and_open_subd_watertight_parity() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // 1. Seed a standalone NURBS wire body via inline doc.fair_curve, then re-fair it in body mode
+    //    with `boundary: "free"` so endpoints move -> wire vertices must update and pass validate().
+    let wire_res = registry
+        .call(
+            "doc.fair_curve",
+            json!({
+                "name": "wire_c",
+                "curve": {
+                    "degree": 3,
+                    "control": [
+                        [0.0, 0.0, 0.0],
+                        [10.0, 8.0, 0.0],
+                        [20.0, -6.0, 0.0],
+                        [30.0, 6.0, 0.0],
+                        [40.0, 0.0, 0.0]
+                    ],
+                    "weights": [1.0, 1.0, 1.0, 1.0, 1.0],
+                    "knots": [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]
+                },
+                "boundary": "c0",
+                "delta_max": 0.1
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("seed wire curve")
+        .result;
+    let wire_id = wire_res["id"].as_str().unwrap().to_owned();
+
+    let free_fair = registry
+        .call(
+            "doc.fair_curve",
+            json!({
+                "id": wire_id,
+                "edge": 0,
+                "boundary": "free",
+                "delta_max": 2.0
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("free body-mode doc.fair_curve on wire must update vertices and validate")
+        .result;
+    assert!(
+        free_fair["final_energy"].as_f64().unwrap()
+            <= free_fair["initial_energy"].as_f64().unwrap()
+    );
+    let wire_body = session
+        .features()
+        .iter()
+        .find(|f| f.id == wire_id)
+        .and_then(|f| f.body.as_ref())
+        .expect("wire body");
+    validate(wire_body).expect("free-faired wire body must pass validate()");
+
+    // 2. Body-mode doc.fair_curve on a solid face edge must refuse atomically.
+    let solid = registry
+        .call(
+            "doc.subd_to_nurbs",
+            json!({ "name": "solid_hull", "cage": cube_cage_json(10.0) }),
+            &mut session,
+            &ui,
+        )
+        .expect("seed solid")
+        .result;
+    let solid_id = solid["id"].as_str().unwrap().to_owned();
+    let rev_before = session.revision();
+    let err = registry
+        .call(
+            "doc.fair_curve",
+            json!({
+                "id": solid_id,
+                "edge": 0,
+                "boundary": "c0",
+                "delta_max": 0.2
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("body-mode doc.fair_curve on a face edge must refuse atomically");
+    assert!(err.to_string().contains("wire") || err.to_string().contains("face"));
+    assert_eq!(session.revision(), rev_before);
+
+    // 3. Open Sub-D quad grid must report `watertight == false` and `volume == null`.
+    let open_subd = registry
+        .call(
+            "doc.subd_to_nurbs",
+            json!({
+                "name": "open_sheet",
+                "cage": {
+                    "vertices": [
+                        [0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0],
+                        [0.0, 10.0, 0.0], [10.0, 10.0, 2.0], [20.0, 10.0, 0.0],
+                        [0.0, 20.0, 0.0], [10.0, 20.0, 0.0], [20.0, 20.0, 0.0]
+                    ],
+                    "quads": [
+                        [0, 1, 4, 3],
+                        [1, 2, 5, 4],
+                        [3, 4, 7, 6],
+                        [4, 5, 8, 7]
+                    ]
+                }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("open subd grid")
+        .result;
+    assert_eq!(open_subd["watertight"], json!(false));
+    assert!(open_subd["volume"].is_null());
+
+    // 4. Placed sheet body matched against an inline world-space plane + observed via body+reference.
+    let mut sheet_ctrl = Vec::new();
+    for i in 0..5 {
+        let u = i as f64 / 4.0;
+        let mut row = Vec::new();
+        for j in 0..4 {
+            let v = j as f64 / 3.0;
+            row.push([u * 20.0, v * 20.0, 3.0 * u + 2.0 * u * u + 1.5 * u * u * u]);
+        }
+        sheet_ctrl.push(row);
+    }
+    let sheet_res = registry
+        .call(
+            "doc.fair_surface",
+            json!({
+                "name": "placed_sheet",
+                "surface": {
+                    "degree_u": 4,
+                    "degree_v": 3,
+                    "control": sheet_ctrl,
+                    "weights": [
+                        [1.0, 1.0, 1.0, 1.0],
+                        [1.0, 1.0, 1.0, 1.0],
+                        [1.0, 1.0, 1.0, 1.0],
+                        [1.0, 1.0, 1.0, 1.0],
+                        [1.0, 1.0, 1.0, 1.0]
+                    ],
+                    "knots_u": [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                    "knots_v": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+                },
+                "boundary": "c0",
+                "delta_max": 1e-4
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("seed sheet")
+        .result;
+    let sheet_id = sheet_res["id"].as_str().unwrap().to_owned();
+
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": sheet_id, "x": 0.0, "y": 0.0, "z": 25.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("place sheet at z=25");
+
+    let world_plane_ref = json!({
+        "type": "analytic",
+        "surface": {
+            "kind": "plane",
+            "origin": [0.0, 0.0, 25.0],
+            "normal": [0.0, 0.0, 1.0]
+        }
+    });
+    let matched = registry
+        .call(
+            "doc.match_surface",
+            json!({
+                "id": sheet_id,
+                "target_face": 0,
+                "target_side": "low_u",
+                "reference": world_plane_ref,
+                "order": "g2",
+                "preserve_opposite": "c0",
+                "c0_tolerance": 1e-3
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("match placed sheet against world-space plane")
+        .result;
+    assert_eq!(matched["g0_pass"], json!(true));
+    assert_eq!(matched["g1_pass"], json!(true));
+    assert_eq!(matched["g2_pass"], json!(true));
+
+    // Observe continuity using body mode + inline world-space reference (no `face_b`).
+    let rev_obs = session.revision();
+    let obs = registry
+        .call(
+            "observe.surface_continuity",
+            json!({
+                "id": sheet_id,
+                "face_a": 0,
+                "side_a": "low_u",
+                "reference": world_plane_ref,
+                "samples": 11
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("observe body+inline reference must pass schema and inspect world space")
+        .result;
+    assert_eq!(obs["g0_pass"], json!(true));
+    assert_eq!(obs["g1_pass"], json!(true));
+    assert_eq!(obs["g2_pass"], json!(true));
+    assert_eq!(session.revision(), rev_obs);
+}

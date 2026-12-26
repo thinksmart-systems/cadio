@@ -572,7 +572,7 @@ pub struct ObserveSurfaceContinuityParams {
     /// Boundary side of inline `surface_a` to evaluate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_a: Option<SurfaceBoundarySide>,
-    /// Inline reference surface `B` when inspecting inline `surface_a`.
+    /// Inline reference surface `B` when inspecting inline `surface_a` or body `face_a`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<MatchReferenceSpec>,
     /// Optional number of boundary sample stations (`2..=256`, default `17`).
@@ -607,13 +607,39 @@ impl ObserveSurfaceContinuityParams {
                 if id.trim().is_empty() {
                     return Err("observe.surface_continuity `id` must not be empty".to_owned());
                 }
-                if self.face_a.is_none() || self.face_b.is_none() {
-                    return Err(
-                        "observe.surface_continuity body mode requires `face_a` and `face_b`"
-                            .to_owned(),
-                    );
+                if self.face_a.is_none() {
+                    return Err("observe.surface_continuity body mode requires `face_a`".to_owned());
                 }
-                Ok(())
+                match (&self.face_b, &self.reference) {
+                    (Some(_), Some(_)) => Err(
+                        "observe.surface_continuity body mode accepts either `face_b` or inline `reference`, not both"
+                            .to_owned(),
+                    ),
+                    (None, None) => Err(
+                        "observe.surface_continuity body mode requires either `face_b` or inline `reference`"
+                            .to_owned(),
+                    ),
+                    (Some(_), None) => {
+                        if let Some(ref ref_id) = self.reference_id
+                            && ref_id.trim().is_empty()
+                        {
+                            return Err(
+                                "observe.surface_continuity `reference_id` must not be empty"
+                                    .to_owned(),
+                            );
+                        }
+                        Ok(())
+                    }
+                    (None, Some(reference)) => {
+                        if self.reference_id.is_some() {
+                            return Err(
+                                "observe.surface_continuity accepts either `reference_id` or inline `reference`, not both"
+                                    .to_owned(),
+                            );
+                        }
+                        reference.validate()
+                    }
+                }
             }
             (Some(_), Some(_)) => Err(
                 "observe.surface_continuity accepts either `id` or inline `surface_a`, not both"

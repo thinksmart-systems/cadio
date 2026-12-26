@@ -320,4 +320,41 @@ fn surfacing_command_payloads_validate_and_roundtrip_json() {
     };
     let val = serde_json::to_value(&obs).expect("to_value");
     validate_record(OBSERVE_SURFACE_CONTINUITY, &val).expect("valid observe");
+
+    // Body mode with inline world-space `reference` (no `face_b`) must validate cleanly.
+    let obs_inline_ref = ObserveSurfaceContinuityParams {
+        id: Some("f1".to_owned()),
+        face_a: Some(0),
+        reference_id: None,
+        face_b: None,
+        surface_a: None,
+        side_a: Some(SurfaceBoundarySide::LowU),
+        reference: Some(MatchReferenceSpec::Analytic {
+            surface: AnalyticMatchSurfaceSpec::Plane {
+                origin: [0.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+            },
+        }),
+        samples: Some(11),
+    };
+    let val = serde_json::to_value(&obs_inline_ref).expect("to_value");
+    validate_record(OBSERVE_SURFACE_CONTINUITY, &val).expect("valid observe body+inline ref");
+
+    // Body mode rejects invalid inline reference, both `face_b` + `reference`, and neither.
+    let mut bad_ref = obs_inline_ref.clone();
+    bad_ref.reference = Some(MatchReferenceSpec::Analytic {
+        surface: AnalyticMatchSurfaceSpec::Plane {
+            origin: [0.0, 0.0, 0.0],
+            normal: [0.0, 0.0, 0.0],
+        },
+    });
+    assert!(bad_ref.validate().is_err());
+
+    let mut both_ref = obs_inline_ref;
+    both_ref.face_b = Some(1);
+    assert!(both_ref.validate().is_err());
+
+    let mut neither_ref = obs;
+    neither_ref.face_b = None;
+    assert!(neither_ref.validate().is_err());
 }

@@ -1,6 +1,8 @@
 //! Body-level Class-A surface continuity matching, boundary propagation, and read-only face-pair
 //! continuity diagnostics on B-Rep [`Body`] instances.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use cadio_model::{
     Body, CurveDef, EntityId, Face, FairingBoundaryConstraint, NurbsCurve, NurbsSurface, Point3,
     Sense, SurfaceBoundarySide, SurfaceContinuityOrder, SurfaceDef, Vector3,
@@ -81,6 +83,17 @@ pub fn measure_body_face_continuity(
             }
         };
         return measure_surface_continuity(ns_a, side_a, &reference, samples);
+    }
+
+    // Symmetric case: face A is analytic and face B is NURBS.
+    if let SurfaceDef::Nurbs(ns_b) = surf_b {
+        let side_b = find_closest_side_to_analytic(ns_b, surf_a)?;
+        return measure_surface_continuity(
+            ns_b,
+            side_b,
+            &MatchReference::Analytic(surf_a.clone()),
+            samples,
+        );
     }
 
     Err(KernelError::Degenerate {
@@ -306,6 +319,67 @@ fn extract_side_curve(
     })
 }
 
+fn set_vertex_point(body: &mut Body, vid: EntityId, pt: Point3) {
+    if let Some(v) = body.vertices.iter_mut().find(|v| v.id == vid) {
+        v.point = pt;
+    }
+}
+
+fn conform_adjacent_nurbs_faces_for_edge(
+    body: &mut Body,
+    edge_id: EntityId,
+    skip_face_id: EntityId,
+    curve: &NurbsCurve,
+) -> Result<(), KernelError> {
+    let neighbor_ids: Vec<EntityId> = body
+        .faces_of_edge(edge_id)
+        .into_iter()
+        .filter(|&fid| fid != skip_face_id)
+        .collect();
+    for nbr_fid in neighbor_ids {
+        let Some(nbr_face) = body.face_by_id(nbr_fid.into()).cloned() else {
+            continue;
+        };
+        let Some(SurfaceDef::Nurbs(nbr_ns_box)) = body.surface(nbr_face.surface) else {
+            continue;
+        };
+        let mut nbr_ns = (**nbr_ns_box).clone();
+        let Some(nbr_side) = detect_face_side_for_edge(&nbr_face, &nbr_ns, edge_id) else {
+            continue;
+        };
+        let nbr_pc = nbr_face
+            .outer_loop()
+            .and_then(|l| l.coedges.iter().find(|c| c.edge == edge_id))
+            .and_then(|c| c.pcurve.as_ref());
+        let Some(nbr_pc) = nbr_pc else {
+            continue;
+        };
+        let nbr_rev = match nbr_side {
+            SurfaceBoundarySide::LowU | SurfaceBoundarySide::HighU => {
+                nbr_pc.point_at(1.0).y < nbr_pc.point_at(0.0).y
+            }
+            SurfaceBoundarySide::LowV | SurfaceBoundarySide::HighV => {
+                nbr_pc.point_at(1.0).x < nbr_pc.point_at(0.0).x
+            }
+        };
+        let mut aligned_curve = curve.clone();
+        if nbr_rev {
+            aligned_curve.control.reverse();
+            aligned_curve.weights.reverse();
+            let [a, b] = aligned_curve.domain();
+            aligned_curve.knots = aligned_curve
+                .knots
+                .iter()
+                .rev()
+                .map(|&k| a + b - k)
+                .collect();
+        }
+        conform_nurbs_side_to_curve(&mut nbr_ns, nbr_side, &aligned_curve)?;
+        body.surfaces[nbr_face.surface.0] = SurfaceDef::Nurbs(Box::new(nbr_ns));
+    }
+    Ok(())
+}
+
 fn propagate_nurbs_face_boundaries(
     body: &mut Body,
     target_face_id: EntityId,
@@ -318,6 +392,9 @@ fn propagate_nurbs_face_boundaries(
         return Ok(());
     };
 
+    let mut updated_edges: BTreeSet<EntityId> = BTreeSet::new();
+    let mut moved_vertices: BTreeMap<EntityId, (Point3, Point3)> = BTreeMap::new();
+
     for coedge in &outer.coedges {
         let Some(side) = detect_face_side_for_edge(&target_face, new_surface, coedge.edge) else {
             continue;
@@ -326,7 +403,7 @@ fn propagate_nurbs_face_boundaries(
             continue;
         };
         let mut curve = extract_side_curve(new_surface, side)?;
-        // Align curve direction with pcurve(0) -> pcurve(1) (which matches edge.vertices[0] -> [1]).
+        // Align curve direction with pcurve(0) -> pcurve(1) (which matches edge.curve(0) -> (1)).
         let p_start = pc.point_at(0.0);
         let p_end = pc.point_at(1.0);
         let reverse_needed = match side {
@@ -343,70 +420,126 @@ fn propagate_nurbs_face_boundaries(
         let Some(edge) = body.edge(coedge.edge).cloned() else {
             continue;
         };
-        // Check whether boundary curve actually changed relative to existing 3D curve.
+        let [ca, cb] = curve.domain();
         let mut max_diff = 0.0_f64;
         if let Some(old_curve) = body.curve(edge.curve) {
             for k in 0..=8 {
                 let t = k as f64 / 8.0;
                 let p_old = old_curve.point_at(t);
-                let [ca, cb] = curve.domain();
                 let p_new = curve.point_at(ca + (cb - ca) * t);
                 max_diff = max_diff.max(p_old.distance(p_new));
             }
         }
-        if max_diff <= 1e-10 {
+        if max_diff <= 1e-12 {
             continue;
         }
 
-        // Update the shared edge's 3D curve.
+        // Update the shared edge's 3D curve and record any corner vertices that moved.
         body.curves[edge.curve.0] = CurveDef::Nurbs(curve.clone());
+        updated_edges.insert(edge.id);
 
-        // If another NURBS face shares this edge, conform its matching boundary row/col to `curve`.
-        let neighbor_ids: Vec<EntityId> = body
-            .faces_of_edge(coedge.edge)
-            .into_iter()
-            .filter(|&fid| fid != target_face_id)
-            .collect();
-        for nbr_fid in neighbor_ids {
-            let Some(nbr_face) = body.face_by_id(nbr_fid.into()).cloned() else {
-                continue;
+        let p0_new = curve.point_at(ca);
+        let p1_new = curve.point_at(cb);
+        let [v0_id, v1_id] = edge.vertices;
+        if let (Some(v0), Some(v1)) = (body.vertex(v0_id), body.vertex(v1_id)) {
+            let v0_old = moved_vertices.get(&v0_id).map(|p| p.0).unwrap_or(v0.point);
+            let v1_old = moved_vertices.get(&v1_id).map(|p| p.0).unwrap_or(v1.point);
+            let same_dist = v0_old.distance(p0_new) + v1_old.distance(p1_new);
+            let swap_dist = v0_old.distance(p1_new) + v1_old.distance(p0_new);
+            let (t0, t1) = if same_dist <= swap_dist {
+                (p0_new, p1_new)
+            } else {
+                (p1_new, p0_new)
             };
-            let Some(SurfaceDef::Nurbs(nbr_ns_box)) = body.surface(nbr_face.surface) else {
-                continue;
-            };
-            let mut nbr_ns = (**nbr_ns_box).clone();
-            let Some(nbr_side) = detect_face_side_for_edge(&nbr_face, &nbr_ns, coedge.edge) else {
-                continue;
-            };
-            let nbr_pc = nbr_face
-                .outer_loop()
-                .and_then(|l| l.coedges.iter().find(|c| c.edge == coedge.edge))
-                .and_then(|c| c.pcurve.as_ref());
-            let Some(nbr_pc) = nbr_pc else {
-                continue;
-            };
-            let nbr_rev = match nbr_side {
-                SurfaceBoundarySide::LowU | SurfaceBoundarySide::HighU => {
-                    nbr_pc.point_at(1.0).y < nbr_pc.point_at(0.0).y
-                }
-                SurfaceBoundarySide::LowV | SurfaceBoundarySide::HighV => {
-                    nbr_pc.point_at(1.0).x < nbr_pc.point_at(0.0).x
-                }
-            };
-            let mut aligned_curve = curve.clone();
-            if nbr_rev {
-                aligned_curve.control.reverse();
-                aligned_curve.weights.reverse();
-                let [a, b] = aligned_curve.domain();
-                aligned_curve.knots = aligned_curve
-                    .knots
-                    .iter()
-                    .rev()
-                    .map(|&k| a + b - k)
-                    .collect();
+            if v0_old.distance(t0) > 1e-12 {
+                moved_vertices.entry(v0_id).or_insert((v0_old, t0)).1 = t0;
+                set_vertex_point(body, v0_id, t0);
             }
-            conform_nurbs_side_to_curve(&mut nbr_ns, nbr_side, &aligned_curve)?;
-            body.surfaces[nbr_face.surface.0] = SurfaceDef::Nurbs(Box::new(nbr_ns));
+            if v1_id != v0_id && v1_old.distance(t1) > 1e-12 {
+                moved_vertices.entry(v1_id).or_insert((v1_old, t1)).1 = t1;
+                set_vertex_point(body, v1_id, t1);
+            }
+        }
+
+        // Conform adjacent NURBS faces sharing this edge to `curve`.
+        conform_adjacent_nurbs_faces_for_edge(body, coedge.edge, target_face_id, &curve)?;
+    }
+
+    // Reconcile any other edges in the body meeting a moved corner vertex (and their incident
+    // NURBS faces) so corner snaps stay watertight and pass `VertexOffCurve` / `Sync3d2d`.
+    if !moved_vertices.is_empty() {
+        let other_edges: Vec<cadio_model::Edge> = body
+            .edges
+            .iter()
+            .filter(|e| !updated_edges.contains(&e.id))
+            .filter(|e| {
+                moved_vertices.contains_key(&e.vertices[0])
+                    || moved_vertices.contains_key(&e.vertices[1])
+            })
+            .cloned()
+            .collect();
+
+        for other in other_edges {
+            let m0 = moved_vertices.get(&other.vertices[0]).copied();
+            let m1 = moved_vertices.get(&other.vertices[1]).copied();
+            let old0 = m0
+                .map(|p| p.0)
+                .or_else(|| body.vertex(other.vertices[0]).map(|v| v.point));
+            let old1 = m1
+                .map(|p| p.0)
+                .or_else(|| body.vertex(other.vertices[1]).map(|v| v.point));
+            let (Some(old0), Some(old1)) = (old0, old1) else {
+                continue;
+            };
+            let new0 = m0.map(|p| p.1).unwrap_or(old0);
+            let new1 = m1.map(|p| p.1).unwrap_or(old1);
+
+            let Some(cur_def) = body.curve(other.curve).cloned() else {
+                continue;
+            };
+            let updated_nurbs: Option<NurbsCurve> = match cur_def {
+                CurveDef::Line {
+                    origin,
+                    direction,
+                    length,
+                } => {
+                    let start = origin;
+                    let end = origin + direction * length;
+                    let same = start.distance(old0) + end.distance(old1);
+                    let swap = start.distance(old1) + end.distance(old0);
+                    let (ns, ne) = if same <= swap {
+                        (new0, new1)
+                    } else {
+                        (new1, new0)
+                    };
+                    body.curves[other.curve.0] = CurveDef::line(ns, ne);
+                    NurbsCurve::new(1, vec![ns, ne], vec![1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]).ok()
+                }
+                CurveDef::Nurbs(mut nc) => {
+                    if let (Some(&c_start), Some(&c_end)) = (nc.control.first(), nc.control.last())
+                    {
+                        let same = c_start.distance(old0) + c_end.distance(old1);
+                        let swap = c_start.distance(old1) + c_end.distance(old0);
+                        let (ns, ne) = if same <= swap {
+                            (new0, new1)
+                        } else {
+                            (new1, new0)
+                        };
+                        let last = nc.control.len() - 1;
+                        nc.control[0] = ns;
+                        nc.control[last] = ne;
+                        body.curves[other.curve.0] = CurveDef::Nurbs(nc.clone());
+                        Some(nc)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+
+            if let Some(nc) = updated_nurbs {
+                conform_adjacent_nurbs_faces_for_edge(body, other.id, target_face_id, &nc)?;
+            }
         }
     }
     Ok(())

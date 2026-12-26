@@ -19,7 +19,7 @@ use super::{
 };
 
 /// Maximum G0 positional gap (mm) considered position-continuous in [`SurfaceMatchReport`].
-pub const G0_GAP_THRESHOLD: f64 = 1e-4;
+pub const G0_GAP_THRESHOLD: f64 = 1e-6;
 /// Maximum G1 normal angle deviation in degrees (`<= 0.5 deg`).
 pub const G1_ANGLE_THRESHOLD_DEG: f64 = 0.5;
 /// Maximum G2 relative normal-curvature error (`<= 1%`).

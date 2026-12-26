@@ -6,9 +6,9 @@ use cadio_model::{FairingBoundaryConstraint, NurbsSurface, Point3, Tolerance};
 
 use crate::curvature_comb::{CurvatureCombOptions, CurvatureMetric, sample_face_comb};
 use crate::error::KernelError;
-use crate::nurbs;
 use crate::shell::sheet_body_from_surfaces;
 
+use super::deviation::{certified_surface_deviation_within, tighten_surface_deviation_bound};
 use super::{
     GAUSS6_NODES, GAUSS6_WEIGHTS, cholesky_solve_multi, ders_basis_funs, evaluate_surface_d3,
     find_span, knot_spans, pcg_solve,
@@ -170,9 +170,7 @@ pub fn fair_surface(
         g_rhs[2][fi] = -gz;
     }
 
-    let (u_params, v_params) = dense_surface_eval_params(surface);
-    let orig_samples = sample_surface_grid(surface, &u_params, &v_params);
-
+    let safe_limit = options.delta_max * (1.0 - 1e-12);
     let base_lambda = options.smoothing_weight + (trace / m as f64).max(1.0) * 1e-10;
     let mut point_penalties = vec![base_lambda; m];
     let max_iters = options.max_iterations.max(1);
@@ -239,10 +237,8 @@ pub fn fair_surface(
             surface,
             &best_surface.control,
             &candidate_ctrl,
-            &u_params,
-            &v_params,
-            &orig_samples,
-            options.delta_max,
+            safe_limit,
+            best_dev,
         )?;
         if energy < best_energy {
             best_energy = energy;
@@ -267,8 +263,8 @@ pub fn fair_surface(
             let p0 = surface.control[ri][ci];
             let p1 = clamped_ctrl[ri][ci];
             let dist = p0.distance(p1);
-            if dist > options.delta_max {
-                let s = options.delta_max / dist;
+            if dist > safe_limit {
+                let s = safe_limit / dist;
                 clamped_ctrl[ri][ci] = Point3::new(
                     p0.x + (p1.x - p0.x) * s,
                     p0.y + (p1.y - p0.y) * s,
@@ -282,10 +278,8 @@ pub fn fair_surface(
                 surface,
                 &best_surface.control,
                 &clamped_ctrl,
-                &u_params,
-                &v_params,
-                &orig_samples,
-                options.delta_max,
+                safe_limit,
+                best_dev,
             )?;
             if proj_energy < best_energy {
                 best_energy = proj_energy;
@@ -304,19 +298,8 @@ pub fn fair_surface(
             }
         }
 
-        let full_surface = NurbsSurface::new(
-            surface.degree_u,
-            surface.degree_v,
-            candidate_ctrl.clone(),
-            surface.weights.clone(),
-            surface.knots_u.clone(),
-            surface.knots_v.clone(),
-        )
-        .map_err(|_| KernelError::Degenerate {
-            what: "candidate faired surface failed spline validation",
-        })?;
-        let full_dev = max_surface_deviation(&full_surface, &u_params, &v_params, &orig_samples);
-        if full_dev <= options.delta_max {
+        let (full_ok, _) = certified_surface_deviation_within(surface, &candidate_ctrl, safe_limit);
+        if full_ok {
             break;
         }
 
@@ -337,12 +320,13 @@ pub fn fair_surface(
         }
     }
 
+    let reported_dev = tighten_surface_deviation_bound(surface, &best_surface.control, best_dev);
     let final_curvature_tv = surface_comb_total_variation(&best_surface);
     Ok(FairSurfaceReport {
         surface: best_surface,
         initial_energy,
         final_energy: best_energy,
-        max_deviation: best_dev,
+        max_deviation: reported_dev,
         initial_curvature_tv,
         final_curvature_tv,
         iterations,
@@ -504,61 +488,12 @@ fn assemble_rational_thin_plate_gram(surface: &NurbsSurface) -> Vec<Vec<f64>> {
     h
 }
 
-fn dense_surface_eval_params(surface: &NurbsSurface) -> (Vec<f64>, Vec<f64>) {
-    let build = |knots: &[f64], deg: usize, n_ctrl: usize| {
-        let mut out = Vec::new();
-        let spans = knot_spans(knots, deg, n_ctrl);
-        const SAMPLES_PER_SPAN: usize = 6;
-        for (idx, (a, b)) in spans.iter().enumerate() {
-            let start = usize::from(idx > 0);
-            for s in start..=SAMPLES_PER_SPAN {
-                out.push(a + (b - a) * (s as f64 / SAMPLES_PER_SPAN as f64));
-            }
-        }
-        out
-    };
-    (
-        build(&surface.knots_u, surface.degree_u, surface.control.len()),
-        build(&surface.knots_v, surface.degree_v, surface.control[0].len()),
-    )
-}
-
-fn sample_surface_grid(surface: &NurbsSurface, u_params: &[f64], v_params: &[f64]) -> Vec<Point3> {
-    let mut out = Vec::with_capacity(u_params.len() * v_params.len());
-    for &u in u_params {
-        for &v in v_params {
-            out.push(nurbs::evaluate(surface, u, v).0);
-        }
-    }
-    out
-}
-
-fn max_surface_deviation(
-    surface: &NurbsSurface,
-    u_params: &[f64],
-    v_params: &[f64],
-    orig_samples: &[Point3],
-) -> f64 {
-    let mut worst = 0.0_f64;
-    let mut idx = 0usize;
-    for &u in u_params {
-        for &v in v_params {
-            let pt = nurbs::evaluate(surface, u, v).0;
-            worst = worst.max(pt.distance(orig_samples[idx]));
-            idx += 1;
-        }
-    }
-    worst
-}
-
 fn line_search_surface(
     orig: &NurbsSurface,
     base_ctrl: &[Vec<Point3>],
     target_ctrl: &[Vec<Point3>],
-    u_params: &[f64],
-    v_params: &[f64],
-    orig_samples: &[Point3],
-    delta_max: f64,
+    safe_limit: f64,
+    base_dev: f64,
 ) -> Result<(Vec<Vec<Point3>>, f64, f64), KernelError> {
     let blend = |alpha: f64| -> Vec<Vec<Point3>> {
         base_ctrl
@@ -579,12 +514,11 @@ fn line_search_surface(
             .collect()
     };
 
-    let eval_alpha = |alpha: f64| -> Result<(Vec<Vec<Point3>>, f64, f64), KernelError> {
-        let ctrl = blend(alpha);
+    let eval_energy = |ctrl: &[Vec<Point3>]| -> Result<f64, KernelError> {
         let s = NurbsSurface::new(
             orig.degree_u,
             orig.degree_v,
-            ctrl.clone(),
+            ctrl.to_vec(),
             orig.weights.clone(),
             orig.knots_u.clone(),
             orig.knots_v.clone(),
@@ -592,32 +526,34 @@ fn line_search_surface(
         .map_err(|_| KernelError::Degenerate {
             what: "line-search surface failed validation",
         })?;
-        let dev = max_surface_deviation(&s, u_params, v_params, orig_samples);
-        let energy = surface_thin_plate_energy(&s)?;
-        Ok((ctrl, dev, energy))
+        surface_thin_plate_energy(&s)
     };
 
-    let (ctrl1, dev1, e1) = eval_alpha(1.0)?;
-    if dev1 <= delta_max {
-        return Ok((ctrl1, dev1, e1));
+    let (ok1, ub1) = certified_surface_deviation_within(orig, target_ctrl, safe_limit);
+    if ok1 {
+        let energy = eval_energy(target_ctrl)?;
+        return Ok((target_ctrl.to_vec(), ub1, energy));
     }
 
     let mut lo = 0.0_f64;
     let mut hi = 1.0_f64;
-    let mut best = eval_alpha(0.0)?;
-    let safe_limit = delta_max * (1.0 - 1e-12);
+    let mut best_ctrl = base_ctrl.to_vec();
+    let mut best_ub = base_dev;
 
-    for _ in 0..48 {
+    for _ in 0..32 {
         let mid = 0.5 * (lo + hi);
-        let (ctrl, dev, energy) = eval_alpha(mid)?;
-        if dev <= safe_limit {
+        let ctrl = blend(mid);
+        let (ok, ub) = certified_surface_deviation_within(orig, &ctrl, safe_limit);
+        if ok {
             lo = mid;
-            best = (ctrl, dev, energy);
+            best_ctrl = ctrl;
+            best_ub = ub;
         } else {
             hi = mid;
         }
     }
-    Ok(best)
+    let energy = eval_energy(&best_ctrl)?;
+    Ok((best_ctrl, best_ub, energy))
 }
 
 /// Fair a single NURBS face inside an existing B-Rep `body` in place, preserving shared boundary

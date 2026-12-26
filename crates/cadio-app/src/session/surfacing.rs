@@ -16,7 +16,9 @@ use cadio_model::commands::{
     ObserveSurfaceContinuityParams, SUBD_TO_NURBS, SubdCageSpec, SubdToNurbsParams,
     validate_record,
 };
-use cadio_model::{Body, CurveDef, Face, FairingBoundaryConstraint, SurfaceDef, Tolerance};
+use cadio_model::{
+    Body, BodyKind, CurveDef, Face, FairingBoundaryConstraint, SurfaceDef, Tolerance,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -255,6 +257,11 @@ impl Session {
             .find(|e| e.id.value() == edge_sel)
             .or_else(|| body.edges.get(edge_sel as usize))
             .ok_or_else(|| format!("edge `{edge_sel}` not found on `{target_id}`"))?;
+        if body.kind != BodyKind::Wire || !body.faces_of_edge(edge.id).is_empty() {
+            return Err(format!(
+                "doc.fair_curve on an existing body only supports standalone NURBS wire bodies; edge `{edge_sel}` on `{target_id}` belongs to a face or non-wire body (use doc.fair_surface to fair face surfaces)"
+            ));
+        }
         let Some(CurveDef::Nurbs(nurbs_curve)) = body.curve(edge.curve) else {
             return Err(format!(
                 "edge `{edge_sel}` on `{target_id}` is not a NURBS curve"
@@ -263,6 +270,56 @@ impl Session {
         let report = fair_curve(nurbs_curve, &opts).map_err(|e| e.to_string())?;
         let mut updated = body.clone();
         updated.curves[edge.curve.0] = CurveDef::Nurbs(report.curve.clone());
+
+        let [t0, t1] = report.curve.domain();
+        let p0 = report.curve.point_at(t0);
+        let p1 = report.curve.point_at(t1);
+        let [v0_id, v1_id] = edge.vertices;
+        if v0_id == v1_id {
+            if p0.distance(p1) > updated.tolerance.linear() {
+                return Err(
+                    "free fairing split the endpoints of a closed wire edge; use boundary = \"c0\" to keep the loop closed"
+                        .to_owned(),
+                );
+            }
+            if let Some(v) = updated.vertices.iter_mut().find(|v| v.id == v0_id) {
+                v.point = p0;
+            }
+        } else {
+            let v0_old = updated.vertex(v0_id).map(|v| v.point);
+            let v1_old = updated.vertex(v1_id).map(|v| v.point);
+            let (t0_pt, t1_pt) = match (v0_old, v1_old) {
+                (Some(o0), Some(o1))
+                    if o0.distance(p1) + o1.distance(p0) < o0.distance(p0) + o1.distance(p1) =>
+                {
+                    (p1, p0)
+                }
+                _ => (p0, p1),
+            };
+            for (vid, new_pt) in [(v0_id, t0_pt), (v1_id, t1_pt)] {
+                let moved = updated
+                    .vertex(vid)
+                    .is_some_and(|v| v.point.distance(new_pt) > updated.tolerance.linear());
+                if moved {
+                    let shared_with_other = updated
+                        .edges
+                        .iter()
+                        .any(|e| e.id != edge.id && (e.vertices[0] == vid || e.vertices[1] == vid));
+                    if shared_with_other {
+                        return Err(
+                            "free curve fairing moved a vertex shared with another wire edge; use boundary = \"c0\" to preserve wire connectivity"
+                                .to_owned(),
+                        );
+                    }
+                    if let Some(v) = updated.vertices.iter_mut().find(|v| v.id == vid) {
+                        v.point = new_pt;
+                    }
+                }
+            }
+        }
+        cadio_kernel::validate::validate(&updated)
+            .map_err(|err| format!("faired curve body failed validation: {}", err.check()))?;
+
         let feature = self.apply_body_edit(index, updated, params.name.as_deref(), None)?;
         Ok(FairCurveReply {
             id: feature.id,
@@ -408,31 +465,54 @@ impl Session {
             .ok_or_else(|| "doc.match_surface body mode requires `target_face`".to_owned())?;
         let (index, target_body) = self.feature_body_index(target_id, "match surface on")?;
         let target_placement = self.document.features[index].placement;
-        let ref_body = match params.reference_id.as_deref() {
-            Some(rid) => {
-                let (ref_idx, rb) = self.feature_body_index(rid, "reference surface from")?;
-                let ref_placement = self.document.features[ref_idx].placement;
-                let world_ref = ref_placement.apply_body(&rb);
-                Some(target_placement.unapply_body(&world_ref).into_owned())
-            }
-            None => None,
-        };
         let inline_ref = match &params.reference {
             Some(spec) => Some(convert_match_reference(spec)?),
             None => None,
         };
-        let (updated, r) = match_body_faces(
-            &target_body,
-            target_face,
-            ref_body.as_ref(),
-            params.reference_face,
-            params.target_side,
-            inline_ref,
-            params.order,
-            params.preserve_opposite,
-            c0_tol,
-        )
-        .map_err(|e| e.to_string())?;
+        let (updated, r) = if let Some(inline_ref) = inline_ref {
+            let world_target = target_placement.apply_body(&target_body);
+            let (world_updated, r) = match_body_faces(
+                &world_target,
+                target_face,
+                None,
+                None,
+                params.target_side,
+                Some(inline_ref),
+                params.order,
+                params.preserve_opposite,
+                c0_tol,
+            )
+            .map_err(|e| e.to_string())?;
+            let local_updated = target_placement.unapply_body(&world_updated).into_owned();
+            if target_placement != Placement::default() {
+                cadio_kernel::validate::validate(&local_updated).map_err(|err| {
+                    format!("unplaced matched body failed validation: {}", err.check())
+                })?;
+            }
+            (local_updated, r)
+        } else {
+            let ref_body = match params.reference_id.as_deref() {
+                Some(rid) => {
+                    let (ref_idx, rb) = self.feature_body_index(rid, "reference surface from")?;
+                    let ref_placement = self.document.features[ref_idx].placement;
+                    let world_ref = ref_placement.apply_body(&rb);
+                    Some(target_placement.unapply_body(&world_ref).into_owned())
+                }
+                None => None,
+            };
+            match_body_faces(
+                &target_body,
+                target_face,
+                ref_body.as_ref(),
+                params.reference_face,
+                params.target_side,
+                None,
+                params.order,
+                params.preserve_opposite,
+                c0_tol,
+            )
+            .map_err(|e| e.to_string())?
+        };
         let faces = updated.face_count();
         let feature = self.apply_body_edit(index, updated, params.name.as_deref(), None)?;
         Ok(MatchSurfaceReply {
@@ -472,7 +552,10 @@ impl Session {
         )
         .map_err(|e| e.to_string())?;
         let faces = result.body.face_count();
-        let volume = cadio_kernel::mass::try_volume(&result.body).ok();
+        let watertight = result.body.kind == BodyKind::Solid && result.max_seam_c0_gap <= 1e-6;
+        let volume = (result.body.kind == BodyKind::Solid)
+            .then(|| cadio_kernel::mass::try_volume(&result.body).ok())
+            .flatten();
         let feature = self.push_surfacing_feature(
             result.body,
             Recipe::new(SUBD_TO_NURBS, params_value),
@@ -489,7 +572,7 @@ impl Session {
             extraordinary_patch_count: result.extraordinary_patch_count,
             subdivision_levels: result.applied_levels,
             max_g1_angle_deg: result.max_seam_g1_angle_deg,
-            watertight: result.max_seam_c0_gap <= 1e-4,
+            watertight,
         })
     }
 
