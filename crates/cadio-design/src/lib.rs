@@ -39,6 +39,7 @@ pub mod sketch3d;
 pub mod source;
 pub mod standard;
 pub mod stdlib;
+pub mod surfacing;
 pub mod unit;
 pub mod weldment;
 
@@ -58,9 +59,10 @@ pub use cadio_model::commands::{
 };
 pub use cadio_model::commands::{SweepLaw, VertexEdgeSetbackParam};
 pub use cadio_model::{
-    AssemblyMate, Axis3D, CamProfile, CamSegment, EdgeSelector, FaceSelector, MateDofKind,
-    MateError, MateKind, SolvedMateTree, SurfaceKindFilter, TopologyAnchor, WeldCallout, WeldKind,
-    WeldStandard,
+    AssemblyMate, Axis3D, CamProfile, CamSegment, EdgeSelector, FaceSelector,
+    FairingBoundaryConstraint, MateDofKind, MateError, MateKind, SolvedMateTree, SubdCage,
+    SubdError, SurfaceBoundarySide, SurfaceContinuityOrder, SurfaceKindFilter, TopologyAnchor,
+    WeldCallout, WeldKind, WeldStandard,
 };
 pub use cadio_model::{
     FittingSpec, HarnessSpec, MoldBlockSpec, MoldSplitSpec, PipeSpec, ShrinkageSpec, WireSpec,
@@ -122,6 +124,10 @@ pub use stdlib::{
     StdlibError, ball_bearing, hex_bolt, snap_cantilever, socket_head_cap_screw, t_slot_extrusion,
     washer,
 };
+pub use surfacing::{
+    MatchReferenceBuilder, NurbsCurveBuilder, NurbsSurfaceBuilder, SubdCageBuilder,
+    SurfacingDesignError,
+};
 pub use unit::{
     Angle, AngleExt, Centimetre, Inch, IntoDeg, Length, LengthExt, Metre, Millimetre, Unit,
     centimetres, deg, inches, metres, mm, rad,
@@ -150,6 +156,10 @@ pub mod prelude {
     };
     pub use crate::sketch::{IntoMm, Plane, Sketch};
     pub use crate::sketch3d::{Sketch3D, Sketch3DDesignError, Sketch3DRef};
+    pub use crate::surfacing::{
+        MatchReferenceBuilder, NurbsCurveBuilder, NurbsSurfaceBuilder, SubdCageBuilder,
+        SurfacingDesignError,
+    };
     pub use crate::unit::{
         Angle, AngleExt, IntoDeg, Length, LengthExt, centimetres, deg, inches, metres, mm, rad,
     };
@@ -157,7 +167,8 @@ pub mod prelude {
     pub use cadio_exchange::ProfileImportReport;
     pub use cadio_model::commands::SweepCurve;
     pub use cadio_model::{
-        Axis3D, CamProfile, CamSegment, MateKind, TopologyAnchor, WeldCallout, WeldKind,
+        Axis3D, CamProfile, CamSegment, FairingBoundaryConstraint, MateKind, SubdCage, SubdError,
+        SurfaceBoundarySide, SurfaceContinuityOrder, TopologyAnchor, WeldCallout, WeldKind,
         WeldStandard,
     };
     pub use cadio_model::{

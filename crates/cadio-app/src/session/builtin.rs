@@ -28,6 +28,9 @@ mod sketch_edit;
 mod sketch_pointer;
 mod source;
 mod step_export;
+mod surfacing;
+#[path = "surfacing.rs"]
+pub(crate) mod surfacing_ops;
 mod tools;
 mod topology;
 mod view;
@@ -53,6 +56,10 @@ pub use review::*;
 pub use review_sheet::*;
 pub use sketch::*;
 pub use source::*;
+pub use surfacing_ops::{
+    FairCurveReply, FairSurfaceReply, MatchSurfaceReply, NurbsToSubdReply, SubdToNurbsReply,
+    SurfaceContinuityObservation,
+};
 pub use tools::*;
 pub use view::*;
 pub use view_diagnostics::*;
@@ -180,6 +187,7 @@ pub fn builtin() -> Vec<Command> {
     sheet_metal::commands(&mut commands);
     sketch3d::commands(&mut commands);
     mold_routing::commands(&mut commands);
+    surfacing::commands(&mut commands);
     document::history(&mut commands);
     commands
 }

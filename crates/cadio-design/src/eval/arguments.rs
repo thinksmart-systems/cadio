@@ -1048,6 +1048,7 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::StandardEnum(e) => e.kind_name(),
         Value::StandardBuilder(b) => b.kind_name(),
         Value::Vertical(v) => v.kind_name(),
+        Value::Surfacing(s) => s.kind_name(),
         Value::InstanceRef(_) => "InstanceRef",
         Value::SubAssemblyRef(_) => "SubAssemblyRef",
         Value::PendingJoint(_) => "JointBuilder",

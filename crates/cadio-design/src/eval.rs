@@ -50,6 +50,7 @@ mod sheet_metal_methods;
 mod sketch3d_methods;
 mod sketch_methods;
 mod standard_methods;
+mod surfacing_methods;
 mod tracked;
 mod verticals_methods;
 mod weldment_methods;
@@ -772,6 +773,7 @@ enum Value {
     StandardEnum(standard_methods::StandardEnumValue),
     StandardBuilder(Box<standard_methods::StandardBuilderValue>),
     Vertical(Box<verticals_methods::VerticalValue>),
+    Surfacing(Box<surfacing_methods::SurfacingEvalValue>),
     ConstraintBuilderRef,
     DefaultMarker,
 }

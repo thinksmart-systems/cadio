@@ -154,6 +154,11 @@ struct UsedImports {
     explicit_plane: bool,
     sense: bool,
     selectors: bool,
+    surfacing_subd: bool,
+    surfacing_curve: bool,
+    surfacing_surface: bool,
+    surfacing_match_ref: bool,
+    surfacing_enums: bool,
     cmd_imports: BTreeSet<&'static str>,
 }
 
@@ -399,6 +404,23 @@ pub fn lift_document(document: &Document) -> LiftedDesign {
         design_imports.push("edges");
         design_imports.push("faces");
     }
+    if imports.surfacing_subd {
+        design_imports.push("SubdCageBuilder");
+    }
+    if imports.surfacing_curve {
+        design_imports.push("NurbsCurveBuilder");
+    }
+    if imports.surfacing_surface {
+        design_imports.push("NurbsSurfaceBuilder");
+    }
+    if imports.surfacing_match_ref {
+        design_imports.push("MatchReferenceBuilder");
+    }
+    if imports.surfacing_enums {
+        design_imports.push("FairingBoundaryConstraint");
+        design_imports.push("SurfaceBoundarySide");
+        design_imports.push("SurfaceContinuityOrder");
+    }
     if design_imports.len() == 1 {
         header.push_line(&format!("use cadio_design::{};", design_imports[0]));
     } else {
@@ -477,6 +499,7 @@ mod pattern;
 mod project;
 mod selectors;
 mod sketch3d;
+mod surfacing;
 mod verticals;
 
 use emit_helpers::*;
@@ -578,6 +601,18 @@ fn emit_part_body(
                 &entity_ids,
                 &emitted,
             )
+        } else if surfacing::is_surfacing_command(&record.command) {
+            surfacing::emit_surfacing_feature(
+                w,
+                imports,
+                bindings,
+                part_name,
+                record_index,
+                record,
+                feature_id,
+                &entity_ids,
+            )
+            .map(|created| (created, Vec::new()))
         } else {
             emit_part_feature(
                 w,

@@ -651,6 +651,11 @@ pub(super) fn validate_document_records(records: &[Record]) -> Result<(), String
             | HEAL
             | CONCATENATE_SURFACES
             | FILL_N_SIDED
+            | cadio_model::commands::FAIR_CURVE
+            | cadio_model::commands::FAIR_SURFACE
+            | cadio_model::commands::MATCH_SURFACE
+            | cadio_model::commands::SUBD_TO_NURBS
+            | cadio_model::commands::NURBS_TO_SUBD
             | PARTITION
             | TORUS => {
                 cadio_model::commands::validate_record(&record.command, &record.params)

@@ -1433,6 +1433,11 @@ impl EvalCtx<'_> {
                 {
                     return Ok(Value::Part(tp));
                 }
+                if let Some(val) = self
+                    .try_eval_part_surfacing_method(&mut tp, method, args, arg_exprs, line, span)?
+                {
+                    return Ok(val);
+                }
                 Err(self
                     .source
                     .err(span, format!("unsupported method `.{method}` on `Part`")))

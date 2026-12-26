@@ -1287,6 +1287,13 @@ impl Part {
                 | cadio_model::commands::ADD_ROUTING_FITTING => {
                     crate::routing::eval_routing_feature(self, feature, &sketches_3d)?
                 }
+                cadio_model::commands::FAIR_CURVE
+                | cadio_model::commands::FAIR_SURFACE
+                | cadio_model::commands::MATCH_SURFACE
+                | cadio_model::commands::SUBD_TO_NURBS
+                | cadio_model::commands::NURBS_TO_SUBD => {
+                    crate::surfacing::eval_surfacing_feature(self, feature, &built)?
+                }
                 other => {
                     return Err(self.refusal(
                         other,
@@ -1321,7 +1328,7 @@ impl Part {
             })
     }
 
-    pub(super) fn refusal(
+    pub(crate) fn refusal(
         &self,
         capability: &str,
         feature: &Feature,
@@ -1335,7 +1342,7 @@ impl Part {
         }
     }
 
-    pub(super) fn built_body<'a>(
+    pub(crate) fn built_body<'a>(
         &self,
         built: &'a BTreeMap<String, (Body, u64)>,
         feature: &Feature,
