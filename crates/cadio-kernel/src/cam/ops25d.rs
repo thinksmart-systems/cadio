@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use cadio_model::{
-    Body, CurveDef, EdgeId, FaceId, Point2, Sense, SurfaceDef, ToolSpec, ToolpathMove,
+    Body, CurveDef, EdgeId, FaceId, Point2, Point3, Sense, SurfaceDef, ToolSpec, ToolpathMove,
 };
 
 use super::{CamError, body_aabb, face_outward_normal, face_surface, find_face, sample_loop_3d};
@@ -350,11 +350,24 @@ pub(crate) fn generate_contour_25d(
         let p2 = ensure_ccw_2d(poly3.iter().map(|p| Point2::new(p.x, p.y)).collect());
         (z0, p2)
     } else {
-        // Explicit edge chain.
-        let mut pts = Vec::new();
-        let mut max_z = f64::NEG_INFINITY;
+        // Explicit edge chain: orient and chain edges by 3D endpoint connectivity into a single
+        // closed loop, refusing open or disconnected edge sets.
+        if edge_ids.is_empty() {
+            return Err(CamError::InvalidParameters {
+                reason: "Contour25D requires either `profile_face_id` or non-empty `edge_ids`"
+                    .to_owned(),
+            });
+        }
+        let mut seen_eids = BTreeSet::new();
+        let mut resolved: Vec<(EdgeId, &CurveDef, Point3, Point3)> =
+            Vec::with_capacity(edge_ids.len());
         for &raw_eid in edge_ids {
             let eid = EdgeId::new(raw_eid);
+            if !seen_eids.insert(eid) {
+                return Err(CamError::InvalidParameters {
+                    reason: format!("Contour25D `edge_ids` contains duplicate edge `{eid}`"),
+                });
+            }
             let edge = body
                 .edge_by_id(eid)
                 .ok_or(CamError::UnknownEdge { edge_id: eid })?;
@@ -364,16 +377,54 @@ pub(crate) fn generate_contour_25d(
                     .ok_or_else(|| CamError::UnsupportedGeometry {
                         reason: format!("edge `{eid}` missing curve definition"),
                     })?;
+            resolved.push((eid, curve, curve.point_at(0.0), curve.point_at(1.0)));
+        }
+
+        // Pure single full-circle edge -> emit exact G02/G03 arcs identically to `profile_face_id`.
+        if resolved.len() == 1
+            && let CurveDef::Circle {
+                centre,
+                normal,
+                radius,
+                span,
+                ..
+            } = resolved[0].1
+            && normal.z.abs() > 0.999
+            && (span.abs() - std::f64::consts::TAU).abs() < 1e-4
+        {
+            return generate_circular_contour_25d(
+                *centre,
+                *radius,
+                depth_mm,
+                axial_depth_mm,
+                climb,
+                tool,
+                clear_z,
+            );
+        }
+
+        let connect_tol = (body.tolerance.linear() * 10.0).max(1e-4);
+        let oriented = chain_closed_edges(&resolved, connect_tol)?;
+        let mut pts = Vec::new();
+        let mut max_z = f64::NEG_INFINITY;
+        for (idx, reversed) in oriented {
+            let curve = resolved[idx].1;
             let samples = match curve {
-                CurveDef::Line { .. } => 1,
-                _ => 16,
+                CurveDef::Line { .. } => 1usize,
+                CurveDef::Circle { span, .. } | CurveDef::Ellipse { span, .. } => {
+                    ((span.abs() / (std::f64::consts::PI / 16.0)).ceil() as usize).clamp(8, 64)
+                }
+                _ => 24usize,
             };
-            for i in 0..=samples {
-                let p = curve.point_at(i as f64 / samples as f64);
+            for i in 0..samples {
+                let raw_t = i as f64 / samples as f64;
+                let t = if reversed { 1.0 - raw_t } else { raw_t };
+                let p = curve.point_at(t);
                 max_z = max_z.max(p.z);
-                if pts.last().is_none_or(|prev: &Point2| {
-                    prev.x.hypot(prev.y) >= 0.0 && ((prev.x - p.x).hypot(prev.y - p.y) > 1e-6)
-                }) {
+                if pts
+                    .last()
+                    .is_none_or(|prev: &Point2| (prev.x - p.x).hypot(prev.y - p.y) > 1e-6)
+                {
                     pts.push(Point2::new(p.x, p.y));
                 }
             }
@@ -613,6 +664,95 @@ pub(crate) fn generate_drill_cycle(
     }
 
     Ok(moves)
+}
+
+/// Orient and chain `edges` by 3D endpoint connectivity into a single continuous closed loop.
+///
+/// First attempts the caller's exact sequence (trying both orientations of edge 0), then falls back
+/// to greedy endpoint chaining for unordered edge sets. Refuses open or disconnected edge chains.
+fn chain_closed_edges(
+    edges: &[(EdgeId, &CurveDef, Point3, Point3)],
+    tol: f64,
+) -> Result<Vec<(usize, bool)>, CamError> {
+    if edges.len() == 1 {
+        let (_, _, p0, p1) = edges[0];
+        if p0.distance(p1) <= tol {
+            return Ok(vec![(0, false)]);
+        }
+        return Err(CamError::InvalidParameters {
+            reason: format!(
+                "Contour25D single edge `{}` is open (endpoint gap {:.4} mm > {tol:.4} mm)",
+                edges[0].0,
+                p0.distance(p1)
+            ),
+        });
+    }
+
+    // 1. Try chaining in caller order with edge 0 either forward or reversed.
+    for start_rev in [false, true] {
+        let head = if start_rev { edges[0].3 } else { edges[0].2 };
+        let mut tail = if start_rev { edges[0].2 } else { edges[0].3 };
+        let mut chain = Vec::with_capacity(edges.len());
+        chain.push((0usize, start_rev));
+        let mut ok = true;
+        for (idx, &(_, _, s, e)) in edges.iter().enumerate().skip(1) {
+            if tail.distance(s) <= tol {
+                chain.push((idx, false));
+                tail = e;
+            } else if tail.distance(e) <= tol {
+                chain.push((idx, true));
+                tail = s;
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok && tail.distance(head) <= tol {
+            return Ok(chain);
+        }
+    }
+
+    // 2. Fallback: chain unordered edges deterministically by matching the next unused edge endpoint.
+    for start_rev in [false, true] {
+        let head = if start_rev { edges[0].3 } else { edges[0].2 };
+        let mut tail = if start_rev { edges[0].2 } else { edges[0].3 };
+        let mut used = vec![false; edges.len()];
+        used[0] = true;
+        let mut chain = Vec::with_capacity(edges.len());
+        chain.push((0usize, start_rev));
+        let mut ok = true;
+        while chain.len() < edges.len() {
+            let mut found = None;
+            for (idx, &(_, _, s, e)) in edges.iter().enumerate() {
+                if used[idx] {
+                    continue;
+                }
+                if tail.distance(s) <= tol {
+                    found = Some((idx, false, e));
+                    break;
+                }
+                if tail.distance(e) <= tol {
+                    found = Some((idx, true, s));
+                    break;
+                }
+            }
+            if let Some((idx, rev, next_tail)) = found {
+                used[idx] = true;
+                chain.push((idx, rev));
+                tail = next_tail;
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok && tail.distance(head) <= tol {
+            return Ok(chain);
+        }
+    }
+
+    Err(CamError::InvalidParameters {
+        reason: "Contour25D `edge_ids` must form a single connected closed loop".to_owned(),
+    })
 }
 
 fn stepdown_levels(top_z: f64, bottom_z: f64, axial_depth: f64) -> Vec<f64> {

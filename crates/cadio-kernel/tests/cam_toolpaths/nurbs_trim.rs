@@ -818,3 +818,164 @@ fn indexed_5axis_verify_toolpath_checks_emitted_euler_and_rotary_angles_at_1000m
     verify_toolpath(&block, &rounded_rotary, 0.005)
         .expect_err("rounding emitted rotary B angle to 0 at 1,000 mm must fail verification");
 }
+
+#[test]
+fn contour_25d_explicit_edge_ids_orients_reversed_top_loop_and_refuses_disconnected_chains() {
+    use cadio_kernel::cam::CamError;
+
+    let tol = Tolerance::default();
+    // 60 x 40 x 20 mm extruded rectangular block (`extrude.rs` builds top_loops with `Sense::Reversed`).
+    let block = extrude_on(
+        &Profile::rectangle(60.0, 40.0),
+        Plane::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        tol,
+    )
+    .expect("60x40x20 extruded block");
+
+    let top_face = block
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .find(|f| {
+            matches!(
+                block.surfaces.get(f.surface.0),
+                Some(SurfaceDef::Plane { origin, normal })
+                    if (origin.z - 10.0).abs() < 0.1
+                        && (match f.sense { Sense::Forward => normal.z, Sense::Reversed => -normal.z }) > 0.999
+            )
+        })
+        .expect("top face");
+    let outer = top_face.outer_loop().expect("top outer loop");
+    assert!(
+        outer.coedges.iter().any(|c| c.sense == Sense::Reversed),
+        "extruded top face should have reversed coedges"
+    );
+    let top_edge_ids: Vec<u64> = outer.coedges.iter().map(|c| c.edge_id().value()).collect();
+    assert_eq!(top_edge_ids.len(), 4);
+
+    let flat6 = ToolSpec::flat_end_mill(1, 6.0, 25.0, 12_000.0, 800.0, 250.0);
+
+    // 1. Explicit `edge_ids` in top-face loop order (with reversed edge orientations) must orient
+    //    cleanly around the 60x40 perimeter with zero gouges and exact outward offset (`+/-33, +/-23`)!
+    let tp_ordered = generate_toolpath(
+        &block,
+        &CamRequest {
+            id: "contour_edges_loop".to_owned(),
+            name: "Contour Top Edges".to_owned(),
+            body_id: "b_rect".to_owned(),
+            tool: flat6.clone(),
+            operation: CamOperation::Contour25D {
+                profile_face_id: None,
+                edge_ids: top_edge_ids.clone(),
+                depth_mm: 10.0,
+                axial_depth_mm: 5.0,
+                climb: true,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("Contour25D from extruded top-face reversed edge_ids must succeed with 0 gouges");
+    assert_eq!(tp_ordered.verification.gouge_count, 0);
+    for mv in &tp_ordered.moves {
+        if let ToolpathMove::Linear { to, .. } = mv {
+            let outside_x = to[0].abs() >= 32.99;
+            let outside_y = to[1].abs() >= 22.99;
+            assert!(
+                outside_x || outside_y,
+                "contour edge-chain move ({:.3}, {:.3}) crossed into protected 60x40 interior",
+                to[0],
+                to[1]
+            );
+        }
+    }
+
+    // 2. Unordered permutation of the same 4 top edges also chains cleanly with 0 gouges.
+    let permuted = vec![
+        top_edge_ids[0],
+        top_edge_ids[2],
+        top_edge_ids[1],
+        top_edge_ids[3],
+    ];
+    let tp_perm = generate_toolpath(
+        &block,
+        &CamRequest {
+            id: "contour_edges_perm".to_owned(),
+            name: "Contour Permuted Edges".to_owned(),
+            body_id: "b_rect".to_owned(),
+            tool: flat6.clone(),
+            operation: CamOperation::Contour25D {
+                profile_face_id: None,
+                edge_ids: permuted,
+                depth_mm: 10.0,
+                axial_depth_mm: 5.0,
+                climb: false,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("Contour25D from unordered closed edge set must chain cleanly");
+    assert_eq!(tp_perm.verification.gouge_count, 0);
+
+    // 3. Disconnected / open edge chains must refuse explicitly as InvalidParameters.
+    let disconnected = vec![top_edge_ids[0], top_edge_ids[2]];
+    let disc_err = generate_toolpath(
+        &block,
+        &CamRequest {
+            id: "contour_edges_disc".to_owned(),
+            name: "Disconnected".to_owned(),
+            body_id: "b_rect".to_owned(),
+            tool: flat6.clone(),
+            operation: CamOperation::Contour25D {
+                profile_face_id: None,
+                edge_ids: disconnected,
+                depth_mm: 5.0,
+                axial_depth_mm: 5.0,
+                climb: true,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect_err("disconnected Contour25D edge_ids must refuse");
+    assert!(
+        matches!(disc_err, CamError::InvalidParameters { .. }),
+        "expected InvalidParameters for disconnected edge chain, got {disc_err:?}"
+    );
+
+    let open_chain = vec![top_edge_ids[0], top_edge_ids[1], top_edge_ids[2]];
+    let open_err = generate_toolpath(
+        &block,
+        &CamRequest {
+            id: "contour_edges_open".to_owned(),
+            name: "Open Chain".to_owned(),
+            body_id: "b_rect".to_owned(),
+            tool: flat6,
+            operation: CamOperation::Contour25D {
+                profile_face_id: None,
+                edge_ids: open_chain,
+                depth_mm: 5.0,
+                axial_depth_mm: 5.0,
+                climb: true,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect_err("open Contour25D edge_ids must refuse");
+    assert!(
+        matches!(open_err, CamError::InvalidParameters { .. }),
+        "expected InvalidParameters for open edge chain, got {open_err:?}"
+    );
+}
