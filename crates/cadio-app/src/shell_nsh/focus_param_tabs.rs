@@ -389,7 +389,6 @@ pub(super) fn mates_body(w: Window, max_h: Memo<f32>) -> View {
             return view();
         };
         let edit_id = active_id.clone();
-        let commit_id = active_id.clone();
         let cancel_id = active_id.clone();
         let input_parts = use_input_parts(InputPartsConfig::new(
             "cadio.mate:preview:value",
@@ -416,23 +415,52 @@ pub(super) fn mates_body(w: Window, max_h: Memo<f32>) -> View {
             },
         ));
         let submit_parts = input_parts.clone();
-        let commit_parts = use_button_parts(ButtonPartsConfig::new(
-            "cadio.mate:commit",
-            "Apply",
-            move || {
-                let val = w.read(|s| {
-                    s.mate_preview
-                        .as_ref()
-                        .filter(|(id, _)| id == &commit_id)
-                        .map(|(_, v)| *v)
-                        .unwrap_or(0.0)
-                });
-                w.run(
-                    "ui.mate_preview",
-                    json!({"id": commit_id, "value": val, "commit": true}),
-                )
-            },
-        ));
+        let commit_btn = dynamic(move || {
+            w.changed.get();
+            let val = w.read(|s| {
+                s.mate_preview
+                    .as_ref()
+                    .filter(|(id, _)| id == &active_id)
+                    .map(|(_, v)| *v)
+                    .unwrap_or(0.0)
+            });
+            let id_for_run = active_id.clone();
+            let commit_parts = use_button_parts(ButtonPartsConfig::new(
+                "cadio.mate:commit",
+                "Apply",
+                move || {
+                    w.run(
+                        "ui.mate_preview",
+                        json!({"id": id_for_run, "value": val, "commit": true}),
+                    )
+                },
+            ));
+            named(
+                w,
+                "mate:commit".into(),
+                Some("ui.mate_preview".into()),
+                Some(json!({"id": active_id, "value": val, "commit": true})),
+                commit_parts.bind_trigger(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .h(px(24.))
+                        .px(px(10.))
+                        .cursor(Cursor::Pointer)
+                        .bg(crate::theme::nsh::accent_soft)
+                        .border(px(1.))
+                        .border_color(crate::theme::nsh::accent)
+                        .child(
+                            text("Apply")
+                                .text_size(px(t.text_caption))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(crate::theme::nsh::accent_ink),
+                        ),
+                ),
+            )
+        });
         let preview_card = view()
             .flex()
             .flex_col()
@@ -481,31 +509,7 @@ pub(super) fn mates_body(w: Window, max_h: Memo<f32>) -> View {
                     .flex()
                     .flex_row()
                     .gap(px(6.))
-                    .child(named(
-                        w,
-                        "mate:commit".into(),
-                        Some("ui.mate_preview".into()),
-                        Some(json!({"id": active_id, "commit": true})),
-                        commit_parts.bind_trigger(
-                            view()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_center()
-                                .h(px(24.))
-                                .px(px(10.))
-                                .cursor(Cursor::Pointer)
-                                .bg(crate::theme::nsh::accent_soft)
-                                .border(px(1.))
-                                .border_color(crate::theme::nsh::accent)
-                                .child(
-                                    text("Apply")
-                                        .text_size(px(t.text_caption))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(crate::theme::nsh::accent_ink),
-                                ),
-                        ),
-                    ))
+                    .child(commit_btn)
                     .child(ui::command_button(
                         w,
                         "mate:cancel",
@@ -1003,23 +1007,54 @@ pub(super) fn configs_body(w: Window, max_h: Memo<f32>) -> View {
                         move || draft_name.get(),
                         move |val| {
                             draft_name.set(val.to_owned());
+                            let _ = w.run("ui.config_draft", json!({"name": val}));
                             Ok(())
                         },
                     ));
                     let on_change_parts = name_input_parts.clone();
-                    let save_parts = use_button_parts(ButtonPartsConfig::new(
-                        "cadio.focus:params:config_save",
-                        "Save configuration",
-                        move || {
-                            let name = draft_name.get().trim().to_owned();
-                            let res =
-                                w.run("ui.config_draft", json!({"name": name, "commit": true}));
-                            if res.is_ok() {
-                                draft_name.set(String::new());
-                            }
-                            res
-                        },
-                    ));
+                    let save_btn = dynamic(move || {
+                        let name = draft_name.get().trim().to_owned();
+                        let run_name = name.clone();
+                        let save_parts = use_button_parts(ButtonPartsConfig::new(
+                            "cadio.focus:params:config_save",
+                            "Save configuration",
+                            move || {
+                                let res = w.run(
+                                    "ui.config_draft",
+                                    json!({"name": run_name, "commit": true}),
+                                );
+                                if res.is_ok() {
+                                    draft_name.set(String::new());
+                                }
+                                res
+                            },
+                        ));
+                        named(
+                            w,
+                            "focus:params:config_save".into(),
+                            Some("ui.config_draft".into()),
+                            Some(json!({"name": name, "commit": true})),
+                            save_parts.bind_trigger(
+                                view()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_1()
+                                    .h(px(22.))
+                                    .cursor(Cursor::Pointer)
+                                    .bg(crate::theme::nsh::accent_soft)
+                                    .border(px(1.))
+                                    .border_color(crate::theme::nsh::accent)
+                                    .child(
+                                        text("Save")
+                                            .text_size(px(t.text_micro))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(crate::theme::nsh::accent_ink),
+                                    ),
+                            ),
+                        )
+                    });
                     let cancel_parts = use_button_parts(ButtonPartsConfig::new(
                         "cadio.focus:params:config_cancel",
                         "Cancel configuration",
@@ -1060,31 +1095,7 @@ pub(super) fn configs_body(w: Window, max_h: Memo<f32>) -> View {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(6.))
-                                .child(named(
-                                    w,
-                                    "focus:params:config_save".into(),
-                                    Some("ui.config_draft".into()),
-                                    Some(json!({"commit": true})),
-                                    save_parts.bind_trigger(
-                                        view()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .justify_center()
-                                            .flex_1()
-                                            .h(px(22.))
-                                            .cursor(Cursor::Pointer)
-                                            .bg(crate::theme::nsh::accent_soft)
-                                            .border(px(1.))
-                                            .border_color(crate::theme::nsh::accent)
-                                            .child(
-                                                text("Save")
-                                                    .text_size(px(t.text_micro))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(crate::theme::nsh::accent_ink),
-                                            ),
-                                    ),
-                                ))
+                                .child(view().flex().flex_1().child(save_btn))
                                 .child(named(
                                     w,
                                     "focus:params:config_cancel".into(),

@@ -392,7 +392,8 @@ fn focus_parts_history_parameters_tabs_dissolve_inspector() {
     );
     a.touch(dof_node, nsh_core::TouchPhase::End, cx + 40.0, cy);
 
-    // Intermediate non-numeric draft text in `mate:preview:value` must echo from `s.mate_input`.
+    // Intermediate non-numeric draft text in `mate:preview:value` must echo from `s.mate_input`,
+    // and socket-driven `system.press("mate:commit")` must forward the live preview value.
     a.call("ui.mate_preview", json!({"id": "hinge", "value": 30.0}))
         .unwrap();
     a.frame();
@@ -403,18 +404,25 @@ fn focus_parts_history_parameters_tabs_dissolve_inspector() {
         "45.",
         "mate:preview:value must echo intermediate draft text from s.mate_input"
     );
-    a.call("ui.mate_preview", json!({"id": "hinge", "cancel": true}))
-        .unwrap();
+    a.submit("mate:preview:value", "35");
+    a.press("mate:commit")
+        .expect("system.press mate:commit must forward live value and succeed");
     a.frame();
+    assert!(!a.has("mate:preview"));
 
-    // Clicking `+ Config` keeps Parameters open on the `Configs` tab with the inline draft form.
+    // Clicking `+ Config` keeps Parameters open on the `Configs` tab with the inline draft form,
+    // and socket-driven `system.press("focus:params:config_save")` saves the entered name.
     a.click("focus:params:add_config");
     assert!(
         a.has("focus:parameters_drawer") && a.has("focus:params:config_draft"),
         "clicking + Config must keep Parameters open on Configs tab with inline draft form"
     );
-    a.click("focus:params:config_cancel");
+    a.change_text("focus:params:config_name", "narrow");
+    a.press("focus:params:config_save")
+        .expect("system.press focus:params:config_save must forward entered name");
+    a.frame();
     assert!(!a.has("focus:params:config_draft"));
+    assert!(a.has("inspector:config:narrow"));
 
     // Adding a configuration exposes the `Configs` tab and displays `base` + named config.
     a.call(
