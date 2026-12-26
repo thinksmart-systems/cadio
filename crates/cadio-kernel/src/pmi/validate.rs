@@ -674,11 +674,9 @@ fn measure_frame_deviation(
                     ),
                 ));
             };
-            if total {
-                Ok(radial_span(&samples, d_orig, d_dir))
-            } else {
-                Ok(circular_runout_span(&samples, d_orig, d_dir))
-            }
+            Ok(super::runout::measure_runout(
+                body, face, surface, &samples, d_orig, d_dir, total,
+            ))
         }
         SemanticGdtKind::ProfileOfSurface {
             bilateral,
@@ -1175,8 +1173,13 @@ pub(crate) fn sample_face_points(body: &Body, face: &Face, surface: &SurfaceDef)
                     }
                 }
                 if let Some(curve) = body.curve(edge.curve) {
-                    for step in 0..=8 {
-                        pts.push(curve.point_at(step as f64 / 8.0));
+                    let steps = if matches!(curve, cadio_model::CurveDef::Line { .. }) {
+                        4
+                    } else {
+                        32
+                    };
+                    for step in 0..=steps {
+                        pts.push(curve.point_at(step as f64 / steps as f64));
                     }
                 }
             }
@@ -1221,13 +1224,13 @@ fn projection_span(points: &[Point3], unit_dir: Vector3) -> f64 {
     }
 }
 
-fn radial_distance(point: Point3, origin: Point3, unit_axis: Vector3) -> f64 {
+pub(super) fn radial_distance(point: Point3, origin: Point3, unit_axis: Vector3) -> f64 {
     let delta = point - origin;
     let axial = unit_axis * delta.dot(unit_axis);
     (delta - axial).length()
 }
 
-fn radial_span(points: &[Point3], origin: Point3, unit_axis: Vector3) -> f64 {
+pub(super) fn radial_span(points: &[Point3], origin: Point3, unit_axis: Vector3) -> f64 {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for p in points {
@@ -1240,35 +1243,6 @@ fn radial_span(points: &[Point3], origin: Point3, unit_axis: Vector3) -> f64 {
     } else {
         0.0
     }
-}
-
-fn circular_runout_span(points: &[Point3], origin: Point3, unit_axis: Vector3) -> f64 {
-    let mut z_min = f64::INFINITY;
-    let mut z_max = f64::NEG_INFINITY;
-    for p in points {
-        let z = (*p - origin).dot(unit_axis);
-        z_min = z_min.min(z);
-        z_max = z_max.max(z);
-    }
-    let z_span = (z_max - z_min).max(1e-9);
-    // Partition samples into axial cross-section buckets deterministically via BTreeMap.
-    let mut buckets: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
-    for p in points {
-        let z = (*p - origin).dot(unit_axis);
-        let bucket = (((z - z_min) / z_span) * 8.0).round() as i64;
-        let r = radial_distance(*p, origin, unit_axis);
-        buckets
-            .entry(bucket)
-            .and_modify(|(lo, hi)| {
-                *lo = lo.min(r);
-                *hi = hi.max(r);
-            })
-            .or_insert((r, r));
-    }
-    buckets
-        .values()
-        .map(|(lo, hi)| (hi - lo).max(0.0))
-        .fold(0.0_f64, f64::max)
 }
 
 fn axis_max_radial_offset(

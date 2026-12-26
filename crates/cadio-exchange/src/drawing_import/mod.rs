@@ -298,3 +298,71 @@ pub(crate) fn aci_to_rgb(aci: i32) -> [u8; 3] {
         _ => [0, 0, 0],
     }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit tests fail fast"
+)]
+mod tests {
+    use super::import_svg_drawing_str;
+    use cadio_model::Unit;
+
+    #[test]
+    fn svg_clip_path_and_mask_are_reported_unmapped_and_skipped_without_unclipped_geometry() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <defs>
+    <clipPath id="c1"><rect x="0" y="0" width="50" height="50"/></clipPath>
+    <mask id="m1"><rect x="0" y="0" width="50" height="50"/></mask>
+  </defs>
+  <g id="KEPT">
+    <line x1="0" y1="0" x2="40" y2="0" clip-path="none" style="mask: none"/>
+    <line x1="0" y1="10" x2="40" y2="10" clip-path="url(#c1)" style="clip-path: none"/>
+    <rect x="0" y="0" width="80" height="80" clip-path="url(#c1)"/>
+    <circle cx="50" cy="50" r="20" style="mask: url(#m1) !important; mask: none"/>
+    <text x="10" y="20" clip-path="url(#c1)">CLIPPED_LABEL</text>
+  </g>
+  <g id="CLIPPED_GROUP" style="clip-path: url(#c1)">
+    <line x1="0" y1="20" x2="90" y2="20"/>
+    <circle cx="30" cy="30" r="10"/>
+  </g>
+  <g id="MASKED_GROUP" mask="url(#m1)">
+    <rect x="5" y="5" width="30" height="30"/>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("valid SVG with kept and clipped elements");
+        let imported = sheet.imported.as_ref().expect("imported SVG content");
+
+        // Only the two unclipped lines (`clip-path="none"` and CSS `clip-path: none` override)
+        // are emitted and counted as preserved.
+        assert_eq!(imported.entities.len(), 2);
+        assert!(imported.texts.is_empty());
+        assert_eq!(report.preserved_counts.get("line").copied(), Some(2));
+        assert!(!report.preserved_counts.contains_key("rect"));
+        assert!(!report.preserved_counts.contains_key("circle"));
+        assert!(!report.preserved_counts.contains_key("text"));
+
+        // Every clipped/masked element and container is explicitly reported unmapped.
+        assert_eq!(report.unmapped_entities.len(), 5);
+        let kinds: Vec<&str> = report
+            .unmapped_entities
+            .iter()
+            .map(|u| u.entity_type.as_str())
+            .collect();
+        assert_eq!(kinds, vec!["<rect>", "<circle>", "<text>", "<g>", "<g>"]);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.reason.contains("clip-path") || u.reason.contains("mask"))
+        );
+        assert_eq!(report.unmapped_entities[3].layer, "CLIPPED_GROUP");
+        assert_eq!(report.unmapped_entities[4].layer, "MASKED_GROUP");
+        assert!(!imported.layers.contains_key("CLIPPED_GROUP"));
+        assert!(!imported.layers.contains_key("MASKED_GROUP"));
+    }
+}

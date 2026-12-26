@@ -6,7 +6,7 @@
 
 use cadio_kernel::boolean::{Hole, cut, cut_through_hole};
 use cadio_kernel::capability::Limit;
-use cadio_kernel::extrude::extrude;
+use cadio_kernel::extrude::{extrude, extrude_on};
 use cadio_kernel::hlr::ProjectionView;
 use cadio_kernel::pmi::{PmiFrameStatus, PmiViolationKind, project_pmi_to_view, validate_pmi};
 use cadio_model::{
@@ -905,4 +905,174 @@ fn position_without_coaxial_datum_axis_or_on_planar_face_reports_unsupported() {
     );
     assert_eq!(rep.frames[2].status, PmiFrameStatus::Valid);
     assert!(rep.frames[2].measured_deviation_mm.unwrap() <= 1e-9);
+}
+
+#[test]
+fn eccentric_cylinder_runout_measures_exact_analytic_extrema_at_off_grid_angle() {
+    // Datum axis cylinder at origin (R = 5 mm) and target cylinder (R = 10 mm) offset by
+    // e = 0.1 mm along 22.5° (midway between 45° / 8-step rim sample stations).
+    // Exact circular and total runout is 2 * e = 0.200 mm, so tol = 0.19 mm MUST fail
+    // while tol = 0.21 mm MUST pass.
+    let datum_cyl = extrude(
+        &Profile::circle(5.0),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("datum cylinder");
+
+    let angle = 22.5_f64.to_radians();
+    let e = 0.1_f64;
+    let dx = e * angle.cos();
+    let dy = e * angle.sin();
+    let target_cyl = extrude_on(
+        &Profile::circle(10.0),
+        Plane {
+            origin: Point3::new(dx, dy, 0.0),
+            ..Plane::xy()
+        },
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("eccentric cylinder");
+
+    let datum_face = find_cylindrical_faces(&datum_cyl)[0].0;
+    let target_face = find_cylindrical_faces(&target_cyl)[0].0;
+
+    let datums = vec![DatumFeature {
+        id: "d_a".to_owned(),
+        label: 'A',
+        anchor: PmiAnchor::face("datum", datum_face),
+        datum_kind: DatumGeometryKind::Axis,
+    }];
+    let frames = vec![
+        SemanticFeatureControlFrame {
+            id: "circ_fail".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Runout { total: false },
+            diameter_zone: false,
+            tolerance_mm: 0.19,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("target", target_face),
+        },
+        SemanticFeatureControlFrame {
+            id: "tot_fail".to_owned(),
+            standard: PmiStandard::AsmeY14_5,
+            characteristic: SemanticGdtKind::Runout { total: true },
+            diameter_zone: false,
+            tolerance_mm: 0.19,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("target", target_face),
+        },
+        SemanticFeatureControlFrame {
+            id: "circ_pass".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Runout { total: false },
+            diameter_zone: false,
+            tolerance_mm: 0.21,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("target", target_face),
+        },
+        SemanticFeatureControlFrame {
+            id: "tot_pass".to_owned(),
+            standard: PmiStandard::AsmeY14_5,
+            characteristic: SemanticGdtKind::Runout { total: true },
+            diameter_zone: false,
+            tolerance_mm: 0.21,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("target", target_face),
+        },
+    ];
+
+    let rep = validate_pmi(
+        &[("datum", &datum_cyl), ("target", &target_cyl)],
+        &datums,
+        &frames,
+    );
+    assert!(!rep.valid, "0.200 mm runout must fail 0.19 mm tolerance");
+    for idx in [0, 1] {
+        assert_eq!(rep.frames[idx].status, PmiFrameStatus::OutOfTolerance);
+        let measured = rep.frames[idx].measured_deviation_mm.unwrap();
+        assert!(
+            (measured - 0.2).abs() < 1e-9,
+            "frame {} expected exact 0.200 mm runout, got {measured}",
+            rep.frames[idx].frame_id
+        );
+        assert!(
+            rep.frames[idx]
+                .violations
+                .iter()
+                .any(|v| v.kind == PmiViolationKind::ToleranceExceeded)
+        );
+    }
+    for idx in [2, 3] {
+        assert_eq!(rep.frames[idx].status, PmiFrameStatus::Valid);
+        let measured = rep.frames[idx].measured_deviation_mm.unwrap();
+        assert!(
+            (measured - 0.2).abs() < 1e-9,
+            "frame {} expected exact 0.200 mm runout, got {measured}",
+            rep.frames[idx].frame_id
+        );
+    }
+
+    // Tilted cylinder (axis tilted 1° in XZ about origin, length 20 mm -> half-length 10 mm):
+    // Total runout >= 2 * 10 * sin(1°) ~= 0.34905 mm; circular runout > 0.34 mm at the ends.
+    let tilt = 1.0_f64.to_radians();
+    let tilted_plane = Plane {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        normal: Vector3::new(tilt.sin(), 0.0, tilt.cos()),
+        x_axis: Vector3::new(tilt.cos(), 0.0, -tilt.sin()),
+    };
+    let tilted_cyl = extrude_on(
+        &Profile::circle(10.0),
+        tilted_plane,
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("tilted cylinder");
+    let tilted_face = find_cylindrical_faces(&tilted_cyl)[0].0;
+    let tilted_frames = vec![
+        SemanticFeatureControlFrame {
+            id: "tilt_circ".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Runout { total: false },
+            diameter_zone: false,
+            tolerance_mm: 0.1,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("tilted", tilted_face),
+        },
+        SemanticFeatureControlFrame {
+            id: "tilt_tot".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Runout { total: true },
+            diameter_zone: false,
+            tolerance_mm: 0.1,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("tilted", tilted_face),
+        },
+    ];
+    let tilt_rep = validate_pmi(
+        &[("datum", &datum_cyl), ("tilted", &tilted_cyl)],
+        &datums,
+        &tilted_frames,
+    );
+    let circ_m = tilt_rep.frames[0].measured_deviation_mm.unwrap();
+    let tot_m = tilt_rep.frames[1].measured_deviation_mm.unwrap();
+    let expected_end_ecc = 2.0 * 10.0 * tilt.sin();
+    assert!(
+        tot_m >= expected_end_ecc - 1e-4,
+        "tilted total runout {tot_m} should reflect full end eccentricity >= {expected_end_ecc}"
+    );
+    assert!(
+        circ_m > 0.30 && circ_m <= tot_m + 1e-6,
+        "tilted circular runout {circ_m} should be > 0.30 mm and <= total runout {tot_m}"
+    );
 }

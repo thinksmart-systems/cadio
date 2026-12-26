@@ -25,14 +25,12 @@ use cadio_model::{
 };
 
 use super::svg_transform::{
-    Affine2D, PreserveAspectRatio, SvgViewport, inline_css_prop, parse_preserve_aspect_ratio,
-    parse_svg_transform, resolve_svg_visibility_attrs, rounded_rect_path_d,
-    svg_text_scale_and_rotation,
+    Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, extract_numeric_mm, inline_css_prop,
+    parse_coord, parse_css_len_mm, parse_hex_color, parse_points, parse_preserve_aspect_ratio,
+    parse_svg_transform, parse_view_box, resolve_svg_visibility_attrs, rounded_rect_path_d,
+    svg_text_scale_and_rotation, svg_unmapped_clip_or_mask,
 };
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
-
-const MM_PER_INCH: f64 = 25.4;
-const MM_PER_PX: f64 = MM_PER_INCH / 96.0;
 
 #[derive(Debug)]
 enum XmlNode {
@@ -163,6 +161,45 @@ pub fn import_svg_drawing_str(
                     None => cur_ctx.transform,
                 };
 
+                if matches!(
+                    local,
+                    "g" | "line"
+                        | "rect"
+                        | "circle"
+                        | "ellipse"
+                        | "polyline"
+                        | "polygon"
+                        | "path"
+                        | "text"
+                        | "tspan"
+                ) && let Some((prop, val)) = svg_unmapped_clip_or_mask(&attrs)
+                {
+                    let report_layer = if local == "g" {
+                        attrs
+                            .get("data-layer")
+                            .or_else(|| attrs.get("inkscape:label"))
+                            .or_else(|| attrs.get("id"))
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| cur_ctx.layer.clone())
+                    } else {
+                        cur_ctx.layer.clone()
+                    };
+                    report.record_unmapped(
+                        format!("<{local}>"),
+                        report_layer,
+                        format!("line:{line}"),
+                        format!(
+                            "SVG `{prop}` ({val}) clipping/masking is unsupported on 2D engineering import; skipped without emitting unclipped geometry"
+                        ),
+                    );
+                    if !self_closing {
+                        skip_unmapped_depth = 1;
+                        tag_stack.push(local.to_owned());
+                    }
+                    continue;
+                }
+
                 match local {
                     "svg" => {
                         if seen_svg {
@@ -207,6 +244,21 @@ pub fn import_svg_drawing_str(
                                 root.dash = Some(dash.clone());
                                 root.semantic = classify_linetype(&root.layer, "", Some(dash));
                             }
+                        }
+                        if let Some((prop, val)) = svg_unmapped_clip_or_mask(&attrs) {
+                            report.record_unmapped(
+                                "<svg>",
+                                cur_ctx.layer.clone(),
+                                format!("line:{line}"),
+                                format!(
+                                    "SVG `{prop}` ({val}) clipping/masking is unsupported on 2D engineering import; skipped without emitting unclipped geometry"
+                                ),
+                            );
+                            if !self_closing {
+                                skip_unmapped_depth = 1;
+                                tag_stack.push(local.to_owned());
+                            }
+                            continue;
                         }
                     }
                     "g" => {
@@ -1071,124 +1123,6 @@ fn ensure_svg_layer(
             visible,
             frozen: false,
         });
-}
-
-fn parse_css_len_mm(raw: &str, line: usize) -> Result<f64, DrawingImportError> {
-    let s = raw.trim();
-    let (num_str, factor) = if let Some(n) = s.strip_suffix("mm") {
-        (n, 1.0)
-    } else if let Some(n) = s.strip_suffix("cm") {
-        (n, 10.0)
-    } else if let Some(n) = s.strip_suffix("in") {
-        (n, MM_PER_INCH)
-    } else if let Some(n) = s.strip_suffix("pt") {
-        (n, MM_PER_INCH / 72.0)
-    } else if let Some(n) = s.strip_suffix("pc") {
-        (n, MM_PER_INCH / 6.0)
-    } else if let Some(n) = s.strip_suffix("px") {
-        (n, MM_PER_PX)
-    } else if let Some(n) = s.strip_suffix('m') {
-        (n, 1000.0)
-    } else {
-        (s, MM_PER_PX)
-    };
-    let val = num_str
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| DrawingImportError::Malformed {
-            line,
-            what: format!("invalid SVG length `{raw}`"),
-        })?;
-    if !val.is_finite() {
-        return Err(DrawingImportError::Malformed {
-            line,
-            what: format!("non-finite SVG length `{raw}`"),
-        });
-    }
-    Ok(val * factor)
-}
-
-fn parse_view_box(raw: &str, line: usize) -> Result<[f64; 4], DrawingImportError> {
-    let nums: Result<Vec<f64>, _> = raw
-        .split(|c: char| c.is_ascii_whitespace() || c == ',')
-        .filter(|s| !s.is_empty())
-        .map(str::parse::<f64>)
-        .collect();
-    let nums = nums.map_err(|_| DrawingImportError::Malformed {
-        line,
-        what: format!("invalid SVG viewBox `{raw}`"),
-    })?;
-    if nums.len() != 4 || nums.iter().any(|v| !v.is_finite()) || nums[2] <= 0.0 || nums[3] <= 0.0 {
-        return Err(DrawingImportError::Malformed {
-            line,
-            what: format!(
-                "SVG viewBox must have 4 finite numbers with positive width/height: `{raw}`"
-            ),
-        });
-    }
-    Ok([nums[0], nums[1], nums[2], nums[3]])
-}
-
-fn parse_coord(
-    raw: Option<&String>,
-    _user_to_mm: f64,
-    default: f64,
-    line: usize,
-) -> Result<f64, DrawingImportError> {
-    let Some(s) = raw else {
-        return Ok(default);
-    };
-    let trimmed = s.trim();
-    if let Ok(v) = trimmed.parse::<f64>()
-        && v.is_finite()
-    {
-        return Ok(v);
-    }
-    // Per W3C SVG 1.1 Section 7.10, CSS length units on coordinate attributes convert directly
-    // into local user units (`1px = 1 user unit`, `1mm = 96/25.4 user units`) so the enclosing
-    // `viewBox` and `transform` scale them exactly once.
-    let mm = parse_css_len_mm(trimmed, line)?;
-    Ok(mm / MM_PER_PX)
-}
-
-fn parse_points(raw: &str, line: usize) -> Result<Vec<[f64; 2]>, DrawingImportError> {
-    let nums: Result<Vec<f64>, _> = raw
-        .split(|c: char| c.is_ascii_whitespace() || c == ',')
-        .filter(|s| !s.is_empty())
-        .map(str::parse::<f64>)
-        .collect();
-    let nums = nums.map_err(|_| DrawingImportError::Malformed {
-        line,
-        what: format!("invalid SVG points list `{raw}`"),
-    })?;
-    if !nums.len().is_multiple_of(2) || nums.iter().any(|v| !v.is_finite()) {
-        return Err(DrawingImportError::Malformed {
-            line,
-            what: "SVG points list must contain finite coordinate pairs".to_owned(),
-        });
-    }
-    Ok(nums.as_chunks::<2>().0.to_vec())
-}
-
-fn parse_hex_color(raw: &str) -> Option<[u8; 3]> {
-    let hex = raw.trim().strip_prefix('#')?;
-    if hex.len() == 6 {
-        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-        Some([r, g, b])
-    } else {
-        None
-    }
-}
-
-fn extract_numeric_mm(text: &str) -> Option<f64> {
-    let cleaned: String = text
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit() && *c != '.')
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    cleaned.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 /// Parse an SVG `<path d="...">` into exact lines/arcs/polylines plus tolerance-bounded

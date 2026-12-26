@@ -563,3 +563,146 @@ pub(super) fn svg_text_scale_and_rotation(total: Affine2D) -> (f64, f64) {
     };
     (text_scale, rot_deg)
 }
+
+/// Return `Some((property, value))` when an SVG element carries an active (non-`"none"`)
+/// `clip-path` or `mask` via inline CSS `style` or presentation attribute. Inline CSS `style`
+/// takes precedence over the corresponding presentation attribute.
+pub(super) fn svg_unmapped_clip_or_mask(
+    attrs: &std::collections::BTreeMap<String, String>,
+) -> Option<(&'static str, String)> {
+    let style = attrs.get("style").map(String::as_str);
+    for prop in ["clip-path", "mask"] {
+        let effective = style
+            .and_then(|s| inline_css_prop(s, prop))
+            .or_else(|| attrs.get(prop).map(String::as_str))
+            .map(str::trim);
+        if let Some(val) = effective
+            && !val.is_empty()
+            && !val.eq_ignore_ascii_case("none")
+        {
+            return Some((prop, val.to_owned()));
+        }
+    }
+    None
+}
+
+pub(super) const MM_PER_INCH: f64 = 25.4;
+pub(super) const MM_PER_PX: f64 = MM_PER_INCH / 96.0;
+
+pub(super) fn parse_css_len_mm(raw: &str, line: usize) -> Result<f64, DrawingImportError> {
+    let s = raw.trim();
+    let (num_str, factor) = if let Some(n) = s.strip_suffix("mm") {
+        (n, 1.0)
+    } else if let Some(n) = s.strip_suffix("cm") {
+        (n, 10.0)
+    } else if let Some(n) = s.strip_suffix("in") {
+        (n, MM_PER_INCH)
+    } else if let Some(n) = s.strip_suffix("pt") {
+        (n, MM_PER_INCH / 72.0)
+    } else if let Some(n) = s.strip_suffix("pc") {
+        (n, MM_PER_INCH / 6.0)
+    } else if let Some(n) = s.strip_suffix("px") {
+        (n, MM_PER_PX)
+    } else if let Some(n) = s.strip_suffix('m') {
+        (n, 1000.0)
+    } else {
+        (s, MM_PER_PX)
+    };
+    let val = num_str
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| DrawingImportError::Malformed {
+            line,
+            what: format!("invalid SVG length `{raw}`"),
+        })?;
+    if !val.is_finite() {
+        return Err(DrawingImportError::Malformed {
+            line,
+            what: format!("non-finite SVG length `{raw}`"),
+        });
+    }
+    Ok(val * factor)
+}
+
+pub(super) fn parse_view_box(raw: &str, line: usize) -> Result<[f64; 4], DrawingImportError> {
+    let nums: Result<Vec<f64>, _> = raw
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .map(str::parse::<f64>)
+        .collect();
+    let nums = nums.map_err(|_| DrawingImportError::Malformed {
+        line,
+        what: format!("invalid SVG viewBox `{raw}`"),
+    })?;
+    if nums.len() != 4 || nums.iter().any(|v| !v.is_finite()) || nums[2] <= 0.0 || nums[3] <= 0.0 {
+        return Err(DrawingImportError::Malformed {
+            line,
+            what: format!(
+                "SVG viewBox must have 4 finite numbers with positive width/height: `{raw}`"
+            ),
+        });
+    }
+    Ok([nums[0], nums[1], nums[2], nums[3]])
+}
+
+pub(super) fn parse_coord(
+    raw: Option<&String>,
+    _user_to_mm: f64,
+    default: f64,
+    line: usize,
+) -> Result<f64, DrawingImportError> {
+    let Some(s) = raw else {
+        return Ok(default);
+    };
+    let trimmed = s.trim();
+    if let Ok(v) = trimmed.parse::<f64>()
+        && v.is_finite()
+    {
+        return Ok(v);
+    }
+    // Per W3C SVG 1.1 Section 7.10, CSS length units on coordinate attributes convert directly
+    // into local user units (`1px = 1 user unit`, `1mm = 96/25.4 user units`) so the enclosing
+    // `viewBox` and `transform` scale them exactly once.
+    let mm = parse_css_len_mm(trimmed, line)?;
+    Ok(mm / MM_PER_PX)
+}
+
+pub(super) fn parse_points(raw: &str, line: usize) -> Result<Vec<[f64; 2]>, DrawingImportError> {
+    let nums: Result<Vec<f64>, _> = raw
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .map(str::parse::<f64>)
+        .collect();
+    let nums = nums.map_err(|_| DrawingImportError::Malformed {
+        line,
+        what: format!("invalid SVG points list `{raw}`"),
+    })?;
+    if !nums.len().is_multiple_of(2) || nums.iter().any(|v| !v.is_finite()) {
+        return Err(DrawingImportError::Malformed {
+            line,
+            what: "SVG points list must contain finite coordinate pairs".to_owned(),
+        });
+    }
+    Ok(nums.as_chunks::<2>().0.to_vec())
+}
+
+pub(super) fn parse_hex_color(raw: &str) -> Option<[u8; 3]> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if hex.len() == 6 {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some([r, g, b])
+    } else {
+        None
+    }
+}
+
+pub(super) fn extract_numeric_mm(text: &str) -> Option<f64> {
+    let cleaned: String = text
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit() && *c != '.')
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    cleaned.parse::<f64>().ok().filter(|v| v.is_finite())
+}
