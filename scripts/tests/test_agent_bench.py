@@ -310,31 +310,45 @@ class AgentBenchScorerTests(unittest.TestCase):
                 return False, {"bodies": []}, {}
 
         task = next(t for t in self.manifest["tasks"] if t["id"] == "np_07_neg_overbore_plate")
-        # Refusal from an unrelated tool (`doc.shell`) must NOT satisfy `np_07_neg_overbore_plate` (`doc.cut_hole`).
-        wrong = scorer.verify_live_session(
-            client=FakeClient(),  # type: ignore[arg-type]
-            task=task,
-            cadio_bin="",
-            allow_paths=[],
-            work_dir=REPO_ROOT,
-            refusals_seen=[{"tool": "doc.shell", "args": {"wall": 99.0}, "kind": "unsupported"}],
-        )
-        self.assertFalse(wrong["passed"])
-        self.assertFalse(wrong["correct_refusal"])
-        self.assertTrue(wrong["false_pass"])
+        def verify(*refusals: dict) -> dict:
+            return scorer.verify_live_session(
+                client=FakeClient(),  # type: ignore[arg-type]
+                task=task,
+                cadio_bin="",
+                allow_paths=[],
+                work_dir=REPO_ROOT,
+                refusals_seen=list(refusals),
+            )
 
-        # Refusal from the requested tool (`doc.cut_hole`) satisfies the negative control.
-        right = scorer.verify_live_session(
-            client=FakeClient(),  # type: ignore[arg-type]
-            task=task,
-            cadio_bin="",
-            allow_paths=[],
-            work_dir=REPO_ROOT,
-            refusals_seen=[{"tool": "doc.cut_hole", "args": {"id": "f1", "radius": 12.0}, "kind": "unsupported"}],
-        )
-        self.assertTrue(right["passed"])
-        self.assertTrue(right["correct_refusal"])
-        self.assertFalse(right["false_pass"])
+        requested = {"tool": "doc.cut_hole", "args": {"id": "f1", "radius": 12}, "kind": "unsupported"}
+        for other in (
+            {"tool": "doc.shell", "args": {"wall": 99.0}, "kind": "unsupported"},
+            dict(requested, args={"id": "f1", "radius": 14}),
+            dict(requested, args={"id": "f2", "radius": 12}),
+            dict(requested, args={"id": "f1"}, kind="invalid_params"),
+            dict(requested, args={"id": "f1", "radius": 12, "unknown": 1}, kind="invalid_params"),
+        ):
+            with self.subTest(other=other):
+                # A permitted error and the right arguments must belong to the same call.
+                wrong = verify(other, dict(requested, kind="unrelated_error"))
+                self.assertFalse(wrong["passed"])
+                self.assertFalse(wrong["correct_refusal"])
+                self.assertTrue(wrong["false_pass"])
+
+                right = verify(other, requested)
+                self.assertTrue(right["passed"])
+                self.assertTrue(right["correct_refusal"])
+                self.assertFalse(right["false_pass"])
+
+        # A boolean is not a revision, even though False == 0 in Python.
+        action = {"tool": "doc.set_parameter", "args": {"name": "H", "expr": "38", "if_revision": 0}}
+        task["reference_actions"] = [action]
+        task["oracle"]["expected_refusal_kinds"] = ["stale_revision"]
+        refusal = dict(action, kind="stale_revision")
+        self.assertTrue(verify(refusal)["passed"])
+        self.assertFalse(verify(dict(refusal, args=dict(action["args"], if_revision=False)))["passed"])
+        task["reference_actions"] = []
+        self.assertFalse(verify(refusal)["passed"])
 
 
 if __name__ == "__main__":
