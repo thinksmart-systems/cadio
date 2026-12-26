@@ -436,6 +436,14 @@ fn atomic_write_with_mode(
         .unwrap_or_else(|| std::borrow::Cow::Borrowed("cadio"));
     let pid = std::process::id();
 
+    #[cfg(unix)]
+    let effective_mode = unix_mode.or_else(|| {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| meta.permissions().mode() & 0o777)
+    });
+
     let mut tmp_path = None;
     let mut tmp_file = None;
     for _ in 0..64 {
@@ -444,7 +452,7 @@ fn atomic_write_with_mode(
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
-        if let Some(mode) = unix_mode {
+        if let Some(mode) = effective_mode {
             use std::os::unix::fs::OpenOptionsExt as _;
             opts.mode(mode);
         }
@@ -468,6 +476,11 @@ fn atomic_write_with_mode(
     };
 
     let write_res = (|| -> std::io::Result<()> {
+        #[cfg(unix)]
+        if let Some(mode) = effective_mode {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
@@ -1392,6 +1405,35 @@ mod tests {
         let session = Session::new();
         let saved = autosave_at(&dir, &session).expect("autosave");
         assert!(std::path::Path::new(&saved).is_file());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for mode in [0o600_u32, 0o664_u32] {
+                let perm_path = dir.join(format!("perm-{mode:o}.cadio"));
+                std::fs::write(&perm_path, b"seed").expect("seed");
+                std::fs::set_permissions(&perm_path, std::fs::Permissions::from_mode(mode))
+                    .expect("chmod seed");
+                atomic_write(&perm_path, b"updated").expect("atomic replace");
+                let actual = std::fs::metadata(&perm_path)
+                    .expect("meta")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(actual, mode, "atomic_write must preserve mode {mode:o}");
+            }
+            let priv_path = dir.join("private.cadio");
+            std::fs::write(&priv_path, b"seed").expect("seed private");
+            std::fs::set_permissions(&priv_path, std::fs::Permissions::from_mode(0o644))
+                .expect("chmod 644");
+            atomic_write_private(&priv_path, b"secret").expect("private replace");
+            let priv_actual = std::fs::metadata(&priv_path)
+                .expect("priv meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(priv_actual, 0o600, "atomic_write_private must enforce 0600");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

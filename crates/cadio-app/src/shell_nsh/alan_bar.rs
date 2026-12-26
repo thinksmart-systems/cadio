@@ -145,11 +145,15 @@ impl AlanBarState {
 
     /// Whether `/mnt/cadio` operations are currently permitted against `current_origin`.
     ///
-    /// When an in-window `⌘K` prompt is pinned to a specific document tab (`target_origin` is
-    /// `Some`), switching to another tab blocks in-flight reads/writes. When idle (`None`),
-    /// external `alan` clients mounting `cadio.ap.sock` operate on the active document.
+    /// While an in-window `⌘K` turn is actively running (`is_busy()`), switching to another
+    /// document tab blocks in-flight reads/writes from mutating the wrong tab. Once the turn
+    /// finishes, `target_origin` is still retained for undo tracking (`matches_origin`), while
+    /// external `alan` clients mounting `cadio.ap.sock` may again operate on any active document.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(super) fn allows_ap_origin(&self, current_origin: (u64, u64)) -> bool {
+        if !self.is_busy() {
+            return true;
+        }
         self.target_origin
             .is_none_or(|pinned| pinned == current_origin)
     }
@@ -967,6 +971,41 @@ mod tests {
                     .join("bin")
                     .join("alan")
             )
+        );
+    }
+
+    #[test]
+    fn ap_origin_pin_only_restricts_during_active_in_window_turn() {
+        let tab_a = (1, 10);
+        let tab_b = (2, 20);
+        let mut bar = AlanBarState::default();
+        assert!(bar.allows_ap_origin(tab_a));
+        assert!(bar.allows_ap_origin(tab_b));
+
+        assert!(bar.request_submit("add rib", 0, 0, tab_a));
+        assert!(bar.is_busy());
+        assert!(bar.allows_ap_origin(tab_a));
+        assert!(
+            !bar.allows_ap_origin(tab_b),
+            "active in-window turn on tab A must reject tab B"
+        );
+
+        bar.record_alan_mutation(0, 1, 0, 1);
+        bar.apply_update(
+            AlanBarUpdate::TurnFinished {
+                status: "completed".to_owned(),
+                error: None,
+            },
+            1,
+        );
+        assert!(!bar.is_busy());
+        assert!(
+            bar.matches_origin(tab_a),
+            "completed turn must retain target_origin for undo"
+        );
+        assert!(
+            bar.allows_ap_origin(tab_b),
+            "external aP clients on tab B must not stay blocked after tab A turn finishes"
         );
     }
 }
