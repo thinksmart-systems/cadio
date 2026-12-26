@@ -658,7 +658,18 @@ pub(super) fn resolve_imported_drawing_sheet(
         }
     };
 
+    let is_layer_visible = |layer_name: &str| -> bool {
+        imported
+            .layers
+            .get(layer_name)
+            .map(|l| l.visible && !l.frozen)
+            .unwrap_or(true)
+    };
+
     for ent in &imported.entities {
+        if !is_layer_visible(&ent.layer) {
+            continue;
+        }
         let linetype = ent.linetype;
         match &ent.curve {
             ImportedCurve2D::Line { start, end } => {
@@ -737,6 +748,9 @@ pub(super) fn resolve_imported_drawing_sheet(
 
     let mut callouts = Vec::new();
     for c in &imported.callouts {
+        if !is_layer_visible(&c.layer) {
+            continue;
+        }
         if c.vertices_mm.len() >= 2 {
             let mut boundary = Vec::new();
             for pair in c.vertices_mm.windows(2) {
@@ -793,6 +807,9 @@ pub(super) fn resolve_imported_drawing_sheet(
     // Preserve ordinary imported text notes (DXF TEXT/MTEXT and non-callout SVG <text>) so
     // manufacturing notes survive drawing-sheet exports without duplicating dimension callouts.
     for note in &imported.texts {
+        if !is_layer_visible(&note.layer) {
+            continue;
+        }
         let trimmed = note.text.trim();
         if trimmed.is_empty() {
             continue;

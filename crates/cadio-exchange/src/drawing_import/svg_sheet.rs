@@ -52,6 +52,7 @@ struct GroupContext {
     layer: String,
     dash: Option<String>,
     semantic: LinetypeSemantic,
+    visible: bool,
     in_title_block: bool,
     in_metadata: bool,
     transform: Affine2D,
@@ -79,6 +80,7 @@ pub fn import_svg_drawing_str(
         layer: "0".to_owned(),
         dash: None,
         semantic: LinetypeSemantic::VisibleThick,
+        visible: true,
         in_title_block: false,
         in_metadata: false,
         transform: Affine2D::identity(),
@@ -132,6 +134,7 @@ pub fn import_svg_drawing_str(
                     layer: "0".to_owned(),
                     dash: None,
                     semantic: LinetypeSemantic::VisibleThick,
+                    visible: true,
                     in_title_block: false,
                     in_metadata: false,
                     transform: Affine2D::identity(),
@@ -176,7 +179,8 @@ pub fn import_svg_drawing_str(
                             .cloned()
                             .or_else(|| cur_ctx.dash.clone());
                         let semantic = classify_linetype(&layer, "", dash.as_deref());
-                        let visible = attrs.get("display").map(String::as_str) != Some("none")
+                        let visible = cur_ctx.visible
+                            && attrs.get("display").map(String::as_str) != Some("none")
                             && attrs.get("visibility").map(String::as_str) != Some("hidden");
                         let in_tb = cur_ctx.in_title_block
                             || attrs.contains_key("data-titleblock")
@@ -204,6 +208,7 @@ pub fn import_svg_drawing_str(
                                 layer,
                                 dash,
                                 semantic,
+                                visible,
                                 in_title_block: in_tb,
                                 in_metadata: cur_ctx.in_metadata,
                                 transform: elem_xform,
@@ -549,6 +554,11 @@ pub fn import_svg_drawing_str(
                                 content.title_block.title = Some(trimmed.clone());
                             }
                         }
+                        let layer_visible = content
+                            .layers
+                            .get(&layer)
+                            .map(|l| l.visible && !l.frozen)
+                            .unwrap_or(true);
                         let ly_up = layer.to_ascii_uppercase();
                         if ly_up.contains("DIM") {
                             let parsed_val = extract_numeric_mm(&trimmed);
@@ -568,13 +578,15 @@ pub fn import_svg_drawing_str(
                                 measurement_mm: parsed_val,
                                 def_points_mm: vec![pos],
                             });
-                            annotations.push(DrawingAnnotation::new(
-                                AnnotationGeometry::LeaderNote {
-                                    anchor_mm: pos,
-                                    knee_mm: [pos[0] + 6.0, pos[1] + 4.0],
-                                    text: trimmed.clone(),
-                                },
-                            ));
+                            if layer_visible {
+                                annotations.push(DrawingAnnotation::new(
+                                    AnnotationGeometry::LeaderNote {
+                                        anchor_mm: pos,
+                                        knee_mm: [pos[0] + 6.0, pos[1] + 4.0],
+                                        text: trimmed.clone(),
+                                    },
+                                ));
+                            }
                             report.record_preserved("dimension_text");
                         } else if ly_up.contains("CALLOUT") || ly_up.contains("BALLOON") {
                             content.callouts.push(ImportedCallout {
@@ -582,13 +594,15 @@ pub fn import_svg_drawing_str(
                                 vertices_mm: vec![pos],
                                 text: Some(trimmed.clone()),
                             });
-                            annotations.push(DrawingAnnotation::new(
-                                AnnotationGeometry::LeaderNote {
-                                    anchor_mm: pos,
-                                    knee_mm: [pos[0] + 6.0, pos[1] + 4.0],
-                                    text: trimmed.clone(),
-                                },
-                            ));
+                            if layer_visible {
+                                annotations.push(DrawingAnnotation::new(
+                                    AnnotationGeometry::LeaderNote {
+                                        anchor_mm: pos,
+                                        knee_mm: [pos[0] + 6.0, pos[1] + 4.0],
+                                        text: trimmed.clone(),
+                                    },
+                                ));
+                            }
                             report.record_preserved("callout_text");
                         } else {
                             content.texts.push(ImportedTextNote {

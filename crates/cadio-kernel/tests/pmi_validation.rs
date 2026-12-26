@@ -513,3 +513,116 @@ fn live_brep_measurement_detects_out_of_tolerance_concentricity_and_flatness_on_
     );
     let _ = Plane::xy();
 }
+
+#[test]
+fn position_evaluates_secondary_datum_axis_and_parallelism_rejects_plane_perpendicular_to_axis() {
+    // Build a 40x30x10 mm plate with primary bore at (0, 0) and displaced bore at (10, 0).
+    let plate = build_holed_plate();
+    let offset_tool = cadio_kernel::extrude::extrude_on(
+        &Profile::circle(3.0),
+        Plane {
+            origin: Point3::new(10.0, 0.0, 0.0),
+            ..Plane::xy()
+        },
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("offset hole tool");
+    let two_hole = cut(&plate, &offset_tool).expect("two-hole plate");
+
+    let bot_face = find_face_by_normal(&two_hole, Vector3::new(0.0, 0.0, -1.0));
+    let top_face = find_face_by_normal(&two_hole, Vector3::new(0.0, 0.0, 1.0));
+    let side_x_face = find_face_by_normal(&two_hole, Vector3::new(1.0, 0.0, 0.0));
+    let cyls = find_cylindrical_faces(&two_hole);
+    assert_eq!(cyls.len(), 2);
+    let displaced_bore = cyls[0].0; // r = 3 at x = 10
+    let datum_bore = cyls[1].0; // r = 5 at x = 0
+
+    let datums = vec![
+        DatumFeature {
+            id: "d_a".to_owned(),
+            label: 'A',
+            anchor: PmiAnchor::face("p", bot_face),
+            datum_kind: DatumGeometryKind::Plane,
+        },
+        DatumFeature {
+            id: "d_b".to_owned(),
+            label: 'B',
+            anchor: PmiAnchor::face("p", datum_bore),
+            datum_kind: DatumGeometryKind::Axis,
+        },
+    ];
+
+    let frames = vec![
+        // 1. Displaced bore is perpendicular to primary plane A, but 10 mm off secondary axis B
+        //    => Position [A, B] diameter zone must report 2 * 10 = 20 mm (OutOfTolerance).
+        SemanticFeatureControlFrame {
+            id: "f_pos_displaced".to_owned(),
+            standard: PmiStandard::AsmeY14_5,
+            characteristic: SemanticGdtKind::Position,
+            diameter_zone: true,
+            tolerance_mm: 0.10,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A'), DatumRefEntry::new('B')],
+            target: PmiAnchor::face("p", displaced_bore),
+        },
+        // 2. Top plane (+Z) is perpendicular to vertical bore axis B (+Z) => 90-deg Parallelism violation.
+        SemanticFeatureControlFrame {
+            id: "f_para_perp_plane_to_axis".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Parallelism,
+            diameter_zone: false,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('B')],
+            target: PmiAnchor::face("p", top_face),
+        },
+        // 3. Side plane (+X) is truly parallel to vertical bore axis B (+Z) => 0.0 mm Valid.
+        SemanticFeatureControlFrame {
+            id: "f_para_valid_plane_to_axis".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Parallelism,
+            diameter_zone: false,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('B')],
+            target: PmiAnchor::face("p", side_x_face),
+        },
+    ];
+
+    let rep = validate_pmi(&[("p", &two_hole)], &datums, &frames);
+    assert!(!rep.valid);
+
+    let pos_eval = rep
+        .frames
+        .iter()
+        .find(|f| f.frame_id == "f_pos_displaced")
+        .unwrap();
+    assert_eq!(pos_eval.status, PmiFrameStatus::OutOfTolerance);
+    let pos_dev = pos_eval.measured_deviation_mm.unwrap();
+    assert!(
+        (pos_dev - 20.0).abs() < 1e-6,
+        "Position [A, B] must evaluate secondary axis B displacement (20.0 mm), got {pos_dev}"
+    );
+
+    let bad_para = rep
+        .frames
+        .iter()
+        .find(|f| f.frame_id == "f_para_perp_plane_to_axis")
+        .unwrap();
+    assert_eq!(bad_para.status, PmiFrameStatus::OutOfTolerance);
+    let bad_para_dev = bad_para.measured_deviation_mm.unwrap();
+    assert!(
+        bad_para_dev > 30.0,
+        "plane perpendicular to datum axis must fail Parallelism with > 30 mm span, got {bad_para_dev}"
+    );
+
+    let ok_para = rep
+        .frames
+        .iter()
+        .find(|f| f.frame_id == "f_para_valid_plane_to_axis")
+        .unwrap();
+    assert_eq!(ok_para.status, PmiFrameStatus::Valid);
+    assert!(ok_para.measured_deviation_mm.unwrap() < 1e-9);
+}

@@ -314,7 +314,12 @@ pub fn import_dxf_drawing_str(
             }
             "DIMENSION" => {
                 let dim = parse_dxf_dimension(&layer, fields, to_mm);
-                if let Some(ann) = dimension_to_annotation(&dim) {
+                let visible = content
+                    .layers
+                    .get(&layer)
+                    .map(|l| l.visible && !l.frozen)
+                    .unwrap_or(true);
+                if visible && let Some(ann) = dimension_to_annotation(&dim) {
                     annotations.push(ann);
                 }
                 content.dimensions.push(dim);
@@ -322,7 +327,12 @@ pub fn import_dxf_drawing_str(
             }
             "LEADER" | "MLEADER" => {
                 let callout = parse_dxf_leader(&layer, fields, to_mm);
-                if callout.vertices_mm.len() >= 2 {
+                let visible = content
+                    .layers
+                    .get(&layer)
+                    .map(|l| l.visible && !l.frozen)
+                    .unwrap_or(true);
+                if visible && callout.vertices_mm.len() >= 2 {
                     let note_text = callout.text.clone().unwrap_or_else(|| "LEADER".to_owned());
                     annotations.push(DrawingAnnotation::new(AnnotationGeometry::LeaderNote {
                         anchor_mm: callout.vertices_mm[0],
@@ -337,7 +347,9 @@ pub fn import_dxf_drawing_str(
                 report.record_preserved(etype);
             }
             "INSERT" => {
+                let block_name = field_str(fields, 2).unwrap_or("<unnamed>").to_owned();
                 let has_attribs = field_i32(fields, 66).unwrap_or(0) != 0;
+                let mut preserved_attribs = 0usize;
                 if has_attribs {
                     while idx_ent + 1 < raw_entities.len() {
                         let next_type = raw_entities[idx_ent + 1].0.as_str();
@@ -348,6 +360,7 @@ pub fn import_dxf_drawing_str(
                                 (field_str(afields, 2), field_str(afields, 1))
                             {
                                 content.title_block.insert_tag(tag, val.to_owned());
+                                preserved_attribs += 1;
                             }
                         } else if next_type == "SEQEND" {
                             idx_ent += 1;
@@ -357,7 +370,17 @@ pub fn import_dxf_drawing_str(
                         }
                     }
                 }
-                report.record_preserved("INSERT");
+                if preserved_attribs > 0 {
+                    report.record_preserved("ATTRIB");
+                }
+                report.record_unmapped(
+                    "INSERT",
+                    layer,
+                    format!("line:{start_line}"),
+                    format!(
+                        "DXF block reference `{block_name}` geometry is not expanded into 2D sheet entities"
+                    ),
+                );
             }
             other => {
                 let reason = match other {

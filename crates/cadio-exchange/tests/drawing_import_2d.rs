@@ -429,11 +429,25 @@ fn dxf_r12_import_preserves_layers_entities_title_block_and_reports_unmapped_3ds
             >= 1,
         "SPLINE approximation must be accounted for in report"
     );
-    assert_eq!(report_1.unmapped_entities.len(), 1);
-    let unmapped = &report_1.unmapped_entities[0];
-    assert_eq!(unmapped.entity_type, "3DSOLID");
-    assert_eq!(unmapped.layer.as_str(), "MODEL");
-    assert!(!unmapped.location.is_empty());
+    assert_eq!(report_1.unmapped_entities.len(), 2);
+    let unmapped_types: Vec<&str> = report_1
+        .unmapped_entities
+        .iter()
+        .map(|u| u.entity_type.as_str())
+        .collect();
+    assert!(unmapped_types.contains(&"INSERT"));
+    assert!(unmapped_types.contains(&"3DSOLID"));
+    assert!(
+        !report_1.preserved_counts.contains_key("INSERT"),
+        "unexpanded INSERT block geometry must not be reported as preserved"
+    );
+    let unmapped_solid = report_1
+        .unmapped_entities
+        .iter()
+        .find(|u| u.entity_type == "3DSOLID")
+        .expect("3DSOLID unmapped entry");
+    assert_eq!(unmapped_solid.layer.as_str(), "MODEL");
+    assert!(!unmapped_solid.location.is_empty());
 
     let content = sheet_1.imported.as_ref().expect("imported sheet payload");
     assert!(content.layers.contains_key("VISIBLE"));
@@ -979,4 +993,90 @@ fn svg_skips_uninstantiated_defs_and_reports_unmapped_use() {
     ));
     assert_eq!(report.unmapped_entities.len(), 1);
     assert_eq!(report.unmapped_entities[0].entity_type, "<use>");
+}
+
+#[test]
+fn dxf_insert_block_reference_is_reported_unmapped_not_silently_preserved() {
+    let dxf_with_block = "\
+0
+SECTION
+2
+HEADER
+9
+$ACADVER
+1
+AC1024
+9
+$INSUNITS
+70
+4
+0
+ENDSEC
+0
+SECTION
+2
+BLOCKS
+0
+BLOCK
+2
+BOLT_SYMBOL
+10
+0.0
+20
+0.0
+0
+CIRCLE
+8
+0
+10
+0.0
+20
+0.0
+40
+5.0
+0
+ENDBLK
+0
+ENDSEC
+0
+SECTION
+2
+ENTITIES
+0
+LINE
+8
+VISIBLE
+10
+0.0
+20
+0.0
+11
+50.0
+21
+0.0
+0
+INSERT
+8
+FASTENERS
+2
+BOLT_SYMBOL
+10
+25.0
+20
+10.0
+0
+ENDSEC
+0
+EOF
+";
+    let (_sheet, report) =
+        import_dxf_drawing_str(dxf_with_block, Unit::Millimetre, Some(0.05)).expect("DXF block");
+    assert!(
+        !report.preserved_counts.contains_key("INSERT"),
+        "unexpanded INSERT must not appear under preserved_counts"
+    );
+    assert_eq!(report.unmapped_entities.len(), 1);
+    assert_eq!(report.unmapped_entities[0].entity_type, "INSERT");
+    assert_eq!(report.unmapped_entities[0].layer, "FASTENERS");
+    assert!(report.unmapped_entities[0].reason.contains("BOLT_SYMBOL"));
 }

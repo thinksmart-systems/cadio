@@ -238,8 +238,13 @@ fn import_drawing_dxf_and_svg_persists_sheet_reports_unmapped_and_supports_atomi
     let unmapped = dxf_out.result["report"]["unmapped_entities"]
         .as_array()
         .unwrap();
-    assert_eq!(unmapped.len(), 1);
-    assert_eq!(unmapped[0]["entity_type"], json!("3DSOLID"));
+    assert_eq!(unmapped.len(), 2);
+    let unmapped_types: Vec<&str> = unmapped
+        .iter()
+        .filter_map(|u| u["entity_type"].as_str())
+        .collect();
+    assert!(unmapped_types.contains(&"INSERT"));
+    assert!(unmapped_types.contains(&"3DSOLID"));
     assert!(session.drawing_sheets().contains_key("legacy_dxf"));
 
     // 2. Import SVG 1.1 drawing sheet.
@@ -450,5 +455,226 @@ fn imported_dxf_and_svg_sheets_export_their_own_2d_geometry_not_3d_scene() {
     assert!(
         svg_sheet_text.contains("BREAK SHARP CORNERS"),
         "exported SVG sheet must preserve ordinary imported SVG <text> notes"
+    );
+}
+
+#[test]
+fn imported_drawing_export_honors_dxf_and_svg_layer_visibility_and_frozen_flags() {
+    let tmp = TempDirGuard::new("wave4c_imported_layer_visibility");
+    let dxf_vis = "\
+0
+SECTION
+2
+HEADER
+9
+$ACADVER
+1
+AC1009
+9
+$INSUNITS
+70
+4
+0
+ENDSEC
+0
+SECTION
+2
+TABLES
+0
+TABLE
+2
+LAYER
+0
+LAYER
+2
+VISIBLE
+70
+0
+62
+7
+6
+CONTINUOUS
+0
+LAYER
+2
+OFF_LAYER
+70
+0
+62
+-7
+6
+CONTINUOUS
+0
+LAYER
+2
+FROZEN_LAYER
+70
+1
+62
+7
+6
+CONTINUOUS
+0
+ENDTAB
+0
+ENDSEC
+0
+SECTION
+2
+ENTITIES
+0
+LINE
+8
+VISIBLE
+10
+0.0
+20
+0.0
+11
+50.0
+21
+0.0
+0
+TEXT
+8
+VISIBLE
+10
+5.0
+20
+5.0
+40
+3.5
+1
+VISIBLE_DXF_NOTE
+0
+CIRCLE
+8
+OFF_LAYER
+10
+25.0
+20
+25.0
+40
+8.0
+0
+TEXT
+8
+OFF_LAYER
+10
+5.0
+20
+15.0
+40
+3.5
+1
+HIDDEN_OFF_NOTE
+0
+CIRCLE
+8
+FROZEN_LAYER
+10
+35.0
+20
+25.0
+40
+6.0
+0
+TEXT
+8
+FROZEN_LAYER
+10
+5.0
+20
+25.0
+40
+3.5
+1
+HIDDEN_FROZEN_NOTE
+0
+ENDSEC
+0
+EOF
+";
+    let svg_vis = r#"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="80mm" viewBox="0 0 120 80">
+  <g data-layer="VIS">
+    <line x1="10" y1="10" x2="100" y2="10" />
+    <text x="10" y="25">VISIBLE_SVG_NOTE</text>
+  </g>
+  <g data-layer="HID" display="none">
+    <circle cx="60" cy="40" r="15" />
+    <text x="10" y="45">HIDDEN_SVG_NOTE</text>
+  </g>
+</svg>
+"#;
+    let dxf_in = tmp.path("layers.dxf");
+    let svg_in = tmp.path("layers.svg");
+    std::fs::write(&dxf_in, dxf_vis).unwrap();
+    std::fs::write(&svg_in, svg_vis).unwrap();
+
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    registry
+        .call(
+            "doc.import_drawing",
+            json!({ "path": dxf_in.display().to_string(), "sheet_name": "dxf_layers" }),
+            &mut session,
+            &ui,
+        )
+        .expect("import layered DXF");
+    registry
+        .call(
+            "doc.import_drawing",
+            json!({ "path": svg_in.display().to_string(), "sheet_name": "svg_layers" }),
+            &mut session,
+            &ui,
+        )
+        .expect("import layered SVG");
+
+    let dxf_svg_out = tmp.path("dxf_layers.svg");
+    let dxf_dxf_out = tmp.path("dxf_layers.dxf");
+    let svg_svg_out = tmp.path("svg_layers.svg");
+    for (sheet, out) in [
+        ("dxf_layers", &dxf_svg_out),
+        ("dxf_layers", &dxf_dxf_out),
+        ("svg_layers", &svg_svg_out),
+    ] {
+        registry
+            .call(
+                "doc.export_drawing_sheet",
+                json!({ "sheet": sheet, "path": out.display().to_string() }),
+                &mut session,
+                &ui,
+            )
+            .expect("export layered imported sheet");
+    }
+
+    let dxf_as_svg = std::fs::read_to_string(&dxf_svg_out).unwrap();
+    assert!(dxf_as_svg.contains("VISIBLE_DXF_NOTE"));
+    assert!(
+        !dxf_as_svg.contains("HIDDEN_OFF_NOTE") && !dxf_as_svg.contains("HIDDEN_FROZEN_NOTE"),
+        "off/frozen DXF text notes must be excluded from exported SVG"
+    );
+    assert!(
+        !dxf_as_svg.contains("<circle"),
+        "off/frozen DXF circle entities must be excluded from exported SVG"
+    );
+
+    let dxf_as_dxf = std::fs::read_to_string(&dxf_dxf_out).unwrap();
+    assert!(dxf_as_dxf.contains("VISIBLE_DXF_NOTE"));
+    assert!(
+        !dxf_as_dxf.contains("HIDDEN_OFF_NOTE")
+            && !dxf_as_dxf.contains("HIDDEN_FROZEN_NOTE")
+            && !dxf_as_dxf.contains("\nCIRCLE\n"),
+        "off/frozen DXF layers must be excluded from exported DXF"
+    );
+
+    let svg_as_svg = std::fs::read_to_string(&svg_svg_out).unwrap();
+    assert!(svg_as_svg.contains("VISIBLE_SVG_NOTE"));
+    assert!(
+        !svg_as_svg.contains("HIDDEN_SVG_NOTE") && !svg_as_svg.contains("<circle"),
+        "display=none SVG layer entities and notes must be excluded from exported SVG"
     );
 }
