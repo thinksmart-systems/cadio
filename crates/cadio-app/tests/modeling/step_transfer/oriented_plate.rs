@@ -1,6 +1,49 @@
-use super::{checked_step_solid, run_plan};
+use super::{assert_product_solid, check_transfer, checked_step_solid, run_plan};
 use serde_json::json;
 use std::f64::consts::PI;
+
+#[test]
+fn one_placed_body_exports_in_world_coordinates_unless_named() {
+    let tmp = super::super::support::TempDirGuard::new("placed-single");
+    let source = tmp.path("placed.cadio");
+    let document = tmp.path("document.step");
+    let local = tmp.path("local.step");
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.create_body","params":{"width":20,"height":10,"below":1,"above":5}},
+            {"id":"doc.place","params":{"id":"f1","x":30,"y":12,"z":-7,"spin":90,"tilt":90}},
+            {"id":"doc.save","params":{"path":source}}
+        ]),
+    );
+    run_plan(
+        &tmp.path(""),
+        json!([
+            {"id":"doc.open","params":{"path":source}},
+            {"id":"doc.export_step","params":{"path":document}},
+            {"id":"doc.export_step","params":{"path":local,"id":"f1"}}
+        ]),
+    );
+
+    // After spin then tilt the stock's original Z offset points along -Y.
+    for (file, center, spans) in [
+        (local, [0., 0., 2.], [20., 10., 6.]),
+        (document, [30., 10., -7.], [10., 6., 20.]),
+    ] {
+        assert_product_solid(&file);
+        let (body, _) = cadio_exchange::read_step(&file).unwrap();
+        let [lo, hi] = cadio_kernel::facts::compile_body_facts(&body, Default::default()).bounds;
+        for i in 0..3 {
+            assert!(
+                ((lo[i] + hi[i]) / 2. - center[i]).abs() < 1e-8,
+                "{file:?} {lo:?} {hi:?}"
+            );
+            assert!((hi[i] - lo[i] - spans[i]).abs() < 1e-8);
+        }
+        let [x, y, z] = center.map(|v| v.to_string());
+        check_transfer(&file, &["6", "1200", &x, &y, &z]);
+    }
+}
 
 #[test]
 fn drilled_rounds_follow_the_sketch_axis_when_the_plate_is_resized() {

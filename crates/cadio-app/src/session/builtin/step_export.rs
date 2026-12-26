@@ -1,6 +1,6 @@
 //! Public STEP export uses the same evaluated parts and placements as a linked document.
 use super::{
-    CallCtx, CommandError, ExportStepParams, JsonSchema, Serialize, export_body,
+    CallCtx, CommandError, ExportStepParams, JsonSchema, Placement, Serialize, export_body,
     resolve_export_path,
 };
 use crate::session::links::{document_parts, is_assembly_definition};
@@ -27,8 +27,9 @@ pub(super) fn run(
     params: ExportStepParams,
 ) -> Result<ExportStepResult, CommandError> {
     let path = resolve_export_path(ctx, params.path, "step")?;
-    let write_part = |id: &str| {
+    let write_part = |id: &str, placement: Placement| {
         let (id, body) = export_body(ctx, Some(id))?;
+        let body = placement.apply_body(&body);
         cadio_exchange::write_step(Path::new(&path), &body, ctx.session.unit())
             .map_err(|e| CommandError::Refused(e.to_string()))?;
         Ok(ExportStepResult::Part {
@@ -38,7 +39,7 @@ pub(super) fn run(
         })
     };
     if let Some(id) = params.id {
-        return write_part(&id);
+        return write_part(&id, Placement::default());
     }
 
     let model = document_parts(ctx.session, "").map_err(CommandError::Refused)?;
@@ -54,7 +55,10 @@ pub(super) fn run(
             .iter()
             .any(|f| f.occurrence().is_some() || is_assembly_definition(f))
     {
-        return write_part(&part.definition);
+        // A single product has no assembly occurrence to carry its document placement.
+        let p = part.placement;
+        let placement = Placement::from_degrees(p.x, p.y, p.z, p.spin, p.tilt, p.roll);
+        return write_part(&part.definition, placement);
     }
     let parts: Vec<_> = model
         .parts
