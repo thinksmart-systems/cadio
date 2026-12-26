@@ -149,108 +149,182 @@ pub(super) fn blend_two_edge_miter_variable(
     // A linear radius makes each roll ruled. Follow each generator
     // from the seam to the far normal plane. Scale homogeneous weights
     // as well as points to keep corresponding points on one generator.
-    let clip =
-        |rib: RibbonSolved, is_end: bool, dir: Vector3, length: f64, far: EntityId, radius: f64| {
-            let mut points = Vec::new();
-            let mut far_weights = Vec::new();
-            for (&p, &w) in seam.iter().zip(&weights) {
-                let delta = p - v_corner_pt;
-                let along = delta.dot(dir);
-                let local = r + (radius - r) * along / length;
-                if local <= tol || along < -tol || length - along <= tol {
-                    return Err(refuse("miter exhausts a support rail"));
-                }
-                points.push(v_corner_pt + dir * length + (delta - dir * along) * (radius / local));
-                far_weights.push(w * local / r);
+    let clip = |rib: RibbonSolved,
+                is_end: bool,
+                dir: Vector3,
+                length: f64,
+                far: EntityId,
+                radius: f64| {
+        let mut points = Vec::new();
+        let mut far_weights = Vec::new();
+        for (&p, &w) in seam.iter().zip(&weights) {
+            let delta = p - v_corner_pt;
+            let along = delta.dot(dir);
+            let local = r + (radius - r) * along / length;
+            if local <= tol || along < -tol || length - along <= tol {
+                return Err(refuse("miter exhausts a support rail"));
             }
-            let end = if is_end { 0 } else { rib.qa_pts.len() - 1 };
-            let tip = v_corner_pt + dir * length;
-            for (face, contact) in [
-                (&rib.face_a, rib.qa_pts[end]),
-                (&rib.face_b, rib.qb_pts[end]),
-            ] {
-                let side = if face.id == shared_face { 0 } else { 4 };
-                if points[side].distance(contact) > tol {
-                    return Err(refuse("miter lies on the wrong side of a support"));
-                }
-                // A valid endpoint alone cannot prevent bridging a notch.
-                // The entire strip removed from this support must be free of
-                // any other edge or hole. The only cut boundary is the far end.
-                let strip = [v_corner_pt, tip, contact, seam[side]];
-                for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
-                    let edge = body
-                        .edge(coedge.edge)
-                        .ok_or_else(|| refuse("missing support edge"))?;
-                    if edge.vertices.contains(&v_corner) {
-                        continue;
-                    }
-                    let curve = body
-                        .curve(edge.curve)
-                        .ok_or_else(|| refuse("missing support curve"))?;
-                    if edge.vertices.contains(&far) {
-                        let CurveDef::Line {
-                            origin,
-                            direction,
-                            length,
-                        } = curve
-                        else {
-                            return Err(refuse("miter needs a straight far support edge"));
-                        };
-                        let offset = contact - *origin;
-                        let t = offset.dot(*direction);
-                        if t <= tol || *length - t <= tol || offset.cross(*direction).length() > tol
-                        {
-                            return Err(refuse("miter reaches beyond a far support edge"));
-                        }
-                    } else if !clear_of_trim(curve, &strip, tol) {
-                        return Err(refuse("miter would consume another support boundary"));
-                    }
-                }
+            points.push(v_corner_pt + dir * length + (delta - dir * along) * (radius / local));
+            far_weights.push(w * local / r);
+        }
+        let end = if is_end { 0 } else { rib.qa_pts.len() - 1 };
+        let tip = v_corner_pt + dir * length;
+        for (face, contact) in [
+            (&rib.face_a, rib.qa_pts[end]),
+            (&rib.face_b, rib.qb_pts[end]),
+        ] {
+            let side = if face.id == shared_face { 0 } else { 4 };
+            if points[side].distance(contact) > tol {
+                return Err(refuse("miter lies on the wrong side of a support"));
             }
-            // The far arc also removes a corner of the end face. Its two
-            // tangent lines and chord enclose the entire removed region.
-            let cap = index
-                .edges_of_vertex(far)
-                .iter()
-                .flat_map(|&eid| index.faces_of_edge(eid))
-                .find(|&&f| f != rib.face_a.id && f != rib.face_b.id)
-                .and_then(|&id| find_face(body, id))
-                .ok_or_else(|| refuse("missing miter end face"))?;
-            if index.edges_of_vertex(far).len() != 3 || frame_of(body, cap.id).is_none() {
-                return Err(refuse("miter requires a simple planar end face"));
-            }
-            for coedge in cap.loops.iter().flat_map(|l| &l.coedges) {
+            // A valid endpoint alone cannot prevent bridging a notch.
+            // The entire strip removed from this support must be free of
+            // any other edge or hole. The only cut boundary is the far end.
+            let strip = [v_corner_pt, tip, contact, seam[side]];
+            for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
                 let edge = body
                     .edge(coedge.edge)
-                    .ok_or_else(|| refuse("missing end edge"))?;
-                if edge.vertices.contains(&far) {
+                    .ok_or_else(|| refuse("missing support edge"))?;
+                if edge.vertices.contains(&v_corner) {
                     continue;
                 }
                 let curve = body
                     .curve(edge.curve)
-                    .ok_or_else(|| refuse("missing end curve"))?;
-                // A bore wholly inside the rolling circle stays on the
-                // retained side of the arc, even if it crosses the chord.
-                let centre = points[0] + (points[4] - tip);
-                if matches!(curve, CurveDef::Circle { centre: p, radius: r, .. }
-                    if p.distance(centre) + r < radius - tol)
-                {
-                    continue;
-                }
-                if !clear_of_trim(curve, &[tip, points[0], points[4]], tol) {
-                    return Err(refuse("miter would consume another end boundary"));
+                    .ok_or_else(|| refuse("missing support curve"))?;
+                if edge.vertices.contains(&far) {
+                    let CurveDef::Line {
+                        origin,
+                        direction,
+                        length,
+                    } = curve
+                    else {
+                        return Err(refuse("miter needs a straight far support edge"));
+                    };
+                    let offset = contact - *origin;
+                    let t = offset.dot(*direction);
+                    if t <= tol || *length - t <= tol || offset.cross(*direction).length() > tol {
+                        return Err(refuse("miter reaches beyond a far support edge"));
+                    }
+                } else if !clear_of_trim(curve, &strip, tol) {
+                    return Err(refuse("miter would consume another support boundary"));
                 }
             }
-            NurbsSurface::new(
-                1,
-                4,
-                vec![seam.clone(), points],
-                vec![weights.clone(), far_weights],
-                vec![0., 0., 1., 1.],
-                knots.clone(),
-            )
-            .map_err(|_| refuse("invalid ruled miter surface"))
+        }
+        let cap = index
+            .edges_of_vertex(far)
+            .iter()
+            .flat_map(|&eid| index.faces_of_edge(eid))
+            .find(|&&f| f != rib.face_a.id && f != rib.face_b.id)
+            .and_then(|&id| find_face(body, id))
+            .ok_or_else(|| refuse("missing miter end face"))?;
+        if index.edges_of_vertex(far).len() != 3 || frame_of(body, cap.id).is_none() {
+            return Err(refuse("miter requires a simple planar end face"));
+        }
+        // The arc at the end alone cannot rule out a collision deeper
+        // into the stock. Bound each untouched rim over the whole roll.
+        let u = (points[0] - tip) * radius.recip();
+        let v = (points[4] - tip) * radius.recip();
+        let slope = (radius - r) / length;
+        let clear = |hull: &[Point3], pad: f64, along: f64| {
+            let station = |p: Point3| (p - v_corner_pt).dot(dir);
+            if hull.iter().all(|&p| station(p) < -along - tol)
+                || hull.iter().all(|&p| station(p) > length + along + tol)
+            {
+                return true;
+            }
+            // The removed corner lies behind the chord a+b=R.
+            // Otherwise check clearance to the two tangent rays and
+            // the arc. Both tests are convex in (a,b,R), so every
+            // control point must pass the same test.
+            let section = |p: Point3| {
+                let delta = p - v_corner_pt;
+                let local = r + slope * station(p) + slope.abs() * along;
+                (delta.dot(u), delta.dot(v), local)
+            };
+            // The support planes are local. Remote arms of a concave
+            // part can extend beyond them without touching this roll.
+            let margin = pad + tol;
+            if [u, v].iter().any(|&axis| {
+                hull.iter().all(|&p| (p - v_corner_pt).dot(axis) < -margin)
+                    || hull
+                        .iter()
+                        .all(|&p| (p - v_corner_pt).dot(axis) > section(p).2 + margin)
+            }) {
+                return true;
+            }
+            hull.iter()
+                .copied()
+                .map(section)
+                .all(|(a, b, local)| a + b > local + std::f64::consts::SQRT_2 * margin)
+                || hull.iter().copied().map(section).all(|(a, b, local)| {
+                    let gap = if a.min(b) >= local {
+                        a.min(b)
+                    } else {
+                        local - (local - a).max(0.).hypot((local - b).max(0.))
+                    };
+                    gap > margin
+                })
         };
+        // A curved interior can enter the roll even when its entire
+        // rim is clear. Ruled faces are bounded by their end sections.
+        for face in body.shells.iter().flat_map(|s| &s.faces) {
+            let safe = match body.surface(face.surface) {
+                Some(
+                    SurfaceDef::Plane { .. }
+                    | SurfaceDef::Cylinder { .. }
+                    | SurfaceDef::Cone { .. }
+                    | SurfaceDef::Extrusion { .. },
+                ) => true,
+                Some(SurfaceDef::Sphere { centre, radius }) => clear(&[*centre], *radius, *radius),
+                Some(SurfaceDef::Nurbs(net)) => clear(&net.control.concat(), 0., 0.),
+                _ => false,
+            };
+            if !safe {
+                return Err(refuse("cannot certify miter surface clearance"));
+            }
+        }
+        for edge in &body.edges {
+            if edge.vertices.contains(&v_corner) || edge.vertices.contains(&far) {
+                continue;
+            }
+            let curve = body
+                .curve(edge.curve)
+                .ok_or_else(|| refuse("missing miter boundary"))?;
+            let safe = match curve {
+                CurveDef::Line { .. } => clear(&[curve.point_at(0.), curve.point_at(1.)], 0., 0.),
+                CurveDef::Nurbs(c) => clear(&c.control, 0., 0.),
+                CurveDef::Circle {
+                    centre,
+                    normal,
+                    radius,
+                    ..
+                } => clear(&[*centre], *radius, *radius * normal.cross(dir).length()),
+                CurveDef::Ellipse {
+                    centre,
+                    normal,
+                    major,
+                    minor,
+                    ..
+                } => {
+                    let pad = major.max(*minor);
+                    clear(&[*centre], pad, pad * normal.cross(dir).length())
+                }
+                _ => false,
+            };
+            if !safe {
+                return Err(refuse("miter would consume another boundary"));
+            }
+        }
+        NurbsSurface::new(
+            1,
+            4,
+            vec![seam.clone(), points],
+            vec![weights.clone(), far_weights],
+            vec![0., 0., 1., 1.],
+            knots.clone(),
+        )
+        .map_err(|_| refuse("invalid ruled miter surface"))
+    };
     let r0_clipped = clip(r0, fwd0, x, lx, vx, rx)?;
     let r1_clipped = clip(r1, !fwd1, z, lz, vz, rz)?;
 

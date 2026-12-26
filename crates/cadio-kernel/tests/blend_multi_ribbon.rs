@@ -950,37 +950,54 @@ fn sharp_pair_never_extends_a_support_or_substitutes_a_different_profile() {
             "unexpected acceptance of {law:?} {continuity:?}"
         );
     }
+}
 
-    // A bottom blind bore misses both rails but crosses the R1 end arc
-    // centered at (4, 4) on the bottom cap.
+#[test]
+fn a_miter_must_clear_the_full_depth_of_a_bore() {
     let tol = Tolerance::default();
-    for (offset, allowed) in [(4.7, false), (4.55, true)] {
+    // The corner radius grows from R1 at the bottom to R2 at the joint.
+    // A bore at (4.55, 4.55) first touches at z = -3.257... mm.
+    let touch = 5. - (1.5 - (1.5 - 0.15) / 2_f64.sqrt());
+    for (x, y, radius, z0, z1, joint_radius, allowed) in [
+        (4.7, 4.7, 0.15, -6., 0., 1., false),
+        (4.55, 4.55, 0.15, -6., 0., 1., true),
+        (4.55, 4.55, 0.15, -6., -4., 2., true),
+        (4.55, 4.55, 0.15, -6., 0., 2., false),
+        (4.55, 4.55, 0.15, -4., 0., 2., false),
+        (4.3, 4.3, 0.15, -6., 0., 2., true),
+        (4.1, 3.75, 0.82, -6., 0., 1., true),
+        (3.9, 3.9, 1., -6., 0., 1., true),
+        (touch, touch, 0.15, -6., 0., 2., false),
+        (touch - 0.001, touch - 0.001, 0.15, -6., 0., 2., true),
+    ] {
         let drill = extrude(
-            &Profile::circle(0.15),
-            Limit::offset(3.),
-            Limit::offset(3.),
+            &Profile::circle(radius),
+            Limit::offset((z1 - z0) * 0.5),
+            Limit::offset((z1 - z0) * 0.5),
             tol,
         )
         .expect("drill")
-        .translated([offset, offset, -3.]);
-        let bored = cadio_kernel::cut(&box_body(10., 10., 10.), &drill).expect("blind bore");
+        .translated([x, y, (z0 + z1) * 0.5]);
+        let bored = cadio_kernel::cut(&box_body(10., 10., 10.), &drill).expect("bore");
         let joint = corner(&bored, 5., 5., 5.);
-        let edges = [
-            edge_between(&bored, joint, corner(&bored, 5., 5., -5.)),
-            edge_between(&bored, joint, corner(&bored, -5., 5., 5.)),
-        ];
-        let law = RadiusLaw::Linear { start: 1., end: 1. };
-        assert_eq!(
-            fillet_edges_variable(&bored, &edges, law, tol).is_ok(),
-            allowed
-        );
+        let a = edge_between(&bored, joint, corner(&bored, 5., 5., -5.));
+        let b = edge_between(&bored, joint, corner(&bored, -5., 5., 5.));
+        for pair in [[a, b], [b, a]] {
+            let law = RadiusLaw::Table(vec![(0., 1.), (0.5, joint_radius), (1., 1.)]);
+            let rounded = fillet_edges_variable(&bored, &pair, law, tol);
+            assert_eq!(
+                rounded.is_ok(),
+                allowed,
+                "bore at ({x}, {y}) z={z0}..{z1}, R{joint_radius}"
+            );
+        }
     }
 }
 
 #[test]
 fn a_miter_cannot_bridge_a_notch_in_its_support() {
     let points = [
-        (-5., -5.),
+        (-10., -5.),
         (-2., -5.),
         (-2., 4.5),
         (0., 4.5),
@@ -988,6 +1005,10 @@ fn a_miter_cannot_bridge_a_notch_in_its_support() {
         (5., -5.),
         (5., 5.),
         (-5., 5.),
+        (-5., 3.),
+        (-7., 3.),
+        (-7., 20.),
+        (-10., 20.),
     ]
     .map(|(x, y)| Point2::new(x, y));
     let mut body = extrude(
@@ -1001,7 +1022,7 @@ fn a_miter_cannot_bridge_a_notch_in_its_support() {
     let v = corner(&body, 5., 5., 5.);
     let edges = [
         edge_between(&body, v, corner(&body, -5., 5., 5.)),
-        edge_between(&body, v, corner(&body, 5., -5., 5.)),
+        edge_between(&body, v, corner(&body, 5., 5., -5.)),
     ];
     for (r, valid) in [(0.25, true), (1., false)] {
         let result = fillet_edges_variable(
