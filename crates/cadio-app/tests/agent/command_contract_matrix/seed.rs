@@ -446,6 +446,40 @@ pub fn plate() -> Part {
             ctx.top_face_id = adj[0].value();
             ctx.pos_x_face_id = adj[1].value();
         }
+        SeedKind::WithCamToolpath => {
+            let b = run(
+                "doc.create_body",
+                json!({ "width": 40.0, "height": 30.0, "below": 5.0, "above": 10.0 }),
+            );
+            ctx.body_id = b["id"].as_str().unwrap().to_owned();
+            let tp = run(
+                "doc.generate_toolpath",
+                json!({
+                    "body_id": ctx.body_id,
+                    "name": "seed_facing",
+                    "tool": {
+                        "tool_number": 1,
+                        "kind": "flat_end_mill",
+                        "diameter_mm": 6.0,
+                        "flute_length_mm": 20.0,
+                        "corner_radius_mm": 0.0,
+                        "spindle_rpm": 12000.0,
+                        "feed_mm_min": 800.0,
+                        "plunge_mm_min": 250.0
+                    },
+                    "operation": {
+                        "kind": "facing",
+                        "stock_z_top_mm": 12.0,
+                        "target_z_mm": 10.0,
+                        "stepover_mm": 4.0,
+                        "axial_depth_mm": 1.0
+                    }
+                }),
+            );
+            ctx.second_id = tp["id"].as_str().unwrap().to_owned();
+            ctx.top_face_id = top_face_id(&session, &ctx.body_id);
+            ctx.pos_x_face_id = face_id_by_normal(&session, &ctx.body_id, [1.0, 0.0, 0.0]);
+        }
     }
 
     (session, core, handles)

@@ -19,6 +19,7 @@ mod maths;
 mod pick;
 mod select;
 pub mod software_render;
+pub mod streaming;
 mod view;
 
 use std::fmt;

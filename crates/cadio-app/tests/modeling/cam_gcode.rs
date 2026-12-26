@@ -1,0 +1,323 @@
+//! End-to-end session & document-program tests for Wave 4 Track 4D multi-axis CAM
+//! (`doc.generate_toolpath`, `doc.export_gcode`, read-only `observe.cam_verify`).
+
+use std::fs;
+use std::path::PathBuf;
+
+use cadio_app::session::{ParamCheck, Registry, Session, UiSnapshot, builtin, program};
+use cadio_model::{Sense, SurfaceDef};
+use serde_json::json;
+
+struct TempGcodeDir(PathBuf);
+
+impl TempGcodeDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "cadio-w4d-cam-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TempGcodeDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn find_top_face_id(session: &Session, body_id: &str) -> u64 {
+    let feat = session
+        .features()
+        .iter()
+        .find(|f| f.id == body_id)
+        .expect("feature");
+    let body = feat.body.as_ref().expect("body");
+    for shell in &body.shells {
+        for face in &shell.faces {
+            if let Some(SurfaceDef::Plane { normal, .. }) = body.surfaces.get(face.surface.0) {
+                let outward = match face.sense {
+                    Sense::Forward => *normal,
+                    Sense::Reversed => *normal * -1.0,
+                };
+                if outward.z > 0.999 {
+                    return face.face_id().value();
+                }
+            }
+        }
+    }
+    panic!("no +Z top face found");
+}
+
+fn find_hole_face_id(session: &Session, body_id: &str) -> u64 {
+    let feat = session
+        .features()
+        .iter()
+        .find(|f| f.id == body_id)
+        .expect("feature");
+    let body = feat.body.as_ref().expect("body");
+    for shell in &body.shells {
+        for face in &shell.faces {
+            if matches!(
+                body.surfaces.get(face.surface.0),
+                Some(SurfaceDef::Cylinder { .. })
+            ) {
+                return face.face_id().value();
+            }
+        }
+    }
+    panic!("no cylindrical hole face found");
+}
+
+#[test]
+fn cam_commands_persist_replay_verify_and_export_byte_identical_rs274_gcode() {
+    let reg = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // Create a 60 x 40 x 20 mm solid block (`z in [-10, +10]`) with an 8 mm through-hole.
+    let b = reg
+        .call(
+            "doc.create_body",
+            json!({ "width": 60.0, "height": 40.0, "below": 10.0, "above": 10.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create block");
+    let b_id = b.result["id"].as_str().unwrap().to_owned();
+    let h = reg
+        .call(
+            "doc.cut_hole",
+            json!({ "id": b_id, "radius": 4.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("cut hole");
+    let body_id = h.result["id"].as_str().unwrap().to_owned();
+    let top_face = find_top_face_id(&session, &body_id);
+    let hole_face = find_hole_face_id(&session, &body_id);
+
+    let flat_tool = json!({
+        "tool_number": 1,
+        "kind": "flat_end_mill",
+        "diameter_mm": 6.0,
+        "flute_length_mm": 25.0,
+        "corner_radius_mm": 0.0,
+        "spindle_rpm": 12000.0,
+        "feed_mm_min": 800.0,
+        "plunge_mm_min": 250.0
+    });
+    let ball_tool = json!({
+        "tool_number": 2,
+        "kind": "ball_end_mill",
+        "diameter_mm": 8.0,
+        "flute_length_mm": 25.0,
+        "corner_radius_mm": 4.0,
+        "spindle_rpm": 16000.0,
+        "feed_mm_min": 1200.0,
+        "plunge_mm_min": 300.0
+    });
+    let drill_tool = json!({
+        "tool_number": 3,
+        "kind": "drill",
+        "diameter_mm": 6.0,
+        "flute_length_mm": 30.0,
+        "corner_radius_mm": 0.0,
+        "spindle_rpm": 3500.0,
+        "feed_mm_min": 200.0,
+        "plunge_mm_min": 200.0
+    });
+
+    // 1. Facing
+    let tp1 = reg
+        .call(
+            "doc.generate_toolpath",
+            json!({
+                "body_id": body_id,
+                "name": "Face Top",
+                "tool": flat_tool,
+                "operation": {
+                    "kind": "facing",
+                    "stock_z_top_mm": 12.0,
+                    "target_z_mm": 10.0,
+                    "stepover_mm": 4.0,
+                    "axial_depth_mm": 1.0
+                }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("facing toolpath");
+    assert_eq!(tp1.result["gouge_count"], json!(0));
+
+    // 2. Contour25D
+    let tp2 = reg
+        .call(
+            "doc.generate_toolpath",
+            json!({
+                "body_id": body_id,
+                "name": "Outer Contour",
+                "tool": flat_tool,
+                "operation": {
+                    "kind": "contour_25d",
+                    "profile_face_id": top_face,
+                    "depth_mm": 10.0,
+                    "axial_depth_mm": 5.0,
+                    "climb": true
+                }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("contour toolpath");
+    assert_eq!(tp2.result["gouge_count"], json!(0));
+
+    // 3. DrillCycle
+    let tp3 = reg
+        .call(
+            "doc.generate_toolpath",
+            json!({
+                "body_id": body_id,
+                "name": "Bore Drill",
+                "tool": drill_tool,
+                "operation": {
+                    "kind": "drill_cycle",
+                    "hole_face_ids": [hole_face],
+                    "peck_depth_mm": 4.0,
+                    "retract_z_mm": 12.0
+                }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("drill toolpath");
+    assert_eq!(tp3.result["gouge_count"], json!(0));
+
+    // 4. BallEnd3Axis (`target_scallop_mm = 0.02`)
+    let tp4 = reg
+        .call(
+            "doc.generate_toolpath",
+            json!({
+                "body_id": body_id,
+                "name": "Ball Finish",
+                "tool": ball_tool,
+                "operation": {
+                    "kind": "ball_end_3axis",
+                    "target_face_ids": [top_face],
+                    "target_scallop_mm": 0.02,
+                    "step_along_mm": 5.0
+                }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("ball end toolpath");
+    assert_eq!(tp4.result["gouge_count"], json!(0));
+    assert!(
+        tp4.result["max_measured_scallop_mm"].as_f64().unwrap() <= 0.02,
+        "scallop must stay <= 0.02 mm"
+    );
+
+    // 5. Read-only `observe.cam_verify` leaves document revision and undo history unchanged.
+    let rev_before = session.revision();
+    let undo_before = session.undo_depth();
+    let verify = reg
+        .call("observe.cam_verify", json!({}), &mut session, &ui)
+        .expect("observe.cam_verify");
+    assert_eq!(verify.result["verified_count"], json!(4));
+    assert_eq!(verify.result["all_passed"], json!(true));
+    assert_eq!(session.revision(), rev_before);
+    assert_eq!(session.undo_depth(), undo_before);
+
+    // 6. Two consecutive `doc.export_gcode` runs produce byte-identical pure-ASCII RS-274 G-code.
+    let dir = TempGcodeDir::new("export");
+    let out1 = dir.0.join("part_1.nc");
+    let out2 = dir.0.join("part_2.nc");
+    reg.call(
+        "doc.export_gcode",
+        json!({ "path": out1.display().to_string(), "program_number": 1 }),
+        &mut session,
+        &ui,
+    )
+    .expect("export gcode 1");
+    reg.call(
+        "doc.export_gcode",
+        json!({ "path": out2.display().to_string(), "program_number": 1 }),
+        &mut session,
+        &ui,
+    )
+    .expect("export gcode 2");
+    let text1 = fs::read_to_string(&out1).expect("read gcode 1");
+    let text2 = fs::read_to_string(&out2).expect("read gcode 2");
+    assert_eq!(
+        text1, text2,
+        "consecutive RS-274 exports must be byte-identical"
+    );
+    assert!(text1.is_ascii());
+    assert!(text1.starts_with("%\nO0001\n"));
+    assert!(text1.contains("G21\n"));
+    assert!(text1.contains("G90 G17 G40 G49 G80\n"));
+    assert!(text1.contains("G83 "));
+    assert!(text1.contains("G80\n"));
+    assert!(text1.contains("M05\nM30\n%\n"));
+    assert!(!text1.contains("-0.000"));
+
+    // 7. `.cadio` save + replay reproduces identical toolpaths and identical RS-274 G-code.
+    let saved = program::save(&session);
+    let replayed = program::replay(&reg, &saved).expect("replay saved CAM document");
+    assert_eq!(replayed.cam_toolpaths().len(), 4);
+    let mut replayed_mut = replayed;
+    let out_replayed = dir.0.join("replayed.nc");
+    reg.call(
+        "doc.export_gcode",
+        json!({ "path": out_replayed.display().to_string(), "program_number": 1 }),
+        &mut replayed_mut,
+        &ui,
+    )
+    .expect("export replayed gcode");
+    let text_replayed = fs::read_to_string(&out_replayed).expect("read replayed gcode");
+    assert_eq!(
+        text1, text_replayed,
+        ".cadio replay must yield byte-identical G-code"
+    );
+
+    // 8. Gouging toolpath refuses atomically without mutating revision.
+    let rev_pre_refusal = session.revision();
+    let gouge_err = reg
+        .call(
+            "doc.generate_toolpath",
+            json!({
+                "body_id": body_id,
+                "tool": flat_tool,
+                "operation": {
+                    "kind": "facing",
+                    "stock_z_top_mm": 11.0,
+                    "target_z_mm": 7.0,
+                    "stepover_mm": 4.0,
+                    "axial_depth_mm": 2.0
+                }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("gouging facing must refuse");
+    assert!(
+        gouge_err.to_string().contains("gouge"),
+        "expected gouge diagnostic, got: {gouge_err}"
+    );
+    assert_eq!(session.revision(), rev_pre_refusal);
+
+    // 9. Atomic undo removes last toolpath cleanly; redo restores it.
+    let count_before_undo = session.cam_toolpaths().len();
+    reg.call("doc.undo", json!({}), &mut session, &ui)
+        .expect("undo toolpath");
+    assert_eq!(session.cam_toolpaths().len(), count_before_undo - 1);
+    reg.call("doc.redo", json!({}), &mut session, &ui)
+        .expect("redo toolpath");
+    assert_eq!(session.cam_toolpaths().len(), count_before_undo);
+}

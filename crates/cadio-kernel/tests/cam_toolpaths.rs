@@ -1,0 +1,432 @@
+//! Integration tests for exact B-Rep multi-axis CAM toolpaths, closed-form scallop height
+//! bounds, gouge detection, and negative-control refusals.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use cadio_kernel::cam::{
+    CamError, CamRequest, analytical_stepover_mm, generate_toolpath, verify_toolpath,
+};
+use cadio_kernel::{BooleanOperation, Hole, Limit, cut_through_hole, extrude, extrude_on};
+use cadio_model::{
+    Axis, Body, CamOperation, CamWorkPlane, FaceId, Plane, Point3, Profile, RotaryConvention,
+    Sense, SurfaceDef, Tolerance, ToolSpec, ToolpathMove, Unit, Vector3,
+};
+
+fn find_planar_face_by_normal_and_z(body: &Body, want_nz: f64, target_z: f64) -> FaceId {
+    for shell in &body.shells {
+        for face in &shell.faces {
+            if let Some(SurfaceDef::Plane { origin, normal }) = body.surfaces.get(face.surface.0) {
+                let outward = match face.sense {
+                    Sense::Forward => *normal,
+                    Sense::Reversed => *normal * -1.0,
+                };
+                if (outward.z - want_nz).abs() < 1e-3 && (origin.z - target_z).abs() < 0.25 {
+                    return face.face_id();
+                }
+            }
+        }
+    }
+    panic!("no planar face matching nz={want_nz}, z={target_z}");
+}
+
+fn find_cylindrical_faces(body: &Body) -> Vec<FaceId> {
+    let mut ids = Vec::new();
+    for shell in &body.shells {
+        for face in &shell.faces {
+            if matches!(
+                body.surfaces.get(face.surface.0),
+                Some(SurfaceDef::Cylinder { .. })
+            ) {
+                ids.push(face.face_id());
+            }
+        }
+    }
+    ids
+}
+
+fn make_box_z_0_to(w: f64, h: f64, z_height: f64) -> Body {
+    let half = z_height * 0.5;
+    extrude(
+        &Profile::rectangle(w, h),
+        Limit::offset(half),
+        Limit::offset(half),
+        Tolerance::default(),
+    )
+    .expect("box")
+    .translated([0.0, 0.0, half])
+}
+
+fn build_pocketed_block() -> (Body, FaceId) {
+    // 60 x 40 x 20 mm block (`z in [0, 20]`) with a 30 x 20 x 8 mm blind pocket (`floor at z = 12`).
+    let tol = Tolerance::default();
+    let stock = make_box_z_0_to(60.0, 40.0, 20.0);
+    let pocket_plane = Plane::new(
+        Point3::new(0.0, 0.0, 18.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let cavity = extrude_on(
+        &Profile::rectangle(30.0, 20.0),
+        pocket_plane,
+        Limit::offset(6.0),
+        Limit::offset(6.0),
+        tol,
+    )
+    .expect("pocket cavity");
+    let block = cadio_kernel::solid_boolean::combine_bodies(
+        &stock,
+        &cavity,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut pocket");
+    let floor_face = find_planar_face_by_normal_and_z(&block, 1.0, 12.0);
+    (block, floor_face)
+}
+
+#[test]
+fn all_six_cam_operations_generate_zero_gouge_k0_deterministic_toolpaths() {
+    let flat6 = ToolSpec::flat_end_mill(1, 6.0, 25.0, 12_000.0, 900.0, 250.0);
+    let ball8 = ToolSpec::ball_end_mill(2, 8.0, 25.0, 16_000.0, 1_200.0, 300.0);
+    let drill6 = ToolSpec::drill(3, 6.0, 30.0, 3_500.0, 200.0);
+
+    // 1. Facing on a 60 x 40 x 20 mm block (`z in [0, 20]`), stock at 22 -> target 20.
+    let block = make_box_z_0_to(60.0, 40.0, 20.0);
+    let facing_req = CamRequest {
+        id: "cam1".to_owned(),
+        name: "Top Face".to_owned(),
+        body_id: "b1".to_owned(),
+        tool: flat6.clone(),
+        operation: CamOperation::Facing {
+            stock_z_top_mm: 22.0,
+            target_z_mm: 20.0,
+            stepover_mm: 4.0,
+            axial_depth_mm: 1.0,
+        },
+        unit: Unit::Millimetre,
+        safe_z_mm: 10.0,
+        gouge_tolerance_mm: 0.005,
+    };
+    let tp_facing_1 = generate_toolpath(&block, &facing_req).expect("facing");
+    let tp_facing_2 = generate_toolpath(&block, &facing_req).expect("facing repeat");
+    assert_eq!(tp_facing_1, tp_facing_2, "Facing must be K0 bit-identical");
+    assert_eq!(tp_facing_1.verification.gouge_count, 0);
+    assert!(tp_facing_1.verification.max_gouge_mm <= 0.005);
+
+    // 2. Pocket25D on exact B-Rep recessed pocket floor (`30 x 20 x 8 mm` pocket).
+    let (pocket_body, floor_face) = build_pocketed_block();
+    let pocket_req = CamRequest {
+        id: "cam2".to_owned(),
+        name: "Main Pocket".to_owned(),
+        body_id: "b2".to_owned(),
+        tool: flat6.clone(),
+        operation: CamOperation::Pocket25D {
+            floor_face_id: floor_face.value(),
+            stepover_mm: 3.0,
+            axial_depth_mm: 2.0,
+            finish_allowance_mm: 0.2,
+        },
+        unit: Unit::Millimetre,
+        safe_z_mm: 10.0,
+        gouge_tolerance_mm: 0.005,
+    };
+    let tp_pocket = generate_toolpath(&pocket_body, &pocket_req).expect("pocket 2.5D");
+    assert_eq!(tp_pocket.verification.gouge_count, 0);
+    assert!(tp_pocket.verification.max_gouge_mm <= 0.005);
+    assert!(tp_pocket.verification.cutting_move_count >= 10);
+
+    // 3. Contour25D around exterior top profile of block (`depth = 10 mm`).
+    let top_face = find_planar_face_by_normal_and_z(&block, 1.0, 20.0);
+    let contour_req = CamRequest {
+        id: "cam3".to_owned(),
+        name: "Outer Contour".to_owned(),
+        body_id: "b1".to_owned(),
+        tool: flat6.clone(),
+        operation: CamOperation::Contour25D {
+            profile_face_id: Some(top_face.value()),
+            edge_ids: vec![],
+            depth_mm: 10.0,
+            axial_depth_mm: 2.5,
+            climb: true,
+        },
+        unit: Unit::Millimetre,
+        safe_z_mm: 10.0,
+        gouge_tolerance_mm: 0.005,
+    };
+    let tp_contour = generate_toolpath(&block, &contour_req).expect("contour 2.5D");
+    assert_eq!(tp_contour.verification.gouge_count, 0);
+    assert!(tp_contour.verification.max_gouge_mm <= 0.005);
+
+    // 4. DrillCycle targeting a modeled cylindrical through-hole (diameter = 8 mm, drill = 6 mm).
+    let holed = cut_through_hole(&block, Hole::at(0.0, 0.0, 4.0)).expect("holed block");
+    let cyl_faces = find_cylindrical_faces(&holed);
+    assert!(!cyl_faces.is_empty());
+    let drill_req = CamRequest {
+        id: "cam4".to_owned(),
+        name: "Bore Drill".to_owned(),
+        body_id: "b3".to_owned(),
+        tool: drill6,
+        operation: CamOperation::DrillCycle {
+            hole_face_ids: cyl_faces.iter().map(|f| f.value()).collect(),
+            peck_depth_mm: Some(4.0),
+            retract_z_mm: 22.0,
+        },
+        unit: Unit::Millimetre,
+        safe_z_mm: 10.0,
+        gouge_tolerance_mm: 0.005,
+    };
+    let tp_drill = generate_toolpath(&holed, &drill_req).expect("drill cycle");
+    assert_eq!(tp_drill.verification.gouge_count, 0);
+    assert!(
+        tp_drill
+            .moves
+            .iter()
+            .any(|m| matches!(m, ToolpathMove::Drill { .. }))
+    );
+
+    // 5. BallEnd3Axis finishing (`target_scallop_mm = 0.02 mm`) on planar + curved cylindrical dome!
+    let target_scallop = 0.02;
+    let ball_req = CamRequest {
+        id: "cam5".to_owned(),
+        name: "Ball Finish".to_owned(),
+        body_id: "b1".to_owned(),
+        tool: ball8.clone(),
+        operation: CamOperation::BallEnd3Axis {
+            target_face_ids: vec![top_face.value()],
+            target_scallop_mm: target_scallop,
+            step_along_mm: 4.0,
+        },
+        unit: Unit::Millimetre,
+        safe_z_mm: 10.0,
+        gouge_tolerance_mm: 0.005,
+    };
+    let tp_ball = generate_toolpath(&block, &ball_req).expect("ball end 3-axis");
+    assert_eq!(tp_ball.verification.gouge_count, 0);
+    let measured = tp_ball
+        .verification
+        .max_measured_scallop_mm
+        .expect("measured scallop");
+    assert!(
+        measured <= target_scallop,
+        "measured scallop {measured:.6} mm must be <= {target_scallop} mm"
+    );
+    let expected_analytic = analytical_stepover_mm(4.0, target_scallop, 0.0).unwrap();
+    assert!((expected_analytic - 2.0 * (2.0 * 4.0 * 0.02 - 0.02 * 0.02_f64).sqrt()).abs() < 1e-12);
+
+    // 5b. BallEnd3Axis on a curved convex horizontal cylinder (`R = 20 mm`, axis along Y):
+    // proves curvature-compensated `R_eff = R / (1 + k * R)` produces tighter stepover than flat
+    // AND maintains `max_measured_scallop_mm <= target_scallop_mm` with zero gouge!
+    let horiz_cyl_plane = Plane::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(0.0, 1.0, 0.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let dome_cyl = extrude_on(
+        &Profile::circle(20.0),
+        horiz_cyl_plane,
+        Limit::offset(15.0),
+        Limit::offset(15.0),
+        Tolerance::default(),
+    )
+    .expect("horizontal cylinder");
+    let dome_faces = find_cylindrical_faces(&dome_cyl);
+    assert!(!dome_faces.is_empty());
+    let tp_dome = generate_toolpath(
+        &dome_cyl,
+        &CamRequest {
+            id: "cam5b".to_owned(),
+            name: "Curved Dome Finish".to_owned(),
+            body_id: "b_dome".to_owned(),
+            tool: ball8,
+            operation: CamOperation::BallEnd3Axis {
+                target_face_ids: vec![dome_faces[0].value()],
+                target_scallop_mm: target_scallop,
+                step_along_mm: 5.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("curved cylindrical dome ball-end finishing");
+    assert_eq!(tp_dome.verification.gouge_count, 0);
+    let dome_stepover = tp_dome
+        .verification
+        .computed_stepover_mm
+        .expect("dome stepover");
+    let flat_stepover = tp_ball
+        .verification
+        .computed_stepover_mm
+        .expect("flat stepover");
+    assert!(
+        dome_stepover < flat_stepover,
+        "convex cylinder stepover ({dome_stepover:.4}) must be tighter than flat ({flat_stepover:.4})"
+    );
+    let dome_scallop = tp_dome
+        .verification
+        .max_measured_scallop_mm
+        .expect("dome measured scallop");
+    assert!(
+        dome_scallop <= target_scallop,
+        "curved dome measured scallop ({dome_scallop:.6} mm) must be <= {target_scallop} mm"
+    );
+    eprintln!(
+        "BallEnd3Axis curved R=20mm dome: flat_step={flat_stepover:.4} mm, curved_step={dome_stepover:.4} mm, measured_scallop={dome_scallop:.6} mm <= {target_scallop} mm, gouges={}",
+        tp_dome.verification.gouge_count
+    );
+
+    // 6. Indexed5Axis (`30 deg` tilted block face): exact rotary alignment + zero gouge!
+    let tilted = block.rotated_about(Axis::X, 30.0);
+    let theta = 30.0_f64.to_radians();
+    // Rotating `+Z` by `+30 deg` about `+X` gives `(0, -sin 30, cos 30)`.
+    let tilted_normal = Vector3::new(0.0, -theta.sin(), theta.cos());
+    let tilted_plane = Plane::new(
+        Point3::new(0.0, 0.0, 0.0),
+        tilted_normal,
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let idx5_req = CamRequest {
+        id: "cam6".to_owned(),
+        name: "3+2 Tilted Face".to_owned(),
+        body_id: "b4".to_owned(),
+        tool: flat6,
+        operation: CamOperation::Indexed5Axis {
+            work_plane: CamWorkPlane::from_plane(tilted_plane),
+            rotary_axes: RotaryConvention::Ab,
+            sub_operation: Box::new(CamOperation::Facing {
+                stock_z_top_mm: 22.0,
+                target_z_mm: 20.0,
+                stepover_mm: 4.0,
+                axial_depth_mm: 1.0,
+            }),
+        },
+        unit: Unit::Millimetre,
+        safe_z_mm: 10.0,
+        gouge_tolerance_mm: 0.005,
+    };
+    let tp_idx5 = generate_toolpath(&tilted, &idx5_req).expect("indexed 5-axis");
+    assert_eq!(tp_idx5.verification.gouge_count, 0);
+    let rot = tp_idx5
+        .verification
+        .indexed_rotary_deg
+        .expect("indexed rotary angles");
+    assert!((rot.a_deg.unwrap() - 30.0).abs() < 1e-6);
+    assert!(rot.b_deg.unwrap().abs() < 1e-6);
+}
+
+#[test]
+fn oversized_tools_and_gouging_paths_refuse_explicitly() {
+    // 1. Oversized tool for Pocket25D (`25 mm` cutter inside `30 x 20 mm` pocket) -> InaccessibleFeature.
+    let (pocket_body, floor_face) = build_pocketed_block();
+    let huge_cutter = ToolSpec::flat_end_mill(1, 25.0, 25.0, 8_000.0, 600.0, 200.0);
+    let pocket_err = generate_toolpath(
+        &pocket_body,
+        &CamRequest {
+            id: "bad_pocket".to_owned(),
+            name: "Oversized Pocket".to_owned(),
+            body_id: "b2".to_owned(),
+            tool: huge_cutter,
+            operation: CamOperation::Pocket25D {
+                floor_face_id: floor_face.value(),
+                stepover_mm: 10.0,
+                axial_depth_mm: 2.0,
+                finish_allowance_mm: 0.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect_err("oversized pocket cutter must refuse");
+    assert!(
+        matches!(pocket_err, CamError::InaccessibleFeature { .. }),
+        "expected InaccessibleFeature, got {pocket_err:?}"
+    );
+
+    // 2. Oversized drill for DrillCycle (`10 mm` drill on `8 mm` hole) -> InaccessibleFeature.
+    let block = make_box_z_0_to(60.0, 40.0, 20.0);
+    let holed = cut_through_hole(&block, Hole::at(0.0, 0.0, 4.0)).expect("holed");
+    let cyl_faces = find_cylindrical_faces(&holed);
+    let huge_drill = ToolSpec::drill(4, 10.0, 30.0, 2_500.0, 150.0);
+    let drill_err = generate_toolpath(
+        &holed,
+        &CamRequest {
+            id: "bad_drill".to_owned(),
+            name: "Oversized Drill".to_owned(),
+            body_id: "b3".to_owned(),
+            tool: huge_drill,
+            operation: CamOperation::DrillCycle {
+                hole_face_ids: vec![cyl_faces[0].value()],
+                peck_depth_mm: None,
+                retract_z_mm: 22.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect_err("oversized drill must refuse");
+    assert!(
+        matches!(drill_err, CamError::InaccessibleFeature { .. }),
+        "expected InaccessibleFeature, got {drill_err:?}"
+    );
+
+    // 3. Gouging toolpath cutting 2 mm below finished top surface -> GougeDetected naming face & depth!
+    let flat6 = ToolSpec::flat_end_mill(1, 6.0, 25.0, 12_000.0, 900.0, 250.0);
+    let gouge_err = generate_toolpath(
+        &block,
+        &CamRequest {
+            id: "gouge_face".to_owned(),
+            name: "Too Deep Face".to_owned(),
+            body_id: "b1".to_owned(),
+            tool: flat6.clone(),
+            operation: CamOperation::Facing {
+                stock_z_top_mm: 21.0,
+                target_z_mm: 18.0, // cuts 2 mm into solid top face at z = 20!
+                stepover_mm: 4.0,
+                axial_depth_mm: 1.5,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect_err("facing below top face must trigger GougeDetected");
+    match gouge_err {
+        CamError::GougeDetected { penetration_mm, .. } => {
+            // Pass 1 steps down 1.5 mm from z=21.0 to z=19.5, gouging the z=20.0 top face by exactly 0.5 mm!
+            assert!(
+                (penetration_mm - 0.5).abs() < 0.05,
+                "expected ~0.5 mm penetration on first gouging pass, got {penetration_mm}"
+            );
+        }
+        other => panic!("expected GougeDetected, got {other:?}"),
+    }
+
+    // 4. Direct verification of a perturbed toolpath cutting into a wall detects exact gouge.
+    let mut valid_tp = generate_toolpath(
+        &block,
+        &CamRequest {
+            id: "clean".to_owned(),
+            name: "Clean Face".to_owned(),
+            body_id: "b1".to_owned(),
+            tool: flat6,
+            operation: CamOperation::Facing {
+                stock_z_top_mm: 21.0,
+                target_z_mm: 20.0,
+                stepover_mm: 4.0,
+                axial_depth_mm: 1.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("clean facing");
+    valid_tp.moves.push(ToolpathMove::Linear {
+        to: [0.0, 0.0, 15.0],
+        feed_mm_min: 500.0,
+    });
+    let verify_err = verify_toolpath(&block, &valid_tp, 0.005).expect_err("must detect gouge");
+    assert!(matches!(verify_err, CamError::GougeDetected { .. }));
+}

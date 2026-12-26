@@ -276,5 +276,149 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             result_check: Some(|r| r["passed"] == json!(true)),
             needs_allow_paths: false,
         },
+        // ---- Wave 4D Multi-Axis CAM & Conceptual Modal CAE ----
+        ContractSpec {
+            id: "doc.generate_toolpath",
+            seed: ExtrudedBox,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "body_id": c.body_id,
+                    "name": "matrix_facing",
+                    "tool": {
+                        "tool_number": 1,
+                        "kind": "flat_end_mill",
+                        "diameter_mm": 6.0,
+                        "flute_length_mm": 20.0,
+                        "corner_radius_mm": 0.0,
+                        "spindle_rpm": 12000.0,
+                        "feed_mm_min": 800.0,
+                        "plunge_mm_min": 250.0
+                    },
+                    "operation": {
+                        "kind": "facing",
+                        "stock_z_top_mm": 7.0,
+                        "target_z_mm": 5.0,
+                        "stepover_mm": 4.0,
+                        "axial_depth_mm": 1.0
+                    }
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "body_id": c.body_id,
+                    "tool": {
+                        "tool_number": 1,
+                        "kind": "flat_end_mill",
+                        "diameter_mm": 0.0,
+                        "flute_length_mm": 20.0,
+                        "corner_radius_mm": 0.0,
+                        "spindle_rpm": 12000.0,
+                        "feed_mm_min": 800.0,
+                        "plunge_mm_min": 250.0
+                    },
+                    "operation": {
+                        "kind": "facing",
+                        "stock_z_top_mm": 7.0,
+                        "target_z_mm": 5.0,
+                        "stepover_mm": 4.0,
+                        "axial_depth_mm": 1.0
+                    }
+                })
+            },
+            expect_result_keys: &[
+                "id",
+                "name",
+                "body_id",
+                "operation",
+                "move_count",
+                "cutting_move_count",
+                "gouge_count",
+                "max_gouge_mm",
+                "gouge_tolerance_mm",
+                "total_cutting_length_mm",
+                "estimated_cycle_time_sec",
+            ],
+            result_check: Some(|r| {
+                r["gouge_count"] == json!(0) && r["operation"] == json!("facing")
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.export_gcode",
+            seed: WithCamToolpath,
+            undo: FileIoOrLifecycle,
+            valid_params: |c| {
+                json!({
+                    "id": c.second_id,
+                    "program_number": 1001,
+                    "path": c.tmp.path("matrix_out.nc").display().to_string()
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "id": "missing_toolpath",
+                    "path": c.tmp.path("missing_out.nc").display().to_string()
+                })
+            },
+            expect_result_keys: &[
+                "path",
+                "toolpath_ids",
+                "program_number",
+                "unit",
+                "line_count",
+                "bytes",
+            ],
+            result_check: Some(|r| {
+                r["program_number"] == json!(1001) && r["bytes"].as_u64().is_some_and(|b| b > 40)
+            }),
+            needs_allow_paths: true,
+        },
+        ContractSpec {
+            id: "observe.cam_verify",
+            seed: WithCamToolpath,
+            undo: ReadOnly,
+            valid_params: |c| json!({ "id": c.second_id }),
+            invalid_params: |_| json!({ "id": "missing_toolpath" }),
+            expect_result_keys: &["verified_count", "all_passed", "entries"],
+            result_check: Some(|r| {
+                r["verified_count"] == json!(1) && r["all_passed"] == json!(true)
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "observe.modal_estimate",
+            seed: ExtrudedBox,
+            undo: ReadOnly,
+            valid_params: |c| {
+                json!({
+                    "body_id": c.body_id,
+                    "fixed_faces": [c.pos_x_face_id],
+                    "num_modes": 2,
+                    "target_elements_per_axis": 1
+                })
+            },
+            invalid_params: |c| {
+                json!({
+                    "body_id": c.body_id,
+                    "fixed_faces": [c.pos_x_face_id],
+                    "num_modes": 0
+                })
+            },
+            expect_result_keys: &[
+                "early_warning_only",
+                "disclaimer",
+                "body_id",
+                "modes",
+                "mesh_stats",
+                "convergence",
+            ],
+            result_check: Some(|r| {
+                r["early_warning_only"] == json!(true)
+                    && r["disclaimer"] == json!(cadio_kernel::fea::EARLY_WARNING_DISCLAIMER)
+                    && r["modes"].as_array().is_some_and(|m| m.len() == 2)
+            }),
+            needs_allow_paths: false,
+        },
     ]
 }

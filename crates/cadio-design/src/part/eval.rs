@@ -74,6 +74,14 @@ impl Part {
             ) {
                 continue;
             }
+            if feature.command.as_str() == cadio_model::commands::GENERATE_TOOLPATH {
+                cadio_model::commands::validate_record(
+                    cadio_model::commands::GENERATE_TOOLPATH,
+                    &feature.params,
+                )
+                .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                continue;
+            }
             if matches!(
                 feature.command.as_str(),
                 cadio_model::commands::CREATE_SKETCH_3D

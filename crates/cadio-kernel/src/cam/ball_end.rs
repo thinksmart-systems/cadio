@@ -1,0 +1,497 @@
+//! 3-axis exact B-Rep ball-end surface finishing with closed-form curvature-compensated scallop bounds.
+//!
+//! Uses exact [`SurfaceEval::eval`] and [`SurfaceEval::curvature`] over analytic and NURBS faces:
+//! $$s = 2\sqrt{2 R_{\text{eff}} h_{\text{target}} - h_{\text{target}}^2}, \quad
+//!   R_{\text{eff}} = \frac{R}{1 + \kappa_{\text{convex}} R}$$
+//! and verifies `max_measured_scallop_mm <= target_scallop_mm` directly from exact sphere-to-surface
+//! ray cusp geometry between adjacent passes.
+
+use cadio_model::{
+    Body, Face, FaceId, Point2, Point3, Sense, SurfaceDef, ToolSpec, ToolpathMove, Vector3,
+};
+
+use crate::surface_eval::SurfaceEval;
+
+use super::{CamError, body_aabb, face_surface, find_face, sample_loop_3d};
+
+/// Analytical and directly measured scallop telemetry from `generate_ball_end_3axis`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BallEndScallopMetrics {
+    pub target_scallop_mm: f64,
+    pub computed_stepover_mm: f64,
+    pub max_measured_scallop_mm: f64,
+}
+
+/// Closed-form stepover `s` for a ball-end cutter of radius `ball_radius_mm`, target scallop
+/// `target_scallop_mm`, and signed cross-feed surface curvature `signed_convex_curvature`:
+/// - `> 0`: convex surface curving away from cutter (`R_eff = R / (1 + k * R) < R`)
+/// - `= 0`: flat surface (`R_eff = R`)
+/// - `< 0`: concave surface curving toward cutter (`R_eff = R / (1 + k * R) > R`, provided `1 + k * R > 0`)
+pub fn analytical_stepover_mm(
+    ball_radius_mm: f64,
+    target_scallop_mm: f64,
+    signed_convex_curvature: f64,
+) -> Result<f64, CamError> {
+    if !ball_radius_mm.is_finite() || ball_radius_mm <= 0.0 {
+        return Err(CamError::InvalidParameters {
+            reason: "ball_radius_mm must be finite and > 0".to_owned(),
+        });
+    }
+    if !target_scallop_mm.is_finite() || target_scallop_mm <= 0.0 {
+        return Err(CamError::InvalidParameters {
+            reason: "target_scallop_mm must be finite and > 0".to_owned(),
+        });
+    }
+
+    let denom = 1.0 + signed_convex_curvature * ball_radius_mm;
+    if denom <= 1e-6 {
+        return Err(CamError::InaccessibleFeature {
+            operation: "ball_end_3axis".to_owned(),
+            face_id: None,
+            reason: format!(
+                "concave surface curvature ({signed_convex_curvature:.5} 1/mm) is tighter than ball radius ({ball_radius_mm:.3} mm)"
+            ),
+        });
+    }
+    // Clamp effective radius safely for near-conformal concave curvature so stepover never exceeds 1.8 * R.
+    let r_eff = (ball_radius_mm / denom).min(ball_radius_mm * 4.0);
+    if target_scallop_mm >= r_eff {
+        return Err(CamError::InvalidParameters {
+            reason: format!(
+                "target_scallop_mm ({target_scallop_mm}) >= effective radius ({r_eff:.4})"
+            ),
+        });
+    }
+    let radicand =
+        (2.0 * r_eff * target_scallop_mm - target_scallop_mm * target_scallop_mm).max(0.0);
+    let stepover = 2.0 * radicand.sqrt();
+    Ok(stepover.min(ball_radius_mm * 1.8))
+}
+
+/// Exact geometric cusp height measured along unit outward surface normal `mid_normal` at B-Rep
+/// surface midpoint `mid_point` between two adjacent ball-end passes with sphere centers `c_a`, `c_b`.
+pub fn measure_scallop_height_mm(
+    mid_point: Point3,
+    mid_normal: Vector3,
+    c_a: Point3,
+    c_b: Point3,
+    ball_radius_mm: f64,
+) -> f64 {
+    let t_a = ray_sphere_entry(mid_point, mid_normal, c_a, ball_radius_mm);
+    let t_b = ray_sphere_entry(mid_point, mid_normal, c_b, ball_radius_mm);
+    match (t_a, t_b) {
+        (Some(a), Some(b)) => a.min(b).max(0.0),
+        (Some(a), None) => a.max(0.0),
+        (None, Some(b)) => b.max(0.0),
+        (None, None) => 0.0,
+    }
+}
+
+fn ray_sphere_entry(origin: Point3, dir: Vector3, center: Point3, radius: f64) -> Option<f64> {
+    let v = origin - center;
+    let b = v.dot(dir);
+    let c = v.dot(v) - radius * radius;
+    let disc = b * b - c;
+    if disc < 0.0 {
+        return None;
+    }
+    let root = -b - disc.sqrt();
+    Some(root)
+}
+
+/// Generate exact B-Rep 3-axis ball-end finishing toolpaths across `target_face_ids`.
+pub(crate) fn generate_ball_end_3axis(
+    body: &Body,
+    tool: &ToolSpec,
+    target_face_ids: &[u64],
+    target_scallop_mm: f64,
+    step_along_mm: f64,
+    safe_z_mm: f64,
+    gouge_tol: f64,
+) -> Result<(Vec<ToolpathMove>, BallEndScallopMetrics), CamError> {
+    let bounds = body_aabb(body)?;
+    let clear_z = bounds.max.z + safe_z_mm;
+    let r = tool.radius_mm();
+
+    let mut moves = Vec::new();
+    let mut min_stepover = f64::INFINITY;
+    let mut max_measured_scallop = 0.0_f64;
+
+    for &raw_id in target_face_ids {
+        let fid = FaceId::new(raw_id);
+        let face = find_face(body, fid)?;
+        let surface = face_surface(body, face)?;
+        let (face_moves, stepover, measured) = finish_single_face(
+            body,
+            face,
+            surface,
+            tool,
+            r,
+            target_scallop_mm,
+            step_along_mm,
+            clear_z,
+            gouge_tol,
+        )?;
+        min_stepover = min_stepover.min(stepover);
+        max_measured_scallop = max_measured_scallop.max(measured);
+        moves.extend(face_moves);
+    }
+
+    if moves.is_empty() {
+        return Err(CamError::InaccessibleFeature {
+            operation: "ball_end_3axis".to_owned(),
+            face_id: target_face_ids.first().copied().map(FaceId::new),
+            reason: "no accessible upward-facing B-Rep surface region found for 3-axis finishing"
+                .to_owned(),
+        });
+    }
+
+    Ok((
+        moves,
+        BallEndScallopMetrics {
+            target_scallop_mm,
+            computed_stepover_mm: if min_stepover.is_finite() {
+                min_stepover
+            } else {
+                analytical_stepover_mm(r, target_scallop_mm, 0.0)?
+            },
+            max_measured_scallop_mm: max_measured_scallop,
+        },
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_single_face(
+    body: &Body,
+    face: &Face,
+    surface: &SurfaceDef,
+    tool: &ToolSpec,
+    r: f64,
+    target_scallop_mm: f64,
+    step_along_mm: f64,
+    clear_z: f64,
+    gouge_tol: f64,
+) -> Result<(Vec<ToolpathMove>, f64, f64), CamError> {
+    let sense_sign = match face.sense {
+        Sense::Forward => 1.0,
+        Sense::Reversed => -1.0,
+    };
+
+    // Determine exact parameter bounds `(u_min..u_max, v_min..v_max)` from the face's outer loop!
+    let (u_min, u_max, v_min, v_max, uv_poly) = face_parameter_domain(body, face, surface)?;
+
+    // Sample surface grid to measure physical arc lengths along u/v and peak convex curvature.
+    let probe_n = 9usize;
+    let mut max_convex_k = 0.0_f64;
+    let mut min_concave_k = 0.0_f64;
+    let mut u_len_max = 0.0_f64;
+    let mut v_len_max = 0.0_f64;
+    let mut accessible_samples = 0usize;
+
+    for iv in 0..=probe_n {
+        let v = v_min + (v_max - v_min) * (iv as f64 / probe_n as f64);
+        let mut row_len = 0.0;
+        let mut prev_p: Option<Point3> = None;
+        for iu in 0..=probe_n {
+            let u = u_min + (u_max - u_min) * (iu as f64 / probe_n as f64);
+            let s = surface.eval(u, v);
+            let n = s.normal * sense_sign;
+            if n.z > 0.05 {
+                accessible_samples += 1;
+            }
+            if let Some(pp) = prev_p {
+                row_len += pp.distance(s.point);
+            }
+            prev_p = Some(s.point);
+
+            let curv = surface.curvature(u, v);
+            for k_raw in curv.principal {
+                if !k_raw.is_finite() {
+                    continue;
+                }
+                // `SurfaceEval` reports `-1/R` for outward convex cylinders/spheres (when `sense == Forward`).
+                // Flipping sign with `-sense_sign` yields `+1/R` for convex and `-1/R` for concave!
+                let k_convex = -sense_sign * k_raw;
+                if k_convex > max_convex_k {
+                    max_convex_k = k_convex;
+                }
+                if k_convex < min_concave_k {
+                    min_concave_k = k_convex;
+                }
+            }
+        }
+        u_len_max = u_len_max.max(row_len);
+    }
+
+    for iu in 0..=probe_n {
+        let u = u_min + (u_max - u_min) * (iu as f64 / probe_n as f64);
+        let mut col_len = 0.0;
+        let mut prev_p: Option<Point3> = None;
+        for iv in 0..=probe_n {
+            let v = v_min + (v_max - v_min) * (iv as f64 / probe_n as f64);
+            let s = surface.eval(u, v);
+            if let Some(pp) = prev_p {
+                col_len += pp.distance(s.point);
+            }
+            prev_p = Some(s.point);
+        }
+        v_len_max = v_len_max.max(col_len);
+    }
+
+    if accessible_samples == 0 {
+        return Err(CamError::InaccessibleFeature {
+            operation: "ball_end_3axis".to_owned(),
+            face_id: Some(face.face_id()),
+            reason: "target face normal does not face upward (+Z) for 3-axis ball-end milling"
+                .to_owned(),
+        });
+    }
+
+    // Refuse upfront if concave curvature radius is tighter than the ball cutter radius!
+    if min_concave_k < -1e-9 && (1.0 + min_concave_k * r) < -gouge_tol / r.max(1e-6) {
+        return Err(CamError::GougeDetected {
+            operation: "ball_end_3axis".to_owned(),
+            move_index: 0,
+            face_id: face.face_id(),
+            penetration_mm: (r - 1.0 / (-min_concave_k)).max(gouge_tol * 2.0),
+        });
+    }
+
+    // Compute conservative analytical stepover using peak convex curvature across the face
+    // (0.96 safety factor ensures discrete chordal passes stay strictly <= target_scallop_mm).
+    let raw_stepover = analytical_stepover_mm(r, target_scallop_mm, max_convex_k)?;
+    let stepover = (raw_stepover * 0.96).max(1e-4);
+
+    // On cylinders and cones `u` is the curved circumferential direction and `v` is the straight
+    // ruling; stepping across `u` and cutting along `v` aligns passes with the ruling and puts
+    // curvature-compensated stepover directly across the curved profile!
+    let step_across_u = matches!(
+        surface,
+        SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }
+    );
+    let (step_len, along_len) = if step_across_u {
+        (u_len_max, v_len_max)
+    } else {
+        (v_len_max, u_len_max)
+    };
+    let effective_along = if !step_across_u && max_convex_k > 1e-6 {
+        let r_surf = 1.0 / max_convex_k;
+        let max_chord = 2.0 * (2.0 * (r_surf + r) * (gouge_tol * 0.4)).sqrt();
+        step_along_mm.min(max_chord.max(0.25))
+    } else {
+        step_along_mm
+    };
+
+    let n_passes = ((step_len / stepover).ceil() as usize).clamp(2, 240);
+    let n_along = ((along_len / effective_along).ceil() as usize).clamp(4, 256);
+
+    // Sample CL passes and ball centers along exact B-Rep surface; split on inaccessible gaps.
+    // On curved surfaces require `n.z > 0.2` so vertical walls are not grazed by the shank.
+    let min_nz = if matches!(surface, SurfaceDef::Plane { .. }) {
+        0.05
+    } else {
+        0.2
+    };
+
+    let mut pass_centers: Vec<Vec<(f64, f64, Point3, Point3)>> = Vec::with_capacity(n_passes + 1);
+    for ip in 0..=n_passes {
+        let tp = ip as f64 / n_passes as f64;
+        let mut current_seg = Vec::with_capacity(n_along + 1);
+        for ia in 0..=n_along {
+            let ta = ia as f64 / n_along as f64;
+            let (u, v) = if step_across_u {
+                (u_min + (u_max - u_min) * tp, v_min + (v_max - v_min) * ta)
+            } else {
+                (u_min + (u_max - u_min) * ta, v_min + (v_max - v_min) * tp)
+            };
+            let inside_uv = uv_poly
+                .as_ref()
+                .is_none_or(|poly| point_in_or_on_uv_poly(Point2::new(u, v), poly));
+            let s = surface.eval(u, v);
+            let valid_n = (s.normal * sense_sign)
+                .normalized()
+                .filter(|n| n.z > min_nz);
+            if inside_uv && let Some(n) = valid_n {
+                let ball_center = s.point + n * r;
+                let cl = Point3::new(ball_center.x, ball_center.y, ball_center.z - r);
+                current_seg.push((u, v, ball_center, cl));
+            } else if !current_seg.is_empty() {
+                pass_centers.push(std::mem::take(&mut current_seg));
+            }
+        }
+        if !current_seg.is_empty() {
+            pass_centers.push(current_seg);
+        }
+    }
+
+    if pass_centers.is_empty() {
+        return Err(CamError::InaccessibleFeature {
+            operation: "ball_end_3axis".to_owned(),
+            face_id: Some(face.face_id()),
+            reason: "no accessible trimmed UV samples on target face".to_owned(),
+        });
+    }
+
+    // Directly measure exact scallop height between every pair of adjacent passes on the B-Rep surface!
+    let mut max_measured = 0.0_f64;
+    for pair in pass_centers.windows(2) {
+        let row_a = &pair[0];
+        let row_b = &pair[1];
+        // Skip non-adjacent disconnected passes separated by more than 1.5x stepover.
+        if row_a[0].2.distance(row_b[0].2) > stepover * 2.0 {
+            continue;
+        }
+        let count = row_a.len().min(row_b.len());
+        for i in 0..count {
+            let (ua, va, ca, _) = row_a[i];
+            let (ub, vb, cb, _) = row_b[i];
+            let u_mid = 0.5 * (ua + ub);
+            let v_mid = 0.5 * (va + vb);
+            let mid_s = surface.eval(u_mid, v_mid);
+            if let Some(mid_n) = (mid_s.normal * sense_sign).normalized() {
+                let h = measure_scallop_height_mm(mid_s.point, mid_n, ca, cb, r);
+                if h > max_measured {
+                    max_measured = h;
+                }
+            }
+        }
+    }
+
+    // Emit zig-zag CL moves with safe retract when jumping across disconnected segments.
+    let mut moves = Vec::new();
+    let mut forward = true;
+    let mut prev_end: Option<Point3> = None;
+    for row in &pass_centers {
+        let ordered: Vec<Point3> = if forward {
+            row.iter().map(|(_, _, _, cl)| *cl).collect()
+        } else {
+            row.iter().rev().map(|(_, _, _, cl)| *cl).collect()
+        };
+        let first = ordered[0];
+        let needs_retract = match prev_end {
+            None => true,
+            Some(pe) => pe.distance(first) > stepover * 2.5,
+        };
+        if needs_retract {
+            if let Some(pe) = prev_end {
+                moves.push(ToolpathMove::Rapid {
+                    to: [pe.x, pe.y, clear_z],
+                });
+            }
+            moves.push(ToolpathMove::Rapid {
+                to: [first.x, first.y, clear_z],
+            });
+            moves.push(ToolpathMove::Linear {
+                to: [first.x, first.y, first.z],
+                feed_mm_min: tool.plunge_mm_min,
+            });
+        } else {
+            moves.push(ToolpathMove::Linear {
+                to: [first.x, first.y, first.z],
+                feed_mm_min: tool.feed_mm_min,
+            });
+        }
+        for cl in &ordered[1..] {
+            moves.push(ToolpathMove::Linear {
+                to: [cl.x, cl.y, cl.z],
+                feed_mm_min: tool.feed_mm_min,
+            });
+        }
+        prev_end = ordered.last().copied();
+        forward = !forward;
+    }
+    if let Some(pe) = prev_end {
+        moves.push(ToolpathMove::Rapid {
+            to: [pe.x, pe.y, clear_z],
+        });
+    }
+
+    Ok((moves, stepover, max_measured))
+}
+
+type FaceUvDomain = (f64, f64, f64, f64, Option<Vec<Point2>>);
+
+fn face_parameter_domain(
+    body: &Body,
+    face: &Face,
+    surface: &SurfaceDef,
+) -> Result<FaceUvDomain, CamError> {
+    if let SurfaceDef::Nurbs(nurbs) = surface {
+        let ([u0, u1], [v0, v1]) = nurbs.domain();
+        return Ok((u0, u1, v0, v1, None));
+    }
+    let outer = face
+        .outer_loop()
+        .ok_or_else(|| CamError::UnsupportedGeometry {
+            reason: format!("face `{}` has no outer loop", face.face_id()),
+        })?;
+    let pts3 = sample_loop_3d(body, outer)?;
+    let mut uv_pts = Vec::with_capacity(pts3.len());
+    let mut u_min = f64::INFINITY;
+    let mut u_max = f64::NEG_INFINITY;
+    let mut v_min = f64::INFINITY;
+    let mut v_max = f64::NEG_INFINITY;
+    for p in pts3 {
+        if let Some(proj) = surface.closest_point(p, None, 1e-6) {
+            u_min = u_min.min(proj.u);
+            u_max = u_max.max(proj.u);
+            v_min = v_min.min(proj.v);
+            v_max = v_max.max(proj.v);
+            uv_pts.push(Point2::new(proj.u, proj.v));
+        }
+    }
+    // For full closed cylinders whose seam collapses `u` samples, scan full `[0, 2*pi]`.
+    if matches!(surface, SurfaceDef::Cylinder { .. }) && (u_max - u_min) < std::f64::consts::PI {
+        u_min = 0.0;
+        u_max = std::f64::consts::TAU;
+    }
+    if !u_min.is_finite()
+        || !v_min.is_finite()
+        || (u_max - u_min) <= 1e-9
+        || (v_max - v_min) <= 1e-9
+    {
+        return Err(CamError::UnsupportedGeometry {
+            reason: format!(
+                "could not resolve non-degenerate UV domain on face `{}`",
+                face.face_id()
+            ),
+        });
+    }
+    let use_poly = matches!(surface, SurfaceDef::Plane { .. }) && uv_pts.len() >= 3;
+    Ok((u_min, u_max, v_min, v_max, use_poly.then_some(uv_pts)))
+}
+
+fn point_in_or_on_uv_poly(p: Point2, poly: &[Point2]) -> bool {
+    let n = poly.len();
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let abx = b.x - a.x;
+        let aby = b.y - a.y;
+        let len_sq = abx * abx + aby * aby;
+        let t = if len_sq <= 1e-18 {
+            0.0
+        } else {
+            (((p.x - a.x) * abx + (p.y - a.y) * aby) / len_sq).clamp(0.0, 1.0)
+        };
+        let dx = p.x - (a.x + t * abx);
+        let dy = p.y - (a.y + t * aby);
+        if dx.hypot(dy) <= 1e-5 {
+            return true;
+        }
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let pi = poly[i];
+        let pj = poly[j];
+        if (pi.y > p.y) != (pj.y > p.y) {
+            let x_int = pj.x + (p.y - pj.y) * (pi.x - pj.x) / (pi.y - pj.y);
+            if p.x < x_int {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
+}

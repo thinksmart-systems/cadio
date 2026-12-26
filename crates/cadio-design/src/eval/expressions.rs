@@ -833,6 +833,16 @@ impl EvalCtx<'_> {
             | "cadio_model::BendDirection::Down" => {
                 return Ok(Value::BendDirection(cadio_model::BendDirection::Down));
             }
+            "RotaryConvention::Ab"
+            | "cadio_design::RotaryConvention::Ab"
+            | "cadio_model::RotaryConvention::Ab" => {
+                return Ok(Value::RotaryConvention(cadio_model::RotaryConvention::Ab));
+            }
+            "RotaryConvention::Bc"
+            | "cadio_design::RotaryConvention::Bc"
+            | "cadio_model::RotaryConvention::Bc" => {
+                return Ok(Value::RotaryConvention(cadio_model::RotaryConvention::Bc));
+            }
             _ => {}
         }
         if let Some(val) = self.try_eval_surfacing_path(&joined) {

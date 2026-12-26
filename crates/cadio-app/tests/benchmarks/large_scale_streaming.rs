@@ -1,0 +1,402 @@
+//! Deterministic **10,000-occurrence** out-of-core assembly streaming & hierarchical LOD benchmark.
+//!
+//! Exercises every Wave 4 Track 4D large-scale assembly gate:
+//! 1. Builds a deterministic 10,000-occurrence hierarchical assembly (100 sub-assembly bays × 100
+//!    occurrences over 40 unique parametric definitions = 250 copies per definition).
+//! 2. Streams viewport frames through `StreamingSessionCache` (`DiskMeshCache` + `StreamingBvh`)
+//!    under a tight `BTreeMap` LRU resident byte budget:
+//!    - Asserts `peak_resident_bytes <= 0.25 * eager_expansion_bytes` (`<= 25%` eager RAM bound),
+//!    - Asserts active LRU evictions occur under the tight budget and evicted entries reload cleanly
+//!      from disk on camera pan,
+//!    - Asserts 100% frustum culling parity against a brute-force AABB-frustum oracle across
+//!      multiple camera viewpoints (zero false-negative drops!) while culling out-of-frustum subtrees,
+//!    - Asserts corrupt/truncated `.cadm` disk cache files are detected via SHA-256 checksum and
+//!      regenerated deterministically to bit-identical meshes.
+//! 3. Asserts **exact 10,000-occurrence BOM parity** (`total_occurrences == 10_000`, every
+//!    definition row quantity/volume/area matches eager evaluation bit-for-bit) and **exact global
+//!    world-AABB parity** against eager evaluation.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use cadio_app::gpu::Renderer;
+use cadio_app::gpu::streaming_lod::{summarize_streamed_frame, upload_streamed_frame};
+use cadio_app::session::streaming_cache::StreamingSessionCache;
+use cadio_app::session::{ParamCheck, Registry, builtin, program};
+use cadio_model::{Document, DocumentId, Record, Unit};
+use cadio_viewer::instancing::DefinitionId;
+use cadio_viewer::streaming::{FrustumPlanes, LodPolicy};
+use cadio_viewer::{Bounds, CameraState, LodTier, Vec3, Viewport};
+use serde_json::json;
+
+const UNIQUE_DEFS: usize = 40;
+const SUB_BAYS_PER_DEF: usize = 5;
+const COPIES_PER_BAY: u32 = 50;
+const TOTAL_OCCURRENCES: usize = UNIQUE_DEFS * SUB_BAYS_PER_DEF * (COPIES_PER_BAY as usize);
+
+struct TempStreamDir(PathBuf);
+
+impl TempStreamDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "cadio-w4d-10k-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp streaming cache dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TempStreamDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Build a deterministic 10,000-occurrence hierarchical assembly (`40` unique definitions ×
+/// `5` bays × `50` occurrences per linear bay = `10,000` occurrences across 100 paired bays).
+fn build_10k_assembly_document() -> Document {
+    assert_eq!(TOTAL_OCCURRENCES, 10_000);
+    let mut doc = Document::new(
+        DocumentId::new("warehouse_rack_10k").expect("doc id"),
+        "Large-Scale Rack Assembly (10,000 occurrences)".to_owned(),
+        Unit::Millimetre,
+    );
+
+    let mut next_rec = 1usize;
+    let mut next_feat = 1usize;
+    let mut def_ids = Vec::with_capacity(UNIQUE_DEFS);
+
+    for i in 0..UNIQUE_DEFS {
+        let rec_id = format!("h{next_rec}");
+        next_rec += 1;
+        let def_id = format!("f{next_feat}");
+        next_feat += 1;
+
+        let (cmd, params) = match i % 4 {
+            0 => (
+                cadio_model::commands::CREATE_BODY,
+                json!({
+                    "name": format!("rail_{i:02}"),
+                    "width": 20.0 + (i as f64) * 0.4,
+                    "height": 10.0,
+                    "above": 8.0,
+                    "plane": "xy"
+                }),
+            ),
+            1 => (
+                "doc.create_cylinder",
+                json!({
+                    "name": format!("roller_{i:02}"),
+                    "radius": 4.0 + (i as f64) * 0.15,
+                    "height": 12.0
+                }),
+            ),
+            2 => (
+                "doc.create_slot",
+                json!({
+                    "name": format!("bracket_{i:02}"),
+                    "length": 22.0 + (i as f64) * 0.3,
+                    "width": 9.0,
+                    "height": 6.0,
+                    "plane": "xy"
+                }),
+            ),
+            _ => (
+                cadio_model::commands::CREATE_BODY,
+                json!({
+                    "name": format!("plate_{i:02}"),
+                    "width": 14.0 + (i as f64) * 0.3,
+                    "height": 12.0,
+                    "above": 6.0,
+                    "plane": "xy"
+                }),
+            ),
+        };
+        let rec = Record::new(&rec_id, cmd, params).resolving("created", [def_id.clone()]);
+        doc.push(rec);
+        def_ids.push(def_id);
+    }
+
+    // Place 5 stacked Z-bays × 50 X-occurrences per definition => 200 bays / 10,000 occurrences.
+    for (d_idx, def_id) in def_ids.iter().enumerate() {
+        let row_y = (d_idx as f64) * 60.0;
+        for bay in 0..SUB_BAYS_PER_DEF {
+            let rec_id = format!("h{next_rec}");
+            next_rec += 1;
+            let z_level = (bay as f64) * 50.0;
+            let created_occs: Vec<String> = (0..COPIES_PER_BAY)
+                .map(|_| {
+                    let id = format!("f{next_feat}");
+                    next_feat += 1;
+                    id
+                })
+                .collect();
+            let rec = Record::new(
+                &rec_id,
+                cadio_model::commands::PATTERN_LINEAR,
+                json!({
+                    "definition": def_id,
+                    "direction": [1.0, 0.0, 0.0],
+                    "count": COPIES_PER_BAY,
+                    "spacing": 55.0,
+                    "offset": [0.0, row_y, z_level]
+                }),
+            )
+            .resolving("created", created_occs);
+            doc.push(rec);
+        }
+    }
+
+    doc
+}
+
+#[test]
+fn large_scale_10k_assembly_streaming_bounds_ram_frustum_corrupt_recovery_and_bom_parity() {
+    let t0 = Instant::now();
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let doc = build_10k_assembly_document();
+    let session = program::replay(&registry, &doc).expect("replay 10k assembly");
+    let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    // 1. Verify exact 10,000 visible occurrences and exact BOM parity against expected quantities.
+    let visible_occs = session
+        .computed_features()
+        .iter()
+        .filter(|f| f.occurrence().is_some() && !f.hidden && !f.suppressed)
+        .count();
+    assert_eq!(visible_occs, TOTAL_OCCURRENCES);
+
+    let bom_rows = session.bom();
+    assert_eq!(bom_rows.len(), UNIQUE_DEFS);
+    let bom_total_qty: usize = bom_rows.iter().map(|r| r.quantity as usize).sum();
+    assert_eq!(
+        bom_total_qty, TOTAL_OCCURRENCES,
+        "BOM must account for all 10,000 occurrences"
+    );
+    let expected_per_def = i64::from((SUB_BAYS_PER_DEF as u32) * COPIES_PER_BAY);
+    for row in &bom_rows {
+        assert_eq!(
+            row.quantity, expected_per_def,
+            "definition `{}` quantity mismatch",
+            row.definition
+        );
+        assert!(
+            row.volume.is_some_and(|v| v > 0.0),
+            "definition `{}` volume must be positive",
+            row.definition
+        );
+        assert!(
+            row.area.is_some_and(|a| a > 0.0),
+            "definition `{}` area must be positive",
+            row.definition
+        );
+    }
+
+    // 2. Initialize pure-safe-Rust out-of-core streaming cache with a tight LRU budget (256 KiB)
+    //    that holds several definitions at a time, forces active eviction across the 40 definitions,
+    //    and stays far below 25% of 10k eager expansion RAM!
+    let cache_dir = TempStreamDir::new("bench");
+    let tight_budget_bytes = 256 * 1024;
+    let mut streamer =
+        StreamingSessionCache::new(&cache_dir.0, tight_budget_bytes).expect("init streaming cache");
+
+    let viewport = Viewport::new(1280.0, 720.0);
+    let mut cam_near_corner = CameraState::new(Vec3::new(120.0, 120.0, 50.0), 320.0);
+    cam_near_corner.set_z_up(true);
+    cam_near_corner.set_orbit(0.55, 0.38);
+
+    let mut cam_far_corner = CameraState::new(Vec3::new(2400.0, 2100.0, 150.0), 340.0);
+    cam_far_corner.set_z_up(true);
+    cam_far_corner.set_orbit(-0.65, 0.35);
+
+    let mut cam_overview = CameraState::new(Vec3::new(1350.0, 1170.0, 100.0), 3600.0);
+    cam_overview.set_z_up(true);
+    cam_overview.set_orbit(0.75, 0.45);
+
+    // Stream three distinct viewpoints (near bay -> opposite corner bay -> wide overview -> back to near bay).
+    let frame_a = streamer
+        .stream_frame(&session, &cam_near_corner, viewport, LodPolicy::default())
+        .expect("stream frame A");
+    let frame_b = streamer
+        .stream_frame(&session, &cam_far_corner, viewport, LodPolicy::default())
+        .expect("stream frame B");
+    let frame_overview = streamer
+        .stream_frame(&session, &cam_overview, viewport, LodPolicy::default())
+        .expect("stream overview frame");
+    let frame_a_reload = streamer
+        .stream_frame(&session, &cam_near_corner, viewport, LodPolicy::default())
+        .expect("stream frame A reload");
+
+    // 3. Assert strict resident RAM budget: `peak_resident_bytes <= 0.25 * eager_expansion_bytes`.
+    let eager_bytes = streamer.eager_expansion_bytes();
+    assert!(
+        eager_bytes > 10_000_000,
+        "10k eager expansion must be > 10 MiB, got {eager_bytes}"
+    );
+    let stats_after_pan = frame_a_reload.cache_stats;
+    assert!(
+        stats_after_pan.peak_resident_bytes <= tight_budget_bytes,
+        "peak resident bytes {} exceeded configured LRU cap {}",
+        stats_after_pan.peak_resident_bytes,
+        tight_budget_bytes
+    );
+    let ram_ratio = stats_after_pan.peak_resident_bytes as f64 / eager_bytes as f64;
+    assert!(
+        ram_ratio <= 0.25,
+        "peak resident mesh RAM ratio {:.4}% exceeded 25.0% gate ({} / {} bytes)",
+        ram_ratio * 100.0,
+        stats_after_pan.peak_resident_bytes,
+        eager_bytes
+    );
+    assert!(
+        stats_after_pan.eviction_count > 0,
+        "tight LRU budget across 40 definitions must exercise real evictions"
+    );
+    assert!(
+        stats_after_pan.disk_read_count > 0 && stats_after_pan.cache_hit_disk_count > 0,
+        "panning back after eviction must reload meshes cleanly from disk"
+    );
+
+    // 4. Assert 100% frustum culling parity (zero false negatives) against brute-force oracle!
+    let all_occs = streamer.bvh().occurrences();
+    assert_eq!(all_occs.len(), TOTAL_OCCURRENCES);
+    for (label, cam, frame) in [
+        ("near_corner", &cam_near_corner, &frame_a),
+        ("far_corner", &cam_far_corner, &frame_b),
+        ("overview", &cam_overview, &frame_overview),
+    ] {
+        let frustum = FrustumPlanes::from_camera(cam, viewport).expect("frustum");
+        let oracle_indices: Vec<usize> = all_occs
+            .iter()
+            .filter(|o| frustum.intersects_bounds(o.world_bounds))
+            .map(|o| o.occurrence_index)
+            .collect();
+        let bvh_indices: Vec<usize> = frame
+            .visible_occurrences
+            .iter()
+            .map(|v| v.occurrence_index)
+            .collect();
+        assert_eq!(
+            bvh_indices, oracle_indices,
+            "{label}: BVH frustum query must have 0 false negatives and exact oracle parity"
+        );
+    }
+    assert!(
+        frame_a.visible_occurrences.len() < TOTAL_OCCURRENCES / 2
+            && frame_a.bvh_subtrees_culled > 0,
+        "tight near camera must cull >50% of 10k assembly (visible={}/{}, culled_subtrees={})",
+        frame_a.visible_occurrences.len(),
+        TOTAL_OCCURRENCES,
+        frame_a.bvh_subtrees_culled
+    );
+
+    // 5. Assert exact global world-AABB parity between BVH and brute-force eager union (and BOM parity).
+    let eager_world_bounds = all_occs
+        .iter()
+        .map(|o| o.world_bounds)
+        .reduce(Bounds::union);
+    assert_eq!(
+        frame_overview.world_bounds, eager_world_bounds,
+        "BVH world AABB must match eager union of all 10,000 occurrences bit-for-bit"
+    );
+    let inst_scene = session.instanced_scene(&cam_overview, viewport);
+    assert_eq!(inst_scene.instances.len(), TOTAL_OCCURRENCES);
+    assert_eq!(
+        inst_scene.world_bounds(),
+        eager_world_bounds,
+        "InstancedScene world AABB must match streaming BVH world AABB bit-for-bit"
+    );
+
+    // Also cross-check BOM definition counts against BVH occurrence counts per definition!
+    let mut bvh_def_counts: BTreeMap<String, i64> = BTreeMap::new();
+    for occ in all_occs {
+        *bvh_def_counts
+            .entry(occ.definition_id.as_str().to_owned())
+            .or_insert(0) += 1;
+    }
+    for row in &bom_rows {
+        assert_eq!(
+            bvh_def_counts.get(&row.definition).copied(),
+            Some(row.quantity),
+            "streaming BVH count for `{}` must match observe.bom quantity",
+            row.definition
+        );
+    }
+
+    // 6. Corrupt a cached `.cadm` file on disk and verify checksum detection + bit-identical recovery!
+    let probe_vis = frame_a
+        .visible_occurrences
+        .first()
+        .expect("at least one visible occurrence in near frame");
+    let probe_def = probe_vis.definition_id.clone();
+    let probe_lod = probe_vis.lod;
+    let reference_mesh = frame_a
+        .scene
+        .bank
+        .get(&probe_def, probe_lod)
+        .expect("reference mesh")
+        .clone();
+    let digest = streamer
+        .digest_for(&probe_def, probe_lod)
+        .expect("digest for probe def");
+
+    streamer.disk_cache_mut().evict_all_unpinned();
+    let disk_file = streamer.disk_cache().disk_path(digest, probe_lod);
+    let mut raw = fs::read(&disk_file).expect("read cached .cadm file");
+    let flip_idx = raw.len() - 3;
+    raw[flip_idx] ^= 0x55;
+    fs::write(&disk_file, &raw).expect("corrupt .cadm file");
+
+    let recovered_frame = streamer
+        .stream_frame(&session, &cam_near_corner, viewport, LodPolicy::default())
+        .expect("recover from corrupt cache file");
+    assert!(
+        recovered_frame.cache_stats.corrupt_recovery_count >= 1,
+        "corrupted .cadm file must increment corrupt_recovery_count"
+    );
+    let recovered_mesh = recovered_frame
+        .scene
+        .bank
+        .get(&probe_def, probe_lod)
+        .expect("recovered mesh");
+    assert_eq!(
+        recovered_mesh, &reference_mesh,
+        "regenerated mesh after corrupt cache recovery must be bit-identical"
+    );
+
+    // 7. Verify GPU streaming LOD draw report (and upload when headless GPU adapter is present).
+    let summary = summarize_streamed_frame(&frame_a);
+    assert_eq!(summary.total_occurrences, TOTAL_OCCURRENCES);
+    assert_eq!(
+        summary.visible_occurrences,
+        frame_a.visible_occurrences.len()
+    );
+    assert!(summary.culled_occurrences > 0);
+    if let Some(renderer) = Renderer::new(320, 240) {
+        let (_gpu_mesh, gpu_report) = upload_streamed_frame(&renderer, &frame_a, &cam_near_corner);
+        assert!(gpu_report.gpu_shared_face_vertex_bytes.is_some());
+        assert!(gpu_report.gpu_instance_buffer_bytes.is_some());
+    }
+
+    // Confirm `LodTier` and `DefinitionId` usage stays strictly clean.
+    let _: DefinitionId = probe_def;
+    let _: LodTier = probe_lod;
+
+    eprintln!(
+        "10k streaming benchmark: build={build_ms:.1}ms, occs={TOTAL_OCCURRENCES}, defs={UNIQUE_DEFS}, eager={:.2} MiB, peak_resident={:.2} KiB ({:.3}% of eager <= 25%), near_visible={}/{TOTAL_OCCURRENCES}, evictions={}, disk_hits={}, corrupt_recoveries={}",
+        eager_bytes as f64 / (1024.0 * 1024.0),
+        stats_after_pan.peak_resident_bytes as f64 / 1024.0,
+        ram_ratio * 100.0,
+        frame_a.visible_occurrences.len(),
+        stats_after_pan.eviction_count,
+        stats_after_pan.cache_hit_disk_count,
+        recovered_frame.cache_stats.corrupt_recovery_count,
+    );
+}

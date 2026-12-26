@@ -241,6 +241,7 @@ fn m5_schemas_are_closed_path_free_and_preserve_scoped_commands() {
         "doc.export_drawing_sheet",
         "doc.export_dxf",
         "doc.export_flat_pattern_dxf",
+        "doc.export_gcode",
         "doc.export_gltf",
         "doc.export_pdf",
         "doc.export_step",

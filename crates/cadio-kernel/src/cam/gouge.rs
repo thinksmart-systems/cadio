@@ -1,0 +1,578 @@
+//! Exact B-Rep cutter-envelope gouge checker for 2.5D, 3-axis, and indexed 5-axis toolpaths.
+//!
+//! Verifies every cutting move against all faces of the closed target solid `Body`, reporting exact
+//! penetration depth and offending `FaceId` whenever a cutter violates `gouge_tolerance_mm`.
+
+use cadio_model::{Body, FaceId, Point3, SurfaceDef, ToolKind, ToolSpec, ToolpathMove, Vector3};
+
+use crate::spatial::Aabb3;
+use crate::surface_eval::SurfaceEval;
+use crate::tessellate::tessellate_faces;
+
+use super::CamError;
+
+/// One detected gouge violation along a toolpath.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GougeHit {
+    pub move_index: usize,
+    pub face_id: FaceId,
+    pub penetration_mm: f64,
+}
+
+/// Aggregate result of B-Rep gouge verification across a toolpath.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GougeCheckReport {
+    pub gouge_count: usize,
+    pub max_gouge_mm: f64,
+    pub sample_count: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SolidTri {
+    a: Point3,
+    b: Point3,
+    c: Point3,
+    face_id: FaceId,
+    aabb: Aabb3,
+}
+
+#[derive(Clone, Debug)]
+struct CylinderHoleInfo {
+    face_id: FaceId,
+    origin: Point3,
+    axis: Vector3,
+    radius: f64,
+}
+
+/// Precomputed exact B-Rep + solid containment query engine for CAM gouge verification.
+pub struct BRepGougeChecker {
+    body_bounds: Aabb3,
+    tris: Vec<SolidTri>,
+    /// Face IDs -> exact `SurfaceDef` for exact analytic refinement.
+    cylindrical_holes: Vec<CylinderHoleInfo>,
+    face_surfaces: Vec<(FaceId, SurfaceDef)>,
+}
+
+impl BRepGougeChecker {
+    /// Build a deterministic gouge checker over `body`.
+    pub fn build(body: &Body) -> Result<Self, CamError> {
+        let face_meshes = tessellate_faces(body, body.tolerance).map_err(|err| {
+            CamError::UnsupportedGeometry {
+                reason: format!("failed to prepare B-Rep faces for gouge check: {err}"),
+            }
+        })?;
+
+        let mut tris = Vec::new();
+        let mut bounds: Option<Aabb3> = None;
+
+        for (entity_id, face_tris) in face_meshes {
+            let face_id = FaceId::from_entity(entity_id);
+            for tri in face_tris {
+                let ab = tri.b - tri.a;
+                let ac = tri.c - tri.a;
+                let Some(_normal) = ab.cross(ac).normalized() else {
+                    continue;
+                };
+                let Some(aabb) = Aabb3::from_points([tri.a, tri.b, tri.c]) else {
+                    continue;
+                };
+                bounds = Some(match bounds {
+                    None => aabb,
+                    Some(acc) => acc.union(aabb),
+                });
+                tris.push(SolidTri {
+                    a: tri.a,
+                    b: tri.b,
+                    c: tri.c,
+                    face_id,
+                    aabb,
+                });
+            }
+        }
+
+        let body_bounds = bounds.ok_or_else(|| CamError::UnsupportedGeometry {
+            reason: "solid body has no non-degenerate faces for gouge verification".to_owned(),
+        })?;
+
+        let mut face_surfaces = Vec::new();
+        let mut cylindrical_holes = Vec::new();
+        for shell in &body.shells {
+            for face in &shell.faces {
+                if let Some(surface) = body.surfaces.get(face.surface.0) {
+                    face_surfaces.push((face.face_id(), surface.clone()));
+                    if let SurfaceDef::Cylinder {
+                        origin,
+                        axis,
+                        radius,
+                    } = surface
+                    {
+                        let mut z_min = f64::INFINITY;
+                        let mut z_max = f64::NEG_INFINITY;
+                        for tri in tris.iter().filter(|t| t.face_id == face.face_id()) {
+                            for p in [tri.a, tri.b, tri.c] {
+                                z_min = z_min.min(p.z);
+                                z_max = z_max.max(p.z);
+                            }
+                        }
+                        if z_min.is_finite() && z_max.is_finite() {
+                            cylindrical_holes.push(CylinderHoleInfo {
+                                face_id: face.face_id(),
+                                origin: *origin,
+                                axis: axis.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0)),
+                                radius: *radius,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            body_bounds,
+            tris,
+            cylindrical_holes,
+            face_surfaces,
+        })
+    }
+
+    /// Verify every cutting move in `moves` against the target solid within `gouge_tolerance_mm`.
+    ///
+    /// Refuses with [`CamError::GougeDetected`] on the first move that penetrates a protected
+    /// surface beyond `gouge_tolerance_mm`.
+    pub fn check_moves(
+        &self,
+        operation: &str,
+        tool: &ToolSpec,
+        moves: &[ToolpathMove],
+        gouge_tolerance_mm: f64,
+    ) -> Result<GougeCheckReport, CamError> {
+        let mut max_gouge = 0.0_f64;
+        let mut sample_count = 0usize;
+        let mut prev: Option<[f64; 3]> = None;
+
+        for (move_idx, mv) in moves.iter().enumerate() {
+            match mv {
+                ToolpathMove::Rapid { to } => {
+                    prev = Some(*to);
+                }
+                ToolpathMove::IndexWorkPlane { .. } => {
+                    prev = None;
+                }
+                ToolpathMove::Linear { to, .. } => {
+                    let start = prev.unwrap_or(*to);
+                    let seg_len = super::dist3(start, *to);
+                    let steps = ((seg_len / (tool.radius_mm().max(0.5) * 0.5)).ceil() as usize)
+                        .clamp(1, 32);
+                    for s in 0..=steps {
+                        let t = s as f64 / steps as f64;
+                        let cl = Point3::new(
+                            start[0] + (to[0] - start[0]) * t,
+                            start[1] + (to[1] - start[1]) * t,
+                            start[2] + (to[2] - start[2]) * t,
+                        );
+                        sample_count += 1;
+                        if let Some((face_id, pen)) =
+                            self.check_cutter_at(tool, cl, gouge_tolerance_mm)
+                        {
+                            if pen > max_gouge {
+                                max_gouge = pen;
+                            }
+                            if pen > gouge_tolerance_mm {
+                                return Err(CamError::GougeDetected {
+                                    operation: operation.to_owned(),
+                                    move_index: move_idx,
+                                    face_id,
+                                    penetration_mm: pen,
+                                });
+                            }
+                        }
+                    }
+                    prev = Some(*to);
+                }
+                ToolpathMove::Arc {
+                    to,
+                    center_offset_ij,
+                    clockwise,
+                    ..
+                } => {
+                    let start = prev.unwrap_or(*to);
+                    let cx = start[0] + center_offset_ij[0];
+                    let cy = start[1] + center_offset_ij[1];
+                    let r = center_offset_ij[0].hypot(center_offset_ij[1]);
+                    let a0 = (start[1] - cy).atan2(start[0] - cx);
+                    let a1 = (to[1] - cy).atan2(to[0] - cx);
+                    let mut da = if *clockwise { a0 - a1 } else { a1 - a0 };
+                    while da <= 1e-9 {
+                        da += std::f64::consts::TAU;
+                    }
+                    let steps =
+                        ((r * da / (tool.radius_mm().max(0.5) * 0.5)).ceil() as usize).clamp(4, 48);
+                    for s in 0..=steps {
+                        let frac = s as f64 / steps as f64;
+                        let ang = if *clockwise {
+                            a0 - da * frac
+                        } else {
+                            a0 + da * frac
+                        };
+                        let cl = Point3::new(
+                            cx + r * ang.cos(),
+                            cy + r * ang.sin(),
+                            start[2] + (to[2] - start[2]) * frac,
+                        );
+                        sample_count += 1;
+                        if let Some((face_id, pen)) =
+                            self.check_cutter_at(tool, cl, gouge_tolerance_mm)
+                        {
+                            if pen > max_gouge {
+                                max_gouge = pen;
+                            }
+                            if pen > gouge_tolerance_mm {
+                                return Err(CamError::GougeDetected {
+                                    operation: operation.to_owned(),
+                                    move_index: move_idx,
+                                    face_id,
+                                    penetration_mm: pen,
+                                });
+                            }
+                        }
+                    }
+                    prev = Some(*to);
+                }
+                ToolpathMove::Drill {
+                    xy,
+                    z_bottom,
+                    r_plane,
+                    ..
+                } => {
+                    sample_count += 1;
+                    if let Some((face_id, pen)) =
+                        self.check_drill_cycle(tool, *xy, *z_bottom, *r_plane, gouge_tolerance_mm)
+                    {
+                        if pen > max_gouge {
+                            max_gouge = pen;
+                        }
+                        if pen > gouge_tolerance_mm {
+                            return Err(CamError::GougeDetected {
+                                operation: operation.to_owned(),
+                                move_index: move_idx,
+                                face_id,
+                                penetration_mm: pen,
+                            });
+                        }
+                    }
+                    prev = Some([xy[0], xy[1], *r_plane]);
+                }
+            }
+        }
+
+        Ok(GougeCheckReport {
+            gouge_count: 0,
+            max_gouge_mm: max_gouge,
+            sample_count,
+        })
+    }
+
+    fn check_drill_cycle(
+        &self,
+        tool: &ToolSpec,
+        xy: [f64; 2],
+        z_bottom: f64,
+        r_plane: f64,
+        tol: f64,
+    ) -> Option<(FaceId, f64)> {
+        let tool_r = tool.radius_mm();
+        // Match against an existing vertical cylindrical hole on the solid.
+        for hole in &self.cylindrical_holes {
+            if hole.axis.z.abs() < 0.999 {
+                continue;
+            }
+            let dist_xy = (xy[0] - hole.origin.x).hypot(xy[1] - hole.origin.y);
+            if dist_xy <= hole.radius.max(tool_r) + 1.0 {
+                let radial_over = (dist_xy + tool_r) - hole.radius;
+                if radial_over > tol {
+                    return Some((hole.face_id, radial_over));
+                }
+                // Check drill tip doesn't plunge strictly into solid below a blind hole floor.
+                let tip_probe = Point3::new(xy[0], xy[1], z_bottom);
+                if self.is_strictly_inside(tip_probe, tol) {
+                    let (d, fid) = self.nearest_surface(tip_probe);
+                    if d > tol {
+                        return Some((fid, d));
+                    }
+                }
+                return Some((hole.face_id, radial_over.max(0.0)));
+            }
+        }
+        // Not aligned with any modeled hole: probe mid-bore for solid collision!
+        let mid_z = 0.5 * (z_bottom + r_plane.min(self.body_bounds.max.z));
+        let probe = Point3::new(xy[0], xy[1], mid_z);
+        if self.is_strictly_inside(probe, tol) {
+            let (d, fid) = self.nearest_surface(probe);
+            return Some((fid, d + tool_r));
+        }
+        None
+    }
+
+    /// Check cutter envelope at cutter-location tip `cl` against the closed solid `body`.
+    fn check_cutter_at(&self, tool: &ToolSpec, cl: Point3, tol: f64) -> Option<(FaceId, f64)> {
+        let r = tool.radius_mm();
+        let flute_top = cl.z + tool.flute_length_mm;
+        // Quick AABB rejection when the entire cutter is outside the body's expanded bounds.
+        let cutter_aabb = Aabb3::new(
+            Point3::new(cl.x - r - tol, cl.y - r - tol, cl.z - tol),
+            Point3::new(cl.x + r + tol, cl.y + r + tol, flute_top + tol),
+        );
+        if !cutter_aabb.intersects(&self.body_bounds) {
+            return None;
+        }
+
+        match tool.kind {
+            ToolKind::BallEndMill => self.check_ball_end_at(cl, r, tool.flute_length_mm, tol),
+            ToolKind::FlatEndMill | ToolKind::Drill => {
+                self.check_flat_end_at(cl, r, tool.flute_length_mm, tol)
+            }
+        }
+    }
+
+    fn check_ball_end_at(
+        &self,
+        cl: Point3,
+        r: f64,
+        flute_len: f64,
+        tol: f64,
+    ) -> Option<(FaceId, f64)> {
+        let center = Point3::new(cl.x, cl.y, cl.z + r);
+        let mut worst: Option<(FaceId, f64)> = None;
+
+        // 1. Exact ball-sphere check against every face triangle & analytic surface.
+        let sphere_aabb = Aabb3::new(
+            Point3::new(center.x - r - tol, center.y - r - tol, center.z - r - tol),
+            Point3::new(center.x + r + tol, center.y + r + tol, center.z + r + tol),
+        );
+        let center_inside = self.is_strictly_inside(center, tol);
+        let mut min_dist = f64::INFINITY;
+        let mut min_face = self.tris[0].face_id;
+
+        for tri in &self.tris {
+            if !tri.aabb.intersects(&sphere_aabb) && !center_inside {
+                continue;
+            }
+            let cp = closest_point_on_triangle(center, tri.a, tri.b, tri.c);
+            let d = center.distance(cp);
+            if d < min_dist {
+                min_dist = d;
+                min_face = tri.face_id;
+            }
+        }
+
+        if center_inside {
+            let pen = r + if min_dist.is_finite() { min_dist } else { 0.0 };
+            worst = Some((min_face, pen));
+        } else if min_dist < r - tol * 0.5 {
+            // Refine against exact analytic surface if available on `min_face`.
+            let refined_dist = self
+                .refine_analytic_distance(min_face, center, min_dist)
+                .min(min_dist);
+            let pen = (r - refined_dist).max(0.0);
+            if worst.is_none_or(|(_, p)| pen > p) {
+                worst = Some((min_face, pen));
+            }
+        }
+
+        // 2. Cylindrical flute shank above ball equator (`center.z + tol` .. `cl.z + flute_len`).
+        let shank_bottom = center.z + tol;
+        let shank_top = cl.z + flute_len;
+        if shank_top > shank_bottom
+            && let Some(hit) =
+                self.check_cylinder_envelope(cl.x, cl.y, r, shank_bottom, shank_top, tol)
+            && worst.is_none_or(|(_, p)| hit.1 > p)
+        {
+            worst = Some(hit);
+        }
+
+        worst
+    }
+
+    fn check_flat_end_at(
+        &self,
+        cl: Point3,
+        r: f64,
+        flute_len: f64,
+        tol: f64,
+    ) -> Option<(FaceId, f64)> {
+        let mut worst: Option<(FaceId, f64)> = None;
+
+        // 1. Check points on the bottom cutting disk at `z = cl.z` for strict solid interior penetration.
+        let mut disk_samples = [Point3::new(cl.x, cl.y, cl.z); 9];
+        let rim_r = (r - tol * 0.5).max(0.0);
+        for k in 0..8 {
+            let ang = (k as f64) * std::f64::consts::FRAC_PI_4;
+            disk_samples[k + 1] =
+                Point3::new(cl.x + rim_r * ang.cos(), cl.y + rim_r * ang.sin(), cl.z);
+        }
+        for sample in disk_samples {
+            if self.is_strictly_inside(sample, tol) {
+                let (d, fid) = self.nearest_surface(sample);
+                if worst.is_none_or(|(_, p)| d > p) {
+                    worst = Some((fid, d));
+                }
+            }
+        }
+
+        // 2. Check the cylindrical cutter body (`z in [cl.z + tol, cl.z + flute_len]`) against walls.
+        if let Some(hit) =
+            self.check_cylinder_envelope(cl.x, cl.y, r, cl.z + tol, cl.z + flute_len, tol)
+            && worst.is_none_or(|(_, p)| hit.1 > p)
+        {
+            worst = Some(hit);
+        }
+
+        worst
+    }
+
+    fn check_cylinder_envelope(
+        &self,
+        cx: f64,
+        cy: f64,
+        r: f64,
+        z_lo: f64,
+        z_hi: f64,
+        tol: f64,
+    ) -> Option<(FaceId, f64)> {
+        let cyl_aabb = Aabb3::new(
+            Point3::new(cx - r - tol, cy - r - tol, z_lo),
+            Point3::new(cx + r + tol, cy + r + tol, z_hi),
+        );
+        let mut worst: Option<(FaceId, f64)> = None;
+        for tri in &self.tris {
+            if !tri.aabb.intersects(&cyl_aabb) {
+                continue;
+            }
+            // Test triangle vertices and centroid clipped into `[z_lo, z_hi]`, plus closest point on
+            // triangle to the cutter axis at mid-Z of triangle overlap.
+            let overlap_lo = tri.aabb.min.z.max(z_lo);
+            let overlap_hi = tri.aabb.max.z.min(z_hi);
+            if overlap_hi < overlap_lo {
+                continue;
+            }
+            let z_probes = [overlap_lo, 0.5 * (overlap_lo + overlap_hi), overlap_hi];
+            for zp in z_probes {
+                let axis_pt = Point3::new(cx, cy, zp);
+                let cp = closest_point_on_triangle(axis_pt, tri.a, tri.b, tri.c);
+                if cp.z < z_lo || cp.z > z_hi {
+                    continue;
+                }
+                let radial = (cp.x - cx).hypot(cp.y - cy);
+                if radial < r - tol * 0.25 {
+                    let radial_pen = r - radial;
+                    let z_pen = (cp.z - (z_lo - tol)).max(0.0);
+                    let pen = radial_pen.min(z_pen);
+                    if worst.is_none_or(|(_, p)| pen > p) {
+                        worst = Some((tri.face_id, pen));
+                    }
+                }
+            }
+        }
+        worst
+    }
+
+    fn refine_analytic_distance(&self, face_id: FaceId, point: Point3, fallback: f64) -> f64 {
+        if let Some((_, surface)) = self.face_surfaces.iter().find(|(id, _)| *id == face_id)
+            && let Some(proj) = surface.closest_point(point, None, 1e-7)
+            && (proj.distance - fallback).abs() < 0.5
+        {
+            return proj.distance;
+        }
+        fallback
+    }
+
+    fn nearest_surface(&self, p: Point3) -> (f64, FaceId) {
+        let mut best_d = f64::INFINITY;
+        let mut best_face = self.tris[0].face_id;
+        for tri in &self.tris {
+            let cp = closest_point_on_triangle(p, tri.a, tri.b, tri.c);
+            let d = p.distance(cp);
+            if d < best_d {
+                best_d = d;
+                best_face = tri.face_id;
+            }
+        }
+        (best_d, best_face)
+    }
+
+    /// Strict solid interior test via generalized 3D solid-angle winding number.
+    fn is_strictly_inside(&self, p: Point3, boundary_tol: f64) -> bool {
+        if !self.body_bounds.contains_point(p) {
+            return false;
+        }
+        let (dist, _) = self.nearest_surface(p);
+        if dist <= boundary_tol {
+            return false;
+        }
+        let mut total_omega = 0.0_f64;
+        for tri in &self.tris {
+            let u = tri.a - p;
+            let v = tri.b - p;
+            let w = tri.c - p;
+            let lu = u.length();
+            let lv = v.length();
+            let lw = w.length();
+            if lu <= 1e-12 || lv <= 1e-12 || lw <= 1e-12 {
+                return false;
+            }
+            let num = u.dot(v.cross(w));
+            let den = lu * lv * lw + u.dot(v) * lw + v.dot(w) * lu + w.dot(u) * lv;
+            total_omega += 2.0 * num.atan2(den);
+        }
+        (total_omega / (4.0 * std::f64::consts::PI)) > 0.5
+    }
+}
+
+/// Exact closest point on triangle `(a, b, c)` to query point `p` (Ericson, Real-Time Collision Detection).
+fn closest_point_on_triangle(p: Point3, a: Point3, b: Point3, c: Point3) -> Point3 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return a + ab * v;
+    }
+
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return a + ac * w;
+    }
+
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return b + (c - b) * w;
+    }
+
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    a + ab * v + ac * w
+}

@@ -155,6 +155,8 @@ impl EvalCtx<'_> {
             }
             Value::Sketch(sk) => self.eval_sketch_method(sk, &method, &args, &m.args, line, span),
             Value::Sketch3D(sk) => self.eval_sketch3d_method(*sk, &method, &args, &m.args, span),
+            Value::ToolSpec(t) => self.eval_tool_spec_method(*t, &method, &args, &m.args, span),
+            Value::CamSetup(s) => self.eval_cam_setup_method(*s, &method, &args, &m.args, span),
             Value::Sketch3DRef(r) => match method.as_str() {
                 "id" | "as_str" | "to_owned" | "to_string" | "into" => {
                     check_arity(&method, &args, 0, span, self.source)?;

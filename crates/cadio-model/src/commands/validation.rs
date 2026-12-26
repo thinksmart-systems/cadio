@@ -329,6 +329,11 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
             return p.validate();
         }
+        GENERATE_TOOLPATH => {
+            let tp: GenerateToolpathParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            return tp.validate();
+        }
         SHELL => {
             let shell: ShellParams =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
