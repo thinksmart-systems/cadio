@@ -57,182 +57,168 @@ pub(super) fn blend_two_edge_miter_variable(
             refuse("two-edge sharp variable corner needs an unblended third edge at the vertex")
         })?;
 
-    let r_corner = if fwd0 {
-        *r0.radii.last().unwrap_or(&laws[0].eval(1.0))
-    } else {
-        r0.radii[0]
-    };
-
-    let shared_frame = frame_of(body, shared_face)
-        .ok_or_else(|| refuse("sharp 2-edge variable corner requires planar shared face"))?;
-    let inner_0 = if r0.face_a.id == shared_face {
-        &r0.rail_a_curve
-    } else {
-        &r0.rail_b_curve
-    };
-    let inner_1 = if r1.face_a.id == shared_face {
-        &r1.rail_a_curve
-    } else {
-        &r1.rail_b_curve
-    };
-    let outer_0 = if r0.face_a.id == outer_face_0 {
-        &r0.rail_a_curve
-    } else {
-        &r0.rail_b_curve
-    };
-    let outer_1 = if r1.face_a.id == outer_face_1 {
-        &r1.rail_a_curve
-    } else {
-        &r1.rail_b_curve
-    };
-
-    let dir_0 = edge_tangent_at(body, e0_id, !fwd0).unwrap_or_else(|| Vector3::new(1.0, 0.0, 0.0));
-    let dir_1 = edge_tangent_at(body, e1_id, fwd1).unwrap_or_else(|| Vector3::new(0.0, 1.0, 0.0));
-    let p_in0_end = inner_0.point_at(if fwd0 { 1.0 } else { 0.0 });
-    let p_in1_start = inner_1.point_at(if fwd1 { 0.0 } else { 1.0 });
-    let p_shared = cross_in_frame(shared_frame, p_in0_end, dir_0, p_in1_start, dir_1)
-        .ok_or_else(|| refuse("inner contact rails on shared face do not intersect cleanly"))?;
-
-    let unblended_e = body.edge(e_unblended).ok_or(KernelError::Degenerate {
-        what: "missing unblended edge",
-    })?;
-    let other_v = if unblended_e.vertices[0] == v_corner {
-        unblended_e.vertices[1]
-    } else {
-        unblended_e.vertices[0]
-    };
-    let other_pt = body
-        .vertex(other_v)
-        .ok_or(KernelError::Degenerate {
-            what: "missing other vertex",
-        })?
-        .point;
-    let unblended_dir = (other_pt - v_corner_pt)
-        .normalized()
-        .unwrap_or(Vector3::new(1.0, 0.0, 0.0));
-    let p_out0_end = outer_0.point_at(if fwd0 { 1.0 } else { 0.0 });
-    let p_out1_start = outer_1.point_at(if fwd1 { 0.0 } else { 1.0 });
-    let proj_u = 0.5
-        * ((p_out0_end - v_corner_pt).dot(unblended_dir)
-            + (p_out1_start - v_corner_pt).dot(unblended_dir));
-    let p_outer = v_corner_pt + unblended_dir * proj_u.max(r_corner * 0.25);
-
-    let shared_out = find_face(body, shared_face)
-        .and_then(|f| body.surface(f.surface).map(|s| (f.sense, s)))
-        .and_then(|(sense, s)| match s {
-            SurfaceDef::Plane { normal, .. } => {
-                let n = if sense == Sense::Forward {
-                    *normal
-                } else {
-                    *normal * -1.0
-                };
-                n.normalized()
-            }
-            _ => None,
-        })
-        .unwrap_or(shared_frame.normal);
-    let sign = if r0.convex { -1.0 } else { 1.0 };
-    let c_corner = p_shared + shared_out * (sign * r_corner);
-    let miter_curve = {
-        let d0 = (p_shared - c_corner).normalized().unwrap_or(shared_out);
-        let d2 = (p_outer - c_corner).normalized().unwrap_or(shared_out);
-        let w = (0.5 * (1.0 + d0.dot(d2))).max(1e-6).sqrt();
-        let bis = (d0 + d2).normalized().unwrap_or(d0);
-        let mid_ctrl = c_corner + bis * (r_corner / w);
-        CurveDef::Nurbs(
-            cadio_model::NurbsCurve::new(
-                2,
-                vec![p_shared, mid_ctrl, p_outer],
-                vec![1.0, w, 1.0],
-                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-            )
-            .map_err(|_| KernelError::Degenerate {
-                what: "failed to construct 2-edge variable miter curve",
-            })?,
-        )
-    };
-
-    let clip_ribbon_end = |rib: &RibbonSolved,
-                           is_end: bool,
-                           p_in: Point3,
-                           p_out: Point3|
-     -> Result<RibbonSolved, KernelError> {
-        let mut qa = rib.qa_pts.clone();
-        let mut qb = rib.qb_pts.clone();
-        let mut ctr = rib.centers.clone();
-        let last = qa.len() - 1;
-        let idx = if is_end { last } else { 0 };
-        let clip_one = |pts: &mut [Point3], target: Point3, from_end: bool| {
-            let far_idx = if from_end { 0 } else { last };
-            let dir = (pts[idx] - pts[far_idx])
-                .normalized()
-                .unwrap_or(Vector3::new(1.0, 0.0, 0.0));
-            let s_cut = (target - pts[far_idx])
-                .dot(dir)
-                .max(tolerance.linear() * 4.0);
-            let k_cut = if from_end {
-                let mut k_last = 0usize;
-                for k in 0..last {
-                    if (pts[k] - pts[far_idx]).dot(dir) <= s_cut {
-                        k_last = k;
-                    }
-                }
-                k_last.min(last.saturating_sub(1))
-            } else {
-                let mut k_last = last;
-                for k in (1..=last).rev() {
-                    if (pts[k] - pts[far_idx]).dot(dir) <= s_cut {
-                        k_last = k;
-                    }
-                }
-                k_last.max(1)
-            };
-            let anchor = pts[k_cut];
-            if from_end {
-                let denom = (last - k_cut).max(1) as f64;
-                for (offset, pt) in pts[k_cut..=last].iter_mut().enumerate() {
-                    let u = offset as f64 / denom;
-                    *pt = anchor + (target - anchor) * u;
-                }
-            } else {
-                let denom = k_cut.max(1) as f64;
-                for (k, pt) in pts[..=k_cut].iter_mut().enumerate() {
-                    let u = k as f64 / denom;
-                    *pt = target + (anchor - target) * u;
-                }
-            }
-            pts[idx] = target;
-        };
-        if rib.face_a.id == shared_face {
-            clip_one(&mut qa, p_in, is_end);
-            clip_one(&mut qb, p_out, is_end);
-        } else {
-            clip_one(&mut qa, p_out, is_end);
-            clip_one(&mut qb, p_in, is_end);
+    // Coordinates are physical distances from the vertex. X and Z point
+    // down the two original spines, Y along the third edge into the part.
+    let tol = tolerance.linear();
+    let axis = |id| {
+        let edge = body.edge(id).ok_or_else(|| refuse("missing miter edge"))?;
+        if !matches!(body.curve(edge.curve), Some(CurveDef::Line { .. })) {
+            return Err(refuse("sharp miter requires straight edges"));
         }
-        ctr[idx] = c_corner;
-        build_ribbon_from_samples_with_continuity(
-            rib.edge_id,
-            rib.face_a.clone(),
-            rib.face_b.clone(),
-            rib.surf_a.clone(),
-            rib.surf_b.clone(),
-            rib.n_a_mid,
-            rib.n_b_mid,
-            rib.convex,
-            rib.closed,
-            rib.p_mid,
-            ctr,
-            qa,
-            qb,
-            rib.radii.clone(),
-            BlendContinuity::G1Circular,
-            tolerance,
-        )
+        let far = edge.vertices[usize::from(edge.vertices[0] == v_corner)];
+        let delta = body
+            .vertex(far)
+            .ok_or_else(|| refuse("missing miter endpoint"))?
+            .point
+            - v_corner_pt;
+        Ok((
+            delta
+                .normalized()
+                .ok_or_else(|| refuse("degenerate miter edge"))?,
+            delta.length(),
+            far,
+        ))
     };
+    let (x, lx, vx) = axis(e0_id)?;
+    let (z, lz, vz) = axis(e1_id)?;
+    let (y, ly, _) = axis(e_unblended)?;
+    if !r0.convex
+        || !r1.convex
+        || [shared_face, outer_face_0, outer_face_1]
+            .iter()
+            .any(|&id| frame_of(body, id).is_none())
+        || x.dot(y).abs().max(z.dot(y).abs()) > tolerance.angular()
+    {
+        return Err(refuse(
+            "sharp miter needs two convex circular rolls normal to their common support",
+        ));
+    }
+    let ends = |rib: &RibbonSolved, corner_last: bool| {
+        let last = rib.radii.len() - 1;
+        if corner_last {
+            (rib.radii[last], rib.radii[0])
+        } else {
+            (rib.radii[0], rib.radii[last])
+        }
+    };
+    let (r, rx) = ends(&r0, fwd0);
+    let (other, rz) = ends(&r1, !fwd1);
+    if (r - other).abs() > tol || ly - r <= tol {
+        return Err(refuse("incompatible or exhausted miter contact"));
+    }
+    let a = (rx - r) / lx;
+    let b = (rz - r) / lz;
+    let c = x.dot(z);
+    let sin = x.cross(z).length();
+    let h = sin - a * c + b;
+    let j = sin - b * c + a;
+    if sin <= tolerance.angular() || h <= 0. || j <= 0. {
+        return Err(refuse("miter contact rails do not meet inside the corner"));
+    }
 
-    let r0_clipped = clip_ribbon_end(&r0, fwd0, p_shared, p_outer)?;
-    let r1_clipped = clip_ribbon_end(&r1, !fwd1, p_shared, p_outer)?;
+    // At X the quarter-circle section has radius r+a*X, and at Z
+    // radius r+b*Z. Intersect both rolls instead of imposing a planar cut.
+    // Write s=1-u, t=k*s+u, v=g*s*u+e*u². The homogeneous seam has
+    // coordinates X=s², Y=2v², Z=s²t². Its denominator satisfies BOTH
+    // D+a(X+cZ)=sin*Z+Y+2√sin*v*s*t and D+b(Z+cX)=sin*X+Y+2√sin*v*s,
+    // the two circle equations on their inward branches. Expand in
+    // s^(4-i)u^i, dividing the weights by the Bernstein coefficients.
+    let k = (j / h).sqrt();
+    let g = h * k / sin.sqrt();
+    let e = (g + h / sin.sqrt()) / 2.;
+    let mut seam = Vec::new();
+    let mut weights = Vec::new();
+    for i in 0..5 {
+        let px = [1., 2., 1., 0., 0.][i];
+        let py = [0., 0., 2. * g * g, 4. * g * e, 2. * e * e][i];
+        let pz = [k * k, 2. * k, 1., 0., 0.][i];
+        let cross = [0., 2. * g, 2. * (g + e), 2. * e, 0.][i];
+        let d = (sin - b * c) * px - b * pz + py + sin.sqrt() * cross;
+        if d <= 0. {
+            return Err(refuse("miter lies outside the supports"));
+        }
+        seam.push(v_corner_pt + (x * px + y * py + z * pz) * (r / d));
+        weights.push(d / [1., 4., 6., 4., 1.][i]);
+    }
+    let knots = vec![0., 0., 0., 0., 0., 1., 1., 1., 1., 1.];
+    let p_shared = seam[0];
+    let p_outer = seam[4];
+    let miter_curve = cadio_model::NurbsCurve::new(4, seam.clone(), weights.clone(), knots.clone())
+        .map_err(|_| refuse("invalid miter seam"))?;
+
+    // A linear radius makes each roll ruled. Follow each generator
+    // from the seam to the far normal plane. Scale homogeneous weights
+    // as well as points to keep corresponding points on one generator.
+    let clip =
+        |rib: RibbonSolved, is_end: bool, dir: Vector3, length: f64, far: EntityId, radius: f64| {
+            let mut points = Vec::new();
+            let mut far_weights = Vec::new();
+            for (&p, &w) in seam.iter().zip(&weights) {
+                let delta = p - v_corner_pt;
+                let along = delta.dot(dir);
+                let local = r + (radius - r) * along / length;
+                if local <= tol || along < -tol || length - along <= tol {
+                    return Err(refuse("miter exhausts a support rail"));
+                }
+                points.push(v_corner_pt + dir * length + (delta - dir * along) * (radius / local));
+                far_weights.push(w * local / r);
+            }
+            let end = if is_end { 0 } else { rib.qa_pts.len() - 1 };
+            for (face, contact) in [
+                (&rib.face_a, rib.qa_pts[end]),
+                (&rib.face_b, rib.qb_pts[end]),
+            ] {
+                let side = if face.id == shared_face { 0 } else { 4 };
+                if points[side].distance(contact) > tol {
+                    return Err(refuse("miter lies on the wrong side of a support"));
+                }
+                // A valid endpoint alone cannot prevent bridging a notch.
+                // The entire strip removed from this support must be free of
+                // any other edge or hole. The only cut boundary is the far end.
+                let tip = v_corner_pt + dir * length;
+                let strip = [v_corner_pt, tip, contact, seam[side]];
+                for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
+                    let edge = body
+                        .edge(coedge.edge)
+                        .ok_or_else(|| refuse("missing support edge"))?;
+                    if edge.vertices.contains(&v_corner) {
+                        continue;
+                    }
+                    let curve = body
+                        .curve(edge.curve)
+                        .ok_or_else(|| refuse("missing support curve"))?;
+                    if edge.vertices.contains(&far) {
+                        let CurveDef::Line {
+                            origin,
+                            direction,
+                            length,
+                        } = curve
+                        else {
+                            return Err(refuse("miter needs a straight far support edge"));
+                        };
+                        let offset = contact - *origin;
+                        let t = offset.dot(*direction);
+                        if t <= tol || *length - t <= tol || offset.cross(*direction).length() > tol
+                        {
+                            return Err(refuse("miter reaches beyond a far support edge"));
+                        }
+                    } else if !clear_of_strip(curve, strip, tol) {
+                        return Err(refuse("miter would consume another support boundary"));
+                    }
+                }
+            }
+            NurbsSurface::new(
+                1,
+                4,
+                vec![seam.clone(), points],
+                vec![weights.clone(), far_weights],
+                vec![0., 0., 1., 1.],
+                knots.clone(),
+            )
+            .map_err(|_| refuse("invalid ruled miter surface"))
+        };
+    let r0_clipped = clip(r0, fwd0, x, lx, vx, rx)?;
+    let r1_clipped = clip(r1, !fwd1, z, lz, vz, rz)?;
 
     assemble_variable_miter_pair(
         body,
@@ -247,11 +233,44 @@ pub(super) fn blend_two_edge_miter_variable(
         outer_face_1,
         p_shared,
         p_outer,
-        miter_curve,
+        CurveDef::Nurbs(miter_curve),
         r0_clipped,
         r1_clipped,
+        y * -1.,
         tolerance,
     )
+}
+
+// Reject a footprint that cannot be separated from an untouched trim.
+// For lines the two triangles cover the full setback, including its ends.
+// Bound curved trims by their convex hull or enclosing disk.
+fn clear_of_strip(curve: &CurveDef, strip: [Point3; 4], tol: f64) -> bool {
+    let [o, far, end, near] = strip;
+    if matches!(curve, CurveDef::Line { .. }) {
+        let line = [curve.point_at(0.), curve.point_at(1.), curve.point_at(0.)];
+        return [[o, far, end], [o, end, near]]
+            .into_iter()
+            .all(|tri| !crate::spatial::tris_within_distance(tri, line, tol));
+    }
+    let normal = (far - o).cross(end - o);
+    (0..4).any(|i| {
+        let from = strip[i];
+        let Some(out) = (strip[(i + 1) % 4] - from).cross(normal).normalized() else {
+            return false;
+        };
+        let gap = |p: Point3| (p - from).dot(out);
+        match curve {
+            CurveDef::Nurbs(c) => c.control.iter().all(|&p| gap(p) > tol),
+            CurveDef::Circle { centre, radius, .. } => gap(*centre) > radius + tol,
+            CurveDef::Ellipse {
+                centre,
+                major,
+                minor,
+                ..
+            } => gap(*centre) > major.max(*minor) + tol,
+            _ => false,
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -269,8 +288,9 @@ fn assemble_variable_miter_pair(
     p_shared: Point3,
     p_outer: Point3,
     miter_curve: CurveDef,
-    r0: RibbonSolved,
-    r1: RibbonSolved,
+    r0: NurbsSurface,
+    r1: NurbsSurface,
+    shared_normal: Vector3,
     tolerance: Tolerance,
 ) -> Result<BlendResult, KernelError> {
     let e0 = body
@@ -350,128 +370,68 @@ fn assemble_variable_miter_pair(
 
     let push_rib_rails_and_face =
         |sink: &mut Sink,
-         rib: &RibbonSolved,
-         at_end_is_corner: bool,
+         patch: &NurbsSurface,
          shared_ftn: bool|
          -> Result<(Face, EntityId, EntityId, EntityId, Point3, Point3), KernelError> {
-            let n_u = rib.ctrl_a.len();
-            let va0 = sink.vertex_at(rib.ctrl_a[0]);
-            let va1 = sink.vertex_at(rib.ctrl_a[n_u - 1]);
-            let vb0 = sink.vertex_at(rib.ctrl_b[0]);
-            let vb1 = sink.vertex_at(rib.ctrl_b[n_u - 1]);
-            let e_ra = sink.push_edge(rib.rail_a_curve.clone(), [va0, va1]);
-            let e_rb = sink.push_edge(rib.rail_b_curve.clone(), [vb0, vb1]);
-            let far_u = if at_end_is_corner { 0 } else { n_u - 1 };
-            let (vf_a, vf_b) = if at_end_is_corner {
-                (va0, vb0)
-            } else {
-                (va1, vb1)
-            };
-            let far_curve = CurveDef::Nurbs(
+            // Use the boundary rows and columns themselves. A straight
+            // contact rail can still have nonuniform rational parameters.
+            let rail = |i: usize| {
                 cadio_model::NurbsCurve::new(
-                    2,
-                    vec![rib.ctrl_a[far_u], rib.ctrl_mid[far_u], rib.ctrl_b[far_u]],
-                    vec![1.0, rib.w_mid[far_u], 1.0],
-                    vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    patch.degree_u,
+                    patch.control.iter().map(|row| row[i]).collect(),
+                    patch.weights.iter().map(|row| row[i]).collect(),
+                    patch.knots_u.clone(),
                 )
-                .map_err(|_| KernelError::Degenerate {
-                    what: "failed to construct far cross arc",
-                })?,
-            );
-            let e_far = sink.push_edge(far_curve, [vf_a, vf_b]);
-
-            let mut rib_nurbs_ext = rib.ribbon_nurbs.clone();
-            for side in [
-                crate::nurbs_ops::SurfaceSide::LowU,
-                crate::nurbs_ops::SurfaceSide::HighU,
-                crate::nurbs_ops::SurfaceSide::LowV,
-                crate::nurbs_ops::SurfaceSide::HighV,
-            ] {
-                extrapolate_surface_if_low_span(&mut rib_nurbs_ext, side, 0.05);
-            }
-            let (r_du, r_dv) = rib_nurbs_ext.domain();
+                .map(CurveDef::Nurbs)
+                .map_err(|_| refuse("invalid miter contact rail"))
+            };
+            let va1 = sink.vertex_at(patch.control[1][0]);
+            let vb1 = sink.vertex_at(patch.control[1][4]);
+            let e_ra = sink.push_edge(rail(0)?, [v_shared, va1]);
+            let e_rb = sink.push_edge(rail(4)?, [v_outer, vb1]);
+            let far_curve = cadio_model::NurbsCurve::new(
+                patch.degree_v,
+                patch.control[1].clone(),
+                patch.weights[1].clone(),
+                patch.knots_v.clone(),
+            )
+            .map_err(|_| refuse("invalid miter end arc"))?;
+            let e_far = sink.push_edge(CurveDef::Nurbs(far_curve), [va1, vb1]);
+            let (r_du, r_dv) = patch.domain();
             let rib_dom = Domain::new(r_du[0], r_du[1], r_dv[0], r_dv[1]);
-            let rib_surf_ext = SurfaceDef::Nurbs(Box::new(rib_nurbs_ext));
+            let rib_surface = SurfaceDef::Nurbs(Box::new(patch.clone()));
             use crate::surface_eval::SurfaceEval;
-            let rib_n_mid = rib_surf_ext
+            let rib_n_mid = rib_surface
                 .eval(0.5 * (r_du[0] + r_du[1]), 0.5 * (r_dv[0] + r_dv[1]))
                 .normal;
-            let rib_sense = if rib_n_mid.dot(rib.n_a_mid) >= 0.0 {
+            let rib_sense = if rib_n_mid.dot(shared_normal) >= 0.0 {
                 Sense::Forward
             } else {
                 Sense::Reversed
             };
-            let sref = sink.push_surface(rib_surf_ext);
+            let sref = sink.push_surface(rib_surface);
 
-            let a_is_shared = rib.face_a.id == shared_face;
-            let (e_shared, e_outer) = if a_is_shared {
-                (e_ra, e_rb)
-            } else {
-                (e_rb, e_ra)
+            // All patches run from seam to far end and shared to outer
+            // support. PCurves follow edge parameters, independent of winding.
+            let side = |edge, sense, from, to| Coedge {
+                edge,
+                sense,
+                pcurve: Some(cadio_model::PCurve::Line2 { from, to }),
             };
-            let far_to_corner_sense = if at_end_is_corner {
-                Sense::Forward
-            } else {
-                Sense::Reversed
-            };
-            let corner_to_far_sense = far_to_corner_sense.flipped();
-            let coedges = if shared_ftn {
-                // shared_face walks shared_rail far->corner, so rib_face walks it corner->far.
-                vec![
-                    Coedge {
-                        edge: e_shared,
-                        sense: corner_to_far_sense,
-                        pcurve: None,
-                    },
-                    Coedge {
-                        edge: e_far,
-                        sense: if a_is_shared {
-                            Sense::Forward
-                        } else {
-                            Sense::Reversed
-                        },
-                        pcurve: None,
-                    },
-                    Coedge {
-                        edge: e_outer,
-                        sense: far_to_corner_sense,
-                        pcurve: None,
-                    },
-                    Coedge {
-                        edge: e_miter,
-                        sense: Sense::Reversed,
-                        pcurve: None,
-                    },
-                ]
-            } else {
-                // shared_face walks shared_rail corner->far, so rib_face walks it far->corner.
-                vec![
-                    Coedge {
-                        edge: e_shared,
-                        sense: far_to_corner_sense,
-                        pcurve: None,
-                    },
-                    Coedge {
-                        edge: e_miter,
-                        sense: Sense::Forward,
-                        pcurve: None,
-                    },
-                    Coedge {
-                        edge: e_outer,
-                        sense: corner_to_far_sense,
-                        pcurve: None,
-                    },
-                    Coedge {
-                        edge: e_far,
-                        sense: if a_is_shared {
-                            Sense::Reversed
-                        } else {
-                            Sense::Forward
-                        },
-                        pcurve: None,
-                    },
-                ]
-            };
+            let [a, b, c, d] =
+                [(0., 0.), (1., 0.), (1., 1.), (0., 1.)].map(|(u, v)| Point2::new(u, v));
+            let mut coedges = vec![
+                side(e_ra, Sense::Forward, a, b),
+                side(e_far, Sense::Forward, b, c),
+                side(e_rb, Sense::Reversed, d, c),
+                side(e_miter, Sense::Reversed, a, d),
+            ];
+            if !shared_ftn {
+                coedges.reverse();
+                for c in &mut coedges {
+                    c.sense = c.sense.flipped();
+                }
+            }
             let rib_face = Face {
                 id: sink.builder.id(),
                 surface: sref,
@@ -489,15 +449,15 @@ fn assemble_variable_miter_pair(
                 e_ra,
                 e_rb,
                 e_far,
-                rib.ctrl_a[far_u],
-                rib.ctrl_b[far_u],
+                patch.control[1][0],
+                patch.control[1][4],
             ))
         };
 
     let (rib_face_0, ra0, rb0, e_far_0, pa_far_0, pb_far_0) =
-        push_rib_rails_and_face(&mut sink, &r0, fwd0, s0_far_to_near)?;
+        push_rib_rails_and_face(&mut sink, &r0, s0_far_to_near)?;
     let (rib_face_1, ra1, rb1, e_far_1, pa_far_1, pb_far_1) =
-        push_rib_rails_and_face(&mut sink, &r1, !fwd1, s1_far_to_near)?;
+        push_rib_rails_and_face(&mut sink, &r1, s1_far_to_near)?;
 
     let replace_chain_coedges = |sink: &mut Sink,
                                  face: &mut Face,
@@ -563,27 +523,6 @@ fn assemble_variable_miter_pair(
         }
     };
 
-    let (e0_shared_rail, e0_outer_rail) = if r0.face_a.id == shared_face {
-        (ra0, rb0)
-    } else {
-        (rb0, ra0)
-    };
-    let (e1_shared_rail, e1_outer_rail) = if r1.face_a.id == shared_face {
-        (ra1, rb1)
-    } else {
-        (rb1, ra1)
-    };
-    let (pa_far0_shared, pa_far0_outer) = if r0.face_a.id == shared_face {
-        (pa_far_0, pb_far_0)
-    } else {
-        (pb_far_0, pa_far_0)
-    };
-    let (pa_far1_shared, pa_far1_outer) = if r1.face_a.id == shared_face {
-        (pa_far_1, pb_far_1)
-    } else {
-        (pb_far_1, pa_far_1)
-    };
-
     let mut occupants = Vec::with_capacity(body.shells.len());
     let mut rib_shell = 0usize;
     for (s_idx, shell) in body.shells.iter().enumerate() {
@@ -592,44 +531,12 @@ fn assemble_variable_miter_pair(
         for fc in &mut out_faces {
             if fc.id == shared_face {
                 rib_shell = s_idx;
-                replace_chain_coedges(
-                    &mut sink,
-                    fc,
-                    e0_id,
-                    e0_shared_rail,
-                    v0_far,
-                    pa_far0_shared,
-                    p_shared,
-                );
-                replace_chain_coedges(
-                    &mut sink,
-                    fc,
-                    e1_id,
-                    e1_shared_rail,
-                    v1_far,
-                    pa_far1_shared,
-                    p_shared,
-                );
+                replace_chain_coedges(&mut sink, fc, e0_id, ra0, v0_far, pa_far_0, p_shared);
+                replace_chain_coedges(&mut sink, fc, e1_id, ra1, v1_far, pa_far_1, p_shared);
             } else if fc.id == outer_face_0 {
-                replace_chain_coedges(
-                    &mut sink,
-                    fc,
-                    e0_id,
-                    e0_outer_rail,
-                    v0_far,
-                    pa_far0_outer,
-                    p_outer,
-                );
+                replace_chain_coedges(&mut sink, fc, e0_id, rb0, v0_far, pb_far_0, p_outer);
             } else if fc.id == outer_face_1 {
-                replace_chain_coedges(
-                    &mut sink,
-                    fc,
-                    e1_id,
-                    e1_outer_rail,
-                    v1_far,
-                    pa_far1_outer,
-                    p_outer,
-                );
+                replace_chain_coedges(&mut sink, fc, e1_id, rb1, v1_far, pb_far_1, p_outer);
             }
         }
         // Pass 2: patch open gaps on remaining end-cap faces now that `sink.edges` reflects Pass 1.
