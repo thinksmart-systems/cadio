@@ -1063,6 +1063,39 @@ fn focus_p1_popovers_respect_conflicting_overlays_filters_units_and_compact_view
     assert!(!narrow_sketch.has("focus:sketch:overflow_popover"));
     assert!(narrow_sketch.call("observe.sketch", json!({})).unwrap()["tool"].is_string());
 
+    // 1b. Very narrow viewport (400px < 600px): overflows Arc/Slot/Offset/Trim/Mirror too so
+    //     the single-row sketch bar stays strictly inside the viewport and all tools remain reachable.
+    let mut compact_sketch = Mounted::sized_focus(Workbench::new(), 400., 500.);
+    compact_sketch
+        .call("sketch.begin", json!({"plane": "xy", "tool": "line"}))
+        .unwrap();
+    compact_sketch.frame();
+    let compact_bar = compact_sketch.handle("focus:sketch_bar");
+    assert!(
+        compact_bar.x >= 0.0 && compact_bar.x + compact_bar.width <= 400.0,
+        "400px compact Sketch bar must fit completely inside viewport: {compact_bar:?}"
+    );
+    assert!(!compact_sketch.has("focus:sketch:arc"));
+    compact_sketch.click("focus:sketch:overflow");
+    compact_sketch.frame();
+    assert!(compact_sketch.has("focus:sketch:overflow_popover"));
+    for handle in [
+        "focus:sketch:arc",
+        "focus:sketch:tool:slot",
+        "focus:sketch:offset",
+        "focus:sketch:tool:trim",
+        "focus:sketch:tool:mirror",
+        "focus:sketch:construction",
+        "focus:sketch:snap",
+        "focus:sketch:project_picked",
+        "focus:sketch:tool:center_rect",
+    ] {
+        assert!(
+            compact_sketch.handle(handle).width > 0.0,
+            "400px compact Sketch overflow menu must keep `{handle}` reachable"
+        );
+    }
+
     // Opening Agent Bar (`⌘I`) auto-closes overflow menu so Escape dismisses Agent Bar cleanly.
     narrow_sketch.click("focus:sketch:overflow");
     narrow_sketch.frame();

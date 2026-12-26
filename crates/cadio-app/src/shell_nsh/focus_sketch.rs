@@ -21,12 +21,14 @@ use nsh_ui_sdk::{
 };
 use serde_json::{Value, json};
 
+const COMPACT_OVERFLOW_BREAKPOINT: f32 = 600.0;
 const NARROW_OVERFLOW_BREAKPOINT: f32 = 820.0;
 const OVERFLOW_MENU_WIDTH: f32 = 148.0;
 
 #[derive(Clone, PartialEq)]
 struct FocusSketchBarState {
     narrow: bool,
+    compact: bool,
     dark: bool,
 }
 
@@ -343,6 +345,8 @@ fn overflow_popover_menu(
     popover: PopoverParts,
     overflow_open: Signal<bool>,
     vp_w: f32,
+    vp_h: f32,
+    compact: bool,
 ) -> View {
     on_key_with(
         "escape",
@@ -364,17 +368,87 @@ fn overflow_popover_menu(
             .map(|h| (h.x + h.width - OVERFLOW_MENU_WIDTH).clamp(8.0, max_left))
             .unwrap_or_else(|| (vp_w - OVERFLOW_MENU_WIDTH - 16.0).clamp(8.0, max_left))
     });
+    let max_h = if vp_h > 140.0 {
+        (vp_h - 110.0).clamp(120.0, 280.0)
+    } else {
+        220.0
+    };
 
-    let menu = view()
-        .w(px(OVERFLOW_MENU_WIDTH))
-        .py(px(3.))
-        .flex()
-        .flex_col()
-        .rounded(ely_nsh_base::tokens::radius::NONE)
-        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-        .border_color(crate::theme::nsh::border)
-        .bg(crate::theme::nsh::card)
-        .pointer_events(PointerEvents::Auto)
+    let mut rows = view().flex().flex_col().w_full().py(px(3.));
+    if compact {
+        rows = rows
+            .child(overflow_row(
+                w,
+                "focus:sketch:arc",
+                "Arc",
+                "sketch.arc",
+                overflow_open,
+                |s| s.sketch_draft().is_some_and(|d| d.active_tool() == "arc"),
+                |s| s.sketch_open().then(|| json!({})),
+            ))
+            .child(overflow_row(
+                w,
+                "focus:sketch:tool:slot",
+                "Slot",
+                "sketch.tool",
+                overflow_open,
+                |s| s.sketch_draft().is_some_and(|d| d.active_tool() == "slot"),
+                |s| s.sketch_open().then(|| json!({"tool": "slot"})),
+            ))
+            .child(overflow_row(
+                w,
+                "focus:sketch:offset",
+                "Offset",
+                "sketch.offset",
+                overflow_open,
+                |_| false,
+                |s| {
+                    let d = s.sketch_draft()?;
+                    let ctx = d.context();
+                    (ctx.can_finish && !d.sizing_rectangle())
+                        .then(|| json!({"distance": ctx.offset}))
+                },
+            ))
+            .child(overflow_row(
+                w,
+                "focus:sketch:tool:trim",
+                "Trim",
+                "sketch.tool",
+                overflow_open,
+                |s| s.sketch_draft().is_some_and(|d| d.active_tool() == "trim"),
+                |s| {
+                    s.sketch_draft().and_then(|d| {
+                        let (tool, _, has_geo) = d.drawing_state();
+                        (has_geo || tool == "trim").then(|| json!({"tool": "trim"}))
+                    })
+                },
+            ))
+            .child(overflow_row(
+                w,
+                "focus:sketch:tool:mirror",
+                "Mirror",
+                "sketch.tool",
+                overflow_open,
+                |s| {
+                    s.sketch_draft()
+                        .is_some_and(|d| d.active_tool() == "mirror")
+                },
+                |s| {
+                    s.sketch_draft().and_then(|d| {
+                        let (tool, _, has_geo) = d.drawing_state();
+                        (has_geo || tool == "mirror").then(|| json!({"tool": "mirror"}))
+                    })
+                },
+            ))
+            .child(
+                view()
+                    .w_full()
+                    .h(px(1.))
+                    .my(px(2.))
+                    .bg(crate::theme::nsh::border),
+            );
+    }
+    rows = rows
         .child(overflow_row(
             w,
             "focus:sketch:construction",
@@ -424,6 +498,19 @@ fn overflow_popover_menu(
             },
             |s| s.sketch_open().then(|| json!({"tool": "center_rect"})),
         ));
+
+    let menu = view()
+        .w(px(OVERFLOW_MENU_WIDTH))
+        .max_h(px(max_h))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .rounded(ely_nsh_base::tokens::radius::NONE)
+        .border(ely_nsh_base::tokens::stroke::HAIRLINE)
+        .border_color(crate::theme::nsh::border)
+        .bg(crate::theme::nsh::card)
+        .pointer_events(PointerEvents::Auto)
+        .child(scroll().max_h(px(max_h)).min_h(px(0.)).child(rows));
 
     view()
         .absolute()
@@ -629,8 +716,10 @@ pub(in crate::shell_nsh) fn sketch_toolbar(w: Window) -> View {
             s.sketch_draft()?;
             let vp_w = s.session().view().viewport().width.round();
             let narrow = vp_w > 0.0 && vp_w < NARROW_OVERFLOW_BREAKPOINT;
+            let compact = vp_w > 0.0 && vp_w < COMPACT_OVERFLOW_BREAKPOINT;
             Some(FocusSketchBarState {
                 narrow,
+                compact,
                 dark: s.dark,
             })
         })
@@ -691,8 +780,16 @@ pub(in crate::shell_nsh) fn sketch_toolbar(w: Window) -> View {
             if !show_overflow.get() {
                 return view().pointer_events(PointerEvents::None);
             }
-            let vp_w = w.read(|s| s.session().view().viewport().width.round());
-            overflow_popover_menu(w, card_popover.clone(), overflow_open, vp_w)
+            let (vp_w, vp_h, compact) = w.read(|s| {
+                let vp = s.session().view().viewport();
+                let w_px = vp.width.round();
+                (
+                    w_px,
+                    vp.height.round(),
+                    w_px > 0.0 && w_px < COMPACT_OVERFLOW_BREAKPOINT,
+                )
+            });
+            overflow_popover_menu(w, card_popover.clone(), overflow_open, vp_w, vp_h, compact)
         }))
         .child(
             view()
@@ -755,84 +852,88 @@ pub(in crate::shell_nsh) fn sketch_toolbar(w: Window) -> View {
                             |wb| wb.sketch_open().then(|| json!({"tool": "center_rect"})),
                         ));
                     }
+                    bar = bar.child(reactive_bar_btn(
+                        w,
+                        "focus:sketch:circle",
+                        "Circle",
+                        false,
+                        "sketch.tool",
+                        |wb| {
+                            wb.sketch_draft()
+                                .is_some_and(|d| d.active_tool() == "circle")
+                        },
+                        |wb| wb.sketch_open().then(|| json!({"tool": "circle"})),
+                    ));
+                    if !s.compact {
+                        bar = bar
+                            .child(reactive_bar_btn(
+                                w,
+                                "focus:sketch:arc",
+                                "Arc",
+                                false,
+                                "sketch.arc",
+                                |wb| wb.sketch_draft().is_some_and(|d| d.active_tool() == "arc"),
+                                |wb| wb.sketch_open().then(|| json!({})),
+                            ))
+                            .child(reactive_bar_btn(
+                                w,
+                                "focus:sketch:tool:slot",
+                                "Slot",
+                                false,
+                                "sketch.tool",
+                                |wb| wb.sketch_draft().is_some_and(|d| d.active_tool() == "slot"),
+                                |wb| wb.sketch_open().then(|| json!({"tool": "slot"})),
+                            ))
+                            .child(v_divider())
+                            // Modify tools
+                            .child(reactive_bar_btn(
+                                w,
+                                "focus:sketch:offset",
+                                "Offset",
+                                false,
+                                "sketch.offset",
+                                |_| false,
+                                |wb| {
+                                    let d = wb.sketch_draft()?;
+                                    let ctx = d.context();
+                                    (ctx.can_finish && !d.sizing_rectangle())
+                                        .then(|| json!({"distance": ctx.offset}))
+                                },
+                            ))
+                            .child(reactive_bar_btn(
+                                w,
+                                "focus:sketch:tool:trim",
+                                "Trim",
+                                false,
+                                "sketch.tool",
+                                |wb| wb.sketch_draft().is_some_and(|d| d.active_tool() == "trim"),
+                                |wb| {
+                                    wb.sketch_draft().and_then(|d| {
+                                        let (tool, _, has_geo) = d.drawing_state();
+                                        (has_geo || tool == "trim").then(|| json!({"tool": "trim"}))
+                                    })
+                                },
+                            ))
+                            .child(reactive_bar_btn(
+                                w,
+                                "focus:sketch:tool:mirror",
+                                "Mirror",
+                                false,
+                                "sketch.tool",
+                                |wb| {
+                                    wb.sketch_draft()
+                                        .is_some_and(|d| d.active_tool() == "mirror")
+                                },
+                                |wb| {
+                                    wb.sketch_draft().and_then(|d| {
+                                        let (tool, _, has_geo) = d.drawing_state();
+                                        (has_geo || tool == "mirror")
+                                            .then(|| json!({"tool": "mirror"}))
+                                    })
+                                },
+                            ));
+                    }
                     bar = bar
-                        .child(reactive_bar_btn(
-                            w,
-                            "focus:sketch:circle",
-                            "Circle",
-                            false,
-                            "sketch.tool",
-                            |wb| {
-                                wb.sketch_draft()
-                                    .is_some_and(|d| d.active_tool() == "circle")
-                            },
-                            |wb| wb.sketch_open().then(|| json!({"tool": "circle"})),
-                        ))
-                        .child(reactive_bar_btn(
-                            w,
-                            "focus:sketch:arc",
-                            "Arc",
-                            false,
-                            "sketch.arc",
-                            |wb| wb.sketch_draft().is_some_and(|d| d.active_tool() == "arc"),
-                            |wb| wb.sketch_open().then(|| json!({})),
-                        ))
-                        .child(reactive_bar_btn(
-                            w,
-                            "focus:sketch:tool:slot",
-                            "Slot",
-                            false,
-                            "sketch.tool",
-                            |wb| wb.sketch_draft().is_some_and(|d| d.active_tool() == "slot"),
-                            |wb| wb.sketch_open().then(|| json!({"tool": "slot"})),
-                        ))
-                        .child(v_divider())
-                        // Modify tools
-                        .child(reactive_bar_btn(
-                            w,
-                            "focus:sketch:offset",
-                            "Offset",
-                            false,
-                            "sketch.offset",
-                            |_| false,
-                            |wb| {
-                                let d = wb.sketch_draft()?;
-                                let ctx = d.context();
-                                (ctx.can_finish && !d.sizing_rectangle())
-                                    .then(|| json!({"distance": ctx.offset}))
-                            },
-                        ))
-                        .child(reactive_bar_btn(
-                            w,
-                            "focus:sketch:tool:trim",
-                            "Trim",
-                            false,
-                            "sketch.tool",
-                            |wb| wb.sketch_draft().is_some_and(|d| d.active_tool() == "trim"),
-                            |wb| {
-                                wb.sketch_draft().and_then(|d| {
-                                    let (tool, _, has_geo) = d.drawing_state();
-                                    (has_geo || tool == "trim").then(|| json!({"tool": "trim"}))
-                                })
-                            },
-                        ))
-                        .child(reactive_bar_btn(
-                            w,
-                            "focus:sketch:tool:mirror",
-                            "Mirror",
-                            false,
-                            "sketch.tool",
-                            |wb| {
-                                wb.sketch_draft()
-                                    .is_some_and(|d| d.active_tool() == "mirror")
-                            },
-                            |wb| {
-                                wb.sketch_draft().and_then(|d| {
-                                    let (tool, _, has_geo) = d.drawing_state();
-                                    (has_geo || tool == "mirror").then(|| json!({"tool": "mirror"}))
-                                })
-                            },
-                        ))
                         .child(v_divider())
                         // Auto-constrain always accessible inline
                         .child(reactive_bar_btn(
