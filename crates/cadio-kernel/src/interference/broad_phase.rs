@@ -335,11 +335,7 @@ impl SeparatingHull {
                 .any(|(ia, ib)| {
                     !tris_separated_by_plane(&self.triangles[ia], &other.triangles[ib], margin)
                 });
-        if !any_close_pair && !self.any_component_inside(other) && !other.any_component_inside(self)
-        {
-            return true;
-        }
-        false
+        !any_close_pair && !self.any_component_inside(other) && !other.any_component_inside(self)
     }
 
     /// Returns `true` when the two bodies are conservatively proven to be strictly farther apart
@@ -362,11 +358,7 @@ impl SeparatingHull {
                 let tb = &other.triangles[ib];
                 crate::spatial::tris_within_distance([ta.a, ta.b, ta.c], [tb.a, tb.b, tb.c], margin)
             });
-        if !any_close_pair && !self.any_component_inside(other) && !other.any_component_inside(self)
-        {
-            return true;
-        }
-        false
+        !any_close_pair && !self.any_component_inside(other) && !other.any_component_inside(self)
     }
 }
 

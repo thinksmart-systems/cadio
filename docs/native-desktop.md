@@ -1,6 +1,6 @@
 # Native desktop
 
-Cadio uses Native Shell 0.9.0 on macOS and Linux. The desktop and CLI share one executable and command registry. The normal Cargo build, `just ui`, and the packaged executable start the native host. A source checkout can open a gallery document directly.
+Cadio uses Native Shell 0.11.0 on macOS, Linux, and Windows. The desktop and CLI share one executable and command registry. The normal Cargo build, `just ui`, and the packaged executable start the native host. A source checkout can open a gallery document directly.
 
 ```sh
 cargo run --locked -p cadio-app -- examples/gallery/l_bracket.cadio

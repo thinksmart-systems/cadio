@@ -377,6 +377,12 @@ struct ModelRenderer {
 
 impl GpuRenderer for ModelRenderer {
     fn prepare(&mut self, cx: &nsh_gpu::GpuContext<'_>) {
+        // Drop any swapchain-device-bound pipelines, buffers, or cached meshes before
+        // binding to a newly opened GPU device (NSH 0.11 multi-window / device recreation).
+        self.renderer = None;
+        self.mesh = None;
+        self.last_paint = None;
+        self.last_materials_rev = None;
         self.studio_rt.prepare(cx);
     }
 

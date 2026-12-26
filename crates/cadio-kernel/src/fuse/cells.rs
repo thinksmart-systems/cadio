@@ -1092,7 +1092,7 @@ pub(super) fn dome_cell_probe(body: &Body, face: EntityId, tolerance: Tolerance)
                 (Some(a), Some(b)) => (b - a).abs() > period * 0.5,
                 _ => false,
             };
-            (count > 0).then(|| (v_sum / count as f64, wraps))
+            (count > 0).then_some((v_sum / count as f64, wraps))
         };
         if face.loops.len() == 1
             && let Some((v_avg, wraps)) = loop_v_avg(&face.loops[0])

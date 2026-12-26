@@ -94,19 +94,17 @@ pub enum DirPolicy {
 
 /// Returns `true` if `meta` refers to a symbolic link or Windows NTFS reparse point / junction.
 fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
-        if meta.file_type().is_symlink_dir()
+        meta.file_type().is_symlink()
+            || meta.file_type().is_symlink_dir()
             || meta.file_type().is_symlink_file()
             || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-        {
-            return true;
-        }
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 /// Ensure `dir` exists as a private, non-symlink directory owned by the current user.

@@ -982,9 +982,8 @@ pub(super) fn workbench_with_camera(
                 return;
             }
             spawn(async move {
-                use nsh_core::file_dialog::{FileFilter, SaveDialog};
-                match super::native_panel::save_path(
-                    SaveDialog::new()
+                match super::native_panel::save_file(
+                    file_dialog()
                         .file_name("Untitled.cadio")
                         .filter(FileFilter::new("Cadio document", ["cadio"])),
                 )
@@ -1025,15 +1024,13 @@ pub(super) fn workbench_with_camera(
                 return;
             }
             spawn(async move {
-                match super::native_panel::open_paths(nsh_core::file_dialog::OpenDialog::files())
-                    .await
-                {
-                    Ok(Some(paths)) => batch(|| {
+                match super::native_panel::open_files(file_dialog()).await {
+                    Ok(paths) if !paths.is_empty() => batch(|| {
                         for path in paths {
                             let _ = w.run("ui.open_tab", json!({"path":path}));
                         }
                     }),
-                    Ok(None) => {}
+                    Ok(_) => {}
                     Err(e) => {
                         w.state.with(|s| s.borrow_mut().status = e);
                         w.notify();
