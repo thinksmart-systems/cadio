@@ -719,7 +719,15 @@ fn focus_drawing_bar(w: Window) -> View {
                         ),
                     ));
                 }
-                let base_offset = offset.unwrap_or(0.0);
+                let base_offset = offset.unwrap_or_else(|| {
+                    w.read(|s| {
+                        s.session().scene_bounds().map_or(0.0, |b| match axis {
+                            SectionAxis::X => f64::from((b.min.x + b.max.x) * 0.5),
+                            SectionAxis::Y => f64::from((b.min.y + b.max.y) * 0.5),
+                            SectionAxis::Z => f64::from((b.min.z + b.max.z) * 0.5),
+                        })
+                    })
+                });
                 let step_btn = |name: &'static str, label: &'static str, delta: f64| {
                     let next = base_offset + delta;
                     let params = json!({"section_offset": next});

@@ -324,7 +324,7 @@ pub(super) fn parts_bom_body(w: Window, max_h: Memo<f32>) -> View {
                 total_qty += r.quantity;
                 unit_str = r.unit.clone();
                 if let Some(v) = r.volume {
-                    total_volume += v * (r.quantity as f64);
+                    total_volume += v;
                     any_volume = true;
                 }
                 let vol_text = r.volume.map_or_else(
