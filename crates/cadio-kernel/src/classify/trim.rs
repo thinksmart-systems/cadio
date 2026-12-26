@@ -163,13 +163,9 @@ impl<'a> PreparedFaceTrim<'a> {
         self.chart.rim_within(at, self.bound)
     }
 
-    /// Return `true` when the interior of UV line segment `a -> b` exits the trimmed face (for
-    /// example by crossing a narrow internal hole or concave outer trim notch between stations).
-    pub(crate) fn segment_crosses_gap_uv(&self, a: (f64, f64), b: (f64, f64)) -> bool {
-        let mid = (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
-        if !self.contains_uv(mid) {
-            return true;
-        }
+    /// Clip UV line segment `a -> b` (`t in [0, 1]`) against all trim rims and return merged
+    /// parameter sub-intervals `[(t0, t1), ...]` whose interiors lie inside the trimmed face.
+    pub(crate) fn clip_segment_uv(&self, a: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
         let mut ts = vec![0.0_f64, 1.0_f64];
         let mut push_intersections = |p0: (f64, f64), p1: (f64, f64)| {
             if let Some(t) = uv_segment_intersection_param(a, b, p0, p1)
@@ -210,17 +206,35 @@ impl<'a> PreparedFaceTrim<'a> {
             }
         }
         ts.sort_by(f64::total_cmp);
+        let mut valid: Vec<(f64, f64)> = Vec::new();
         for pair in ts.windows(2) {
             if pair[1] - pair[0] <= 1e-6 {
                 continue;
             }
             let tm = 0.5 * (pair[0] + pair[1]);
             let uv = (a.0 + (b.0 - a.0) * tm, a.1 + (b.1 - a.1) * tm);
-            if !self.contains_uv(uv) {
-                return true;
+            if self.contains_uv(uv) {
+                if let Some(last) = valid.last_mut()
+                    && (pair[0] - last.1).abs() <= 1e-6
+                {
+                    last.1 = pair[1];
+                } else {
+                    valid.push((pair[0], pair[1]));
+                }
             }
         }
-        false
+        valid
+    }
+
+    /// Return `true` when the interior of UV line segment `a -> b` exits the trimmed face (for
+    /// example by crossing a narrow internal hole or concave outer trim notch between stations).
+    pub(crate) fn segment_crosses_gap_uv(&self, a: (f64, f64), b: (f64, f64)) -> bool {
+        let mid = (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
+        if !self.contains_uv(mid) {
+            return true;
+        }
+        let spans = self.clip_segment_uv(a, b);
+        !(spans.len() == 1 && spans[0].0 <= 1e-6 && spans[0].1 >= 1.0 - 1e-6)
     }
 }
 

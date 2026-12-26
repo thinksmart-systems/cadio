@@ -328,29 +328,84 @@ fn finish_single_face(
 
     type PassSample = (Option<usize>, f64, f64, Point3, Point3);
     let max_chord_err = (gouge_tol * 0.25).max(1e-5);
+    let eval_valid_uv = |u: f64, v: f64| -> Option<(Point3, Point3)> {
+        let s = surface.eval(u, v);
+        let n = (s.normal * sense_sign)
+            .normalized()
+            .filter(|n| n.z > min_nz)?;
+        let ball_center = s.point + n * r;
+        let cl = Point3::new(ball_center.x, ball_center.y, ball_center.z - r);
+        Some((ball_center, cl))
+    };
     let mut pass_segments: Vec<(usize, Vec<PassSample>)> = Vec::with_capacity(n_passes + 1);
     for ip in 0..=n_passes {
         let tp = ip as f64 / n_passes as f64;
-        let mut current_seg: Vec<PassSample> = Vec::with_capacity(n_along + 1);
-        for ia in 0..=n_along {
+        let station_uv = |ia: usize| -> (f64, f64) {
             let ta = ia as f64 / n_along as f64;
-            let (u, v) = if step_across_u {
+            if step_across_u {
                 (u_min + (u_max - u_min) * tp, v_min + (v_max - v_min) * ta)
             } else {
                 (u_min + (u_max - u_min) * ta, v_min + (v_max - v_min) * tp)
+            }
+        };
+
+        let mut current_seg: Vec<PassSample> = Vec::with_capacity(n_along + 1);
+        let mut prev_uv = station_uv(0);
+        if trim.contains(prev_uv.0, prev_uv.1)
+            && let Some((c0, cl0)) = eval_valid_uv(prev_uv.0, prev_uv.1)
+        {
+            current_seg.push((Some(0), prev_uv.0, prev_uv.1, c0, cl0));
+        }
+
+        for ia in 1..=n_along {
+            let curr_uv = station_uv(ia);
+            // Clip each station-to-station segment against every trim rim so passes finish right
+            // up to hole/outer boundaries on BOTH sides before retracting safely over gaps.
+            let spans = trim.clip_segment_uv(prev_uv, curr_uv);
+            if spans.is_empty() {
+                if !current_seg.is_empty() {
+                    pass_segments.push((ip, std::mem::take(&mut current_seg)));
+                }
+                prev_uv = curr_uv;
+                continue;
+            }
+
+            let lerp_uv = |t: f64| -> (f64, f64) {
+                (
+                    prev_uv.0 + (curr_uv.0 - prev_uv.0) * t,
+                    prev_uv.1 + (curr_uv.1 - prev_uv.1) * t,
+                )
             };
-            let inside_uv = trim.contains(u, v);
-            let s = surface.eval(u, v);
-            let valid_n = (s.normal * sense_sign)
-                .normalized()
-                .filter(|n| n.z > min_nz);
-            if inside_uv && let Some(n) = valid_n {
-                let ball_center = s.point + n * r;
-                let cl = Point3::new(ball_center.x, ball_center.y, ball_center.z - r);
-                if let Some(&(_, pu, pv, p_center, _)) = current_seg.last() {
-                    if trim.segment_crosses_gap((pu, pv), (u, v)) {
+
+            for (t0, t1) in spans {
+                let starts_at_prev = t0 <= 1e-6;
+                let ends_at_curr = t1 >= 1.0 - 1e-6;
+                let inset = ((t1 - t0) * 1e-4).min(1e-5);
+                let t0_eval = if starts_at_prev {
+                    0.0
+                } else {
+                    (t0 + inset).min(0.5 * (t0 + t1))
+                };
+                let t1_eval = if ends_at_curr {
+                    1.0
+                } else {
+                    (t1 - inset).max(0.5 * (t0 + t1))
+                };
+
+                if !starts_at_prev || current_seg.is_empty() {
+                    if !current_seg.is_empty() {
                         pass_segments.push((ip, std::mem::take(&mut current_seg)));
-                    } else {
+                    }
+                    let uv0 = lerp_uv(t0_eval);
+                    if let Some((c0, cl0)) = eval_valid_uv(uv0.0, uv0.1) {
+                        let tag0 = starts_at_prev.then_some(ia - 1);
+                        current_seg.push((tag0, uv0.0, uv0.1, c0, cl0));
+                    }
+                }
+
+                let uv1 = lerp_uv(t1_eval);
+                if let Some((c1, cl1)) = eval_valid_uv(uv1.0, uv1.1) {
+                    if let Some(&(_, pu, pv, p_center, _)) = current_seg.last() {
                         let mut sub_pts = Vec::new();
                         let continuous = refine_ball_chord(
                             surface,
@@ -360,7 +415,7 @@ fn finish_single_face(
                             r,
                             max_chord_err,
                             (pu, pv, p_center),
-                            (u, v, ball_center),
+                            (uv1.0, uv1.1, c1),
                             0,
                             &mut sub_pts,
                         );
@@ -370,11 +425,18 @@ fn finish_single_face(
                             pass_segments.push((ip, std::mem::take(&mut current_seg)));
                         }
                     }
+                    let tag1 = ends_at_curr.then_some(ia);
+                    current_seg.push((tag1, uv1.0, uv1.1, c1, cl1));
+                } else if !current_seg.is_empty() {
+                    pass_segments.push((ip, std::mem::take(&mut current_seg)));
                 }
-                current_seg.push((Some(ia), u, v, ball_center, cl));
-            } else if !current_seg.is_empty() {
-                pass_segments.push((ip, std::mem::take(&mut current_seg)));
+
+                if !ends_at_curr && !current_seg.is_empty() {
+                    pass_segments.push((ip, std::mem::take(&mut current_seg)));
+                }
             }
+
+            prev_uv = curr_uv;
         }
         if !current_seg.is_empty() {
             pass_segments.push((ip, current_seg));
@@ -601,17 +663,13 @@ impl FaceUvTrim<'_> {
             .is_none_or(|poly| point_in_or_on_uv_poly(Point2::new(u, v), poly))
     }
 
-    fn segment_crosses_gap(&self, a: (f64, f64), b: (f64, f64)) -> bool {
+    fn clip_segment_uv(&self, a: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
         if let Some(prepared) = &self.prepared {
-            return prepared.segment_crosses_gap_uv(a, b);
+            return prepared.clip_segment_uv(a, b);
         }
         let Some(poly) = &self.fallback_outer else {
-            return false;
+            return vec![(0.0, 1.0)];
         };
-        let mid = Point2::new(0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
-        if !point_in_or_on_uv_poly(mid, poly) {
-            return true;
-        }
         let mut ts = vec![0.0_f64, 1.0_f64];
         let n = poly.len();
         for i in 0..n {
@@ -634,17 +692,32 @@ impl FaceUvTrim<'_> {
             }
         }
         ts.sort_by(f64::total_cmp);
+        let mut valid: Vec<(f64, f64)> = Vec::new();
         for pair in ts.windows(2) {
             if pair[1] - pair[0] <= 1e-6 {
                 continue;
             }
             let tm = 0.5 * (pair[0] + pair[1]);
             let p = Point2::new(a.0 + (b.0 - a.0) * tm, a.1 + (b.1 - a.1) * tm);
-            if !point_in_or_on_uv_poly(p, poly) {
-                return true;
+            if point_in_or_on_uv_poly(p, poly) {
+                if let Some(last) = valid.last_mut()
+                    && (pair[0] - last.1).abs() <= 1e-6
+                {
+                    last.1 = pair[1];
+                } else {
+                    valid.push((pair[0], pair[1]));
+                }
             }
         }
-        false
+        valid
+    }
+
+    fn segment_crosses_gap(&self, a: (f64, f64), b: (f64, f64)) -> bool {
+        if let Some(prepared) = &self.prepared {
+            return prepared.segment_crosses_gap_uv(a, b);
+        }
+        let spans = self.clip_segment_uv(a, b);
+        !(spans.len() == 1 && spans[0].0 <= 1e-6 && spans[0].1 >= 1.0 - 1e-6)
     }
 }
 

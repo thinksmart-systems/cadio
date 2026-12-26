@@ -1115,3 +1115,130 @@ fn drill_cycle_two_holes_separated_by_tall_boss_verifies_g98_inter_hole_clearanc
         "expected GougeDetected for inter-hole boss collision, got {err:?}"
     );
 }
+
+#[test]
+fn ball_end_3axis_clips_finishing_passes_to_narrow_slot_trim_rims_before_retracting() {
+    let tol = Tolerance::default();
+    // 20 x 20 x 10 mm block (`x, y in [0, 20], z in [0, 10]`) with a narrow 0.2 mm-wide slot
+    // (`x in [4.0, 16.0], y in [9.9, 10.1]`) perpendicular to the along-pass walk direction (`u` = Y,
+    // stations at `y = 0, 4, 8, 12, 16, 20` with `step_along_mm = 4.0 mm`): finishing passes MUST
+    // clip right up to BOTH slot rims (`y ≈ 9.9` and `y ≈ 10.1`) before retracting rather than
+    // terminating at `y = 8` and `y = 12`!
+    let block = extrude_on(
+        &Profile::rectangle(20.0, 20.0),
+        Plane::new(
+            Point3::new(10.0, 10.0, 5.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        tol,
+    )
+    .expect("20x20x10 block");
+    let slot_cutter = extrude_on(
+        &Profile::rectangle(12.0, 0.2),
+        Plane::new(
+            Point3::new(10.0, 10.0, 5.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(8.0),
+        Limit::offset(8.0),
+        tol,
+    )
+    .expect("0.2 mm slot cutter");
+    let slotted = cadio_kernel::solid_boolean::combine_bodies(
+        &block,
+        &slot_cutter,
+        BooleanOperation::Removal,
+        tol,
+    )
+    .expect("cut narrow 0.2 mm slot");
+
+    let top_face = slotted
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .find(|f| {
+            matches!(
+                slotted.surfaces.get(f.surface.0),
+                Some(SurfaceDef::Plane { origin, normal })
+                    if (origin.z - 10.0).abs() < 0.25
+                        && (match f.sense { Sense::Forward => normal.z, Sense::Reversed => -normal.z }) > 0.999
+            )
+        })
+        .expect("slotted top face")
+        .face_id();
+
+    let ball8 = ToolSpec::ball_end_mill(2, 8.0, 20.0, 16_000.0, 1_000.0, 250.0);
+    let tp = generate_toolpath(
+        &slotted,
+        &CamRequest {
+            id: "slot_clip".to_owned(),
+            name: "Slotted Top Finish".to_owned(),
+            body_id: "b_slot".to_owned(),
+            tool: ball8,
+            operation: CamOperation::BallEnd3Axis {
+                target_face_ids: vec![top_face.value()],
+                target_scallop_mm: 0.02,
+                step_along_mm: 4.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 10.0,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("BallEnd3Axis on narrow-slotted face must succeed with 0 gouges");
+    assert_eq!(tp.verification.gouge_count, 0);
+
+    // Collect every horizontal cutting move within `x in [5, 15]` (the slot's X span):
+    // 1. ZERO cutting segments may bridge across `y = 10.0` (`[9.9, 10.1]`).
+    // 2. Cutting endpoints MUST reach within `<= 0.05 mm` of BOTH slot rims (`y = 9.9` and `y = 10.1`).
+    let mut lower_rim_max_y = f64::NEG_INFINITY;
+    let mut upper_rim_min_y = f64::INFINITY;
+    let mut prev: Option<[f64; 3]> = None;
+    for mv in &tp.moves {
+        match *mv {
+            ToolpathMove::Rapid { to } => prev = Some(to),
+            ToolpathMove::Linear { to, .. } => {
+                if let Some(p) = prev
+                    && p[2] < 15.0
+                    && to[2] < 15.0
+                    && p[0] >= 5.0
+                    && p[0] <= 15.0
+                    && to[0] >= 5.0
+                    && to[0] <= 15.0
+                {
+                    let y_lo = p[1].min(to[1]);
+                    let y_hi = p[1].max(to[1]);
+                    assert!(
+                        !(y_lo < 9.92 && y_hi > 10.08),
+                        "cutting segment ({:.4},{:.4})->({:.4},{:.4}) bridged across 0.2 mm slot",
+                        p[0],
+                        p[1],
+                        to[0],
+                        to[1]
+                    );
+                    for y in [p[1], to[1]] {
+                        if y <= 10.0 {
+                            lower_rim_max_y = lower_rim_max_y.max(y);
+                        } else {
+                            upper_rim_min_y = upper_rim_min_y.min(y);
+                        }
+                    }
+                }
+                prev = Some(to);
+            }
+            _ => prev = None,
+        }
+    }
+    assert!(
+        (lower_rim_max_y - 9.9).abs() <= 0.05,
+        "passes below 0.2 mm slot must finish up to lower rim y=9.9 (reached {lower_rim_max_y:.4})"
+    );
+    assert!(
+        (upper_rim_min_y - 10.1).abs() <= 0.05,
+        "passes above 0.2 mm slot must finish up to upper rim y=10.1 (reached {upper_rim_min_y:.4})"
+    );
+}
