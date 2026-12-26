@@ -634,11 +634,22 @@ pub(crate) fn face_surface<'a>(body: &'a Body, face: &Face) -> Result<&'a Surfac
         })
 }
 
-/// Exact world AABB of `body` sampled from vertices and exact B-Rep edge curves.
+/// Conservative world AABB of `body` including vertices, exact B-Rep edge curves, and curved face
+/// interiors (tessellated faces expanded by per-face sagitta bounds plus trimmed interior UV grids
+/// for NURBS/freeform surfaces).
 pub(crate) fn body_aabb(body: &Body) -> Result<Aabb3, CamError> {
-    let mut pts = Vec::new();
+    use crate::surface_eval::SurfaceEval;
+
+    let mut bounds: Option<Aabb3> = None;
+    let mut include_aabb = |b: Aabb3| {
+        bounds = Some(match bounds {
+            None => b,
+            Some(acc) => acc.union(b),
+        });
+    };
+
     for v in &body.vertices {
-        pts.push(v.point);
+        include_aabb(Aabb3::new(v.point, v.point));
     }
     for edge in &body.edges {
         if let Some(curve) = body.curves.get(edge.curve.0) {
@@ -648,11 +659,78 @@ pub(crate) fn body_aabb(body: &Body) -> Result<Aabb3, CamError> {
             };
             for i in 0..=n {
                 let t = i as f64 / n as f64;
-                pts.push(curve.point_at(t));
+                let p = curve.point_at(t);
+                include_aabb(Aabb3::new(p, p));
             }
         }
     }
-    Aabb3::from_points(pts).ok_or_else(|| CamError::UnsupportedGeometry {
+
+    // Include every trimmed face interior (tessellated triangles + conservative per-face sagitta
+    // bound on curved surfaces) so domed NURBS, spheres, cylinders, tori, and cones never
+    // under-bound machining clearance heights (`clear_z`).
+    if let Ok(face_meshes) = crate::tessellate::tessellate_faces(body, body.tolerance) {
+        let linear_tol = body.tolerance.linear().max(1e-7);
+        let mut face_mesh_map: std::collections::BTreeMap<
+            FaceId,
+            Vec<crate::tessellate::Triangle>,
+        > = std::collections::BTreeMap::new();
+        for (entity_id, tris) in face_meshes {
+            face_mesh_map.insert(FaceId::from_entity(entity_id), tris);
+        }
+        for shell in &body.shells {
+            for face in &shell.faces {
+                let fid = face.face_id();
+                let Some(surface) = body.surfaces.get(face.surface.0) else {
+                    continue;
+                };
+                if let Some(face_tris) = face_mesh_map.get(&fid) {
+                    let mut tri_bounds: Option<Aabb3> = None;
+                    for tri in face_tris {
+                        if let Some(ta) = Aabb3::from_points([tri.a, tri.b, tri.c]) {
+                            tri_bounds = Some(match tri_bounds {
+                                None => ta,
+                                Some(acc) => acc.union(ta),
+                            });
+                        }
+                    }
+                    if let Some(tb) = tri_bounds {
+                        let expanded = if matches!(surface, SurfaceDef::Plane { .. }) {
+                            tb
+                        } else {
+                            let sagitta = gouge::estimate_curved_sagitta_from_triangles(
+                                surface, face_tris, linear_tol,
+                            );
+                            tb.expanded(sagitta)
+                        };
+                        include_aabb(expanded);
+                    }
+                }
+                if matches!(
+                    surface,
+                    SurfaceDef::Nurbs(_)
+                        | SurfaceDef::Offset { .. }
+                        | SurfaceDef::Revolution { .. }
+                        | SurfaceDef::Extrusion { .. }
+                ) && let Some(trim) =
+                    crate::classify::PreparedFaceTrim::new(body, face, body.tolerance)
+                {
+                    let ((u0, u1), (v0, v1)) = trim.range();
+                    for iu in 0..=8 {
+                        let u = u0 + (u1 - u0) * (iu as f64 / 8.0);
+                        for iv in 0..=8 {
+                            let v = v0 + (v1 - v0) * (iv as f64 / 8.0);
+                            if trim.contains_uv((u, v)) {
+                                let p = surface.eval(u, v).point;
+                                include_aabb(Aabb3::new(p, p));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    bounds.ok_or_else(|| CamError::UnsupportedGeometry {
         reason: "body contains no valid geometric coordinates".to_owned(),
     })
 }

@@ -464,7 +464,59 @@ fn ball_end_3axis_respects_nurbs_outer_and_internal_hole_trims() {
         "passes straddling the narrow R=1.0 mm hole must retract safely to clear_z"
     );
 
-    // 4. Flat 24 x 24 x 10 mm block (`x,y in [0, 24]`) with narrow R = 1.0 mm hole at `(10.0, 12.0)`
+    // 4. Tight `safe_z_mm = 0.1 mm` clearance on the holed domed NURBS slab (boundary Z = 10.0,
+    //    dome interior apex Z = 10.675) MUST compute `clear_z` above the dome apex (`>= 10.775`),
+    //    not `10.1`, AND a colliding rapid move at `Z = 10.1` across the dome MUST be refused!
+    let tp_tight_clear = generate_toolpath(
+        &holed_nurbs,
+        &CamRequest {
+            id: "nurbs_tight_clear".to_owned(),
+            name: "Domed NURBS 0.1mm Clearance".to_owned(),
+            body_id: "b_ntc".to_owned(),
+            tool: ToolSpec::ball_end_mill(2, 4.0, 20.0, 16_000.0, 1_000.0, 250.0),
+            operation: CamOperation::BallEnd3Axis {
+                target_face_ids: vec![holed_face.value()],
+                target_scallop_mm: 0.02,
+                step_along_mm: 2.0,
+            },
+            unit: Unit::Millimetre,
+            safe_z_mm: 0.1,
+            gouge_tolerance_mm: 0.005,
+        },
+    )
+    .expect("BallEnd3Axis on domed NURBS with safe_z_mm = 0.1 must clear dome apex cleanly");
+    assert_eq!(tp_tight_clear.verification.gouge_count, 0);
+    let mut rapid_count = 0usize;
+    for mv in &tp_tight_clear.moves {
+        if let ToolpathMove::Rapid { to } = mv {
+            rapid_count += 1;
+            assert!(
+                to[2] >= 10.77,
+                "rapid retract/traverse z={:.4} must sit >= 0.1 mm above domed NURBS apex (10.675 mm)",
+                to[2]
+            );
+        }
+    }
+    assert!(rapid_count >= 2, "expected safe rapid retracts above dome");
+
+    // Verify a synthetic rapid traverse slicing across the Z=10.675 dome at Z=10.1 is refused!
+    let mut colliding_rapid = tp_tight_clear.clone();
+    colliding_rapid.moves = vec![
+        ToolpathMove::Rapid {
+            to: [2.0, 10.0, 10.1],
+        },
+        ToolpathMove::Rapid {
+            to: [18.0, 10.0, 10.1],
+        },
+    ];
+    let rapid_err = cadio_kernel::cam::verify_toolpath(&slab, &colliding_rapid, 0.005)
+        .expect_err("rapid traverse slicing across domed NURBS interior at Z=10.1 must refuse");
+    assert!(
+        matches!(rapid_err, cadio_kernel::cam::CamError::GougeDetected { .. }),
+        "expected GougeDetected for colliding rapid across dome, got {rapid_err:?}"
+    );
+
+    // 5. Flat 24 x 24 x 10 mm block (`x,y in [0, 24]`) with narrow R = 1.0 mm hole at `(10.0, 12.0)`
     //    (hole X-span `[9, 11]`) and `step_along_mm = 6.0` -> stations land at `x = 0, 6, 12, 18, 24`,
     //    so BOTH endpoints AND the exact midpoint (`x = 9.0`) miss the hole interior! Only exact
     //    UV rim-crossing detection splits the pass and retracts safely over `clear_z`.

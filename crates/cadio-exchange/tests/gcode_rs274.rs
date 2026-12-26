@@ -406,3 +406,176 @@ fn rs274_indexed_angle_precision_scales_with_machining_extent_and_quantizes_work
         panic!("expected Indexed5Axis operation");
     }
 }
+
+#[test]
+fn rs274_restores_rotary_axes_after_g69_before_subsequent_non_indexed_operations() {
+    let flat = ToolSpec::flat_end_mill(1, 6.0, 20.0, 12_000.0, 800.0, 250.0);
+    let drill = ToolSpec::drill(2, 5.0, 30.0, 3_000.0, 180.0);
+
+    let tp_indexed_ab = sample_toolpath(
+        "idx_ab",
+        vec![
+            ToolpathMove::IndexWorkPlane {
+                rotary: RotaryAngles {
+                    a_deg: Some(30.0),
+                    b_deg: Some(15.0),
+                    c_deg: None,
+                },
+                origin: [0.0, 0.0, 10.0],
+                euler_deg: [0.0, 30.0, 0.0],
+            },
+            ToolpathMove::Rapid {
+                to: [0.0, 0.0, 25.0],
+            },
+            ToolpathMove::Linear {
+                to: [20.0, 0.0, 10.0],
+                feed_mm_min: 800.0,
+            },
+            ToolpathMove::Rapid {
+                to: [20.0, 0.0, 25.0],
+            },
+        ],
+        CamOperation::Indexed5Axis {
+            work_plane: CamWorkPlane::from_plane(Plane::new(
+                Point3::new(0.0, 0.0, 10.0),
+                Vector3::new(0.0, -0.5, (3.0_f64).sqrt() * 0.5),
+                Vector3::new(1.0, 0.0, 0.0),
+            )),
+            rotary_axes: RotaryConvention::Ab,
+            sub_operation: Box::new(CamOperation::Facing {
+                stock_z_top_mm: 12.0,
+                target_z_mm: 10.0,
+                stepover_mm: 4.0,
+                axial_depth_mm: 1.0,
+            }),
+        },
+        flat.clone(),
+    );
+
+    let tp_facing = sample_toolpath(
+        "face_3ax",
+        vec![
+            ToolpathMove::Rapid {
+                to: [0.0, 0.0, 25.0],
+            },
+            ToolpathMove::Linear {
+                to: [30.0, 0.0, 10.0],
+                feed_mm_min: 800.0,
+            },
+        ],
+        CamOperation::Facing {
+            stock_z_top_mm: 12.0,
+            target_z_mm: 10.0,
+            stepover_mm: 4.0,
+            axial_depth_mm: 1.0,
+        },
+        flat,
+    );
+
+    let tp_indexed_bc = sample_toolpath(
+        "idx_bc",
+        vec![
+            ToolpathMove::IndexWorkPlane {
+                rotary: RotaryAngles {
+                    a_deg: None,
+                    b_deg: Some(45.0),
+                    c_deg: Some(90.0),
+                },
+                origin: [0.0, 0.0, 10.0],
+                euler_deg: [90.0, 45.0, 0.0],
+            },
+            ToolpathMove::Rapid {
+                to: [0.0, 0.0, 25.0],
+            },
+            ToolpathMove::Drill {
+                xy: [0.0, 0.0],
+                z_bottom: 0.0,
+                r_plane: 12.0,
+                peck_depth_mm: None,
+                feed_mm_min: 180.0,
+            },
+            ToolpathMove::Rapid {
+                to: [0.0, 0.0, 25.0],
+            },
+        ],
+        CamOperation::Indexed5Axis {
+            work_plane: CamWorkPlane::from_plane(Plane::new(
+                Point3::new(0.0, 0.0, 10.0),
+                Vector3::new(0.0, (0.5_f64).sqrt(), (0.5_f64).sqrt()),
+                Vector3::new(1.0, 0.0, 0.0),
+            )),
+            rotary_axes: RotaryConvention::Bc,
+            sub_operation: Box::new(CamOperation::DrillCycle {
+                hole_face_ids: vec![1],
+                peck_depth_mm: None,
+                retract_z_mm: 12.0,
+            }),
+        },
+        drill.clone(),
+    );
+
+    let tp_drill = sample_toolpath(
+        "drill_3ax",
+        vec![
+            ToolpathMove::Rapid {
+                to: [5.0, 5.0, 25.0],
+            },
+            ToolpathMove::Drill {
+                xy: [5.0, 5.0],
+                z_bottom: 0.0,
+                r_plane: 12.0,
+                peck_depth_mm: None,
+                feed_mm_min: 180.0,
+            },
+        ],
+        CamOperation::DrillCycle {
+            hole_face_ids: vec![2],
+            peck_depth_mm: None,
+            retract_z_mm: 12.0,
+        },
+        drill,
+    );
+
+    let text = rs274_text(
+        &[&tp_indexed_ab, &tp_facing, &tp_indexed_bc, &tp_drill],
+        GcodeOptions::default(),
+    )
+    .expect("mixed indexed + 3-axis RS-274 program");
+
+    let lines: Vec<&str> = text.lines().collect();
+    let idx_ab_end = lines
+        .iter()
+        .position(|&l| l == "G69")
+        .expect("G69 after idx_ab");
+    let face_op_start = lines
+        .iter()
+        .position(|l| l.starts_with("(OP face_3ax:"))
+        .expect("face_3ax op header");
+    assert_eq!(
+        lines.get(idx_ab_end + 1),
+        Some(&"G00 A0.000 B0.000"),
+        "must restore A/B rotary axes to zero right after G69 before non-indexed facing:\n{text}"
+    );
+    assert!(
+        idx_ab_end + 1 < face_op_start,
+        "rotary reset must precede subsequent non-indexed op:\n{text}"
+    );
+
+    let idx_bc_end = lines
+        .iter()
+        .rposition(|&l| l == "G69")
+        .expect("G69 after idx_bc");
+    let drill_op_start = lines
+        .iter()
+        .position(|l| l.starts_with("(OP drill_3ax:"))
+        .expect("drill_3ax op header");
+    assert_eq!(
+        lines.get(idx_bc_end + 1),
+        Some(&"G00 B0.000 C0.000"),
+        "must restore B/C rotary axes to zero right after G69 before non-indexed drilling:\n{text}"
+    );
+    assert!(
+        idx_bc_end + 1 < drill_op_start,
+        "B/C rotary reset must precede subsequent non-indexed drill op:\n{text}"
+    );
+}

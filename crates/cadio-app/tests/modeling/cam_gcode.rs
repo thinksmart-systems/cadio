@@ -738,4 +738,51 @@ fn indexed_5axis_large_extent_gcode_export_preserves_angular_precision_and_verif
         text.contains("J0.00049"),
         "expected 5-decimal G68.2 J0.00049 in 1,000 mm indexed G-code:\n{text}"
     );
+
+    // Follow the indexed 5-axis toolpath with a standard non-indexed 3-axis facing operation and
+    // export both together: `G69` MUST be followed by a safe rotary reset to zero BEFORE the
+    // non-indexed facing toolpath executes!
+    reg.call(
+        "doc.generate_toolpath",
+        json!({
+            "body_id": body_id,
+            "name": "Subsequent 3-Axis Face",
+            "tool": flat_tool,
+            "operation": {
+                "kind": "facing",
+                "stock_z_top_mm": 11.0,
+                "target_z_mm": 10.0,
+                "stepover_mm": 4.0,
+                "axial_depth_mm": 1.0
+            }
+        }),
+        &mut session,
+        &ui,
+    )
+    .expect("subsequent non-indexed facing toolpath");
+
+    let mixed_out = dir.0.join("indexed_then_3axis.nc");
+    reg.call(
+        "doc.export_gcode",
+        json!({ "path": mixed_out.display().to_string(), "program_number": 56 }),
+        &mut session,
+        &ui,
+    )
+    .expect("mixed indexed + 3-axis export must succeed");
+    let mixed_text = fs::read_to_string(&mixed_out).expect("read mixed G-code");
+    let mixed_lines: Vec<&str> = mixed_text.lines().collect();
+    let g69_idx = mixed_lines
+        .iter()
+        .position(|&l| l == "G69")
+        .expect("G69 after indexed op");
+    let face_idx = mixed_lines
+        .iter()
+        .position(|l| l.contains("Subsequent 3-Axis Face"))
+        .expect("subsequent 3-axis op header");
+    assert_eq!(
+        mixed_lines.get(g69_idx + 1),
+        Some(&"G00 A0.00000 B0.00000"),
+        "G69 must be followed by rotary reset to zero before non-indexed op:\n{mixed_text}"
+    );
+    assert!(g69_idx + 1 < face_idx);
 }

@@ -240,6 +240,42 @@ impl BRepGougeChecker {
         for (move_idx, mv) in moves.iter().enumerate() {
             match mv {
                 ToolpathMove::Rapid { to } => {
+                    match prev {
+                        None => {
+                            // First rapid move arrives from machine home above the workpiece;
+                            // verify the target positioning point does not collide with the solid.
+                            sample_count += 1;
+                            if let Some((face_id, pen)) = self.check_cutter_at(
+                                tool,
+                                Point3::new(to[0], to[1], to[2]),
+                                gouge_tolerance_mm,
+                            ) {
+                                if pen > max_gouge {
+                                    max_gouge = pen;
+                                }
+                                if pen > gouge_tolerance_mm {
+                                    return Err(CamError::GougeDetected {
+                                        operation: operation.to_owned(),
+                                        move_index: move_idx,
+                                        face_id,
+                                        penetration_mm: pen,
+                                    });
+                                }
+                            }
+                        }
+                        Some(start) => {
+                            self.check_linear_segment(
+                                operation,
+                                move_idx,
+                                tool,
+                                start,
+                                *to,
+                                gouge_tolerance_mm,
+                                &mut max_gouge,
+                                &mut sample_count,
+                            )?;
+                        }
+                    }
                     prev = Some(*to);
                 }
                 ToolpathMove::IndexWorkPlane { .. } => {
@@ -247,74 +283,16 @@ impl BRepGougeChecker {
                 }
                 ToolpathMove::Linear { to, .. } => {
                     let start = prev.unwrap_or(*to);
-                    let r = tool.radius_mm();
-                    let swept_aabb = Aabb3::new(
-                        Point3::new(
-                            start[0].min(to[0]) - r - gouge_tolerance_mm,
-                            start[1].min(to[1]) - r - gouge_tolerance_mm,
-                            start[2].min(to[2]) - gouge_tolerance_mm,
-                        ),
-                        Point3::new(
-                            start[0].max(to[0]) + r + gouge_tolerance_mm,
-                            start[1].max(to[1]) + r + gouge_tolerance_mm,
-                            start[2].max(to[2]) + tool.flute_length_mm + gouge_tolerance_mm,
-                        ),
-                    );
-                    if swept_aabb.intersects(&self.body_bounds) {
-                        let has_boundary_overlap =
-                            self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb))
-                                || self
-                                    .curved_faces
-                                    .iter()
-                                    .any(|cf| cf.expanded_aabb.intersects(&swept_aabb));
-                        let mid = [
-                            0.5 * (start[0] + to[0]),
-                            0.5 * (start[1] + to[1]),
-                            0.5 * (start[2] + to[2]),
-                        ];
-                        let wholly_embedded = !has_boundary_overlap
-                            && (self.is_strictly_inside(
-                                Point3::new(start[0], start[1], start[2]),
-                                gouge_tolerance_mm,
-                            ) || self.is_strictly_inside(
-                                Point3::new(mid[0], mid[1], mid[2]),
-                                gouge_tolerance_mm,
-                            ) || self.is_strictly_inside(
-                                Point3::new(to[0], to[1], to[2]),
-                                gouge_tolerance_mm,
-                            ));
-                        if has_boundary_overlap || wholly_embedded {
-                            let seg_len = super::dist3(start, *to);
-                            // Uncapped fine sampling: step <= min(r * 0.5, 1.0) so narrow raised
-                            // features (e.g. a 2 mm boss on a 1,000 mm pass) are never skipped!
-                            let max_step = (r * 0.5).clamp(0.05, 1.0);
-                            let steps = (seg_len / max_step).ceil().max(1.0) as usize;
-                            for s in 0..=steps {
-                                let t = s as f64 / steps as f64;
-                                let cl = Point3::new(
-                                    start[0] + (to[0] - start[0]) * t,
-                                    start[1] + (to[1] - start[1]) * t,
-                                    start[2] + (to[2] - start[2]) * t,
-                                );
-                                sample_count += 1;
-                                if let Some((face_id, pen)) =
-                                    self.check_cutter_at(tool, cl, gouge_tolerance_mm)
-                                {
-                                    if pen > max_gouge {
-                                        max_gouge = pen;
-                                    }
-                                    if pen > gouge_tolerance_mm {
-                                        return Err(CamError::GougeDetected {
-                                            operation: operation.to_owned(),
-                                            move_index: move_idx,
-                                            face_id,
-                                            penetration_mm: pen,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    self.check_linear_segment(
+                        operation,
+                        move_idx,
+                        tool,
+                        start,
+                        *to,
+                        gouge_tolerance_mm,
+                        &mut max_gouge,
+                        &mut sample_count,
+                    )?;
                     prev = Some(*to);
                 }
                 ToolpathMove::Arc {
@@ -440,6 +418,83 @@ impl BRepGougeChecker {
             max_gouge_mm: max_gouge,
             sample_count,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_linear_segment(
+        &self,
+        operation: &str,
+        move_idx: usize,
+        tool: &ToolSpec,
+        start: [f64; 3],
+        to: [f64; 3],
+        gouge_tolerance_mm: f64,
+        max_gouge: &mut f64,
+        sample_count: &mut usize,
+    ) -> Result<(), CamError> {
+        let r = tool.radius_mm();
+        let swept_aabb = Aabb3::new(
+            Point3::new(
+                start[0].min(to[0]) - r - gouge_tolerance_mm,
+                start[1].min(to[1]) - r - gouge_tolerance_mm,
+                start[2].min(to[2]) - gouge_tolerance_mm,
+            ),
+            Point3::new(
+                start[0].max(to[0]) + r + gouge_tolerance_mm,
+                start[1].max(to[1]) + r + gouge_tolerance_mm,
+                start[2].max(to[2]) + tool.flute_length_mm + gouge_tolerance_mm,
+            ),
+        );
+        if !swept_aabb.intersects(&self.body_bounds) {
+            return Ok(());
+        }
+        let has_boundary_overlap = self.tris.iter().any(|tri| tri.aabb.intersects(&swept_aabb))
+            || self
+                .curved_faces
+                .iter()
+                .any(|cf| cf.expanded_aabb.intersects(&swept_aabb));
+        let mid = [
+            0.5 * (start[0] + to[0]),
+            0.5 * (start[1] + to[1]),
+            0.5 * (start[2] + to[2]),
+        ];
+        let wholly_embedded = !has_boundary_overlap
+            && (self.is_strictly_inside(
+                Point3::new(start[0], start[1], start[2]),
+                gouge_tolerance_mm,
+            ) || self
+                .is_strictly_inside(Point3::new(mid[0], mid[1], mid[2]), gouge_tolerance_mm)
+                || self.is_strictly_inside(Point3::new(to[0], to[1], to[2]), gouge_tolerance_mm));
+        if has_boundary_overlap || wholly_embedded {
+            let seg_len = super::dist3(start, to);
+            // Uncapped fine sampling: step <= min(r * 0.5, 1.0) so narrow raised
+            // features (e.g. a 2 mm boss on a 1,000 mm pass) are never skipped!
+            let max_step = (r * 0.5).clamp(0.05, 1.0);
+            let steps = (seg_len / max_step).ceil().max(1.0) as usize;
+            for s in 0..=steps {
+                let t = s as f64 / steps as f64;
+                let cl = Point3::new(
+                    start[0] + (to[0] - start[0]) * t,
+                    start[1] + (to[1] - start[1]) * t,
+                    start[2] + (to[2] - start[2]) * t,
+                );
+                *sample_count += 1;
+                if let Some((face_id, pen)) = self.check_cutter_at(tool, cl, gouge_tolerance_mm) {
+                    if pen > *max_gouge {
+                        *max_gouge = pen;
+                    }
+                    if pen > gouge_tolerance_mm {
+                        return Err(CamError::GougeDetected {
+                            operation: operation.to_owned(),
+                            move_index: move_idx,
+                            face_id,
+                            penetration_mm: pen,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn check_drill_cycle(
@@ -887,11 +942,43 @@ impl BRepGougeChecker {
     }
 }
 
+/// Conservative upper bound on the tessellation chord/surface sagitta of a curved face given
+/// raw tessellation triangles.
+pub(crate) fn estimate_curved_sagitta_from_triangles(
+    surface: &SurfaceDef,
+    face_tris: &[crate::tessellate::Triangle],
+    linear_tol: f64,
+) -> f64 {
+    estimate_curved_sagitta_iter(
+        surface,
+        face_tris.len(),
+        face_tris.iter().map(|t| (t.a, t.b, t.c)),
+        linear_tol,
+    )
+}
+
 /// Conservative upper bound on the tessellation chord/surface sagitta of a curved face.
 fn estimate_curved_sagitta(
     surface: &SurfaceDef,
     tris: &[SolidTri],
     indices: &[usize],
+    linear_tol: f64,
+) -> f64 {
+    estimate_curved_sagitta_iter(
+        surface,
+        indices.len(),
+        indices.iter().map(|&idx| {
+            let t = tris[idx];
+            (t.a, t.b, t.c)
+        }),
+        linear_tol,
+    )
+}
+
+fn estimate_curved_sagitta_iter(
+    surface: &SurfaceDef,
+    count: usize,
+    tri_iter: impl Iterator<Item = (Point3, Point3, Point3)>,
     linear_tol: f64,
 ) -> f64 {
     let is_analytic = matches!(
@@ -901,19 +988,18 @@ fn estimate_curved_sagitta(
             | SurfaceDef::Cone { .. }
             | SurfaceDef::Torus { .. }
     );
-    let stride = if is_analytic || indices.len() <= 256 {
+    let stride = if is_analytic || count <= 256 {
         1
     } else {
-        (indices.len() / 256).max(1)
+        (count / 256).max(1)
     };
 
     let mut max_measured = 0.0_f64;
     let mut max_edge_len = 0.0_f64;
-    for (k, &idx) in indices.iter().enumerate() {
-        let tri = tris[idx];
-        let e0 = tri.a.distance(tri.b);
-        let e1 = tri.b.distance(tri.c);
-        let e2 = tri.c.distance(tri.a);
+    for (k, (a, b, c)) in tri_iter.enumerate() {
+        let e0 = a.distance(b);
+        let e1 = b.distance(c);
+        let e2 = c.distance(a);
         let tri_max_edge = e0.max(e1).max(e2);
         if tri_max_edge > max_edge_len {
             max_edge_len = tri_max_edge;
@@ -922,25 +1008,13 @@ fn estimate_curved_sagitta(
             continue;
         }
         let probes = [
+            Point3::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y), 0.5 * (a.z + b.z)),
+            Point3::new(0.5 * (b.x + c.x), 0.5 * (b.y + c.y), 0.5 * (b.z + c.z)),
+            Point3::new(0.5 * (c.x + a.x), 0.5 * (c.y + a.y), 0.5 * (c.z + a.z)),
             Point3::new(
-                0.5 * (tri.a.x + tri.b.x),
-                0.5 * (tri.a.y + tri.b.y),
-                0.5 * (tri.a.z + tri.b.z),
-            ),
-            Point3::new(
-                0.5 * (tri.b.x + tri.c.x),
-                0.5 * (tri.b.y + tri.c.y),
-                0.5 * (tri.b.z + tri.c.z),
-            ),
-            Point3::new(
-                0.5 * (tri.c.x + tri.a.x),
-                0.5 * (tri.c.y + tri.a.y),
-                0.5 * (tri.c.z + tri.a.z),
-            ),
-            Point3::new(
-                (tri.a.x + tri.b.x + tri.c.x) / 3.0,
-                (tri.a.y + tri.b.y + tri.c.y) / 3.0,
-                (tri.a.z + tri.b.z + tri.c.z) / 3.0,
+                (a.x + b.x + c.x) / 3.0,
+                (a.y + b.y + c.y) / 3.0,
+                (a.z + b.z + c.z) / 3.0,
             ),
         ];
         for pt in probes {

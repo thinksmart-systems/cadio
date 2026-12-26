@@ -511,8 +511,6 @@ fn finish_single_face(
 
 /// Adaptively bisect a ball-end CL chord in UV whenever surface curvature or boundary normal twist
 /// causes the linear ball-center chord to deviate from the exact offset surface beyond `max_err`.
-/// Adaptively bisect a ball-end CL chord in UV whenever surface curvature or boundary normal twist
-/// causes the linear ball-center chord to deviate from the exact offset surface beyond `max_err`.
 ///
 /// Returns `false` if any interior midpoint exits the face trim or becomes too steep (`n.z <= min_nz`),
 /// signaling the caller to split the pass and retract safely across the gap.

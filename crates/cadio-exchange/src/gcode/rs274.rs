@@ -10,7 +10,7 @@
 use std::fmt::{self, Write as _};
 use std::path::Path;
 
-use cadio_model::{CamOperation, CamWorkPlane, Toolpath, ToolpathMove, Unit};
+use cadio_model::{CamOperation, CamWorkPlane, RotaryAngles, Toolpath, ToolpathMove, Unit};
 
 /// Output measurement unit mode for RS-274 G-code (`G21` millimetres or `G20` inches).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -388,6 +388,13 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
     let decimals = coord_decimals(toolpaths, options.units);
     let ang_decimals = angle_decimals(toolpaths);
     let feed_decimals = options.units.feed_decimals();
+    let ang_half_ulp = 0.5 * 10_f64.powi(-(ang_decimals as i32));
+    let is_nonzero_deg = |opt: Option<f64>| opt.is_some_and(|v| v.abs() >= ang_half_ulp);
+    let mut active_rotary = RotaryAngles {
+        a_deg: None,
+        b_deg: None,
+        c_deg: None,
+    };
     let mut out = String::with_capacity(4096);
     let _ = writeln!(out, "%");
     let _ = writeln!(out, "O{:04}", options.program_number);
@@ -495,17 +502,29 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                     if tilted_plane_active {
                         let _ = writeln!(out, "G69");
                     }
+                    // Command the requested rotary axes and explicitly zero any previously tilted
+                    // axis omitted by a convention switch (e.g. AB -> BC).
+                    let target_a = rotary
+                        .a_deg
+                        .or_else(|| is_nonzero_deg(active_rotary.a_deg).then_some(0.0));
+                    let target_b = rotary
+                        .b_deg
+                        .or_else(|| is_nonzero_deg(active_rotary.b_deg).then_some(0.0));
+                    let target_c = rotary
+                        .c_deg
+                        .or_else(|| is_nonzero_deg(active_rotary.c_deg).then_some(0.0));
                     let mut rot_line = String::from("G00");
-                    if let Some(a) = rotary.a_deg {
+                    if let Some(a) = target_a {
                         let _ = write!(rot_line, " A{}", fmt_coord(a, ang_decimals));
                     }
-                    if let Some(b) = rotary.b_deg {
+                    if let Some(b) = target_b {
                         let _ = write!(rot_line, " B{}", fmt_coord(b, ang_decimals));
                     }
-                    if let Some(c) = rotary.c_deg {
+                    if let Some(c) = target_c {
                         let _ = write!(rot_line, " C{}", fmt_coord(c, ang_decimals));
                     }
                     let _ = writeln!(out, "{rot_line}");
+                    active_rotary = *rotary;
                     let _ = writeln!(
                         out,
                         "G68.2 X{} Y{} Z{} I{} J{} K{}",
@@ -527,6 +546,30 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
         }
         if tilted_plane_active {
             let _ = writeln!(out, "G69");
+            // `G69` cancels the tilted working plane coordinate system only; explicitly return
+            // physical rotary axes to zero so subsequent non-indexed 3-axis operations execute
+            // with an untilted table/head.
+            if is_nonzero_deg(active_rotary.a_deg)
+                || is_nonzero_deg(active_rotary.b_deg)
+                || is_nonzero_deg(active_rotary.c_deg)
+            {
+                let mut reset_line = String::from("G00");
+                if active_rotary.a_deg.is_some() {
+                    let _ = write!(reset_line, " A{}", fmt_coord(0.0, ang_decimals));
+                }
+                if active_rotary.b_deg.is_some() {
+                    let _ = write!(reset_line, " B{}", fmt_coord(0.0, ang_decimals));
+                }
+                if active_rotary.c_deg.is_some() {
+                    let _ = write!(reset_line, " C{}", fmt_coord(0.0, ang_decimals));
+                }
+                let _ = writeln!(out, "{reset_line}");
+            }
+            active_rotary = RotaryAngles {
+                a_deg: None,
+                b_deg: None,
+                c_deg: None,
+            };
         }
     }
 
