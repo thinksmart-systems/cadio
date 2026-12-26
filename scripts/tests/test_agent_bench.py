@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import subprocess
 import sys
 import tempfile
@@ -186,12 +187,23 @@ class ProductReadbackTests(unittest.TestCase):
     def test_resume_rejects_scores_from_another_verifier_before_scheduling_trials(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "old.jsonl"
-            path.write_text('{"product":"cadio","task_id":"old","attempt":1}\n')
             args = ["compare", "--checkpoint-jsonl", str(path), "--json-out", tmp, "--md-out", tmp,
                     "--max-budget-usd", "1", "--i-accept-live-api-spend"]
-            with mock.patch.object(sys, "argv", args), mock.patch.object(subprocess, "run") as run:
-                with self.assertRaisesRegex(SystemExit, "2"), mock.patch.object(sys, "stderr"):
+            current = {"version": compare.SCORING_VERSION, "manifest": scorer.manifest_sha256(scorer.DEFAULT_MANIFEST),
+                       "occt": None, "model": "", "thinking": "low", "timeout": 180, "trials": 3,
+                       "products": "cadio,solidcraft", "split": "all", "tasks": ""}
+            for saved in (None, dict(current, manifest="changed"), dict(current, occt="/reader"), dict(current, trials=1)):
+                path.write_text(json.dumps(dict(product="cadio", task_id="old", attempt=1, scoring=saved)))
+                with (
+                    self.subTest(saved=saved),
+                    mock.patch.object(sys, "argv", args),
+                    mock.patch.object(compare, "run_single_pi_trial") as trial,
+                    mock.patch.object(subprocess, "run") as run,
+                    mock.patch.object(sys, "stderr"),
+                    self.assertRaisesRegex(SystemExit, "2"),
+                ):
                     compare.main()
+                trial.assert_not_called()
                 run.assert_not_called()
 
 
