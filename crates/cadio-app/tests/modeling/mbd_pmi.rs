@@ -3,7 +3,9 @@
 //! atomic undo/redo, `.cadio` save/replay, SVG/PDF/DXF sheet PMI projection,
 //! STEP AP242 PMI round-trip, and negative-control refusals.
 
-use cadio_app::session::{ParamCheck, Registry, Session, UiSnapshot, builtin};
+use cadio_app::session::{ParamCheck, Registry, Session, UiSnapshot, builtin, program};
+use cadio_design::prelude::*;
+use cadio_design::{Manifest, emit};
 use cadio_exchange::{LAYER_GDT, read_step_with_semantic_pmi};
 use cadio_model::{
     Body, MaterialCondition, PmiStandard, SemanticGdtKind, Sense, SurfaceDef, Vector3,
@@ -371,4 +373,376 @@ fn semantic_mbd_pmi_refuses_invalid_payloads_with_zero_mutation_and_reports_sema
         v["entity_id"] == json!("bad_cyl_on_plane")
             && v["kind"] == json!("incompatible_target_geometry")
     }));
+}
+
+#[test]
+fn pmi_refuses_unknown_anchors_upfront_with_zero_mutation() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    let box_out = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 30.0, "height": 20.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create box");
+    let body_id = box_out.result["id"].as_str().unwrap().to_owned();
+    let before = (session.revision(), session.undo_depth());
+
+    // 1. Unknown face_id on doc.add_datum_feature must be refused atomically.
+    let err = registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "label": "A",
+                "body_id": body_id,
+                "face_id": 999_999,
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("unknown face_id must refuse upfront");
+    assert!(err.to_string().contains("anchor"), "unexpected err: {err}");
+    assert_eq!((session.revision(), session.undo_depth()), before);
+
+    // 2. Unknown anchor_id on doc.add_datum_feature must be refused atomically.
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "label": "A",
+                "body_id": body_id,
+                "anchor_id": "nonexistent_named_anchor",
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("unknown anchor_id must refuse upfront");
+    assert_eq!((session.revision(), session.undo_depth()), before);
+
+    // 3. Unknown face_id on doc.add_fcf must be refused atomically.
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "characteristic": { "kind": "flatness" },
+                "tolerance_mm": 0.05,
+                "body_id": body_id,
+                "face_id": 999_999
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("unknown FCF face_id must refuse upfront");
+    assert_eq!((session.revision(), session.undo_depth()), before);
+
+    // 4. Selector that resolves to zero faces (cylinder on a plain box) must refuse atomically.
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "characteristic": { "kind": "cylindricity" },
+                "tolerance_mm": 0.05,
+                "body_id": body_id,
+                "selector": { "kind": "surface_kind", "surface": "cylinder" }
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("empty selector match must refuse upfront");
+    assert_eq!((session.revision(), session.undo_depth()), before);
+    assert!(session.pmi_model().is_empty());
+}
+
+#[test]
+fn pmi_honors_feature_placement_and_filters_single_part_step_export() {
+    let tmp = TempDirGuard::new("wave4c_pmi_placement_and_step_filter");
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    let body_a = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 40.0, "height": 30.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create body A")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body_b = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 40.0, "height": 30.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create body B")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Tilt body_b by 15 degrees about X and translate it in X.
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": body_b, "x": 100.0, "y": 0.0, "z": 0.0, "tilt": 15.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("place body B with 15-degree tilt");
+
+    let raw_a = session
+        .document_feature(&body_a)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let raw_b = session
+        .document_feature(&body_b)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let a_bot = find_planar_face(&raw_a, Vector3::new(0.0, 0.0, -1.0));
+    let b_bot = find_planar_face(&raw_b, Vector3::new(0.0, 0.0, -1.0));
+    let b_top = find_planar_face(&raw_b, Vector3::new(0.0, 0.0, 1.0));
+
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_a",
+                "label": "A",
+                "body_id": body_a,
+                "face_id": a_bot,
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("datum A on body_a");
+    registry
+        .call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_b",
+                "label": "B",
+                "body_id": body_b,
+                "face_id": b_bot,
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("datum B on body_b");
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_a_flat",
+                "characteristic": { "kind": "flatness" },
+                "tolerance_mm": 0.05,
+                "body_id": body_a,
+                "face_id": a_bot
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("flatness on body_a");
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_b_para_to_a",
+                "characteristic": { "kind": "parallelism" },
+                "tolerance_mm": 0.05,
+                "datum_frame": [{ "label": "A" }],
+                "body_id": body_b,
+                "face_id": b_top
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("parallelism on tilted body_b referencing datum A on body_a");
+
+    // 1. Live observe.pmi_validate must evaluate body_b using its 15-degree placement,
+    //    detecting real parallelism deviation > 1.0 mm (out_of_tolerance).
+    let report = registry
+        .call("observe.pmi_validate", json!({}), &mut session, &ui)
+        .expect("observe.pmi_validate");
+    assert_eq!(report.result["valid"], json!(false));
+    let b_eval = report.result["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["frame_id"] == json!("fcf_b_para_to_a"))
+        .expect("fcf_b_para_to_a evaluation");
+    assert_eq!(b_eval["status"], json!("out_of_tolerance"));
+    let dev = b_eval["measured_deviation_mm"].as_f64().unwrap();
+    assert!(
+        dev > 1.0,
+        "15-degree tilted face must report real parallelism deviation > 1.0mm, got {dev}"
+    );
+
+    // 2. Single-part STEP export of body_a must NOT leak body_b's FCF or unrelated datum_b.
+    let step_a = tmp.path("only_body_a.step");
+    registry
+        .call(
+            "doc.export_step",
+            json!({ "path": step_a.display().to_string(), "id": body_a }),
+            &mut session,
+            &ui,
+        )
+        .expect("export body_a STEP");
+    let (_, _, pmi_a) = read_step_with_semantic_pmi(&step_a).expect("read body_a STEP PMI");
+    assert_eq!(
+        pmi_a
+            .frames
+            .iter()
+            .map(|f| f.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["fcf_a_flat"]
+    );
+    assert_eq!(
+        pmi_a
+            .datums
+            .iter()
+            .map(|d| d.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["datum_a"]
+    );
+
+    // 3. Single-part STEP export of body_b keeps fcf_b_para_to_a, datum_b, and referenced datum_a,
+    //    while excluding body_a's fcf_a_flat.
+    let step_b = tmp.path("only_body_b.step");
+    registry
+        .call(
+            "doc.export_step",
+            json!({ "path": step_b.display().to_string(), "id": body_b }),
+            &mut session,
+            &ui,
+        )
+        .expect("export body_b STEP");
+    let (_, _, pmi_b) = read_step_with_semantic_pmi(&step_b).expect("read body_b STEP PMI");
+    assert_eq!(
+        pmi_b
+            .frames
+            .iter()
+            .map(|f| f.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["fcf_b_para_to_a"]
+    );
+    assert_eq!(pmi_b.datums.len(), 2);
+}
+
+#[test]
+fn pmi_dsl_replay_preserves_custom_ids_and_auto_ids_never_collide() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+
+    // 1. Lower a cadio-design Part with custom datum & FCF IDs and replay into a live Session.
+    let part = Part::new("bracket")
+        .box_("plate", 40.0.mm(), 30.0.mm(), 5.0.mm(), 5.0.mm())
+        .datum_feature(
+            "custom_datum_a",
+            Datum::plane('A').on_faces("plate", faces().bottom()),
+        )
+        .feature_control_frame(
+            "custom_top_flat",
+            Fcf::flatness(0.05.mm()).on_faces("plate", faces().top()),
+        );
+    let manifest = Manifest::parse("[project]\nname = \"bracket\"\nunits = \"mm\"\n").unwrap();
+    let doc = emit(&[part], &manifest);
+    let replayed = program::replay(&registry, &doc).expect("replay DSL PMI document");
+    assert_eq!(
+        replayed
+            .pmi_model()
+            .datums
+            .iter()
+            .map(|d| d.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["bracket/custom_datum_a"]
+    );
+    assert_eq!(
+        replayed
+            .pmi_model()
+            .frames
+            .iter()
+            .map(|f| f.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["bracket/custom_top_flat"]
+    );
+
+    // 2. Auto-generated FCF IDs must skip over pre-existing explicit `fcf_2` without collision.
+    let mut session = Session::new();
+    let body_id = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 30.0, "height": 20.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create box")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body = session
+        .document_feature(&body_id)
+        .and_then(|f| f.body.as_ref())
+        .unwrap()
+        .clone();
+    let top_face = find_planar_face(&body, Vector3::new(0.0, 0.0, 1.0));
+
+    registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "id": "fcf_2",
+                "characteristic": { "kind": "flatness" },
+                "tolerance_mm": 0.05,
+                "body_id": body_id,
+                "face_id": top_face
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("explicit fcf_2");
+    let auto_1 = registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "characteristic": { "kind": "flatness" },
+                "tolerance_mm": 0.06,
+                "body_id": body_id,
+                "face_id": top_face
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("first auto FCF");
+    let auto_2 = registry
+        .call(
+            "doc.add_fcf",
+            json!({
+                "characteristic": { "kind": "flatness" },
+                "tolerance_mm": 0.07,
+                "body_id": body_id,
+                "face_id": top_face
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("second auto FCF");
+    assert_eq!(auto_1.result["id"], json!("fcf_1"));
+    assert_eq!(auto_2.result["id"], json!("fcf_3"));
+    assert_eq!(session.pmi_model().frames.len(), 3);
 }

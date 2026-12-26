@@ -554,3 +554,230 @@ fn dwg_and_malformed_inputs_are_refused_upfront() {
     .expect_err("non-SVG XML must fail");
     assert!(matches!(err_svg, DrawingImportError::Malformed { .. }));
 }
+
+#[test]
+fn svg_path_arcs_and_large_ellipses_preserve_geometry_within_chord_tolerance() {
+    let svg = r#"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 200 100">
+  <g data-layer="CIRC_ARC">
+    <path d="M 10 20 A 10 10 0 0 1 20 10" />
+  </g>
+  <g data-layer="ELLIPSE_ARC">
+    <path d="M 10 80 a 25 12 0 0 1 50 0" />
+  </g>
+</svg>
+"#;
+    let (sheet, report) =
+        import_svg_drawing_str(svg, Unit::Millimetre, Some(0.05)).expect("SVG path arcs");
+    let content = sheet.imported.as_ref().expect("imported SVG content");
+
+    // 1. Circular SVG arc must emit an exact ImportedCurve2D::Arc (not a straight line).
+    let circ_arc = content
+        .entities
+        .iter()
+        .find(|e| e.layer == "CIRC_ARC")
+        .expect("circular arc entity");
+    match &circ_arc.curve {
+        ImportedCurve2D::Arc {
+            center,
+            radius,
+            start_angle_rad,
+            end_angle_rad,
+            ccw,
+        } => {
+            assert!(*ccw);
+            assert!((radius - 10.0).abs() < 1e-6, "expected r=10, got {radius}");
+            // SVG (10,20) -> (20,10) with sweep=1 has SVG center (20,20) -> sheet (20,80).
+            assert!((center[0] - 20.0).abs() < 1e-6, "center x={}", center[0]);
+            assert!((center[1] - 80.0).abs() < 1e-6, "center y={}", center[1]);
+            let sweep = (end_angle_rad - start_angle_rad).abs();
+            assert!(
+                (sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-6,
+                "expected 90-deg sweep, got {sweep}"
+            );
+        }
+        other => panic!("expected circular SVG path A to emit Arc, got {other:?}"),
+    }
+
+    // 2. Elliptical SVG arc must emit a chord-bounded polyline with >= 8 vertices.
+    let ell_arc = content
+        .entities
+        .iter()
+        .find(|e| e.layer == "ELLIPSE_ARC")
+        .expect("elliptical arc entity");
+    match &ell_arc.curve {
+        ImportedCurve2D::Polyline { points, closed } => {
+            assert!(!closed);
+            assert!(
+                points.len() >= 12,
+                "elliptical arc must be sampled smoothly, got {} points",
+                points.len()
+            );
+            // Endpoints: SVG (10,80) -> sheet (10,20); SVG (60,80) -> sheet (60,20);
+            // Midpoint of upper semi-ellipse (cx=35, cy=80 SVG, rx=25, ry=12, sweep=1):
+            // SVG (35, 68) -> sheet (35, 32).
+            assert!((points[0][0] - 10.0).abs() < 1e-6 && (points[0][1] - 20.0).abs() < 1e-6);
+            let last = *points.last().unwrap();
+            assert!((last[0] - 60.0).abs() < 1e-6 && (last[1] - 20.0).abs() < 1e-6);
+            let max_y = points
+                .iter()
+                .map(|p| p[1])
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                (max_y - 32.0).abs() <= 0.05,
+                "elliptical arc crest must reach y=32mm within 0.05mm, got {max_y}"
+            );
+        }
+        other => panic!("expected elliptical SVG path a to emit Polyline, got {other:?}"),
+    }
+    assert!(report.total_approximated() >= 1);
+
+    // 3. Huge ellipse (rx=5000, ry=2500) in BOTH SVG and DXF must exceed old 256-step cap
+    //    and stay strictly within chord_tol=0.05mm.
+    let huge_svg = r#"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="12000mm" height="6000mm" viewBox="0 0 12000 6000">
+  <ellipse cx="6000" cy="3000" rx="5000" ry="2500" />
+</svg>
+"#;
+    let (huge_svg_sheet, _) =
+        import_svg_drawing_str(huge_svg, Unit::Millimetre, Some(0.05)).expect("huge SVG ellipse");
+    let huge_svg_pts = match &huge_svg_sheet.imported.as_ref().unwrap().entities[0].curve {
+        ImportedCurve2D::Polyline { points, .. } => points,
+        other => panic!("expected huge SVG ellipse polyline, got {other:?}"),
+    };
+    assert!(
+        huge_svg_pts.len() > 512,
+        "huge SVG ellipse must exceed 512 vertices for 0.05mm tol, got {}",
+        huge_svg_pts.len()
+    );
+
+    let huge_dxf = "\
+0
+SECTION
+2
+HEADER
+9
+$ACADVER
+1
+AC1024
+9
+$INSUNITS
+70
+4
+0
+ENDSEC
+0
+SECTION
+2
+ENTITIES
+0
+ELLIPSE
+8
+VISIBLE
+10
+0.0
+20
+0.0
+11
+5000.0
+21
+0.0
+40
+0.5
+41
+0.0
+42
+6.283185307179586
+0
+ENDSEC
+0
+EOF
+";
+    let (huge_dxf_sheet, _) =
+        import_dxf_drawing_str(huge_dxf, Unit::Millimetre, Some(0.05)).expect("huge DXF ellipse");
+    let huge_dxf_pts = match &huge_dxf_sheet.imported.as_ref().unwrap().entities[0].curve {
+        ImportedCurve2D::Polyline { points, .. } => points,
+        other => panic!("expected huge DXF ellipse polyline, got {other:?}"),
+    };
+    assert!(
+        huge_dxf_pts.len() > 512,
+        "huge DXF ellipse must exceed 512 vertices for 0.05mm tol, got {}",
+        huge_dxf_pts.len()
+    );
+}
+
+#[test]
+fn svg_import_applies_inherited_group_and_element_transforms() {
+    let svg = r#"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 200 100">
+  <g data-layer="TRANSLATED" transform="translate(20, 10)">
+    <line x1="0" y1="0" x2="10" y2="0" />
+    <circle cx="5" cy="5" r="4" transform="scale(2)" />
+    <text x="5" y="5">MOVED_NOTE</text>
+    <g data-layer="NESTED_ROT" transform="translate(50, 20) rotate(90)">
+      <line x1="0" y1="0" x2="10" y2="0" />
+    </g>
+  </g>
+</svg>
+"#;
+    let (sheet, _report) =
+        import_svg_drawing_str(svg, Unit::Millimetre, Some(0.05)).expect("transformed SVG");
+    let content = sheet.imported.as_ref().expect("imported SVG content");
+
+    // 1. Line under translate(20, 10): SVG (20,10)->(30,10) => sheet (20,90)->(30,90).
+    let line = content
+        .entities
+        .iter()
+        .find(|e| e.layer == "TRANSLATED" && matches!(e.curve, ImportedCurve2D::Line { .. }))
+        .expect("translated line");
+    match &line.curve {
+        ImportedCurve2D::Line { start, end } => {
+            assert!((start[0] - 20.0).abs() < 1e-6 && (start[1] - 90.0).abs() < 1e-6);
+            assert!((end[0] - 30.0).abs() < 1e-6 && (end[1] - 90.0).abs() < 1e-6);
+        }
+        other => panic!("unexpected curve: {other:?}"),
+    }
+
+    // 2. Circle cx=5,cy=5,r=4 with element scale(2) inside translate(20,10):
+    //    SVG center (20 + 10, 10 + 10) = (30, 20) => sheet (30, 80), r = 8.
+    let circle = content
+        .entities
+        .iter()
+        .find(|e| e.layer == "TRANSLATED" && matches!(e.curve, ImportedCurve2D::Circle { .. }))
+        .expect("scaled+translated circle");
+    match &circle.curve {
+        ImportedCurve2D::Circle { center, radius } => {
+            assert!((center[0] - 30.0).abs() < 1e-6 && (center[1] - 80.0).abs() < 1e-6);
+            assert!((radius - 8.0).abs() < 1e-6);
+        }
+        other => panic!("unexpected curve: {other:?}"),
+    }
+
+    // 3. Nested <g transform="translate(50, 20) rotate(90)"> inside translate(20, 10):
+    //    SVG (0,0)->(10,0) rotated 90deg => (0,0)->(0,10), translated +(70,30) => SVG (70,30)->(70,40)
+    //    => sheet (70,70)->(70,60).
+    let rot_line = content
+        .entities
+        .iter()
+        .find(|e| e.layer == "NESTED_ROT")
+        .expect("nested rotated line");
+    match &rot_line.curve {
+        ImportedCurve2D::Line { start, end } => {
+            assert!((start[0] - 70.0).abs() < 1e-6 && (start[1] - 70.0).abs() < 1e-6);
+            assert!((end[0] - 70.0).abs() < 1e-6 && (end[1] - 60.0).abs() < 1e-6);
+        }
+        other => panic!("unexpected curve: {other:?}"),
+    }
+
+    // 4. Text note under translate(20, 10): SVG (25, 15) => sheet (25, 85).
+    let note = content
+        .texts
+        .iter()
+        .find(|n| n.text == "MOVED_NOTE")
+        .expect("transformed text note");
+    assert!(
+        (note.position_mm[0] - 25.0).abs() < 1e-6 && (note.position_mm[1] - 85.0).abs() < 1e-6,
+        "unexpected text position: {:?}",
+        note.position_mm
+    );
+}

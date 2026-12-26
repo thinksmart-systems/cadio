@@ -2,20 +2,26 @@
 //! read-only `observe.pmi_validate`), 2D sheet PMI projection, and 2D DXF/SVG Drawing
 //! Import (`doc.import_drawing`).
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use cadio_kernel::hlr::ResolvedSheet;
+use cadio_kernel::hlr::{
+    ProjectedCurve2D, ResolvedAnnotation, ResolvedCallout, ResolvedCurve, ResolvedDatum,
+    ResolvedSheet, ResolvedView, TitleBlock,
+};
 use cadio_kernel::pmi::{
     PmiDatumEvaluation, PmiFrameEvaluation, PmiFrameStatus, PmiValidationReport, PmiViolation,
-    PmiViolationKind, ProjectedViewPmi, project_pmi_to_view, validate_pmi,
+    PmiViolationKind, ProjectedViewPmi, project_pmi_to_view, resolve_pmi_anchor, validate_pmi,
 };
 use cadio_model::commands::{
     AddDatumFeatureParams, AddFcfParams, ImportDrawingParams, ObservePmiValidateParams,
 };
+use cadio_model::drawing::{AnnotationGeometry, DrawingSheet, LinetypeSemantic};
 use cadio_model::{
-    Body, DatumFeature, DatumGeometryKind, DatumRefEntry, DrawingImportReport,
-    ImportedDrawingFormat, ImportedTitleBlock, PmiAnchor, PmiModel, PmiStandard,
-    SemanticFeatureControlFrame, SemanticGdtKind,
+    Body, DatumFeature, DatumGeometryKind, DatumRefEntry, DrawingImportReport, ImportedCurve2D,
+    ImportedDrawingContent, ImportedDrawingFormat, ImportedTitleBlock, PmiAnchor, PmiModel,
+    PmiStandard, SemanticFeatureControlFrame, SemanticGdtKind,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -202,6 +208,98 @@ impl Session {
         &self.document.pmi
     }
 
+    /// Subset of the active document's semantic MBD/PMI scoped to a single body `body_id`
+    /// (frames targeting `body_id`, plus datums anchored on `body_id` or referenced by those frames).
+    pub fn pmi_model_for_body(&self, body_id: &str) -> PmiModel {
+        let resolved = self.resolve_feature_alias(body_id);
+        let frames: Vec<SemanticFeatureControlFrame> = self
+            .document
+            .pmi
+            .frames
+            .iter()
+            .filter(|f| f.target.body_id == body_id || f.target.body_id == resolved)
+            .cloned()
+            .collect();
+        let datums: Vec<DatumFeature> = self
+            .document
+            .pmi
+            .datums
+            .iter()
+            .filter(|d| {
+                d.anchor.body_id == body_id
+                    || d.anchor.body_id == resolved
+                    || frames
+                        .iter()
+                        .any(|f| f.datum_frame.iter().any(|r| r.label == d.label))
+            })
+            .cloned()
+            .collect();
+        PmiModel { datums, frames }
+    }
+
+    /// Live active bodies with their feature/occurrence placements applied.
+    fn placed_pmi_bodies(&self) -> Vec<(String, Cow<'_, Body>)> {
+        self.computed_features()
+            .iter()
+            .filter(|f| !f.suppressed)
+            .filter_map(|f| {
+                let placed = super::links::placed_body(self, f, |feat| feat.placement)?;
+                Some((
+                    f.id.clone(),
+                    placed.placement.apply_body(placed.body.as_ref()),
+                ))
+            })
+            .collect()
+    }
+
+    fn allocate_datum_id(&self, explicit: Option<&str>, label: char) -> String {
+        if let Some(id) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+            return id.to_owned();
+        }
+        if let Some(expected) = self
+            .expected_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return expected.to_owned();
+        }
+        let base = format!("datum_{}", label.to_ascii_lowercase());
+        if !self.document.pmi.datums.iter().any(|d| d.id == base) {
+            return base;
+        }
+        let mut n = 2usize;
+        loop {
+            let candidate = format!("datum_{}_{n}", label.to_ascii_lowercase());
+            if !self.document.pmi.datums.iter().any(|d| d.id == candidate) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
+    fn allocate_fcf_id(&self, explicit: Option<&str>) -> String {
+        if let Some(id) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+            return id.to_owned();
+        }
+        if let Some(expected) = self
+            .expected_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return expected.to_owned();
+        }
+        let mut n = 1usize;
+        loop {
+            let candidate = format!("fcf_{n}");
+            if !self.document.pmi.frames.iter().any(|f| f.id == candidate) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
     /// Attach a semantic [`DatumFeature`] to a live B-Rep body in the session.
     pub fn add_datum_feature(
         &mut self,
@@ -212,13 +310,7 @@ impl Session {
         let label = params.label.trim().chars().next().ok_or_else(|| {
             "datum label must be a single uppercase ASCII letter A..=Z".to_owned()
         })?;
-        let id = params
-            .id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("datum_{label}"));
+        let id = self.allocate_datum_id(params.id.as_deref(), label);
 
         if self.document.pmi.datums.iter().any(|d| d.id == id) {
             return Err(format!("datum feature `{id}` already exists"));
@@ -239,7 +331,9 @@ impl Session {
             datum_kind: params.datum_kind,
         };
         datum.validate().map_err(|err| err.to_string())?;
+        self.verify_live_pmi_anchor(&datum.anchor)?;
 
+        self.expected_id = None;
         self.checkpoint();
         self.document.pmi.datums.push(datum.clone());
         self.revision += 1;
@@ -254,13 +348,7 @@ impl Session {
     ) -> Result<SemanticFeatureControlFrame, String> {
         params.validate()?;
         let body_id = self.resolve_pmi_body_id(&params.body_id)?;
-        let id = params
-            .id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("fcf_{}", self.document.pmi.frames.len() + 1));
+        let id = self.allocate_fcf_id(params.id.as_deref());
 
         if self.document.pmi.frames.iter().any(|f| f.id == id) {
             return Err(format!("feature control frame `{id}` already exists"));
@@ -293,12 +381,29 @@ impl Session {
             },
         };
         frame.validate().map_err(|err| err.to_string())?;
+        self.verify_live_pmi_anchor(&frame.target)?;
 
+        self.expected_id = None;
         self.checkpoint();
         self.document.pmi.frames.push(frame.clone());
         self.revision += 1;
         self.dirty = true;
         Ok(frame)
+    }
+
+    fn verify_live_pmi_anchor(&self, anchor: &PmiAnchor) -> Result<(), String> {
+        let placed = self.placed_pmi_bodies();
+        let body_map: BTreeMap<String, &Body> = placed
+            .iter()
+            .map(|(id, body)| (id.clone(), body.as_ref()))
+            .collect();
+        if resolve_pmi_anchor(anchor, &body_map).is_none() {
+            return Err(format!(
+                "unknown or unresolvable PMI anchor on body `{}`",
+                anchor.body_id
+            ));
+        }
+        Ok(())
     }
 
     /// Read-only semantic MBD/PMI validation against live B-Rep bodies.
@@ -314,13 +419,8 @@ impl Session {
             None => None,
         };
 
-        let owned_bodies: Vec<(String, std::sync::Arc<Body>)> = self
-            .computed_features()
-            .iter()
-            .filter(|f| !f.suppressed)
-            .filter_map(|f| f.body.as_ref().map(|b| (f.id.clone(), b.clone())))
-            .collect();
-        let body_refs: Vec<(&str, &Body)> = owned_bodies
+        let placed_bodies = self.placed_pmi_bodies();
+        let body_refs: Vec<(&str, &Body)> = placed_bodies
             .iter()
             .map(|(id, body)| (id.as_str(), body.as_ref()))
             .collect();
@@ -367,16 +467,14 @@ impl Session {
         let Some(sheet_spec) = self.document.drawing_sheets.get(sheet_name) else {
             return Vec::new();
         };
-        let owned_bodies: Vec<(String, std::sync::Arc<Body>)> = self
-            .computed_features()
-            .iter()
-            .filter(|f| !f.suppressed)
-            .filter_map(|f| f.body.as_ref().map(|b| (f.id.clone(), b.clone())))
-            .collect();
-        if owned_bodies.is_empty() {
+        if sheet_spec.imported.is_some() {
             return Vec::new();
         }
-        let body_refs: Vec<(&str, &Body)> = owned_bodies
+        let placed_bodies = self.placed_pmi_bodies();
+        if placed_bodies.is_empty() {
+            return Vec::new();
+        }
+        let body_refs: Vec<(&str, &Body)> = placed_bodies
             .iter()
             .map(|(id, body)| (id.as_str(), body.as_ref()))
             .collect();
@@ -514,5 +612,205 @@ fn pmi_scene_view_min(
         Some(min)
     } else {
         None
+    }
+}
+
+/// Resolve an imported 2D DXF/SVG [`DrawingSheet`] directly from its [`ImportedDrawingContent`]
+/// so `doc.export_drawing_sheet` reproduces the imported 2D curves, linetypes, callouts,
+/// annotations, and title-block metadata instead of projecting unrelated 3D geometry.
+pub(super) fn resolve_imported_drawing_sheet(
+    sheet: &DrawingSheet,
+    imported: &ImportedDrawingContent,
+    mut title_block: TitleBlock,
+) -> super::drawing::ResolvedSheetOutput {
+    if let Some(title) = imported.title_block.title.as_deref() {
+        title_block.title = title.to_owned();
+    }
+    if let Some(num) = imported.title_block.drawing_number.as_deref() {
+        title_block.part_number = num.to_owned();
+    }
+    if let Some(rev) = imported.title_block.revision.as_deref() {
+        title_block.revision = rev.to_owned();
+    }
+    if let Some(scale) = imported.title_block.scale.as_deref() {
+        title_block.scale_label = scale.to_owned();
+    }
+    if let Some(author) = imported.title_block.author.as_deref() {
+        title_block.author = author.to_owned();
+    }
+    if let Some(unit) = imported.title_block.unit.as_deref() {
+        title_block.unit_label = unit.to_owned();
+    }
+
+    let mut curves = Vec::new();
+    let mut min_xy = [f64::INFINITY; 2];
+    let mut max_xy = [f64::NEG_INFINITY; 2];
+    let mut grow = |p: [f64; 2]| {
+        if p[0].is_finite() && p[1].is_finite() {
+            min_xy[0] = min_xy[0].min(p[0]);
+            min_xy[1] = min_xy[1].min(p[1]);
+            max_xy[0] = max_xy[0].max(p[0]);
+            max_xy[1] = max_xy[1].max(p[1]);
+        }
+    };
+
+    for ent in &imported.entities {
+        let linetype = ent.linetype;
+        match &ent.curve {
+            ImportedCurve2D::Line { start, end } => {
+                grow(*start);
+                grow(*end);
+                curves.push(ResolvedCurve {
+                    curve: ProjectedCurve2D::Line {
+                        start: *start,
+                        end: *end,
+                    },
+                    linetype,
+                });
+            }
+            ImportedCurve2D::Circle { center, radius } => {
+                grow([center[0] - radius, center[1] - radius]);
+                grow([center[0] + radius, center[1] + radius]);
+                curves.push(ResolvedCurve {
+                    curve: ProjectedCurve2D::Circle {
+                        center: *center,
+                        radius: *radius,
+                    },
+                    linetype,
+                });
+            }
+            ImportedCurve2D::Arc {
+                center,
+                radius,
+                start_angle_rad,
+                end_angle_rad,
+                ccw,
+            } => {
+                grow([center[0] - radius, center[1] - radius]);
+                grow([center[0] + radius, center[1] + radius]);
+                curves.push(ResolvedCurve {
+                    curve: ProjectedCurve2D::Arc {
+                        center: *center,
+                        radius: *radius,
+                        start_angle: *start_angle_rad,
+                        end_angle: *end_angle_rad,
+                        ccw: *ccw,
+                    },
+                    linetype,
+                });
+            }
+            ImportedCurve2D::Polyline { points, closed } => {
+                for pt in points {
+                    grow(*pt);
+                }
+                for pair in points.windows(2) {
+                    if (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]) > 1e-9 {
+                        curves.push(ResolvedCurve {
+                            curve: ProjectedCurve2D::Line {
+                                start: pair[0],
+                                end: pair[1],
+                            },
+                            linetype,
+                        });
+                    }
+                }
+                if *closed
+                    && points.len() >= 3
+                    && let (Some(&first), Some(&last)) = (points.first(), points.last())
+                    && (first[0] - last[0]).hypot(first[1] - last[1]) > 1e-9
+                {
+                    curves.push(ResolvedCurve {
+                        curve: ProjectedCurve2D::Line {
+                            start: last,
+                            end: first,
+                        },
+                        linetype,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut callouts = Vec::new();
+    for c in &imported.callouts {
+        if c.vertices_mm.len() >= 2 {
+            let mut boundary = Vec::new();
+            for pair in c.vertices_mm.windows(2) {
+                grow(pair[0]);
+                grow(pair[1]);
+                boundary.push(ProjectedCurve2D::Line {
+                    start: pair[0],
+                    end: pair[1],
+                });
+            }
+            let attach = c.vertices_mm[0];
+            let label_anchor = c.vertices_mm[c.vertices_mm.len() - 1];
+            callouts.push(ResolvedCallout {
+                boundary,
+                attach,
+                label_anchor,
+                label: c.text.clone().unwrap_or_default(),
+            });
+        }
+    }
+
+    let mut annotations = Vec::new();
+    for ann in sheet.annotations.values().flatten() {
+        let datums = ann
+            .datums
+            .iter()
+            .map(|d| ResolvedDatum {
+                label: d.label,
+                anchor_mm: d.anchor_mm,
+                tag_mm: [d.anchor_mm[0], d.anchor_mm[1] + 6.0],
+            })
+            .collect();
+        let linetype = match &ann.geometry {
+            AnnotationGeometry::BomBalloon { .. } => LinetypeSemantic::Callout,
+            _ => LinetypeSemantic::Dimension,
+        };
+        annotations.push(ResolvedAnnotation {
+            geometry: ann.geometry.clone(),
+            tolerance: ann.tolerance,
+            datums,
+            linetype,
+        });
+    }
+
+    let size_mm = sheet.size.dimensions_mm();
+    let bounds_mm = if min_xy.iter().chain(max_xy.iter()).all(|v| v.is_finite()) {
+        (min_xy, max_xy)
+    } else {
+        ([0.0, 0.0], size_mm)
+    };
+
+    let curve_count = curves.len();
+    let annotation_count = annotations.len();
+    let callout_count = callouts.len();
+    let view_name = sheet
+        .views
+        .keys()
+        .next()
+        .cloned()
+        .unwrap_or_else(|| "imported".to_owned());
+
+    let resolved = ResolvedSheet {
+        size_mm,
+        title_block,
+        views: vec![ResolvedView {
+            name: view_name.clone(),
+            label: view_name.to_uppercase(),
+            bounds_mm,
+            curves,
+            callouts,
+            annotations,
+        }],
+    };
+    super::drawing::ResolvedSheetOutput {
+        sheet: resolved,
+        views: vec![view_name],
+        curves: curve_count,
+        annotations: annotation_count,
+        callouts: callout_count,
     }
 }

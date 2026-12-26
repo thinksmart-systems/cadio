@@ -7,6 +7,7 @@
 
 pub mod dxf_sheet;
 pub mod svg_sheet;
+mod svg_transform;
 
 use std::path::Path;
 

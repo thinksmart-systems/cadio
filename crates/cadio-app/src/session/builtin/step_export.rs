@@ -29,7 +29,7 @@ pub(super) fn run(
     let path = resolve_export_path(ctx, params.path, "step")?;
     let write_part = |id: &str| {
         let (id, body) = export_body(ctx, Some(id))?;
-        let pmi = ctx.session.pmi_model();
+        let pmi = ctx.session.pmi_model_for_body(&id);
         if pmi.is_empty() {
             cadio_exchange::write_step(Path::new(&path), &body, ctx.session.unit())
                 .map_err(|e| CommandError::Refused(e.to_string()))?;
@@ -39,7 +39,7 @@ pub(super) fn run(
                 &body,
                 ctx.session.unit(),
                 cadio_model::Unit::Millimetre,
-                pmi,
+                &pmi,
             )
             .map_err(|e| CommandError::Refused(e.to_string()))?;
         }

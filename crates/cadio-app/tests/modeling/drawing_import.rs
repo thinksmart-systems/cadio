@@ -304,3 +304,109 @@ fn import_drawing_honors_agent_path_scoping_policy() {
         allowed_resp.error
     );
 }
+
+#[test]
+fn imported_dxf_and_svg_sheets_export_their_own_2d_geometry_not_3d_scene() {
+    let tmp = TempDirGuard::new("wave4c_imported_sheet_export");
+    let dxf_in = tmp.path("in_r12.dxf");
+    let svg_in = tmp.path("in_11.svg");
+    std::fs::write(&dxf_in, SAMPLE_DXF_SHEET).unwrap();
+    std::fs::write(&svg_in, SAMPLE_SVG_SHEET).unwrap();
+
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // Import into an EMPTY document (zero 3D bodies!) and verify export succeeds across SVG/DXF/PDF.
+    registry
+        .call(
+            "doc.import_drawing",
+            json!({
+                "path": dxf_in.display().to_string(),
+                "sheet_name": "legacy_dxf"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("import DXF into empty doc");
+    registry
+        .call(
+            "doc.import_drawing",
+            json!({
+                "path": svg_in.display().to_string(),
+                "sheet_name": "legacy_svg"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("import SVG into empty doc");
+
+    let svg_empty_out = tmp.path("legacy_dxf_empty.svg");
+    let dxf_empty_out = tmp.path("legacy_dxf_empty.dxf");
+    let pdf_empty_out = tmp.path("legacy_dxf_empty.pdf");
+    for path in [&svg_empty_out, &dxf_empty_out, &pdf_empty_out] {
+        registry
+            .call(
+                "doc.export_drawing_sheet",
+                json!({ "sheet": "legacy_dxf", "path": path.display().to_string() }),
+                &mut session,
+                &ui,
+            )
+            .expect("export imported DXF sheet without any 3D bodies");
+    }
+
+    let svg_before = std::fs::read_to_string(&svg_empty_out).unwrap();
+    assert!(svg_before.contains("PN-W4C-2D"));
+    assert!(
+        svg_before.contains("<circle") || svg_before.contains("<line"),
+        "exported SVG must contain imported 2D primitives"
+    );
+    assert!(
+        svg_before.contains("stroke-dasharray"),
+        "exported SVG must preserve imported HIDDEN dashed linetype"
+    );
+    let dxf_before = std::fs::read_to_string(&dxf_empty_out).unwrap();
+    assert!(dxf_before.is_ascii());
+    assert!(dxf_before.contains("CIRCLE"));
+    let pdf_before = std::fs::read(&pdf_empty_out).unwrap();
+    assert!(pdf_before.starts_with(b"%PDF-1.4\n"));
+
+    // Now add an unrelated 180x150x80 mm 3D box to the session and re-export the imported sheets:
+    // exported bytes must remain identical with zero 3D scene leakage.
+    registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 180.0, "height": 150.0, "below": 40.0, "above": 40.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create unrelated 3D box");
+
+    let svg_after_path = tmp.path("legacy_dxf_with_3d.svg");
+    registry
+        .call(
+            "doc.export_drawing_sheet",
+            json!({ "sheet": "legacy_dxf", "path": svg_after_path.display().to_string() }),
+            &mut session,
+            &ui,
+        )
+        .expect("re-export imported DXF sheet with 3D box present");
+    let svg_after = std::fs::read_to_string(&svg_after_path).unwrap();
+    assert_eq!(
+        svg_before, svg_after,
+        "exporting an imported 2D sheet must not leak unrelated 3D scene geometry"
+    );
+
+    let svg_sheet_out = tmp.path("legacy_svg_out.svg");
+    registry
+        .call(
+            "doc.export_drawing_sheet",
+            json!({ "sheet": "legacy_svg", "path": svg_sheet_out.display().to_string() }),
+            &mut session,
+            &ui,
+        )
+        .expect("export imported SVG sheet");
+    let svg_sheet_text = std::fs::read_to_string(&svg_sheet_out).unwrap();
+    assert!(svg_sheet_text.contains("SVG-400"));
+    assert!(svg_sheet_text.contains("Imported SVG Bracket"));
+}

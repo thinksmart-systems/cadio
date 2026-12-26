@@ -508,6 +508,13 @@ impl Session {
             CommandError::Refused(format!("this document states no drawing sheet `{name}`"))
         })?;
         let title_block = self.title_block();
+        if let Some(imported) = sheet.imported.as_ref() {
+            return Ok(super::pmi_import::resolve_imported_drawing_sheet(
+                sheet,
+                imported,
+                title_block,
+            ));
+        }
         let scene = self.drawing_scene();
         let refs: Vec<(&str, &Body)> = scene
             .iter()

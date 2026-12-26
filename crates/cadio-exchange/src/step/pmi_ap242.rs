@@ -15,8 +15,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use cadio_model::{
-    Body, DatumFeature, DatumGeometryKind, DatumRefEntry, MaterialCondition, PmiAnchor, PmiModel,
-    PmiStandard, SemanticFeatureControlFrame, SemanticGdtKind, SurfaceDef, Unit,
+    Axis, Body, DatumFeature, DatumGeometryKind, DatumRefEntry, FaceSelector, MaterialCondition,
+    PmiAnchor, PmiModel, PmiStandard, SemanticFeatureControlFrame, SemanticGdtKind, SurfaceDef,
+    SurfaceKindFilter, Unit,
 };
 
 use super::pmi::{emit_unit_entities, named_item};
@@ -194,6 +195,240 @@ fn step_escape(raw: &str) -> String {
     raw.replace('\'', "''")
 }
 
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    let bytes = hex.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.as_chunks::<2>().0 {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn encode_axis_byte(axis: Axis) -> u8 {
+    match axis {
+        Axis::X => 0,
+        Axis::Y => 1,
+        Axis::Z => 2,
+    }
+}
+
+fn decode_axis_byte(b: u8) -> Option<Axis> {
+    match b {
+        0 => Some(Axis::X),
+        1 => Some(Axis::Y),
+        2 => Some(Axis::Z),
+        _ => None,
+    }
+}
+
+fn encode_surface_kind_byte(surface: SurfaceKindFilter) -> u8 {
+    match surface {
+        SurfaceKindFilter::Plane => 0,
+        SurfaceKindFilter::Cylinder => 1,
+        SurfaceKindFilter::Cone => 2,
+        SurfaceKindFilter::Sphere => 3,
+        SurfaceKindFilter::Torus => 4,
+        SurfaceKindFilter::Nurbs => 5,
+    }
+}
+
+fn decode_surface_kind_byte(b: u8) -> Option<SurfaceKindFilter> {
+    match b {
+        0 => Some(SurfaceKindFilter::Plane),
+        1 => Some(SurfaceKindFilter::Cylinder),
+        2 => Some(SurfaceKindFilter::Cone),
+        3 => Some(SurfaceKindFilter::Sphere),
+        4 => Some(SurfaceKindFilter::Torus),
+        5 => Some(SurfaceKindFilter::Nurbs),
+        _ => None,
+    }
+}
+
+fn encode_face_selector_bytes(sel: &FaceSelector, out: &mut Vec<u8>) {
+    match sel {
+        FaceSelector::All => out.push(0),
+        FaceSelector::Top => out.push(1),
+        FaceSelector::Bottom => out.push(2),
+        FaceSelector::Front => out.push(3),
+        FaceSelector::Back => out.push(4),
+        FaceSelector::Left => out.push(5),
+        FaceSelector::Right => out.push(6),
+        FaceSelector::Sides => out.push(7),
+        FaceSelector::MaxAxis { axis } => {
+            out.push(8);
+            out.push(encode_axis_byte(*axis));
+        }
+        FaceSelector::MinAxis { axis } => {
+            out.push(9);
+            out.push(encode_axis_byte(*axis));
+        }
+        FaceSelector::CoordGt { axis, value } => {
+            out.push(10);
+            out.push(encode_axis_byte(*axis));
+            out.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        FaceSelector::CoordLt { axis, value } => {
+            out.push(11);
+            out.push(encode_axis_byte(*axis));
+            out.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        FaceSelector::SurfaceKind { surface } => {
+            out.push(12);
+            out.push(encode_surface_kind_byte(*surface));
+        }
+        FaceSelector::Bore => out.push(13),
+        FaceSelector::Boss => out.push(14),
+        FaceSelector::CreatedBy { feature } => {
+            out.push(15);
+            let bytes = feature.as_bytes();
+            let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&bytes[..len as usize]);
+        }
+        FaceSelector::And { selectors } => {
+            out.push(16);
+            let len = u32::try_from(selectors.len()).unwrap_or(u32::MAX);
+            out.extend_from_slice(&len.to_le_bytes());
+            for child in selectors.iter().take(len as usize) {
+                encode_face_selector_bytes(child, out);
+            }
+        }
+        FaceSelector::Or { selectors } => {
+            out.push(17);
+            let len = u32::try_from(selectors.len()).unwrap_or(u32::MAX);
+            out.extend_from_slice(&len.to_le_bytes());
+            for child in selectors.iter().take(len as usize) {
+                encode_face_selector_bytes(child, out);
+            }
+        }
+        FaceSelector::Not { selector } => {
+            out.push(18);
+            encode_face_selector_bytes(selector, out);
+        }
+    }
+}
+
+fn decode_face_selector_bytes(bytes: &[u8], pos: &mut usize, depth: usize) -> Option<FaceSelector> {
+    if depth > 32 {
+        return None;
+    }
+    let tag = *bytes.get(*pos)?;
+    *pos += 1;
+    let take_u32 = |p: &mut usize| -> Option<u32> {
+        let slice = bytes.get(*p..*p + 4)?;
+        *p += 4;
+        Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    };
+    let take_f64 = |p: &mut usize| -> Option<f64> {
+        let slice = bytes.get(*p..*p + 8)?;
+        *p += 8;
+        let bits = u64::from_le_bytes([
+            slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+        ]);
+        let val = f64::from_bits(bits);
+        val.is_finite().then_some(val)
+    };
+    match tag {
+        0 => Some(FaceSelector::All),
+        1 => Some(FaceSelector::Top),
+        2 => Some(FaceSelector::Bottom),
+        3 => Some(FaceSelector::Front),
+        4 => Some(FaceSelector::Back),
+        5 => Some(FaceSelector::Left),
+        6 => Some(FaceSelector::Right),
+        7 => Some(FaceSelector::Sides),
+        8 => {
+            let axis = decode_axis_byte(*bytes.get(*pos)?)?;
+            *pos += 1;
+            Some(FaceSelector::MaxAxis { axis })
+        }
+        9 => {
+            let axis = decode_axis_byte(*bytes.get(*pos)?)?;
+            *pos += 1;
+            Some(FaceSelector::MinAxis { axis })
+        }
+        10 => {
+            let axis = decode_axis_byte(*bytes.get(*pos)?)?;
+            *pos += 1;
+            let value = take_f64(pos)?;
+            Some(FaceSelector::CoordGt { axis, value })
+        }
+        11 => {
+            let axis = decode_axis_byte(*bytes.get(*pos)?)?;
+            *pos += 1;
+            let value = take_f64(pos)?;
+            Some(FaceSelector::CoordLt { axis, value })
+        }
+        12 => {
+            let surface = decode_surface_kind_byte(*bytes.get(*pos)?)?;
+            *pos += 1;
+            Some(FaceSelector::SurfaceKind { surface })
+        }
+        13 => Some(FaceSelector::Bore),
+        14 => Some(FaceSelector::Boss),
+        15 => {
+            let len = usize::try_from(take_u32(pos)?).ok()?;
+            let slice = bytes.get(*pos..*pos + len)?;
+            *pos += len;
+            let feature = std::str::from_utf8(slice).ok()?.to_owned();
+            Some(FaceSelector::CreatedBy { feature })
+        }
+        16 => {
+            let count = usize::try_from(take_u32(pos)?).ok()?;
+            if count > 256 {
+                return None;
+            }
+            let mut selectors = Vec::with_capacity(count);
+            for _ in 0..count {
+                selectors.push(decode_face_selector_bytes(bytes, pos, depth + 1)?);
+            }
+            Some(FaceSelector::And { selectors })
+        }
+        17 => {
+            let count = usize::try_from(take_u32(pos)?).ok()?;
+            if count > 256 {
+                return None;
+            }
+            let mut selectors = Vec::with_capacity(count);
+            for _ in 0..count {
+                selectors.push(decode_face_selector_bytes(bytes, pos, depth + 1)?);
+            }
+            Some(FaceSelector::Or { selectors })
+        }
+        18 => {
+            let inner = decode_face_selector_bytes(bytes, pos, depth + 1)?;
+            Some(FaceSelector::Not {
+                selector: Box::new(inner),
+            })
+        }
+        _ => None,
+    }
+}
+
 fn encode_anchor_tag(anchor: &PmiAnchor) -> String {
     let mut parts = vec![format!("body={}", step_escape(&anchor.body_id))];
     if let Some(fid) = anchor.face_id {
@@ -201,6 +436,11 @@ fn encode_anchor_tag(anchor: &PmiAnchor) -> String {
     }
     if let Some(aid) = anchor.anchor_id.as_deref() {
         parts.push(format!("anchor={}", step_escape(aid)));
+    }
+    if let Some(sel) = anchor.selector.as_ref() {
+        let mut raw = Vec::new();
+        encode_face_selector_bytes(sel, &mut raw);
+        parts.push(format!("selhex={}", encode_hex(&raw)));
     }
     parts.join(";")
 }
@@ -213,6 +453,7 @@ fn decode_anchor_tag(tag: &str, fallback_body: &str) -> PmiAnchor {
     };
     let mut face_id = None;
     let mut anchor_id = None;
+    let mut selector: Option<FaceSelector> = None;
     let mut matched_kv = false;
 
     for piece in tag.split(';') {
@@ -232,6 +473,17 @@ fn decode_anchor_tag(tag: &str, fallback_body: &str) -> PmiAnchor {
                     anchor_id = Some(v.trim().to_owned());
                     matched_kv = true;
                 }
+                "selhex" if !v.trim().is_empty() => {
+                    if let Some(raw) = decode_hex(v.trim()) {
+                        let mut pos = 0usize;
+                        if let Some(parsed) = decode_face_selector_bytes(&raw, &mut pos, 0)
+                            && pos == raw.len()
+                        {
+                            selector = Some(parsed);
+                            matched_kv = true;
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -250,7 +502,7 @@ fn decode_anchor_tag(tag: &str, fallback_body: &str) -> PmiAnchor {
         }
     }
 
-    if face_id.is_none() && anchor_id.is_none() {
+    if face_id.is_none() && anchor_id.is_none() && selector.is_none() {
         anchor_id = Some("face:0".to_owned());
     }
 
@@ -258,7 +510,7 @@ fn decode_anchor_tag(tag: &str, fallback_body: &str) -> PmiAnchor {
         body_id,
         face_id,
         anchor_id,
-        selector: None,
+        selector,
     }
 }
 

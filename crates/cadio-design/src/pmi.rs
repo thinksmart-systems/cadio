@@ -182,7 +182,7 @@ impl Datum {
         };
         let (body_id, face_id, anchor_id, selector) = target.into_resolved_parts(resolve_body);
         let params = AddDatumFeatureParams {
-            id: None,
+            id: Some(feature_id.to_owned()),
             label: self.label.to_string(),
             body_id,
             face_id,
@@ -475,7 +475,7 @@ impl Fcf {
         let (body_id, face_id, anchor_id, selector) = target.into_resolved_parts(resolve_body);
 
         let params = AddFcfParams {
-            id: None,
+            id: Some(feature_id.to_owned()),
             standard: self.standard,
             characteristic: self.characteristic,
             diameter_zone: self.diameter_zone,
@@ -527,7 +527,8 @@ impl Part {
     /// Attach a semantic [`Datum`] feature to this part, validating upfront before lowering.
     #[track_caller]
     pub fn try_datum_feature(self, id: &str, datum: Datum) -> Result<Self, PmiDesignError> {
-        let params = datum.to_params(id, |body| qualify_body_ref(self.name(), body))?;
+        let mut params = datum.to_params(id, |body| qualify_body_ref(self.name(), body))?;
+        params.id = Some(qualify_body_ref(self.name(), id));
         let val = serde_json::to_value(&params)
             .map_err(|err| PmiDesignError::new(id, "params", err.to_string()))?;
         self.push_sketch3d_record(id, ADD_DATUM_FEATURE, val, None)
@@ -544,7 +545,8 @@ impl Part {
     /// Attach a semantic [`Fcf`] (Feature Control Frame) to this part, validating upfront before lowering.
     #[track_caller]
     pub fn try_feature_control_frame(self, id: &str, fcf: Fcf) -> Result<Self, PmiDesignError> {
-        let params = fcf.to_params(id, |body| qualify_body_ref(self.name(), body))?;
+        let mut params = fcf.to_params(id, |body| qualify_body_ref(self.name(), body))?;
+        params.id = Some(qualify_body_ref(self.name(), id));
         let val = serde_json::to_value(&params)
             .map_err(|err| PmiDesignError::new(id, "params", err.to_string()))?;
         self.push_sketch3d_record(id, ADD_FCF, val, None)

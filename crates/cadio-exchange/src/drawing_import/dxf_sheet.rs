@@ -876,25 +876,24 @@ fn sample_ellipse(
 ) -> Vec<[f64; 2]> {
     let a = major_axis[0].hypot(major_axis[1]).max(1e-6);
     let b = a * ratio.max(1e-6);
-    let ux = major_axis[0] / a;
-    let uy = major_axis[1] / a;
-    let vx = -uy;
-    let vy = ux;
-    let max_r = a.max(b);
-    let step_angle = (2.0 * (1.0 - (chord_tol / max_r).clamp(1e-6, 0.5)).acos()).max(0.05);
-    let span = if (t1 - t0).abs() < 1e-9 { TAU } else { t1 - t0 };
-    let steps = ((span.abs() / step_angle).ceil() as usize).clamp(16, 256);
-    (0..=steps)
-        .map(|i| {
-            let t = t0 + span * (i as f64 / steps as f64);
-            let ct = t.cos();
-            let st = t.sin();
-            [
-                center[0] + a * ct * ux + b * st * vx,
-                center[1] + a * ct * uy + b * st * vy,
-            ]
-        })
-        .collect()
+    let rot_rad = major_axis[1].atan2(major_axis[0]);
+    let span = if (t1 - t0).abs() < 1e-9 {
+        TAU
+    } else if t1 < t0 {
+        t1 - t0 + TAU
+    } else {
+        t1 - t0
+    };
+    let flat = cadio_kernel::sample_ellipse_arc_2d(
+        cadio_model::Point2::new(center[0], center[1]),
+        a,
+        b,
+        rot_rad,
+        t0,
+        span,
+        chord_tol,
+    );
+    flat.points.into_iter().map(|p| [p.x, p.y]).collect()
 }
 
 fn sample_dxf_spline(

@@ -14,11 +14,11 @@ use cadio_kernel::boolean::{Hole, cut_through_hole};
 use cadio_kernel::capability::Limit;
 use cadio_kernel::extrude::extrude;
 use cadio_kernel::hlr::{ProjectionView, ResolvedSheet, ResolvedView, TitleBlock, project_body};
-use cadio_kernel::pmi::project_pmi_to_view;
+use cadio_kernel::pmi::{project_pmi_to_view, validate_pmi};
 use cadio_model::{
-    Body, DatumFeature, DatumGeometryKind, DatumRefEntry, MaterialCondition, PmiAnchor, PmiModel,
-    PmiStandard, Profile, SemanticFeatureControlFrame, SemanticGdtKind, Sense, SurfaceDef,
-    Tolerance, Unit, Vector3,
+    Axis, Body, DatumFeature, DatumGeometryKind, DatumRefEntry, FaceSelector, MaterialCondition,
+    PmiAnchor, PmiModel, PmiStandard, Profile, SemanticFeatureControlFrame, SemanticGdtKind, Sense,
+    SurfaceDef, SurfaceKindFilter, Tolerance, Unit, Vector3,
 };
 
 fn build_holed_plate() -> Body {
@@ -379,4 +379,111 @@ fn resolved_sheet_pmi_renders_deterministically_in_svg_pdf_and_dxf() {
     assert!(dxf_1.contains("0.12"));
     assert!(dxf_1.contains("(M)"));
     assert!(dxf_1.contains("(L)"));
+}
+
+#[test]
+fn step_ap242_semantic_pmi_preserves_selector_based_anchors_without_fabricating_face_ids() {
+    let body = build_holed_plate();
+    let compound_top = FaceSelector::And {
+        selectors: vec![
+            FaceSelector::Top,
+            FaceSelector::CoordGt {
+                axis: Axis::Z,
+                value: 0.0,
+            },
+            FaceSelector::Not {
+                selector: Box::new(FaceSelector::SurfaceKind {
+                    surface: SurfaceKindFilter::Cylinder,
+                }),
+            },
+        ],
+    };
+
+    let pmi = PmiModel {
+        datums: vec![
+            DatumFeature {
+                id: "datum_a".to_owned(),
+                label: 'A',
+                anchor: PmiAnchor::selector("plate", FaceSelector::Bottom),
+                datum_kind: DatumGeometryKind::Plane,
+            },
+            DatumFeature {
+                id: "datum_b".to_owned(),
+                label: 'B',
+                anchor: PmiAnchor::selector(
+                    "plate",
+                    FaceSelector::SurfaceKind {
+                        surface: SurfaceKindFilter::Cylinder,
+                    },
+                ),
+                datum_kind: DatumGeometryKind::Axis,
+            },
+        ],
+        frames: vec![
+            SemanticFeatureControlFrame {
+                id: "fcf_top_para".to_owned(),
+                standard: PmiStandard::Iso1101,
+                characteristic: SemanticGdtKind::Parallelism,
+                diameter_zone: false,
+                tolerance_mm: 0.05,
+                material_condition: MaterialCondition::Rfs,
+                datum_frame: vec![DatumRefEntry::new('A')],
+                target: PmiAnchor::selector("plate", compound_top.clone()),
+            },
+            SemanticFeatureControlFrame {
+                id: "fcf_bore_pos".to_owned(),
+                standard: PmiStandard::AsmeY14_5,
+                characteristic: SemanticGdtKind::Position,
+                diameter_zone: true,
+                tolerance_mm: 0.10,
+                material_condition: MaterialCondition::Mmc,
+                datum_frame: vec![
+                    DatumRefEntry::new('A'),
+                    DatumRefEntry::with_modifier('B', MaterialCondition::Mmc),
+                ],
+                target: PmiAnchor::selector(
+                    "plate",
+                    FaceSelector::SurfaceKind {
+                        surface: SurfaceKindFilter::Cylinder,
+                    },
+                ),
+            },
+        ],
+    };
+
+    let step = step_text_with_semantic_pmi(&body, Unit::Millimetre, Unit::Millimetre, &pmi)
+        .expect("AP242 export with selector anchors");
+    let (body_back, _report, pmi_back) =
+        parse_step_with_semantic_pmi(&step).expect("AP242 re-import with selector anchors");
+
+    assert_eq!(pmi_back.datums.len(), pmi.datums.len());
+    for (orig, back) in pmi.datums.iter().zip(&pmi_back.datums) {
+        assert_eq!(back.anchor.body_id, orig.anchor.body_id);
+        assert_eq!(back.anchor.face_id, None);
+        assert_eq!(
+            back.anchor.anchor_id, None,
+            "selector-based datum anchor must not fabricate a fallback anchor_id"
+        );
+        assert_eq!(back.anchor.selector, orig.anchor.selector);
+    }
+
+    assert_eq!(pmi_back.frames.len(), pmi.frames.len());
+    for (orig, back) in pmi.frames.iter().zip(&pmi_back.frames) {
+        assert_eq!(back.target.body_id, orig.target.body_id);
+        assert_eq!(back.target.face_id, None);
+        assert_eq!(
+            back.target.anchor_id, None,
+            "selector-based frame anchor must not fabricate a fallback anchor_id"
+        );
+        assert_eq!(back.target.selector, orig.target.selector);
+    }
+    assert_eq!(pmi_back.frames[0].target.selector, Some(compound_top));
+
+    // Re-imported selector-based anchors must resolve & validate cleanly against the round-tripped B-Rep.
+    let validation = validate_pmi(&[("plate", &body_back)], &pmi_back.datums, &pmi_back.frames);
+    assert!(
+        validation.valid,
+        "round-tripped selector PMI must validate cleanly: {:?}",
+        validation.violations
+    );
 }

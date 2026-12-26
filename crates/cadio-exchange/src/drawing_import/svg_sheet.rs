@@ -10,7 +10,10 @@
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
-use cadio_kernel::{flatten_cubic_bezier_2d, flatten_quadratic_bezier_2d};
+use cadio_kernel::{
+    flatten_cubic_bezier_2d, flatten_quadratic_bezier_2d, sample_ellipse_arc_2d,
+    svg_arc_to_center_param,
+};
 use cadio_model::drawing::{
     AnnotationGeometry, DrawingAnnotation, DrawingSheet, DrawingViewSpec, LinetypeSemantic,
     Placement, StandardView,
@@ -21,6 +24,7 @@ use cadio_model::{
     ImportedTextNote, Point2, Unit,
 };
 
+use super::svg_transform::{Affine2D, parse_svg_transform};
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
 
 const MM_PER_INCH: f64 = 25.4;
@@ -48,6 +52,7 @@ struct GroupContext {
     semantic: LinetypeSemantic,
     in_title_block: bool,
     in_metadata: bool,
+    transform: Affine2D,
 }
 
 /// Parse an SVG 1.1 engineering drawing string into a neutral Cadio [`DrawingSheet`] and
@@ -74,6 +79,7 @@ pub fn import_svg_drawing_str(
         semantic: LinetypeSemantic::VisibleThick,
         in_title_block: false,
         in_metadata: false,
+        transform: Affine2D::identity(),
     }];
     let mut skip_unmapped_depth = 0usize;
 
@@ -129,7 +135,12 @@ pub fn import_svg_drawing_str(
                     semantic: LinetypeSemantic::VisibleThick,
                     in_title_block: false,
                     in_metadata: false,
+                    transform: Affine2D::identity(),
                 });
+                let elem_xform = match attrs.get("transform") {
+                    Some(raw) => cur_ctx.transform.then(parse_svg_transform(raw, line)?),
+                    None => cur_ctx.transform,
+                };
 
                 match local {
                     "svg" => {
@@ -198,6 +209,7 @@ pub fn import_svg_drawing_str(
                                 semantic,
                                 in_title_block: in_tb,
                                 in_metadata: cur_ctx.in_metadata,
+                                transform: elem_xform,
                             });
                         }
                     }
@@ -236,8 +248,18 @@ pub fn import_svg_drawing_str(
                         let y1 = parse_coord(attrs.get("y1"), user_to_mm, 0.0, line)?;
                         let x2 = parse_coord(attrs.get("x2"), user_to_mm, 0.0, line)?;
                         let y2 = parse_coord(attrs.get("y2"), user_to_mm, 0.0, line)?;
-                        let start = svg_to_sheet([x1, y1], view_box, user_to_mm, height_mm);
-                        let end = svg_to_sheet([x2, y2], view_box, user_to_mm, height_mm);
+                        let start = svg_to_sheet(
+                            elem_xform.apply([x1, y1]),
+                            view_box,
+                            user_to_mm,
+                            height_mm,
+                        );
+                        let end = svg_to_sheet(
+                            elem_xform.apply([x2, y2]),
+                            view_box,
+                            user_to_mm,
+                            height_mm,
+                        );
                         let sem = entity_semantic(&cur_ctx, &attrs);
                         ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
                         content.entities.push(ImportedDrawingEntity {
@@ -254,10 +276,13 @@ pub fn import_svg_drawing_str(
                         let h = parse_coord(attrs.get("height"), user_to_mm, 0.0, line)?;
                         let sem = entity_semantic(&cur_ctx, &attrs);
                         ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
-                        let p0 = svg_to_sheet([x, y], view_box, user_to_mm, height_mm);
-                        let p1 = svg_to_sheet([x + w, y], view_box, user_to_mm, height_mm);
-                        let p2 = svg_to_sheet([x + w, y + h], view_box, user_to_mm, height_mm);
-                        let p3 = svg_to_sheet([x, y + h], view_box, user_to_mm, height_mm);
+                        let map_pt = |pt: [f64; 2]| {
+                            svg_to_sheet(elem_xform.apply(pt), view_box, user_to_mm, height_mm)
+                        };
+                        let p0 = map_pt([x, y]);
+                        let p1 = map_pt([x + w, y]);
+                        let p2 = map_pt([x + w, y + h]);
+                        let p3 = map_pt([x, y + h]);
                         content.entities.push(ImportedDrawingEntity {
                             layer: cur_ctx.layer.clone(),
                             linetype: sem,
@@ -278,33 +303,100 @@ pub fn import_svg_drawing_str(
                                 what: format!("<circle> radius must be positive, got {r}"),
                             });
                         }
-                        let center = svg_to_sheet([cx, cy], view_box, user_to_mm, height_mm);
                         let sem = entity_semantic(&cur_ctx, &attrs);
                         ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
-                        content.entities.push(ImportedDrawingEntity {
-                            layer: cur_ctx.layer.clone(),
-                            linetype: sem,
-                            curve: ImportedCurve2D::Circle {
-                                center,
-                                radius: r * user_to_mm,
-                            },
-                        });
-                        report.record_preserved("circle");
+                        if let Some(uni) = elem_xform.uniform_scale() {
+                            let center = svg_to_sheet(
+                                elem_xform.apply([cx, cy]),
+                                view_box,
+                                user_to_mm,
+                                height_mm,
+                            );
+                            content.entities.push(ImportedDrawingEntity {
+                                layer: cur_ctx.layer.clone(),
+                                linetype: sem,
+                                curve: ImportedCurve2D::Circle {
+                                    center,
+                                    radius: r * uni * user_to_mm,
+                                },
+                            });
+                            report.record_preserved("circle");
+                        } else {
+                            let tol_user = (chord_tol
+                                / (elem_xform.max_linear_scale() * user_to_mm))
+                                .max(1e-9);
+                            let flat = sample_ellipse_arc_2d(
+                                Point2::new(cx, cy),
+                                r,
+                                r,
+                                0.0,
+                                0.0,
+                                TAU,
+                                tol_user,
+                            );
+                            let mut pts: Vec<[f64; 2]> = flat
+                                .points
+                                .into_iter()
+                                .map(|p| {
+                                    svg_to_sheet(
+                                        elem_xform.apply([p.x, p.y]),
+                                        view_box,
+                                        user_to_mm,
+                                        height_mm,
+                                    )
+                                })
+                                .collect();
+                            if pts.len() > 2 {
+                                pts.pop();
+                            }
+                            content.entities.push(ImportedDrawingEntity {
+                                layer: cur_ctx.layer.clone(),
+                                linetype: sem,
+                                curve: ImportedCurve2D::Polyline {
+                                    points: pts,
+                                    closed: true,
+                                },
+                            });
+                            report.record_approximated("circle", chord_tol);
+                        }
                     }
                     "ellipse" => {
                         let cx = parse_coord(attrs.get("cx"), user_to_mm, 0.0, line)?;
                         let cy = parse_coord(attrs.get("cy"), user_to_mm, 0.0, line)?;
-                        let rx = parse_coord(attrs.get("rx"), user_to_mm, 0.0, line)? * user_to_mm;
-                        let ry = parse_coord(attrs.get("ry"), user_to_mm, 0.0, line)? * user_to_mm;
-                        let center = svg_to_sheet([cx, cy], view_box, user_to_mm, height_mm);
-                        let steps = (((rx.max(ry) * TAU) / chord_tol.max(0.01)).ceil() as usize)
-                            .clamp(24, 256);
-                        let pts: Vec<[f64; 2]> = (0..steps)
-                            .map(|i| {
-                                let a = TAU * (i as f64 / steps as f64);
-                                [center[0] + rx * a.cos(), center[1] + ry * a.sin()]
+                        let rx = parse_coord(attrs.get("rx"), user_to_mm, 0.0, line)?;
+                        let ry = parse_coord(attrs.get("ry"), user_to_mm, 0.0, line)?;
+                        if rx <= 0.0 || ry <= 0.0 {
+                            return Err(DrawingImportError::Malformed {
+                                line,
+                                what: format!("<ellipse> radii must be positive, got ({rx}, {ry})"),
+                            });
+                        }
+                        let tol_user =
+                            (chord_tol / (elem_xform.max_linear_scale() * user_to_mm)).max(1e-9);
+                        let flat = sample_ellipse_arc_2d(
+                            Point2::new(cx, cy),
+                            rx,
+                            ry,
+                            0.0,
+                            0.0,
+                            TAU,
+                            tol_user,
+                        );
+                        let mut pts: Vec<[f64; 2]> = flat
+                            .points
+                            .into_iter()
+                            .map(|p| {
+                                svg_to_sheet(
+                                    elem_xform.apply([p.x, p.y]),
+                                    view_box,
+                                    user_to_mm,
+                                    height_mm,
+                                )
                             })
                             .collect();
+                        if pts.len() > 2 {
+                            pts.pop();
+                        }
                         let sem = entity_semantic(&cur_ctx, &attrs);
                         ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
                         content.entities.push(ImportedDrawingEntity {
@@ -327,7 +419,9 @@ pub fn import_svg_drawing_str(
                                 })?;
                         let pts: Vec<[f64; 2]> = parse_points(raw, line)?
                             .into_iter()
-                            .map(|p| svg_to_sheet(p, view_box, user_to_mm, height_mm))
+                            .map(|p| {
+                                svg_to_sheet(elem_xform.apply(p), view_box, user_to_mm, height_mm)
+                            })
                             .collect();
                         if pts.len() >= 2 {
                             let sem = entity_semantic(&cur_ctx, &attrs);
@@ -353,7 +447,7 @@ pub fn import_svg_drawing_str(
                         let sem = entity_semantic(&cur_ctx, &attrs);
                         ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem);
                         let (curves, approximated) = parse_svg_path_curves(
-                            d, view_box, user_to_mm, height_mm, chord_tol, line,
+                            d, elem_xform, view_box, user_to_mm, height_mm, chord_tol, line,
                         )?;
                         for curve in curves {
                             content.entities.push(ImportedDrawingEntity {
@@ -363,7 +457,7 @@ pub fn import_svg_drawing_str(
                             });
                         }
                         if approximated {
-                            report.record_approximated("path_bezier", chord_tol);
+                            report.record_approximated("path_curve", chord_tol);
                         } else {
                             report.record_preserved("path");
                         }
@@ -371,7 +465,8 @@ pub fn import_svg_drawing_str(
                     "text" => {
                         let x = parse_coord(attrs.get("x"), user_to_mm, 0.0, line)?;
                         let y = parse_coord(attrs.get("y"), user_to_mm, 0.0, line)?;
-                        let pos = svg_to_sheet([x, y], view_box, user_to_mm, height_mm);
+                        let pos =
+                            svg_to_sheet(elem_xform.apply([x, y]), view_box, user_to_mm, height_mm);
                         let font_mm = attrs
                             .get("font-size")
                             .and_then(|s| parse_css_len_mm(s, line).ok())
@@ -955,9 +1050,12 @@ fn extract_numeric_mm(text: &str) -> Option<f64> {
     cleaned.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-/// Parse an SVG `<path d="...">` into exact lines/polylines plus flattened Bézier polylines.
+/// Parse an SVG `<path d="...">` into exact lines/arcs/polylines plus tolerance-bounded
+/// flattened Bézier and elliptical-arc polylines.
+#[allow(clippy::too_many_arguments)]
 fn parse_svg_path_curves(
     d: &str,
+    xform: Affine2D,
     view_box: Option<[f64; 4]>,
     user_to_mm: f64,
     height_mm: f64,
@@ -972,7 +1070,7 @@ fn parse_svg_path_curves(
     let mut curves = Vec::new();
     let mut approx = false;
 
-    let map = |p: [f64; 2]| svg_to_sheet(p, view_box, user_to_mm, height_mm);
+    let map = |p: [f64; 2]| svg_to_sheet(xform.apply(p), view_box, user_to_mm, height_mm);
     let next_num = |idx: &mut usize| -> Result<f64, DrawingImportError> {
         let tok = tokens
             .get(*idx)
@@ -1076,8 +1174,7 @@ fn parse_svg_path_curves(
                     Point2::new(m3[0], m3[1]),
                     chord_tol_mm,
                 );
-                let mut pts = vec![m0];
-                pts.extend(flat.points.into_iter().map(|p| [p.x, p.y]));
+                let pts: Vec<[f64; 2]> = flat.points.into_iter().map(|p| [p.x, p.y]).collect();
                 curves.push(ImportedCurve2D::Polyline {
                     points: pts,
                     closed: false,
@@ -1102,8 +1199,7 @@ fn parse_svg_path_curves(
                     Point2::new(m2[0], m2[1]),
                     chord_tol_mm,
                 );
-                let mut pts = vec![m0];
-                pts.extend(flat.points.into_iter().map(|p| [p.x, p.y]));
+                let pts: Vec<[f64; 2]> = flat.points.into_iter().map(|p| [p.x, p.y]).collect();
                 curves.push(ImportedCurve2D::Polyline {
                     points: pts,
                     closed: false,
@@ -1112,11 +1208,11 @@ fn parse_svg_path_curves(
                 approx = true;
             }
             'A' | 'a' => {
-                let _rx = next_num(&mut i)?;
-                let _ry = next_num(&mut i)?;
-                let _rot = next_num(&mut i)?;
-                let _large = next_num(&mut i)?;
-                let _sweep = next_num(&mut i)?;
+                let rx = next_num(&mut i)?;
+                let ry = next_num(&mut i)?;
+                let rot_deg = next_num(&mut i)?;
+                let large_flag = next_num(&mut i)?;
+                let sweep_flag = next_num(&mut i)?;
                 let x = next_num(&mut i)?;
                 let y = next_num(&mut i)?;
                 let next = if c == 'a' {
@@ -1124,12 +1220,66 @@ fn parse_svg_path_curves(
                 } else {
                     [x, y]
                 };
-                curves.push(ImportedCurve2D::Line {
-                    start: map(cur),
-                    end: map(next),
-                });
+                if let Some(param) = svg_arc_to_center_param(
+                    Point2::new(cur[0], cur[1]),
+                    Point2::new(next[0], next[1]),
+                    rx,
+                    ry,
+                    rot_deg,
+                    large_flag != 0.0,
+                    sweep_flag != 0.0,
+                ) {
+                    let is_circle = (param.rx - param.ry).abs() <= 1e-6 * param.rx.max(1.0);
+                    if is_circle && let Some(uni) = xform.uniform_scale() {
+                        let center = map([param.center.x, param.center.y]);
+                        let p_start = map(cur);
+                        let mid_u = param.point_at(param.start_rad + 0.5 * param.sweep_rad);
+                        let p_mid = map([mid_u.x, mid_u.y]);
+                        let p_end = map(next);
+                        let a0 = (p_start[1] - center[1]).atan2(p_start[0] - center[0]);
+                        let am = (p_mid[1] - center[1]).atan2(p_mid[0] - center[0]);
+                        let a1 = (p_end[1] - center[1]).atan2(p_end[0] - center[0]);
+                        let ccw = |from: f64, to: f64| (to - from).rem_euclid(TAU);
+                        let (start_angle_rad, end_angle_rad) = if ccw(a0, am) <= ccw(a0, a1) + 1e-9
+                        {
+                            (a0, a0 + ccw(a0, a1))
+                        } else {
+                            (a1, a1 + ccw(a1, a0))
+                        };
+                        curves.push(ImportedCurve2D::Arc {
+                            center,
+                            radius: param.rx * uni * user_to_mm,
+                            start_angle_rad,
+                            end_angle_rad,
+                            ccw: true,
+                        });
+                    } else {
+                        let tol_user =
+                            (chord_tol_mm / (xform.max_linear_scale() * user_to_mm)).max(1e-9);
+                        let flat = sample_ellipse_arc_2d(
+                            param.center,
+                            param.rx,
+                            param.ry,
+                            param.rot_rad,
+                            param.start_rad,
+                            param.sweep_rad,
+                            tol_user,
+                        );
+                        let pts: Vec<[f64; 2]> =
+                            flat.points.into_iter().map(|p| map([p.x, p.y])).collect();
+                        curves.push(ImportedCurve2D::Polyline {
+                            points: pts,
+                            closed: false,
+                        });
+                        approx = true;
+                    }
+                } else {
+                    curves.push(ImportedCurve2D::Line {
+                        start: map(cur),
+                        end: map(next),
+                    });
+                }
                 cur = next;
-                approx = true;
             }
             'Z' | 'z' => {
                 if (cur[0] - start[0]).hypot(cur[1] - start[1]) > 1e-9 {

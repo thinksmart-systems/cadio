@@ -7,6 +7,7 @@ use cadio_model::{Point2, Segment};
 
 const MAX_BEZIER_DEPTH: usize = 12;
 const MAX_ARC_CHORD_STEPS: usize = 4096;
+const MAX_ELLIPSE_CHORD_STEPS: usize = 65_536;
 
 /// Result of sampling a 2D closed segment loop (lines + circular arcs) into a polygon.
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +205,178 @@ fn point_to_segment_distance(p: Point2, a: Point2, b: Point2) -> f64 {
     p.distance(proj)
 }
 
+/// Center-parameterization of a 2D elliptical arc converted from SVG 1.1 endpoint form
+/// (`rx`, `ry`, `x_axis_rotation_deg`, `large_arc`, `sweep`) per W3C SVG 1.1 Annex F.6.5/F.6.6.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SvgArcCenterParam {
+    pub center: Point2,
+    pub rx: f64,
+    pub ry: f64,
+    pub rot_rad: f64,
+    pub start_rad: f64,
+    pub sweep_rad: f64,
+}
+
+impl SvgArcCenterParam {
+    /// Evaluate the point on this elliptical arc at parametric angle `theta` (radians).
+    pub fn point_at(self, theta: f64) -> Point2 {
+        let (sin_phi, cos_phi) = self.rot_rad.sin_cos();
+        let (sin_t, cos_t) = theta.sin_cos();
+        let lx = self.rx * cos_t;
+        let ly = self.ry * sin_t;
+        Point2::new(
+            self.center.x + cos_phi * lx - sin_phi * ly,
+            self.center.y + sin_phi * lx + cos_phi * ly,
+        )
+    }
+}
+
+/// Convert an SVG 1.1 endpoint-parameterized elliptical arc (`p0 -> p1`) into exact center
+/// parameterization per W3C SVG 1.1 Annex F.6.5/F.6.6.
+///
+/// Returns `None` when the endpoints coincide or either radius is non-positive/non-finite
+/// (in which case SVG specifies a degenerate straight segment).
+pub fn svg_arc_to_center_param(
+    p0: Point2,
+    p1: Point2,
+    rx_in: f64,
+    ry_in: f64,
+    x_rot_deg: f64,
+    large_arc: bool,
+    sweep: bool,
+) -> Option<SvgArcCenterParam> {
+    if !(rx_in.is_finite() && ry_in.is_finite() && x_rot_deg.is_finite()) {
+        return None;
+    }
+    let mut rx = rx_in.abs();
+    let mut ry = ry_in.abs();
+    if rx <= 1e-12 || ry <= 1e-12 || p0.distance(p1) <= 1e-12 {
+        return None;
+    }
+
+    let phi = x_rot_deg.to_radians();
+    let (sin_phi, cos_phi) = phi.sin_cos();
+
+    let dx2 = 0.5 * (p0.x - p1.x);
+    let dy2 = 0.5 * (p0.y - p1.y);
+    let x1p = cos_phi * dx2 + sin_phi * dy2;
+    let y1p = -sin_phi * dx2 + cos_phi * dy2;
+
+    // F.6.6.3: scale radii up uniformly if the ellipse is too small to span p0..p1.
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+
+    let rx2 = rx * rx;
+    let ry2 = ry * ry;
+    let x1p2 = x1p * x1p;
+    let y1p2 = y1p * y1p;
+    let denom = (rx2 * y1p2 + ry2 * x1p2).max(1e-24);
+    let num = (rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2).max(0.0);
+    let coef = (num / denom).sqrt() * if large_arc == sweep { -1.0 } else { 1.0 };
+
+    let cxp = coef * (rx * y1p / ry);
+    let cyp = coef * (-ry * x1p / rx);
+    let mx = 0.5 * (p0.x + p1.x);
+    let my = 0.5 * (p0.y + p1.y);
+    let center = Point2::new(
+        cos_phi * cxp - sin_phi * cyp + mx,
+        sin_phi * cxp + cos_phi * cyp + my,
+    );
+
+    let ux = (x1p - cxp) / rx;
+    let uy = (y1p - cyp) / ry;
+    let vx = (-x1p - cxp) / rx;
+    let vy = (-y1p - cyp) / ry;
+
+    let start_rad = uy.atan2(ux);
+    let mut sweep_rad = (ux * vy - uy * vx).atan2(ux * vx + uy * vy);
+    if !sweep && sweep_rad > 0.0 {
+        sweep_rad -= std::f64::consts::TAU;
+    } else if sweep && sweep_rad < 0.0 {
+        sweep_rad += std::f64::consts::TAU;
+    }
+
+    Some(SvgArcCenterParam {
+        center,
+        rx,
+        ry,
+        rot_rad: phi,
+        start_rad,
+        sweep_rad,
+    })
+}
+
+/// Deterministically sample a rotated 2D elliptical arc into polyline vertices guaranteed
+/// to stay within `chord_tol` (up to `MAX_ELLIPSE_CHORD_STEPS`), reporting the true worst-case
+/// midpoint chord deviation achieved.
+///
+/// Always includes the exact start point and (unless `closed_full`) exact end point.
+pub fn sample_ellipse_arc_2d(
+    center: Point2,
+    rx: f64,
+    ry: f64,
+    rot_rad: f64,
+    start_rad: f64,
+    sweep_rad: f64,
+    chord_tol: f64,
+) -> FlattenedCurve2d {
+    let rx = rx.abs().max(1e-12);
+    let ry = ry.abs().max(1e-12);
+    let r_max = rx.max(ry);
+    let abs_sweep = sweep_rad.abs();
+    let tol = if chord_tol.is_finite() && chord_tol > 0.0 {
+        chord_tol
+    } else {
+        1e-3
+    };
+
+    let ratio = (tol / r_max).clamp(0.0, 1.0);
+    let max_angle = 2.0 * (1.0 - ratio).clamp(-1.0, 1.0).acos();
+    let min_steps = if abs_sweep >= std::f64::consts::TAU - 1e-6 {
+        16
+    } else {
+        2
+    };
+    let steps = if !max_angle.is_finite() || max_angle <= 1e-12 {
+        MAX_ELLIPSE_CHORD_STEPS
+    } else {
+        ((abs_sweep / max_angle).ceil() as usize).clamp(min_steps, MAX_ELLIPSE_CHORD_STEPS)
+    };
+
+    let param = SvgArcCenterParam {
+        center,
+        rx,
+        ry,
+        rot_rad,
+        start_rad,
+        sweep_rad,
+    };
+
+    let mut points = Vec::with_capacity(steps + 1);
+    let mut max_achieved_error = 0.0_f64;
+    let mut prev = param.point_at(start_rad);
+    points.push(prev);
+    for i in 1..=steps {
+        let t0 = start_rad + sweep_rad * ((i - 1) as f64 / steps as f64);
+        let t1 = start_rad + sweep_rad * (i as f64 / steps as f64);
+        let next = param.point_at(t1);
+        let mid_curve = param.point_at(0.5 * (t0 + t1));
+        let err = point_to_segment_distance(mid_curve, prev, next);
+        max_achieved_error = max_achieved_error.max(err);
+        points.push(next);
+        prev = next;
+    }
+
+    FlattenedCurve2d {
+        points,
+        max_achieved_error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,5 +444,114 @@ mod tests {
 
         let circle = sample_cw_circle_2d(10.0, 0.05);
         assert!(circle.len() >= 16);
+    }
+
+    #[test]
+    fn svg_arc_center_conversion_matches_w3c_endpoints_flags_and_scaling() {
+        let p0 = Point2::new(10.0, 0.0);
+        let p1 = Point2::new(0.0, 10.0);
+        let arc = svg_arc_to_center_param(p0, p1, 10.0, 10.0, 0.0, false, true)
+            .expect("quarter circle arc");
+        assert!(arc.center.distance(Point2::new(0.0, 0.0)) < 1e-9);
+        assert!((arc.rx - 10.0).abs() < 1e-9);
+        assert!((arc.ry - 10.0).abs() < 1e-9);
+        assert!(arc.point_at(arc.start_rad).distance(p0) < 1e-9);
+        assert!(arc.point_at(arc.start_rad + arc.sweep_rad).distance(p1) < 1e-9);
+        let mid = arc.point_at(arc.start_rad + 0.5 * arc.sweep_rad);
+        let expected_mid = Point2::new(
+            10.0 * std::f64::consts::FRAC_1_SQRT_2,
+            10.0 * std::f64::consts::FRAC_1_SQRT_2,
+        );
+        assert!(mid.distance(expected_mid) < 1e-9);
+
+        // Verify all 4 (large_arc, sweep) combinations on a rotated ellipse preserve endpoints.
+        let e0 = Point2::new(0.0, 0.0);
+        let e1 = Point2::new(20.0, 10.0);
+        for large_arc in [false, true] {
+            for sweep in [false, true] {
+                let param = svg_arc_to_center_param(e0, e1, 18.0, 11.0, 30.0, large_arc, sweep)
+                    .expect("rotated elliptical arc");
+                assert!(param.point_at(param.start_rad).distance(e0) < 1e-8);
+                assert!(
+                    param
+                        .point_at(param.start_rad + param.sweep_rad)
+                        .distance(e1)
+                        < 1e-8
+                );
+                if large_arc {
+                    assert!(param.sweep_rad.abs() >= std::f64::consts::PI - 1e-9);
+                } else {
+                    assert!(param.sweep_rad.abs() <= std::f64::consts::PI + 1e-9);
+                }
+                if sweep {
+                    assert!(param.sweep_rad > 0.0);
+                } else {
+                    assert!(param.sweep_rad < 0.0);
+                }
+            }
+        }
+
+        // Undersized radii are uniformly scaled per SVG 1.1 Annex F.6.6.3.
+        let scaled = svg_arc_to_center_param(
+            Point2::new(0.0, 0.0),
+            Point2::new(20.0, 0.0),
+            2.0,
+            1.0,
+            0.0,
+            false,
+            true,
+        )
+        .expect("scaled arc");
+        assert!((scaled.rx - 10.0).abs() < 1e-9);
+        assert!((scaled.ry - 5.0).abs() < 1e-9);
+        assert!(
+            scaled
+                .point_at(scaled.start_rad)
+                .distance(Point2::new(0.0, 0.0))
+                < 1e-9
+        );
+        assert!(
+            scaled
+                .point_at(scaled.start_rad + scaled.sweep_rad)
+                .distance(Point2::new(20.0, 0.0))
+                < 1e-9
+        );
+
+        // Degenerate zero-radius or coincident endpoints return None.
+        assert!(svg_arc_to_center_param(p0, p1, 0.0, 10.0, 0.0, false, true).is_none());
+        assert!(svg_arc_to_center_param(p0, p0, 10.0, 10.0, 0.0, false, true).is_none());
+    }
+
+    #[test]
+    fn sample_ellipse_arc_honors_chord_tolerance_on_large_ellipses() {
+        let a = sample_ellipse_arc_2d(
+            Point2::new(0.0, 0.0),
+            5000.0,
+            2500.0,
+            0.25,
+            0.0,
+            std::f64::consts::TAU,
+            0.05,
+        );
+        let b = sample_ellipse_arc_2d(
+            Point2::new(0.0, 0.0),
+            5000.0,
+            2500.0,
+            0.25,
+            0.0,
+            std::f64::consts::TAU,
+            0.05,
+        );
+        assert_eq!(a, b, "ellipse sampling must be deterministic");
+        assert!(
+            a.points.len() > 512,
+            "large r=5000 ellipse at 0.05mm tol must exceed old 256-step cap, got {} pts",
+            a.points.len()
+        );
+        assert!(
+            a.max_achieved_error <= 0.05 + 1e-12,
+            "max chord deviation must stay within 0.05mm, got {}",
+            a.max_achieved_error
+        );
     }
 }
