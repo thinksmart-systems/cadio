@@ -535,6 +535,26 @@ class ProductReadbackTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare.assembly_extents([box, [[], []]])
 
+    def test_compare_rejects_missing_stock_dimensions_before_scheduling(self):
+        manifest = scorer.load_manifest()
+        stock = next(t for t in manifest["tasks"] if t["expect_refusal"])
+        del stock["oracle"]["expected_extents"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "checkpoint.jsonl"
+            args = ["compare", "--checkpoint-jsonl", str(path), "--json-out", tmp, "--md-out", tmp,
+                    "--max-budget-usd", "1", "--i-accept-live-api-spend"]
+            with (
+                mock.patch.object(sys, "argv", args),
+                mock.patch.object(scorer, "load_manifest", return_value=manifest),
+                mock.patch.object(compare, "run_single_pi_trial", side_effect=AssertionError),
+                mock.patch.object(subprocess, "run", side_effect=AssertionError),
+                self.assertRaisesRegex(SystemExit, "2"),
+                mock.patch.object(sys, "stderr") as err,
+            ):
+                compare.main()
+            self.assertIn("expected_extents", str(err.write.call_args_list))
+            self.assertFalse(path.exists())
+
     def test_resume_rejects_scores_from_another_verifier_before_scheduling_trials(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "old.jsonl"

@@ -939,6 +939,8 @@ def main() -> int:
     cadio_bin = str((repo_root / args.cadio_bin).resolve()) if not Path(args.cadio_bin).is_absolute() else args.cadio_bin
     occt_bin = Path(args.occt_bin).resolve() if args.occt_bin else None
     manifest = scorer.load_manifest(Path(args.manifest))
+    if errors := scorer.validate_manifest(manifest, repo_root):
+        ap.error("\n".join(errors))
     scoring = {
         "version": SCORING_VERSION,
         "manifest": scorer.manifest_sha256(Path(args.manifest)),
