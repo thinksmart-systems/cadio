@@ -42,7 +42,7 @@ def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapse
         "independent_readback_ok": True if oracle.get("require_step_readback") else None,
         "human_interventions": 0,
         "elapsed_ms": elapsed_ms,
-        "checks": {},
+        "checks": dict.fromkeys(scorer._required_checks(task), True),
     }
 
 
@@ -1479,7 +1479,7 @@ class AgentBenchTimeoutTests(unittest.TestCase):
             )
 
     def test_run_offline_task_catches_crashing_subprocess_and_emits_failed_record(self) -> None:
-        manifest, _ = scorer.load_manifest()
+        manifest, digest = scorer.load_manifest()
         task = manifest["tasks"][0]
         rec = scorer.run_offline_task(
             task=task,
@@ -1496,7 +1496,7 @@ class AgentBenchTimeoutTests(unittest.TestCase):
         self.assertFalse(rec["false_pass"])
         self.assertFalse(rec["reopen_survived"])
         self.assertFalse(rec["independent_readback_ok"])
-        report = scorer.score_trials(manifest, [rec], mode="offline_replay")
+        report = scorer.score_trials(manifest, [rec], "offline_replay", digest)
         self.assertEqual(report["overall"]["scheduled"], 30)
         self.assertEqual(report["overall"]["pass_at_1_count"], 0)
         self.assertEqual(report["overall"]["missing_checks"], 30)
@@ -1504,14 +1504,14 @@ class AgentBenchTimeoutTests(unittest.TestCase):
 
 class AgentBenchScorerTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.manifest, _ = scorer.load_manifest()
+        self.manifest, self.digest = scorer.load_manifest()
 
     def test_clean_30_task_run_scores_100_percent_and_zero_false_passes(self) -> None:
         records = [
             _passing_record(t, channel="typed", attempt=1, elapsed_ms=100.0 + i * 10.0)
             for i, t in enumerate(self.manifest["tasks"])
         ]
-        report = scorer.score_trials(self.manifest, records, mode="offline_replay")
+        report = scorer.score_trials(self.manifest, records, "offline_replay", self.digest)
         ov = report["overall"]
         self.assertEqual(ov["scheduled"], 30)
         self.assertEqual(ov["scheduled_nominal"], 24)
@@ -1565,7 +1565,7 @@ class AgentBenchScorerTests(unittest.TestCase):
             else:
                 records.append(_passing_record(task))
 
-        report = scorer.score_trials(self.manifest, records, mode="live_trial")
+        report = scorer.score_trials(self.manifest, records, "live_trial", self.digest)
         ov = report["overall"]
         self.assertEqual(ov["scheduled"], 30, "denominator must remain 30 even with missing/timeout tasks")
         self.assertEqual(ov["false_passes"], 1, "unrefused negative control must increment false_passes")
@@ -1583,7 +1583,7 @@ class AgentBenchScorerTests(unittest.TestCase):
             _passing_record(t0, channel="typed", attempt=4),
             _passing_record(t1, channel="typed", attempt=2),
         ]
-        report = scorer.score_trials(self.manifest, records, mode="live_trial")
+        report = scorer.score_trials(self.manifest, records, "live_trial", self.digest)
         typed = report["by_channel"]["typed"]
         self.assertEqual(typed["pass_at_1_count"], 0)
         self.assertEqual(typed["pass_at_3_count"], 1)
@@ -1593,13 +1593,14 @@ class AgentBenchScorerTests(unittest.TestCase):
             scorer.score_trials(
                 self.manifest,
                 [_passing_record(t0, channel="typed", attempt=1), _passing_record(t0, channel="typed", attempt=1)],
+                "live_trial", self.digest,
             )
 
         # False pass on attempt 4 must STILL be counted in false_passes even though Pass@3 ignores attempt 4.
         neg = next(t for t in self.manifest["tasks"] if t["expect_refusal"])
         neg_fp = _passing_record(neg, channel="typed", attempt=4)
         neg_fp.update({"refused": False, "correct_refusal": False, "false_pass": True, "passed": False, "status": "false_pass"})
-        fp_report = scorer.score_trials(self.manifest, [neg_fp], mode="live_trial")
+        fp_report = scorer.score_trials(self.manifest, [neg_fp], "live_trial", self.digest)
         self.assertEqual(fp_report["overall"]["false_passes"], 1)
         self.assertEqual(fp_report["overall"]["pass_at_3_count"], 0)
 
@@ -1609,13 +1610,129 @@ class AgentBenchScorerTests(unittest.TestCase):
             _passing_record(self.manifest["tasks"][1], channel="typed", elapsed_ms=100.0),
             _passing_record(self.manifest["tasks"][2], channel="mixed", elapsed_ms=300.0),
         ]
-        report = scorer.score_trials(self.manifest, records, mode="live_trial")
+        report = scorer.score_trials(self.manifest, records, "live_trial", self.digest)
         self.assertEqual(report["by_channel"]["gui"]["pass_at_1_count"], 1)
         self.assertEqual(report["by_channel"]["gui"]["elapsed_ms_median"], 500.0)
         self.assertEqual(report["by_channel"]["typed"]["pass_at_1_count"], 1)
         self.assertEqual(report["by_channel"]["typed"]["elapsed_ms_median"], 100.0)
         self.assertEqual(report["by_channel"]["mixed"]["pass_at_1_count"], 1)
         self.assertEqual(report["by_channel"]["mixed"]["elapsed_ms_median"], 300.0)
+
+    def test_headless_replay_rejects_non_typed_channels_before_execution(self) -> None:
+        for channel in ("gui", "mixed"):
+            with self.subTest(channel=channel), self.assertRaisesRegex(ValueError, "typed"):
+                scorer.run_offline_task(self.manifest["tasks"][0], "missing-cadio", REPO_ROOT, channel)
+            with self.subTest(channel=channel), self.assertRaisesRegex(ValueError, "typed"):
+                eval_live.run_live_trial("missing-cadio", REPO_ROOT, "", "", self.manifest["tasks"][0],
+                                         channel, 1, 0, 0, 0, 0)
+
+    def test_aggregate_preserves_channels_attempts_and_missing_tasks(self) -> None:
+        task = self.manifest["tasks"][0]
+        failed = dict(_passing_record(task, "gui"), status="timeout", passed=False, timed_out=True,
+                      reopen_survived=None, independent_readback_ok=None)
+        records = [_passing_record(task), failed, _passing_record(task, "gui", attempt=2)]
+        report = scorer.score_trials(self.manifest, records, "live_trial", self.digest)
+        self.assertEqual(report["overall"]["scheduled"], 60)
+        self.assertEqual(report["overall"]["missing_checks"], 58)
+        self.assertEqual(report["by_group"][task["group"]]["scheduled"], 20)
+        self.assertEqual(sum(b["scheduled"] for b in report["by_split"].values()), 60)
+        for bucket in [report["overall"], report["by_group"][task["group"]], report["by_split"][task["split"]]]:
+            self.assertEqual(bucket["pass_at_1_count"], 1)
+            self.assertEqual(bucket["pass_at_3_count"], 2)
+            self.assertEqual(bucket["timeouts"], 1)
+        md = scorer.render_markdown(report)
+        for channel, attempt, status in [("gui", 1, "timeout"), ("gui", 2, "passed"), ("typed", 1, "passed")]:
+            self.assertIn(f"| {channel} | {attempt} | {status} |", md)
+
+    def test_contradictory_outcomes_cannot_earn_credit(self) -> None:
+        task = self.manifest["tasks"][0]
+        neg = next(t for t in self.manifest["tasks"] if t["expect_refusal"])
+        records = [dict(_passing_record(task), status="timeout"),
+                   dict(_passing_record(task, attempt=2), passed="false"),
+                   dict(_passing_record(neg), refused=False)]
+        report = scorer.score_trials(self.manifest, records, "offline_replay", self.digest)
+        self.assertEqual(report["overall"]["pass_at_3_count"], 0)
+        self.assertEqual(report["overall"]["correct_refusals"], 0)
+        self.assertEqual(report["overall"]["false_passes"], 1)
+
+    def test_negative_score_requires_all_current_stock_checks(self) -> None:
+        for task in self.manifest["tasks"]:
+            if not task["expect_refusal"]:
+                continue
+            required = ["refused", "stock_preserved", "placements"]
+            if task["oracle"]["assembly"]["fits"]:
+                required.append("fits")
+            for check in required:
+                with self.subTest(task=task["id"], check=check):
+                    row = _passing_record(task)
+                    del row["checks"][check]
+                    with self.assertRaisesRegex(ValueError, "missing or unsuccessful"):
+                        scorer.score_trials(self.manifest, [row], "offline_replay", self.digest)
+
+    def test_score_trials_cli_recounts_its_own_card_and_rejects_mismatched_sources(self) -> None:
+        record = _passing_record(self.manifest["tasks"][0])
+        geometry = ("volume", "bodies", "lint_clean", "extents", "bores")
+        record["checks"] = {prefix + key: True for prefix in ("", "reopened_", "step_") for key in geometry}
+        record["checks"].update(reopen_survival=True, independent_readback=True)
+        card = scorer.score_trials(self.manifest, [record], "offline_replay", self.digest, {"channel": "typed"})
+        with tempfile.TemporaryDirectory() as tmp:
+            source, output = Path(tmp) / "card.json", Path(tmp) / "out.json"
+
+            def run(payload, *flags):
+                source.write_text(json.dumps(payload), encoding="utf-8")
+                return subprocess.run(
+                    [sys.executable, "-B", str(BENCH_DIR / "scorer.py"), "--mode", "score-trials",
+                     "--trials-json", str(source), "--json-out", str(output), "--format", "json", *flags],
+                    cwd=REPO_ROOT, capture_output=True, text=True, timeout=15,
+                )
+
+            result = run(dict(card, overall={"pass_at_1_count": 30}))
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(json.loads(output.read_text()), card)
+            output.unlink()
+            live = scorer.score_trials(self.manifest, [record], "live_trial", self.digest)
+            self.assertEqual(run(live).returncode, 0)
+            self.assertEqual(json.loads(output.read_text()), live)
+            output.unlink()
+            self.assertEqual(run(card, "--channel", "gui").returncode, 2)
+            bad_cards = {
+                "unversioned": [record],
+                "old_container": {"trials": [record]},
+                "old": dict(card, schema_version="agent-bench-scorecard-v1"),
+                "manifest": dict(card, manifest_sha256="0" * 64),
+                "run": dict(card, mode="live_trial"),
+                "moved": copy.deepcopy(card),
+                "invalid_elapsed": copy.deepcopy(card),
+                "metadata": dict(card, metadata={"channel": "gui"}),
+                "dropped": dict(card, tasks=card["tasks"][:-1]),
+                "duplicate": dict(card, tasks=card["tasks"][:-1] + card["tasks"][:1]),
+            }
+            bad_cards["moved"]["tasks"][0]["group"] = "existing_edit"
+            bad_cards["invalid_elapsed"]["tasks"][0]["trials"][0]["elapsed_ms"] = "not measured"
+            for key, value in [("task_id", self.manifest["tasks"][1]["id"]), ("mode", "live_trial"),
+                               ("manifest_sha256", "f" * 64), ("channel", "mixed"), ("attempt", None),
+                               ("mode", None), ("manifest_sha256", None)]:
+                changed = copy.deepcopy(card)
+                trial = changed["tasks"][0]["trials"][0]
+                if value is None:
+                    del trial[key]
+                else:
+                    trial[key] = value
+                bad_cards[f"trial_{key}_{value}"] = changed
+            for key in record["checks"]:
+                bad = copy.deepcopy(card)
+                del bad["tasks"][0]["trials"][0]["checks"][key]
+                bad_cards["missing_" + key] = bad
+            for value in (None, False, 1):
+                bad = copy.deepcopy(card)
+                bad["tasks"][0]["trials"][0]["checks"]["volume"] = value
+                bad_cards[f"volume_{value}"] = bad
+            for name, bad in bad_cards.items():
+                with self.subTest(name=name):
+                    result = run(bad)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertFalse(output.exists())
 
     def test_eval_live_refuses_without_opt_in_and_rejects_unimplemented_channels(self) -> None:
         proc = subprocess.run(

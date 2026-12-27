@@ -130,6 +130,8 @@ def run_live_trial(
     usd_per_1k_out: float,
     remaining_budget_usd: float,
 ) -> tuple[dict[str, Any], float]:
+    if channel != "typed":
+        raise ValueError("Headless MCP trials only support the typed channel")
     work_dir = Path(tempfile.mkdtemp(prefix=f"cadio-live-{task['id']}-"))
     # Isolate writable fixtures inside `work_dir` and confine MCP allow-paths to `work_dir`
     # so a live model calling `doc.save({})` can never mutate frozen repository fixtures.

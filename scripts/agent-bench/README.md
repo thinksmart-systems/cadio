@@ -65,8 +65,8 @@ Offline replay is kept strictly separate from live LLM trials:
 2. **Opt-in live-LLM driver (manual / non-CI)**:
    - `scripts/agent-bench/eval_live.py` requires **both** `--i-accept-live-api-spend` and a
      positive `--max-budget-usd` cap, plus `OPENAI_API_KEY`. It never runs in CI.
-   - Emits the exact same `agent-bench-scorecard-v1` JSON + Markdown scorecard as `scorer.py`,
-     separated by channel (`gui`, `typed`, `mixed`).
+   - Both `eval_live.py` and `scorer.py` use headless MCP for execution. They accept
+     only `typed` for these runs and emit `agent-bench-scorecard-v2` JSON and Markdown.
 
    ```bash
    CADIO_BIN=~/.cache/cadio-target/debug/cadio \
@@ -155,11 +155,31 @@ print(json.dumps(result, indent=2))
 PYTHON
 ```
 
+## Recount a scorecard
+
+```bash
+python3 scripts/agent-bench/scorer.py --mode score-trials \
+  --trials-json /tmp/agent-bench-30.json --format json
+```
+
+Use the complete JSON scorecard and the original manifest. Recounting computes
+totals from individual attempts and their recorded checks without invoking CAD
+or a model. It preserves the original mode and returns exit 1 for a false pass
+or an incomplete offline result. An older format, different manifest, missing
+task row, conflicting trial identity or absent required check on a claimed pass
+is an input error (exit 2).
+
+GUI and mixed drivers can call `score_trials` with `mode="live_trial"` and
+the digest from `load_manifest`. Record the task ID, channel and attempt number
+for each trial. Recording adds the mode and manifest digest to each trial.
+
 ## Scorecard Invariants
 
 - **Fixed denominator**: Timeouts, refusals, unexecuted tasks, and missing checks are always
   retained in the 30-task denominator; a producer cannot inflate its score by dropping hard cases.
-- **Channel separation**: `gui`, `typed`, and `mixed` channels are scored separately in `by_channel`.
+- Each represented channel adds 30 scheduled tasks to the combined totals.
+  A typed success and a GUI failure on one task yield 1/60 if all other tasks
+  are missing. Markdown lists every recorded attempt.
 - **Preserved stock**: Direct MCP trials compare the document after setup with
   its state before and after the requested operation and at scoring time.
   An accepted negative control or a confirmed change counts as a false pass.
