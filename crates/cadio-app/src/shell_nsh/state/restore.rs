@@ -321,6 +321,81 @@ mod tests {
     }
 
     #[test]
+    fn observing_the_journal_keeps_visible_task_controls_pressable_before_remeasurement() {
+        use nsh_core::prelude::*;
+        use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
+        let (mut harness, (state, changed)) =
+            AgentCoreHarness::mount_with_tokens(Some(crate::theme::nsh::default_tokens()), || {
+                let mut w = plate();
+                plan(&mut w, "22.4");
+                let state = std::rc::Rc::new(std::cell::RefCell::new(w));
+                let changed = signal(0);
+                (
+                    crate::shell_nsh::workbench(state.clone(), changed, view()),
+                    (state, changed),
+                )
+            });
+        harness.flush_tasks();
+        // Opening a tab only needs to update the document switcher.
+        assert!(
+            state
+                .borrow()
+                .handles
+                .contains_key("workspace:history_panel")
+        );
+        state.borrow_mut().call("ui.new_tab", json!({})).unwrap();
+        harness.with_agent(move |_| changed.update(|v| *v += 1));
+        assert!(
+            state
+                .borrow()
+                .handles
+                .contains_key("workspace:history_panel")
+        );
+        state
+            .borrow_mut()
+            .call("ui.close_tab", json!({"discard":true}))
+            .unwrap();
+        harness.with_agent(move |_| changed.update(|v| *v += 1));
+        for name in ["workspace:history_panel", "focus:history:tab:agent"] {
+            let result = harness.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
+            assert!(result[0].ok, "{result:?}");
+        }
+        let mut core = AgentCore::from_state(state.borrow().agent.clone());
+        let call = |core: &mut AgentCore, id: &str, params: Value| {
+            let response = state.borrow_mut().answer_agent(
+                core,
+                Request {
+                    id: id.into(),
+                    params,
+                    if_revision: None,
+                    allow_paths: vec![],
+                    token: String::new(),
+                },
+            );
+            assert!(response.ok, "{id}: {response:?}");
+            response.result.unwrap()
+        };
+        for name in ["agent:before:1", "agent:current:1", "agent:restore:1"] {
+            harness.flush_tasks();
+            let snapshot = call(&mut core, "observe.handles", json!({}));
+            assert!(
+                snapshot["handles"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|h| h["name"] == name && h["enabled"] == true),
+                "{name}"
+            );
+            // The query itself appends to the journal. The next request may arrive
+            // after that commit but before any newly mounted controls are measured.
+            harness.with_agent(move |_| changed.update(|v| *v += 1));
+            call(&mut core, "system.press", json!({"name":name}));
+            harness.with_agent(move |_| changed.update(|v| *v += 1));
+        }
+        assert_eq!(state.borrow().session().parameters()["bore"], "21");
+    }
+
+    #[test]
     fn sdk_restores_the_whole_task_keeping_a_later_thickness_edit_and_one_undo() {
         use nsh_core::prelude::*;
         use nsh_ui_sdk::{AgentCoreHarness, AgentStep};

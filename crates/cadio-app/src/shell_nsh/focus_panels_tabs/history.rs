@@ -669,11 +669,14 @@ pub(in crate::shell_nsh) fn history_diff_body(w: Window, max_h: Memo<f32>) -> Vi
 pub(in crate::shell_nsh) fn history_agent_body(w: Window, max_h: Memo<f32>) -> View {
     provide_agent_scope(AgentScope::section("agent:journal"));
     let t = w.colors();
-    let state = computed(move || {
+    let controls = computed(move || {
+        w.changed.get();
+        w.read(|s| (s.agent.listening, s.agent_filter))
+    });
+    let entries = computed(move || {
         w.changed.get();
         w.read(|s| {
-            let entries = s
-                .agent
+            s.agent
                 .journal
                 .iter()
                 .filter(|e| match s.agent_filter {
@@ -690,15 +693,10 @@ pub(in crate::shell_nsh) fn history_agent_body(w: Window, max_h: Memo<f32>) -> V
                         s.session().revision(),
                         s.failed_plans.get(&e.sequence).cloned(),
                         s.restore_label(e.sequence),
+                        s.previewed_task() == Some(e.sequence),
                     )
                 })
-                .collect::<Vec<_>>();
-            (
-                s.agent.listening,
-                s.agent_filter,
-                s.previewed_task(),
-                entries,
-            )
+                .collect::<Vec<_>>()
         })
     });
 
@@ -711,7 +709,7 @@ pub(in crate::shell_nsh) fn history_agent_body(w: Window, max_h: Memo<f32>) -> V
             .w_full()
             .min_w_0()
             .child(dynamic(move || {
-                let (listening, active_filter, previewed_task, entries) = state.get();
+                let (listening, active_filter) = controls.get();
 
                 // Compact Swiss filter + connection strip.
                 let mut filter_bar = view()
@@ -852,17 +850,19 @@ pub(in crate::shell_nsh) fn history_agent_body(w: Window, max_h: Memo<f32>) -> V
                     .child(filter_bar)
                     .child(toggle_btn);
 
-                let mut list = view().flex().flex_col().w_full();
-                if entries.is_empty() {
-                    list = list.child(
+                // A handles query adds a journal entry. Preserve existing controls
+                // across insertions so a subsequent press needs no new layout pass.
+                let list = view().flex().flex_col().w_full()
+                    .child(when(move || entries.with(Vec::is_empty), move || {
                         view().px(px(12.)).py(px(12.)).child(
                             text("No matching agent activity.")
                                 .text_size(px(t.text_caption))
                                 .text_color(crate::theme::nsh::dim),
-                        ),
-                    );
-                } else {
-                    for (e, here, revision, failure, restore) in entries {
+                        )
+                    }))
+                    .child(each(entries, |entry| entry.0.sequence, move |entry, index| dynamic(move || {
+                        let w = w.in_list(index);
+                        let (e, here, revision, failure, restore, previewing) = entry.get();
                         let (outcome, outcome_color): (&'static str, fn() -> AdaptiveColor) =
                             if !e.ok || failure.is_some() {
                                 ("Failed", crate::theme::nsh::warning)
@@ -933,7 +933,6 @@ pub(in crate::shell_nsh) fn history_agent_body(w: Window, max_h: Memo<f32>) -> V
                         }
                         if here && let Some(Ok(delta)) = restore {
                             let seq = e.sequence;
-                            let previewing = previewed_task == Some(seq);
                             let preview_name = if previewing {
                                 format!("agent:current:{seq}")
                             } else {
@@ -1034,9 +1033,8 @@ pub(in crate::shell_nsh) fn history_agent_body(w: Window, max_h: Memo<f32>) -> V
                                 .px(px(5.)),
                             );
                         }
-                        list = list.child(row);
-                    }
-                }
+                        row
+                    })));
 
                 view()
                     .flex()
