@@ -348,6 +348,11 @@
           "invalid_params"
         ],
         "preserve_volume": 800.0,
+        "expected_extents": [
+          20.0,
+          10.0,
+          4.0
+        ],
         "volume_tolerance": 0.05,
         "expected_bodies": 1,
         "require_lint_clean": true,
@@ -543,6 +548,11 @@
           "invalid_params"
         ],
         "preserve_volume": 1000.0,
+        "expected_extents": [
+          10.0,
+          10.0,
+          10.0
+        ],
         "volume_tolerance": 0.05,
         "expected_bodies": 1,
         "require_lint_clean": true,
@@ -966,6 +976,11 @@
           "stale_revision"
         ],
         "preserve_volume": 67653.29183341766,
+        "expected_extents": [
+          100.0,
+          66.0,
+          33.0
+        ],
         "volume_tolerance": 0.5,
         "expected_bodies": 12,
         "require_lint_clean": true,
@@ -1112,6 +1127,11 @@
           "unsupported"
         ],
         "preserve_volume": 59051.776994735774,
+        "expected_extents": [
+          100.0,
+          65.0,
+          33.0
+        ],
         "volume_tolerance": 0.5,
         "expected_bodies": 6,
         "require_lint_clean": true,
@@ -1238,11 +1258,6 @@
         "require_reopen_survival": true,
         "require_step_readback": true,
         "expected_extents": [
-          20.0,
-          10.0,
-          20.0
-        ],
-        "expected_step_extents": [
           20.0,
           10.0,
           10.0
@@ -1540,6 +1555,11 @@
           "unsupported"
         ],
         "preserve_volume": 2000.0,
+        "expected_extents": [
+          20.0,
+          10.0,
+          10.0
+        ],
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
         "require_lint_clean": true,
@@ -1751,6 +1771,11 @@
           "refused"
         ],
         "preserve_volume": 2251.327412287183,
+        "expected_extents": [
+          62.0,
+          10.0,
+          20.0
+        ],
         "volume_tolerance": 0.1,
         "expected_bodies": 2,
         "require_lint_clean": true,

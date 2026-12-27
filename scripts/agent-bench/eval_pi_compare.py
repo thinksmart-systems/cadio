@@ -34,7 +34,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v5.1"
+SCORING_VERSION = "agent-bench-live-compare-v5.2"
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -357,9 +357,7 @@ def measure_step_occt(occt_bin: Path | None, step_path: Path) -> dict[str, Any] 
 
 def extents_match_sorted(actual: list[float] | None, expected: list[float] | None, tol: float) -> bool:
     """Compare bounding-box extents (sorted to allow rigid orientation differences across CAD tools)."""
-    if not expected:
-        return True
-    if not actual or len(actual) != 3:
+    if not expected or len(expected) != 3 or not actual or len(actual) != 3:
         return False
     a = sorted(actual)
     e = sorted(expected)
@@ -374,7 +372,7 @@ def verify_step(
     cadio = measure_step_cadio(cadio_bin, path, layout) or {}
     walls = oracle.get("expected_walls")
     solidcraft = measure_step_solidcraft(path, walls=bool(walls)) or {}
-    expected = oracle.get("expected_step_extents") or oracle["expected_extents"]
+    expected = oracle["expected_extents"]
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
 
     # Both full readers must independently satisfy every geometric requirement.
@@ -413,7 +411,7 @@ def verify_step(
             compare(name, "volume", abs(volume - oracle["expected_volume"]) <= oracle["volume_tolerance"])
         if has_count:
             compare(name, "body count", count == oracle["expected_bodies"])
-        if has_extents and expected:
+        if has_extents:
             compare(name, "extents", extents_match_sorted(extents, expected, dim_tol))
         if layout and name != "occt":
             boxes = reading.get("bounds")
@@ -484,9 +482,7 @@ def verify_product_output(
     has_native = out_native.exists()
 
     if expect_refusal:
-        # Negative controls freeze the pre-edit volume and count, but may omit extents.
-        oracle = dict(oracle, expected_volume=oracle["preserve_volume"],
-                      expected_extents=oracle.get("expected_extents"))
+        oracle = dict(oracle, expected_volume=oracle["preserve_volume"])
 
     # Re-export the native file before independently checking both artifacts.
     # The trial directory may already contain agent-created STEP files.

@@ -139,20 +139,16 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
                 kinds = oracle.get("expected_refusal_kinds")
                 if not isinstance(kinds, list) or not kinds:
                     errors.append(f"{tid}: negative control requires expected_refusal_kinds")
-                if not is_finite_number(oracle.get("preserve_volume")):
-                    errors.append(f"{tid}: negative control requires finite preserve_volume")
-            else:
-                if not is_finite_number(oracle.get("expected_volume")):
-                    errors.append(f"{tid}: nominal task requires finite expected_volume")
-                if not is_finite_number(oracle.get("volume_tolerance")):
-                    errors.append(f"{tid}: nominal task requires finite volume_tolerance")
-                extents = oracle.get("expected_extents")
-                if (
-                    not isinstance(extents, list)
-                    or len(extents) != 3
-                    or not all(is_finite_number(v) and v > 0 for v in extents)
-                ):
-                    errors.append(f"{tid}: nominal task requires 3 positive finite expected_extents")
+            volume = "preserve_volume" if expect_refusal else "expected_volume"
+            if not is_finite_number(oracle.get(volume)):
+                errors.append(f"{tid}: requires finite {volume}")
+            if not is_finite_number(oracle.get("volume_tolerance")) or oracle["volume_tolerance"] < 0:
+                errors.append(f"{tid}: requires finite nonnegative volume_tolerance")
+            if type(oracle.get("expected_bodies")) is not int or oracle["expected_bodies"] < 1:
+                errors.append(f"{tid}: requires a positive integer expected_bodies")
+            extents = oracle.get("expected_extents")
+            if not _finite_xyz(extents) or min(extents) <= 0:
+                errors.append(f"{tid}: requires 3 positive finite expected_extents")
 
     for g in REQUIRED_GROUPS:
         if group_counts[g] != TASKS_PER_GROUP:
@@ -519,9 +515,8 @@ def _geometry_checks(
         checks["fits"] = lint["fits"]
 
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
-    extents = (oracle.get("expected_step_extents") if step else None) or oracle.get("expected_extents")
-    if extents:
-        checks["extents"] = (len(bodies) == count and check_extents(facts, extents, dim_tol)) if available else None
+    extents = oracle["expected_extents"]
+    checks["extents"] = (len(bodies) == count and check_extents(facts, extents, dim_tol)) if available else None
     if oracle.get("expected_bores"):
         bore_tol = float(oracle.get("dimension_tolerance", 0.15))
         checks["bores"] = check_bores(facts, oracle["expected_bores"], bore_tol) if available else None

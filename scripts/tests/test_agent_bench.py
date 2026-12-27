@@ -70,6 +70,19 @@ class AgentBenchManifestTests(unittest.TestCase):
         errors_trimmed = scorer.validate_manifest(trimmed, REPO_ROOT)
         self.assertTrue(any("expected exactly 30" in e for e in errors_trimmed))
 
+    def test_refusal_requires_measurable_stock(self):
+        manifest = scorer.load_manifest()
+        task = next(t for t in manifest["tasks"] if t["expect_refusal"])
+        for key, invalid in (
+            ("expected_extents", (None, [], [10, 10], [10, 0, 10], [10, 10, float("nan")])),
+            ("expected_bodies", (None, True, 0)),
+            ("volume_tolerance", (None, -1, float("inf"))),
+        ):
+            for value in invalid:
+                with self.subTest(key=key, value=value), mock.patch.dict(task["oracle"], {key: value}):
+                    errors = scorer.validate_manifest(manifest)
+                    self.assertTrue(any(task["id"] in e and key in e for e in errors))
+
     def test_expected_walls_require_a_single_body_and_finite_oriented_planes(self):
         manifest = scorer.load_manifest()
         oracle = next(t["oracle"] for t in manifest["tasks"] if "expected_walls" in t["oracle"])
@@ -277,10 +290,13 @@ class ProductReadbackTests(unittest.TestCase):
 
     refusal = {"refused": True, "reason": "overbore exceeds plate width", "kind": "unsupported"}
 
+    refusal_oracle = {
+        "expected_refusal_kinds": ["unsupported"], "preserve_volume": 400.0, "volume_tolerance": 0.05,
+        "expected_bodies": 1, "expected_extents": [10, 10, 4], "require_lint_clean": True,
+    }
+
     def negative(self, product, *, refusal=refusal, cadio=good, solidcraft=good, **kwargs):
-        oracle = {"expected_refusal_kinds": ["unsupported"], "preserve_volume": 400.0,
-                  "volume_tolerance": 0.05, "expected_bodies": 1, "require_lint_clean": True}
-        task = {"expect_refusal": True, "oracle": oracle}
+        task = {"expect_refusal": True, "oracle": self.refusal_oracle}
         return self.verify(product, cadio, solidcraft, task=task, refusal=refusal, **kwargs)
 
     def test_assembly_verdict_requires_both_placed_readers_and_measured_gaps(self):
@@ -328,10 +344,23 @@ class ProductReadbackTests(unittest.TestCase):
                         self.assertFalse(result["passed"])
                         self.assertTrue(result["false_pass"])
 
+    def test_correct_refusal_cannot_hide_an_equal_volume_stock_swap(self):
+        task = next(t for t in scorer.load_manifest()["tasks"] if t["id"] == "np_10_neg_overshell_cube")
+        cube = dict(self.good, volume=1000, extents=[10, 10, 10])
+        swapped = dict(cube, extents=[20, 5, 10])
+        for product in ("cadio", "solidcraft"):
+            for delivered, reopened, changed in ((cube, cube, False), (swapped, cube, True), (cube, swapped, True)):
+                with self.subTest(product=product, delivered=delivered, reopened=reopened):
+                    result = self.verify(product, delivered, delivered, task=task, reopened=reopened, refusal=self.refusal)
+                    self.assertEqual(result["passed"], not changed)
+                    self.assertEqual(result["correct_refusal"], not changed)
+                    self.assertEqual(result["false_pass"], changed)
+
     def test_disputed_readings_and_lost_fit_declarations_cannot_prove_mutation(self):
         for product in ("cadio", "solidcraft"):
             for args, disputed in (
                 ({"solidcraft": dict(self.good, bodies=2)}, ["body count"]),
+                ({"solidcraft": dict(self.good, extents=[20, 5, 4])}, ["extents"]),
                 ({"occt": {"ok": True, "solids": 1, "volume": 400.06}}, ["volume"]),
                 ({"cadio": dict(self.good, bodies=2), "solidcraft": {"ok": False}, "export": False}, []),
                 ({"cadio": dict(self.good, lint_clean=False)}, []),
@@ -732,7 +761,9 @@ class AgentBenchScorerTests(unittest.TestCase):
                     return False, {"volume": 800.0, "bodies": 1}, {}
                 if name == "observe.lint":
                     return False, {"clean": True}, {}
-                return False, {"bodies": []}, {}
+                if name == "observe.facts":
+                    return False, {"bodies": [{"bounds": [[-10, -5, -2], [10, 5, 2]]}]}, {}
+                raise AssertionError(name)
 
         task = next(t for t in self.manifest["tasks"] if t["id"] == "np_07_neg_overbore_plate")
         def verify(*refusals: dict) -> dict:
