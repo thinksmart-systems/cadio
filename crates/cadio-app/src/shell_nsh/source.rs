@@ -794,6 +794,19 @@ fn focus_header(
                 actions = actions
                     .child(focus_header_action(
                         w,
+                        "source:copy_rust",
+                        "Copy",
+                        None,
+                        false,
+                        move || {
+                            drop(nsh_core::element::set_clipboard_text(
+                                w.read(Workbench::source_display),
+                            ));
+                            Ok(())
+                        },
+                    ))
+                    .child(focus_header_action(
+                        w,
                         "source:rust:cancel",
                         "Done",
                         Some(("ui.rust_edit", json!({"active": false}))),

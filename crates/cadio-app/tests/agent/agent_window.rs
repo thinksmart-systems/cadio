@@ -99,7 +99,7 @@ fn mounted_window_exposes_live_sdk_controls_and_executes_actions_over_socket() {
     );
 
     // 3. Execute ui.sdk_act on the live UI thread without RefCell re-entrancy failure:
-    //    open the ribbon and press the live Create Cylinder button via the nsh-ui-sdk registry.
+    //    open the Focus Create popover, start Cylinder, and commit via the nsh-ui-sdk registry.
     assert_eq!(ui.state.borrow().session().features().len(), 0);
     let act_sock = socket.clone();
     let act_token = token.clone();
@@ -110,7 +110,7 @@ fn mounted_window_exposes_live_sdk_controls_and_executes_actions_over_socket() {
                 id: "ui.sdk_act".into(),
                 params: json!({
                     "steps": [
-                        { "ref": "cadio.workspace:ribbon", "action": "press" }
+                        { "ref": "cadio.focus:create_trigger", "action": "press" }
                     ]
                 }),
                 token: act_token,
@@ -120,13 +120,16 @@ fn mounted_window_exposes_live_sdk_controls_and_executes_actions_over_socket() {
         )
         .unwrap()
     });
-    assert!(act_resp.ok, "ui.sdk_act (ribbon) failed: {act_resp:?}");
+    assert!(
+        act_resp.ok,
+        "ui.sdk_act (create_trigger) failed: {act_resp:?}"
+    );
     let act = act_resp.result.expect("act payload");
     assert_eq!(act["mounted"], json!(true), "{act}");
     assert_eq!(act["ok"], json!(true), "{act}");
     assert_eq!(act["results"][0]["ok"], json!(true), "{act}");
 
-    // Refresh frame so newly opened ribbon controls mount into the live registry,
+    // Refresh frame so newly opened create popover controls mount into the live registry,
     // then press Cylinder through ui.sdk_act over agent.sock.
     ui.frame();
     let cyl_sock = socket.clone();
@@ -138,7 +141,7 @@ fn mounted_window_exposes_live_sdk_controls_and_executes_actions_over_socket() {
                 id: "ui.sdk_act".into(),
                 params: json!({
                     "steps": [
-                        { "ref": "cadio.toolbar:doc.create_cylinder", "action": "press" }
+                        { "ref": "cadio.focus:create:cylinder", "action": "press" }
                     ]
                 }),
                 token: cyl_token,
@@ -153,6 +156,36 @@ fn mounted_window_exposes_live_sdk_controls_and_executes_actions_over_socket() {
     assert_eq!(cyl["mounted"], json!(true), "{cyl}");
     assert_eq!(cyl["ok"], json!(true), "{cyl}");
     assert_eq!(cyl["results"][0]["ok"], json!(true), "{cyl}");
+
+    // Refresh frame so the Cylinder task commit button mounts, then commit it.
+    ui.frame();
+    let commit_sock = socket.clone();
+    let commit_token = token.clone();
+    let commit_resp = client(&mut ui, move || {
+        agent::channel::call(
+            &commit_sock,
+            &Request {
+                id: "ui.sdk_act".into(),
+                params: json!({
+                    "steps": [
+                        { "ref": "cadio.task:commit", "action": "press" }
+                    ]
+                }),
+                token: commit_token,
+                if_revision: None,
+                allow_paths: vec![],
+            },
+        )
+        .unwrap()
+    });
+    assert!(
+        commit_resp.ok,
+        "ui.sdk_act (task:commit) failed: {commit_resp:?}"
+    );
+    let commit = commit_resp.result.expect("commit act payload");
+    assert_eq!(commit["mounted"], json!(true), "{commit}");
+    assert_eq!(commit["ok"], json!(true), "{commit}");
+    assert_eq!(commit["results"][0]["ok"], json!(true), "{commit}");
     assert_eq!(
         ui.state.borrow().session().features().len(),
         1,

@@ -123,6 +123,7 @@ impl Updater {
         self.status.set(Status::Idle);
         start(self.status, false);
     }
+    #[cfg(target_os = "macos")]
     pub(super) fn channel(self, channel: &'static str) {
         if !self.installed || matches!(self.status.get_untracked(), Status::Busy(_)) {
             return;
