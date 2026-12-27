@@ -63,7 +63,10 @@ fn identical_product_ids_across_assembly_levels_survive_reopen_and_export() {
     let source = include_str!("../../../../../fixtures/exchange/assembly-two-plates.step")
         .replace("'assembly',(#310,#311)", "'assembly',(#153,#310,#311,#312)")
         .replace("'root','root'", "'plate','plate'")
-        .replace("PRODUCT_DEFINITION('assembly'", "PRODUCT_DEFINITION('design'")
+        .replace(
+            "PRODUCT_DEFINITION('assembly'",
+            "PRODUCT_DEFINITION('design'",
+        )
         .replace("ENDSEC;\nEND-ISO", &format!("{outer}ENDSEC;\nEND-ISO"));
     fs::write(&input, source).unwrap();
     run_plan(
