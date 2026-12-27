@@ -1395,7 +1395,7 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         id: body_id,
         kind: BodyKind::Solid,
         sweep: None,
-        shells: occupants.into_iter().map(Shell::new).collect(),
+        shells: rebuilt_shells(body, occupants)?,
         edges: sink.edges,
         vertices: sink.vertices,
         surfaces: sink.surfaces,

@@ -4,7 +4,8 @@ use serde_json::json;
 use std::f64::consts::PI;
 use std::fs;
 
-const BALL_STEP: &[u8] = include_bytes!("../../../../../fixtures/exchange/shared-equator.step");
+pub(super) const BALL_STEP: &str =
+    include_str!("../../../../../fixtures/exchange/shared-equator.step");
 
 #[test]
 fn a_narrow_equatorial_cut_survives_replay_and_transfer() {

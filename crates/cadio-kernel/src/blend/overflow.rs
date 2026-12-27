@@ -463,7 +463,7 @@ pub fn fillet_edges_with_overflow(
                 id: body_id,
                 kind: BodyKind::Solid,
                 sweep: None,
-                shells: occupants.into_iter().map(Shell::new).collect(),
+                shells: rebuilt_shells(body, occupants)?,
                 edges: sink.edges,
                 vertices: sink.vertices,
                 surfaces: sink.surfaces,

@@ -154,7 +154,8 @@ pub(super) fn blend_two_edge_miter_variable(
                 dir: Vector3,
                 length: f64,
                 far: EntityId,
-                radius: f64| {
+                radius: f64|
+     -> Result<NurbsSurface, KernelError> {
         let mut points = Vec::new();
         let mut far_weights = Vec::new();
         for (&p, &w) in seam.iter().zip(&weights) {
@@ -225,10 +226,11 @@ pub(super) fn blend_two_edge_miter_variable(
         let u = (points[0] - tip) * radius.recip();
         let v = (points[4] - tip) * radius.recip();
         let slope = (radius - r) / length;
-        let clear = |hull: &[Point3], pad: f64, along: f64| {
+        let clear = |on_support: bool, hull: &[Point3], pad: f64, along: f64| {
             let station = |p: Point3| (p - v_corner_pt).dot(dir);
-            if hull.iter().all(|&p| station(p) < -along - tol)
-                || hull.iter().all(|&p| station(p) > length + along + tol)
+            if on_support
+                && (hull.iter().all(|&p| station(p) < -along - tol)
+                    || hull.iter().all(|&p| station(p) > length + along + tol))
             {
                 return true;
             }
@@ -236,83 +238,66 @@ pub(super) fn blend_two_edge_miter_variable(
             // Otherwise check clearance to the two tangent rays and
             // the arc. Both tests are convex in (a,b,R), so every
             // control point must pass the same test.
+            let rise = slope.abs() * along;
             let section = |p: Point3| {
                 let delta = p - v_corner_pt;
-                let local = r + slope * station(p) + slope.abs() * along;
+                let local = r + slope * station(p);
                 (delta.dot(u), delta.dot(v), local)
             };
             // The support planes are local. Remote arms of a concave
             // part can extend beyond them without touching this roll.
             let margin = pad + tol;
-            if [u, v].iter().any(|&axis| {
-                hull.iter().all(|&p| (p - v_corner_pt).dot(axis) < -margin)
-                    || hull
-                        .iter()
-                        .all(|&p| (p - v_corner_pt).dot(axis) > section(p).2 + margin)
-            }) {
+            if on_support
+                && [u, v].iter().any(|&axis| {
+                    hull.iter().all(|&p| (p - v_corner_pt).dot(axis) < -margin)
+                        || hull
+                            .iter()
+                            .all(|&p| (p - v_corner_pt).dot(axis) > section(p).2 + rise + margin)
+                })
+            {
                 return true;
             }
-            hull.iter()
-                .copied()
-                .map(section)
-                .all(|(a, b, local)| a + b > local + std::f64::consts::SQRT_2 * margin)
+            // For each first-quadrant unit normal n the supporting line
+            // gives n·(a,b) - (n.x+n.y-1)R. Its spatial gradient has norm
+            // at most hypot(1, (√2-1)*slope). A ball cannot use its full
+            // radius both along the spine and across it at the same point.
+            let spatial_margin = pad * 1_f64.hypot((std::f64::consts::SQRT_2 - 1.) * slope) + tol;
+            on_support
+                && hull
+                    .iter()
+                    .copied()
+                    .map(section)
+                    .all(|(a, b, local)| a + b > local + rise + std::f64::consts::SQRT_2 * margin)
                 || hull.iter().copied().map(section).all(|(a, b, local)| {
-                    let gap = if a.min(b) >= local {
-                        a.min(b)
-                    } else {
-                        local - (local - a).max(0.).hypot((local - b).max(0.))
+                    let gap = |radius: f64| {
+                        if a.min(b) >= radius {
+                            a.min(b)
+                        } else {
+                            radius - (radius - a).max(0.).hypot((radius - b).max(0.))
+                        }
                     };
-                    gap > margin
+                    gap(local + rise) > margin || gap(local) > spatial_margin
                 })
         };
-        // A curved interior can enter the roll even when its entire
-        // rim is clear. Ruled faces are bounded by their end sections.
-        for face in body.shells.iter().flat_map(|s| &s.faces) {
-            let safe = match body.surface(face.surface) {
-                Some(
-                    SurfaceDef::Plane { .. }
-                    | SurfaceDef::Cylinder { .. }
-                    | SurfaceDef::Cone { .. }
-                    | SurfaceDef::Extrusion { .. },
-                ) => true,
-                Some(SurfaceDef::Sphere { centre, radius }) => clear(&[*centre], *radius, *radius),
-                Some(SurfaceDef::Nurbs(net)) => clear(&net.control.concat(), 0., 0.),
-                _ => false,
-            };
-            if !safe {
-                return Err(refuse("cannot certify miter surface clearance"));
-            }
-        }
-        for edge in &body.edges {
-            if edge.vertices.contains(&v_corner) || edge.vertices.contains(&far) {
-                continue;
-            }
-            let curve = body
-                .curve(edge.curve)
-                .ok_or_else(|| refuse("missing miter boundary"))?;
-            let safe = match curve {
-                CurveDef::Line { .. } => clear(&[curve.point_at(0.), curve.point_at(1.)], 0., 0.),
-                CurveDef::Nurbs(c) => clear(&c.control, 0., 0.),
-                CurveDef::Circle {
-                    centre,
-                    normal,
-                    radius,
-                    ..
-                } => clear(&[*centre], *radius, *radius * normal.cross(dir).length()),
-                CurveDef::Ellipse {
-                    centre,
-                    normal,
-                    major,
-                    minor,
-                    ..
-                } => {
-                    let pad = major.max(*minor);
-                    clear(&[*centre], pad, pad * normal.cross(dir).length())
-                }
-                _ => false,
-            };
-            if !safe {
-                return Err(refuse("miter would consume another boundary"));
+        for shell in &body.shells {
+            // Only the edited shell has local support rails and end caps.
+            // A separate cavity must satisfy the same retained half-spaces
+            // across its entire boundary, even beyond either end of a roll.
+            let on_support = shell.faces.iter().any(|f| f.id == shared_face);
+            let clear_shell = clearance::shell_clears(
+                body,
+                shell,
+                dir,
+                |edge| {
+                    on_support
+                        && (edge.vertices.contains(&v_corner) || edge.vertices.contains(&far))
+                },
+                |points, pad, along| clear(on_support, points, pad, along),
+            );
+            if !clear_shell {
+                return Err(refuse(
+                    "cannot certify miter clearance from another boundary",
+                ));
             }
         }
         NurbsSurface::new(
@@ -723,7 +708,12 @@ fn assemble_variable_miter_pair(
             }
         }
     }
-    finalize_blend_body(sink, occupants, &[e0_id, e1_id], tolerance)
+    finalize_blend_body(
+        sink,
+        shells_after_clearance(body, occupants)?,
+        &[e0_id, e1_id],
+        tolerance,
+    )
 }
 
 pub(super) fn blend_variable_corner_component(

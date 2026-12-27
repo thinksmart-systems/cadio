@@ -15,14 +15,14 @@ use mixed_valence::{
 
 pub(in crate::blend) fn finalize_blend_body(
     mut sink: Sink,
-    occupants: Vec<Vec<Face>>,
+    shells: Vec<Shell>,
     deleted_edges: &[EntityId],
     tolerance: Tolerance,
 ) -> Result<BlendResult, KernelError> {
     let mut gone: Vec<EntityId> = Vec::new();
-    let live: BTreeSet<u64> = occupants
+    let live: BTreeSet<u64> = shells
         .iter()
-        .flatten()
+        .flat_map(|s| &s.faces)
         .flat_map(|f| f.loops.iter())
         .flat_map(|l| l.coedges.iter())
         .map(|c| c.edge.value())
@@ -54,7 +54,7 @@ pub(in crate::blend) fn finalize_blend_body(
         id: body_id,
         kind: BodyKind::Solid,
         sweep: None,
-        shells: occupants.into_iter().map(Shell::new).collect(),
+        shells,
         edges: sink.edges,
         vertices: sink.vertices,
         surfaces: sink.surfaces,
@@ -672,5 +672,10 @@ pub(in crate::blend) fn vertex_setback_blend_per_edge(
         shell.extend(new_faces);
     }
 
-    finalize_blend_body(sink, occupants, &cycle.ordered_edges, tolerance)
+    finalize_blend_body(
+        sink,
+        rebuilt_shells(body, occupants)?,
+        &cycle.ordered_edges,
+        tolerance,
+    )
 }
