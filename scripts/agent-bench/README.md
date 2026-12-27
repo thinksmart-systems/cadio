@@ -32,7 +32,7 @@ For declared fits, Cadio checks actual contact distances against the frozen pair
 
 For `expected_bosses`, Cadio checks distinct exterior cylinders, including rounded outside corners. The comparison also checks the axis, diameter and axial center with SolidCraft. Its exact face data has no bore or boss classification. For these constant-height cylindrical patches, projecting each face centroid onto its own axis gives the axial center even for a quarter round. This check does not cover oblique trims.
 
-The optional `expected_walls` check fixes planar wall centroids in world millimetres and outward unit normals for a single body. The reader combines coplanar patches by area, so splitting a wall or reordering faces does not change its position. A through-slot and a boss have opposite outward normals. The comparison checks each STEP independently with Cadio and SolidCraft, including a fresh export after opening the native file.
+The optional `expected_walls` check fixes planar wall centroids in world millimetres and outward unit normals for a single body. The reader combines coplanar patches by area, so splitting a wall or reordering faces does not change its position. A through-slot and a boss have opposite outward normals. Where the manifest specifies area, the merged patches must match within 1e-6 mm². This distinguishes the two annular ends of a tapered collar even when swapping their radii preserves volume. The comparison checks each STEP independently with Cadio and SolidCraft, including a fresh export after opening the native file.
 
 The local-edit position checks add acceptance criteria to the existing requests. Always compare runs with the same manifest digest and verifier version. The archived results predate these checks.
 

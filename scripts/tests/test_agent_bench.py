@@ -34,7 +34,7 @@ def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapse
     members = [{"id": name, "bounds": box} for name, box in boxes.items()]
     members[0]["cylinders"] = [dict(b, kind="bore") for b in oracle.get("expected_bores", [])]
     members[0]["cylinders"].extend(dict(c, kind="boss") for c in oracle.get("expected_bosses", []))
-    members[0]["planes"] = [dict(w, area=1) for w in oracle.get("expected_walls", [])]
+    members[0]["planes"] = [dict(w, area=w.get("area", 1)) for w in oracle.get("expected_walls", [])]
     stage = dict(volume=oracle["preserve_volume" if is_neg else "expected_volume"],
                  bodies=len(boxes), members=members, lint_clean=True)
     if layout:
@@ -271,6 +271,9 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         left = dict(wall, centroid=[5, -3, 0], area=1)
         right = dict(wall, centroid=[5, 1, 0], area=3)
         self.assertTrue(scorer.check_walls([right, left], [wall], 0.2))
+        self.assertTrue(scorer.check_walls([right, left], [dict(wall, area=4)], 0.2))
+        for area in (3, 5, float("nan")):
+            self.assertFalse(scorer.check_walls([right, left], [dict(wall, area=area)], 0.2))
         for change in ({"normal": [-1, 0, 0]}, {"centroid": [5.1, 1, 0]}, {"area": 1},
                        {"area": float("nan")}, {"normal": [2, 0, 0]}, {"centroid": [5, float("nan"), 0]}):
             with self.subTest(change=change):
@@ -295,6 +298,9 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         tasks = {t["id"]: t for t in scorer.load_manifest()[0]["tasks"]}
         for name, check, field, move in (
             ("np_03_shelled_box", "walls", "planes", {"centroid": [0, 0, 8], "normal": [0, 0, -1]}),
+            ("np_04_filleted_prism", "bosses", "cylinders", {"kind": "chamfer"}),
+            ("np_06_tapered_collar", "walls", "planes", {"area": math.pi * (25**2 - 8**2)}),
+            ("se_04_bspline_window_shell", "walls", "planes", {"centroid": [0, 0, 3.5], "normal": [0, 0, -1]}),
             ("np_05_stepped_cylinder_union", "bosses", "cylinders", {"center": [2, 0, 10]}),
             ("np_09_twin_boss_plate", "bosses", "cylinders", {"center": [10, 3, 6]}),
             ("ee_09_l_bracket_width_40", "bosses", "cylinders", {"center": [48, 48, 0]}),

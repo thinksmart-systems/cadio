@@ -57,7 +57,8 @@ def _valid_cylinder(cylinder: Any) -> bool:
 
 
 def _valid_wall(wall: Any) -> bool:
-    return isinstance(wall, dict) and _finite_xyz(wall.get("centroid")) and _unit_xyz(wall.get("normal"))
+    return (isinstance(wall, dict) and _finite_xyz(wall.get("centroid")) and _unit_xyz(wall.get("normal"))
+            and ("area" not in wall or (is_finite_number(wall["area"]) and wall["area"] > 0)))
 
 
 def file_sha256(path: Path) -> str:
@@ -156,7 +157,7 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
                 walls = oracle["expected_walls"]
                 if (type(oracle.get("expected_bodies")) is not int or oracle["expected_bodies"] != 1
                         or not isinstance(walls, list) or not walls or not all(map(_valid_wall, walls))):
-                    errors.append(f"{tid}: expected_walls requires one body and finite centroids with unit normals")
+                    errors.append(f"{tid}: expected_walls requires one body, finite centroids, unit normals and positive stated areas")
             if expect_refusal:
                 kinds = oracle.get("expected_refusal_kinds")
                 if not isinstance(kinds, list) or not kinds:
@@ -373,7 +374,7 @@ def check_walls(planes: list[dict[str, Any]], expected: list[dict[str, Any]], to
         return False
     faces = []
     for plane in planes:
-        if not _valid_wall(plane) or not is_finite_number(plane.get("area")) or plane["area"] <= 0:
+        if not _valid_wall(plane) or "area" not in plane:
             return False
         normal, center = plane["normal"], plane["centroid"]
         faces.append((normal, dot(normal, center), center, plane["area"]))
@@ -392,7 +393,9 @@ def check_walls(planes: list[dict[str, Any]], expected: list[dict[str, Any]], to
         for index, (normal, _, patches) in enumerate(groups):
             if dot(normal, wall["normal"]) <= 1 - 1e-6:
                 continue
-            area = sum(a for _, a in patches)
+            area = math.fsum(a for _, a in patches)
+            if "area" in wall and abs(area - wall["area"]) > 1e-6:  # mm², distinct from the linear tolerance
+                continue
             center = [sum(c[i] * a for c, a in patches) / area for i in range(3)]
             if math.dist(center, wall["centroid"]) <= tol:
                 groups.pop(index)
