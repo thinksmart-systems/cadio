@@ -59,6 +59,7 @@ use crate::error::KernelError;
 
 mod chain;
 mod chain_faces;
+mod clearance;
 mod conics;
 mod corners;
 mod end_caps;
@@ -856,9 +857,19 @@ fn directed(edge: &Edge, sense: Sense) -> (EntityId, EntityId) {
     }
 }
 
-/// A blend changes the faces of each input shell in place, keeping the
-/// shell order and its material owner, including an unstated owner.
+/// A one-to-one rebuild preserves identities, but it cannot by itself
+/// prove that an enclosed shell still lies strictly inside its owner.
 fn rebuilt_shells(body: &Body, occupants: Vec<Vec<Face>>) -> Result<Vec<Shell>, KernelError> {
+    if clearance::needs_proof(body) {
+        return Err(refuse("cannot certify cavity clearance for this blend"));
+    }
+    shells_after_clearance(body, occupants)
+}
+
+fn shells_after_clearance(
+    body: &Body,
+    occupants: Vec<Vec<Face>>,
+) -> Result<Vec<Shell>, KernelError> {
     if occupants.len() != body.shells.len() {
         return Err(refuse("a blend must preserve the input shells"));
     }

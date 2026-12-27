@@ -1,0 +1,133 @@
+//! Bounds for all of a shell, including curved interiors between its rims.
+use super::*;
+
+pub(super) fn needs_proof(body: &Body) -> bool {
+    body.shells.len() > 1
+        && body
+            .shells
+            .iter()
+            .any(|s| !matches!(s.boundary, Some(SolidBoundary::Outer(_))))
+}
+
+/// Ruled faces lie between their boundary curves. For other surfaces
+/// bound the full sphere or the positive-weight spline control net.
+pub(super) fn shell_clears(
+    body: &Body,
+    shell: &Shell,
+    dir: Vector3,
+    skip: impl Fn(&Edge) -> bool,
+    clear: impl Fn(&[Point3], f64, f64) -> bool,
+) -> bool {
+    shell.faces.iter().all(|face| {
+        let safe = match body.surface(face.surface) {
+            Some(
+                SurfaceDef::Plane { .. }
+                | SurfaceDef::Cylinder { .. }
+                | SurfaceDef::Extrusion { .. },
+            ) => true,
+            // A revolved cone can have just one circular boundary.
+            // Its tip is a pole of the surface and has no coedge.
+            Some(SurfaceDef::Cone { apex, .. }) => clear(&[*apex], 0., 0.),
+            Some(SurfaceDef::Sphere { centre, radius }) => clear(&[*centre], *radius, *radius),
+            Some(SurfaceDef::Nurbs(net)) => clear(&net.control.concat(), 0., 0.),
+            _ => false,
+        };
+        safe && face.loops.iter().flat_map(|l| &l.coedges).all(|c| {
+            let Some(edge) = body.edge(c.edge) else {
+                return false;
+            };
+            if skip(edge) {
+                return true;
+            }
+            let Some(curve) = body.curve(edge.curve) else {
+                return false;
+            };
+            match curve {
+                CurveDef::Line { .. } => clear(&[curve.point_at(0.), curve.point_at(1.)], 0., 0.),
+                CurveDef::Nurbs(c) => clear(&c.control, 0., 0.),
+                CurveDef::Circle {
+                    centre,
+                    normal,
+                    radius,
+                    ..
+                } => clear(&[*centre], *radius, *radius * normal.cross(dir).length()),
+                CurveDef::Ellipse {
+                    centre,
+                    normal,
+                    major,
+                    minor,
+                    ..
+                } => {
+                    let pad = major.max(*minor);
+                    clear(&[*centre], pad, pad * normal.cross(dir).length())
+                }
+                _ => false,
+            }
+        })
+    })
+}
+
+/// An independent cavity must fit strictly inside the convex retained
+/// section along the whole straight edge. This also excludes a cavity
+/// wholly beyond a bevel, which an intersection-only test would miss.
+pub(super) fn require_retained_cavities(
+    body: &Body,
+    plans: &[Plan],
+    tol: f64,
+) -> Result<(), KernelError> {
+    if !needs_proof(body) {
+        return Ok(());
+    }
+    let [plan] = plans else {
+        return Err(refuse(
+            "cannot certify cavity clearance across blend corners",
+        ));
+    };
+    let on_support = |s: &Shell| s.faces.iter().any(|f| f.id == plan.sides[0].face);
+    let Some(support) = body.shells.iter().find(|s| on_support(s)) else {
+        return Err(refuse("missing blend shell"));
+    };
+    if !plan.convex || matches!(support.boundary, Some(SolidBoundary::Void(_))) {
+        return Err(refuse("cannot certify a cavity-side blend"));
+    }
+    let [a, b] = plan.sides;
+    let p = plan.points[0];
+    let first = p + a.inward * plan.setbacks[0];
+    let second = p + b.inward * plan.setbacks[1];
+    let normal = (second - first)
+        .cross(plan.direction)
+        .normalized()
+        .ok_or_else(|| refuse("degenerate blend section"))?;
+    let retained = if normal.dot(first - p) > 0. {
+        normal
+    } else {
+        normal * -1.
+    };
+    let gap = |point: Point3| {
+        let Some(centre) = plan.centre else {
+            return (point - first).dot(retained);
+        };
+        // The retained side of a circular fillet is the intersection
+        // of its tangent half-planes. The worst normal is radial on
+        // the arc, or one of the two support normals beyond its ends.
+        let delta = point - centre;
+        let largest = if delta.dot(a.inward) <= 0. && delta.dot(b.inward) <= 0. {
+            delta.cross(plan.direction).length()
+        } else {
+            delta.dot(a.outward).max(delta.dot(b.outward))
+        };
+        centre.distance(first) - largest
+    };
+    for shell in body.shells.iter().filter(|s| !on_support(s)) {
+        if !shell_clears(
+            body,
+            shell,
+            plan.direction,
+            |_| false,
+            |points, pad, _| points.iter().all(|&pt| gap(pt) > pad + tol),
+        ) {
+            return Err(refuse("blend would consume or touch another shell"));
+        }
+    }
+    Ok(())
+}

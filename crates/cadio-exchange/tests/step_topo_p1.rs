@@ -678,7 +678,7 @@ fn edge_blends_preserve_the_owner_of_an_enclosed_cut_through_step() {
     use cadio_exchange::write_step;
     use cadio_kernel::{
         Limit,
-        blend::{BlendResult, RadiusLaw, chamfer_edges, fillet_edges_variable},
+        blend::{BlendResult, RadiusLaw, chamfer_edges, fillet_edges, fillet_edges_variable},
         capability::BooleanOperation::Removal,
         classify::{PointLocation, classify_point},
         extrude,
@@ -695,18 +695,32 @@ fn edge_blends_preserve_the_owner_of_an_enclosed_cut_through_step() {
         .expect("enclosed cut")
         .body;
     hollow.shells.reverse();
-    let edge_at = |p: Point3| {
-        hollow
+    let edge_at = |stock: &Body, p: Point3| {
+        stock
             .edges
             .iter()
-            .find(|e| hollow.curves[e.curve.0].point_at(0.5).distance(p) < tol.linear())
+            .find(|e| stock.curves[e.curve.0].point_at(0.5).distance(p) < tol.linear())
             .expect("outer edge")
             .id
     };
-    let x = edge_at(Point3::new(0., 5., 5.));
-    let z = edge_at(Point3::new(5., 5., 0.));
+    let x = edge_at(&hollow, Point3::new(0., 5., 5.));
+    let z = edge_at(&hollow, Point3::new(5., 5., 0.));
     let law = RadiusLaw::Table(vec![(0., 1.), (0.5, 2.), (1., 1.)]);
-    let rounded = fillet_edges_variable(&hollow, &[x, z], law, tol).expect("variable fillet");
+    let rounded =
+        fillet_edges_variable(&hollow, &[x, z], law.clone(), tol).expect("variable fillet");
+    // The cavity must stay on the material side even when its centre
+    // still clears the cut or the entire shell disappears beyond it.
+    let diagonal = std::f64::consts::SQRT_2;
+    let bevel_limit = 1.4 - diagonal * 0.15;
+    let roll_limit = (0.7 * diagonal - 0.15) / (diagonal - 1.);
+    assert!(chamfer_edges(&hollow, &[z], 1.18, tol).is_ok());
+    for d in [bevel_limit, 1.19, 1.4, 1.7] {
+        assert!(chamfer_edges(&hollow, &[z], d, tol).is_err(), "d={d}");
+    }
+    assert!(fillet_edges(&hollow, &[z], roll_limit - 0.01, tol).is_ok());
+    for r in [roll_limit, roll_limit + 0.01, 2.4] {
+        assert!(fillet_edges(&hollow, &[z], r, tol).is_err(), "R={r}");
+    }
     let beveled = chamfer_edges(&hollow, &[z], 0.25, tol).expect("chamfer");
     let boundaries = |body: &Body| body.shells.iter().map(|s| s.boundary).collect::<Vec<_>>();
     let transfer = |name, edit: BlendResult| {
@@ -749,6 +763,25 @@ fn edge_blends_preserve_the_owner_of_an_enclosed_cut_through_step() {
     let back = transfer("bevel.step", beveled);
     let expected = 1000. - 4. * std::f64::consts::PI * 0.15_f64.powi(2) - 5. * 0.25_f64.powi(2);
     assert!((mass::try_volume(&back).expect("chamfered volume") - expected).abs() < 1e-7);
+    // A pointed revolution has no edge at its tip. The circular base
+    // clears the blend while the tip at (4.9, 4.3, -2) crosses it.
+    use cadio_kernel::revolve::{plane_for, revolve, ring_profile};
+    use cadio_model::Axis;
+    let cone = revolve(
+        &ring_profile(0., 0.15, 0., 1.6),
+        plane_for(Axis::X),
+        Axis::X,
+        tol,
+    )
+    .unwrap()
+    .translated([3.3, 4.3, -2.]);
+    let pointed = general_fuse(&block, &cone, Removal, tol).unwrap().body;
+    assert_eq!(pointed.shells.len(), 2);
+    let px = edge_at(&pointed, Point3::new(0., 5., 5.));
+    let pz = edge_at(&pointed, Point3::new(5., 5., 0.));
+    assert!(chamfer_edges(&pointed, &[pz], 0.25, tol).is_ok());
+    assert!(chamfer_edges(&pointed, &[pz], 1.4, tol).is_err());
+    assert!(fillet_edges_variable(&pointed, &[px, pz], law, tol).is_err());
     for shell in &mut hollow.shells {
         shell.boundary = None;
     }
