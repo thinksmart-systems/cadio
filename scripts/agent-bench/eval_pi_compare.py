@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -1012,9 +1013,13 @@ def main() -> int:
     if not args.i_accept_live_api_spend:
         print("Refusing to make live API calls without --i-accept-live-api-spend.", file=sys.stderr)
         return 2
-    if args.max_budget_usd <= 0:
-        print("--max-budget-usd must be positive.", file=sys.stderr)
-        return 2
+    for flag, amount in (("--max-budget-usd", args.max_budget_usd),
+                         ("--reserve-per-trial-usd", args.reserve_per_trial_usd)):
+        if not math.isfinite(amount) or amount <= 0:
+            ap.error(f"{flag} must be finite and positive")
+    # Charge and reserve in decimal so the final affordable attempt fits exactly.
+    budget = Decimal(str(args.max_budget_usd))
+    reserve_per_trial = max(Decimal("0.001"), Decimal(str(args.reserve_per_trial_usd)))
 
     repo_root = Path(args.repo_root).resolve()
     cadio_bin = str((repo_root / args.cadio_bin).resolve())
@@ -1101,7 +1106,7 @@ def main() -> int:
     ckpt_path.parent.mkdir(parents=True, exist_ok=True)
     evidence_root = ckpt_path.with_name(ckpt_path.name + ".files")
     records: list[dict[str, Any]] = []
-    spent_usd = 0.0
+    spent_usd = Decimal(0)
 
     def require_evidence(record: dict[str, Any]) -> None:
         try:
@@ -1125,7 +1130,7 @@ def main() -> int:
             check_model(r)
             require_evidence(r)
             records.append(r)
-            spent_usd += float(r.get("cost_usd", 0.0))
+            spent_usd += Decimal(str(r["cost_usd"]))
 
     jobs = pending.values()
     resumed = len(records)
@@ -1143,9 +1148,9 @@ def main() -> int:
 
     print(f"Scheduled {len(jobs)} jobs ({resumed} resumed, spent=${spent_usd:.4f}, cap=${args.max_budget_usd:.2f})", flush=True)
     lock = threading.Lock()
-    reserved_usd = 0.0
-    reserve_per_trial = max(0.001, float(args.reserve_per_trial_usd))
-    if spent_usd >= args.max_budget_usd:
+    reserved_usd = Decimal(0)
+    queue = iter(jobs)
+    if spent_usd >= budget:
         stop_event.set()
         print(f"Budget already exhausted on resume (${spent_usd:.4f} >= ${args.max_budget_usd:.2f}); skipping launch.", flush=True)
 
@@ -1155,13 +1160,23 @@ def main() -> int:
         except OSError:
             return True
 
-    def worker(job: tuple[str, dict[str, Any], int]) -> dict[str, Any] | None:
+    def worker() -> None:
+        nonlocal reserved_usd
+        while True:
+            # Take a job only when it can start. Workers finishing a cheaper
+            # trial can use the released reservation to pick up the next one.
+            with lock:
+                if stop_event.is_set() or spent_usd + reserved_usd + reserve_per_trial > budget:
+                    return
+                job = next(queue, None)
+                if job is None:
+                    return
+                reserved_usd += reserve_per_trial
+                model_arg = args.model or model_seen
+            run_trial(job, model_arg)
+
+    def run_trial(job: tuple[str, dict[str, Any], int], model_arg: str | None) -> None:
         nonlocal spent_usd, reserved_usd
-        with lock:
-            if stop_event.is_set() or spent_usd + reserved_usd + reserve_per_trial > args.max_budget_usd:
-                return None
-            reserved_usd += reserve_per_trial
-            model_arg = args.model or model_seen
         prod, t, att = job
         if runtime_changed():
             stop_event.set()
@@ -1189,10 +1204,10 @@ def main() -> int:
             stop_event.set()
             rec.update(passed=False, invalidated="Benchmark executable changed during trial")
         with lock:
-            reserved_usd = max(0.0, reserved_usd - reserve_per_trial)
+            reserved_usd -= reserve_per_trial
             rec["scoring"] = scoring
             records.append(rec)
-            spent_usd += float(rec["cost_usd"])
+            spent_usd += Decimal(str(rec["cost_usd"]))
             with ckpt_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec) + "\n")
             if rec.get("invalidated"):
@@ -1206,12 +1221,11 @@ def main() -> int:
                 f"({rec['elapsed_ms']/1000:.1f}s, ${rec['cost_usd']:.4f}, total=${spent_usd:.4f})",
                 flush=True,
             )
-            if spent_usd >= args.max_budget_usd:
+            if spent_usd >= budget:
                 stop_event.set()
-        return rec
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futs = [pool.submit(worker, j) for j in jobs]
+        futs = [pool.submit(worker) for _ in range(min(args.workers, len(jobs)))]
         for f in concurrent.futures.as_completed(futs):
             f.result()
 
@@ -1229,7 +1243,7 @@ def main() -> int:
         "model": model_seen or args.model or "pi-default",
         "thinking": args.thinking,
         "max_budget_usd": args.max_budget_usd,
-        "total_cost_usd": round(sum(float(r.get("cost_usd", 0.0)) for r in records), 4),
+        "total_cost_usd": round(float(spent_usd), 4),
         "products": {p: summarize_product(p, tasks, records) for p in products},
     }
     Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)

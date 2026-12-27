@@ -1023,9 +1023,9 @@ class ComparisonIdentityTests(unittest.TestCase):
         self.pi = mock.Mock(return_value=self.reply("A"))
 
     @staticmethod
-    def reply(*models, provider=None):
+    def reply(*models, provider=None, cost=0.05):
         messages = [dict(role="assistant", provider=provider, model=model, responseId=str(i),
-                         usage={"cost": {"total": 0.05}}) for i, model in enumerate(models)]
+                         usage={"cost": {"total": cost}}) for i, model in enumerate(models)]
         events = [dict(type="message_end", message=msg) for msg in messages]
         events.append(dict(type="agent_end", messages=messages))
         return subprocess.CompletedProcess(["pi"], 0, stdout="\n".join(map(json.dumps, events)))
@@ -1041,6 +1041,32 @@ class ComparisonIdentityTests(unittest.TestCase):
             mock.patch.object(subprocess, "run", self.pi),
         ):
             return compare.main()
+
+    def test_in_flight_reservations_do_not_discard_pending_attempts(self):
+        # One reservation fits. Each response releases enough to run the next job.
+        self.pi.return_value = self.reply("A", cost=0.01)
+        options = ("--workers", "4", "--trials", "2", "--reserve-per-trial-usd", "0.05")
+        self.assertEqual(self.compare(*options, budget="0.09"), 0)
+        rows = [json.loads(line) for line in self.checkpoint.read_text().splitlines()]
+        self.assertEqual([(r["product"], r["attempt"]) for r in rows],
+                         [("cadio", 1), ("solidcraft", 1), ("cadio", 2), ("solidcraft", 2)])
+        self.assertEqual(self.compare(*options, budget="0.09"), 0)
+        self.assertEqual(self.pi.call_count, 4)
+
+    def test_a_reservation_exactly_at_the_limit_is_admitted_on_resume(self):
+        options = ("--trials", "2")
+        for limit, expected in (("0.10", 2), ("0.149", 2), ("0.15", 3), ("0.20", 4)):
+            with self.subTest(limit=limit):
+                self.assertEqual(self.compare(*options, budget=limit), 0)
+                self.assertEqual(self.pi.call_count, expected)
+
+    def test_invalid_budget_or_reservation_cannot_launch_trials(self):
+        for flag in ("--max-budget-usd", "--reserve-per-trial-usd"):
+            for value in ("nan", "inf", "0", "-1"):
+                with self.subTest(flag=flag, value=value):
+                    with self.assertRaisesRegex(SystemExit, "2"):
+                        self.compare(flag, value)
+        self.pi.assert_not_called()
 
     def test_invalid_or_duplicate_products_cannot_start_a_trial(self):
         for products in ("", "cadio,", "unknown", "cadio, cadio"):

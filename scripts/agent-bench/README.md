@@ -82,7 +82,10 @@ unknown names and tasks outside the split stop the run before launch.
 Resume with the same split, task set, product order and attempt count.
 Each product, task and attempt can appear only once in a checkpoint.
 JSON and Markdown scorecards cover only scheduled products and tasks.
-Unexecuted tasks stay in each selected product's denominator.
+Unexecuted tasks stay in each selected product's denominator. Workers take
+the next attempt only when its reservation fits. Completing an attempt frees
+any unused reservation. The reservation limits dispatch. The provider can charge
+more than the reserved amount.
 
 Use one checkpoint per comparison. At startup, `eval_pi_compare.py` records the
 SHA-256 of each selected input file and each executable entry point (Cadio,
