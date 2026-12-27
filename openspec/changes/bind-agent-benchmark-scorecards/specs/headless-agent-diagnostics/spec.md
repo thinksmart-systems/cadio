@@ -44,3 +44,9 @@ Recording and recounting SHALL apply the same frozen task limits to each credite
 - **WHEN** a negative control claims success
 - **THEN** the required request must have been refused for an allowed reason on unchanged stock
 - **AND** missing stock observations alone establish neither a correct refusal nor a confirmed change
+
+#### Scenario: A later attempt contradicts a correct refusal
+
+- **WHEN** a requested operation succeeds or a change to protected stock is measured
+- **THEN** the task counts as a false pass even if the attempt times out or lacks its summary flag
+- **AND** an earlier correct refusal cannot cancel the false pass

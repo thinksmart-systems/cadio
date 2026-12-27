@@ -1687,6 +1687,32 @@ class AgentBenchScorerTests(unittest.TestCase):
         self.assertEqual(report["overall"]["correct_refusals"], 0)
         self.assertEqual(report["overall"]["false_passes"], 1)
 
+    def test_an_accepted_control_survives_missing_summary_and_interruption(self):
+        task = next(t for t in self.manifest["tasks"] if t["id"].startswith("se_10"))
+        first = _passing_record(task)
+        call = dict(task["reference_actions"][0], ok=True)
+        stock = {"revision": 1, "sha256": "original"}
+        changed = dict(stock, revision=2)
+
+        for status, observed, expected in [
+            ("false_pass", {}, 1),
+            ("timeout", {"requests": [call]}, 1),
+            ("truncated_completion", {"initial_stock": stock, "requests": [dict(
+                task["reference_actions"][0], ok=False, before=changed, error={"kind": "unsupported"}
+            )]}, 1),
+            ("unverified", {"volume": 0}, 1),
+            ("timeout", {}, 0),
+            ("truncated_completion", {"initial_stock": stock}, 0),
+        ]:
+            with self.subTest(status=status, observed=observed):
+                later = dict(task_id=task["id"], attempt=4, channel="typed", passed=False,
+                             status=status, observed=observed, missing_check=True)
+                report = scorer.score_trials(self.manifest, [first, later], "live_trial", self.digest)
+                self.assertEqual(report["overall"]["false_passes"], expected)
+                self.assertEqual(report["overall"]["correct_refusals"], 1 - expected)
+                self.assertEqual(report["overall"]["timeouts"], int(status == "timeout"))
+                self.assertEqual(report, scorer.recount_scorecard(self.manifest, self.digest, report))
+
     def test_recorded_evidence_is_required_for_each_credited_stage(self):
         tasks = {t["id"][:5]: t for t in self.manifest["tasks"]}
 

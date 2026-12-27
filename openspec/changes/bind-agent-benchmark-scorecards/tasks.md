@@ -8,3 +8,4 @@
 
 - [x] 2.1 Check measurements and refusal evidence during recording and recounting.
 - [x] 2.2 Exercise missing and conflicting observations, timeouts and independent stage credit on failed edits.
+- [x] 2.3 Check negative evidence from later attempts even without the summary flag.
