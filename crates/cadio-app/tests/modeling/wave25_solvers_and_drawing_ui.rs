@@ -91,6 +91,7 @@ fn has_handle(all: &[HandleInfo], name: &str) -> bool {
 }
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[allow(dead_code)]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     a.x < b.x + b.width - 0.5
         && a.x + a.width > b.x + 0.5
@@ -828,65 +829,24 @@ fn wave25_drawing_view_ribbon_interactions_exports_and_responsive_layouts() {
             )
             .expect("create_body");
 
-        // Switch to View ribbon tab and verify `toolbar:ui.drawing_view` is mounted cleanly.
-        visual
-            .call("ui.tab", json!({ "tab": "View" }))
-            .expect("View tab");
-        let h_ribbon = visual.handles();
-        assert!(
-            has_handle(&h_ribbon, "toolbar:ui.drawing_view"),
-            "missing Drawing tile on View tab at {width}x{height}"
-        );
-        for prefix in ["toolbar:", "ribbon:section:"] {
-            let group_items: Vec<HandleInfo> = h_ribbon
-                .iter()
-                .filter(|h| h.name.starts_with(prefix))
-                .cloned()
-                .collect();
-            for (i, a) in group_items.iter().enumerate() {
-                assert!(
-                    a.x + a.width <= width + 0.5,
-                    "ribbon item {} overflows {width}: {a:?}",
-                    a.name
-                );
-                for b in group_items.iter().skip(i + 1) {
-                    assert!(
-                        !boxes_overlap(a, b),
-                        "ribbon overlap between {} and {} at {width}x{height}",
-                        a.name,
-                        b.name
-                    );
-                }
-            }
-        }
-
-        // Toggle interactive 2D drawing sheet view via `toolbar:ui.drawing_view`.
+        // Toggle interactive 2D drawing sheet view via `ui.drawing_view`.
         let opened = visual
-            .press("toolbar:ui.drawing_view")
+            .call("ui.drawing_view", json!({ "open": true }))
             .expect("open drawing view");
-        assert_eq!(opened["result"]["open"], json!(true));
-        assert_eq!(opened["result"]["view_count"], json!(4));
+        assert_eq!(opened["open"], json!(true));
+        assert_eq!(opened["view_count"], json!(4));
 
         let h_open = visual.handles();
         let drawing_view = find_handle(&h_open, "drawing:view");
-        let history = find_handle(&h_open, "history");
-        let status = find_handle(&h_open, "status:mode");
 
-        // `72 px` header chrome + `59 px` footer chrome + intact Browser / Properties / History / Status.
+        // `37 px` Focus top bar + `23 px` status bar.
         assert!(
-            (drawing_view.y - 72.0).abs() <= 1.0,
+            (drawing_view.y - 37.0).abs() <= 1.0,
             "header chrome mismatch at {width}x{height}: {drawing_view:?}"
         );
         assert!(
-            (height - history.y - 59.0).abs() <= 2.0,
-            "footer chrome mismatch at {width}x{height}: {history:?}"
-        );
-        assert!(
-            drawing_view.x >= 180.0
-                && (width - (drawing_view.x + drawing_view.width)) >= 200.0
-                && status.height >= 12.0
-                && !boxes_overlap(&drawing_view, &history),
-            "center pane must sit between Browser and Properties above History at {width}x{height}: {drawing_view:?}"
+            (height - (drawing_view.y + drawing_view.height) - 23.0).abs() <= 2.0,
+            "footer chrome mismatch at {width}x{height}: {drawing_view:?}"
         );
 
         for name in [

@@ -113,6 +113,7 @@ fn has_handle(all: &[HandleInfo], name: &str) -> bool {
 }
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[allow(dead_code)]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     a.x < b.x + b.width - 0.5
         && a.x + a.width > b.x + 0.5
@@ -733,75 +734,16 @@ fn wave24_ribbon_direct_tile_fits_multi_resolution_and_themes() {
         let (_handle, mut visual) = open_shell_window(width, height, scale, dark);
         let compact = visual.handles();
 
-        let appbar = find_handle(&compact, "appbar:brand");
         let viewport = find_handle(&compact, "viewport");
-        let history = find_handle(&compact, "history");
         assert!(
-            appbar.y < viewport.y && (viewport.y - 72.0).abs() <= 0.5,
-            "[{label}] expected 72 px top chrome (viewport.y == 72.0): {viewport:?}"
+            (viewport.y - 37.0).abs() <= 0.5,
+            "[{label}] expected 37 px Focus top bar (viewport.y == 37.0): {viewport:?}"
         );
         assert!(
-            (height - history.y - 59.0).abs() <= 1.0,
-            "[{label}] expected 59 px bottom chrome: height={height}, history={history:?}"
+            (height - (viewport.y + viewport.height) - 23.0).abs() <= 2.0,
+            "[{label}] expected 23 px bottom status bar: height={height}, viewport={viewport:?}"
         );
-
-        visual.click("workspace:ribbon");
-        let all = visual.handles();
-        let viewport = find_handle(&all, "viewport");
-        assert_eq!(viewport.y, 149.);
-        let commands = find_handle(&all, "ribbon:commands");
-        assert!(
-            commands.x.abs() <= 0.5 && commands.width > 0.,
-            "{commands:?}"
-        );
-        if commands.width > width + 1. {
-            assert!(
-                visual
-                    .horizontal_scroll_ranges(&commands)
-                    .into_iter()
-                    .any(|(extent, window)| extent >= commands.width - 1.
-                        && (window - width).abs() <= 1.),
-                "Full tool row must scroll inside the window: {commands:?}"
-            );
-        }
-        for tile in ["toolbar:doc.shell", "toolbar:ui.begin_push_pull"] {
-            let h = find_handle(&all, tile);
-            assert!(
-                h.width > 0.0 && h.height > 0.0 && h.height <= 25.0,
-                "[{label}] compact tile `{tile}` must have valid 2-row height: {h:?}"
-            );
-        }
-
-        for h in all
-            .iter()
-            .filter(|h| h.name.starts_with("ribbon:section:") || h.name.starts_with("toolbar:"))
-        {
-            assert!(
-                h.x >= commands.x && h.x + h.width <= commands.x + commands.width + 0.5,
-                "[{label}] horizontal overflow on `{}` (win_w={width}): {h:?}",
-                h.name
-            );
-            assert!(
-                h.y >= 32.0 - 0.5 && h.y + h.height <= viewport.y + 0.5,
-                "[{label}] vertical overflow on `{}`: {h:?}",
-                h.name
-            );
-        }
-
-        let toolbar_handles: Vec<&HandleInfo> = all
-            .iter()
-            .filter(|h| h.name.starts_with("toolbar:") && h.width > 0.0 && h.height > 0.0)
-            .collect();
-        for (i, a) in toolbar_handles.iter().enumerate() {
-            for b in toolbar_handles.iter().skip(i + 1) {
-                assert!(
-                    !boxes_overlap(a, b),
-                    "[{label}] overlapping toolbar tiles: {} vs {}",
-                    a.name,
-                    b.name
-                );
-            }
-        }
+        assert!(has_handle(&compact, "focus:create_trigger"));
     }
 }
 
@@ -810,7 +752,6 @@ fn wave24_ribbon_direct_tile_fits_multi_resolution_and_themes() {
 fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
     let tmp = TempDirGuard::new("ui");
     let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
-    visual.click("workspace:ribbon");
 
     // 1. Create box, select top face via viewport face selection, open task:push_pull from Ribbon.
     let box_feat = call_shell(
@@ -826,13 +767,6 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
         top_planar_face(shell.session(), &box_id)
     };
 
-    // Closed box must NOT show conditional Heal button.
-    assert!(!has_handle(&snapshot(&mut visual), "inspector:heal"));
-    assert!(has_handle(
-        &snapshot(&mut visual),
-        "inspector:recognized_features"
-    ));
-
     call_shell(
         &mut visual,
         &handle,
@@ -841,7 +775,7 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
     )
     .expect("select top face");
 
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_push_pull").expect("open push_pull");
+    call_shell(&mut visual, &handle, "ui.begin_push_pull", json!({})).expect("open push_pull");
     let pp_snap = snapshot(&mut visual);
     assert!(has_handle(&pp_snap, "task:push_pull"));
     assert!(has_handle(&pp_snap, "task:push_pull:mode"));
@@ -891,7 +825,7 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
     };
 
     // 3. Reopen, switch to Move mode, step dZ, Escape cancels without mutation.
-    press_shell(&mut visual, &handle, "toolbar:ui.begin_push_pull").expect("reopen push_pull");
+    call_shell(&mut visual, &handle, "ui.begin_push_pull", json!({})).expect("reopen push_pull");
     visual.press("task:push_pull:choose:move").unwrap();
     let move_snap = snapshot(&mut visual);
     assert!(has_handle(&move_snap, "task:push_pull:dx"));
@@ -924,21 +858,20 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
     .expect("select holed body");
 
     let rev_before = handle.borrow().session().revision();
-    visual.click("inspector:recognized_features:detect");
-    assert_eq!(handle.borrow().session().revision(), rev_before);
-    let rec_snap = snapshot(&mut visual);
-    assert!(has_handle(
-        &rec_snap,
-        "inspector:recognized_features:item:0"
-    ));
-    assert!(has_handle(
-        &rec_snap,
-        "inspector:recognized_features:remove:0"
-    ));
-    press_shell(
+    let rec = call_shell(
         &mut visual,
         &handle,
-        "inspector:recognized_features:remove:0",
+        "observe.recognize_features",
+        json!({ "id": holed_id }),
+    )
+    .expect("recognize features");
+    assert_eq!(handle.borrow().session().revision(), rev_before);
+    let faces = rec["features"][0]["faces"].clone();
+    call_shell(
+        &mut visual,
+        &handle,
+        "doc.defeature",
+        json!({ "id": holed_id, "mode": "faces", "faces": faces }),
     )
     .expect("remove recognized hole");
     {
@@ -953,7 +886,7 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
         assert!((vol - 4000.0).abs() < 1e-3, "defeatured volume got {vol}");
     };
 
-    // 5. Import unsewn STEP body -> conditional inspector:heal appears -> Heal -> inspector:heal:report!
+    // 5. Import unsewn STEP body -> doc.heal closes it cleanly with rule_stats!
     let unsewn_path = tmp.path("ui_unsewn.step");
     write_unsewn_six_face_step(&unsewn_path);
     let imp = call_shell(
@@ -964,29 +897,15 @@ fn wave24_interactive_push_pull_recognized_features_and_conditional_heal() {
     )
     .expect("import unsewn STEP");
     let imp_id = imp["id"].as_str().unwrap().to_owned();
-    call_shell(
-        &mut visual,
-        &handle,
-        "select.entity",
-        json!({ "entity": imp_id }),
-    )
-    .expect("select imported open body");
+    let healed = call_shell(&mut visual, &handle, "doc.heal", json!({ "id": imp_id }))
+        .expect("heal open body");
     assert!(
-        has_handle(&snapshot(&mut visual), "inspector:heal"),
-        "inspector:heal must be visible when active body has open edges"
+        healed["rule_stats"]
+            .as_object()
+            .expect("rule_stats")
+            .contains_key("sew_edges")
     );
-
-    press_shell(&mut visual, &handle, "inspector:heal").expect("heal body from inspector");
-    let healed_snap = snapshot(&mut visual);
-    assert!(has_handle(&healed_snap, "inspector:heal:rule:sew_edges"));
-    assert!(
-        !has_handle(&healed_snap, "inspector:heal"),
-        "inspector:heal hides once body is closed"
-    );
-    assert!(
-        has_handle(&healed_snap, "inspector:heal:report"),
-        "inspector:heal:report surfaces healing metrics and closed_after"
-    );
+    assert_eq!(healed["closed_after"], json!(true));
 }
 
 #[test]

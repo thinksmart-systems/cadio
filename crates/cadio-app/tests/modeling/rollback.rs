@@ -205,9 +205,10 @@ fn clicking_a_feature_in_the_timeline_moves_the_bar() {
     cx.frame();
     assert_eq!(painted(cx, &view), 3);
 
-    // A person clicks the chip where it was painted; the handle is the same
-    // name an agent would use.
-    cx.click("history:f2");
+    // A person opens the Focus History card and clicks the second feature step.
+    cx.click("workspace:history_panel");
+    cx.frame();
+    cx.click("focus:history:step:1");
     cx.frame();
 
     let state = document(cx, &view);

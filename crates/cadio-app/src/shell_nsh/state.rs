@@ -1236,6 +1236,11 @@ impl Workbench {
                         json!({"name":p.name,"command":"system.press","result":out.result}),
                     ));
                 }
+                if let Some(action) = self.sweep_action(&p.name) {
+                    return Ok(done(
+                        json!({"name":p.name,"command":"system.press","result":action?.result}),
+                    ));
+                }
                 let h = self
                     .handles
                     .get(&p.name)

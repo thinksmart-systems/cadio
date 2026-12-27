@@ -3,10 +3,12 @@ pub(crate) use crate::native::Mounted;
 pub(crate) use cadio_app::shell_nsh::state::Workbench;
 pub(crate) type State = std::rc::Rc<std::cell::RefCell<Workbench>>;
 #[derive(Copy, Clone)]
+#[allow(dead_code)]
 pub(crate) struct Point {
     pub x: f32,
     pub y: f32,
 }
+#[allow(dead_code)]
 pub(crate) fn pt(x: f32, y: f32) -> Point {
     Point { x, y }
 }

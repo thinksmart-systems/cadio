@@ -266,13 +266,13 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
             click_handle("focus:dock:close")
             wait(lambda:not handle("focus:dock:code"))
             click_handle("workspace:parts")
-            wait(lambda:handle("focus:parts_drawer"))
+            wait(lambda:handle("focus:parts_card"))
             click_handle("focus:parts:close")
-            wait(lambda:not handle("focus:parts_drawer"))
+            wait(lambda:not handle("focus:parts_card"))
             click_handle("workspace:history_panel")
-            wait(lambda:handle("focus:history_drawer"))
+            wait(lambda:handle("focus:history_card"))
             click_handle("focus:history:close")
-            wait(lambda:not handle("focus:history_drawer"))
+            wait(lambda:not handle("focus:history_card"))
             wait(lambda:call("observe.ui")["viewport"]==ui["viewport"])
             # Restoring the window also refits the studio camera. Measure its
             # live scale before projecting the known points on the part.
