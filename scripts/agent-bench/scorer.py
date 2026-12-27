@@ -531,6 +531,16 @@ def _geometry_checks(
     return checks, observed
 
 
+def matches_request(task: dict, tool: str, args: dict) -> bool:
+    """Check the frozen target and revision. JSON booleans are not numbers."""
+    return any(
+        tool == action["tool"] and args == action["args"]
+        and all(isinstance(args[key], bool) == isinstance(value, bool)
+                for key, value in action["args"].items())
+        for action in task.get("reference_actions") or []
+    )
+
+
 def verify_live_session(
     client: McpClient,
     task: dict[str, Any],
@@ -548,17 +558,9 @@ def verify_live_session(
 
     if expect_refusal:
         allowed_kinds = set(oracle.get("expected_refusal_kinds") or [])
-        # The harness has already established the starting state. Only the
-        # frozen request can prove this refusal, including its target and revision.
         refused_properly = any(
-            r.get("kind") in allowed_kinds
-            and r.get("tool") == action["tool"]
-            and r.get("args") == action["args"]
-            # Python considers False equal to revision 0, unlike JSON.
-            and all(isinstance(r["args"][key], bool) == isinstance(value, bool)
-                    for key, value in action["args"].items())
+            r.get("kind") in allowed_kinds and matches_request(task, r.get("tool"), r.get("args"))
             for r in refusals_seen
-            for action in task.get("reference_actions") or []
         )
         checks["refused"] = refused_properly
 
