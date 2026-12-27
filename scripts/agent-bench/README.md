@@ -87,7 +87,12 @@ the next attempt only when its reservation fits. Completing an attempt frees
 any unused reservation. The reservation limits dispatch. The provider can charge
 more than the reserved amount.
 
-Use one checkpoint per comparison. At startup, `eval_pi_compare.py` records the
+Use one checkpoint per comparison and reuse the same JSON and Markdown
+destinations on resume. The runner withdraws its reports there before checking
+or extending that checkpoint. A failed resume leaves the checkpoint and files
+for inspection. Reports saved elsewhere are historical snapshots.
+
+At startup, `eval_pi_compare.py` records the
 SHA-256 of each selected input file and each executable entry point (Cadio,
 SolidCraft, pi and optional OCCT). The manifest, inputs for every attempt and
 STEP conversions use the same bytes captured at startup. Resuming after

@@ -1152,6 +1152,43 @@ class ComparisonIdentityTests(unittest.TestCase):
             self.compare()
         self.assertEqual(self.pi.call_count, 2)
 
+    def test_rejected_resume_withdraws_both_scorecards_but_retains_all_charges(self):
+        self.pi.side_effect = [self.reply("A"), self.reply("B")]
+        self.assertEqual(self.compare(budget="0.05"), 0)
+        markdown = self.report.with_suffix(".md")
+        self.assertTrue(self.report.is_file() and markdown.is_file())
+        for _ in range(2):
+            with self.assertRaisesRegex(SystemExit, "2"):
+                self.compare()
+            self.assertFalse(self.report.exists() or markdown.exists())
+        rows = [json.loads(line) for line in self.checkpoint.read_text().splitlines()]
+        self.assertEqual([r["model"] for r in rows], ["A", "B"])
+        self.assertEqual(sum(r["cost_usd"] for r in rows), 0.10)
+        self.assertEqual(self.pi.call_count, 2)
+
+    def test_report_paths_cannot_overwrite_the_checkpoint_or_each_other(self):
+        self.assertEqual(self.compare(budget="0.05"), 0)
+        files = [self.checkpoint, self.report, self.report.with_suffix(".md")]
+        originals = [f.read_bytes() for f in files]
+        for target in (self.checkpoint, self.report):
+            with self.assertRaisesRegex(SystemExit, "2"):
+                self.compare("--md-out", str(target))
+            self.assertEqual([f.read_bytes() for f in files], originals)
+        self.pi.assert_called_once()
+
+    def test_lost_evidence_retires_only_reports_for_the_rejected_checkpoint(self):
+        self.assertEqual(self.compare(budget="0.05"), 0)
+        trial = json.loads(self.checkpoint.read_text())
+        evidence = self.checkpoint.with_name("trials.jsonl.files") / trial["evidence"]["directory"]
+        (evidence / "unrecorded.step").touch()
+        unrelated = self.report.with_suffix(".md")
+        unrelated.write_text("design notes")
+        with self.assertRaisesRegex(SystemExit, "2"):
+            self.compare()
+        self.assertFalse(self.report.exists())
+        self.assertEqual(unrelated.read_text(), "design notes")
+        self.pi.assert_called_once()
+
     def test_model_drift_stops_new_work_and_preserves_charged_trials_without_a_score(self):
         self.pi.side_effect = [self.reply("A"), self.reply("B")]
         with self.assertRaisesRegex(SystemExit, "2"):

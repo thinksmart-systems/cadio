@@ -1103,8 +1103,29 @@ def main() -> int:
         ap.error("Comparison requires one observed pi model. Use a new checkpoint with a fixed --model.")
 
     ckpt_path = Path(args.checkpoint_jsonl)
-    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    json_out, md_out = Path(args.json_out), Path(args.md_out)
     evidence_root = ckpt_path.with_name(ckpt_path.name + ".files")
+    if len({p.resolve() for p in (ckpt_path, json_out, md_out)}) != 3:
+        ap.error("Use distinct files for the checkpoint and both reports")
+    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Withdraw this checkpoint's previous scores before checking or extending it.
+    # A failed resume must not leave a partial result at the current output paths.
+    checkpoint_id = hashlib.sha256(os.fsencode(ckpt_path.resolve())).hexdigest()
+    header = f"<!-- agent-bench checkpoint {checkpoint_id} -->"
+    if json_out.is_file():
+        try:
+            prior = json.loads(json_out.read_bytes())
+        except ValueError:
+            prior = None
+        if isinstance(prior, dict) and prior.get("comparison_checkpoint") == checkpoint_id:
+            json_out.unlink()
+    if md_out.is_file():
+        with md_out.open("rb") as source:
+            owned = source.read(len(header)) == header.encode()
+        if owned:
+            md_out.unlink()
+
     records: list[dict[str, Any]] = []
     spent_usd = Decimal(0)
 
@@ -1246,11 +1267,12 @@ def main() -> int:
         "total_cost_usd": round(float(spent_usd), 4),
         "products": {p: summarize_product(p, tasks, records) for p in products},
     }
-    Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.json_out).write_text(json.dumps({"summary": summary, "records": records}, indent=2) + "\n", encoding="utf-8")
+    report = {"comparison_checkpoint": checkpoint_id, "summary": summary, "records": records}
     md = render_markdown(summary, records, tasks)
-    Path(args.md_out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.md_out).write_text(md, encoding="utf-8")
+    json_out.parent.mkdir(parents=True, exist_ok=True)
+    md_out.parent.mkdir(parents=True, exist_ok=True)
+    json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    md_out.write_text(header + "\n" + md, encoding="utf-8")
     print(f"Done. Total spend=${summary['total_cost_usd']:.4f}. Wrote {args.md_out}", flush=True)
     return int(any(r["false_pass"] for r in records))
 
