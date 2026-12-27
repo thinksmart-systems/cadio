@@ -14,13 +14,11 @@ pub(in super::super) enum BadgeVariant {
     #[default]
     Ink,
     Accent,
-    Outline,
     Live,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(in super::super) enum ButtonVariant {
-    Primary,
     Accent,
     #[default]
     Outline,
@@ -29,10 +27,6 @@ pub(in super::super) enum ButtonVariant {
 
 fn button_colors(variant: ButtonVariant) -> (AdaptiveColor, AdaptiveColor) {
     match variant {
-        ButtonVariant::Primary => (
-            crate::theme::nsh::foreground(),
-            crate::theme::nsh::background(),
-        ),
         ButtonVariant::Accent => (
             crate::theme::nsh::accent(),
             crate::theme::nsh::accent_foreground(),
@@ -47,7 +41,6 @@ fn button_colors(variant: ButtonVariant) -> (AdaptiveColor, AdaptiveColor) {
 
 fn button_hover_bg(variant: ButtonVariant) -> AdaptiveColor {
     match variant {
-        ButtonVariant::Primary => crate::theme::nsh::foreground(),
         ButtonVariant::Accent => crate::theme::nsh::pressed(),
         ButtonVariant::Outline => crate::theme::nsh::pressed(),
         ButtonVariant::Quiet => crate::theme::nsh::secondary(),
@@ -89,7 +82,7 @@ pub(in super::super) fn status_badge(
             crate::theme::nsh::accent(),
             crate::theme::nsh::accent_foreground(),
         ),
-        BadgeVariant::Outline | BadgeVariant::Live => (
+        BadgeVariant::Live => (
             crate::theme::nsh::secondary(),
             crate::theme::nsh::secondary_foreground(),
         ),
@@ -189,20 +182,6 @@ pub(super) fn style_standard_text_button(
         .opacity(move || if allowed.get() { 1_f32 } else { 0.42_f32 })
 }
 
-/// Monospace count pill for panel headers (e.g. Model item count).
-pub(super) fn count_chip(t: crate::theme::Tokens, label: impl Fn() -> String + 'static) -> View {
-    view().child(
-        text(label)
-            .font_family("monospace")
-            .text_size(px(t.text_micro))
-            .text_color(crate::theme::nsh::secondary_foreground)
-            .px(px(6.))
-            .py(px(2.))
-            .rounded(px(t.radius_chip))
-            .bg(crate::theme::nsh::secondary),
-    )
-}
-
 /// Reactive 0 px sharp-corner, borderless 24 px desktop-density button
 /// wired directly to `nsh-ui-sdk` `use_button_parts`.
 pub(in super::super) fn reactive_button(
@@ -245,36 +224,6 @@ pub(in super::super) fn action_button(
     on_press: impl Fn() -> Result<(), String> + Send + Sync + 'static,
 ) -> View {
     reactive_button(w, control_id, label, move || variant, || false, on_press)
-}
-
-/// Reactive sharp-corner tab trigger surface ready to pass to `TabsParts::bind_trigger`.
-pub(in super::super) fn tab_trigger_view(
-    w: Window,
-    label: impl Into<String>,
-    selected: impl Fn() -> bool + Copy + Send + Sync + 'static,
-) -> View {
-    let t = w.colors();
-    let variant = move || {
-        if selected() {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Quiet
-        }
-    };
-    row()
-        .flex_shrink_0()
-        .justify_center()
-        .h(px(t.control_height + 1.))
-        .px(px(8.))
-        .rounded(px(t.radius_control))
-        .bg(move || button_colors(variant()).0)
-        .hover(move |s| s.bg(button_hover_bg(variant())))
-        .child(
-            text(label.into())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(t.text_ui))
-                .text_color(move || button_colors(variant()).1),
-        )
 }
 
 /// Command-backed button with Cadio sharp-corner styling, command availability, and handle tracking.

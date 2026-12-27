@@ -73,23 +73,6 @@ impl Draft {
             .collect()
     }
 
-    pub(in crate::shell_nsh) fn ribbon(&self, grid_snap: bool) -> crate::ribbon::SketchRibbon {
-        crate::ribbon::SketchRibbon {
-            tool: self.tool.clone(),
-            armed: self.freeform.armed,
-            construction: self.freeform.construction,
-            grid_snap,
-            can_undo: !self.history.is_empty(),
-            projected_edges: !self.projected_edges.is_empty(),
-            projected_circles: !self.projected_circles.is_empty(),
-            offset_dist: self.offset_input(),
-            constraints: self
-                .constraint_actions()
-                .into_iter()
-                .map(|(_, p)| p)
-                .collect(),
-        }
-    }
     fn offset_input(&self) -> f64 {
         self.freeform
             .typed

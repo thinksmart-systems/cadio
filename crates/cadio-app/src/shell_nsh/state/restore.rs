@@ -7,6 +7,7 @@ type Changes = BTreeMap<String, (String, String)>;
 pub(super) struct Restore {
     changes: Changes,
     bindings: Parameters,
+    #[allow(dead_code)]
     volume_delta: Option<f64>,
 }
 
@@ -146,6 +147,7 @@ impl Workbench {
         Ok(restore)
     }
 
+    #[cfg(test)]
     pub(in crate::shell_nsh) fn task_result(
         &self,
         sequence: u64,
@@ -173,7 +175,7 @@ impl Workbench {
         revision: u64,
         before: bool,
     ) -> Result<(), CommandError> {
-        if self.mode() != crate::workspace::Mode::Review || self.session().revision() != revision {
+        if self.session().revision() != revision {
             return Err(refusal("Document changed. Review the task again."));
         }
         if !before {
@@ -225,7 +227,7 @@ impl Workbench {
     }
 
     pub(in crate::shell_nsh) fn comparison_bore(&self) -> Option<(u64, f32)> {
-        if self.mode() != crate::workspace::Mode::Review
+        if !(self.agent_open || self.review().rollback_preview.is_some())
             || !self.motor_available()
             || self.agent_filter == builtin::AgentFilterName::Refused
         {
@@ -325,11 +327,8 @@ mod tests {
         let (mut harness, state) =
             AgentCoreHarness::mount_with_tokens(Some(crate::theme::nsh::default_tokens()), || {
                 let mut w = plate();
-                w.set_focus_mode(false);
                 plan(&mut w, "22.4");
                 assert!(!w.agent_open);
-                // Review must update an already mounted journal without closing it.
-                w.agent_open = true;
                 let (_, volume) = w.task_result(1).unwrap();
                 let delta = std::f64::consts::PI * (10.5 * 10.5 - 11.2 * 11.2) * 6.;
                 assert!((volume.unwrap() - delta).abs() < 1e-5);
@@ -347,7 +346,8 @@ mod tests {
             let result = h.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
             assert!(result[0].ok, "{result:?}");
         };
-        press(&mut harness, "workspace:review");
+        press(&mut harness, "workspace:history_panel");
+        press(&mut harness, "focus:history:tab:agent");
         let undo = state.borrow().session().undo_depth();
         let camera = *state.borrow().session().view().camera();
         let selection = state.borrow().session().view().selection().picks().to_vec();
@@ -398,7 +398,8 @@ mod tests {
         let mut w = plate();
         plan(&mut w, "22.4");
         let old = w.session().revision();
-        assert!(w.workspace_action("workspace:review"));
+        assert!(w.workspace_action("workspace:history_panel"));
+        assert!(w.workspace_action("focus:history:tab:agent"));
         w.compare_task(1, old, true).unwrap();
         assert_eq!(w.previewed_task(), Some(1));
         w.call("ui.new_tab", json!({})).unwrap();

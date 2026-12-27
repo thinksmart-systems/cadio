@@ -95,14 +95,6 @@ fn focus_pro_switch_preserves_state_and_collapses_pro_chrome() {
             s.undo_depth(),
         )
     };
-    assert!(a.has("card:browser"));
-    assert!(a.has("panel:properties"));
-    assert!(a.has("history"));
-    assert!(a.has("workspace:model"));
-    assert!(a.has("workspace:focus"));
-
-    // Switch to Focus mode: full-bleed viewport, collapsed Pro chrome, Parameters collapsed by default.
-    a.click("workspace:focus");
     assert!(a.state.borrow().focus_mode());
     assert!(!a.state.borrow().focus_parameters_open());
     assert!(!a.has("card:browser"));
@@ -110,36 +102,24 @@ fn focus_pro_switch_preserves_state_and_collapses_pro_chrome() {
     assert!(!a.has("history"));
     assert!(!a.has("toolbar:ui.toggle_measure"));
     assert!(!a.has("workspace:model"));
+    assert!(!a.has("workspace:code"));
+    assert!(!a.has("workspace:review"));
+    assert!(!a.has("workspace:focus"));
+    assert!(!a.has("workspace:pro"));
     assert!(!a.has("focus:parameters_drawer"));
-    assert!(a.has("workspace:focus"));
-    assert!(a.has("workspace:pro"));
     assert!(a.has("workspace:parameters"));
 
     let vp = a.handle("viewport");
     assert!(
         vp.width >= 1438. && vp.height >= 830.,
-        "Focus viewport must be full-bleed: {vp:?}"
+        "Unified Focus viewport must be full-bleed: {vp:?}"
     );
 
-    // Zero-reload: camera, selection, revision, and undo stack are preserved.
-    {
-        let wb = a.state.borrow();
-        let s = wb.session();
-        assert_eq!(*s.view().camera(), cam_before);
-        assert_eq!(s.selected_feature_id().map(str::to_owned), sel_before);
-        assert_eq!(s.revision(), rev_before);
-        assert_eq!(s.undo_depth(), undo_before);
-    }
-
-    // Switch back to Pro mode: full engineering workbench restored untouched.
-    a.click("workspace:pro");
-    assert!(!a.state.borrow().focus_mode());
-    assert!(a.has("card:browser"));
-    assert!(a.has("panel:properties"));
-    assert!(a.has("history"));
-    assert!(a.has("workspace:model"));
-    assert!(a.has("workspace:code"));
-    assert!(a.has("workspace:review"));
+    // Zero-reload: toggling panels preserves camera, selection, revision, and undo stack.
+    a.click("workspace:parameters");
+    assert!(a.has("focus:parameters_drawer"));
+    a.click("workspace:parameters");
+    assert!(!a.has("focus:parameters_drawer"));
     {
         let wb = a.state.borrow();
         let s = wb.session();
@@ -187,7 +167,6 @@ pub fn rig() -> Assembly {
         .unwrap();
 
     // Enter Focus mode: Parameters drawer is collapsed by default.
-    a.click("workspace:focus");
     assert!(!a.has("focus:parameters_drawer"));
 
     // Toggle Parameters drawer open via top-right ELY toggle button.
@@ -598,21 +577,18 @@ pub fn flange() -> Part {
 }
 "#;
 
-    let mut a = Mounted::sized(Workbench::new(), 1440., 900.);
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
     a.call("doc.apply_rust_dsl", json!({"source": source}))
         .unwrap();
-    // Open Agent dock in Pro mode before switching to Focus.
+    // Open Agent journal via History/Agent card and confirm full-bleed viewport stays intact.
     a.call("ui.toggle_agent", json!({})).unwrap();
+    assert!(a.has("focus:history_card"));
     assert!(a.has("agent:journal"));
-
-    // Switching to Focus must suppress the Agent dock while preserving `agent_open` for Pro.
-    a.click("workspace:focus");
-    assert!(!a.has("agent:journal"));
     assert!(!a.has("panel:properties"));
     let vp = a.handle("viewport");
     assert!(
         vp.width >= 1438.,
-        "Focus viewport must remain full-bleed even when Agent was open: {vp:?}"
+        "Focus viewport must remain full-bleed even when Agent is open: {vp:?}"
     );
 
     // Structural integer parameter controlling a loop must NOT claim placement-only fast path,
@@ -641,10 +617,6 @@ pub fn flange() -> Part {
         initial_features + 2,
         "replaying rib_count=4 must add 2 ribs to the model"
     );
-
-    // Returning to Pro restores the Agent dock untouched.
-    a.click("workspace:pro");
-    assert!(a.has("agent:journal"));
 }
 
 #[test]
@@ -729,7 +701,6 @@ fn adaptive_context_rail_filters_by_selection_and_live_measurement_strip_updates
 
     // Enter Focus mode with nothing selected on a non-empty document:
     // left Adaptive Context Rail and empty-doc starter strip are both absent; `+` trigger is shown.
-    a.click("workspace:focus");
     assert!(a.state.borrow().focus_mode());
     assert!(!a.has("focus:adaptive_rail"));
     assert!(!a.has("focus:empty_starter"));
@@ -790,10 +761,6 @@ fn adaptive_context_rail_filters_by_selection_and_live_measurement_strip_updates
     assert!(!a.has("focus:rail:chamfer"));
     assert!(a.has("focus:measurement_strip"));
     assert!(a.text_count("mm³") > 0);
-
-    // 4. Switching back to Pro hides the Focus Adaptive Context Rail while preserving selection.
-    a.click("workspace:pro");
-    assert!(!a.has("focus:adaptive_rail"));
 }
 
 #[test]
@@ -808,7 +775,6 @@ fn focus_adaptive_rail_shortcuts_dispatch_contextual_actions() {
         .as_str()
         .unwrap()
         .to_owned();
-    a.click("workspace:focus");
 
     // Select Edge: pressing `c` must start Chamfer (NOT `doc.begin_cylinder`),
     // and pressing `f` must open Fillet task (NOT `view.fit`).

@@ -1,6 +1,6 @@
 //! Interactive, document-owned drawing sheets. The native SVG element draws the same vector
 //! geometry and annotations as the exchange writer, including hidden lines and projected detail.
-use super::controls::{Window, button, named, pane, ui};
+use super::controls::{Window, named, pane};
 use super::focus::focus_icon;
 use crate::{
     drawing::DrawingViewState,
@@ -104,276 +104,6 @@ fn zoom(w: Window, factor: f32) {
     }
 }
 
-pub(super) fn inspector(w: Window, catalog: View) -> View {
-    let t = w.colors();
-    let model = computed(move || {
-        w.changed.get();
-        w.read(|s| {
-            let v = &s.drawing().view;
-            (
-                v.sheet().map(str::to_owned),
-                v.include_section,
-                v.section_axis,
-                v.section_offset,
-                v.zoom,
-                save_path(s.session()),
-                s.session().unit().as_str(),
-            )
-        })
-    });
-    let label = move |value: String| {
-        text(value)
-            .text_color(crate::theme::nsh::foreground)
-            .text_size(px(t.text_body))
-    };
-    let body = dynamic(move || {
-        let (sheet, section, axis, offset, zoom, path, unit) = model.get();
-        let mut rows = view()
-            .flex()
-            .flex_col()
-            .gap(px(7.))
-            .child(label(
-                sheet
-                    .clone()
-                    .unwrap_or_else(|| "Four-view projection".into()),
-            ))
-            .child(label(format!("Zoom   {:.0}%   ·   {unit}", zoom * 100.)));
-        if sheet.is_some() {
-            rows = rows.child(label(
-                path.unwrap_or_else(|| "Save the document to export its sheet".into()),
-            ));
-        } else if section {
-            rows = rows.child(label(format!(
-                "Section   {}   ·   {}",
-                axis.label(),
-                offset.map_or_else(|| "Centre".into(), |x| format!("{x:.2} {unit}"))
-            )));
-            let mut axes = view().flex().flex_row().gap(px(2.));
-            for a in [SectionAxis::X, SectionAxis::Y, SectionAxis::Z] {
-                axes = axes.child(
-                    button(
-                        w,
-                        format!("drawing:axis:{}", a.as_str()),
-                        a.label(),
-                        "ui.drawing_view",
-                        json!({"section_axis":a}),
-                    )
-                    .bg(move || {
-                        if a == axis {
-                            crate::theme::nsh::accent_soft()
-                        } else {
-                            crate::theme::nsh::secondary()
-                        }
-                    }),
-                );
-            }
-            rows = rows.child(axes).child(label(
-                "PDF uses a Y-centre section. SVG and DXF export the projection.".into(),
-            ));
-        } else {
-            rows = rows.child(label("Export projection · PDF / SVG / DXF".into()));
-        }
-        rows
-    });
-    pane(
-        w,
-        "drawing:inspector",
-        view()
-            .flex()
-            .flex_col()
-            .w_full()
-            .h_full()
-            .bg(crate::theme::nsh::card)
-            .child(ui::panel_header(w, "Drawing", None, None))
-            .child(
-                scroll().flex_1().min_h(px(0.)).p(px(t.card_padding)).child(
-                    view()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(body)
-                        .child(catalog),
-                ),
-            ),
-    )
-}
-
-pub(super) fn tools(w: Window) -> View {
-    let t = w.colors();
-    let settings = computed(move || {
-        w.changed.get();
-        w.read(|s| {
-            let d = s.drawing();
-            (
-                d.view.zoom,
-                d.view.include_section,
-                d.view.sheet().map(str::to_owned),
-                save_path(s.session()),
-                s.window_width < 1010.,
-            )
-        })
-    });
-    let tools = dynamic(move || {
-        let (z, section, sheet, path, small) = settings.get();
-        let mut bar = view()
-            .test_id("drawing:toolbar")
-            .flex()
-            .flex_row()
-            .h(px(29.))
-            .items_center()
-            .gap(px(2.))
-            .child(
-                text(format!(
-                    "{} {:.0}%",
-                    if small {
-                        ""
-                    } else if sheet.is_some() {
-                        "Sheet ·"
-                    } else {
-                        "Projection ·"
-                    },
-                    z * 100.
-                ))
-                .text_size(px(t.text_ui))
-                .text_color(crate::theme::nsh::foreground),
-            );
-        for (name, label, id, params) in [
-            (
-                "drawing:zoom_in",
-                "+",
-                "ui.drawing_view",
-                json!({"zoom":(z*1.25).min(8.)}),
-            ),
-            (
-                "drawing:zoom_out",
-                "−",
-                "ui.drawing_view",
-                json!({"zoom":(z/1.25).max(0.25)}),
-            ),
-            (
-                "drawing:zoom_fit",
-                "Fit",
-                "ui.drawing_view",
-                json!({"reset":true}),
-            ),
-            (
-                "drawing:toggle_section",
-                "Section",
-                "ui.drawing_view",
-                json!({"include_section":!section}),
-            ),
-            (
-                "drawing:close",
-                "Close",
-                "ui.drawing_view",
-                json!({"open":false}),
-            ),
-        ] {
-            // Authored views own their section geometry. Only projections can toggle it.
-            if name == "drawing:toggle_section" && sheet.is_some() {
-                continue;
-            }
-            bar = bar.child(
-                button(w, name, label, id, params)
-                    .px(px(if small { 4. } else { 8. }))
-                    .h(px(25.))
-                    .bg(move || {
-                        if name == "drawing:toggle_section" && section {
-                            crate::theme::nsh::accent_soft()
-                        } else {
-                            crate::theme::nsh::secondary()
-                        }
-                    }),
-            );
-        }
-        if let Some(sheet) = sheet {
-            if !small {
-                bar = bar.child(
-                    text(sheet.clone())
-                        .max_w(px(140.))
-                        .truncate()
-                        .text_color(crate::theme::nsh::foreground),
-                );
-            }
-            if let Some(path) = path {
-                for (name, label, extension) in [
-                    ("drawing:export_sheet", "Sheet PDF", "pdf"),
-                    ("drawing:export_sheet_svg", "Sheet SVG", "svg"),
-                    ("drawing:export_sheet_dxf", "Sheet DXF", "dxf"),
-                ] {
-                    let path = std::path::Path::new(&path).with_extension(extension);
-                    bar = bar.child(
-                        button(
-                            w,
-                            name,
-                            if small {
-                                extension.to_uppercase()
-                            } else {
-                                label.into()
-                            },
-                            "doc.export_drawing_sheet",
-                            json!({"sheet":sheet,"path":path}),
-                        )
-                        .h(px(25.)),
-                    );
-                }
-            } else {
-                bar = bar.child(pane(
-                    w,
-                    "drawing:export_sheet",
-                    view()
-                        .accessible(true)
-                        .role(AccessibilityRole::Button)
-                        .label("Save the document to export its sheet")
-                        .accessibility_state(AccessibilityState {
-                            disabled: true,
-                            ..Default::default()
-                        })
-                        .child(
-                            text("Save first to export")
-                                .text_color(crate::theme::nsh::muted_foreground),
-                        ),
-                ));
-            }
-        } else {
-            for (name, label, id, params) in [
-                (
-                    "drawing:export_pdf",
-                    "PDF",
-                    "doc.export_pdf",
-                    json!({"include_section":section}),
-                ),
-                (
-                    "drawing:export_svg",
-                    "SVG",
-                    "doc.export_svg",
-                    json!({"sheet":true}),
-                ),
-                (
-                    "drawing:export_dxf",
-                    "DXF",
-                    "doc.export_dxf",
-                    json!({"sheet":true}),
-                ),
-            ] {
-                bar = bar.child(
-                    button(w, name, label, id, params)
-                        .px(px(if small { 4. } else { 8. }))
-                        .h(px(25.))
-                        .bg(move || {
-                            if name == "drawing:toggle_section" && section {
-                                crate::theme::nsh::accent_soft()
-                            } else {
-                                crate::theme::nsh::secondary()
-                            }
-                        }),
-                );
-            }
-        }
-        pane(w, "drawing:toolbar", bar)
-    });
-    view().child(tools)
-}
 struct FocusBarBtn {
     name: &'static str,
     label: &'static str,
@@ -944,14 +674,6 @@ pub(super) fn panel(w: Window) -> View {
         w.changed.get();
         w.read(|s| s.drawing().view.zoom)
     });
-    let focus_mode = computed(move || {
-        w.changed.get();
-        w.read(super::state::Workbench::focus_mode)
-    });
-    let primary = computed(move || {
-        w.changed.get();
-        w.read(|s| s.ribbon == "Drawing")
-    });
     let pan = computed(move || {
         w.changed.get();
         w.read(|s| s.drawing().view.pan)
@@ -995,11 +717,12 @@ pub(super) fn panel(w: Window) -> View {
         .on_mouse_leave(move |_: &MouseEvent| drag.set(None))
         .child(dynamic(move || {
             let paper = crate::theme::tokens(false);
-            let in_focus = focus_mode.get();
             let area = view()
                 .w_full()
                 .h_full()
-                .style_when(in_focus, |v| v.pt(px(44.)).pb(px(18.)).px(px(28.)))
+                .pt(px(44.))
+                .pb(px(18.))
+                .px(px(28.))
                 .translate_x(move || px(pan.get()[0]))
                 .translate_y(move || px(pan.get()[1]));
             match source.get() {
@@ -1041,20 +764,8 @@ pub(super) fn panel(w: Window) -> View {
         .w_full()
         .overflow_hidden()
         .child(pane(w, "drawing:canvas", surface))
-        .child(dynamic(move || {
-            if focus_mode.get() {
-                focus_drawing_bar(w)
-            } else {
-                view().pointer_events(PointerEvents::None)
-            }
-        }))
-        .child(dynamic(move || {
-            if focus_mode.get() {
-                focus_drawing_zoom_stack(w)
-            } else {
-                view().pointer_events(PointerEvents::None)
-            }
-        }));
+        .child(focus_drawing_bar(w))
+        .child(focus_drawing_zoom_stack(w));
     pane(
         w,
         "drawing:view",
@@ -1066,13 +777,6 @@ pub(super) fn panel(w: Window) -> View {
             .min_w(px(0.))
             .overflow_hidden()
             .h_full()
-            .child(dynamic(move || {
-                if focus_mode.get() || primary.get() {
-                    view()
-                } else {
-                    tools(w)
-                }
-            }))
             .child(warning)
             .child(stage),
     )

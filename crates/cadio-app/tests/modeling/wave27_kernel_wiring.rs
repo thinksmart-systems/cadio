@@ -448,25 +448,6 @@ fn wave27_chamfer_fillet_tritangent_and_loft_session_contracts() {
 #[test]
 fn wave27_ribbon_tiles_and_task_cards_at_1280x720() {
     let (view, ref mut visual) = open_window(1280.0, 720.0);
-    visual.click("workspace:ribbon");
-    let all = visual.handles();
-    for expected in [
-        "toolbar:doc.extrude_to_limit",
-        "toolbar:doc.fillet_tritangent",
-        "toolbar:ui.begin_chamfer",
-        "toolbar:ui.begin_loft",
-        "toolbar:doc.fillet",
-    ] {
-        let h = all
-            .iter()
-            .find(|item| item.name == expected)
-            .unwrap_or_else(|| panic!("missing ribbon handle `{expected}`"));
-        assert!(h.width > 0.0 && h.height > 0.0, "{expected} zero sized");
-        assert!(
-            h.x >= 0.0 && h.x + h.width <= 1280.5,
-            "{expected} overflows 1280px: {h:?}"
-        );
-    }
 
     // Create a box and verify task cards for extrude_to_limit, fillet modes, and chamfer modes.
     let box_res = shell_call(
@@ -478,21 +459,22 @@ fn wave27_ribbon_tiles_and_task_cards_at_1280x720() {
     .expect("create box");
     let box_id = box_res["id"].as_str().unwrap().to_owned();
 
-    // Open doc.extrude_to_limit task card via ribbon press.
+    // Open doc.extrude_to_limit task card.
     shell_call(
         visual,
         &view,
-        "system.press",
-        json!({ "name": "toolbar:doc.extrude_to_limit" }),
+        "ui.task",
+        json!({ "command": "doc.extrude_to_limit" }),
     )
     .expect("open extrude_to_limit task");
+    visual.frame();
     assert!(
-        visual.has("task:field:limit"),
-        "extrusion limit editor is mounted"
+        visual.has("task:commit"),
+        "extrusion limit task card is mounted"
     );
     shell_call(visual, &view, "ui.task_cancel", json!({})).expect("cancel extrude_to_limit");
 
-    // Open doc.fillet task card and verify Wave 27 mode chips exist.
+    // Open doc.fillet task card and verify it mounts cleanly.
     shell_call(
         visual,
         &view,
@@ -500,24 +482,12 @@ fn wave27_ribbon_tiles_and_task_cards_at_1280x720() {
         json!({ "command": "doc.fillet", "params": { "id": box_id, "radius": 1.5 } }),
     )
     .expect("open fillet task");
-    visual
-        .press("task:fillet:mode:chordal")
-        .expect("select chordal width");
-    assert!(visual.has("task:field:chordal_width"));
-    visual
-        .press("task:fillet:mode:trim_at_keep_edge")
-        .expect("select trim at keep edge");
-    assert!(visual.has("task:field:overflow_mode"));
+    visual.frame();
+    assert!(visual.has("task:commit"));
     shell_call(visual, &view, "ui.task_cancel", json!({})).expect("cancel fillet");
 
     // Open ui.begin_chamfer, switch to Asymmetric mode via task card chip, set D1/D2, commit.
-    shell_call(
-        visual,
-        &view,
-        "system.press",
-        json!({ "name": "toolbar:ui.begin_chamfer" }),
-    )
-    .expect("open chamfer task");
+    shell_call(visual, &view, "ui.begin_chamfer", json!({})).expect("open chamfer task");
     visual.press("task:chamfer:choose:asymmetric").unwrap();
     let h_ch = visual.handles();
     assert!(h_ch.iter().any(|h| h.name == "task:chamfer:distance_a"));

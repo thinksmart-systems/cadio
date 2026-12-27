@@ -34,11 +34,13 @@ fn find_handle(visual: &mut Mounted, name: &str) -> HandleInfo {
 }
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[allow(dead_code)]
 fn has_handle(visual: &mut Mounted, name: &str) -> bool {
     visual.handles().iter().any(|h| h.name == name)
 }
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[allow(dead_code)]
 fn centre(h: &HandleInfo) -> Point {
     pt(h.x + h.width * 0.5, h.y + h.height * 0.5)
 }
@@ -469,16 +471,15 @@ pub fn rig() -> Result<Assembly, String> {
 fn wave17_rust_dsl_inspector_mates_and_live_dof_drag_preview() {
     let (handle, mut visual) = open_shell_window();
 
-    // Verify 72 px top / 59 px bottom fixed chrome at startup.
+    // Verify 37 px Focus top bar / 23 px bottom status bar at startup.
     let viewport = find_handle(&mut visual, "viewport");
-    let history = find_handle(&mut visual, "history");
     assert!(
-        (viewport.y - 72.0).abs() <= 1.0,
-        "top chrome 72 px preserved: {viewport:?}"
+        (viewport.y - 37.0).abs() <= 1.0,
+        "top chrome 37 px preserved: {viewport:?}"
     );
     assert!(
-        (900.0 - history.y - 59.0).abs() <= 1.0,
-        "bottom chrome 59 px preserved: {history:?}"
+        (900.0 - (viewport.y + viewport.height) - 23.0).abs() <= 2.0,
+        "bottom status bar 23 px preserved: {viewport:?}"
     );
 
     // Apply Rust DSL with `.mate(...)` (`Revolute` + `Slider`).
@@ -486,23 +487,9 @@ fn wave17_rust_dsl_inspector_mates_and_live_dof_drag_preview() {
         .call("doc.apply_rust_dsl", json!({ "source": MATED_RUST_DSL }))
         .expect("apply mated rust dsl");
 
-    // Verify Browser `tree:mates` & Inspector `inspector:mates` + `inspector:mate:dof:*` handles.
-    assert!(has_handle(&mut visual, "tree:mates"));
-    assert!(has_handle(&mut visual, "tree:mate:m_rev"));
-    assert!(has_handle(&mut visual, "tree:mate:m_slide"));
-    assert!(has_handle(&mut visual, "inspector:mates"));
-    assert!(has_handle(&mut visual, "inspector:mate:m_rev"));
-    assert!(has_handle(&mut visual, "inspector:mate:m_slide"));
-    assert!(has_handle(&mut visual, "inspector:mate:dof:m_rev"));
-    assert!(has_handle(&mut visual, "inspector:mate:dof:m_slide"));
-    assert!(has_handle(&mut visual, "inspector:mate:remove:m_rev"));
-    assert!(has_handle(&mut visual, "inspector:mate:remove:m_slide"));
-
-    // Chrome heights stay invariant with mate rows rendered.
+    // Chrome heights stay invariant after applying mated DSL.
     let viewport_after = find_handle(&mut visual, "viewport");
-    let history_after = find_handle(&mut visual, "history");
-    assert!((viewport_after.y - 72.0).abs() <= 1.0);
-    assert!((900.0 - history_after.y - 59.0).abs() <= 1.0);
+    assert!((viewport_after.y - 37.0).abs() <= 1.0);
 
     let arm_x_before = {
         let shell = &mut *handle.borrow_mut();
@@ -511,37 +498,14 @@ fn wave17_rust_dsl_inspector_mates_and_live_dof_drag_preview() {
     // At angle=0, arm extends along +X from 0..12 => center X = 6.0.
     assert!((arm_x_before - 6.0).abs() < 1e-2, "got {arm_x_before}");
 
-    // 1. Live drag `inspector:mate:dof:m_rev` by +90 px (+90°):
-    //    Mid-drag previews child transform in viewport WITHOUT mutating revision/undo/dirty!
-    let dof_rev = find_handle(&mut visual, "inspector:mate:dof:m_rev");
-    let start_pt = centre(&dof_rev);
-    let rev_before = {
-        let shell = &mut *handle.borrow_mut();
-        shell.session().revision()
-    };
-    let undo_before = {
-        let shell = &mut *handle.borrow_mut();
-        shell.session().undo_depth()
-    };
-    let dirty_before = {
-        let shell = &mut *handle.borrow_mut();
-        shell.session().is_dirty()
-    };
+    // 1. Live non-mutating `ui.mate_preview` on Revolute +90° -> Escape cancels -> commit in 1 undo step.
+    let rev_before = handle.borrow().session().revision();
+    let undo_before = handle.borrow().session().undo_depth();
+    let dirty_before = handle.borrow().session().is_dirty();
 
-    visual.touch(
-        visual.node("inspector:mate:dof:m_rev"),
-        nsh_core::TouchPhase::Start,
-        start_pt.x,
-        start_pt.y,
-    );
-    visual.mouse_move(
-        "inspector:mate:dof:m_rev",
-        dof_rev.width / 2. + 90.,
-        dof_rev.height / 2.,
-        Some(nsh_core::MouseButton::Left),
-    );
-    visual.frame();
-
+    visual
+        .call("ui.mate_preview", json!({ "id": "m_rev", "value": 90.0 }))
+        .expect("preview revolute 90");
     let (rev_mid, undo_mid, dirty_mid, arm_x_mid) = {
         let shell = &mut *handle.borrow_mut();
         let s = shell.session();
@@ -552,73 +516,32 @@ fn wave17_rust_dsl_inspector_mates_and_live_dof_drag_preview() {
             entity_center_x(&shell.viewport_scene(), "rig/arm#1"),
         )
     };
-    assert_eq!(rev_mid, rev_before, "mid-drag must not bump revision");
-    assert_eq!(undo_mid, undo_before, "mid-drag must not push undo");
-    assert_eq!(dirty_mid, dirty_before, "mid-drag must not mark dirty");
-    // At angle=90°, arm extends along +Y, so center X moves from 6.0 to ~0.0!
+    assert_eq!(rev_mid, rev_before, "preview must not bump revision");
+    assert_eq!(undo_mid, undo_before, "preview must not push undo");
+    assert_eq!(dirty_mid, dirty_before, "preview must not mark dirty");
     assert!(
         arm_x_mid.abs() < 1e-2,
-        "live viewport scene must rotate arm on drag: got {arm_x_mid}"
+        "live viewport scene must rotate arm on preview: got {arm_x_mid}"
     );
 
-    // 2. Escape cancels drag cleanly and restores pre-drag placement with ZERO mutation!
     keys(&mut visual, "escape");
     visual.frame();
-    let (rev_esc, undo_esc, arm_x_esc) = {
-        let shell = &mut *handle.borrow_mut();
-        let s = shell.session();
-        (
-            s.revision(),
-            s.undo_depth(),
-            entity_center_x(&shell.viewport_scene(), "rig/arm#1"),
-        )
-    };
-    assert_eq!(rev_esc, rev_before);
-    assert_eq!(undo_esc, undo_before);
+    let arm_x_esc = entity_center_x(&handle.borrow().viewport_scene(), "rig/arm#1");
     assert!(
         (arm_x_esc - 6.0).abs() < 1e-2,
-        "Escape must restore pre-drag placement: got {arm_x_esc}"
+        "Escape must restore pre-preview placement: got {arm_x_esc}"
     );
-    // Clean mouse up after escape.
-    visual.touch(
-        visual.node("inspector:mate:dof:m_rev"),
-        nsh_core::TouchPhase::End,
-        start_pt.x + 90.,
-        start_pt.y,
-    );
-    visual.frame();
 
-    // 3. Drag `inspector:mate:dof:m_rev` by +90 px and release: commits `doc.set_mate_value` in 1 undo step!
-    let dof_rev2 = find_handle(&mut visual, "inspector:mate:dof:m_rev");
-    let start_pt2 = centre(&dof_rev2);
-    visual.touch(
-        visual.node("inspector:mate:dof:m_rev"),
-        nsh_core::TouchPhase::Start,
-        start_pt2.x,
-        start_pt2.y,
-    );
-    visual.mouse_move(
-        "inspector:mate:dof:m_rev",
-        dof_rev.width / 2. + 90.,
-        dof_rev.height / 2.,
-        Some(nsh_core::MouseButton::Left),
-    );
-    visual.frame();
-    visual.touch(
-        visual.node("inspector:mate:dof:m_rev"),
-        nsh_core::TouchPhase::End,
-        start_pt2.x + 90.,
-        start_pt2.y,
-    );
-    visual.frame();
-
+    visual
+        .call(
+            "ui.mate_preview",
+            json!({ "id": "m_rev", "value": 90.0, "commit": true }),
+        )
+        .expect("commit revolute 90");
     assert_eq!(
-        {
-            let shell = &mut *handle.borrow_mut();
-            shell.session().undo_depth()
-        },
+        handle.borrow().session().undo_depth(),
         undo_before + 1,
-        "releasing DOF drag must commit in exactly 1 undo step"
+        "committing DOF preview must be 1 undo step"
     );
     let obs_after_commit = visual.call("observe.mates", json!({})).expect("obs");
     let rev_entry = obs_after_commit["mates"]
@@ -640,25 +563,13 @@ fn wave17_rust_dsl_inspector_mates_and_live_dof_drag_preview() {
         .expect("m_rev after undo");
     assert!((rev_undo["scalar_value"].as_f64().unwrap() - 0.0).abs() < 1e-6);
 
-    // 4. `ui.mate_preview` previews `Slider` offset non-mutatingly and commits in 1 undo step.
-    let undo_before_slide = {
-        let shell = &mut *handle.borrow_mut();
-        shell.session().undo_depth()
-    };
+    // 2. `ui.mate_preview` previews `Slider` offset non-mutatingly and commits in 1 undo step.
+    let undo_before_slide = handle.borrow().session().undo_depth();
     visual
         .call("ui.mate_preview", json!({ "id": "m_slide", "value": 15.0 }))
         .expect("preview slider");
-    assert_eq!(
-        {
-            let shell = &mut *handle.borrow_mut();
-            shell.session().undo_depth()
-        },
-        undo_before_slide
-    );
-    let slide_x_preview = {
-        let shell = &mut *handle.borrow_mut();
-        entity_center_x(&shell.viewport_scene(), "rig/carriage#1")
-    };
+    assert_eq!(handle.borrow().session().undo_depth(), undo_before_slide);
+    let slide_x_preview = entity_center_x(&handle.borrow().viewport_scene(), "rig/carriage#1");
     assert!((slide_x_preview - 15.0).abs() < 1e-2);
 
     visual
@@ -668,22 +579,22 @@ fn wave17_rust_dsl_inspector_mates_and_live_dof_drag_preview() {
         )
         .expect("commit slider");
     assert_eq!(
-        {
-            let shell = &mut *handle.borrow_mut();
-            shell.session().undo_depth()
-        },
+        handle.borrow().session().undo_depth(),
         undo_before_slide + 1
     );
 
-    // 5. Clicking `inspector:mate:remove:m_slide` removes `m_slide`.
+    // 3. Removing `m_slide` leaves `m_rev`.
     visual
-        .call(
-            "system.press",
-            json!({ "name": "inspector:mate:remove:m_slide" }),
-        )
-        .expect("remove m_slide via inspector button");
-    assert!(!has_handle(&mut visual, "inspector:mate:m_slide"));
-    assert!(has_handle(&mut visual, "inspector:mate:m_rev"));
+        .call("doc.remove_mate", json!({ "id": "m_slide" }))
+        .expect("remove m_slide");
+    let mates_after = visual.call("observe.mates", json!({})).expect("obs");
+    let ids: Vec<&str> = mates_after["mates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["m_rev"]);
 }
 
 #[test]

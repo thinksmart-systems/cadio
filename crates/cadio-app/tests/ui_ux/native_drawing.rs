@@ -70,7 +70,6 @@ fn the_mounted_drawing_toolbar_exports_the_document_sheet_and_returns_to_model()
             Some(cadio_app::theme::nsh::default_tokens()),
             move || {
                 let mut state = Workbench::new();
-                state.set_focus_mode(false);
                 state.call("doc.create_body", json!({})).unwrap();
                 state
                     .call(
@@ -93,10 +92,9 @@ fn the_mounted_drawing_toolbar_exports_the_document_sheet_and_returns_to_model()
         };
         let camera = *state.borrow().session().view().camera();
         let rev = state.borrow().session().revision();
-        // The compact Model row also exposes Drawing. Exercise the expanded View entry here.
-        press(&mut harness, "cadio.workspace:ribbon");
-        press(&mut harness, "cadio.ribbon:tab:View");
-        press(&mut harness, "cadio.toolbar:ui.drawing_view");
+        // Open 2D Drawing via unified Focus Export menu.
+        press(&mut harness, "cadio.appbar:topbar_export");
+        press(&mut harness, "cadio.focus:export:drawing");
         let info = state
             .borrow_mut()
             .call("ui.drawing_view", json!({"open":true}))
@@ -104,7 +102,6 @@ fn the_mounted_drawing_toolbar_exports_the_document_sheet_and_returns_to_model()
             .result;
         assert_eq!(info["views"], json!(["front"]));
         assert!(info["curves"].as_u64().unwrap() > 0);
-        press(&mut harness, "cadio.ribbon:tab:Drawing");
         press(&mut harness, "cadio.drawing:zoom_in");
         assert_eq!(
             state

@@ -556,21 +556,6 @@ fn focus_hud_display_popover_controls_and_dismissal() {
     );
     a.click("hud:display_backdrop");
     a.resize(1440., 900.);
-
-    // Switching to Pro mode disables Display popover cleanly (no zombie open).
-    a.click("workspace:pro");
-    let denied = a
-        .sdk_call(
-            "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.hud:display_popover", "action": "open"}]}),
-        )
-        .unwrap();
-    assert_eq!(
-        denied["ok"],
-        json!(false),
-        "opening Focus Display popover in Pro mode must be denied: {denied}"
-    );
-    a.frame();
     assert!(!a.has("hud:display_popover"));
 }
 

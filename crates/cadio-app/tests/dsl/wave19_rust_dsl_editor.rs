@@ -65,7 +65,7 @@ fn rust_rows_reveal_ast_ownership_and_only_edit_the_bound_number_on_release() {
         assert!(app.has("source:rust:lock:6:0"));
         assert!(app.has("source:rust:literal:7:0"));
         assert!(
-            (app.handle("viewport").y - 72.).abs() <= 0.5,
+            (app.handle("viewport").y - 37.).abs() <= 0.5,
             "viewport y = {}",
             app.handle("viewport").y
         );

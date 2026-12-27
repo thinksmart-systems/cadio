@@ -693,7 +693,12 @@ pub(in crate::shell_nsh) fn history_agent_body(w: Window, max_h: Memo<f32>) -> V
                     )
                 })
                 .collect::<Vec<_>>();
-            (s.agent.listening, s.agent_filter, entries)
+            (
+                s.agent.listening,
+                s.agent_filter,
+                s.previewed_task(),
+                entries,
+            )
         })
     });
 
@@ -706,7 +711,7 @@ pub(in crate::shell_nsh) fn history_agent_body(w: Window, max_h: Memo<f32>) -> V
             .w_full()
             .min_w_0()
             .child(dynamic(move || {
-                let (listening, active_filter, entries) = state.get();
+                let (listening, active_filter, previewed_task, entries) = state.get();
 
                 // Compact Swiss filter + connection strip.
                 let mut filter_bar = view()
@@ -928,6 +933,57 @@ pub(in crate::shell_nsh) fn history_agent_body(w: Window, max_h: Memo<f32>) -> V
                         }
                         if here && let Some(Ok(delta)) = restore {
                             let seq = e.sequence;
+                            let previewing = previewed_task == Some(seq);
+                            let preview_name = if previewing {
+                                format!("agent:current:{seq}")
+                            } else {
+                                format!("agent:before:{seq}")
+                            };
+                            let preview_label = if previewing { "Current" } else { "Before" };
+                            let preview_parts = use_button_parts(ButtonPartsConfig::new(
+                                format!("cadio.{preview_name}"),
+                                preview_label,
+                                move || {
+                                    w.workbench_event(|s| {
+                                        s.compare_task(seq, revision, !previewing)
+                                    });
+                                    Ok(())
+                                },
+                            ));
+                            row = row.child(named(
+                                w,
+                                preview_name,
+                                Some("system.press".into()),
+                                Some(json!({"sequence": seq, "revision": revision, "before": !previewing})),
+                                preview_parts.bind_trigger(
+                                    view()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .h(px(20.))
+                                        .px(px(6.))
+                                        .cursor(Cursor::Pointer)
+                                        .bg(move || {
+                                            if previewing {
+                                                crate::theme::nsh::accent_soft()
+                                            } else {
+                                                crate::theme::nsh::muted()
+                                            }
+                                        })
+                                        .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                        .child(
+                                            text(preview_label)
+                                                .text_size(px(t.text_micro))
+                                                .text_color(move || {
+                                                    if previewing {
+                                                        crate::theme::nsh::accent_ink()
+                                                    } else {
+                                                        crate::theme::nsh::foreground()
+                                                    }
+                                                }),
+                                        ),
+                                ),
+                            ));
                             let name = format!("agent:restore:{seq}");
                             let parts = use_button_parts(ButtonPartsConfig::new(
                                 format!("cadio.{name}"),

@@ -574,20 +574,13 @@ fn focus_cards_and_code_drawer_mutual_exclusion_no_zombie_and_pro_transition() {
     assert!(!a.state.borrow().agent_bar_expanded());
     assert!(!a.state.borrow().pin_mode());
 
-    // Hovering a source line (`ui.source_hover`) must NOT hijack an open Focus card even if
-    // Pro mode previously left `panels.source == true`.
-    a.click("workspace:pro");
-    a.call("ui.toggle_text", json!({})).unwrap();
-    a.frame();
-    a.click("workspace:focus");
-    assert!(!a.has("focus:dock"));
-    a.click("workspace:parts");
+    // Hovering a source line (`ui.source_hover`) must NOT hijack an open Focus card.
     assert!(a.has("focus:parts_card"));
     a.call("ui.source_hover", json!({"line": 1})).unwrap();
     a.frame();
     assert!(
         a.has("focus:parts_card") && !a.has("focus:dock:code"),
-        "ui.source_hover must never hijack an open Focus card when panels.source lingered from Pro"
+        "ui.source_hover must never hijack an open Focus card"
     );
     a.click("focus:parts:close");
 
@@ -622,12 +615,7 @@ fn focus_cards_and_code_drawer_mutual_exclusion_no_zombie_and_pro_transition() {
         "Code drawer must not zombie-reopen after dismissing close confirmation"
     );
 
-    // Pro (agent open) -> Focus starts clean & full-bleed; 1st `ui.toggle_agent` opens History/Agent.
-    a.click("workspace:pro");
-    a.call("ui.toggle_agent", json!({})).unwrap();
-    a.frame();
-    assert!(a.has("agent:journal"));
-    a.click("workspace:focus");
+    // `ui.toggle_agent` opens History/Agent cleanly while keeping viewport full-bleed.
     assert!(!a.has("focus:dock"));
     assert!(!a.has("focus:history_card"));
     assert!(!a.has("agent:journal"));
@@ -636,6 +624,6 @@ fn focus_cards_and_code_drawer_mutual_exclusion_no_zombie_and_pro_transition() {
     a.frame();
     assert!(
         a.has("focus:history_card") && a.has("agent:journal") && !a.has("focus:dock"),
-        "first ui.toggle_agent in Focus must open History/Agent even if Pro previously had it open"
+        "ui.toggle_agent in Focus must open History/Agent"
     );
 }

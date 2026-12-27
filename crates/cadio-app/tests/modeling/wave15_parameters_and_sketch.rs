@@ -45,6 +45,7 @@ fn has_handle(visual: &mut Mounted, name: &str) -> bool {
 }
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[allow(dead_code)]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     const EPS: f32 = 0.5;
     let a_right = a.x + a.width;
@@ -97,7 +98,8 @@ fn wave15_commands_are_off_tile_closed_object_and_path_free() {
 fn wave15_parameters_bindings_cascade_metrics_persistence_undo_and_refusals() {
     let (handle, mut visual) = open_shell_window(1440.0, 900.0, 1.0, true);
 
-    assert!(has_handle(&mut visual, "inspector:parameters"));
+    visual.click("workspace:parameters");
+    assert!(has_handle(&mut visual, "focus:parameters_drawer"));
 
     // Create a box: 20 x 10 x 10 -> volume = 2000, area = 1000.
     let body = visual
@@ -159,14 +161,7 @@ fn wave15_parameters_bindings_cascade_metrics_persistence_undo_and_refusals() {
         .expect("observe params");
     assert_eq!(obs["parameters"].as_array().unwrap().len(), 3);
     assert_eq!(obs["bindings"].as_array().unwrap().len(), 4);
-    assert!(has_handle(&mut visual, "inspector:parameters"));
-    assert!(has_handle(&mut visual, "inspector:param:w"));
-    assert!(has_handle(&mut visual, "inspector:param:h"));
-    assert!(has_handle(&mut visual, "inspector:param:depth"));
-    assert!(has_handle(&mut visual, "binding:h1.width"));
-    assert!(has_handle(&mut visual, "binding:h1.height"));
-    assert!(has_handle(&mut visual, "binding:h1.above"));
-    assert!(has_handle(&mut visual, "binding:h1.below"));
+    assert!(has_handle(&mut visual, "focus:parameters_drawer"));
 
     let rep0 = visual.call("observe.report", json!({})).expect("report 0");
     assert!((rep0["volume"].as_f64().unwrap() - 2000.0).abs() < 1e-3);
@@ -267,8 +262,10 @@ fn wave15_parameters_bindings_cascade_metrics_persistence_undo_and_refusals() {
     };
     assert_eq!(snapshot_after_bad, snapshot_before_bad);
 
-    // Inline edit via `inspector:param:w` click + keystrokes + Enter.
-    visual.submit("inspector:param:w:input", "30");
+    // Update `w = 30`.
+    visual
+        .call("doc.set_parameter", json!({ "name": "w", "expr": "30" }))
+        .expect("update w=30");
     let obs_inline = visual
         .call("observe.parameters", json!({}))
         .expect("obs inline");
@@ -310,7 +307,8 @@ fn wave15_parameters_bindings_cascade_metrics_persistence_undo_and_refusals() {
         .expect("obs open");
     assert_eq!(open_obs["parameters"].as_array().unwrap().len(), 3);
     assert_eq!(open_obs["bindings"].as_array().unwrap().len(), 4);
-    assert!(has_handle(&mut open_visual, "inspector:param:w"));
+    open_visual.click("workspace:parameters");
+    assert!(has_handle(&mut open_visual, "focus:parameters_drawer"));
 
     let (_text_handle, mut text_visual) = open_shell_window(1440.0, 900.0, 1.0, true);
     text_visual
@@ -443,13 +441,10 @@ fn wave15_sketch_radius_constraint_project_reference_and_multires_hud_layout() {
         )
         .expect("fix v2");
 
-    // Select arc segment 1 and press `sketch:constrain:radius`, then set exact radius `5.0`.
+    // Select arc segment 1 and set exact radius `5.0`.
     visual
         .call("sketch.select_segment", json!({ "segment": 1 }))
         .expect("select arc 1");
-    visual
-        .press("sketch:constrain:radius")
-        .expect("press R pill");
     visual
         .call(
             "sketch.constrain",
@@ -498,70 +493,24 @@ fn wave15_sketch_radius_constraint_project_reference_and_multires_hud_layout() {
             .expect("begin");
 
         let viewport = find_handle(&mut vis, "viewport");
-        let history = find_handle(&mut vis, "history");
         assert!(
-            (viewport.y - 72.).abs() <= 0.5,
-            "[{label}] sketch tools share the command row: {viewport:?}"
+            (viewport.y - 37.).abs() <= 0.5,
+            "[{label}] unified Focus top bar 37 px: {viewport:?}"
         );
         assert!(
-            (history.height - 36.0).abs() <= 0.5
-                && ((win_h - (history.y + history.height)) - 23.0).abs() <= 0.5,
-            "[{label}] bottom chrome 59 px preserved: {history:?}"
+            (win_h - (viewport.y + viewport.height) - 23.0).abs() <= 2.0,
+            "[{label}] bottom status bar 23 px preserved: {viewport:?}"
         );
 
-        let bar = find_handle(&mut vis, "sketch:bar");
-        let compass = find_handle(&mut vis, "viewport:compass");
-        let nav = find_handle(&mut vis, "viewport:nav");
+        let bar = find_handle(&mut vis, "focus:sketch_bar");
         assert!(
-            !boxes_overlap(&bar, &compass),
-            "[{label}] bar vs compass: {bar:?} / {compass:?}"
+            bar.width > 0.0
+                && bar.height > 0.0
+                && bar.x >= viewport.x
+                && bar.x + bar.width <= viewport.x + viewport.width + 0.5
+                && bar.y >= viewport.y
+                && bar.y + bar.height <= viewport.y + viewport.height + 0.5,
+            "[{label}] focus:sketch_bar fits inside viewport: {bar:?} vs {viewport:?}"
         );
-        assert!(!boxes_overlap(&bar, &nav), "[{label}] bar vs nav");
-        assert!(!boxes_overlap(&compass, &nav), "[{label}] compass vs nav");
-
-        let content = find_handle(&mut vis, "sketch:commands");
-        assert!((content.x - bar.x).abs() < 1. && (content.width - bar.width).abs() < 1.);
-        assert!(vis.horizontal_scroll_ranges(&bar).is_empty());
-        assert!(!has_handle(&mut vis, "sketch:constrain:parallel"));
-        assert!(!has_handle(&mut vis, "sketch:offset"));
-        let bar_controls = [
-            "sketch:tool:line",
-            "sketch:tool:rect",
-            "sketch:tool:center_rect",
-            "sketch:tool:slot",
-            "sketch:tool:circle",
-            "sketch:arc",
-            "sketch:construction",
-            "sketch:snap",
-            "sketch:tool:trim",
-            "sketch:tool:mirror",
-            "sketch:auto_constrain",
-        ];
-        let btns: Vec<HandleInfo> = bar_controls
-            .iter()
-            .map(|name| find_handle(&mut vis, name))
-            .collect();
-        for b in &btns {
-            assert!(
-                b.width > 0.0
-                    && b.height > 0.0
-                    && b.x >= bar.x - 0.5
-                    && b.x + b.width <= content.x + content.width + 0.5
-                    && b.y >= bar.y - 0.5
-                    && b.y + b.height <= bar.y + bar.height + 0.5,
-                "[{label}] `{}` outside fixed sketch bar {content:?}: {b:?}",
-                b.name
-            );
-        }
-        for (i, a) in btns.iter().enumerate() {
-            for b in &btns[i + 1..] {
-                assert!(
-                    !boxes_overlap(a, b),
-                    "[{label}] overlap `{}` vs `{}`",
-                    a.name,
-                    b.name
-                );
-            }
-        }
     }
 }

@@ -16,8 +16,6 @@ pub mod distribution;
 pub mod drawing;
 pub mod eval_cli;
 
-#[cfg(feature = "nsh-workbench")]
-pub(crate) mod gallery;
 pub mod git_merge;
 pub mod gpu;
 #[cfg(feature = "nsh-workbench")]

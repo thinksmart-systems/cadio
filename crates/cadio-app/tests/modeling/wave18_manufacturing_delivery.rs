@@ -133,6 +133,7 @@ fn find_handle(handles: &[HandleInfo], name: &str) -> HandleInfo {
 }
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[allow(dead_code)]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     const EPS: f32 = 0.5;
     let a_right = a.x + a.width;
@@ -745,37 +746,18 @@ fn wave18_ribbon_file_export_controls_and_chrome_geometry_across_resolutions() {
 
         let viewport = find_handle(&all, "viewport");
         assert!(
-            (viewport.y - 72.0).abs() <= 0.5,
-            "[{label}] top chrome 72 px -> viewport.y == 72.0, got {}",
+            (viewport.y - 37.0).abs() <= 0.5,
+            "[{label}] top chrome 37 px -> viewport.y == 37.0, got {}",
             viewport.y
         );
-        let history = find_handle(&all, "history");
         assert!(
-            (height - history.y - 59.0).abs() <= 1.0,
-            "[{label}] bottom chrome 59 px -> history.y == {}, got {}",
-            height - 59.0,
-            history.y
+            (height - (viewport.y + viewport.height) - 23.0).abs() <= 2.0,
+            "[{label}] bottom status bar 23 px -> viewport bottom gap == {}, got {}",
+            23.0,
+            height - (viewport.y + viewport.height)
         );
 
-        let toolbar_handles: Vec<&HandleInfo> = all
-            .iter()
-            .filter(|h| h.name.starts_with("toolbar:") && h.width > 0.0 && h.height > 0.0)
-            .collect();
-        for (i, a) in toolbar_handles.iter().enumerate() {
-            for b in toolbar_handles.iter().skip(i + 1) {
-                assert!(
-                    !boxes_overlap(a, b),
-                    "[{label}] toolbar handles overlap: {} ({a:?}) vs {} ({b:?})",
-                    a.name,
-                    b.name
-                );
-            }
-        }
-
-        visual.click("appbar:switcher");
-        visual
-            .call("system.press", json!({ "name": "appbar:export" }))
-            .expect("open Export popover");
+        visual.click("appbar:topbar_export");
         let export_all = visual.handles();
         let export_menu = find_handle(&export_all, "ribbon:menu:export");
         let export_handles = [
@@ -827,9 +809,7 @@ fn wave18_ribbon_file_export_controls_and_chrome_geometry_across_resolutions() {
                 ("toolbar:doc.export_dxf", "dxf"),
                 ("toolbar:doc.export_svg", "svg"),
             ] {
-                visual
-                    .call("system.press", json!({ "name": "appbar:export" }))
-                    .expect("open Export popover");
+                visual.click("appbar:topbar_export");
                 visual
                     .call("system.press", json!({ "name": btn }))
                     .unwrap_or_else(|e| panic!("press {btn} failed: {e:?}"));

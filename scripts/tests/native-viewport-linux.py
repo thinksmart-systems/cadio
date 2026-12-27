@@ -120,7 +120,8 @@ def restore_gate(call, scratch):
         {"id":"doc.set_parameter", "params":{"name":"bore","expr":expr}} for expr in ("22", "22.4")
     ]})
     assert task["ok"] and bore() == 22.4, task
-    press("workspace:review")
+    press("workspace:history_panel")
+    press("focus:history:tab:agent")
     sequence = press("agent:before:").split(":")[-1]
     assert bore() == 22.4
     press("agent:current:"+sequence)
@@ -128,7 +129,7 @@ def restore_gate(call, scratch):
     assert bore() == 21
     call("doc.undo")
     assert bore() == 22.4
-    press("workspace:model")
+    press("focus:history:close")
     call("ui.close_tab", {"discard":True})
     assert call("observe.tabs") == original
 
@@ -181,7 +182,6 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
         if editor:
             # Exercise the native editor's real keyboard and selection. Its UTF-8
             # text, clipboard operations and shortcut must affect the live model.
-            call("system.press", {"name":"workspace:pro"})
             source = 'use cadio_design::Part;\n// 尺寸 abc\npub fn plate() -> Part {\n    Part::new("plate").box_("base", 10.0, 8.0, 2.0, 3.0)\n}'
             call("ui.rust_edit", {"active":True,"text":source})
             wait(lambda:any(h["name"]=="source:rust:edit" for h in call("observe.handles")["handles"]))
@@ -232,18 +232,9 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
                               float(frame["Y"])+h["y"]+h["height"]/2)
             assert ui["viewport"][1] == 37, ui["viewport"]
             # On Xvfb without a window manager, the first synthetic X11 click after
-            # initial GTK map can be consumed by surface activation; wait briefly and
-            # retry once if the window did not yet transition to Pro mode.
+            # initial GTK map can be consumed by surface activation; wait briefly.
             time.sleep(0.25)
-            click_handle("workspace:pro")
-            try:
-                wait(lambda: call("observe.ui")["viewport"][1] == 72, timeout=3)
-            except RuntimeError:
-                click_handle("workspace:pro")
-                wait(lambda: call("observe.ui")["viewport"][1] == 72)
-            ui = call("observe.ui")
-            assert ui["viewport"][1] == 72, ui["viewport"]
-            assert abs(float(display.dims(wid)["HEIGHT"])-sum(ui["viewport"][1::2])-59)<1, ui["viewport"]
+            assert abs(float(display.dims(wid)["HEIGHT"])-sum(ui["viewport"][1::2])-23)<2, ui["viewport"]
             full=display.dims(wid)
             display.resize(wid,930,700)
             wait(lambda:int(display.dims(wid)["WIDTH"])==930)
@@ -251,85 +242,38 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
             # targets, especially on the software renderer. Wait for both.
             def compact_ready():
                 vx,vy,vw,vh=call("observe.ui")["viewport"]
-                trigger=handle("workspace:ribbon")
-                return (vx==0 and vy==72 and vw<=930 and vh<700 and trigger
-                        and trigger["x"]+trigger["width"]<=930 and handle("toolbar:sketch.begin"))
+                trigger=handle("focus:code_trigger")
+                return (vx==0 and vy==37 and vw<=930 and vh<700 and trigger
+                        and trigger["x"]+trigger["width"]<=930)
             wait(compact_ready)
-            click_handle("workspace:ribbon")
-            wait(lambda:call("observe.ui")["viewport"][1]==149)
-            frame=display.dims(wid)
-            x,y=int(frame["X"]),int(frame["Y"])
-            display.move(x+550,y+99)
-            # A physical horizontal wheel must reveal a different part of the
-            # two-tier strip on a narrow display. Keep the pointer still.
-            def tools(): return display.image().crop((x+20,y+82,x+880,y+143))
-            time.sleep(.20)
-            before=tools()
-            caret=wait(lambda:handle("toolbar:dropdown:boolean"))
-            display.scroll_right()
-            wait(lambda:sum(ImageStat.Stat(ImageChops.difference(before,tools())).mean)>15)
-            last_x = None
-            def settled_caret():
-                nonlocal last_x
-                h = handle("toolbar:dropdown:boolean")
-                if not h or h["x"] >= caret["x"] - 8:
-                    return None
-                if last_x is not None and abs(h["x"] - last_x) < 0.5:
-                    return h
-                last_x = h["x"]
-                return None
-            moved = wait(settled_caret)
-            assert 0 < moved["x"]+moved["width"]/2 < 930, moved
-            click_handle("toolbar:dropdown:boolean")
-            check_popup_anchor("ribbon:menu:boolean",moved)
-            display.key(wid,"Escape")
-            wait(lambda:not handle("ribbon:menu:boolean"))
-            click_handle("workspace:ribbon")
-            wait(lambda:call("observe.ui")["viewport"][1]==72)
             display.resize(wid,int(full["WIDTH"]),int(full["HEIGHT"]))
             wait(lambda:call("observe.ui")["viewport"]==ui["viewport"])
-            click_handle("workspace:ribbon")
-            click_handle("ribbon:tab:View")
-            wait(lambda:handle("ribbon:section:Orient"))
-            click_handle("ribbon:tab:Model")
-            wait(lambda:handle("toolbar:dropdown:boolean"))
-            click_handle("workspace:ribbon")
-            wait(lambda:call("observe.ui")["viewport"]==ui["viewport"])
-            click_handle("appbar:switcher")
-            click_handle("appbar:export")
-            check_popup_anchor("ribbon:menu:export",handle("appbar:export"))
+            click_handle("appbar:topbar_export")
+            try:
+                wait(lambda:handle("ribbon:menu:export"), timeout=3)
+            except RuntimeError:
+                click_handle("appbar:topbar_export")
+                wait(lambda:handle("ribbon:menu:export"))
             click_handle("toolbar:doc.export_step")
             wait(lambda:doc.with_suffix(".step").is_file())
             assert doc.with_suffix(".step").read_bytes().startswith(b"ISO-10303-21")
-            if not handle("appbar:export"):
-                click_handle("appbar:switcher")
-            click_handle("appbar:export")
+            click_handle("appbar:topbar_export")
             wait(lambda:handle("toolbar:doc.export_step"))
             display.key(wid,"Escape")
             wait(lambda:not handle("ribbon:menu:export"))
-            if handle("appbar:export"):
-                display.key(wid,"Escape")
-                wait(lambda:not handle("appbar:export"))
-            # Check the painted active underline after real mode switches. The
-            # accent changes with the theme, but only one tab has a saturated rule.
-            def highlighted(mode):
-                rects = {h["name"]:h for h in call("observe.handles")["handles"]}
-                frame = display.dims(wid)
-                image = display.image()
-                active = []
-                for name in ("model", "code", "review"):
-                    h = rects.get("workspace:"+name)
-                    if not h: return False
-                    u = round(float(frame["X"])+h["x"]+h["width"]/2)
-                    v = round(float(frame["Y"])+h["y"]+h["height"])
-                    rule = [image.getpixel((u,v-d))[:3] for d in (1,2,3)]
-                    if any(max(rgb)-min(rgb)>90 for rgb in rule):
-                        active.append(name)
-                return active == [mode]
-            wait(lambda:highlighted("model"))
-            for mode in ("code", "review", "model"):
-                click_handle("workspace:"+mode)
-                wait(lambda:highlighted(mode))
+            # Exercise unified Focus drawers via real pointer clicks.
+            click_handle("focus:code_trigger")
+            wait(lambda:handle("focus:dock:code"))
+            click_handle("focus:dock:close")
+            wait(lambda:not handle("focus:dock:code"))
+            click_handle("workspace:parts")
+            wait(lambda:handle("focus:parts_card"))
+            click_handle("focus:parts:close")
+            wait(lambda:not handle("focus:parts_card"))
+            click_handle("workspace:history_panel")
+            wait(lambda:handle("focus:history_card"))
+            click_handle("focus:history:close")
+            wait(lambda:not handle("focus:history_card"))
             wait(lambda:call("observe.ui")["viewport"]==ui["viewport"])
             # Restoring the window also refits the studio camera. Measure its
             # live scale before projecting the known points on the part.
