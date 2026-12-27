@@ -71,6 +71,11 @@ impl Renderer {
         self.ground_shadow_on.set(enabled);
     }
 
+    /// Explicitly override screen-space crevice ambient occlusion (`None` follows `set_ground_shadow`).
+    pub fn set_crevice_ao(&self, enabled: Option<bool>) {
+        self.crevice_ao_override.set(enabled);
+    }
+
     /// Select dark (`true`) or light (`false`) studio cyclorama theme (defaults to `true`).
     pub fn set_dark_theme(&self, dark: bool) {
         self.dark_theme.set(dark);
@@ -192,6 +197,16 @@ impl Renderer {
             && !self.section_active()
     }
 
+    fn crevice_ao(&self, mesh: &Mesh) -> bool {
+        self.crevice_ao_override
+            .get()
+            .unwrap_or_else(|| self.ground_shadow_on.get())
+            && mesh.count > 0
+            && self.faces.get()
+            && !self.ghost.get()
+            && !self.section_active()
+    }
+
     fn studio_pbr_stage(&self, mesh: &Mesh) -> bool {
         self.studio_shadows(mesh) && self.pbr.borrow().has_textured_material()
     }
@@ -223,12 +238,9 @@ impl Renderer {
         let (material, metallic) = self.material.get().studio_uniforms();
         let half_line = 0.625 * self.line_scale.get();
         let shadow_enabled = u32::from(self.studio_shadows(mesh));
+        let crevice_ao = self.crevice_ao(mesh);
         let studio_pbr = self.studio_pbr_stage(mesh);
-        let light_dir = if studio_pbr && mesh.z_up {
-            [0.36, 0.30, 0.88]
-        } else {
-            [0.56, 0.76, 0.33]
-        };
+        let light_dir = studio_key_light_dir(mesh.z_up);
         let studio_flags = u32::from(studio_pbr) | (u32::from(!self.dark_theme.get()) << 1);
         let light_view_projection = if shadow_enabled != 0 {
             transpose(directional_shadow_matrix(
@@ -257,7 +269,7 @@ impl Renderer {
                 self.width as f32,
                 self.height as f32,
                 half_line,
-                if shadow_enabled != 0 {
+                if crevice_ao {
                     9.0 * self.line_scale.get()
                 } else {
                     0.
@@ -581,8 +593,10 @@ impl Renderer {
         }
         let use_transmission = !transmissive_ranges.is_empty();
 
-        if self.studio_shadows(mesh) {
+        if self.crevice_ao(mesh) {
             self.encode_ids(mesh, encoder);
+        }
+        if self.studio_shadows(mesh) {
             let shadow_key = (mesh.generation, self.studio_pbr_stage(mesh));
             if self.shadow_map_key.get() != Some(shadow_key) || use_transmission {
                 self.encode_shadow_map(
@@ -1286,6 +1300,16 @@ impl ScenePicker {
         let mesh = self.cached_mesh.as_ref()?;
         self.renderer
             .pick_logical(mesh, matrix, point, [viewport.width, viewport.height])
+    }
+}
+
+/// Unified studio key light direction for textured PBR and untextured Studio presets.
+/// Keeps mixed-material assemblies lit from one calm overhead direction per coordinate frame.
+pub(super) fn studio_key_light_dir(z_up: bool) -> [f32; 3] {
+    if z_up {
+        [0.36, 0.30, 0.88]
+    } else {
+        [0.56, 0.76, 0.33]
     }
 }
 

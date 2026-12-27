@@ -202,7 +202,8 @@ fn nearby_step_shades_the_lower_face_but_a_distant_silhouette_does_not() {
     let mut renderer = Renderer::on_device(&device, &queue, SIDE / 2, SIDE / 2);
     renderer.resize(SIDE, SIDE);
     renderer.set_parts(true, false);
-    renderer.set_ground_shadow(true);
+    renderer.set_ground_shadow(false);
+    renderer.set_crevice_ao(Some(true));
     let viewport = Viewport::new(SIDE as f32, SIDE as f32);
     let mut camera = CameraState::new(Vec3::ZERO, 22.);
     camera.set_z_up(true);
@@ -245,8 +246,8 @@ fn nearby_step_shades_the_lower_face_but_a_distant_silhouette_does_not() {
         assert!(flat[0] >= step[0] + 5, "{projection:?}: {flat:?} {step:?}");
         assert_eq!(step[1], flat[1], "open surface");
         assert_eq!(distant[0], flat[0], "no halo");
-        renderer.set_ground_shadow(false);
-        assert_eq!(sample(0.8)[0], flat[0], "shadows disabled");
-        renderer.set_ground_shadow(true);
+        renderer.set_crevice_ao(Some(false));
+        assert_eq!(sample(0.8)[0], flat[0], "crevice AO disabled");
+        renderer.set_crevice_ao(Some(true));
     }
 }
