@@ -22,3 +22,25 @@ The benchmark scorer SHALL preserve the frozen manifest identity, execution mode
 - **THEN** the runner refuses that label before invoking Cadio
 - **WHEN** the same task passes in one channel and fails in another
 - **THEN** the combined score includes two scheduled outcomes for that task and one success
+
+### Requirement: Verify measured benchmark results
+
+Recording and recounting SHALL apply the same frozen task limits to each credited stage. Missing or contradictory measurements SHALL prevent publication of a claimed success.
+
+#### Scenario: Validate a geometric result
+
+- **WHEN** a recorded edit, native reopen or STEP readback claims success
+- **THEN** its own observations must satisfy the required body count, volume, extents, bore, wall, placement, fit and lint checks
+- **AND** only near gaps between declared pairs may explain raw STEP lint findings before restoring fit declarations
+
+#### Scenario: Failed edits and timeouts
+
+- **WHEN** an edit fails but its native reopen or STEP readback succeeds
+- **THEN** each successful stage requires its own recorded checks and measurements for credit
+- **AND** a timeout retains its scheduled place and earns no stage credit
+
+#### Scenario: Verify a refusal
+
+- **WHEN** a negative control claims success
+- **THEN** the required request must have been refused for an allowed reason on unchanged stock
+- **AND** missing stock observations alone establish neither a correct refusal nor a confirmed change
