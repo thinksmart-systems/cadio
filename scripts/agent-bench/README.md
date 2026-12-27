@@ -87,6 +87,35 @@ Keep the runtime environment and model fixed throughout a run. An entry point
 digest cannot identify a binary behind a launcher, a dynamically loaded library
 or a remote model.
 
+Keep the adjacent `<checkpoint>.files` directory with the JSONL file. Each
+trial retains its original input, declared outputs, refusal record and fresh
+STEP export when available. These files may contain private designs. Keep
+them local. Changed or missing files invalidate the checkpoint. Native
+documents can name STEP imports by absolute path. Keep those trials at their
+original location so a reopened document reads the issued STEP input.
+
+To check a completed trial with the current verifier offline, run this from
+the repository root. The ordinal is the one-based JSONL line number. If the
+trial used OCCT, supply the reader as the fourth argument. Regrading uses
+the recorded task requirements even if the manifest has changed. It opens a
+copy, makes a new export and leaves the original score and files untouched.
+Timeouts keep their original outcome.
+
+```bash
+PYTHONPATH=scripts/agent-bench python3 - trials.jsonl 1 target/release/cadio <<'PYTHON'
+import json, sys
+from pathlib import Path
+import eval_pi_compare as compare
+
+checkpoint = Path(sys.argv[1])
+record = json.loads(checkpoint.read_text().splitlines()[int(sys.argv[2]) - 1])
+root = checkpoint.with_name(checkpoint.name + ".files")
+reader = Path(sys.argv[4]).resolve() if len(sys.argv) > 4 else None
+result = compare.regrade_trial(root, record, str(Path(sys.argv[3]).resolve()), reader)
+print(json.dumps(result, indent=2))
+PYTHON
+```
+
 ## Scorecard Invariants
 
 - **Fixed denominator**: Timeouts, refusals, unexecuted tasks, and missing checks are always
