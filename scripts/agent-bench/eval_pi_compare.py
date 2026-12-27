@@ -36,7 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v9.1"
+SCORING_VERSION = "agent-bench-live-compare-v9.2"
 PRODUCT_NAMES = {"cadio": "Cadio", "solidcraft": "SolidCraft"}
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
