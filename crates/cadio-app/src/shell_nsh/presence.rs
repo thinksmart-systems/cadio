@@ -27,7 +27,10 @@ const UNTARGETED_RIGHT_INSET_PX: f32 = 52.0;
 const UNTARGETED_MAX_WIDTH_PX: f32 = 280.0;
 const UNTARGETED_MIN_RAIL_WIDTH_PX: f32 = 120.0;
 const UNTARGETED_HEIGHT_PX: f32 = 28.0;
-/// Half-width of the centered bottom Command Bar + Pin cluster plus an 8px gap.
+/// Bottom offset of `agent_bar::overlay` above the viewport bottom plus clearance gap.
+const COMMAND_BAR_BOTTOM_PX: f32 = 14.0;
+const COMMAND_BAR_GAP_PX: f32 = 8.0;
+/// Fallback half-width of the centered bottom Command Bar + Pin cluster plus gap.
 const COMMAND_BAR_HALF_EXTENT_PX: f32 = 258.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +43,7 @@ pub(super) struct UntargetedPillPlacement {
 pub(super) fn place_untargeted_pill(
     viewport_width: f32,
     drawer_width: f32,
+    command_bar_size: [f32; 2],
 ) -> UntargetedPillPlacement {
     let win_w = if viewport_width.is_finite() && viewport_width > 0.0 {
         viewport_width
@@ -51,11 +55,21 @@ pub(super) fn place_untargeted_pill(
     } else {
         0.0
     };
+    let bar_half_extent = if command_bar_size[0].is_finite() && command_bar_size[0] > 0.0 {
+        (command_bar_size[0] * 0.5 + COMMAND_BAR_GAP_PX).max(COMMAND_BAR_HALF_EXTENT_PX)
+    } else {
+        COMMAND_BAR_HALF_EXTENT_PX
+    };
+    let stacked_bottom = if command_bar_size[1].is_finite() && command_bar_size[1] > 0.0 {
+        (COMMAND_BAR_BOTTOM_PX + command_bar_size[1] + COMMAND_BAR_GAP_PX)
+            .max(UNTARGETED_STACKED_BOTTOM_INSET_PX)
+    } else {
+        UNTARGETED_STACKED_BOTTOM_INSET_PX
+    };
     let canvas_w = (win_w - drawer).max(0.0);
     let right_offset = UNTARGETED_RIGHT_INSET_PX + drawer;
     let available = (canvas_w - UNTARGETED_RIGHT_INSET_PX - EDGE_MARGIN_PX * 2.0).max(0.0);
-    let rail_space =
-        (canvas_w - UNTARGETED_RIGHT_INSET_PX) - (canvas_w * 0.5 + COMMAND_BAR_HALF_EXTENT_PX);
+    let rail_space = (canvas_w - UNTARGETED_RIGHT_INSET_PX) - (canvas_w * 0.5 + bar_half_extent);
     if rail_space >= UNTARGETED_MIN_RAIL_WIDTH_PX {
         UntargetedPillPlacement {
             right_offset,
@@ -65,7 +79,7 @@ pub(super) fn place_untargeted_pill(
     } else {
         UntargetedPillPlacement {
             right_offset,
-            bottom_offset: UNTARGETED_STACKED_BOTTOM_INSET_PX,
+            bottom_offset: stacked_bottom,
             max_width: available
                 .min(UNTARGETED_MAX_WIDTH_PX)
                 .max(UNTARGETED_MIN_RAIL_WIDTH_PX.min(available)),
@@ -213,6 +227,7 @@ fn render_cursor(
     cursor: &AgentCursorState,
     viewport: [f32; 2],
     fallback_right_inset: f32,
+    command_bar_size: [f32; 2],
     text_size: f32,
 ) -> View {
     let opacity = match cursor.phase {
@@ -295,7 +310,7 @@ fn render_cursor(
             .child(badge);
     }
 
-    let placed = place_untargeted_pill(viewport[0], fallback_right_inset);
+    let placed = place_untargeted_pill(viewport[0], fallback_right_inset, command_bar_size);
     view()
         .absolute()
         .inset_0()
@@ -341,6 +356,7 @@ pub(super) fn overlay(
     changed: Signal<u64>,
     presence: AgentPresenceStore,
     focus_dock_width: Signal<Option<f32>>,
+    command_bar_size: Signal<[f32; 2]>,
 ) -> View {
     let overlay_size = signal([0.0_f32; 2]);
     let presence_right_state = state.clone();
@@ -387,7 +403,13 @@ pub(super) fn overlay(
                         };
                         (vp, crate::theme::tokens(wb.dark).text_caption)
                     };
-                    render_cursor(cursor, viewport, presence_right.get(), text_size)
+                    render_cursor(
+                        cursor,
+                        viewport,
+                        presence_right.get(),
+                        command_bar_size.get(),
+                        text_size,
+                    )
                 }),
         )
 }
@@ -530,14 +552,15 @@ mod tests {
 
     #[test]
     fn untargeted_pill_grounds_beside_zoom_stack_and_dodges_command_bar_and_drawer() {
-        let wide = place_untargeted_pill(1440.0, 0.0);
+        let resting = [420.0, 28.0];
+        let wide = place_untargeted_pill(1440.0, 0.0, resting);
         assert_eq!(wide.right_offset, UNTARGETED_RIGHT_INSET_PX);
         assert_eq!(wide.bottom_offset, UNTARGETED_BOTTOM_INSET_PX);
         assert_eq!(wide.max_width, UNTARGETED_MAX_WIDTH_PX);
 
         // With a 480px Code drawer open on 1440px, canvas is 960px:
         // pill stays grounded on bottom rail and clamps width strictly right of the command bar.
-        let with_code = place_untargeted_pill(1440.0, 480.0);
+        let with_code = place_untargeted_pill(1440.0, 480.0, resting);
         assert_eq!(with_code.right_offset, UNTARGETED_RIGHT_INSET_PX + 480.0);
         assert_eq!(with_code.bottom_offset, UNTARGETED_BOTTOM_INSET_PX);
         let pill_left = 1440.0 - with_code.right_offset - with_code.max_width;
@@ -546,11 +569,15 @@ mod tests {
             "grounded pill must not overlap centered command bar: {with_code:?}"
         );
 
-        // On an 800px window, bottom-rail space right of command bar is < 120px,
-        // so the pill lifts cleanly above the command bar instead of overlapping it.
-        let narrow = place_untargeted_pill(800.0, 0.0);
+        // On an 800px window with an expanded composer (500x124px), the pill lifts cleanly
+        // above the actual expanded command bar height rather than assuming 50px.
+        let expanded = [500.0, 124.0];
+        let narrow = place_untargeted_pill(800.0, 0.0, expanded);
         assert_eq!(narrow.right_offset, UNTARGETED_RIGHT_INSET_PX);
-        assert_eq!(narrow.bottom_offset, UNTARGETED_STACKED_BOTTOM_INSET_PX);
+        assert!(
+            narrow.bottom_offset >= COMMAND_BAR_BOTTOM_PX + expanded[1] + COMMAND_BAR_GAP_PX - 0.01,
+            "stacked pill must clear expanded command bar height: {narrow:?}"
+        );
         assert!(
             narrow.right_offset + narrow.max_width + EDGE_MARGIN_PX <= 800.0 + 0.01,
             "stacked pill must stay inside left viewport margin: {narrow:?}"
@@ -558,7 +585,7 @@ mod tests {
 
         // When a user widens the Code drawer to 640px on a 1440px window, canvas is 800px:
         // pill clears the widened drawer (right_offset = 692) and lifts above the command bar.
-        let widened_code = place_untargeted_pill(1440.0, 640.0);
+        let widened_code = place_untargeted_pill(1440.0, 640.0, resting);
         assert_eq!(widened_code.right_offset, UNTARGETED_RIGHT_INSET_PX + 640.0);
         assert_eq!(
             widened_code.bottom_offset,
