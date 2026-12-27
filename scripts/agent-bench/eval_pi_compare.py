@@ -35,7 +35,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v8.1"
+SCORING_VERSION = "agent-bench-live-compare-v9"
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -150,7 +150,7 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
     output_tokens = 0
     tool_calls = 0
     final_text = ""
-    model_used = None
+    models: set[str] = set()
     seen_response_ids: set[str] = set()
 
     for line in raw_stdout.splitlines():
@@ -164,50 +164,35 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
         ev_type = ev.get("type")
         if ev_type == "tool_execution_start":
             tool_calls += 1
-        elif ev_type == "message_end":
-            msg = ev.get("message", {})
-            if msg.get("role") == "assistant":
-                rid = msg.get("responseId")
-                if rid and rid in seen_response_ids:
-                    continue
-                if rid:
-                    seen_response_ids.add(rid)
-                if msg.get("model"):
-                    model_used = msg.get("model")
-                usage = msg.get("usage") or {}
-                input_tokens += int(usage.get("input", 0) or 0)
-                output_tokens += int(usage.get("output", 0) or 0)
-                cost = usage.get("cost") or {}
-                total_cost += float(cost.get("total", 0.0) or 0.0)
-                for block in msg.get("content") or []:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        final_text = block.get("text", "")
-        elif ev_type == "agent_end":
-            for msg in ev.get("messages") or []:
-                if not isinstance(msg, dict) or msg.get("role") != "assistant":
-                    continue
-                rid = msg.get("responseId")
-                if rid and rid in seen_response_ids:
-                    continue
-                if rid:
-                    seen_response_ids.add(rid)
-                if msg.get("model"):
-                    model_used = msg.get("model")
-                usage = msg.get("usage") or {}
-                input_tokens += int(usage.get("input", 0) or 0)
-                output_tokens += int(usage.get("output", 0) or 0)
-                cost = usage.get("cost") or {}
-                total_cost += float(cost.get("total", 0.0) or 0.0)
-                for block in msg.get("content") or []:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        final_text = block.get("text", "")
+        if ev_type not in ("message_end", "agent_end"):
+            continue
+        messages = [ev.get("message")] if ev_type == "message_end" else ev.get("messages") or []
+        for msg in messages:
+            if not isinstance(msg, dict) or msg.get("role") != "assistant":
+                continue
+            model = msg.get("model")
+            if isinstance(model, str) and model.strip():
+                models.add(f"{msg['provider']}/{model}" if msg.get("provider") else model)
+            rid = msg.get("responseId")
+            if rid and rid in seen_response_ids:
+                continue
+            if rid:
+                seen_response_ids.add(rid)
+            usage = msg.get("usage") or {}
+            input_tokens += int(usage.get("input", 0) or 0)
+            output_tokens += int(usage.get("output", 0) or 0)
+            cost = usage.get("cost") or {}
+            total_cost += float(cost.get("total", 0.0) or 0.0)
+            for block in msg.get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    final_text = block.get("text", "")
     return {
         "cost_usd": total_cost,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "tool_calls": tool_calls,
         "final_text": final_text[-1500:],
-        "model": model_used,
+        "models": sorted(models),
     }
 
 
@@ -772,7 +757,8 @@ def run_single_pi_trial(
             "input_tokens": pi_stats["input_tokens"],
             "output_tokens": pi_stats["output_tokens"],
             "tool_calls": pi_stats["tool_calls"],
-            "model": pi_stats["model"],
+            "model": pi_stats["models"][0] if len(pi_stats["models"]) == 1 else None,
+            **({"conflicting_models": pi_stats["models"]} if len(pi_stats["models"]) > 1 else {}),
             "error": err_msg,
         }
         # Account for usage even when the submitted files disappear during capture.
@@ -998,14 +984,14 @@ def main() -> int:
     ap.add_argument("--repo-root", default=str(SCRIPT_DIR.parent.parent))
     ap.add_argument("--cadio-bin", default=os.environ.get("CADIO_BIN", "target/release/cadio"))
     ap.add_argument("--occt-bin", default="")
-    ap.add_argument("--products", default="cadio,solidcraft")
+    ap.add_argument("--products", action="append", help="List cadio and/or solidcraft once each (repeatable CSV)")
     ap.add_argument("--split", choices=["dev", "unseen", "all"], default="all")
-    ap.add_argument("--task-ids", default="", help="Optional comma-separated subset of task IDs")
+    ap.add_argument("--task-ids", action="append", help="Unique task IDs in the selected split (repeatable CSV)")
     ap.add_argument("--trials", type=int, default=3)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--timeout-sec", type=int, default=180)
     ap.add_argument("--thinking", default="low")
-    ap.add_argument("--model", default="")
+    ap.add_argument("--model", default="", help="Defaults to the first observed pi model, including on resume")
     ap.add_argument("--i-accept-live-api-spend", action="store_true")
     ap.add_argument("--max-budget-usd", type=float, required=True)
     ap.add_argument(
@@ -1035,10 +1021,23 @@ def main() -> int:
     tasks = manifest["tasks"]
     if args.split != "all":
         tasks = [t for t in tasks if t["split"] == args.split]
-    if args.task_ids:
-        want = set(x.strip() for x in args.task_ids.split(",") if x.strip())
-        tasks = [t for t in tasks if t["id"] in want]
-    products = [p.strip() for p in args.products.split(",") if p.strip()]
+
+    def selection(flag: str, groups: list[str] | None, choices: list[str]) -> list[str]:
+        if groups is None:
+            return choices
+        values = [value.strip() for group in groups for value in group.split(",")]
+        unique = set(values)
+        if invalid := unique - set(choices):
+            ap.error(f"Invalid values for {flag}: {sorted(invalid)!r}")
+        if len(unique) != len(values):
+            ap.error(f"Duplicate values for {flag}")
+        return values
+
+    wanted = selection(f"--task-ids for --split {args.split}", args.task_ids, [t["id"] for t in tasks])
+    tasks = [t for t in tasks if t["id"] in wanted]
+    products = selection("--products", args.products, ["cadio", "solidcraft"])
+    if args.trials < 1 or args.workers < 1:
+        ap.error("--trials and --workers must be positive")
 
     # A path can now point at a different build or design. Check before
     # accepting any saved score or spending the next trial's budget.
@@ -1068,15 +1067,36 @@ def main() -> int:
         "programs": programs,
         "fixtures": {rel: hashlib.sha256(data).hexdigest() for rel, data in fixtures.items()},
         "model": args.model, "thinking": args.thinking, "timeout": args.timeout_sec,
-        "trials": args.trials, "products": args.products, "split": args.split, "tasks": args.task_ids,
+        "trials": args.trials, "products": products, "split": args.split, "tasks": [t["id"] for t in tasks],
     }
 
-    # Load existing checkpoint records for resume
+    # Consume each scheduled key at most once, keeping the remaining work interleaved.
+    pending = {
+        (p, t["id"], attempt): (p, t, attempt)
+        for attempt in range(1, args.trials + 1) for t in tasks for p in products
+    }
+    stop_event = threading.Event()
+    model_seen = None
+
+    def check_model(record: dict[str, Any]) -> None:
+        nonlocal model_seen
+        model = record.get("model")
+        # A timeout or launch failure may have produced no assistant response.
+        if not record.get("conflicting_models"):
+            if model is None and not any(record.get(k) for k in (
+                "passed", "independent_readback", "reopen_survival", "correct_refusal"
+            )):
+                return
+            if isinstance(model, str) and model.strip() and model_seen in (None, model):
+                model_seen = model
+                return
+        stop_event.set()
+        ap.error("Comparison requires one observed pi model. Use a new checkpoint with a fixed --model.")
+
     ckpt_path = Path(args.checkpoint_jsonl)
     ckpt_path.parent.mkdir(parents=True, exist_ok=True)
     evidence_root = ckpt_path.with_name(ckpt_path.name + ".files")
     records: list[dict[str, Any]] = []
-    done_keys: set[tuple[str, str, int]] = set()
     spent_usd = 0.0
 
     def require_evidence(record: dict[str, Any]) -> None:
@@ -1092,18 +1112,19 @@ def main() -> int:
             r = json.loads(line)
             if r.get("invalidated") or r.get("scoring") != scoring:
                 ap.error("Checkpoint uses different scoring rules. Choose a new --checkpoint-jsonl path.")
+            product, task_id, attempt = r.get("product"), r.get("task_id"), r.get("attempt")
+            key = (product, task_id, attempt)
+            if (not isinstance(product, str) or not isinstance(task_id, str) or type(attempt) is not int
+                    or key not in pending):
+                ap.error(f"Duplicate or unscheduled checkpoint trial: {key!r}")
+            del pending[key]
+            check_model(r)
             require_evidence(r)
             records.append(r)
-            done_keys.add((r["product"], r["task_id"], int(r["attempt"])))
             spent_usd += float(r.get("cost_usd", 0.0))
 
-    # Schedule remaining jobs (interleave products/attempts for balanced progress)
-    jobs: list[tuple[str, dict[str, Any], int]] = []
-    for attempt in range(1, args.trials + 1):
-        for t in tasks:
-            for p in products:
-                if (p, t["id"], attempt) not in done_keys:
-                    jobs.append((p, t, attempt))
+    jobs = pending.values()
+    resumed = len(records)
 
     # Both products start from the exact bytes hashed above, even across a checkout.
     step_inputs = fixtures.copy()
@@ -1116,22 +1137,13 @@ def main() -> int:
                 ap.error(f"Cannot prepare the starting STEP for {rel}")
             step_inputs[rel] = baseline.read_bytes()
 
-    print(f"Scheduled {len(jobs)} jobs ({len(done_keys)} resumed, spent=${spent_usd:.4f}, cap=${args.max_budget_usd:.2f})", flush=True)
+    print(f"Scheduled {len(jobs)} jobs ({resumed} resumed, spent=${spent_usd:.4f}, cap=${args.max_budget_usd:.2f})", flush=True)
     lock = threading.Lock()
     reserved_usd = 0.0
     reserve_per_trial = max(0.001, float(args.reserve_per_trial_usd))
-    stop_event = threading.Event()
     if spent_usd >= args.max_budget_usd:
         stop_event.set()
         print(f"Budget already exhausted on resume (${spent_usd:.4f} >= ${args.max_budget_usd:.2f}); skipping launch.", flush=True)
-
-    def try_admit_trial() -> float | None:
-        nonlocal reserved_usd
-        with lock:
-            if stop_event.is_set() or spent_usd + reserved_usd + reserve_per_trial > args.max_budget_usd:
-                return None
-            reserved_usd += reserve_per_trial
-            return reserve_per_trial
 
     def runtime_changed() -> bool:
         try:
@@ -1141,9 +1153,11 @@ def main() -> int:
 
     def worker(job: tuple[str, dict[str, Any], int]) -> dict[str, Any] | None:
         nonlocal spent_usd, reserved_usd
-        held = try_admit_trial()
-        if held is None:
-            return None
+        with lock:
+            if stop_event.is_set() or spent_usd + reserved_usd + reserve_per_trial > args.max_budget_usd:
+                return None
+            reserved_usd += reserve_per_trial
+            model_arg = args.model or model_seen
         prod, t, att = job
         if runtime_changed():
             stop_event.set()
@@ -1159,7 +1173,7 @@ def main() -> int:
                 occt_bin=occt_bin,
                 timeout_sec=args.timeout_sec,
                 thinking=args.thinking,
-                model_arg=args.model or None,
+                model_arg=model_arg,
                 evidence_root=evidence_root,
             )
         except Exception:
@@ -1171,7 +1185,7 @@ def main() -> int:
             stop_event.set()
             rec.update(passed=False, invalidated="Benchmark executable changed during trial")
         with lock:
-            reserved_usd = max(0.0, reserved_usd - held)
+            reserved_usd = max(0.0, reserved_usd - reserve_per_trial)
             rec["scoring"] = scoring
             records.append(rec)
             spent_usd += float(rec["cost_usd"])
@@ -1180,9 +1194,11 @@ def main() -> int:
             if rec.get("invalidated"):
                 stop_event.set()
                 ap.error(rec["invalidated"] + ". Start a new comparison.")
+            # Keep the evidence and charge even if pi switched models.
+            check_model(rec)
             status = "PASS" if rec["passed"] else ("FP" if rec["false_pass"] else ("TO" if rec["timed_out"] else "FAIL"))
             print(
-                f"[{len(records)}/{len(done_keys)+len(jobs)}] {prod:10s} {t['id']:32s} a{att} -> {status:4s} "
+                f"[{len(records)}/{resumed+len(jobs)}] {prod:10s} {t['id']:32s} a{att} -> {status:4s} "
                 f"({rec['elapsed_ms']/1000:.1f}s, ${rec['cost_usd']:.4f}, total=${spent_usd:.4f})",
                 flush=True,
             )
@@ -1199,13 +1215,12 @@ def main() -> int:
     for record in records:
         require_evidence(record)
 
-    model_seen = next((r["model"] for r in records if r.get("model")), args.model or "pi-default")
     summary = {
         "schema_version": SCORING_VERSION,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "task_count": len(tasks),
         "trials_per_task": args.trials,
-        "model": model_seen,
+        "model": model_seen or args.model or "pi-default",
         "thinking": args.thinking,
         "max_budget_usd": args.max_budget_usd,
         "total_cost_usd": round(sum(float(r.get("cost_usd", 0.0)) for r in records), 4),
