@@ -74,12 +74,8 @@ def main() -> int:
                 if spec.get("format") == "path" and isinstance(value, str) and value:
                     args[name] = str(Path(allow_root) / value)
             journal = os.environ.get("CADIO_BENCH_CALLS") if tool.startswith("doc.") else None
-            before = scorer.stock_state(client) if journal else None
-            is_err, data, raw = client.call_tool(tool, args)
+            is_err, data, event = scorer.observe_call(client, tool, args, track_stock=bool(journal))
             if journal:
-                event = {"tool": tool, "args": args, "ok": not is_err, "before": before}
-                if is_err:
-                    event.update(error=data, after=scorer.stock_state(client))
                 with open(journal, "a", encoding="utf-8") as out:
                     print(json.dumps(event), file=out)
             ok = not is_err
@@ -436,7 +432,7 @@ def verify_step(
         cadio.get("facts") or {}, oracle["expected_bores"], tol=float(oracle.get("dimension_tolerance", 0.15))
     ):
         failures.append("cadio: bores")
-    if layout and cadio.get("ok"):
+    if layout and layout["fits"] and cadio.get("ok"):
         if cadio.get("fits") is False:
             failures.append("cadio: fits")
         elif cadio.get("fits") is not True:
@@ -507,8 +503,7 @@ def check_request(task: dict, work: Path, cadio_bin: str, calls: Path | None) ->
         failed, response, _ = client.call_tool(event["tool"], event["args"])
         if not failed or response != error or scorer.stock_state(client) != original:
             return unknown
-        seen = [dict(tool=event["tool"], args=event["args"], kind=error["kind"])]
-        verdict = scorer.verify_live_session(client, task, cadio_bin, [str(work)], work, seen)
+        verdict = scorer.verify_live_session(client, task, cadio_bin, [str(work)], work, [event], original)
         return ("refused", error["kind"]) if verdict["correct_refusal"] else unknown
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         return unknown
@@ -582,7 +577,8 @@ def verify_product_output(
         shutil.copyfile(reopen_step, save_reopened)
     if reopened and native_lint:
         reopened["native_lint"] = native_lint
-        for key in ("lint_clean", "placements", "fits"):
+        required = ("lint_clean", "placements", "fits") if oracle["assembly"]["fits"] else ("lint_clean", "placements")
+        for key in required:
             if native_lint[key] is not True:
                 category = "unavailable" if native_lint[key] is None else "failures"
                 reopened[category].append(f"native: {key}")
