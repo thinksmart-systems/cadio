@@ -35,7 +35,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v8"
+SCORING_VERSION = "agent-bench-live-compare-v8.1"
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -105,14 +105,14 @@ Common Cadio MCP tools and exact authoritative parameter shapes (strict `deny_un
 - `doc.create_body`: `{"width": 20.0, "height": 10.0, "above": 2.0, "below": 2.0}` (box centered at x=0,y=0, z in `[-below, +above]`)
 - `doc.create_cylinder`: `{"radius": 10.0, "height": 12.0}`
 - `doc.revolve`: `{"angle": 360.0, "axis": "z", "height": 8.0, "inner": 10.0, "outer": 30.0, "top": 30.0}`
-- `doc.cut_hole`: `{"id": "f1", "radius": 3.0}` (optional `"x"`, `"y"`)
+- `doc.cut_hole`: `{"id": "f1", "radius": 3.0}` (optional `"hole_x"`, `"hole_y"`)
 - `doc.cut`: `{"target": "f1", "tool": "f2"}`
 - `doc.union`: `{"a": "f1", "b": "f2"}`
 - `doc.shell`: `{"id": "f1", "open": "top", "wall": 2.0}` (`open`: `"top"`, `"bottom"`, or `"none"`)
 - `doc.fillet`: `{"id": "f1", "radius": 2.0}` (optional `"edges": [...]`)
 - `doc.place`: `{"id": "f2", "x": 0.0, "y": 0.0, "z": 9.0}`
 - `doc.set_parameter`: `{"name": "H", "expr": "38"}` (optional `"if_revision": <int>`)
-- `doc.activate_config`: `{"name": "..."}`
+- `doc.activate_configuration`: `{"name": "..."}`
 - `observe.document`, `observe.report`, `observe.facts`, `observe.lint`
 
 IMPORTANT:
