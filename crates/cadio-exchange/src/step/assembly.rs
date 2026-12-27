@@ -39,7 +39,7 @@ fn spherical_trim_axes(body: &Body, trims: &EdgePcurves) -> BTreeMap<usize, Opti
 pub struct Instance {
     /// The product's name, as the file spells it.
     pub name: String,
-    /// Source product, formation and definition identifiers, independent of Part 21 record numbers.
+    /// Source product, formation and definition identifiers qualified by assembly graph role.
     pub product_id: String,
     /// Root product identity followed by the source usage identifiers down to this leaf.
     pub usage_path: Vec<String>,

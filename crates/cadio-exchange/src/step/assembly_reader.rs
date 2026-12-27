@@ -123,13 +123,24 @@ impl Part21 {
         let mut products = BTreeMap::new();
         let mut claimed = BTreeSet::new();
         for pd in child_nodes.iter().copied().chain(roots.iter().copied()) {
-            let product = self.product_identity(pd)?;
-            if !claimed.insert(product.0.clone()) {
+            // A document, a nested assembly and a part can share the source
+            // identifiers. Their graph roles survive renumbering and renaming.
+            // Two definitions in the same role still need distinct identifiers.
+            let role = if !child_nodes.contains(&pd) {
+                "root"
+            } else if children_by_parent.contains_key(&pd) {
+                "assembly"
+            } else {
+                "part"
+            };
+            let (source, name) = self.product_identity(pd)?;
+            let identity = format!("{role}:{source}");
+            if !claimed.insert(identity.clone()) {
                 return Err(unsupported(format!(
                     "ambiguous source product identity for PRODUCT_DEFINITION #{pd}"
                 )));
             }
-            products.insert(pd, product);
+            products.insert(pd, (identity, name));
         }
         let mut part_cache: BTreeMap<(u64, u64), (Body, StepSewingDiagnostic)> = BTreeMap::new();
         let mut total_edges = 0usize;
