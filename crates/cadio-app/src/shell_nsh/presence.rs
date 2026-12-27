@@ -21,6 +21,30 @@ const MIN_LABEL_WIDTH_PX: f32 = 48.0;
 const DEFAULT_WINDOW_WIDTH_PX: f32 = 1440.0;
 const DEFAULT_WINDOW_HEIGHT_PX: f32 = 900.0;
 
+const UNTARGETED_BOTTOM_INSET_PX: f32 = 12.0;
+const UNTARGETED_RIGHT_INSET_PX: f32 = 52.0;
+const UNTARGETED_MAX_WIDTH_PX: f32 = 280.0;
+const UNTARGETED_HEIGHT_PX: f32 = 28.0;
+
+pub(super) fn place_untargeted_pill(viewport_width: f32, drawer_width: f32) -> (f32, f32) {
+    let win_w = if viewport_width.is_finite() && viewport_width > 0.0 {
+        viewport_width
+    } else {
+        DEFAULT_WINDOW_WIDTH_PX
+    };
+    let drawer = if drawer_width.is_finite() && drawer_width > 0.0 {
+        drawer_width
+    } else {
+        0.0
+    };
+    let right_offset = UNTARGETED_RIGHT_INSET_PX + drawer;
+    let available = (win_w - right_offset - EDGE_MARGIN_PX * 2.0).max(0.0);
+    let max_pill_w = available
+        .min(UNTARGETED_MAX_WIDTH_PX)
+        .max(120.0_f32.min(available));
+    (right_offset, max_pill_w)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum HorizontalAnchor {
     Left(f32),
@@ -243,13 +267,7 @@ fn render_cursor(
             .child(badge);
     }
 
-    let win_w = if viewport[0].is_finite() && viewport[0] > 0.0 {
-        viewport[0]
-    } else {
-        DEFAULT_WINDOW_WIDTH_PX
-    };
-    let right_offset = 12.0 + fallback_right_inset;
-    let max_pill_w = (win_w - right_offset - EDGE_MARGIN_PX * 2.0).max(120.0);
+    let (right_offset, max_pill_w) = place_untargeted_pill(viewport[0], fallback_right_inset);
     view()
         .absolute()
         .inset_0()
@@ -260,29 +278,31 @@ fn render_cursor(
                 .test_id("agent:presence_pill")
                 .absolute()
                 .right(px(right_offset))
-                .bottom(px(crate::theme::NATIVE_STATUS_BAR + 120.0))
+                .bottom(px(
+                    crate::theme::NATIVE_STATUS_BAR + UNTARGETED_BOTTOM_INSET_PX
+                ))
+                .h(px(UNTARGETED_HEIGHT_PX))
                 .max_w(px(max_pill_w))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .bg(crate::theme::nsh::accent)
+                .bg(crate::theme::nsh::card)
                 .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-                .border_color(crate::theme::nsh::accent)
+                .border_color(crate::theme::nsh::border)
                 .rounded(ely_nsh_base::tokens::radius::NONE)
                 .px(px(8.0))
-                .py(px(4.0))
                 .opacity(opacity)
                 .pointer_events(nsh_core::PointerEvents::None)
                 .focusable(false)
-                .child(reticle_marker(crate::theme::nsh::accent_foreground))
+                .child(reticle_marker(crate::theme::nsh::accent))
                 .child(
                     text(caption)
                         .truncate()
                         .min_w_0()
                         .text_size(px(text_size))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(crate::theme::nsh::accent_foreground)
+                        .text_color(crate::theme::nsh::foreground)
                         .pointer_events(nsh_core::PointerEvents::None),
                 ),
         )
@@ -296,11 +316,15 @@ pub(super) fn overlay(state: Shared, changed: Signal<u64>, presence: AgentPresen
     let presence_right = computed(move || {
         changed.get();
         let wb = presence_right_state.borrow();
-        if wb.focus_parameters_open() || wb.focus_parts_open() || wb.focus_history_open() {
-            super::focus_panels::PANEL_WIDTH + 24.0
+        let Some(drawer) = wb.active_focus_drawer() else {
+            return 0.0;
+        };
+        let win_w = if wb.window_width.is_finite() && wb.window_width > 0.0 {
+            wb.window_width
         } else {
-            0.0
-        }
+            DEFAULT_WINDOW_WIDTH_PX
+        };
+        super::focus_dock::default_width(drawer, win_w)
     });
     let fallback_state = state;
     view()
@@ -468,5 +492,23 @@ mod tests {
             740.0 + crate::theme::APP_BAR_HEIGHT + crate::theme::NATIVE_STATUS_BAR
         );
         assert_eq!(fallback_viewport(0.0, 0.0, 0.0), [1440.0, 900.0]);
+    }
+
+    #[test]
+    fn untargeted_pill_grounds_beside_zoom_stack_and_dodges_right_drawer() {
+        let (right, max_w) = place_untargeted_pill(1440.0, 0.0);
+        assert_eq!(right, UNTARGETED_RIGHT_INSET_PX);
+        assert_eq!(max_w, UNTARGETED_MAX_WIDTH_PX);
+
+        let (right_with_code, max_w_with_code) = place_untargeted_pill(1440.0, 480.0);
+        assert_eq!(right_with_code, UNTARGETED_RIGHT_INSET_PX + 480.0);
+        assert_eq!(max_w_with_code, UNTARGETED_MAX_WIDTH_PX);
+
+        let (narrow_right, narrow_w) = place_untargeted_pill(400.0, 220.0);
+        assert_eq!(narrow_right, UNTARGETED_RIGHT_INSET_PX + 220.0);
+        assert!(
+            narrow_right + narrow_w + EDGE_MARGIN_PX <= 400.0 + 0.01,
+            "narrow untargeted pill must never overflow left viewport margin"
+        );
     }
 }
