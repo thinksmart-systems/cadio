@@ -348,6 +348,11 @@
           "invalid_params"
         ],
         "preserve_volume": 800.0,
+        "expected_extents": [
+          20.0,
+          10.0,
+          4.0
+        ],
         "volume_tolerance": 0.05,
         "expected_bodies": 1,
         "require_lint_clean": true,
@@ -543,6 +548,11 @@
           "invalid_params"
         ],
         "preserve_volume": 1000.0,
+        "expected_extents": [
+          10.0,
+          10.0,
+          10.0
+        ],
         "volume_tolerance": 0.05,
         "expected_bodies": 1,
         "require_lint_clean": true,
@@ -576,6 +586,44 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.001,
+          "bounds": {
+            "post_ne": [[36.0, 18.5, -12.5], [44.0, 26.5, -6.5]],
+            "post_nw": [[-44.0, 18.5, -12.5], [-36.0, 26.5, -6.5]],
+            "post_sw": [[-44.0, -26.5, -12.5], [-36.0, -18.5, -6.5]],
+            "post_se": [[36.0, -26.5, -12.5], [44.0, -18.5, -6.5]],
+            "screw_ne": [[37.25, 19.75, -11.9], [42.75, 25.25, -2.9]],
+            "screw_nw": [[-42.75, 19.75, -11.9], [-37.25, 25.25, -2.9]],
+            "screw_sw": [[-42.75, -25.25, -11.9], [-37.25, -19.75, -2.9]],
+            "screw_se": [[37.25, -25.25, -11.9], [42.75, -19.75, -2.9]],
+            "lid": [[-50.0, -32.5, 23.0], [50.0, 32.5, 26.0]],
+            "shell": [[-50.0, -32.5, -15.0], [50.0, 32.5, 23.0]],
+            "board": [[-45.0, -27.5, -6.5], [45.0, 27.5, -4.9]],
+            "usb": [[-6.0, -33.5, -4.9], [6.0, -24.5, 0.1]]
+          },
+          "fits": [
+            ["shell", "lid", 0.0],
+            ["shell", "usb", 0.5],
+            ["board", "usb", 0.0],
+            ["shell", "post_ne", 0.0],
+            ["post_ne", "board", 0.0],
+            ["post_ne", "screw_ne", 0.1],
+            ["board", "screw_ne", 0.0],
+            ["shell", "post_nw", 0.0],
+            ["post_nw", "board", 0.0],
+            ["post_nw", "screw_nw", 0.1],
+            ["board", "screw_nw", 0.0],
+            ["shell", "post_sw", 0.0],
+            ["post_sw", "board", 0.0],
+            ["post_sw", "screw_sw", 0.1],
+            ["board", "screw_sw", 0.0],
+            ["shell", "post_se", 0.0],
+            ["post_se", "board", 0.0],
+            ["post_se", "screw_se", 0.1],
+            ["board", "screw_se", 0.0]
+          ]
+        },
         "expected_volume": 74053.29183341766,
         "volume_tolerance": 0.5,
         "expected_bodies": 12,
@@ -886,10 +934,53 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.001,
+          "bounds": {
+            "post_ne": [[36.0, 18.5, -12.5], [44.0, 26.5, -6.5]],
+            "post_nw": [[-44.0, 18.5, -12.5], [-36.0, 26.5, -6.5]],
+            "post_sw": [[-44.0, -26.5, -12.5], [-36.0, -18.5, -6.5]],
+            "post_se": [[36.0, -26.5, -12.5], [44.0, -18.5, -6.5]],
+            "screw_ne": [[37.25, 19.75, -11.9], [42.75, 25.25, -2.9]],
+            "screw_nw": [[-42.75, 19.75, -11.9], [-37.25, 25.25, -2.9]],
+            "screw_sw": [[-42.75, -25.25, -11.9], [-37.25, -19.75, -2.9]],
+            "screw_se": [[37.25, -25.25, -11.9], [42.75, -19.75, -2.9]],
+            "lid": [[-50.0, -32.5, 15.0], [50.0, 32.5, 18.0]],
+            "shell": [[-50.0, -32.5, -15.0], [50.0, 32.5, 15.0]],
+            "board": [[-45.0, -27.5, -6.5], [45.0, 27.5, -4.9]],
+            "usb": [[-6.0, -33.5, -4.9], [6.0, -24.5, 0.1]]
+          },
+          "fits": [
+            ["shell", "lid", 0.0],
+            ["shell", "usb", 0.5],
+            ["board", "usb", 0.0],
+            ["shell", "post_ne", 0.0],
+            ["post_ne", "board", 0.0],
+            ["post_ne", "screw_ne", 0.1],
+            ["board", "screw_ne", 0.0],
+            ["shell", "post_nw", 0.0],
+            ["post_nw", "board", 0.0],
+            ["post_nw", "screw_nw", 0.1],
+            ["board", "screw_nw", 0.0],
+            ["shell", "post_sw", 0.0],
+            ["post_sw", "board", 0.0],
+            ["post_sw", "screw_sw", 0.1],
+            ["board", "screw_sw", 0.0],
+            ["shell", "post_se", 0.0],
+            ["post_se", "board", 0.0],
+            ["post_se", "screw_se", 0.1],
+            ["board", "screw_se", 0.0]
+          ]
+        },
         "expected_refusal_kinds": [
           "stale_revision"
         ],
         "preserve_volume": 67653.29183341766,
+        "expected_extents": [
+          100.0,
+          66.0,
+          33.0
+        ],
         "volume_tolerance": 0.5,
         "expected_bodies": 12,
         "require_lint_clean": true,
@@ -1036,6 +1127,11 @@
           "unsupported"
         ],
         "preserve_volume": 59051.776994735774,
+        "expected_extents": [
+          100.0,
+          65.0,
+          33.0
+        ],
         "volume_tolerance": 0.5,
         "expected_bodies": 6,
         "require_lint_clean": true,
@@ -1164,11 +1260,6 @@
         "expected_extents": [
           20.0,
           10.0,
-          20.0
-        ],
-        "expected_step_extents": [
-          20.0,
-          10.0,
           10.0
         ],
         "expected_bores": [
@@ -1238,6 +1329,13 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_walls": [
+          {"centroid": [-3, 0, 6.5], "normal": [-1, 0, 0]},
+          {"centroid": [3, 0, 6.5], "normal": [1, 0, 0]},
+          {"centroid": [0, -3, 6.5], "normal": [0, -1, 0]},
+          {"centroid": [0, 3, 6.5], "normal": [0, 1, 0]},
+          {"centroid": [0, 0, 8], "normal": [0, 0, 1]}
+        ],
         "expected_extents": [
           20.0,
           10.0,
@@ -1457,6 +1555,11 @@
           "unsupported"
         ],
         "preserve_volume": 2000.0,
+        "expected_extents": [
+          20.0,
+          10.0,
+          10.0
+        ],
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
         "require_lint_clean": true,
@@ -1514,6 +1617,13 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_walls": [
+          {"centroid": [5, 0, 6.5], "normal": [-1, 0, 0]},
+          {"centroid": [9, 0, 6.5], "normal": [1, 0, 0]},
+          {"centroid": [7, -2, 6.5], "normal": [0, -1, 0]},
+          {"centroid": [7, 2, 6.5], "normal": [0, 1, 0]},
+          {"centroid": [7, 0, 8], "normal": [0, 0, 1]}
+        ],
         "expected_extents": [
           20.0,
           10.0,
@@ -1586,6 +1696,12 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_walls": [
+          {"centroid": [5, 0, 0], "normal": [1, 0, 0]},
+          {"centroid": [9, 0, 0], "normal": [-1, 0, 0]},
+          {"centroid": [7, -2, 0], "normal": [0, 1, 0]},
+          {"centroid": [7, 2, 0], "normal": [0, -1, 0]}
+        ],
         "expected_extents": [
           20.0,
           10.0,
@@ -1655,6 +1771,11 @@
           "refused"
         ],
         "preserve_volume": 2251.327412287183,
+        "expected_extents": [
+          62.0,
+          10.0,
+          20.0
+        ],
         "volume_tolerance": 0.1,
         "expected_bodies": 2,
         "require_lint_clean": true,

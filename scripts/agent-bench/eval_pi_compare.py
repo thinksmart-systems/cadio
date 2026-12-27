@@ -34,7 +34,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v3.1"
+SCORING_VERSION = "agent-bench-live-compare-v5.2"
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -237,7 +237,7 @@ def assembly_extents(boxes: list) -> list[float]:
     return [maxs[k] - mins[k] for k in range(3)]
 
 
-def measure_step_solidcraft(step_path: Path) -> dict[str, Any] | None:
+def measure_step_solidcraft(step_path: Path, *, walls: bool = False) -> dict[str, Any] | None:
     """Measure a STEP file independently via `solidcraft-cli eval`."""
     if not step_path.exists():
         return None
@@ -260,20 +260,37 @@ def measure_step_solidcraft(step_path: Path) -> dict[str, Any] | None:
         body_count = int(data.get("body_count", len(bodies)))
         boxes = [b["bbox"] for b in bodies]
         extents = assembly_extents([(box["min"], box["max"]) for box in boxes])
-        return {
-            "ok": len(bodies) == body_count and all(b.get("closed") is True for b in bodies),
+        result = {
+            "ok": (
+                total.get("open_bodies_skipped") == 0 and len(bodies) == body_count
+                and all(b.get("closed") is True for b in bodies)
+            ),
             "volume": float(total["volume_mm3"]),
             "bodies": body_count,
             "extents": extents,
+            "bounds": [[box["min"], box["max"]] for box in boxes],
             "faces": int(total.get("faces", 0)),
         }
+        if walls and result["ok"] and len(bodies) == 1:
+            command = {"command": "model.faces", "params": {"body": bodies[0]["name"]}}
+            response = subprocess.run(
+                ["solidcraft-cli", "run", "-", "--in", str(step_path), "--results", "--param-check", "strict"],
+                input=json.dumps({"commands": [command]}), capture_output=True, text=True, check=True, timeout=60,
+            )
+            [model] = json.loads(response.stdout)
+            planes = [
+                {"centroid": f["centroid"], "normal": f["plane_normal"], "area": f["area"]}
+                for f in model["faces"] if f.get("surface_type") == "plane" and f.get("exact") is True
+            ]
+            result["facts"] = {"bodies": [{"planes": planes}]}
+        return result
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:300]}
     finally:
         out_json.unlink(missing_ok=True)
 
 
-def measure_step_cadio(cadio_bin: str, step_path: Path) -> dict[str, Any] | None:
+def measure_step_cadio(cadio_bin: str, step_path: Path, layout: dict | None) -> dict[str, Any] | None:
     """Measure a STEP file via Cadio `doc.import_step` / `doc.import_assembly` + `observe.facts`."""
     if not step_path.exists():
         return None
@@ -291,8 +308,6 @@ def measure_step_cadio(cadio_bin: str, step_path: Path) -> dict[str, Any] | None
         err_f, facts, _ = client.call_tool("observe.facts", {})
         if err_f:
             return {"ok": False, "error": str(facts)[:300]}
-        err_l, lint_data, _ = client.call_tool("observe.lint", {})
-        lint_clean = None if err_l else lint_data.get("clean")
         bodies_list = facts.get("bodies") or []
         vol = float(report["volume"])
         body_count = int(report.get("bodies", len(bodies_list)))
@@ -302,7 +317,8 @@ def measure_step_cadio(cadio_bin: str, step_path: Path) -> dict[str, Any] | None
             "volume": vol,
             "bodies": body_count,
             "extents": extents,
-            "lint_clean": lint_clean,
+            "bounds": [b["bounds"] for b in bodies_list],
+            **scorer.inspect_lint(client, bodies_list, layout, step=True),
             "facts": facts,
         }
     except Exception as exc:
@@ -341,9 +357,7 @@ def measure_step_occt(occt_bin: Path | None, step_path: Path) -> dict[str, Any] 
 
 def extents_match_sorted(actual: list[float] | None, expected: list[float] | None, tol: float) -> bool:
     """Compare bounding-box extents (sorted to allow rigid orientation differences across CAD tools)."""
-    if not expected:
-        return True
-    if not actual or len(actual) != 3:
+    if not expected or len(expected) != 3 or not actual or len(actual) != 3:
         return False
     a = sorted(actual)
     e = sorted(expected)
@@ -354,9 +368,11 @@ def verify_step(
     path: Path, oracle: dict[str, Any], cadio_bin: str, occt_bin: Path | None
 ) -> dict[str, Any]:
     """Require complete, consistent STEP evidence for either producer."""
-    cadio = measure_step_cadio(cadio_bin, path) or {}
-    solidcraft = measure_step_solidcraft(path) or {}
-    expected = oracle.get("expected_step_extents") or oracle["expected_extents"]
+    layout = oracle.get("assembly")
+    cadio = measure_step_cadio(cadio_bin, path, layout) or {}
+    walls = oracle.get("expected_walls")
+    solidcraft = measure_step_solidcraft(path, walls=bool(walls)) or {}
+    expected = oracle["expected_extents"]
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
 
     # Both full readers must independently satisfy every geometric requirement.
@@ -395,13 +411,31 @@ def verify_step(
             compare(name, "volume", abs(volume - oracle["expected_volume"]) <= oracle["volume_tolerance"])
         if has_count:
             compare(name, "body count", count == oracle["expected_bodies"])
-        if has_extents and expected:
+        if has_extents:
             compare(name, "extents", extents_match_sorted(extents, expected, dim_tol))
+        if layout and name != "occt":
+            boxes = reading.get("bounds")
+            if not boxes:
+                unavailable.append(f"{name}: placements")
+            else:
+                compare(name, "placements", scorer.placed_indices(boxes, layout) is not None)
+        if walls and name != "occt" and count == 1:
+            bodies = (reading.get("facts") or {}).get("bodies") or []
+            planes = bodies[0].get("planes") if len(bodies) == 1 else None
+            if not planes:
+                unavailable.append(f"{name}: walls")
+            else:
+                compare(name, "walls", scorer.check_walls(planes, walls, dim_tol))
 
     if cadio.get("ok") and oracle.get("expected_bores") and not scorer.check_bores(
-        cadio.get("facts") or {}, oracle["expected_bores"], tol=dim_tol
+        cadio.get("facts") or {}, oracle["expected_bores"], tol=float(oracle.get("dimension_tolerance", 0.15))
     ):
         failures.append("cadio: bores")
+    if layout and cadio.get("ok"):
+        if cadio.get("fits") is False:
+            failures.append("cadio: fits")
+        elif cadio.get("fits") is not True:
+            unavailable.append("cadio: fits")
     if cadio.get("ok") and oracle.get("require_lint_clean"):
         if cadio.get("lint_clean") is False:
             failures.append("cadio: lint")
@@ -417,7 +451,7 @@ def verify_step(
         "unavailable": unavailable,
         "failures": failures,
         "readers": {
-            name: {k: v for k, v in reading.items() if k != "facts"}
+            name: {k: v for k, v in reading.items() if k not in ("facts", "bounds")}
             for name, reading in readings.items()
         },
     }
@@ -448,13 +482,12 @@ def verify_product_output(
     has_native = out_native.exists()
 
     if expect_refusal:
-        # Negative controls freeze the pre-edit volume and count, but may omit extents.
-        oracle = dict(oracle, expected_volume=oracle["preserve_volume"],
-                      expected_extents=oracle.get("expected_extents"))
+        oracle = dict(oracle, expected_volume=oracle["preserve_volume"])
 
     # Re-export the native file before independently checking both artifacts.
     # The trial directory may already contain agent-created STEP files.
     reopen_ok = False
+    native_lint = None
     if has_native:
         reopen_step = Path(tempfile.mkdtemp(dir=work_dir)) / "reopened.step"
         if product == "cadio":
@@ -464,6 +497,11 @@ def verify_product_output(
                 err1, _, _ = client.call_tool("doc.open", {"path": str(out_native)})
                 err2 = True
                 if not err1:
+                    if oracle.get("assembly"):
+                        err, facts, _ = client.call_tool("observe.facts", {})
+                        native_lint = scorer.inspect_lint(
+                            client, None if err else facts.get("bodies"), oracle["assembly"], step=False,
+                        )
                     err2, _, _ = client.call_tool("doc.export_step", {"path": str(reopen_step)})
                 reopen_ok = (not err1) and (not err2) and reopen_step.exists()
             except Exception:
@@ -485,6 +523,13 @@ def verify_product_output(
 
     delivered = verify_step(out_step, oracle, cadio_bin, occt_bin) if out_step.exists() else None
     reopened = verify_step(reopen_step, oracle, cadio_bin, occt_bin) if reopen_ok else None
+    if reopened and native_lint:
+        reopened["native_lint"] = native_lint
+        for key in ("lint_clean", "placements", "fits"):
+            if native_lint[key] is not True:
+                category = "unavailable" if native_lint[key] is None else "failures"
+                reopened[category].append(f"native: {key}")
+                reopened["verified"] = False
     independent_ok = delivered is not None and delivered["verified"]
     reopen_ok = reopened is not None and reopened["verified"]
     peer = "solidcraft" if product == "cadio" else "cadio"
@@ -894,6 +939,8 @@ def main() -> int:
     cadio_bin = str((repo_root / args.cadio_bin).resolve()) if not Path(args.cadio_bin).is_absolute() else args.cadio_bin
     occt_bin = Path(args.occt_bin).resolve() if args.occt_bin else None
     manifest = scorer.load_manifest(Path(args.manifest))
+    if errors := scorer.validate_manifest(manifest, repo_root):
+        ap.error("\n".join(errors))
     scoring = {
         "version": SCORING_VERSION,
         "manifest": scorer.manifest_sha256(Path(args.manifest)),

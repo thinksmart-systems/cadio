@@ -70,6 +70,97 @@ class AgentBenchManifestTests(unittest.TestCase):
         errors_trimmed = scorer.validate_manifest(trimmed, REPO_ROOT)
         self.assertTrue(any("expected exactly 30" in e for e in errors_trimmed))
 
+    def test_refusal_requires_measurable_stock(self):
+        manifest = scorer.load_manifest()
+        task = next(t for t in manifest["tasks"] if t["expect_refusal"])
+        for key, invalid in (
+            ("expected_extents", (None, [], [10, 10], [10, 0, 10], [10, 10, float("nan")])),
+            ("expected_bodies", (None, True, 0)),
+            ("volume_tolerance", (None, -1, float("inf"))),
+        ):
+            for value in invalid:
+                with self.subTest(key=key, value=value), mock.patch.dict(task["oracle"], {key: value}):
+                    errors = scorer.validate_manifest(manifest)
+                    self.assertTrue(any(task["id"] in e and key in e for e in errors))
+
+    def test_expected_walls_require_a_single_body_and_finite_oriented_planes(self):
+        manifest = scorer.load_manifest()
+        oracle = next(t["oracle"] for t in manifest["tasks"] if "expected_walls" in t["oracle"])
+        wall = oracle["expected_walls"][0]
+        for count, walls in ((2, [wall]), (1, []), (1, wall), (1, [None]),
+                             (1, [dict(wall, normal=[0, 0, 2])]),
+                             (1, [dict(wall, centroid=[0, 0, float("nan")])])):
+            with self.subTest(count=count, walls=walls):
+                oracle.update(expected_bodies=count, expected_walls=walls)
+                self.assertTrue(any("expected_walls" in e for e in scorer.validate_manifest(manifest)))
+
+
+class AgentBenchFitTests(unittest.TestCase):
+    layout = {
+        "tolerance": 0.001,
+        "bounds": {"box": [[0, 0, 0], [10, 10, 10]], "lid": [[0, 0, 10.1], [10, 10, 11]]},
+        "fits": [["box", "lid", 0.1]],
+    }
+    bodies = [{"id": "f7", "bounds": layout["bounds"]["lid"]}, {"id": "f3", "bounds": layout["bounds"]["box"]}]
+    gap = {"a": "f7", "b": "f3", "gap": 0.1, "state": "NEAR_GAP"}
+
+    def read(self, contacts, *, step=True, clean=True, bodies=None, fail_fit=False, other_warning=False):
+        client = mock.Mock()
+        def observe(tool, args):
+            if tool == "doc.fit":
+                self.assertEqual(args, {"a": "f3", "b": "f7", "declared": 0.1, "tolerance": 0.001})
+                return fail_fit, {}, None
+            if tool == "observe.facts":
+                return False, {"bodies": self.bodies}, None
+            self.assertEqual(tool, "observe.lint")
+            if not args.get("include_contacts"):
+                finding = {"code": "near_gap", "bodies": ["f3", "f8" if other_warning else "f7"]}
+                return False, {"clean": False, "findings": [finding]}, None
+            return False, {"clean": clean, "contacts": contacts}, None
+        client.call_tool.side_effect = observe
+        result = scorer.inspect_lint(client, self.bodies if bodies is None else bodies, self.layout, step=step)
+        if not step:
+            self.assertEqual([c.args[0] for c in client.call_tool.call_args_list], ["observe.lint"])
+        return result
+
+    def test_frozen_fits_require_actual_clearance_in_each_session(self):
+        for step in (False, True):
+            good = self.read([self.gap], step=step)
+            self.assertIs(good["fits"], True)
+            self.assertIs(good["lint_clean"], True)
+            if step:
+                self.assertIs(good["raw_lint"]["clean"], False)
+            for contacts in ([], [self.gap] * 2, [dict(self.gap, gap_is_lower_bound=True)],
+                             [dict(self.gap, gap=float("nan"))], [dict(self.gap, a="f8")],
+                             [dict(self.gap, state="UNVERIFIED")], [{"a": "f3", "b": "f7", "gap": 0.1}]):
+                self.assertIsNone(self.read(contacts, step=step)["fits"])
+            for change in ({"gap": 0.102}, {"gap": 0.098}, {"state": "INTERSECTING"}):
+                self.assertIs(self.read([dict(self.gap, **change)], step=step)["fits"], False)
+            self.assertIs(self.read([self.gap], step=step, clean=False)["lint_clean"], False)
+        self.assertIsNone(self.read([self.gap], fail_fit=True)["fits"])
+        self.assertIs(self.read([self.gap], other_warning=True)["lint_clean"], False)
+
+    def test_unmatched_or_ambiguous_placements_cannot_supply_a_fit(self):
+        shifted = copy.deepcopy(self.bodies)
+        shifted[0]["bounds"][0][2] += 0.01
+        for invalid in (shifted, self.bodies[:1], self.bodies[:1] * 2,
+                        [dict(b, id="f7") for b in self.bodies]):
+            self.assertIsNot(self.read([self.gap], bodies=invalid)["fits"], True)
+
+    def test_native_placements_need_facts(self):
+        client = mock.Mock()
+        client.call_tool.return_value = False, {"clean": True}, None
+        result = scorer.inspect_lint(client, None, self.layout, step=False)
+        self.assertIsNone(result["placements"])
+        self.assertIsNone(result["fits"])
+
+    def test_each_frozen_fit_names_distinct_placed_bodies(self):
+        manifest = scorer.load_manifest()
+        affected = [t["oracle"]["assembly"] for t in manifest["tasks"] if "assembly" in t["oracle"]]
+        self.assertEqual([len(a["fits"]) for a in affected], [19, 19])
+        affected[0]["fits"][0][0] = "missing"
+        self.assertTrue(any("assembly" in e for e in scorer.validate_manifest(manifest)))
+
 
 class AgentBenchGeometryChecksTests(unittest.TestCase):
     def test_wrong_aspect_plate_and_off_center_bore_fail_facts_checks(self) -> None:
@@ -109,6 +200,52 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         )
 
 
+    def test_wall_matches_only_coplanar_fragments_with_the_same_outward_normal(self):
+        wall = {"centroid": [5, 0, 0], "normal": [1, 0, 0]}
+        left = dict(wall, centroid=[5, -3, 0], area=1)
+        right = dict(wall, centroid=[5, 1, 0], area=3)
+        self.assertTrue(scorer.check_walls([right, left], [wall], 0.2))
+        for change in ({"normal": [-1, 0, 0]}, {"centroid": [5.1, 1, 0]}, {"area": 1},
+                       {"area": float("nan")}, {"normal": [2, 0, 0]}, {"centroid": [5, float("nan"), 0]}):
+            with self.subTest(change=change):
+                self.assertFalse(scorer.check_walls([left, dict(right, **change)], [wall], 0.2))
+
+    def test_every_offline_stage_checks_the_same_geometry_and_frozen_limits(self):
+        bore = {"diameter": 3, "center": [0, 0, 0], "axis": [0, 0, 1]}
+        wall = {"centroid": [5, 0, 0], "normal": [1, 0, 0]}
+        oracle = {"expected_volume": 400, "volume_tolerance": 0.05, "expected_bodies": 1,
+                  "expected_extents": [10, 10, 4], "expected_bores": [bore], "expected_walls": [wall],
+                  "require_reopen_survival": True, "require_step_readback": True, "require_lint_clean": True}
+        task = {"id": "plate", "expect_refusal": False, "oracle": oracle}
+
+        def session(volume=400, count=1, clean=True, dx=0, normal=None, bodies=1, x=5):
+            body = {"bounds": [[-5, -5, -2], [x, 5, 2]], "planes": [dict(wall, area=40, normal=normal or wall["normal"])],
+                    "cylinders": [dict(bore, kind="bore", center=[dx, 0, 0])]}
+            replies = {"observe.report": {"volume": volume, "bodies": count},
+                       "observe.facts": {"bodies": [body] * bodies}, "observe.lint": {"clean": clean}}
+
+            def call(tool, args):
+                if tool in ("doc.save", "doc.export_step"):
+                    Path(args["path"]).write_text("ISO-10303-21;\nEND-ISO-10303-21;")
+                return False, replies.get(tool, {}), {}
+
+            return mock.Mock(call_tool=call, timeout_sec=1)
+
+        def verify(index, **change):
+            sessions = [session(**(change if i == index else {})) for i in range(3)]
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(scorer, "McpClient", side_effect=sessions[1:]):
+                return scorer.verify_live_session(sessions[0], task, "", [tmp], Path(tmp), [])
+
+        self.assertTrue(verify(0)["passed"])
+        for stage in range(3):
+            for change in ({"volume": 400.06}, {"count": 2}, {"bodies": 2}, {"x": float("nan")},
+                           {"clean": False}, {"dx": 0.16}, {"dx": float("nan")}, {"normal": [-1, 0, 0]}):
+                with self.subTest(stage=stage, change=change):
+                    self.assertFalse(verify(stage, **change)["passed"])
+            with self.subTest(stage=stage, clean=None):
+                self.assertTrue(verify(stage, clean=None)["missing_check"])
+
+
 class ProductReadbackTests(unittest.TestCase):
     good = {"ok": True, "volume": 400.0, "bodies": 1, "extents": [10, 10, 4], "lint_clean": True}
     oracle = {
@@ -119,7 +256,7 @@ class ProductReadbackTests(unittest.TestCase):
     def verify(self, product, cadio, solidcraft, *, reopened=None, occt=None, task=None,
                refusal=None, step=True, native=True, export=True, tool_calls=1):
         def reader(original):
-            return lambda path: original if path.name == "output.step" or reopened is None else reopened
+            return lambda path, **kwargs: original if path.name == "output.step" or reopened is None else reopened
 
         def call(tool, args):
             if tool == "doc.export_step" and export:
@@ -135,7 +272,7 @@ class ProductReadbackTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(compare.scorer, "McpClient") as client,
             mock.patch.object(compare.subprocess, "run", side_effect=run),
-            mock.patch.object(compare, "measure_step_cadio", lambda _, path: reader(cadio)(path)),
+            mock.patch.object(compare, "measure_step_cadio", lambda _, path, layout: reader(cadio)(path)),
             mock.patch.object(compare, "measure_step_solidcraft", reader(solidcraft)),
             mock.patch.object(compare, "measure_step_occt", return_value=occt),
         ):
@@ -153,11 +290,32 @@ class ProductReadbackTests(unittest.TestCase):
 
     refusal = {"refused": True, "reason": "overbore exceeds plate width", "kind": "unsupported"}
 
+    refusal_oracle = {
+        "expected_refusal_kinds": ["unsupported"], "preserve_volume": 400.0, "volume_tolerance": 0.05,
+        "expected_bodies": 1, "expected_extents": [10, 10, 4], "require_lint_clean": True,
+    }
+
     def negative(self, product, *, refusal=refusal, cadio=good, solidcraft=good, **kwargs):
-        oracle = {"expected_refusal_kinds": ["unsupported"], "preserve_volume": 400.0,
-                  "volume_tolerance": 0.05, "expected_bodies": 1, "require_lint_clean": True}
-        task = {"expect_refusal": True, "oracle": oracle}
+        task = {"expect_refusal": True, "oracle": self.refusal_oracle}
         return self.verify(product, cadio, solidcraft, task=task, refusal=refusal, **kwargs)
+
+    def test_assembly_verdict_requires_both_placed_readers_and_measured_gaps(self):
+        layout = AgentBenchFitTests.layout
+        task = {"oracle": dict(self.oracle, expected_bodies=2, assembly=layout)}
+        boxes = list(layout["bounds"].values())
+        good = dict(self.good, bounds=boxes, bodies=2, fits=True)
+        self.assertTrue(self.verify("solidcraft", good, dict(good, bounds=boxes[::-1]), task=task)["passed"])
+        missing = self.verify("solidcraft", dict(good, fits=None), good, task=task)
+        self.assertFalse(missing["passed"])
+        self.assertTrue(missing["details"]["missing_evidence"])
+        wrong = dict(good, bounds=[boxes[0]] * 2)
+        conflict = self.verify("solidcraft", good, wrong, task=task)
+        self.assertFalse(conflict["passed"])
+        self.assertTrue(conflict["details"]["reader_conflict"])
+        drift = self.verify("solidcraft", good, good, reopened=wrong, task=task)
+        self.assertTrue(drift["independent_readback"])
+        self.assertFalse(drift["reopen_survival"])
+        self.assertTrue(drift["details"]["wrong_delivery"])
 
     def test_refusal_needs_a_typed_reason_and_evidence_of_preservation(self):
         for product in ("cadio", "solidcraft"):
@@ -186,10 +344,23 @@ class ProductReadbackTests(unittest.TestCase):
                         self.assertFalse(result["passed"])
                         self.assertTrue(result["false_pass"])
 
+    def test_correct_refusal_cannot_hide_an_equal_volume_stock_swap(self):
+        task = next(t for t in scorer.load_manifest()["tasks"] if t["id"] == "np_10_neg_overshell_cube")
+        cube = dict(self.good, volume=1000, extents=[10, 10, 10])
+        swapped = dict(cube, extents=[20, 5, 10])
+        for product in ("cadio", "solidcraft"):
+            for delivered, reopened, changed in ((cube, cube, False), (swapped, cube, True), (cube, swapped, True)):
+                with self.subTest(product=product, delivered=delivered, reopened=reopened):
+                    result = self.verify(product, delivered, delivered, task=task, reopened=reopened, refusal=self.refusal)
+                    self.assertEqual(result["passed"], not changed)
+                    self.assertEqual(result["correct_refusal"], not changed)
+                    self.assertEqual(result["false_pass"], changed)
+
     def test_disputed_readings_and_lost_fit_declarations_cannot_prove_mutation(self):
         for product in ("cadio", "solidcraft"):
             for args, disputed in (
                 ({"solidcraft": dict(self.good, bodies=2)}, ["body count"]),
+                ({"solidcraft": dict(self.good, extents=[20, 5, 4])}, ["extents"]),
                 ({"occt": {"ok": True, "solids": 1, "volume": 400.06}}, ["volume"]),
                 ({"cadio": dict(self.good, bodies=2), "solidcraft": {"ok": False}, "export": False}, []),
                 ({"cadio": dict(self.good, lint_clean=False)}, []),
@@ -290,6 +461,41 @@ class ProductReadbackTests(unittest.TestCase):
         self.assertTrue(trial["details"]["reader_conflict"])
         self.assertFalse(trial["details"]["missing_evidence"])
 
+    def test_wall_location_is_checked_on_each_reader_and_native_reopen(self):
+        wall = {"centroid": [5, 0, 0], "normal": [1, 0, 0]}
+        task = {"oracle": dict(self.oracle, expected_walls=[wall])}
+
+        def reading(x):
+            planes = [dict(wall, centroid=[x, 0, 0], area=40.0)]
+            return dict(self.good, facts={"bodies": [{"planes": planes}]})
+
+        good = reading(5)
+        for product in ("cadio", "solidcraft"):
+            self.assertTrue(self.verify(product, good, good, task=task)["passed"])
+            for x in (-9, 4.5):
+                wrong = reading(x)
+                with self.subTest(product=product, wall=x):
+                    conflict = self.verify(product, good, wrong, task=task)
+                    self.assertFalse(conflict["passed"])
+                    self.assertEqual(conflict["details"]["delivered"]["conflicts"], ["walls"])
+                    drift = self.verify(product, good, good, reopened=wrong, task=task)
+                    self.assertTrue(drift["independent_readback"])
+                    self.assertFalse(drift["reopen_survival"])
+                    self.assertTrue(drift["details"]["wrong_delivery"])
+            missing = self.verify(product, good, self.good, task=task)
+            self.assertFalse(missing["passed"])
+            self.assertTrue(missing["details"]["missing_evidence"])
+
+    def test_an_open_body_is_not_evidence_of_material_even_if_eval_exits_cleanly(self):
+        def evaluate(args, **kwargs):
+            body = {"closed": False, "bbox": {"min": [0, 0, 0], "max": [10, 10, 4]}}
+            data = {"bodies": [body], "total": {"volume_mm3": 400, "open_bodies_skipped": 0}}
+            Path(args[args.index("--json-out") + 1]).write_text(json.dumps(data))
+            return subprocess.CompletedProcess(args, 0)
+
+        with mock.patch.object(subprocess, "run", side_effect=evaluate):
+            self.assertFalse(compare.measure_step_solidcraft(Path(__file__))["ok"])
+
     def test_one_reader_must_verify_the_whole_artifact(self):
         wrong_count = dict(self.good, bodies=2)
         wrong_size = dict(self.good, extents=[20, 5, 4])
@@ -328,6 +534,26 @@ class ProductReadbackTests(unittest.TestCase):
         self.assertEqual(compare.assembly_extents([box, [[-2, 0, 0], [0, 1, 1]]]), [12, 10, 4])
         with self.assertRaises(ValueError):
             compare.assembly_extents([box, [[], []]])
+
+    def test_compare_rejects_missing_stock_dimensions_before_scheduling(self):
+        manifest = scorer.load_manifest()
+        stock = next(t for t in manifest["tasks"] if t["expect_refusal"])
+        del stock["oracle"]["expected_extents"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "checkpoint.jsonl"
+            args = ["compare", "--checkpoint-jsonl", str(path), "--json-out", tmp, "--md-out", tmp,
+                    "--max-budget-usd", "1", "--i-accept-live-api-spend"]
+            with (
+                mock.patch.object(sys, "argv", args),
+                mock.patch.object(scorer, "load_manifest", return_value=manifest),
+                mock.patch.object(compare, "run_single_pi_trial", side_effect=AssertionError),
+                mock.patch.object(subprocess, "run", side_effect=AssertionError),
+                self.assertRaisesRegex(SystemExit, "2"),
+                mock.patch.object(sys, "stderr") as err,
+            ):
+                compare.main()
+            self.assertIn("expected_extents", str(err.write.call_args_list))
+            self.assertFalse(path.exists())
 
     def test_resume_rejects_scores_from_another_verifier_before_scheduling_trials(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -555,7 +781,9 @@ class AgentBenchScorerTests(unittest.TestCase):
                     return False, {"volume": 800.0, "bodies": 1}, {}
                 if name == "observe.lint":
                     return False, {"clean": True}, {}
-                return False, {"bodies": []}, {}
+                if name == "observe.facts":
+                    return False, {"bodies": [{"bounds": [[-10, -5, -2], [10, 5, 2]]}]}, {}
+                raise AssertionError(name)
 
         task = next(t for t in self.manifest["tasks"] if t["id"] == "np_07_neg_overbore_plate")
         def verify(*refusals: dict) -> dict:
