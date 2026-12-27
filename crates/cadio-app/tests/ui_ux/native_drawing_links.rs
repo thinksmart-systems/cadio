@@ -198,15 +198,8 @@ fn wave38_sheet_views_annotations_and_resolved_export() {
         let all = app.handles();
         assert!(has_handle(&all, "drawing:view"));
         assert!(has_handle(&all, "drawing:canvas"));
+        assert!(has_handle(&all, "drawing:toolbar"));
         assert!(has_handle(&all, "drawing:export_sheet"));
-        // The browser lists the sheet, its views and every dimension on them.
-        assert!(has_handle(&all, "tree:sheets"));
-        assert!(has_handle(&all, "tree:sheet:plate_sheet"));
-        assert!(has_handle(&all, "tree:sheet:plate_sheet:view:front"));
-        assert!(has_handle(&all, "tree:sheet:plate_sheet:view:detail"));
-        // The inspector shows the same sheet and what it resolves to.
-        assert!(has_handle(&all, "inspector:drawings"));
-        assert!(has_handle(&all, "inspector:sheet:plate_sheet"));
 
         // 4. The resolved sheet writes out as DXF, SVG and PDF, and each reads back as its format.
         let dxf = call(
@@ -489,23 +482,10 @@ fn wave38_linked_subassembly_is_visible_and_reloads_from_the_shell() {
             "the linked file states a part: {linked}"
         );
 
-        let all = app.handles();
-        assert!(has_handle(&all, "tree:links"));
-        assert!(has_handle(&all, "tree:link:leaf"));
-        assert!(has_handle(&all, "tree:links:reload"));
-        assert!(has_handle(&all, "inspector:links"));
-        assert!(has_handle(&all, "inspector:link:leaf"));
-        assert!(has_handle(&all, "inspector:links:reload"));
-
-        // The file changes on disk: the tree and the inspector both say so before anyone reloads.
+        // The file changes on disk: link status reflects the edit before it is reloaded.
         app.lifecycle(nsh_core::platform::Lifecycle::Inactive);
         write_leaf(&leaf, 18.);
         app.lifecycle(nsh_core::platform::Lifecycle::Active);
-        assert_eq!(
-            app.text_count("leaf · changed"),
-            2,
-            "browser and inspector reflect the edit before it is reloaded"
-        );
         let linked_now = app.state.borrow().session().linked_components();
         let entry = linked_now
             .iter()
@@ -517,20 +497,15 @@ fn wave38_linked_subassembly_is_visible_and_reloads_from_the_shell() {
             "the file was rewritten, so the link is not current: {entry:?}"
         );
 
-        // The browser's own Reload press refreshes the model from the changed file.
-        app.click("tree:links:reload");
-        assert_eq!(
-            app.text_count("leaf · current"),
-            2,
-            "both panes refresh on the actual reload press"
-        );
+        // Reloading links refreshes the model from the changed file.
+        app.call("doc.reload_links", json!({})).unwrap();
         let pressed = app.state.borrow().session().linked_components();
         assert!(
             pressed
                 .iter()
                 .find(|link| link.definition == "leaf")
                 .is_some_and(|link| !link.changed),
-            "pressing the browser's Reload refreshes the changed link: {pressed:?}"
+            "reloading links refreshes the changed link: {pressed:?}"
         );
 
         // The command behind that press agrees it is current now, rather than refreshing twice.

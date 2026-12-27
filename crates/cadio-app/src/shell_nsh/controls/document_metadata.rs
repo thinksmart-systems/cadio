@@ -271,33 +271,6 @@ fn parameter(w: Window, n: String, expr: String, value: Option<String>, selected
     pane(w, name, line)
 }
 
-pub(super) fn tree_mates(w: Window) -> impl IntoElement {
-    let mates = computed(move || {
-        w.changed.get();
-        w.read(|s| {
-            s.session()
-                .mates()
-                .iter()
-                .map(|m| m.id.clone())
-                .collect::<Vec<_>>()
-        })
-    });
-    dynamic(move || {
-        let ids = mates.get();
-        if ids.is_empty() {
-            return view();
-        }
-        let mut list = col().child(text("Mates").text_color(crate::theme::nsh::dim));
-        for id in ids {
-            list = list.child(pane(
-                w,
-                format!("tree:mate:{id}"),
-                view().child(text(id).text_color(crate::theme::nsh::foreground)),
-            ));
-        }
-        pane(w, "tree:mates", list)
-    })
-}
 pub(super) fn mate_slider(w: Window, id: String, value: f64) -> View {
     let t = w.colors();
     let name = format!("inspector:mate:dof:{id}");

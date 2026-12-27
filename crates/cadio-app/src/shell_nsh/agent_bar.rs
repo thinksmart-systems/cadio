@@ -175,11 +175,9 @@ fn snapshot_bar(s: &Workbench) -> BarSnapshot {
         command: c.command.clone(),
         reason: c.reason.clone(),
     });
-    let focus_mode = s.focus_mode();
-    let expanded = s.agent_bar_expanded()
-        || active_pin.is_some()
-        || (focus_mode && (patch.is_some() || refusal.is_some()));
-    let visible = focus_mode || expanded || pin_mode;
+    let expanded =
+        s.agent_bar_expanded() || active_pin.is_some() || patch.is_some() || refusal.is_some();
+    let visible = true;
     let rev = session.revision();
     let undo_depth = session.undo_depth();
     let origin = s.document_origin();

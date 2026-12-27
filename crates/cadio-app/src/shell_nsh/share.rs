@@ -146,82 +146,38 @@ pub(super) fn trigger(w: Window) -> View {
             Ok(())
         },
     ));
-    let focus_mode = w.read(super::state::Workbench::focus_mode);
-    let body = if focus_mode {
-        row()
-            .h(px(26.))
-            .px(px(9.))
-            .justify_center()
-            .flex_shrink_0()
-            .cursor(Cursor::Pointer)
-            .bg(move || {
-                if is_open() {
-                    crate::theme::nsh::accent_soft()
-                } else {
-                    AdaptiveColor::TRANSPARENT
-                }
-            })
-            .hover(move |v| {
-                if is_open() {
-                    v.bg(crate::theme::nsh::accent_soft)
-                } else {
-                    v.bg(crate::theme::nsh::secondary)
-                }
-            })
-            .child(
-                text("Share")
-                    .text_size(px(t.text_caption))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || {
-                        if is_open() {
-                            crate::theme::nsh::accent_ink()
-                        } else {
-                            crate::theme::nsh::foreground()
-                        }
-                    }),
-            )
-    } else {
-        row()
-            .h(px(t.control_height))
-            .px(px(8.))
-            .gap(px(4.))
-            .flex_shrink_0()
-            .border(px(1.))
-            .border_color(move || {
-                if is_open() {
-                    crate::theme::nsh::accent()
-                } else {
-                    crate::theme::nsh::border()
-                }
-            })
-            .bg(move || {
-                if is_open() {
-                    crate::theme::nsh::accent_soft()
-                } else {
-                    crate::theme::nsh::card()
-                }
-            })
-            .hover(|s| s.bg(crate::theme::nsh::secondary))
-            .cursor(Cursor::Pointer)
-            .child(text("↗").text_size(px(t.text_caption)).text_color(move || {
-                if is_open() {
-                    crate::theme::nsh::accent_ink()
-                } else {
-                    crate::theme::nsh::foreground()
-                }
-            }))
-            .child(
-                text("Share")
-                    .text_size(px(t.text_caption))
-                    .text_color(move || {
-                        if is_open() {
-                            crate::theme::nsh::accent_ink()
-                        } else {
-                            crate::theme::nsh::foreground()
-                        }
-                    }),
-            )
-    };
+    let body = row()
+        .h(px(26.))
+        .px(px(9.))
+        .justify_center()
+        .flex_shrink_0()
+        .cursor(Cursor::Pointer)
+        .bg(move || {
+            if is_open() {
+                crate::theme::nsh::accent_soft()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(move |v| {
+            if is_open() {
+                v.bg(crate::theme::nsh::accent_soft)
+            } else {
+                v.bg(crate::theme::nsh::secondary)
+            }
+        })
+        .child(
+            text("Share")
+                .text_size(px(t.text_caption))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if is_open() {
+                        crate::theme::nsh::accent_ink()
+                    } else {
+                        crate::theme::nsh::foreground()
+                    }
+                }),
+        );
     named(
         w,
         "appbar:share".to_owned(),

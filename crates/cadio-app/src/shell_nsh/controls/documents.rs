@@ -136,7 +136,6 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
             return view().hidden();
         }
         let t = w.colors();
-        let focus_mode = w.read(Workbench::focus_mode);
         let active_display_name = w.read(|s| chrome::display_document_name(s.session()));
         let popover_w = 280.0_f32;
         let (x, y) = w.read(|s| {
@@ -211,7 +210,7 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
             );
         }
 
-        let mut actions = col()
+        let actions = col()
             .px(px(6.))
             .gap(px(2.))
             .child(switcher_action_row(
@@ -241,21 +240,8 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
                 "Save",
                 "doc.save",
                 json!({}),
-            ));
-        if !focus_mode {
-            actions = actions.child(
-                ribbon::menu_button(
-                    w,
-                    crate::ribbon::RibbonMenu::Export,
-                    "appbar:export",
-                    "Export…",
-                )
-                .w_full()
-                .h(px(26.))
-                .bg(AdaptiveColor::TRANSPARENT),
-            );
-        }
-        actions = actions.child(super::super::design::open(w));
+            ))
+            .child(super::super::design::open(w));
 
         rows = rows
             .child(
@@ -299,7 +285,7 @@ pub(super) fn switcher_overlay(w: Window) -> impl IntoElement {
         } else {
             38.0 + paths.len() as f32 * 26.0
         };
-        let action_rows = if focus_mode { 5.0 } else { 6.0 };
+        let action_rows = 5.0;
         let card_h =
             (30.0 + tabs.len() as f32 * 26.0 + 38.0 + action_rows * 28.0 + recent_h + 16.0)
                 .clamp(180.0, 380.0);

@@ -222,7 +222,7 @@ impl Workbench {
         self.tabs[self.active].panels.bom = tab == FocusPartsTab::Bom;
     }
 
-    fn open_focus_history_tab(&mut self, tab: FocusHistoryTab) {
+    pub(in crate::shell_nsh) fn open_focus_history_tab(&mut self, tab: FocusHistoryTab) {
         self.start = false;
         self.close_focus_popovers();
         self.dismiss_focus_task_card();
@@ -519,49 +519,34 @@ impl Workbench {
         placed.next().is_none().then_some(pair)
     }
 
-    pub(in crate::shell_nsh) fn mode_tools(&self, mode: Mode) -> bool {
-        !self.workspace.focus
-            && !self.workspace.expanded
-            && self.ribbon == "Model"
-            && self.mode() == mode
-    }
-
-    /// Whether the window is currently in Swiss Focus mode (`Focus | Pro`).
+    /// Unified Swiss Focus mode is always active (Pro mode retired).
     pub fn focus_mode(&self) -> bool {
-        self.workspace.focus
+        true
     }
 
-    /// Explicitly switch between Focus and Pro modes (used by Pro-mode integration harnesses).
-    pub fn set_focus_mode(&mut self, focus: bool) {
-        self.workspace.focus = focus;
-    }
-
-    /// Construct a fresh Pro-mode workbench for integration tests targeting Pro chrome.
-    pub fn pro() -> Self {
-        let mut wb = Self::new();
-        wb.set_focus_mode(false);
-        wb
+    /// Retained as a compatibility no-op now that Cadio runs in unified Focus mode.
+    pub fn set_focus_mode(&mut self, _focus: bool) {
+        self.workspace.focus = true;
     }
 
     /// Whether the Focus-mode `PARAMETERS` drawer is currently expanded.
     pub fn focus_parameters_open(&self) -> bool {
-        self.workspace.focus && self.workspace.focus_parameters
+        self.workspace.focus_parameters
     }
 
     /// Whether the Focus-mode `Parts` floating card is currently expanded.
     pub fn focus_parts_open(&self) -> bool {
-        self.workspace.focus && self.workspace.focus_parts
+        self.workspace.focus_parts
     }
 
     /// Whether the Focus-mode `History` floating card is currently expanded.
     pub fn focus_history_open(&self) -> bool {
-        self.workspace.focus && self.workspace.focus_history
+        self.workspace.focus_history
     }
 
     /// Whether the Focus-mode mid-left `+` Create trigger and popover are eligible to display/open.
     pub(in crate::shell_nsh) fn can_open_focus_create(&self) -> bool {
-        self.workspace.focus
-            && !self.start
+        !self.start
             && !self.sketch_open()
             && !self.drawing().is_open()
             && self.task.is_none()
@@ -743,7 +728,7 @@ impl Workbench {
                 *details = !*details;
             }
             "workspace:new" if self.start => self.start = false,
-            "workspace:focus" => {
+            "workspace:focus" | "workspace:pro" => {
                 self.start = false;
                 ws.focus = true;
                 if self.ribbon == "Drawing" {
@@ -751,29 +736,15 @@ impl Workbench {
                 }
                 self.focus_drawer = None;
             }
-            "workspace:pro" => {
-                self.start = false;
-                ws.focus = false;
-                ws.focus_parts = false;
-                ws.focus_history = false;
-                ws.focus_parameters = false;
-                self.focus_create = false;
-                self.focus_drawer = None;
-                if self.drawing().is_open() {
-                    self.ribbon = "Drawing".into();
-                }
-            }
             "focus:create_trigger" => {
                 self.start = false;
-                let next = !(self.workspace.focus && self.focus_create);
+                let next = !self.focus_create;
                 self.set_focus_create(next);
             }
             "workspace:focus_design" => {
                 self.start = false;
                 if self.session().design().is_some() {
-                    let will_open = !(self.workspace.focus
-                        && self.active_focus_drawer() == Some(FocusDrawer::Design));
-                    self.workspace.focus = true;
+                    let will_open = self.active_focus_drawer() != Some(FocusDrawer::Design);
                     if will_open {
                         self.open_focus_drawer(FocusDrawer::Design);
                     } else {
@@ -897,26 +868,31 @@ impl Workbench {
             "agent_bar:pin_clear" => {
                 self.clear_active_pin();
             }
-            "workspace:model" | "workspace:code" | "workspace:review" => {
+            "workspace:model" => {
                 self.start = false;
-                ws.focus = false;
-                self.focus_create = false;
-                self.focus_drawer = None;
-                if !matches!(self.ribbon.as_str(), "Sketch" | "Drawing") {
-                    self.ribbon = "Model".into();
-                }
-                ws.review = name == "workspace:review";
-                self.agent_open = ws.review;
-                if ws.review && self.agent_filter == builtin::AgentFilterName::All {
-                    self.agent_filter = builtin::AgentFilterName::Mutations;
-                }
-                let code = name == "workspace:code";
-                ws.sheet = if code { Sheet::Side } else { Sheet::Canvas };
+                self.close_focus_drawer();
+                self.workspace.focus_history = false;
+                self.agent_open = false;
+                self.workspace.review = false;
+                self.tabs[self.active].panels.source = false;
+                self.cancel_source_scrub();
+            }
+            "workspace:code" => {
+                self.start = false;
                 let tab = &mut self.tabs[self.active];
-                tab.panels.source = code;
-                if code && !tab.source.editing && tab.panels.source_draft.is_none() {
+                tab.panels.source = true;
+                if !tab.source.editing && tab.panels.source_draft.is_none() {
                     tab.source.mode = builtin::SourceMode::Rust;
                 }
+                self.open_focus_drawer(FocusDrawer::Code);
+                self.cancel_source_scrub();
+            }
+            "workspace:review" => {
+                self.start = false;
+                if self.agent_filter == builtin::AgentFilterName::All {
+                    self.agent_filter = builtin::AgentFilterName::Mutations;
+                }
+                self.open_focus_history_tab(FocusHistoryTab::Agent);
                 self.cancel_source_scrub();
             }
             "tool:select" => {

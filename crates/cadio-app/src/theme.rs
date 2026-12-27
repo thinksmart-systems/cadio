@@ -207,7 +207,6 @@ const HISTORY_CHIP_MAX: f32 = 148.;
 const CARD_PADDING: f32 = 6.;
 const GAP: f32 = 4.;
 
-pub(crate) const TOOL_ROW: f32 = 35.;
 const SIGNAL: u32 = 0xff491c;
 const INK: u32 = 0x181917;
 const STOCK: u32 = 0xf4f2ea;

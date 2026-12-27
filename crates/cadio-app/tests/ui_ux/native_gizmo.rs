@@ -128,16 +128,14 @@ fn dragging_a_driven_radius_edits_the_named_diameter_and_preserves_rust_projecti
         assert!(
             (app.state.borrow().session().evaluated_parameters()["clearance"] - 0.2).abs() < 1e-8
         );
-        assert_eq!(app.input_value("inspector:param:bore:input"), "22.4");
-        assert_eq!(app.input_value("param:radius:input"), "11.20");
+        assert_eq!(app.state.borrow().session().parameters()["bore"], "22.4");
         assert_eq!(app.state.borrow().session().undo_depth(), undo + 1);
         let report = app.call("observe.report", json!({})).unwrap();
         assert!((report["volume"].as_f64().unwrap() - 10331.511705).abs() < 1e-5);
-        app.click("appbar:undo");
+        app.call("doc.undo", json!({})).unwrap();
         let restored = app.call("observe.rust_dsl", json!({})).unwrap();
         assert_eq!(before["source"], restored["source"]);
-        assert_eq!(app.input_value("inspector:param:bore:input"), "21");
-        assert_eq!(app.input_value("param:radius:input"), "10.50");
+        assert_eq!(app.state.borrow().session().parameters()["bore"], "21");
     })
 }
 
@@ -252,15 +250,16 @@ fn body_actions_stay_distinct_from_face_actions() {
         app.call("doc.create_body", json!({})).unwrap();
     }
     app.call("select.entity", json!({"entity":"f2"})).unwrap();
-    assert!(app.has("context:action:isolate"));
-    assert!(!app.has("context:action:push"));
+    assert!(app.has("focus:rail:move"));
+    assert!(app.has("focus:rail:shell"));
+    assert!(!app.has("focus:rail:extrude"));
     app.call("select.entity", json!({"entity":"f1","additive":true}))
         .unwrap();
-    assert!(app.has("context:action:difference"));
+    assert!(app.has("focus:rail:combine") || app.has("focus:rail:subtract"));
     app.call("select.face", json!({"entity":"f1","index":0}))
         .unwrap();
-    assert!(app.has("context:action:push"));
-    assert!(!app.has("context:action:difference"));
+    assert!(app.has("focus:rail:extrude"));
+    assert!(!app.has("focus:rail:shell"));
 }
 
 #[test]

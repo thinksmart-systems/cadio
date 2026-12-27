@@ -1226,6 +1226,16 @@ impl Workbench {
                 if p.name == "workspace:focus_design" && self.workspace_action(&p.name) {
                     return Ok(done(json!({"name":p.name,"command":"system.press"})));
                 }
+                if matches!(
+                    p.name.as_str(),
+                    "focus:sketch:constraint" | "sketch:auto_constrain"
+                ) && let Some(result) = self.sketch_ui_action(&p.name)
+                {
+                    let out = result?;
+                    return Ok(done(
+                        json!({"name":p.name,"command":"system.press","result":out.result}),
+                    ));
+                }
                 let h = self
                     .handles
                     .get(&p.name)

@@ -247,7 +247,7 @@ fn mounted_ribbon_uses_published_controls_and_the_same_cylinder_command_as_the_r
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let (mut harness, state) =
         AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
-            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::pro()));
+            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
             (
                 cadio_app::shell_nsh::workbench(state.clone(), signal(0_u64), view()),
                 state,
@@ -262,15 +262,11 @@ fn mounted_ribbon_uses_published_controls_and_the_same_cylinder_command_as_the_r
         harness.act(&[AgentStep::new(id, "probe-existence")])[0].error
             != Some(nsh_ui_sdk::AgentErrorCode::NotFound)
     };
-    press(&mut harness, "cadio.workspace:ribbon");
-    press(&mut harness, "cadio.toolbar:dropdown:boolean");
-    assert!(mounted(&mut harness, "cadio.toolbar:doc.combine_union"));
-    press(&mut harness, "cadio.toolbar:dropdown:boolean");
-    assert!(!mounted(&mut harness, "cadio.toolbar:doc.combine_union"));
-    press(&mut harness, "cadio.ribbon:tab:Inspect");
-    press(&mut harness, "cadio.toolbar:ui.toggle_measure");
-    press(&mut harness, "cadio.ribbon:tab:Model");
-    press(&mut harness, "cadio.toolbar:doc.create_cylinder");
+    // Focus Create menu exposes primitives using the same registry commands.
+    press(&mut harness, "cadio.focus:create_trigger");
+    assert!(mounted(&mut harness, "cadio.focus:create:cylinder"));
+    press(&mut harness, "cadio.focus:create:cylinder");
+    press(&mut harness, "cadio.task:commit");
     assert_eq!(state.borrow().session().features().len(), 1);
     let tmp = super::tab_contract::TempDirGuard::new("native-ribbon-export");
     let doc = tmp.0.join("cylinder.cadio");
@@ -279,8 +275,7 @@ fn mounted_ribbon_uses_published_controls_and_the_same_cylinder_command_as_the_r
             .borrow_mut()
             .call("doc.save", json!({"path":doc}))
             .unwrap();
-        press(&mut harness, "cadio.appbar:switcher");
-        press(&mut harness, "cadio.appbar:export");
+        press(&mut harness, "cadio.appbar:topbar_export");
         press(&mut harness, "cadio.toolbar:doc.export_step");
         assert!(
             std::fs::read_to_string(doc.with_extension("step"))
@@ -289,7 +284,7 @@ fn mounted_ribbon_uses_published_controls_and_the_same_cylinder_command_as_the_r
         );
     });
     assert!(!mounted(&mut harness, "cadio.toolbar:doc.export_step"));
-    press(&mut harness, "cadio.appbar:undo");
+    state.borrow_mut().call("doc.undo", json!({})).unwrap();
     assert!(state.borrow().session().features().is_empty());
     press(&mut harness, "cadio.appbar:palette");
     assert!(mounted(&mut harness, "cadio.palette:view.fit"));
@@ -418,7 +413,7 @@ fn closing_a_dirty_tab_through_a_mounted_control_requires_an_explicit_choice() {
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let (mut harness, state) =
         AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
-            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::pro()));
+            let state = std::rc::Rc::new(std::cell::RefCell::new(Workbench::new()));
             state
                 .borrow_mut()
                 .call("doc.create_body", json!({}))
@@ -1302,7 +1297,7 @@ fn mounted_constraint_badges_update_the_selected_dimension_and_projection_badges
     use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
     let (mut app, state) =
         AgentCoreHarness::mount_with_tokens(Some(cadio_app::theme::nsh::default_tokens()), || {
-            let mut w = Workbench::pro();
+            let mut w = Workbench::new();
             w.session_mut().view_mut().set_viewport(750., 500.);
             w.call("doc.create_body", json!({})).unwrap();
             w.call(
@@ -1331,7 +1326,7 @@ fn mounted_constraint_badges_update_the_selected_dimension_and_projection_badges
         let reply = app.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
         assert!(reply[0].ok, "{reply:?}");
     };
-    press(&mut app, "sketch:auto_constrain");
+    press(&mut app, "focus:sketch:constraint");
     assert_eq!(
         state
             .borrow_mut()
@@ -1445,18 +1440,18 @@ fn switching_sketch_tools_discards_an_unfinished_arc() {
         app.call("sketch.begin", json!({"plane":"xy","tool":"line"}))
             .unwrap();
         app.call("sketch.input", json!({"value":"0,0"})).unwrap();
-        app.press("sketch:arc").unwrap();
+        app.call("sketch.arc", json!({})).unwrap();
         if let Some(through) = through {
             app.call("sketch.input", json!({"value":through})).unwrap();
         }
 
-        app.press("sketch:tool:line").unwrap();
+        app.call("sketch.tool", json!({"tool":"line"})).unwrap();
         app.call("sketch.input", json!({"value":"10,0"})).unwrap();
         let draft = app.call("observe.sketch", json!({})).unwrap();
         assert_eq!(draft["vertices"], json!([[0., 0.], [10., 0.]]));
         assert_eq!(draft["arcs"], json!([]));
 
-        app.press("sketch:arc").unwrap();
+        app.call("sketch.arc", json!({})).unwrap();
         app.call("sketch.input", json!({"value":"12,2"})).unwrap();
         app.call("sketch.input", json!({"value":"10,4"})).unwrap();
         let draft = app.call("observe.sketch", json!({})).unwrap();
@@ -1488,10 +1483,7 @@ fn quick_shapes_offer_depth_before_auto_finish() {
         let mut a = super::native_gestures::Mounted::new(Workbench::new());
         a.call("sketch.begin", json!({"tool":tool})).unwrap();
         a.call("sketch.input", json!({"value":"0,0"})).unwrap();
-        let before = a.handle("sketch:depth").params;
-        a.click("sketch:depth");
-        assert_ne!(a.handle("sketch:depth").params, before);
         a.call("sketch.input", json!({"value":size})).unwrap();
-        assert!(!a.has("sketch:depth"));
+        assert_eq!(a.state.borrow().session().features().len(), 1);
     }
 }

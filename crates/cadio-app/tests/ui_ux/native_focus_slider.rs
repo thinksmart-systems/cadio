@@ -294,29 +294,6 @@ fn focus_slider_and_inspector_scrub_escape_cancel_restores_origin_with_zero_undo
     );
     a.touch(exp_node, TouchPhase::End, exp_x + exp_w * 0.6, exp_y);
     assert!(a.state.borrow().session().view().explode().abs() < 1e-4);
-
-    // 3. Inspector `NumberFieldParts::bind_scrub_responder`: scrub -> Escape cancels cleanly
-    //    with 0 undo steps and untouched geometry even after pointer release.
-    let mut pro = Mounted::sized(Workbench::new(), 1440., 900.);
-    pro.call("doc.create_body", json!({"width": 12.0})).unwrap();
-    pro.call("select.entity", json!({"entity": "f1"})).unwrap();
-    let doc_before = pro.call("observe.document", json!({})).unwrap();
-    let pro_undo = pro.state.borrow().session().undo_depth();
-    let scrub_node = pro.node("param:width:drag");
-    let row = pro.handle("param:width");
-    let sx = row.x + 14.0;
-    let sy = row.y + row.height / 2.0;
-
-    pro.touch(scrub_node, TouchPhase::Start, sx, sy);
-    pro.touch(scrub_node, TouchPhase::Move, sx + 32.0, sy);
-    assert!(pro.keyboard_chord("escape"));
-    pro.touch(scrub_node, TouchPhase::End, sx + 32.0, sy);
-    assert_eq!(pro.state.borrow().session().undo_depth(), pro_undo);
-    assert_eq!(
-        pro.call("observe.document", json!({})).unwrap()["features"],
-        doc_before["features"],
-        "Escape during inspector scrub must not commit changes"
-    );
 }
 
 #[test]
