@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -541,6 +543,43 @@ class ProductReadbackTests(unittest.TestCase):
         self.assertEqual(compare.assembly_extents([box, [[-2, 0, 0], [0, 1, 1]]]), [12, 10, 4])
         with self.assertRaises(ValueError):
             compare.assembly_extents([box, [[], []]])
+
+    def test_batch_resolves_only_file_arguments_and_keeps_the_trial_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            helper, commands = root / "cadio_run.py", root / "commands.json"
+            helper.write_text(compare.CADIO_BATCH_HELPER)
+            commands.write_text(json.dumps([
+                {"tool": "doc.open", "args": {"path": "./input.cadio"}},
+                {"tool": "doc.link_component", "args": {"path": "parts/pin.step"}},
+                {"tool": "doc.export_step", "args": {"path": "./output.step"}},
+                {"tool": "doc.save", "args": {"path": str(root.parent / "outside.cadio")}},
+            ]))
+            with (
+                mock.patch.dict("os.environ", CADIO_BIN="cadio", CADIO_WORK_DIR=str(root),
+                                CADIO_BENCH_DIR=str(BENCH_DIR)),
+                mock.patch.object(sys, "path", sys.path.copy()),
+                mock.patch.object(sys, "argv", [str(helper), str(commands)]),
+                mock.patch.object(sys, "stdout", new_callable=io.StringIO) as output,
+                mock.patch.object(scorer, "McpClient") as client,
+            ):
+                session = client.return_value
+                file_path = {"format": "path"}
+                session.call_raw.return_value = {"result": {"tools": [
+                    {"name": name, "inputSchema": {"properties": {"path": field}}}
+                    for name, field in [("doc.open", file_path), ("doc.link_component", {"type": "string"}),
+                                        ("doc.export_step", file_path), ("doc.save", file_path)]
+                ]}}
+                session.call_tool.side_effect = [(False, {}, {})] * 3 + [(True, {"kind": "path_refused"}, {})]
+                self.assertEqual(runpy.run_path(str(helper))["main"](), 1)
+                self.assertEqual(json.loads(output.getvalue())["results"][-1]["error"]["kind"], "path_refused")
+                client.assert_called_once_with("cadio", allow_paths=[str(root)])
+                self.assertEqual(session.call_tool.call_args_list, [
+                    mock.call("doc.open", {"path": str(root / "input.cadio")}),
+                    mock.call("doc.link_component", {"path": "parts/pin.step"}),
+                    mock.call("doc.export_step", {"path": str(root / "output.step")}),
+                    mock.call("doc.save", {"path": str(root.parent / "outside.cadio")}),
+                ])
 
     def test_trial_keeps_the_input_and_both_deliveries_for_offline_regrading(self):
         def produce(cmd, *, cwd, **kwargs):

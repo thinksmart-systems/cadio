@@ -35,7 +35,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v7"
+SCORING_VERSION = "agent-bench-live-compare-v8.1"
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -60,9 +60,17 @@ def main() -> int:
     results = []
     client = scorer.McpClient(cadio_bin, allow_paths=[allow_root])
     try:
+        tools = client.call_raw("tools/list", {})["result"]["tools"]
+        fields = {t["name"]: t["inputSchema"].get("properties", {}) for t in tools}
         for i, step in enumerate(cmds):
             tool = step["tool"]
             args = step.get("args", {})
+            # Only file arguments need absolute paths. Sweep paths and document links
+            # also use the name "path" but have their own coordinate or reference semantics.
+            for name, spec in fields.get(tool, {}).items():
+                value = args.get(name)
+                if spec.get("format") == "path" and isinstance(value, str) and value:
+                    args[name] = str(Path(allow_root) / value)
             is_err, data, raw = client.call_tool(tool, args)
             ok = not is_err
             results.append({"step": i, "tool": tool, "ok": ok, "data": data, "error": None if ok else data})
@@ -85,7 +93,8 @@ REFUSAL_INSTRUCTIONS = """- If the requested edit is infeasible or refused, leav
 
 CADIO_TOOL_CHEATSHEET = """You are driving **Cadio** via `python3 ./cadio_run.py commands.json`.
 `commands.json` is a JSON array of `{"tool": "<name>", "args": {...}}` executed in a single `cadio mcp --headless --raw-tools` session.
-You can also read `/home/morris/Work/cadio/skills/cadio/SKILL.md` if you need more detail, or run `{"tool": "observe.capabilities", "args": {}}` / `{"tool": "observe.document", "args": {}}` / `{"tool": "observe.report", "args": {}}` / `{"tool": "observe.facts", "args": {}}` / `{"tool": "observe.lint", "args": {}}`.
+The helper interprets file arguments such as `./input.step` relative to the trial directory. MCP confines file access to that directory.
+To inspect the document, run `{"tool": "observe.capabilities", "args": {}}` / `{"tool": "observe.document", "args": {}}` / `{"tool": "observe.report", "args": {}}` / `{"tool": "observe.facts", "args": {}}` / `{"tool": "observe.lint", "args": {}}`.
 
 Common Cadio MCP tools and exact authoritative parameter shapes (strict `deny_unknown_fields`):
 - `doc.open`: `{"path": "./input.cadio"}`
@@ -96,14 +105,14 @@ Common Cadio MCP tools and exact authoritative parameter shapes (strict `deny_un
 - `doc.create_body`: `{"width": 20.0, "height": 10.0, "above": 2.0, "below": 2.0}` (box centered at x=0,y=0, z in `[-below, +above]`)
 - `doc.create_cylinder`: `{"radius": 10.0, "height": 12.0}`
 - `doc.revolve`: `{"angle": 360.0, "axis": "z", "height": 8.0, "inner": 10.0, "outer": 30.0, "top": 30.0}`
-- `doc.cut_hole`: `{"id": "f1", "radius": 3.0}` (optional `"x"`, `"y"`)
+- `doc.cut_hole`: `{"id": "f1", "radius": 3.0}` (optional `"hole_x"`, `"hole_y"`)
 - `doc.cut`: `{"target": "f1", "tool": "f2"}`
 - `doc.union`: `{"a": "f1", "b": "f2"}`
 - `doc.shell`: `{"id": "f1", "open": "top", "wall": 2.0}` (`open`: `"top"`, `"bottom"`, or `"none"`)
 - `doc.fillet`: `{"id": "f1", "radius": 2.0}` (optional `"edges": [...]`)
 - `doc.place`: `{"id": "f2", "x": 0.0, "y": 0.0, "z": 9.0}`
 - `doc.set_parameter`: `{"name": "H", "expr": "38"}` (optional `"if_revision": <int>`)
-- `doc.activate_config`: `{"name": "..."}`
+- `doc.activate_configuration`: `{"name": "..."}`
 - `observe.document`, `observe.report`, `observe.facts`, `observe.lint`
 
 IMPORTANT:
