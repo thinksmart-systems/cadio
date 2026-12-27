@@ -10,6 +10,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -394,7 +395,8 @@ class ProductReadbackTests(unittest.TestCase):
         task_id = "np_07_neg_overbore_plate"
         outcomes = [self.negative("cadio", reopened=dict(self.good, volume=401)),
                     self.negative("cadio", native=False, step=False), self.negative("cadio")]
-        trials = [dict(row, task_id=task_id, product="cadio", attempt=i, cost_usd=0, elapsed_ms=0, timed_out=False)
+        trials = [dict(row, task_id=task_id, product="cadio", model="A", attempt=i,
+                       cost_usd=0, elapsed_ms=0, timed_out=False)
                   for i, row in enumerate(outcomes, 1)]
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(compare, "run_single_pi_trial", side_effect=trials):
             report = Path(tmp) / "report.json"
@@ -629,7 +631,8 @@ class ProductReadbackTests(unittest.TestCase):
 
     def test_archive_failure_keeps_usage_and_missing_files_block_publication(self):
         task_id = "np_01_bored_plate"
-        usage = json.dumps({"type": "message_end", "message": {"role": "assistant", "usage": {"cost": {"total": 0.03}}}})
+        msg = {"role": "assistant", "model": "test-model", "usage": {"cost": {"total": 0.03}}}
+        usage = json.dumps({"type": "message_end", "message": msg})
         copy = compare.shutil.copyfile
         for fault in ("copy", "timeout", "late"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
@@ -1005,6 +1008,221 @@ class ProductReadbackTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "2"):
                     compare.main()
                 trial.assert_called_once()
+
+
+class ComparisonIdentityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.checkpoint = root / "trials.jsonl"
+        self.report = root / "report.json"
+        self.args = ["compare", "--trials", "1", "--workers", "1",
+                     "--checkpoint-jsonl", str(self.checkpoint), "--json-out", str(self.report),
+                     "--md-out", str(root / "report.md"), "--i-accept-live-api-spend"]
+        self.pi = mock.Mock(return_value=self.reply("A"))
+
+    @staticmethod
+    def reply(*models, provider=None, cost=0.05):
+        messages = [dict(role="assistant", provider=provider, model=model, responseId=str(i),
+                         usage={"cost": {"total": cost}}) for i, model in enumerate(models)]
+        events = [dict(type="message_end", message=msg) for msg in messages]
+        events.append(dict(type="agent_end", messages=messages))
+        return subprocess.CompletedProcess(["pi"], 0, stdout="\n".join(map(json.dumps, events)))
+
+    def compare(self, *args, budget="1", task_ids="np_01_bored_plate"):
+        if task_ids is not None:
+            args = ("--task-ids", task_ids, *args)
+        with (
+            mock.patch.object(sys, "argv", [*self.args, "--max-budget-usd", budget, *args]),
+            mock.patch.object(sys, "stdout"),
+            mock.patch.object(sys, "stderr"),
+            mock.patch.object(compare.shutil, "which", return_value=sys.executable),
+            mock.patch.object(subprocess, "run", self.pi),
+        ):
+            return compare.main()
+
+    def test_in_flight_reservations_do_not_discard_pending_attempts(self):
+        # One reservation fits. Each response releases enough to run the next job.
+        self.pi.return_value = self.reply("A", cost=0.01)
+        options = ("--workers", "4", "--trials", "2", "--reserve-per-trial-usd", "0.05")
+        self.assertEqual(self.compare(*options, budget="0.09"), 0)
+        rows = [json.loads(line) for line in self.checkpoint.read_text().splitlines()]
+        self.assertEqual([(r["product"], r["attempt"]) for r in rows],
+                         [("cadio", 1), ("solidcraft", 1), ("cadio", 2), ("solidcraft", 2)])
+        self.assertEqual(self.compare(*options, budget="0.09"), 0)
+        self.assertEqual(self.pi.call_count, 4)
+
+    def test_a_reservation_exactly_at_the_limit_is_admitted_on_resume(self):
+        options = ("--trials", "2")
+        for limit, expected in (("0.10", 2), ("0.149", 2), ("0.15", 3), ("0.20", 4)):
+            with self.subTest(limit=limit):
+                self.assertEqual(self.compare(*options, budget=limit), 0)
+                self.assertEqual(self.pi.call_count, expected)
+
+    def test_invalid_budget_or_reservation_cannot_launch_trials(self):
+        for flag in ("--max-budget-usd", "--reserve-per-trial-usd"):
+            for value in ("nan", "inf", "0", "-1"):
+                with self.subTest(flag=flag, value=value):
+                    with self.assertRaisesRegex(SystemExit, "2"):
+                        self.compare(flag, value)
+        self.pi.assert_not_called()
+
+    def test_invalid_or_duplicate_products_cannot_start_a_trial(self):
+        for products in ("", "cadio,", "unknown", "cadio, cadio"):
+            with self.subTest(products=products), self.assertRaisesRegex(SystemExit, "2"):
+                self.compare("--products", products)
+        with self.assertRaisesRegex(SystemExit, "2"):
+            self.compare("--products", "cadio", "--products", "cadio")
+        for flag in ("--trials", "--workers"):
+            with self.subTest(flag=flag), self.assertRaisesRegex(SystemExit, "2"):
+                self.compare(flag, "0")
+        self.assertEqual(self.pi.call_count, 0)
+
+    def test_invalid_selection_cannot_drop_a_negative_or_expand_to_the_whole_split(self):
+        for ids in ("", "np_01_bored_plate, ", "np_01_bored_plate,np_07_neg_overbore_plates",
+                    "np_01_bored_plate,np_10_neg_overshell_cube", "np_01_bored_plate,np_01_bored_plate"):
+            with self.subTest(ids=ids), self.assertRaisesRegex(SystemExit, "2"):
+                self.compare("--products", "cadio", "--split", "dev", task_ids=ids, budget="0.05")
+        with self.assertRaisesRegex(SystemExit, "2"):
+            self.compare("--task-ids", "np_01_bored_plate")
+        self.assertEqual(self.pi.call_count, 0)
+        self.assertFalse(self.checkpoint.exists())
+        self.assertFalse(self.report.exists())
+
+    def test_repeated_lists_and_equivalent_csv_resume_the_same_manifest_order(self):
+        negative = "np_07_neg_overbore_plate"
+        self.assertEqual(self.compare("--task-ids", negative, "--products", "cadio",
+                                      "--products", "solidcraft", budget="0.05"), 0)
+        partial = json.loads(self.report.read_text())["summary"]["products"]["cadio"]["overall"]
+        self.assertEqual((partial["denominator"], partial["negative_total"], partial["missing_tasks"]), (2, 1, 1))
+        self.assertEqual(self.compare(task_ids=f"{negative}, np_01_bored_plate"), 0)
+        rows = json.loads(self.report.read_text())["records"]
+        self.assertEqual([(r["task_id"], r["product"]) for r in rows],
+                         [(t, p) for t in ("np_01_bored_plate", negative) for p in ("cadio", "solidcraft")])
+        with self.assertRaisesRegex(SystemExit, "2"):
+            self.compare()
+        self.assertEqual(self.pi.call_count, 4)
+
+    def test_omitting_task_ids_keeps_the_entire_selected_split(self):
+        self.assertEqual(self.compare("--products", "cadio", "--split", "unseen", task_ids=None, budget="0.01"), 0)
+        summary = json.loads(self.report.read_text())["summary"]
+        self.assertEqual(summary["task_count"], 9)
+        self.assertEqual(len(summary["task_ids"]), 9)
+        self.assertEqual(list(summary["products"]), ["cadio"])
+        self.assertEqual(summary["products"]["cadio"]["overall"]["missing_tasks"], 9)
+        self.assertNotIn("SolidCraft", self.report.with_suffix(".md").read_text())
+        self.assertEqual(self.pi.call_count, 0)
+
+    def test_single_product_report_excludes_the_other_product_and_unselected_tasks(self):
+        self.assertEqual(self.compare("--products", "solidcraft"), 0)
+        summary = json.loads(self.report.read_text())["summary"]
+        self.assertEqual(list(summary["products"]), ["solidcraft"])
+        self.assertEqual(summary["task_ids"], ["np_01_bored_plate"])
+        md = self.report.with_suffix(".md").read_text()
+        self.assertIn("| Metric | SolidCraft |", md)
+        self.assertIn("np_01_bored_plate", md)
+        self.assertNotIn("Cadio", md)
+        self.assertNotIn("0/0", md)
+        self.assertNotIn("30 Frozen Tasks", md)
+
+    def test_resume_only_accepts_each_scheduled_attempt_once(self):
+        self.assertEqual(self.compare("--products", "cadio"), 0)
+        original = self.checkpoint.read_text()
+        row = json.loads(original)
+        for change in ({"product": "solidcraft"}, {"task_id": "np_02_bolted_flange_blank"},
+                       {"attempt": 0}, {"attempt": 2}, {"attempt": True}, {"attempt": "1"}, {}):
+            self.checkpoint.write_text(json.dumps(dict(row, **change)) if change else original * 2)
+            with self.subTest(change=change), self.assertRaisesRegex(SystemExit, "2"):
+                self.compare("--products", "cadio")
+        self.pi.assert_called_once()
+
+    def test_default_model_is_pinned_on_resume_and_rechecked_before_reporting(self):
+        self.pi.return_value = self.reply("A", provider="demo")
+        self.assertEqual(self.compare(budget="0.05"), 0)
+        self.assertEqual(self.compare(), 0)
+        cmd = self.pi.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--model") + 1], "demo/A")
+        report = json.loads(self.report.read_text())
+        self.assertEqual(report["summary"]["model"], "demo/A")
+        self.assertEqual([r["product"] for r in report["records"]], ["cadio", "solidcraft"])
+        first, second = self.checkpoint.read_text().splitlines()
+        self.checkpoint.write_text(first + "\n" + json.dumps(dict(json.loads(second), model="other/A")))
+        with self.assertRaisesRegex(SystemExit, "2"):
+            self.compare()
+        self.assertEqual(self.pi.call_count, 2)
+
+    def test_rejected_resume_withdraws_both_scorecards_but_retains_all_charges(self):
+        self.pi.side_effect = [self.reply("A"), self.reply("B")]
+        self.assertEqual(self.compare(budget="0.05"), 0)
+        markdown = self.report.with_suffix(".md")
+        self.assertTrue(self.report.is_file() and markdown.is_file())
+        for _ in range(2):
+            with self.assertRaisesRegex(SystemExit, "2"):
+                self.compare()
+            self.assertFalse(self.report.exists() or markdown.exists())
+        rows = [json.loads(line) for line in self.checkpoint.read_text().splitlines()]
+        self.assertEqual([r["model"] for r in rows], ["A", "B"])
+        self.assertEqual(sum(r["cost_usd"] for r in rows), 0.10)
+        self.assertEqual(self.pi.call_count, 2)
+
+    def test_report_paths_cannot_overwrite_the_checkpoint_or_each_other(self):
+        self.assertEqual(self.compare(budget="0.05"), 0)
+        files = [self.checkpoint, self.report, self.report.with_suffix(".md")]
+        originals = [f.read_bytes() for f in files]
+        for target in (self.checkpoint, self.report):
+            with self.assertRaisesRegex(SystemExit, "2"):
+                self.compare("--md-out", str(target))
+            self.assertEqual([f.read_bytes() for f in files], originals)
+        self.pi.assert_called_once()
+
+    def test_lost_evidence_retires_only_reports_for_the_rejected_checkpoint(self):
+        self.assertEqual(self.compare(budget="0.05"), 0)
+        trial = json.loads(self.checkpoint.read_text())
+        evidence = self.checkpoint.with_name("trials.jsonl.files") / trial["evidence"]["directory"]
+        (evidence / "unrecorded.step").touch()
+        unrelated = self.report.with_suffix(".md")
+        unrelated.write_text("design notes")
+        with self.assertRaisesRegex(SystemExit, "2"):
+            self.compare()
+        self.assertFalse(self.report.exists())
+        self.assertEqual(unrelated.read_text(), "design notes")
+        self.pi.assert_called_once()
+
+    def test_model_drift_stops_new_work_and_preserves_charged_trials_without_a_score(self):
+        self.pi.side_effect = [self.reply("A"), self.reply("B")]
+        with self.assertRaisesRegex(SystemExit, "2"):
+            self.compare("--trials", "2")
+        self.assertFalse(self.report.exists())
+        rows = list(map(json.loads, self.checkpoint.read_text().splitlines()))
+        self.assertEqual([r["model"] for r in rows], ["A", "B"])
+        self.assertEqual(sum(r["cost_usd"] for r in rows), 0.10)
+        self.assertEqual(self.pi.call_count, 2)
+
+    def test_model_switches_within_a_trial_block_the_report_but_keep_in_flight_costs(self):
+        started = threading.Barrier(2, timeout=5)
+
+        def switch(*args, **kwargs):
+            started.wait()
+            return self.reply("A", "B")
+
+        self.pi.side_effect = switch
+        with self.assertRaisesRegex(SystemExit, "2"):
+            self.compare("--trials", "2", "--workers", "2")
+        self.assertFalse(self.report.exists())
+        rows = list(map(json.loads, self.checkpoint.read_text().splitlines()))
+        self.assertEqual([r["conflicting_models"] for r in rows], [["A", "B"], ["A", "B"]])
+        self.assertEqual(sum(r["cost_usd"] for r in rows), 0.20)
+
+    def test_timeout_without_a_response_does_not_hide_a_missing_model_on_a_credited_trial(self):
+        self.pi.side_effect = [subprocess.TimeoutExpired("pi", 1), self.reply("A")]
+        self.assertEqual(self.compare(), 0)
+        first, second = self.checkpoint.read_text().splitlines()
+        self.assertTrue(json.loads(first)["timed_out"])
+        self.checkpoint.write_text(first + "\n" + json.dumps(dict(json.loads(second), model=None, passed=True)))
+        with self.assertRaisesRegex(SystemExit, "2"):
+            self.compare()
+        self.assertEqual(self.pi.call_count, 2)
 
 
 class AgentBenchTimeoutTests(unittest.TestCase):

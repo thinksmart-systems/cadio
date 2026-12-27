@@ -76,16 +76,38 @@ Offline replay is kept strictly separate from live LLM trials:
 
 ## Resuming a comparison
 
-Use one checkpoint per comparison. At startup, `eval_pi_compare.py` records the
+Omit `--task-ids` to run every task in the selected split. Repeated
+`--task-ids` and `--products` lists combine. Empty entries, duplicates,
+unknown names and tasks outside the split stop the run before launch.
+Resume with the same split, task set, product order and attempt count.
+Each product, task and attempt can appear only once in a checkpoint.
+JSON and Markdown scorecards cover only scheduled products and tasks.
+Unexecuted tasks stay in each selected product's denominator. Workers take
+the next attempt only when its reservation fits. Completing an attempt frees
+any unused reservation. The reservation limits dispatch. The provider can charge
+more than the reserved amount.
+
+Use one checkpoint per comparison and reuse the same JSON and Markdown
+destinations on resume. The runner withdraws its reports there before checking
+or extending that checkpoint. A failed resume leaves the checkpoint and files
+for inspection. Reports saved elsewhere are historical snapshots.
+
+At startup, `eval_pi_compare.py` records the
 SHA-256 of each selected input file and each executable entry point (Cadio,
 SolidCraft, pi and optional OCCT). The manifest, inputs for every attempt and
 STEP conversions use the same bytes captured at startup. Resuming after
 a file changes requires a new checkpoint. The runner resolves the Cadio
 path once and checks entry points before and after each trial. A change
 during a trial invalidates the result, retains its cost and stops new work.
-Keep the runtime environment and model fixed throughout a run. An entry point
+Keep the runtime environment fixed throughout a run. An entry point
 digest cannot identify a binary behind a launcher, a dynamically loaded library
 or a remote model.
+
+Without `--model`, the runner requests the first observed model for subsequent
+trials, including on resume. A different model or provider stops new work and
+blocks the comparison report. The checkpoint retains incurred costs and files,
+including for trials already in flight. After a conflict start a new comparison
+with a fixed `--model`.
 
 Keep the adjacent `<checkpoint>.files` directory with the JSONL file. Each
 trial retains its original input, declared outputs, refusal record and fresh

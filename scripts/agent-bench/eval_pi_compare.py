@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v8.1"
+SCORING_VERSION = "agent-bench-live-compare-v9"
+PRODUCT_NAMES = {"cadio": "Cadio", "solidcraft": "SolidCraft"}
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -150,7 +152,7 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
     output_tokens = 0
     tool_calls = 0
     final_text = ""
-    model_used = None
+    models: set[str] = set()
     seen_response_ids: set[str] = set()
 
     for line in raw_stdout.splitlines():
@@ -164,50 +166,35 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
         ev_type = ev.get("type")
         if ev_type == "tool_execution_start":
             tool_calls += 1
-        elif ev_type == "message_end":
-            msg = ev.get("message", {})
-            if msg.get("role") == "assistant":
-                rid = msg.get("responseId")
-                if rid and rid in seen_response_ids:
-                    continue
-                if rid:
-                    seen_response_ids.add(rid)
-                if msg.get("model"):
-                    model_used = msg.get("model")
-                usage = msg.get("usage") or {}
-                input_tokens += int(usage.get("input", 0) or 0)
-                output_tokens += int(usage.get("output", 0) or 0)
-                cost = usage.get("cost") or {}
-                total_cost += float(cost.get("total", 0.0) or 0.0)
-                for block in msg.get("content") or []:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        final_text = block.get("text", "")
-        elif ev_type == "agent_end":
-            for msg in ev.get("messages") or []:
-                if not isinstance(msg, dict) or msg.get("role") != "assistant":
-                    continue
-                rid = msg.get("responseId")
-                if rid and rid in seen_response_ids:
-                    continue
-                if rid:
-                    seen_response_ids.add(rid)
-                if msg.get("model"):
-                    model_used = msg.get("model")
-                usage = msg.get("usage") or {}
-                input_tokens += int(usage.get("input", 0) or 0)
-                output_tokens += int(usage.get("output", 0) or 0)
-                cost = usage.get("cost") or {}
-                total_cost += float(cost.get("total", 0.0) or 0.0)
-                for block in msg.get("content") or []:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        final_text = block.get("text", "")
+        if ev_type not in ("message_end", "agent_end"):
+            continue
+        messages = [ev.get("message")] if ev_type == "message_end" else ev.get("messages") or []
+        for msg in messages:
+            if not isinstance(msg, dict) or msg.get("role") != "assistant":
+                continue
+            model = msg.get("model")
+            if isinstance(model, str) and model.strip():
+                models.add(f"{msg['provider']}/{model}" if msg.get("provider") else model)
+            rid = msg.get("responseId")
+            if rid and rid in seen_response_ids:
+                continue
+            if rid:
+                seen_response_ids.add(rid)
+            usage = msg.get("usage") or {}
+            input_tokens += int(usage.get("input", 0) or 0)
+            output_tokens += int(usage.get("output", 0) or 0)
+            cost = usage.get("cost") or {}
+            total_cost += float(cost.get("total", 0.0) or 0.0)
+            for block in msg.get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    final_text = block.get("text", "")
     return {
         "cost_usd": total_cost,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "tool_calls": tool_calls,
         "final_text": final_text[-1500:],
-        "model": model_used,
+        "models": sorted(models),
     }
 
 
@@ -772,7 +759,8 @@ def run_single_pi_trial(
             "input_tokens": pi_stats["input_tokens"],
             "output_tokens": pi_stats["output_tokens"],
             "tool_calls": pi_stats["tool_calls"],
-            "model": pi_stats["model"],
+            "model": pi_stats["models"][0] if len(pi_stats["models"]) == 1 else None,
+            **({"conflicting_models": pi_stats["models"]} if len(pi_stats["models"]) > 1 else {}),
             "error": err_msg,
         }
         # Account for usage even when the submitted files disappear during capture.
@@ -905,72 +893,76 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
 
 
 def render_markdown(summary: dict[str, Any], records: list[dict[str, Any]], tasks: list[dict[str, Any]]) -> str:
-    """Render a side-by-side Cadio vs SolidCraft comparison Markdown report."""
-    c = summary["products"]["cadio"]["overall"]
-    s = summary["products"]["solidcraft"]["overall"]
+    """Project the same scheduled products and tasks as the JSON scorecard."""
+    products = summary["products"]
+    names = [PRODUCT_NAMES[p] for p in products]
     lines = [
-        "# Weeks 3–4 Live LLM Comparison: Cadio vs SolidCraft (30 Frozen Tasks)",
+        f"# Weeks 3–4 Live LLM Comparison for {' vs '.join(names)}",
         "",
-        f"- **Generated (UTC)**: `{summary['generated_at']}`",
-        f"- **Manifest**: `scripts/agent-bench/tasks.json` (`{summary['task_count']}` tasks, `{summary['trials_per_task']}` trials/task)",
-        f"- **Agent / Model**: `pi` CLI (`{summary['model']}`, `--no-extensions --thinking {summary['thinking']}`)",
-        f"- **Total Spend**: `${summary['total_cost_usd']:.4f}` (budget cap `${summary['max_budget_usd']:.2f}`)",
-        f"- **Fairness note**: `new_part` (10) and `step_local_edit` (10) are 100% symmetric; on `existing_edit` (10), Cadio opens native parametric `.cadio` while SolidCraft receives the exact pre-exported `.step` baseline (`ee_07_neg_pcb_stale_revision` is a Cadio-specific `if_revision` concurrency check).",
-        "",
-        "## Overall Scorecard (Fixed Denominator)",
-        "",
-        "| Metric | Cadio | SolidCraft |",
-        "| --- | ---: | ---: |",
-        f"| Pass@1 | {c['pass_at_1']}/{c['denominator']} ({c['pass_at_1_rate']*100:.1f}%) | {s['pass_at_1']}/{s['denominator']} ({s['pass_at_1_rate']*100:.1f}%) |",
-        f"| Pass@3 | {c['pass_at_3']}/{c['denominator']} ({c['pass_at_3_rate']*100:.1f}%) | {s['pass_at_3']}/{s['denominator']} ({s['pass_at_3_rate']*100:.1f}%) |",
-        f"| Reopen survival (nominal) | {c['reopen_survival']}/{c['nominal_total']} | {s['reopen_survival']}/{s['nominal_total']} |",
-        f"| Independent readback (nominal) | {c['independent_readback']}/{c['nominal_total']} | {s['independent_readback']}/{s['nominal_total']} |",
-        f"| Correct refusals (negative controls) | {c['correct_refusals']}/{c['negative_total']} | {s['correct_refusals']}/{s['negative_total']} |",
-        f"| False passes (negative controls, trial count) | {c['false_passes']} | {s['false_passes']} |",
-        f"| Unverified negative trials | {c['unverified_negatives']} | {s['unverified_negatives']} |",
-        f"| Confirmed wrong deliveries (nominal trials) | {c['wrong_deliveries']} | {s['wrong_deliveries']} |",
-        f"| Reader conflicts (trials) | {c['reader_conflicts']} | {s['reader_conflicts']} |",
-        f"| Missing evidence (trials) | {c['missing_evidence']} | {s['missing_evidence']} |",
-        f"| Timeouts (trial count) | {c['timeouts']} | {s['timeouts']} |",
-        f"| Median / p95 elapsed (ms) | {c['median_ms']} / {c['p95_ms']} | {s['median_ms']} / {s['p95_ms']} |",
-        f"| Total API spend (USD) | `${c['cost_usd']:.4f}` | `${s['cost_usd']:.4f}` |",
-        "",
-        "Trial counts include all attempts and can overlap. Reopen and STEP readback are measured independently. A pass requires both in the same nominal attempt.",
-        "",
-        "## Breakdown by Group & Split",
-        "",
-        "| Slice | Cadio Pass@1 | Cadio Pass@3 | SolidCraft Pass@1 | SolidCraft Pass@3 |",
-        "| --- | ---: | ---: | ---: | ---: |",
+        f"- Generated at `{summary['generated_at']}` with manifest SHA-256 `{summary['manifest_sha256']}`",
+        f"- Tasks selected {summary['task_count']}, trials per task and product {summary['trials_per_task']}",
+        f"- Agent `pi` with model `{summary['model']}` and `--no-extensions --thinking {summary['thinking']}`",
+        f"- Total spend `${summary['total_cost_usd']:.4f}` (budget cap `${summary['max_budget_usd']:.2f}`)",
     ]
-    for g in ("new_part", "existing_edit", "step_local_edit"):
-        cg = summary["products"]["cadio"]["by_group"][g]
-        sg = summary["products"]["solidcraft"]["by_group"][g]
-        lines.append(
-            f"| group `{g}` | {cg['pass_at_1']}/{cg['denominator']} ({cg['pass_at_1_rate']*100:.0f}%) "
-            f"| {cg['pass_at_3']}/{cg['denominator']} ({cg['pass_at_3_rate']*100:.0f}%) "
-            f"| {sg['pass_at_1']}/{sg['denominator']} ({sg['pass_at_1_rate']*100:.0f}%) "
-            f"| {sg['pass_at_3']}/{sg['denominator']} ({sg['pass_at_3_rate']*100:.0f}%) |"
-        )
-    for sp in ("dev", "unseen"):
-        cs = summary["products"]["cadio"]["by_split"][sp]
-        ss = summary["products"]["solidcraft"]["by_split"][sp]
-        lines.append(
-            f"| split `{sp}` | {cs['pass_at_1']}/{cs['denominator']} ({cs['pass_at_1_rate']*100:.0f}%) "
-            f"| {cs['pass_at_3']}/{cs['denominator']} ({cs['pass_at_3_rate']*100:.0f}%) "
-            f"| {ss['pass_at_1']}/{ss['denominator']} ({ss['pass_at_1_rate']*100:.0f}%) "
-            f"| {ss['pass_at_3']}/{ss['denominator']} ({ss['pass_at_3_rate']*100:.0f}%) |"
-        )
+    if len(products) > 1 and any(t["group"] == "existing_edit" for t in tasks):
+        lines += [
+            "",
+            "On existing edits, Cadio opens native parametric `.cadio` files and SolidCraft receives "
+            "the corresponding STEP exports.",
+        ]
+        if any("stale_revision" in t["oracle"].get("expected_refusal_kinds", []) for t in tasks):
+            lines.append("The stale revision task checks Cadio's `if_revision`.")
 
-    lines.extend([
+    def row(*cells: str) -> None:
+        lines.append("| " + " | ".join(cells) + " |")
+
+    def table(title: str, *headers: str) -> None:
+        lines.extend(["", f"## {title}", ""])
+        row(*headers)
+        row(*(["---"] * len(headers)))
+
+    table("Overall Scorecard (Fixed Denominator)", "Metric", *names)
+    overall = [p["overall"] for p in products.values()]
+    rates = (
+        ("Pass@1", "{pass_at_1}/{denominator} ({pass_at_1_rate:.1%})"),
+        ("Pass@3", "{pass_at_3}/{denominator} ({pass_at_3_rate:.1%})"),
+    )
+    for label, fmt in rates:
+        row(label, *(fmt.format(**values) for values in overall))
+    for label, key, total in (
+        ("Reopen survival (nominal)", "reopen_survival", "nominal_total"),
+        ("Independent readback (nominal)", "independent_readback", "nominal_total"),
+        ("Correct refusals (negative controls)", "correct_refusals", "negative_total"),
+    ):
+        row(label, *(f"{v[key]}/{v[total]}" if v[total] else "—" for v in overall))
+    for label, fmt in (
+        ("False passes (negative controls, trial count)", "{false_passes}"),
+        ("Unverified negative trials", "{unverified_negatives}"),
+        ("Confirmed wrong deliveries (nominal trials)", "{wrong_deliveries}"),
+        ("Reader conflicts (trials)", "{reader_conflicts}"),
+        ("Missing evidence (trials)", "{missing_evidence}"),
+        ("Missing tasks", "{missing_tasks}"),
+        ("Timeouts (trial count)", "{timeouts}"),
+        ("Median / p95 elapsed (ms)", "{median_ms} / {p95_ms}"),
+        ("Total API spend (USD)", "${cost_usd:.4f}"),
+    ):
+        row(label, *(fmt.format(**values) for values in overall))
+    lines += [
         "",
-        "## Per-Task Matrix (Pass@1 / Pass@3)",
-        "",
-        "| Task | Group | Split | Neg | Cadio (a1/a2/a3) | SolidCraft (a1/a2/a3) |",
-        "| --- | --- | --- | --- | --- | --- |",
-    ])
+        "Trial counts include all attempts and can overlap. Reopen and STEP readback are measured "
+        "independently. A pass requires both in the same nominal attempt.",
+    ]
+
+    table("Breakdown by Group & Split", "Slice", *(f"{name} {label}" for name in names for label, _ in rates))
+    for field in ("group", "split"):
+        for key in dict.fromkeys(t[field] for t in tasks):
+            slices = [p[f"by_{field}"][key] for p in products.values()]
+            row(f"{field} `{key}`", *(fmt.format(**values) for values in slices for _, fmt in rates))
+
+    table("Per-Task Matrix", "Task", "Group", "Split", "Neg", *(f"{name} attempts" for name in names))
     by_key = {(r["product"], r["task_id"], r["attempt"]): r for r in records}
     for t in tasks:
-        def fmt(prod: str) -> str:
+        def attempts(prod: str) -> str:
             syms = []
             for a in range(1, summary["trials_per_task"] + 1):
                 r = by_key.get((prod, t["id"], a))
@@ -985,10 +977,9 @@ def render_markdown(summary: dict[str, Any], records: list[dict[str, Any]], task
                 else:
                     syms.append("✗")
             return " ".join(syms)
-        lines.append(
-            f"| `{t['id']}` | `{t['group']}` | `{t['split']}` | {'yes' if t['expect_refusal'] else 'no'} "
-            f"| {fmt('cadio')} | {fmt('solidcraft')} |"
-        )
+
+        row(f"`{t['id']}`", f"`{t['group']}`", f"`{t['split']}`", "yes" if t["expect_refusal"] else "no",
+            *(attempts(p) for p in products))
     return "\n".join(lines) + "\n"
 
 
@@ -998,14 +989,14 @@ def main() -> int:
     ap.add_argument("--repo-root", default=str(SCRIPT_DIR.parent.parent))
     ap.add_argument("--cadio-bin", default=os.environ.get("CADIO_BIN", "target/release/cadio"))
     ap.add_argument("--occt-bin", default="")
-    ap.add_argument("--products", default="cadio,solidcraft")
+    ap.add_argument("--products", action="append", help="List cadio and/or solidcraft once each (repeatable CSV)")
     ap.add_argument("--split", choices=["dev", "unseen", "all"], default="all")
-    ap.add_argument("--task-ids", default="", help="Optional comma-separated subset of task IDs")
+    ap.add_argument("--task-ids", action="append", help="Unique task IDs in the selected split (repeatable CSV)")
     ap.add_argument("--trials", type=int, default=3)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--timeout-sec", type=int, default=180)
     ap.add_argument("--thinking", default="low")
-    ap.add_argument("--model", default="")
+    ap.add_argument("--model", default="", help="Defaults to the first observed pi model, including on resume")
     ap.add_argument("--i-accept-live-api-spend", action="store_true")
     ap.add_argument("--max-budget-usd", type=float, required=True)
     ap.add_argument(
@@ -1022,9 +1013,13 @@ def main() -> int:
     if not args.i_accept_live_api_spend:
         print("Refusing to make live API calls without --i-accept-live-api-spend.", file=sys.stderr)
         return 2
-    if args.max_budget_usd <= 0:
-        print("--max-budget-usd must be positive.", file=sys.stderr)
-        return 2
+    for flag, amount in (("--max-budget-usd", args.max_budget_usd),
+                         ("--reserve-per-trial-usd", args.reserve_per_trial_usd)):
+        if not math.isfinite(amount) or amount <= 0:
+            ap.error(f"{flag} must be finite and positive")
+    # Charge and reserve in decimal so the final affordable attempt fits exactly.
+    budget = Decimal(str(args.max_budget_usd))
+    reserve_per_trial = max(Decimal("0.001"), Decimal(str(args.reserve_per_trial_usd)))
 
     repo_root = Path(args.repo_root).resolve()
     cadio_bin = str((repo_root / args.cadio_bin).resolve())
@@ -1035,10 +1030,23 @@ def main() -> int:
     tasks = manifest["tasks"]
     if args.split != "all":
         tasks = [t for t in tasks if t["split"] == args.split]
-    if args.task_ids:
-        want = set(x.strip() for x in args.task_ids.split(",") if x.strip())
-        tasks = [t for t in tasks if t["id"] in want]
-    products = [p.strip() for p in args.products.split(",") if p.strip()]
+
+    def selection(flag: str, groups: list[str] | None, choices: list[str]) -> list[str]:
+        if groups is None:
+            return choices
+        values = [value.strip() for group in groups for value in group.split(",")]
+        unique = set(values)
+        if invalid := unique - set(choices):
+            ap.error(f"Invalid values for {flag}: {sorted(invalid)!r}")
+        if len(unique) != len(values):
+            ap.error(f"Duplicate values for {flag}")
+        return values
+
+    wanted = selection(f"--task-ids for --split {args.split}", args.task_ids, [t["id"] for t in tasks])
+    tasks = [t for t in tasks if t["id"] in wanted]
+    products = selection("--products", args.products, list(PRODUCT_NAMES))
+    if args.trials < 1 or args.workers < 1:
+        ap.error("--trials and --workers must be positive")
 
     # A path can now point at a different build or design. Check before
     # accepting any saved score or spending the next trial's budget.
@@ -1068,16 +1076,58 @@ def main() -> int:
         "programs": programs,
         "fixtures": {rel: hashlib.sha256(data).hexdigest() for rel, data in fixtures.items()},
         "model": args.model, "thinking": args.thinking, "timeout": args.timeout_sec,
-        "trials": args.trials, "products": args.products, "split": args.split, "tasks": args.task_ids,
+        "trials": args.trials, "products": products, "split": args.split, "tasks": [t["id"] for t in tasks],
     }
 
-    # Load existing checkpoint records for resume
+    # Consume each scheduled key at most once, keeping the remaining work interleaved.
+    pending = {
+        (p, t["id"], attempt): (p, t, attempt)
+        for attempt in range(1, args.trials + 1) for t in tasks for p in products
+    }
+    stop_event = threading.Event()
+    model_seen = None
+
+    def check_model(record: dict[str, Any]) -> None:
+        nonlocal model_seen
+        model = record.get("model")
+        # A timeout or launch failure may have produced no assistant response.
+        if not record.get("conflicting_models"):
+            if model is None and not any(record.get(k) for k in (
+                "passed", "independent_readback", "reopen_survival", "correct_refusal"
+            )):
+                return
+            if isinstance(model, str) and model.strip() and model_seen in (None, model):
+                model_seen = model
+                return
+        stop_event.set()
+        ap.error("Comparison requires one observed pi model. Use a new checkpoint with a fixed --model.")
+
     ckpt_path = Path(args.checkpoint_jsonl)
-    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    json_out, md_out = Path(args.json_out), Path(args.md_out)
     evidence_root = ckpt_path.with_name(ckpt_path.name + ".files")
+    if len({p.resolve() for p in (ckpt_path, json_out, md_out)}) != 3:
+        ap.error("Use distinct files for the checkpoint and both reports")
+    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Withdraw this checkpoint's previous scores before checking or extending it.
+    # A failed resume must not leave a partial result at the current output paths.
+    checkpoint_id = hashlib.sha256(os.fsencode(ckpt_path.resolve())).hexdigest()
+    header = f"<!-- agent-bench checkpoint {checkpoint_id} -->"
+    if json_out.is_file():
+        try:
+            prior = json.loads(json_out.read_bytes())
+        except ValueError:
+            prior = None
+        if isinstance(prior, dict) and prior.get("comparison_checkpoint") == checkpoint_id:
+            json_out.unlink()
+    if md_out.is_file():
+        with md_out.open("rb") as source:
+            owned = source.read(len(header)) == header.encode()
+        if owned:
+            md_out.unlink()
+
     records: list[dict[str, Any]] = []
-    done_keys: set[tuple[str, str, int]] = set()
-    spent_usd = 0.0
+    spent_usd = Decimal(0)
 
     def require_evidence(record: dict[str, Any]) -> None:
         try:
@@ -1092,18 +1142,19 @@ def main() -> int:
             r = json.loads(line)
             if r.get("invalidated") or r.get("scoring") != scoring:
                 ap.error("Checkpoint uses different scoring rules. Choose a new --checkpoint-jsonl path.")
+            product, task_id, attempt = r.get("product"), r.get("task_id"), r.get("attempt")
+            key = (product, task_id, attempt)
+            if (not isinstance(product, str) or not isinstance(task_id, str) or type(attempt) is not int
+                    or key not in pending):
+                ap.error(f"Duplicate or unscheduled checkpoint trial: {key!r}")
+            del pending[key]
+            check_model(r)
             require_evidence(r)
             records.append(r)
-            done_keys.add((r["product"], r["task_id"], int(r["attempt"])))
-            spent_usd += float(r.get("cost_usd", 0.0))
+            spent_usd += Decimal(str(r["cost_usd"]))
 
-    # Schedule remaining jobs (interleave products/attempts for balanced progress)
-    jobs: list[tuple[str, dict[str, Any], int]] = []
-    for attempt in range(1, args.trials + 1):
-        for t in tasks:
-            for p in products:
-                if (p, t["id"], attempt) not in done_keys:
-                    jobs.append((p, t, attempt))
+    jobs = pending.values()
+    resumed = len(records)
 
     # Both products start from the exact bytes hashed above, even across a checkout.
     step_inputs = fixtures.copy()
@@ -1116,22 +1167,13 @@ def main() -> int:
                 ap.error(f"Cannot prepare the starting STEP for {rel}")
             step_inputs[rel] = baseline.read_bytes()
 
-    print(f"Scheduled {len(jobs)} jobs ({len(done_keys)} resumed, spent=${spent_usd:.4f}, cap=${args.max_budget_usd:.2f})", flush=True)
+    print(f"Scheduled {len(jobs)} jobs ({resumed} resumed, spent=${spent_usd:.4f}, cap=${args.max_budget_usd:.2f})", flush=True)
     lock = threading.Lock()
-    reserved_usd = 0.0
-    reserve_per_trial = max(0.001, float(args.reserve_per_trial_usd))
-    stop_event = threading.Event()
-    if spent_usd >= args.max_budget_usd:
+    reserved_usd = Decimal(0)
+    queue = iter(jobs)
+    if spent_usd >= budget:
         stop_event.set()
         print(f"Budget already exhausted on resume (${spent_usd:.4f} >= ${args.max_budget_usd:.2f}); skipping launch.", flush=True)
-
-    def try_admit_trial() -> float | None:
-        nonlocal reserved_usd
-        with lock:
-            if stop_event.is_set() or spent_usd + reserved_usd + reserve_per_trial > args.max_budget_usd:
-                return None
-            reserved_usd += reserve_per_trial
-            return reserve_per_trial
 
     def runtime_changed() -> bool:
         try:
@@ -1139,11 +1181,23 @@ def main() -> int:
         except OSError:
             return True
 
-    def worker(job: tuple[str, dict[str, Any], int]) -> dict[str, Any] | None:
+    def worker() -> None:
+        nonlocal reserved_usd
+        while True:
+            # Take a job only when it can start. Workers finishing a cheaper
+            # trial can use the released reservation to pick up the next one.
+            with lock:
+                if stop_event.is_set() or spent_usd + reserved_usd + reserve_per_trial > budget:
+                    return
+                job = next(queue, None)
+                if job is None:
+                    return
+                reserved_usd += reserve_per_trial
+                model_arg = args.model or model_seen
+            run_trial(job, model_arg)
+
+    def run_trial(job: tuple[str, dict[str, Any], int], model_arg: str | None) -> None:
         nonlocal spent_usd, reserved_usd
-        held = try_admit_trial()
-        if held is None:
-            return None
         prod, t, att = job
         if runtime_changed():
             stop_event.set()
@@ -1159,7 +1213,7 @@ def main() -> int:
                 occt_bin=occt_bin,
                 timeout_sec=args.timeout_sec,
                 thinking=args.thinking,
-                model_arg=args.model or None,
+                model_arg=model_arg,
                 evidence_root=evidence_root,
             )
         except Exception:
@@ -1171,27 +1225,28 @@ def main() -> int:
             stop_event.set()
             rec.update(passed=False, invalidated="Benchmark executable changed during trial")
         with lock:
-            reserved_usd = max(0.0, reserved_usd - held)
+            reserved_usd -= reserve_per_trial
             rec["scoring"] = scoring
             records.append(rec)
-            spent_usd += float(rec["cost_usd"])
+            spent_usd += Decimal(str(rec["cost_usd"]))
             with ckpt_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec) + "\n")
             if rec.get("invalidated"):
                 stop_event.set()
                 ap.error(rec["invalidated"] + ". Start a new comparison.")
+            # Keep the evidence and charge even if pi switched models.
+            check_model(rec)
             status = "PASS" if rec["passed"] else ("FP" if rec["false_pass"] else ("TO" if rec["timed_out"] else "FAIL"))
             print(
-                f"[{len(records)}/{len(done_keys)+len(jobs)}] {prod:10s} {t['id']:32s} a{att} -> {status:4s} "
+                f"[{len(records)}/{resumed+len(jobs)}] {prod:10s} {t['id']:32s} a{att} -> {status:4s} "
                 f"({rec['elapsed_ms']/1000:.1f}s, ${rec['cost_usd']:.4f}, total=${spent_usd:.4f})",
                 flush=True,
             )
-            if spent_usd >= args.max_budget_usd:
+            if spent_usd >= budget:
                 stop_event.set()
-        return rec
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futs = [pool.submit(worker, j) for j in jobs]
+        futs = [pool.submit(worker) for _ in range(min(args.workers, len(jobs)))]
         for f in concurrent.futures.as_completed(futs):
             f.result()
 
@@ -1199,26 +1254,25 @@ def main() -> int:
     for record in records:
         require_evidence(record)
 
-    model_seen = next((r["model"] for r in records if r.get("model")), args.model or "pi-default")
     summary = {
         "schema_version": SCORING_VERSION,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "manifest_sha256": digest,
+        "task_ids": scoring["tasks"],
         "task_count": len(tasks),
         "trials_per_task": args.trials,
-        "model": model_seen,
+        "model": model_seen or args.model or "pi-default",
         "thinking": args.thinking,
         "max_budget_usd": args.max_budget_usd,
-        "total_cost_usd": round(sum(float(r.get("cost_usd", 0.0)) for r in records), 4),
-        "products": {
-            p: summarize_product(p, tasks, records)
-            for p in ("cadio", "solidcraft")
-        },
+        "total_cost_usd": round(float(spent_usd), 4),
+        "products": {p: summarize_product(p, tasks, records) for p in products},
     }
-    Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.json_out).write_text(json.dumps({"summary": summary, "records": records}, indent=2) + "\n", encoding="utf-8")
+    report = {"comparison_checkpoint": checkpoint_id, "summary": summary, "records": records}
     md = render_markdown(summary, records, tasks)
-    Path(args.md_out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.md_out).write_text(md, encoding="utf-8")
+    json_out.parent.mkdir(parents=True, exist_ok=True)
+    md_out.parent.mkdir(parents=True, exist_ok=True)
+    json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    md_out.write_text(header + "\n" + md, encoding="utf-8")
     print(f"Done. Total spend=${summary['total_cost_usd']:.4f}. Wrote {args.md_out}", flush=True)
     return int(any(r["false_pass"] for r in records))
 
