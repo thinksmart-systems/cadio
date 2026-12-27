@@ -1090,6 +1090,7 @@ impl Renderer {
             material: std::cell::Cell::new(MaterialPreset::Clay),
             camera_eye: std::cell::Cell::new([0.0; 4]),
             ground_shadow_on: std::cell::Cell::new(false),
+            crevice_ao_override: std::cell::Cell::new(None),
             dark_theme: std::cell::Cell::new(true),
             studio_backdrop_enabled: std::cell::Cell::new(true),
             line_scale: std::cell::Cell::new(1.0),

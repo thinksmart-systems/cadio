@@ -346,6 +346,7 @@ pub struct Renderer {
     material: std::cell::Cell<MaterialPreset>,
     camera_eye: std::cell::Cell<[f32; 4]>,
     ground_shadow_on: std::cell::Cell<bool>,
+    crevice_ao_override: std::cell::Cell<Option<bool>>,
     dark_theme: std::cell::Cell<bool>,
     studio_backdrop_enabled: std::cell::Cell<bool>,
     /// Device pixels per logical pixel: a line is a logical width, so it scales with the screen.

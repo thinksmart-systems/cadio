@@ -25,17 +25,17 @@ pub(super) fn edge_colour(renderer: &super::Renderer) -> [f32; 4] {
     colour
 }
 
-/// Keep the common floor but give separated solids their own contact patches.
+/// Keep the common floor and only stamp per-part contact patches for solids
+/// actually resting near `lo[2]` so elevated sub-bodies (e.g. bosses sitting
+/// above a bracket plate) never project floating black dots onto the floor below.
 /// The reference motor and its plate intentionally share a footprint.
 /// Built from precomputed per-entity AABBs to avoid scanning all vertices.
-pub(super) fn shadows_from_bounds(
-    device: &wgpu::Device,
+pub(super) fn shadow_quads_from_bounds(
     part_bounds: &[([f32; 3], [f32; 3])],
     (lo, hi): (P, P),
     z_up: bool,
     reference: bool,
-) -> (wgpu::Buffer, u32) {
-    use wgpu::util::DeviceExt as _;
+) -> Vec<Vertex> {
     let mut quads = Vec::new();
     if z_up && reference {
         quads.extend(footprint(
@@ -45,14 +45,31 @@ pub(super) fn shadows_from_bounds(
             true,
         ));
     } else if z_up && part_bounds.len() > 1 {
-        quads.reserve(part_bounds.len() * 6);
+        let floor_tol = ((hi[2] - lo[2]).max(0.0) * 0.02).clamp(0.05, 1.0);
         for &(mut min, max) in part_bounds {
-            min[2] = lo[2];
-            quads.extend(shadow(min, max, true));
+            if min[2] <= lo[2] + floor_tol {
+                min[2] = lo[2];
+                quads.extend(shadow(min, max, true));
+            }
+        }
+        if quads.is_empty() {
+            quads.extend(shadow(lo, hi, true));
         }
     } else {
         quads.extend(shadow(lo, hi, z_up));
     }
+    quads
+}
+
+pub(super) fn shadows_from_bounds(
+    device: &wgpu::Device,
+    part_bounds: &[([f32; 3], [f32; 3])],
+    bounds: (P, P),
+    z_up: bool,
+    reference: bool,
+) -> (wgpu::Buffer, u32) {
+    use wgpu::util::DeviceExt as _;
+    let quads = shadow_quads_from_bounds(part_bounds, bounds, z_up, reference);
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("cadio contact shadows"),
         contents: bytemuck::cast_slice(&quads),
@@ -251,5 +268,53 @@ pub(super) fn motor(out: &mut Vec<Vertex>) {
                 tri(out, [a, c, d], tint);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shadow_quads_from_bounds;
+
+    #[test]
+    fn elevated_sub_bodies_do_not_stamp_floor_shadow_blobs() {
+        // Base L-bracket resting on z = 0..6 plus 4 elevated top bosses at z = 6..14.
+        let plate = ([-30.0, -30.0, 0.0], [30.0, 30.0, 6.0]);
+        let bosses = [
+            ([-18.0, -18.0, 6.0], [-12.0, -12.0, 14.0]),
+            ([12.0, -18.0, 6.0], [18.0, -12.0, 14.0]),
+            ([-18.0, 12.0, 6.0], [-12.0, 18.0, 14.0]),
+            ([12.0, 12.0, 6.0], [18.0, 18.0, 14.0]),
+        ];
+        let mut parts = vec![plate];
+        parts.extend_from_slice(&bosses);
+        let quads = shadow_quads_from_bounds(
+            &parts,
+            ([-30.0, -30.0, 0.0], [30.0, 30.0, 14.0]),
+            true,
+            false,
+        );
+        assert_eq!(
+            quads.len(),
+            6,
+            "only the floor-resting plate should stamp a contact shadow quad"
+        );
+    }
+
+    #[test]
+    fn separated_floor_resting_solids_each_get_a_contact_shadow() {
+        let left = ([-40.0, -10.0, 0.0], [-10.0, 10.0, 20.0]);
+        let right = ([10.0, -10.0, 0.1], [40.0, 10.0, 20.0]);
+        let elevated = ([15.0, -5.0, 20.0], [35.0, 5.0, 30.0]);
+        let quads = shadow_quads_from_bounds(
+            &[left, right, elevated],
+            ([-40.0, -10.0, 0.0], [40.0, 10.0, 30.0]),
+            true,
+            false,
+        );
+        assert_eq!(
+            quads.len(),
+            12,
+            "both floor-resting parts should stamp contact shadows while elevated cap does not"
+        );
     }
 }

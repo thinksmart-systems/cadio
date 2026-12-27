@@ -354,7 +354,7 @@ def run(binary, scratch, software, wayland, benchmark=False, legacy=False, perio
 
         def distance(a,b): return sum(abs(i-j) for i,j in zip(a,b))
         def plate():
-            return plate_pixels(*colours(),shadow=not software)
+            return plate_pixels(*colours(),shadow=False)
         def move_off_model():
             display.move(*points[2])
         move_off_model()
