@@ -335,6 +335,27 @@ mod tests {
                     (state, changed),
                 )
             });
+        harness.flush_tasks();
+        // Opening a tab only needs to update the document switcher.
+        assert!(
+            state
+                .borrow()
+                .handles
+                .contains_key("workspace:history_panel")
+        );
+        state.borrow_mut().call("ui.new_tab", json!({})).unwrap();
+        harness.with_agent(move |_| changed.update(|v| *v += 1));
+        assert!(
+            state
+                .borrow()
+                .handles
+                .contains_key("workspace:history_panel")
+        );
+        state
+            .borrow_mut()
+            .call("ui.close_tab", json!({"discard":true}))
+            .unwrap();
+        harness.with_agent(move |_| changed.update(|v| *v += 1));
         for name in ["workspace:history_panel", "focus:history:tab:agent"] {
             let result = harness.act(&[AgentStep::new(format!("cadio.{name}"), "press")]);
             assert!(result[0].ok, "{result:?}");

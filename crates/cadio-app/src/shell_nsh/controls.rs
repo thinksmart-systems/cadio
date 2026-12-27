@@ -921,14 +921,9 @@ pub(super) fn workbench_with_camera(
     let focus_parameters_open = watch(Workbench::focus_parameters_open);
     let focus_parts_open = watch(Workbench::focus_parts_open);
     let focus_history_open = watch(Workbench::focus_history_open);
-    let bar_state = watch_state(w, |s| {
-        (
-            s.window_width,
-            s.follow_system,
-            s.start,
-            s.tabs().tabs.len(),
-        )
-    });
+    // The document switcher tracks tabs itself. Keep other title-bar controls
+    // mounted when opening or closing a document.
+    let bar_state = watch_state(w, |s| (s.window_width, s.follow_system, s.start));
     let drawing_open = watch(|s| s.drawing().is_open());
     let sketch_paint_key = computed(move || {
         let tick = changed.get();
