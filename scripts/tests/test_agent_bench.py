@@ -631,7 +631,8 @@ class ProductReadbackTests(unittest.TestCase):
 
     def test_archive_failure_keeps_usage_and_missing_files_block_publication(self):
         task_id = "np_01_bored_plate"
-        usage = json.dumps({"type": "message_end", "message": {"role": "assistant", "usage": {"cost": {"total": 0.03}}}})
+        msg = {"role": "assistant", "model": "test-model", "usage": {"cost": {"total": 0.03}}}
+        usage = json.dumps({"type": "message_end", "message": msg})
         copy = compare.shutil.copyfile
         for fault in ("copy", "timeout", "late"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
