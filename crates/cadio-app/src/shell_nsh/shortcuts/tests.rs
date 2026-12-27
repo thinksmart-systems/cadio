@@ -16,7 +16,14 @@ fn KeyboardRoot() -> impl IntoElement {
     let changed = signal(0);
     let camera_rev = signal(0);
     let scene = crate::shell_nsh::viewport::viewport(w.clone(), changed, camera_rev);
-    crate::shell_nsh::controls::workbench_with_camera(w, changed, camera_rev, scene)
+    crate::shell_nsh::controls::workbench_with_camera(
+        w,
+        changed,
+        camera_rev,
+        signal(None),
+        signal([0.0_f32; 2]),
+        scene,
+    )
 }
 struct Keyboard {
     core: Core<ApproxTextEngine>,
