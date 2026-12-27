@@ -7,14 +7,15 @@ Supports two modes:
      closed-form volume, bounding-box extents, bore diameter/center/axis placements from
      `observe.facts`, `observe.lint`, save/reopen survival, independent STEP readback, and
      negative-control refusals.
-  2. `score-trials`: scores a JSON file of trial records (from `eval_live.py`, GUI runs,
-     mixed-channel runs, or external CAD baselines) against the same frozen 30-task denominator.
+  2. `score-trials`: recounts a scorecard from the same frozen manifest, retaining
+     the full 30-task denominator for each channel represented.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -27,6 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+SCORECARD_VERSION = "agent-bench-scorecard-v2"
 REQUIRED_GROUPS = ("new_part", "existing_edit", "step_local_edit")
 REQUIRED_CHANNELS = ("gui", "typed", "mixed")
 REQUIRED_SPLITS = ("dev", "unseen")
@@ -731,6 +733,8 @@ def run_offline_task(
     cmd_override: list[str] | None = None,
 ) -> dict[str, Any]:
     """Execute one task's deterministic offline reference actions and verify its oracle."""
+    if channel != "typed":
+        raise ValueError("Headless MCP replay only supports the typed channel")
     work_dir = Path(tempfile.mkdtemp(prefix=f"cadio-bench-{task['id']}-"))
     allow_paths = [str(repo_root), str(work_dir)]
     fixture_abs = str((repo_root / task["fixture_path"]).resolve()) if task.get("fixture_path") else None
@@ -848,15 +852,17 @@ def _percentile(values: list[float], pct: float) -> float | None:
     return round(ordered[lo] + frac * (ordered[hi] - ordered[lo]), 2)
 
 
-def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
-    """Compute scorecard metrics over a fixed scheduled denominator of `tasks`.
+def _aggregate_bucket(
+    tasks: list[dict[str, Any]], channels: list[dict[str, list[dict[str, Any]]]]
+) -> dict[str, Any]:
+    """Compute metrics over the scheduled task × channel pairs.
 
     Timeouts, refusals, and missing checks are ALWAYS retained in the denominator.
     Pass@1 strictly checks `attempt == 1`; Pass@3 strictly checks `attempt in (1, 2, 3)`.
     """
-    scheduled = len(tasks)
-    scheduled_nominal = sum(1 for t in tasks if not t["expect_refusal"])
-    scheduled_negative = sum(1 for t in tasks if t["expect_refusal"])
+    scheduled = len(tasks) * len(channels)
+    scheduled_nominal = sum(1 for t in tasks if not t["expect_refusal"]) * len(channels)
+    scheduled_negative = scheduled - scheduled_nominal
 
     pass_at_1 = 0
     pass_at_3 = 0
@@ -874,7 +880,7 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
     human_interventions = 0
     elapsed_values: list[float] = []
 
-    for task in tasks:
+    for trials_by_task, task in itertools.product(channels, tasks):
         tid = task["id"]
         is_neg = bool(task["expect_refusal"])
         oracle = task["oracle"]
@@ -885,7 +891,7 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
         if req_readback:
             readback_required += 1
 
-        trials = sorted(trials_by_task.get(tid, []), key=lambda r: int(r["attempt"]))
+        trials = trials_by_task.get(tid, [])
         if not trials:
             missing_checks += 1
             continue
@@ -902,18 +908,20 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
                 elapsed_values.append(float(tr["elapsed_ms"]))
 
         def trial_is_valid_pass(tr: dict[str, Any]) -> bool:
+            if tr.get("status") != "passed" or tr.get("passed") is not True:
+                return False
             if tr.get("timed_out") or tr.get("missing_check") or tr.get("false_pass"):
                 return False
             if is_neg:
-                return bool(tr.get("correct_refusal") and tr.get("passed"))
+                return tr.get("refused") is True and tr.get("correct_refusal") is True
             if req_reopen and tr.get("reopen_survived") is not True:
                 return False
             if req_readback and tr.get("independent_readback_ok") is not True:
                 return False
-            return bool(tr.get("passed"))
+            return True
 
-        attempt_1_trials = [tr for tr in trials if int(tr["attempt"]) == 1]
-        attempts_1_to_3 = [tr for tr in trials if 1 <= int(tr["attempt"]) <= 3]
+        attempt_1_trials = [tr for tr in trials if tr["attempt"] == 1]
+        attempts_1_to_3 = [tr for tr in trials if 1 <= tr["attempt"] <= 3]
 
         p1 = any(trial_is_valid_pass(tr) for tr in attempt_1_trials)
         p3 = any(trial_is_valid_pass(tr) for tr in attempts_1_to_3)
@@ -978,11 +986,18 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
 def score_trials(
     manifest: dict[str, Any],
     trial_records: list[dict[str, Any]],
-    mode: str = "offline_replay",
-    manifest_digest: str | None = None,
+    mode: str,
+    manifest_digest: str,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Score trial records against the frozen 30-task manifest, separated by channel."""
+    """Score fresh attempts against the manifest loaded by their driver."""
+    if mode not in ("offline_replay", "live_trial"):
+        raise ValueError(f"invalid trial mode: {mode!r}")
+    declared_channel = (metadata or {}).get("channel")
+    if declared_channel is not None and declared_channel not in REQUIRED_CHANNELS:
+        raise ValueError(f"invalid run channel: {declared_channel!r}")
+    if mode == "offline_replay" and declared_channel not in (None, "typed"):
+        raise ValueError("offline replay only supports the typed channel")
     tasks = manifest["tasks"]
     task_map = {t["id"]: t for t in tasks}
 
@@ -996,10 +1011,12 @@ def score_trials(
         tid = rec.get("task_id")
         if tid not in task_map:
             raise ValueError(f"unknown task_id in trial record: {tid!r}")
-        ch = rec.get("channel", "typed")
+        ch = rec.get("channel")
         if ch not in REQUIRED_CHANNELS:
             raise ValueError(f"invalid channel in trial record: {ch!r} (expected one of {REQUIRED_CHANNELS})")
-        attempt = rec.get("attempt", 1)
+        if (declared_channel and ch != declared_channel) or (mode == "offline_replay" and ch != "typed"):
+            raise ValueError(f"trial channel {ch!r} conflicts with run for {tid!r}")
+        attempt = rec.get("attempt")
         if type(attempt) is not int or attempt < 1:
             raise ValueError(f"invalid attempt in trial record for {tid!r}: {attempt!r} (must be int >= 1)")
         key = (tid, ch, attempt)
@@ -1007,27 +1024,35 @@ def score_trials(
             raise ValueError(f"duplicate trial record for (task_id={tid!r}, channel={ch!r}, attempt={attempt})")
         seen_keys.add(key)
 
-        normalized = dict(rec, channel=ch, attempt=attempt)
+        if rec.get("mode", mode) != mode or rec.get("manifest_sha256", manifest_digest) != manifest_digest:
+            raise ValueError(f"trial source conflicts with run for {tid!r}")
+        if rec.get("passed") is True:
+            checks = rec.get("checks")
+            if (not isinstance(checks, dict) or not _required_checks(task_map[tid]).issubset(checks)
+                    or not all(value is True for value in checks.values())):
+                raise ValueError(f"missing or unsuccessful checks for claimed pass on {tid!r}")
+        normalized = dict(rec, mode=mode, manifest_sha256=manifest_digest)
         by_channel_records[ch].setdefault(tid, []).append(normalized)
         all_records_by_task.setdefault(tid, []).append(normalized)
 
+    active = [rows for rows in by_channel_records.values() if rows] or [{}]
     by_channel = {
-        ch: _aggregate_bucket(tasks, by_channel_records[ch])
+        ch: _aggregate_bucket(tasks, [by_channel_records[ch]])
         for ch in REQUIRED_CHANNELS
     }
     by_group = {
-        g: _aggregate_bucket([t for t in tasks if t["group"] == g], all_records_by_task)
+        g: _aggregate_bucket([t for t in tasks if t["group"] == g], active)
         for g in REQUIRED_GROUPS
     }
     by_split = {
-        s: _aggregate_bucket([t for t in tasks if t["split"] == s], all_records_by_task)
+        s: _aggregate_bucket([t for t in tasks if t["split"] == s], active)
         for s in REQUIRED_SPLITS
     }
 
     per_task = []
     for task in tasks:
         tid = task["id"]
-        trials = sorted(all_records_by_task.get(tid, []), key=lambda r: int(r["attempt"]))
+        trials = sorted(all_records_by_task.get(tid, []), key=lambda r: (r["channel"], r["attempt"]))
         per_task.append(
             {
                 "id": tid,
@@ -1040,17 +1065,74 @@ def score_trials(
         )
 
     return {
-        "schema_version": "agent-bench-scorecard-v1",
+        "schema_version": SCORECARD_VERSION,
         "mode": mode,
         "manifest_schema_version": manifest.get("schema_version"),
         "manifest_sha256": manifest_digest,
         "metadata": metadata or {},
-        "overall": _aggregate_bucket(tasks, all_records_by_task),
+        "overall": _aggregate_bucket(tasks, active),
         "by_channel": by_channel,
         "by_group": by_group,
         "by_split": by_split,
         "tasks": per_task,
     }
+
+
+def _required_checks(task: dict[str, Any]) -> set[str]:
+    """A recorded success must include every check required by the frozen task."""
+    oracle = task["oracle"]
+    negative = task["expect_refusal"]
+    geometry = {"preserve_volume", "expected_bodies"} if negative else {"volume", "bodies"}
+    geometry.add("extents")
+    if oracle.get("require_lint_clean"):
+        geometry.add("lint_clean")
+    geometry.update(key for key in ("bores", "walls") if oracle.get("expected_" + key))
+    if layout := oracle.get("assembly"):
+        geometry.add("placements")
+        if layout["fits"]:
+            geometry.add("fits")
+
+    required = geometry.copy()
+    if negative:
+        required.update(("refused", "stock_preserved"))
+    if oracle.get("require_reopen_survival"):
+        required.add("reopen_survival")
+        required.update("reopened_" + key for key in geometry)
+    if oracle.get("require_step_readback"):
+        required.add("independent_readback")
+        required.update("step_" + key for key in geometry)
+    return required
+
+
+def recount_scorecard(manifest: dict[str, Any], digest: str, card: dict[str, Any]) -> dict[str, Any]:
+    """Recount recorded trials only. Ignore cached metrics and retain their original source."""
+    if not isinstance(card, dict) or card.get("schema_version") != SCORECARD_VERSION:
+        raise ValueError(f"expected scorecard format {SCORECARD_VERSION}")
+    if card.get("manifest_sha256") != digest or card.get("manifest_schema_version") != manifest["schema_version"]:
+        raise ValueError("scorecard and current manifest differ")
+    if not isinstance(card["metadata"], dict) or not isinstance(card["tasks"], list):
+        raise ValueError("invalid scorecard metadata or tasks")
+    remaining = {task["id"]: task for task in manifest["tasks"]}
+    records = []
+    for row in card["tasks"]:
+        tid = row["id"]
+        if tid not in remaining:
+            raise ValueError(f"unknown or repeated task: {tid!r}")
+        task = remaining.pop(tid)
+        if any(row[field] != task[field] for field in ("group", "split", "expect_refusal")):
+            raise ValueError(f"task metadata mismatch for {tid!r}")
+        if not isinstance(row["trials"], list) or row["trial_count"] != len(row["trials"]):
+            raise ValueError(f"inconsistent trial count for {tid!r}")
+        for trial in row["trials"]:
+            if trial["task_id"] != tid or trial["mode"] != card["mode"] or trial["manifest_sha256"] != digest:
+                raise ValueError(f"trial source mismatch for {tid!r}")
+            elapsed = trial.get("elapsed_ms")
+            if elapsed is not None and (not is_finite_number(elapsed) or elapsed < 0):
+                raise ValueError(f"invalid elapsed time for {tid!r}")
+            records.append(trial)
+    if remaining:
+        raise ValueError(f"missing scorecard tasks: {sorted(remaining)}")
+    return score_trials(manifest, records, card["mode"], digest, card["metadata"])
 
 
 def _fmt_pct(val: float | None) -> str:
@@ -1069,7 +1151,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         f"- **Mode**: `{report['mode']}`",
         f"- **Manifest**: `{report.get('manifest_schema_version')}` (`sha256: {report.get('manifest_sha256') or 'uncomputed'}`)",
-        f"- **Scheduled denominator**: `{ov['scheduled']}` tasks (`{ov['scheduled_nominal']}` nominal + `{ov['scheduled_negative']}` negative controls)",
+        f"- **Scheduled denominator**: `{ov['scheduled']}` task/channel pairs (`{ov['scheduled_nominal']}` nominal + `{ov['scheduled_negative']}` negative controls)",
         "",
         "## Summary by Channel (`gui`, `typed`, `mixed`)",
         "",
@@ -1112,20 +1194,20 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         "## Per-Task Outcomes",
         "",
-        "| Task ID | Group | Split | Type | Status | Reopen | Readback | Elapsed |",
-        "| --- | --- | --- | --- | --- | --- | --- | ---: |",
+        "| Task ID | Group | Split | Type | Channel | Attempt | Status | Reopen | Readback | Elapsed |",
+        "| --- | --- | --- | --- | --- | ---: | --- | --- | --- | ---: |",
     ])
     for t in report["tasks"]:
         kind = "negative" if t["expect_refusal"] else "nominal"
+        prefix = f"| `{t['id']}` | `{t['group']}` | `{t['split']}` | {kind} |"
         if not t["trials"]:
-            lines.append(f"| `{t['id']}` | `{t['group']}` | `{t['split']}` | {kind} | missing | n/a | n/a | n/a |")
-            continue
-        tr = t["trials"][0]
-        reopen = "n/a" if tr.get("reopen_survived") is None else ("pass" if tr["reopen_survived"] else "fail")
-        rb = "n/a" if tr.get("independent_readback_ok") is None else ("pass" if tr["independent_readback_ok"] else "fail")
-        lines.append(
-            f"| `{t['id']}` | `{t['group']}` | `{t['split']}` | {kind} | {tr.get('status')} | {reopen} | {rb} | {_fmt_ms(tr.get('elapsed_ms'))} |"
-        )
+            lines.append(f"{prefix} n/a | n/a | missing | n/a | n/a | n/a |")
+        for tr in t["trials"]:
+            reopen = "n/a" if tr.get("reopen_survived") is None else ("pass" if tr["reopen_survived"] else "fail")
+            rb = "n/a" if tr.get("independent_readback_ok") is None else ("pass" if tr["independent_readback_ok"] else "fail")
+            lines.append(
+                f"{prefix} {tr['channel']} | {tr['attempt']} | {tr.get('status')} | {reopen} | {rb} | {_fmt_ms(tr.get('elapsed_ms'))} |"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -1139,9 +1221,9 @@ def main(argv: list[str] | None = None) -> int:
         default="offline-replay",
     )
     parser.add_argument("--cadio-bin", default=os.environ.get("CADIO_BIN", "cadio"))
-    parser.add_argument("--channel", choices=REQUIRED_CHANNELS, default="typed")
+    parser.add_argument("--channel", choices=REQUIRED_CHANNELS, help="Headless offline replay supports typed only.")
     parser.add_argument("--timeout-sec", type=float, default=120.0)
-    parser.add_argument("--trials-json", type=Path, default=None, help="Input trial records JSON for score-trials mode.")
+    parser.add_argument("--trials-json", type=Path, default=None, help="Scorecard JSON from this manifest for score-trials mode.")
     parser.add_argument("--json-out", type=Path, default=None)
     parser.add_argument("--md-out", type=Path, default=None)
     parser.add_argument("--format", choices=("json", "markdown"), default="markdown")
@@ -1160,12 +1242,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.mode == "offline-replay":
+        if args.channel not in (None, "typed"):
+            parser.error("headless MCP replay only supports --channel typed")
         records = [
             run_offline_task(
                 task,
                 args.cadio_bin,
                 args.repo_root,
-                channel=args.channel,
                 attempt=1,
                 timeout_sec=args.timeout_sec,
             )
@@ -1176,21 +1259,18 @@ def main(argv: list[str] | None = None) -> int:
             records,
             mode="offline_replay",
             manifest_digest=digest,
-            metadata={"cadio_bin": args.cadio_bin, "channel": args.channel},
+            metadata={"cadio_bin": args.cadio_bin, "channel": "typed"},
         )
     else:
+        if args.channel is not None:
+            parser.error("score-trials uses the recorded channels, omit --channel")
         if not args.trials_json:
-            print("--trials-json is required in score-trials mode", file=sys.stderr)
-            return 2
-        payload = json.loads(args.trials_json.read_text(encoding="utf-8"))
-        records = payload["trials"] if isinstance(payload, dict) and "trials" in payload else payload
-        report = score_trials(
-            manifest,
-            records,
-            mode=payload.get("mode", "live_trial") if isinstance(payload, dict) else "live_trial",
-            manifest_digest=digest,
-            metadata=payload.get("metadata", {}) if isinstance(payload, dict) else {},
-        )
+            parser.error("--trials-json is required in score-trials mode")
+        try:
+            payload = json.loads(args.trials_json.read_text(encoding="utf-8"))
+            report = recount_scorecard(manifest, digest, payload)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+            parser.error(f"invalid scorecard: {exc}")
 
     json_text = json.dumps(report, indent=2, sort_keys=False) + "\n"
     md_text = render_markdown(report)
@@ -1209,7 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if report["overall"]["false_passes"] > 0:
         return 1
-    if args.mode == "offline-replay" and report["overall"]["pass_at_1_count"] != TOTAL_TASKS:
+    if report["mode"] == "offline_replay" and report["overall"]["pass_at_1_count"] != TOTAL_TASKS:
         return 1
     return 0
 
