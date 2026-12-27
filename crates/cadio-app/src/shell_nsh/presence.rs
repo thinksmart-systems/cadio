@@ -336,11 +336,17 @@ fn render_cursor(
 
 /// Mount the full-window click-through Agent Presence overlay with viewport-clamped
 /// `Agent · ...` callout badges and uniform Cadio Signal Vermilion contrast.
-pub(super) fn overlay(state: Shared, changed: Signal<u64>, presence: AgentPresenceStore) -> View {
+pub(super) fn overlay(
+    state: Shared,
+    changed: Signal<u64>,
+    presence: AgentPresenceStore,
+    focus_dock_width: Signal<Option<f32>>,
+) -> View {
     let overlay_size = signal([0.0_f32; 2]);
     let presence_right_state = state.clone();
     let presence_right = computed(move || {
         changed.get();
+        let custom_width = focus_dock_width.get();
         let wb = presence_right_state.borrow();
         let Some(drawer) = wb.active_focus_drawer() else {
             return 0.0;
@@ -350,7 +356,9 @@ pub(super) fn overlay(state: Shared, changed: Signal<u64>, presence: AgentPresen
         } else {
             DEFAULT_WINDOW_WIDTH_PX
         };
-        super::focus_dock::default_width(drawer, win_w)
+        custom_width
+            .map(|w| super::focus_dock::clamp_width(w, win_w))
+            .unwrap_or_else(|| super::focus_dock::default_width(drawer, win_w))
     });
     let fallback_state = state;
     view()
@@ -546,6 +554,19 @@ mod tests {
         assert!(
             narrow.right_offset + narrow.max_width + EDGE_MARGIN_PX <= 800.0 + 0.01,
             "stacked pill must stay inside left viewport margin: {narrow:?}"
+        );
+
+        // When a user widens the Code drawer to 640px on a 1440px window, canvas is 800px:
+        // pill clears the widened drawer (right_offset = 692) and lifts above the command bar.
+        let widened_code = place_untargeted_pill(1440.0, 640.0);
+        assert_eq!(widened_code.right_offset, UNTARGETED_RIGHT_INSET_PX + 640.0);
+        assert_eq!(
+            widened_code.bottom_offset,
+            UNTARGETED_STACKED_BOTTOM_INSET_PX
+        );
+        assert!(
+            1440.0 - widened_code.right_offset <= 1440.0 - 640.0 - UNTARGETED_RIGHT_INSET_PX + 0.01,
+            "pill right edge must stay left of the widened drawer + zoom stack: {widened_code:?}"
         );
     }
 }

@@ -735,13 +735,14 @@ pub fn workbench(
     changed: Signal<u64>,
     viewport: impl IntoElement,
 ) -> impl IntoElement {
-    workbench_with_camera(state, changed, signal(0_u64), viewport)
+    workbench_with_camera(state, changed, signal(0_u64), signal(None), viewport)
 }
 
 pub(super) fn workbench_with_camera(
     state: Shared,
     changed: Signal<u64>,
     camera_rev: Signal<u64>,
+    focus_dock_width: Signal<Option<f32>>,
     viewport: impl IntoElement,
 ) -> impl IntoElement {
     let state = stored(state);
@@ -913,7 +914,6 @@ pub(super) fn workbench_with_camera(
     let watch = move |f: fn(&Workbench) -> bool| watch_state(w, f);
     let dark = watch(|s| s.dark);
     let focus_drawer = watch_state(w, Workbench::active_focus_drawer);
-    let focus_dock_width = signal(None::<f32>);
     effect(move || {
         focus_drawer.get();
         focus_dock_width.set(None);
