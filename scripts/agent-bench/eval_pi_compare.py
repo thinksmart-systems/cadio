@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import math
 import os
@@ -34,7 +35,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v5.2"
+SCORING_VERSION = "agent-bench-live-compare-v6"
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -201,11 +202,11 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
     }
 
 
-def export_cadio_fixture_to_step(cadio_bin: str, fixture_abs: Path, out_step: Path) -> bool:
+def export_cadio_fixture_to_step(cadio_bin: str, fixture: bytes, out_step: Path) -> bool:
     """Export a `.cadio` fixture to `.step` so SolidCraft receives identical starting geometry."""
     work_dir = out_step.parent
     local_cadio = work_dir / "_baseline.cadio"
-    shutil.copy2(fixture_abs, local_cadio)
+    local_cadio.write_bytes(fixture)
     client = None
     try:
         client = scorer.McpClient(cadio_bin, allow_paths=[str(work_dir)])
@@ -579,44 +580,36 @@ def run_single_pi_trial(
     product: str,
     task: dict[str, Any],
     attempt: int,
-    repo_root: Path,
+    fixture: bytes | None,
     cadio_bin: str,
     occt_bin: Path | None,
     timeout_sec: int,
     thinking: str,
     model_arg: str | None,
-    baseline_step_cache: dict[str, bytes],
 ) -> dict[str, Any]:
     """Execute one isolated `pi` trial for `product` on `task`."""
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix=f"pi_{product}_{task['id']}_a{attempt}_") as td:
         work_dir = Path(td)
-        # Prepare workspace files
-        input_note = "Start from a fresh empty document."
-        fixture_rel = task.get("fixture_path")
         if product == "cadio":
-            helper_path = work_dir / "cadio_run.py"
-            helper_path.write_text(CADIO_BATCH_HELPER, encoding="utf-8")
-            if fixture_rel:
-                src = repo_root / fixture_rel
-                if fixture_rel.endswith(".cadio"):
-                    shutil.copy2(src, work_dir / "input.cadio")
-                    input_note = "The existing design is at `./input.cadio`. Open it with `doc.open`."
-                else:
-                    shutil.copy2(src, work_dir / "input.step")
-                    input_note = "The input STEP file is at `./input.step`. Import it with `doc.import_step` (or `doc.import_assembly` for assemblies)."
-        else:
-            if fixture_rel:
-                src = repo_root / fixture_rel
-                if fixture_rel.endswith(".cadio"):
-                    (work_dir / "input.step").write_bytes(baseline_step_cache[fixture_rel])
-                    input_note = (
-                        "The existing design geometry has been exported to `./input.step`. "
-                        "Load it with `--in ./input.step` in `solidcraft-cli run` (and inspect with `solidcraft-cli eval ./input.step`)."
-                    )
-                else:
-                    shutil.copy2(src, work_dir / "input.step")
-                    input_note = "The input STEP file is at `./input.step`. Load it with `--in ./input.step` in `solidcraft-cli run`."
+            (work_dir / "cadio_run.py").write_text(CADIO_BATCH_HELPER, encoding="utf-8")
+
+        input_note = "Start from a fresh empty document."
+        if fixture is not None:
+            native = product == "cadio" and task["fixture_path"].endswith(".cadio")
+            name = "input.cadio" if native else "input.step"
+            (work_dir / name).write_bytes(fixture)
+            if native:
+                input_note = "The existing design is at `./input.cadio`. Open it with `doc.open`."
+            elif product == "cadio":
+                input_note = "The input STEP file is at `./input.step`. Import it with `doc.import_step` (or `doc.import_assembly` for assemblies)."
+            elif task["fixture_path"].endswith(".cadio"):
+                input_note = (
+                    "The existing design geometry has been exported to `./input.step`. "
+                    "Load it with `--in ./input.step` in `solidcraft-cli run` (and inspect with `solidcraft-cli eval ./input.step`)."
+                )
+            else:
+                input_note = "The input STEP file is at `./input.step`. Load it with `--in ./input.step` in `solidcraft-cli run`."
 
         cheatsheet = CADIO_TOOL_CHEATSHEET if product == "cadio" else SOLIDCRAFT_TOOL_CHEATSHEET
         prompt = (
@@ -936,18 +929,11 @@ def main() -> int:
         return 2
 
     repo_root = Path(args.repo_root).resolve()
-    cadio_bin = str((repo_root / args.cadio_bin).resolve()) if not Path(args.cadio_bin).is_absolute() else args.cadio_bin
+    cadio_bin = str((repo_root / args.cadio_bin).resolve())
     occt_bin = Path(args.occt_bin).resolve() if args.occt_bin else None
-    manifest = scorer.load_manifest(Path(args.manifest))
+    manifest, digest = scorer.load_manifest(Path(args.manifest))
     if errors := scorer.validate_manifest(manifest, repo_root):
         ap.error("\n".join(errors))
-    scoring = {
-        "version": SCORING_VERSION,
-        "manifest": scorer.manifest_sha256(Path(args.manifest)),
-        "occt": str(occt_bin) if occt_bin else None,
-        "model": args.model, "thinking": args.thinking, "timeout": args.timeout_sec,
-        "trials": args.trials, "products": args.products, "split": args.split, "tasks": args.task_ids,
-    }
     tasks = manifest["tasks"]
     if args.split != "all":
         tasks = [t for t in tasks if t["split"] == args.split]
@@ -955,6 +941,37 @@ def main() -> int:
         want = set(x.strip() for x in args.task_ids.split(",") if x.strip())
         tasks = [t for t in tasks if t["id"] in want]
     products = [p.strip() for p in args.products.split(",") if p.strip()]
+
+    # A path can now point at a different build or design. Check before
+    # accepting any saved score or spending the next trial's budget.
+    commands = {"cadio": cadio_bin, "solidcraft": "solidcraft-cli", "pi": "pi"}
+    if occt_bin is not None:
+        commands["occt"] = str(occt_bin)
+
+    def program_snapshot() -> dict[str, dict[str, str]]:
+        snapshot = {}
+        for name, command in commands.items():
+            executable = shutil.which(command)
+            if not executable:
+                raise FileNotFoundError(f"Missing executable for {name}: {command}")
+            path = Path(executable).resolve()
+            snapshot[name] = {"path": str(path), "sha256": scorer.file_sha256(path)}
+        return snapshot
+
+    try:
+        programs = program_snapshot()
+        inputs = {t["fixture_path"] for t in tasks if t.get("fixture_path")}
+        fixtures = {rel: (repo_root / rel).read_bytes() for rel in sorted(inputs)}
+    except OSError as exc:
+        ap.error(f"Cannot read benchmark input: {exc}")
+    scoring = {
+        "version": SCORING_VERSION,
+        "manifest": digest,
+        "programs": programs,
+        "fixtures": {rel: hashlib.sha256(data).hexdigest() for rel, data in fixtures.items()},
+        "model": args.model, "thinking": args.thinking, "timeout": args.timeout_sec,
+        "trials": args.trials, "products": args.products, "split": args.split, "tasks": args.task_ids,
+    }
 
     # Load existing checkpoint records for resume
     ckpt_path = Path(args.checkpoint_jsonl)
@@ -967,7 +984,7 @@ def main() -> int:
             if not line.strip():
                 continue
             r = json.loads(line)
-            if r.get("scoring") != scoring:
+            if r.get("invalidated") or r.get("scoring") != scoring:
                 ap.error("Checkpoint uses different scoring rules. Choose a new --checkpoint-jsonl path.")
             records.append(r)
             done_keys.add((r["product"], r["task_id"], int(r["attempt"])))
@@ -981,16 +998,16 @@ def main() -> int:
                 if (p, t["id"], attempt) not in done_keys:
                     jobs.append((p, t, attempt))
 
-    # Derive each input from the current fixture, never from an earlier trial directory.
-    baseline_step_cache: dict[str, bytes] = {}
-    for product, task, _ in jobs:
-        rel = task.get("fixture_path")
-        if product == "solidcraft" and rel and rel.endswith(".cadio") and rel not in baseline_step_cache:
-            with tempfile.TemporaryDirectory() as tmp:
-                baseline = Path(tmp) / (Path(rel).stem + ".step")
-                if not export_cadio_fixture_to_step(cadio_bin, repo_root / rel, baseline):
-                    ap.error(f"Cannot prepare the starting STEP for {rel}")
-                baseline_step_cache[rel] = baseline.read_bytes()
+    # Both products start from the exact bytes hashed above, even across a checkout.
+    step_inputs = fixtures.copy()
+    native_inputs = {t["fixture_path"] for product, t, _ in jobs
+                     if product == "solidcraft" and (t.get("fixture_path") or "").endswith(".cadio")}
+    for rel in sorted(native_inputs):
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / (Path(rel).stem + ".step")
+            if not export_cadio_fixture_to_step(cadio_bin, fixtures[rel], baseline):
+                ap.error(f"Cannot prepare the starting STEP for {rel}")
+            step_inputs[rel] = baseline.read_bytes()
 
     print(f"Scheduled {len(jobs)} jobs ({len(done_keys)} resumed, spent=${spent_usd:.4f}, cap=${args.max_budget_usd:.2f})", flush=True)
     lock = threading.Lock()
@@ -1009,34 +1026,51 @@ def main() -> int:
             reserved_usd += reserve_per_trial
             return reserve_per_trial
 
+    def runtime_changed() -> bool:
+        try:
+            return program_snapshot() != programs
+        except OSError:
+            return True
+
     def worker(job: tuple[str, dict[str, Any], int]) -> dict[str, Any] | None:
         nonlocal spent_usd, reserved_usd
         held = try_admit_trial()
         if held is None:
             return None
         prod, t, att = job
+        if runtime_changed():
+            stop_event.set()
+            ap.error("Benchmark executable changed before launch. Start a new comparison.")
         try:
+            inputs = fixtures if prod == "cadio" else step_inputs
             rec = run_single_pi_trial(
                 product=prod,
                 task=t,
                 attempt=att,
-                repo_root=repo_root,
+                fixture=inputs[t["fixture_path"]] if t.get("fixture_path") else None,
                 cadio_bin=cadio_bin,
                 occt_bin=occt_bin,
                 timeout_sec=args.timeout_sec,
                 thinking=args.thinking,
                 model_arg=args.model or None,
-                baseline_step_cache=baseline_step_cache,
             )
-        finally:
-            with lock:
-                reserved_usd = max(0.0, reserved_usd - held)
+        except Exception:
+            stop_event.set()
+            raise
+        # Keep consumed budget in the checkpoint even when a rebuild during
+        # the trial makes the verdict unusable. Never resume that comparison.
+        if runtime_changed():
+            stop_event.set()
+            rec.update(passed=False, invalidated="Benchmark executable changed during trial")
         with lock:
+            reserved_usd = max(0.0, reserved_usd - held)
             rec["scoring"] = scoring
             records.append(rec)
             spent_usd += float(rec["cost_usd"])
             with ckpt_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec) + "\n")
+            if rec.get("invalidated"):
+                ap.error(rec["invalidated"] + ". Start a new comparison.")
             status = "PASS" if rec["passed"] else ("FP" if rec["false_pass"] else ("TO" if rec["timed_out"] else "FAIL"))
             print(
                 f"[{len(records)}/{len(done_keys)+len(jobs)}] {prod:10s} {t['id']:32s} a{att} -> {status:4s} "

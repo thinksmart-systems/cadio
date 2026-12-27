@@ -52,15 +52,20 @@ def _valid_wall(wall: Any) -> bool:
     return isinstance(wall, dict) and _finite_xyz(wall.get("centroid")) and _unit_xyz(wall.get("normal"))
 
 
-def manifest_sha256(manifest_path: Path) -> str:
-    return hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
-def load_manifest(manifest_path: Path = DEFAULT_MANIFEST) -> dict[str, Any]:
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+def load_manifest(manifest_path: Path = DEFAULT_MANIFEST) -> tuple[dict[str, Any], str]:
+    source = manifest_path.read_bytes()
+    data = json.loads(source)
     if not isinstance(data, dict):
         raise ValueError("manifest root must be a JSON object")
-    return data
+    return data, hashlib.sha256(source).hexdigest()
 
 
 def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_ROOT) -> list[str]:
@@ -1069,7 +1074,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=("json", "markdown"), default="markdown")
     args = parser.parse_args(argv)
 
-    manifest = load_manifest(args.manifest)
+    manifest, digest = load_manifest(args.manifest)
     errors = validate_manifest(manifest, args.repo_root)
     if errors:
         print("Manifest validation failed:", file=sys.stderr)
@@ -1078,10 +1083,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.mode == "validate-manifest":
-        print(f"Manifest valid: {len(manifest['tasks'])} tasks, sha256={manifest_sha256(args.manifest)}")
+        print(f"Manifest valid: {len(manifest['tasks'])} tasks, sha256={digest}")
         return 0
 
-    digest = manifest_sha256(args.manifest)
     if args.mode == "offline-replay":
         records = [
             run_offline_task(
