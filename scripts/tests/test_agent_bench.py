@@ -1368,6 +1368,94 @@ class ComparisonIdentityTests(unittest.TestCase):
         self.assertEqual([r["conflicting_models"] for r in rows], [["A", "B"], ["A", "B"]])
         self.assertEqual(sum(r["cost_usd"] for r in rows), 0.20)
 
+    def test_final_usage_replaces_streamed_totals_and_run_summaries_do_not_rebill(self):
+        first = dict(role="assistant", provider="demo", model="A",
+                     usage=dict(input=10, output=2, cost={"total": 0.03}))
+        last = dict(first, responseId="r3", usage=dict(input=5, output=1, cost={"total": 0.01}),
+                    content=[dict(type="text", text="done")])
+        events = [
+            dict(type="message_update", usage=dict(input=9, output=1, cost={"total": 0.02})),
+            dict(type="message_end", message=first),
+            dict(type="tool_execution_start"),
+            dict(type="message_end", message=first),
+            dict(type="message_end", message=last),
+            dict(type="agent_end", messages=[first, first, last], willRetry=True),
+            dict(type="agent_start"),
+            dict(type="agent_end", messages=[first]),
+        ]
+        stats = compare.parse_pi_json_output("\n".join(map(json.dumps, events)))
+        self.assertAlmostEqual(stats["cost_usd"], 0.10)
+        self.assertEqual((stats["input_tokens"], stats["output_tokens"]), (35, 7))
+        self.assertEqual((stats["models"], stats["tool_calls"], stats["final_text"]), (["demo/A"], 1, "done"))
+
+    def test_repeated_response_id_cannot_leave_a_second_charge_in_the_stream(self):
+        msg = dict(role="assistant", responseId="same", usage=dict(input=4, output=2))
+        events = [dict(type="message_update", usage=msg["usage"]), dict(type="message_end", message=msg)]
+        stats = compare.parse_pi_json_output("\n".join(map(json.dumps, events * 2)))
+        self.assertEqual((stats["input_tokens"], stats["output_tokens"], stats["cost_usd"]), (4, 2, 0))
+
+    def test_jsonl_keeps_unicode_separators_inside_assistant_text(self):
+        text = "one\u2028two\u2029three"
+        msg = dict(role="assistant", model="A", content=[dict(type="text", text=text)],
+                   usage=dict(input=5, output=1, cost={"total": 0.01}))
+        events = [dict(type="message_end", message=msg), dict(type="agent_end", messages=[msg])]
+        stream = "\r\n".join(json.dumps(event, ensure_ascii=False) for event in events)
+        stats = compare.parse_pi_json_output(stream)
+        self.assertEqual((stats["final_text"], stats["cost_usd"], stats["models"]), (text, 0.01, ["A"]))
+
+    def test_compaction_counts_towards_the_budget_on_resume(self):
+        msg = dict(role="assistant", model="A", usage=dict(input=5, output=1, cost={"total": 0.01}))
+        events = [
+            dict(type="message_end", message=msg),
+            dict(type="agent_end", messages=[msg]),
+            dict(type="compaction_end", result=dict(usage=dict(input=10, output=6, cost={"total": 0.08}))),
+            dict(type="compaction_end", aborted=True),
+        ]
+        self.pi.side_effect = [subprocess.CompletedProcess(["pi"], 0, stdout="\n".join(map(json.dumps, events))),
+                               self.reply("A")]
+        self.assertEqual(self.compare(budget="0.05"), 0)
+        row = json.loads(self.checkpoint.read_text())
+        self.assertEqual((row["cost_usd"], row["input_tokens"], row["output_tokens"]), (0.09, 15, 7))
+        self.assertEqual(self.compare(budget="0.10"), 0)
+        self.assertEqual(self.pi.call_count, 1)
+
+    def test_timeout_charges_last_streamed_usage_before_scheduling_and_on_resume(self):
+        events = [
+            dict(type="message_end", message=dict(role="assistant", model="A",
+                                                  usage=dict(input=5, output=1, cost={"total": 0.01}))),
+            dict(type="message_update", usage=dict(input=10, output=2, cost={"total": 0.03})),
+            dict(type="message_update", usage=dict(input=10, output=6, cost={"total": 0.08})),
+        ]
+        stream = "\n".join(map(json.dumps, events)) + '\n{"type":"message_up'
+        self.pi.side_effect = [subprocess.TimeoutExpired("pi", 1, output=stream.encode()), self.reply("A")]
+        self.assertEqual(self.compare(budget="0.10"), 0)
+        self.assertEqual(self.pi.call_count, 1)
+        row = json.loads(self.checkpoint.read_text())
+        self.assertTrue(row["timed_out"])
+        self.assertEqual((row["cost_usd"], row["input_tokens"], row["output_tokens"]), (0.09, 15, 7))
+        self.assertEqual(self.compare(budget="0.10"), 0)
+        self.assertEqual(self.pi.call_count, 1)
+        self.assertEqual(self.compare(budget="0.15"), 0)
+        self.assertEqual(self.pi.call_count, 2)
+        self.assertEqual(json.loads(self.report.read_text())["summary"]["total_cost_usd"], 0.14)
+
+    def test_timeout_before_message_end_still_locks_the_observed_provider_and_model(self):
+        start = dict(role="assistant", provider="demo", model="A", stopReason="pending")
+        events = [dict(type="message_start", message=start),
+                  dict(type="message_update", usage={"cost": {"total": 0.03}})]
+        stream = "\n".join(map(json.dumps, events)).encode()
+        self.pi.side_effect = [subprocess.TimeoutExpired("pi", 1, output=stream),
+                               self.reply("B", provider="demo")]
+        self.assertEqual(self.compare(budget="0.06"), 0)
+        row = json.loads(self.checkpoint.read_text())
+        self.assertEqual((row["model"], row["cost_usd"]), ("demo/A", 0.03))
+        with self.assertRaisesRegex(SystemExit, "2"):
+            self.compare()
+        cmd = self.pi.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--model") + 1], "demo/A")
+        self.assertFalse(self.report.exists())
+        self.assertFalse(self.report.with_suffix(".md").exists())
+
     def test_timeout_without_a_response_does_not_hide_a_missing_model_on_a_credited_trial(self):
         self.pi.side_effect = [subprocess.TimeoutExpired("pi", 1), self.reply("A")]
         self.assertEqual(self.compare(), 0)
