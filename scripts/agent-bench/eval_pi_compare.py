@@ -979,6 +979,13 @@ def render_markdown(summary: dict[str, Any], records: list[dict[str, Any]], task
         if any("stale_revision" in t["oracle"].get("expected_refusal_kinds", []) for t in tasks):
             lines.append("The stale revision task checks Cadio's `if_revision`.")
 
+    if "solidcraft" in products and any(t["expect_refusal"] for t in tasks):
+        lines += [
+            "",
+            "SolidCraft has no verified command record here. Geometry checks still count, "
+            "but its refusals remain unverified.",
+        ]
+
     def row(*cells: str) -> None:
         lines.append("| " + " | ".join(cells) + " |")
 

@@ -1220,6 +1220,13 @@ class ComparisonIdentityTests(unittest.TestCase):
         self.assertNotIn("0/0", md)
         self.assertNotIn("30 Frozen Tasks", md)
 
+    def test_report_identifies_the_solidcraft_refusal_evidence_limit(self):
+        self.assertEqual(self.compare("--products", "solidcraft", task_ids="np_07_neg_overbore_plate"), 0)
+        self.assertIn("refusals remain unverified", self.report.with_suffix(".md").read_text())
+        result = json.loads(self.report.read_text())["records"][0]
+        self.assertTrue(result["details"]["unverified"])
+        self.assertFalse(result["correct_refusal"])
+
     def test_resume_only_accepts_each_scheduled_attempt_once(self):
         self.assertEqual(self.compare("--products", "cadio"), 0)
         original = self.checkpoint.read_text()
