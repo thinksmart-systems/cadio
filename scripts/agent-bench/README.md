@@ -174,8 +174,10 @@ native reopen and STEP import. The scorecard records body bounds and, where
 required, bore and wall measurements, body IDs and pairwise gaps. Negative
 controls retain the request, refusal and stock snapshots. A failed edit can
 still earn a reopen or STEP result if that stage has its own complete evidence.
-Timeouts earn neither. Recounting checks recorded measurements and does not
-reopen the artifacts.
+Timeouts earn neither. An interrupted run retains completed requests. If a
+forbidden operation already succeeded or the stock changed, that violation
+still counts after a timeout or truncated reply. Missing observations alone
+cannot establish a violation. Recounting uses only the recorded measurements.
 
 GUI and mixed drivers can call `score_trials` with `mode="live_trial"` and
 the digest from `load_manifest`. Record the task ID, channel and attempt number

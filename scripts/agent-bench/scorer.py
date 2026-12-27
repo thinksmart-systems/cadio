@@ -682,6 +682,45 @@ def _confirmed_false_pass(checks: dict[str, bool | None]) -> bool:
     return any(v is False for k, v in checks.items() if k not in ("lint_clean", "fits"))
 
 
+def _trial_observations(task: dict, events: list[dict], original: dict | None, final: dict | None) -> dict:
+    observed = {"refusals": [
+        dict(tool=e["tool"], args=e["args"], kind=e["error"].get("kind"))
+        for e in events if not e["ok"]
+    ]}
+    if task["expect_refusal"]:
+        requests = [e for e in events if matches_request(task, e["tool"], e["args"])]
+        observed.update(initial_stock=original, requests=requests, final_stock=final)
+    return observed
+
+
+def interrupted_trial(task: dict, channel: str, attempt: int, start: float, status: str,
+                      events: list[dict], original: dict | None, error: str | None = None) -> dict:
+    """Do not query an interrupted session. Keep what completed before the interruption."""
+    observed = _trial_observations(task, events, original, None)
+    checks = _refusal_checks(task, observed) if task["expect_refusal"] else {}
+    trial = {
+        "task_id": task["id"],
+        "channel": channel,
+        "attempt": attempt,
+        "status": status,
+        "passed": False,
+        "timed_out": status == "timeout",
+        "refused": checks.get("refused") is True,
+        "correct_refusal": False,
+        "false_pass": _confirmed_false_pass(checks),
+        "missing_check": True,
+        "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+        "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+        "human_interventions": 0,
+        "elapsed_ms": round((time.perf_counter() - start) * 1000.0, 2),
+        "checks": checks,
+        "observed": observed,
+    }
+    if error is not None:
+        trial["error"] = error
+    return trial
+
+
 def verify_live_session(
     client: McpClient,
     task: dict[str, Any],
@@ -694,15 +733,10 @@ def verify_live_session(
     """Verify the current MCP session state against a task's declared oracle."""
     oracle = task["oracle"]
     checks, observed = _geometry_checks(client, oracle)
-    observed["refusals"] = [
-        dict(tool=e["tool"], args=e["args"], kind=e["error"].get("kind"))
-        for e in events if not e["ok"]
-    ]
+    final = stock_state(client) if task["expect_refusal"] else None
+    observed.update(_trial_observations(task, events, original, final))
 
     if task["expect_refusal"]:
-        requests = [e for e in events if matches_request(task, e["tool"], e["args"])]
-        final = stock_state(client)
-        observed.update(initial_stock=original, requests=requests, final_stock=final)
         checks.update(_refusal_checks(task, observed))
         false_pass = _confirmed_false_pass(checks)
         has_missing = any(v is None for v in checks.values())
@@ -807,6 +841,8 @@ def run_offline_task(
 
     start = time.perf_counter()
     client: McpClient | None = None
+    original = None
+    events: list[dict[str, Any]] = []
     try:
         client = McpClient(cadio_bin, allow_paths, timeout_sec=timeout_sec, cmd_override=cmd_override)
         for action in task.get("setup_actions") or []:
@@ -834,7 +870,6 @@ def run_offline_task(
                 }
 
         original = stock_state(client) if task["expect_refusal"] else None
-        events: list[dict[str, Any]] = []
         for action in task.get("reference_actions") or []:
             args = _substitute_args(action.get("args") or {}, fixture_abs)
             trial_call(client, task, action["tool"], args, events)
@@ -859,44 +894,9 @@ def run_offline_task(
             **verdict,
         }
     except subprocess.TimeoutExpired:
-        elapsed_ms = (time.perf_counter() - start) * 1000.0
-        return {
-            "task_id": task["id"],
-            "channel": channel,
-            "attempt": attempt,
-            "status": "timeout",
-            "passed": False,
-            "timed_out": True,
-            "refused": False,
-            "correct_refusal": False,
-            "false_pass": False,
-            "missing_check": True,
-            "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
-            "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
-            "human_interventions": 0,
-            "elapsed_ms": round(elapsed_ms, 2),
-            "checks": {},
-        }
+        return interrupted_trial(task, channel, attempt, start, "timeout", events, original)
     except (RuntimeError, BrokenPipeError, OSError) as exc:
-        elapsed_ms = (time.perf_counter() - start) * 1000.0
-        return {
-            "task_id": task["id"],
-            "channel": channel,
-            "attempt": attempt,
-            "status": "subprocess_error",
-            "passed": False,
-            "timed_out": False,
-            "refused": False,
-            "correct_refusal": False,
-            "false_pass": False,
-            "missing_check": True,
-            "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
-            "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
-            "human_interventions": 0,
-            "elapsed_ms": round(elapsed_ms, 2),
-            "error": str(exc),
-            "checks": {},
-        }
+        return interrupted_trial(task, channel, attempt, start, "subprocess_error", events, original, str(exc))
     finally:
         if client is not None:
             client.close()

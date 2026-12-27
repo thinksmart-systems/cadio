@@ -1967,6 +1967,49 @@ class AgentBenchScorerTests(unittest.TestCase):
         self.assertEqual(run([refusal], missing=True), (False, False, True))
         self.assertEqual(run([]), (False, False, True))
 
+    def test_interruption_preserves_completed_calls_but_cannot_award_credit(self):
+        task = next(t for t in self.manifest["tasks"] if t["id"].startswith("se_10"))
+        action = task["reference_actions"][0]
+        fn = dict(name=action["tool"].replace(".", "__"), arguments=json.dumps(action["args"]))
+        reply = {"choices": [{"message": {"tool_calls": [{"id": "1", "function": fn}]}}]}
+        timeout = subprocess.TimeoutExpired("cadio", 1)
+        truncated = copy.deepcopy(reply)
+        truncated["choices"][0]["finish_reason"] = "length"
+        malformed = copy.deepcopy(reply)
+        malformed["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = "{"
+        stock = {"sha256": "initial", "revision": 1}
+
+        for stop, status in [(timeout, "timeout"), (truncated, "truncated_completion"),
+                             (malformed, "truncated_completion"), (BrokenPipeError(), "subprocess_error")]:
+            for accepted in [False, True]:
+                with (
+                    self.subTest(status=status, accepted=accepted),
+                    mock.patch.object(scorer, "McpClient") as client,
+                    mock.patch.object(scorer, "stock_state", return_value=stock),
+                    mock.patch.object(eval_live, "call_openai_chat", side_effect=[reply, stop]),
+                ):
+                    client.return_value.call_raw.return_value = {"result": {"tools": []}}
+                    client.return_value.call_tool.side_effect = lambda name, args: (
+                        not accepted and name == action["tool"], {"kind": "unsupported"}, {})
+                    trial, _ = eval_live.run_live_trial("", REPO_ROOT, "", "", task, "typed", 1, 2, 0, 0, 1)
+                    self.assertEqual(trial["status"], status)
+                    self.assertFalse(trial["passed"])
+                    self.assertTrue(trial["missing_check"])
+                    self.assertEqual(trial["false_pass"], accepted)
+                    self.assertEqual([e["ok"] for e in trial["observed"]["requests"]], [accepted])
+                    self.assertIsNone(trial["observed"]["final_stock"])
+
+        with (
+            mock.patch.object(scorer, "McpClient") as client,
+            mock.patch.object(scorer, "stock_state", return_value=stock),
+            mock.patch.object(scorer, "_geometry_checks", side_effect=timeout),
+        ):
+            client.return_value.call_tool.return_value = False, {}, {}
+            trial = scorer.run_offline_task(task, "", REPO_ROOT)
+            self.assertTrue(trial["timed_out"])
+            self.assertTrue(trial["false_pass"])
+            self.assertFalse(trial["passed"])
+
     def test_negative_control_rejects_unrelated_tool_refusal(self) -> None:
         class FakeClient:
             timeout_sec = 10.0

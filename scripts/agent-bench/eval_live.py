@@ -149,6 +149,16 @@ def run_live_trial(
     spent_usd = 0.0
     total_tokens = 0
     turns = 0
+    events: list[dict[str, Any]] = []
+    original = None
+    budget_stopped = False
+
+    def interrupted(status: str, error: str | None = None) -> tuple[dict, float]:
+        trial = scorer.interrupted_trial(task, channel, attempt, start, status, events, original, error)
+        trial.update(turns=turns, tokens=total_tokens, estimated_cost_usd=round(spent_usd, 4),
+                     budget_stopped=budget_stopped)
+        return trial, spent_usd
+
     try:
         client = scorer.McpClient(cadio_bin, allow_paths)
         # Execute task setup actions before handing off to the live model.
@@ -214,10 +224,6 @@ def run_live_trial(
         ]
 
         original = scorer.stock_state(client) if task["expect_refusal"] else None
-        events: list[dict[str, Any]] = []
-        total_tokens = 0
-        turns = 0
-        budget_stopped = False
         for _ in range(max_turns):
             remaining_usd = remaining_budget_usd - spent_usd
             max_comp_tokens = max_completion_tokens_for_budget(
@@ -241,31 +247,7 @@ def run_live_trial(
             tool_calls = msg.get("tool_calls") or []
             if choice.get("finish_reason") == "length" and tool_calls:
                 budget_stopped = True
-                elapsed_ms = (time.perf_counter() - start) * 1000.0
-                return (
-                    {
-                        "task_id": task["id"],
-                        "channel": channel,
-                        "attempt": attempt,
-                        "status": "truncated_completion",
-                        "passed": False,
-                        "timed_out": False,
-                        "refused": False,
-                        "correct_refusal": False,
-                        "false_pass": False,
-                        "missing_check": True,
-                        "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
-                        "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
-                        "human_interventions": 0,
-                        "turns": turns,
-                        "tokens": total_tokens,
-                        "estimated_cost_usd": round(spent_usd, 4),
-                        "budget_stopped": True,
-                        "elapsed_ms": round(elapsed_ms, 2),
-                        "checks": {},
-                    },
-                    spent_usd,
-                )
+                return interrupted("truncated_completion")
             if not tool_calls:
                 break
             for tc in tool_calls:
@@ -273,32 +255,8 @@ def run_live_trial(
                 try:
                     args = json.loads(tc["function"].get("arguments") or "{}")
                 except json.JSONDecodeError as exc:
-                    elapsed_ms = (time.perf_counter() - start) * 1000.0
-                    return (
-                        {
-                            "task_id": task["id"],
-                            "channel": channel,
-                            "attempt": attempt,
-                            "status": "truncated_completion",
-                            "passed": False,
-                            "timed_out": False,
-                            "refused": False,
-                            "correct_refusal": False,
-                            "false_pass": False,
-                            "missing_check": True,
-                            "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
-                            "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
-                            "human_interventions": 0,
-                            "turns": turns,
-                            "tokens": total_tokens,
-                            "estimated_cost_usd": round(spent_usd, 4),
-                            "budget_stopped": True,
-                            "elapsed_ms": round(elapsed_ms, 2),
-                            "error": f"malformed tool arguments: {exc}",
-                            "checks": {},
-                        },
-                        spent_usd,
-                    )
+                    budget_stopped = True
+                    return interrupted("truncated_completion", f"malformed tool arguments: {exc}")
                 is_err, sc = scorer.trial_call(client, task, tool_name, args, events)
                 messages.append(
                     {
@@ -338,56 +296,9 @@ def run_live_trial(
             spent_usd,
         )
     except subprocess.TimeoutExpired:
-        elapsed_ms = (time.perf_counter() - start) * 1000.0
-        return (
-            {
-                "task_id": task["id"],
-                "channel": channel,
-                "attempt": attempt,
-                "status": "timeout",
-                "passed": False,
-                "timed_out": True,
-                "refused": False,
-                "correct_refusal": False,
-                "false_pass": False,
-                "missing_check": True,
-                "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
-                "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
-                "human_interventions": 0,
-                "turns": turns,
-                "tokens": total_tokens,
-                "estimated_cost_usd": round(spent_usd, 4),
-                "elapsed_ms": round(elapsed_ms, 2),
-                "checks": {},
-            },
-            spent_usd,
-        )
+        return interrupted("timeout")
     except (RuntimeError, BrokenPipeError, OSError) as exc:
-        elapsed_ms = (time.perf_counter() - start) * 1000.0
-        return (
-            {
-                "task_id": task["id"],
-                "channel": channel,
-                "attempt": attempt,
-                "status": "subprocess_error",
-                "passed": False,
-                "timed_out": False,
-                "refused": False,
-                "correct_refusal": False,
-                "false_pass": False,
-                "missing_check": True,
-                "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
-                "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
-                "human_interventions": 0,
-                "turns": turns,
-                "tokens": total_tokens,
-                "estimated_cost_usd": round(spent_usd, 4),
-                "elapsed_ms": round(elapsed_ms, 2),
-                "error": str(exc),
-                "checks": {},
-            },
-            spent_usd,
-        )
+        return interrupted("subprocess_error", str(exc))
     finally:
         if client is not None:
             client.close()

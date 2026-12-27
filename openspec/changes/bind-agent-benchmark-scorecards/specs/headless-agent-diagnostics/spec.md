@@ -50,3 +50,9 @@ Recording and recounting SHALL apply the same frozen task limits to each credite
 - **WHEN** a requested operation succeeds or a change to protected stock is measured
 - **THEN** the task counts as a false pass even if the attempt times out or lacks its summary flag
 - **AND** an earlier correct refusal cannot cancel the false pass
+
+#### Scenario: The recorder stops after a completed operation
+
+- **WHEN** an offline or live run stops before verification
+- **THEN** retain completed requests and measured stock states
+- **AND** keep the interruption status without granting a pass or querying a broken session
