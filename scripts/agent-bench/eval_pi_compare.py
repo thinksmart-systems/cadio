@@ -432,7 +432,7 @@ def verify_step(
         cadio.get("facts") or {}, oracle["expected_bores"], tol=float(oracle.get("dimension_tolerance", 0.15))
     ):
         failures.append("cadio: bores")
-    if layout and cadio.get("ok"):
+    if layout and layout["fits"] and cadio.get("ok"):
         if cadio.get("fits") is False:
             failures.append("cadio: fits")
         elif cadio.get("fits") is not True:
@@ -577,7 +577,8 @@ def verify_product_output(
         shutil.copyfile(reopen_step, save_reopened)
     if reopened and native_lint:
         reopened["native_lint"] = native_lint
-        for key in ("lint_clean", "placements", "fits"):
+        required = ("lint_clean", "placements", "fits") if oracle["assembly"]["fits"] else ("lint_clean", "placements")
+        for key in required:
             if native_lint[key] is not True:
                 category = "unavailable" if native_lint[key] is None else "failures"
                 reopened[category].append(f"native: {key}")

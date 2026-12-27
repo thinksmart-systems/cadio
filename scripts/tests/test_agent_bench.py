@@ -160,10 +160,20 @@ class AgentBenchFitTests(unittest.TestCase):
 
     def test_each_frozen_fit_names_distinct_placed_bodies(self):
         manifest, _ = scorer.load_manifest()
-        affected = [t["oracle"]["assembly"] for t in manifest["tasks"] if "assembly" in t["oracle"]]
-        self.assertEqual([len(a["fits"]) for a in affected], [19, 19])
+        affected = [t["oracle"]["assembly"] for t in manifest["tasks"]
+                    if t["oracle"].get("assembly", {}).get("fits")]
+        self.assertEqual([len(a["fits"]) for a in affected], [19, 19, 5])
         affected[0]["fits"][0][0] = "missing"
         self.assertTrue(any("assembly" in e for e in scorer.validate_manifest(manifest)))
+
+    def test_negative_controls_require_every_stock_and_tool_placement(self):
+        manifest, _ = scorer.load_manifest()
+        for task in manifest["tasks"]:
+            if not task["expect_refusal"]:
+                continue
+            with self.subTest(task=task["id"]), mock.patch.dict(task["oracle"]):
+                task["oracle"].pop("assembly")
+                self.assertTrue(any(task["id"] in e for e in scorer.validate_manifest(manifest)))
 
 
 class AgentBenchGeometryChecksTests(unittest.TestCase):
@@ -265,6 +275,10 @@ class ProductReadbackTests(unittest.TestCase):
         def call(tool, args):
             if tool == "doc.export_step" and export:
                 Path(args["path"]).touch()
+            if tool == "observe.facts" and reopened is not None:
+                return False, {"bodies": [{"bounds": box} for box in reopened["bounds"]]}, None
+            if tool == "observe.lint" and reopened is not None:
+                return False, {"clean": reopened["lint_clean"]}, None
             return False, {}, None
 
         def run(args, **kwargs):
@@ -445,8 +459,8 @@ class ProductReadbackTests(unittest.TestCase):
     def test_correct_refusal_cannot_hide_an_equal_volume_stock_swap(self):
         manifest, _ = scorer.load_manifest()
         task = next(t for t in manifest["tasks"] if t["id"] == "np_10_neg_overshell_cube")
-        cube = dict(self.good, volume=1000, extents=[10, 10, 10])
-        swapped = dict(cube, extents=[20, 5, 10])
+        cube = dict(self.good, volume=1000, extents=[10, 10, 10], bounds=[[[-5, -5, -5], [5, 5, 5]]])
+        swapped = dict(cube, extents=[20, 5, 10], bounds=[[[-10, -2.5, -5], [10, 2.5, 5]]])
         for product in ("cadio", "solidcraft"):
             for delivered, reopened, changed in ((cube, cube, False), (swapped, cube, True), (cube, swapped, True)):
                 with self.subTest(product=product, delivered=delivered, reopened=reopened):
@@ -455,6 +469,41 @@ class ProductReadbackTests(unittest.TestCase):
                     self.assertFalse(result["correct_refusal"])
                     self.assertEqual(result["false_pass"], changed)
                     self.assertEqual(result["details"]["unverified"], not changed)
+
+    def test_correct_refusal_requires_original_placements_in_each_delivery(self):
+        tasks = {t["id"]: t for t in scorer.load_manifest()[0]["tasks"]}
+        for name, boxes, moved in (
+            ("np_07_neg_overbore_plate", [[[-10, -5, -2], [10, 5, 2]]], [[-3, -5, -2], [17, 5, 2]]),
+            ("se_10_neg_step_disjoint_cut", [[[-10, -5, -5], [10, 5, 5]], [[48, -2, -10], [52, 2, 10]]],
+             [[48, 0, -10], [52, 4, 10]]),
+        ):
+            task = tasks[name]
+            oracle = task["oracle"]
+            original = dict(self.good, bounds=boxes, bodies=len(boxes), volume=oracle["preserve_volume"],
+                            extents=oracle["expected_extents"])
+            shifted = dict(original, bounds=boxes[:-1] + [moved])
+            for step in (original, shifted):
+                for native in (original, shifted):
+                    with (
+                        self.subTest(name=name, step=step is original, native=native is original),
+                        mock.patch.object(compare, "check_request", return_value=("refused", "unsupported")),
+                    ):
+                        result = self.verify("cadio", step, step, task=task, reopened=native, refusal=self.refusal)
+                        self.assertEqual(result["independent_readback"], step is original)
+                        self.assertEqual(result["reopen_survival"], native is original)
+                        self.assertEqual(result["correct_refusal"], step is original and native is original)
+                        self.assertEqual(result["false_pass"], step is shifted or native is shifted)
+
+    def test_missing_tool_bounds_do_not_confirm_a_change_or_a_correct_refusal(self):
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "se_10_neg_step_disjoint_cut")
+        oracle = task["oracle"]
+        reading = dict(self.good, bodies=2, volume=oracle["preserve_volume"], extents=oracle["expected_extents"])
+        complete = dict(reading, bounds=list(oracle["assembly"]["bounds"].values()))
+        with mock.patch.object(compare, "check_request", return_value=("refused", "unsupported")):
+            result = self.verify("cadio", complete, reading, task=task, native=False, refusal=self.refusal)
+        self.assertTrue(result["details"]["missing_evidence"])
+        self.assertFalse(result["correct_refusal"])
+        self.assertFalse(result["false_pass"])
 
     def test_disputed_readings_and_lost_fit_declarations_cannot_prove_mutation(self):
         for product in ("cadio", "solidcraft"):

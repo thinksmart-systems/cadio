@@ -133,7 +133,9 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
         if not isinstance(oracle, dict):
             errors.append(f"{tid}: missing oracle object")
         else:
-            if "assembly" in oracle and not _valid_assembly(oracle["assembly"], oracle.get("expected_bodies")):
+            if (expect_refusal or "assembly" in oracle) and not _valid_assembly(
+                oracle.get("assembly"), oracle.get("expected_bodies")
+            ):
                 errors.append(f"{tid}: invalid assembly placements or fit requirements")
             if "expected_walls" in oracle:
                 walls = oracle["expected_walls"]
@@ -402,7 +404,7 @@ def _valid_assembly(layout: dict, count: int) -> bool:
         return False
     boxes, fits, tol = (layout.get(key) for key in ("bounds", "fits", "tolerance"))
     if not (isinstance(boxes, dict) and len(boxes) == count and all(map(_valid_bounds, boxes.values()))
-            and isinstance(fits, list) and fits and is_finite_number(tol) and tol > 0):
+            and isinstance(fits, list) and is_finite_number(tol) and tol > 0):
         return False
     seen = set()
     for fit in fits:
@@ -434,23 +436,28 @@ def placed_indices(boxes: list, layout: dict) -> dict[str, int] | None:
 
 def inspect_lint(client: McpClient, bodies: list | None, layout: dict | None, *, step: bool) -> dict:
     """Measure frozen fits. Only a disposable STEP import may receive declarations."""
-    err, lint, _ = client.call_tool("observe.lint", {"include_contacts": True} if layout and not step else {})
+    fits = layout["fits"] if layout else []
+    err, lint, _ = client.call_tool("observe.lint", {"include_contacts": True} if fits and not step else {})
     clean = None if err else lint.get("clean")
     result = {"lint_clean": clean if type(clean) is bool else None}
     if not layout:
         return result
-    result.update(fits=None, placements=None)
+    if fits:
+        result["fits"] = None
     if bodies is None:
+        result["placements"] = None
         return result
     indices = placed_indices([b.get("bounds") for b in bodies], layout)
-    ids = [b.get("id") for b in bodies]
     result["placements"] = indices is not None
+    if not fits:
+        return result
+    ids = [b.get("id") for b in bodies]
     if step and not err:
         result["raw_lint"] = lint
     if (not indices or not all(isinstance(i, str) and i for i in ids)
             or len(set(ids)) != len(ids) or result["lint_clean"] is None):
         return result
-    pairs = [(ids[indices[a]], ids[indices[b]], d) for a, b, d in layout["fits"]]
+    pairs = [(ids[indices[a]], ids[indices[b]], d) for a, b, d in fits]
     tol = layout["tolerance"]
     if step:
         # The only findings a lost declaration can explain are near gaps
@@ -517,7 +524,8 @@ def _geometry_checks(
         checks["lint_clean"] = lint["lint_clean"]
     if layout:
         checks["placements"] = lint["placements"]
-        checks["fits"] = lint["fits"]
+        if layout["fits"]:
+            checks["fits"] = lint["fits"]
 
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
     extents = oracle["expected_extents"]

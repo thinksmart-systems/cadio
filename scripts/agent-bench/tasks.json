@@ -342,6 +342,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "stock": [[-10, -5, -2], [10, 5, 2]]
+          },
+          "fits": []
+        },
         "expected_refusal_kinds": [
           "unsupported",
           "refused",
@@ -542,6 +549,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "stock": [[-5, -5, -5], [5, 5, 5]]
+          },
+          "fits": []
+        },
         "expected_refusal_kinds": [
           "unsupported",
           "refused",
@@ -1122,6 +1136,24 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.001,
+          "bounds": {
+            "shell": [[-50, -32.5, -15], [50, 32.5, 15]],
+            "lid": [[-50, -32.5, 15], [50, 32.5, 18]],
+            "post_ne": [[36, 18.5, -12.5], [44, 26.5, -6.5]],
+            "post_nw": [[-44, 18.5, -12.5], [-36, 26.5, -6.5]],
+            "post_sw": [[-44, -26.5, -12.5], [-36, -18.5, -6.5]],
+            "post_se": [[36, -26.5, -12.5], [44, -18.5, -6.5]]
+          },
+          "fits": [
+            ["shell", "lid", 0.0],
+            ["shell", "post_ne", 0.0],
+            ["shell", "post_nw", 0.0],
+            ["shell", "post_sw", 0.0],
+            ["shell", "post_se", 0.0]
+          ]
+        },
         "expected_refusal_kinds": [
           "refused",
           "unsupported"
@@ -1550,6 +1582,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "stock": [[-10, -5, -5], [10, 5, 5]]
+          },
+          "fits": []
+        },
         "expected_refusal_kinds": [
           "refused",
           "unsupported"
@@ -1766,6 +1805,14 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "stock": [[-10, -5, -5], [10, 5, 5]],
+            "tool": [[48, -2, -10], [52, 2, 10]]
+          },
+          "fits": []
+        },
         "expected_refusal_kinds": [
           "unsupported",
           "refused"
