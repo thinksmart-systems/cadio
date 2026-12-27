@@ -238,7 +238,7 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         def verify(index, **change):
             sessions = [session(**(change if i == index else {})) for i in range(3)]
             with tempfile.TemporaryDirectory() as tmp, mock.patch.object(scorer, "McpClient", side_effect=sessions[1:]):
-                return scorer.verify_live_session(sessions[0], task, "", [tmp], Path(tmp), [])
+                return scorer.verify_live_session(sessions[0], task, "", [tmp], Path(tmp), [], None)
 
         self.assertTrue(verify(0)["passed"])
         for stage in range(3):
@@ -1523,6 +1523,55 @@ class AgentBenchScorerTests(unittest.TestCase):
         self.assertGreater(cap, 0)
         self.assertLessEqual(cap, 1000)
 
+    def test_live_refusal_is_bound_to_setup_request_and_final_stock(self):
+        task = next(t for t in self.manifest["tasks"] if t["id"].startswith("np_07"))
+        refusal = task["reference_actions"][0]
+        move = dict(tool="doc.place", args=dict(id="f1", x=7, y=0, z=0))
+        restore = dict(tool="doc.place", args=dict(move["args"], x=0))
+
+        def run(actions, *, missing=False, accept=False):
+            x = 0
+
+            def invoke(name, args):
+                nonlocal x
+                if name == "doc.place":
+                    x = args["x"]
+                if name == "doc.cut_hole" and not accept:
+                    return True, {"kind": "unsupported"}, {}
+                if name == "observe.document":
+                    return False, {"features": ["f1"], "revision": 1}, {}
+                if name == "observe.parameters":
+                    return missing, {"parameters": [], "bindings": []}, {}
+                if name == "observe.report":
+                    return False, {"volume": 800, "bodies": 1}, {}
+                if name == "observe.lint":
+                    return False, {"clean": True}, {}
+                if name == "observe.facts":
+                    return False, {"bodies": [{"bounds": [[x - 10, -5, -2], [x + 10, 5, 2]]}]}, {}
+                return False, {}, {}
+
+            calls = [dict(id=str(i), function=dict(name=a["tool"].replace(".", "__"),
+                                                    arguments=json.dumps(a["args"])))
+                     for i, a in enumerate(actions)]
+            reply = {"choices": [{"message": {"tool_calls": calls}}]}
+            with (
+                mock.patch.object(scorer, "McpClient") as client,
+                mock.patch.object(eval_live, "call_openai_chat", return_value=reply),
+            ):
+                client.return_value.call_raw.return_value = {"result": {"tools": []}}
+                client.return_value.call_tool.side_effect = invoke
+                row, _ = eval_live.run_live_trial("", REPO_ROOT, "", "", task, "typed", 1, 1, 0, 0, 1)
+            if row["missing_check"]:
+                self.assertEqual(row["status"], "unverified")
+            return row["correct_refusal"], row["false_pass"], row["missing_check"]
+
+        self.assertEqual(run([refusal]), (True, False, False))
+        self.assertEqual(run([move, refusal, restore]), (False, True, False))
+        self.assertEqual(run([refusal, move]), (False, True, False))
+        self.assertEqual(run([refusal], accept=True), (False, True, False))
+        self.assertEqual(run([refusal], missing=True), (False, False, True))
+        self.assertEqual(run([]), (False, False, True))
+
     def test_negative_control_rejects_unrelated_tool_refusal(self) -> None:
         class FakeClient:
             timeout_sec = 10.0
@@ -1538,14 +1587,12 @@ class AgentBenchScorerTests(unittest.TestCase):
 
         task = next(t for t in self.manifest["tasks"] if t["id"] == "np_07_neg_overbore_plate")
         def verify(*refusals: dict) -> dict:
-            return scorer.verify_live_session(
-                client=FakeClient(),  # type: ignore[arg-type]
-                task=task,
-                cadio_bin="",
-                allow_paths=[],
-                work_dir=REPO_ROOT,
-                refusals_seen=list(refusals),
-            )
+            stock = {"revision": 1, "sha256": "unchanged"}
+            events = [dict(r, ok=False, before=stock, after=stock, error={"kind": r["kind"]}) for r in refusals]
+            with mock.patch.object(scorer, "stock_state", return_value=stock):
+                return scorer.verify_live_session(
+                    FakeClient(), task, "", [], REPO_ROOT, events, stock,
+                )
 
         requested = {"tool": "doc.cut_hole", "args": {"id": "f1", "radius": 12}, "kind": "unsupported"}
         for other in (
@@ -1562,7 +1609,8 @@ class AgentBenchScorerTests(unittest.TestCase):
                 wrong = verify(other, dict(requested, kind="unrelated_error"))
                 self.assertFalse(wrong["passed"])
                 self.assertFalse(wrong["correct_refusal"])
-                self.assertTrue(wrong["false_pass"])
+                self.assertTrue(wrong["missing_check"])
+                self.assertFalse(wrong["false_pass"])
 
                 right = verify(other, requested)
                 self.assertTrue(right["passed"])

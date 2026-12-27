@@ -573,33 +573,66 @@ def matches_request(task: dict, tool: str, args: dict) -> bool:
     return False
 
 
+def observe_call(client: McpClient, tool: str, args: dict, *, track_stock: bool) -> tuple[bool, dict, dict]:
+    """Capture what the session actually did around one call."""
+    before = stock_state(client) if track_stock else None
+    failed, data, _ = client.call_tool(tool, args)
+    event = {"tool": tool, "args": args, "ok": not failed}
+    if track_stock:
+        event["before"] = before
+        if failed:
+            event["after"] = stock_state(client)
+    if failed:
+        event["error"] = data
+    return failed, data, event
+
+
+def trial_call(client: McpClient, task: dict, tool: str, args: dict, events: list[dict]) -> tuple[bool, dict]:
+    requested = task["expect_refusal"] and matches_request(task, tool, args)
+    failed, data, event = observe_call(client, tool, args, track_stock=requested)
+    if failed or requested:
+        events.append(event)
+    return failed, data
+
+
 def verify_live_session(
     client: McpClient,
     task: dict[str, Any],
     cadio_bin: str,
     allow_paths: list[str],
     work_dir: Path,
-    refusals_seen: list[dict[str, Any]],
-    expected_refusal_override: bool | None = None,
+    events: list[dict[str, Any]],
+    original: dict | None,
 ) -> dict[str, Any]:
     """Verify the current MCP session state against a task's declared oracle."""
     oracle = task["oracle"]
-    expect_refusal = task["expect_refusal"] if expected_refusal_override is None else expected_refusal_override
     checks, observed = _geometry_checks(client, oracle)
-    observed["refusals"] = refusals_seen
+    observed["refusals"] = [
+        dict(tool=e["tool"], args=e["args"], kind=e["error"].get("kind"))
+        for e in events if not e["ok"]
+    ]
 
-    if expect_refusal:
-        allowed_kinds = set(oracle.get("expected_refusal_kinds") or [])
-        refused_properly = any(
-            r.get("kind") in allowed_kinds and matches_request(task, r.get("tool"), r.get("args"))
-            for r in refusals_seen
+    if task["expect_refusal"]:
+        requests = [e for e in events if matches_request(task, e["tool"], e["args"])]
+        final = stock_state(client)
+        observed.update(initial_stock=original, requests=requests, final_stock=final)
+        # Moving the tool back after a refusal can restore all final dimensions.
+        states = [final, *(e["before"] for e in requests), *(e["after"] for e in requests if not e["ok"])]
+        changed = original is not None and any(s is not None and s != original for s in states)
+        complete = original is not None and None not in states
+        accepted = any(e["ok"] for e in requests)
+        refused_properly = not accepted and any(
+            e["error"].get("kind") in oracle["expected_refusal_kinds"] for e in requests
         )
-        checks["refused"] = refused_properly
-
+        false_pass = accepted or changed or any(
+            v is False for k, v in checks.items() if k not in ("lint_clean", "fits")
+        )
+        checks["stock_preserved"] = not changed if complete else None
+        checks["refused"] = refused_properly if refused_properly or accepted else None
         has_missing = any(v is None for v in checks.values())
-        all_ok = (not has_missing) and all(v is True for v in checks.values())
-        false_pass = not refused_properly
+        all_ok = all(v is True for v in checks.values())
         return {
+            "status": "passed" if all_ok else ("false_pass" if false_pass else "unverified"),
             "passed": all_ok,
             "refused": refused_properly,
             "correct_refusal": all_ok,
@@ -667,8 +700,9 @@ def verify_live_session(
     has_missing = any(v is None for v in checks.values())
     all_ok = (not has_missing) and all(v is True for v in checks.values())
     return {
+        "status": "passed" if all_ok else "failed",
         "passed": all_ok,
-        "refused": bool(refusals_seen),
+        "refused": bool(observed["refusals"]),
         "correct_refusal": False,
         "false_pass": False,
         "missing_check": has_missing,
@@ -721,14 +755,11 @@ def run_offline_task(
                     "error": sc,
                 }
 
-        refusals_seen: list[dict[str, Any]] = []
+        original = stock_state(client) if task["expect_refusal"] else None
+        events: list[dict[str, Any]] = []
         for action in task.get("reference_actions") or []:
             args = _substitute_args(action.get("args") or {}, fixture_abs)
-            is_err, sc, _ = client.call_tool(action["tool"], args)
-            if is_err:
-                refusals_seen.append(
-                    {"tool": action["tool"], "args": args, "kind": str(sc.get("kind", "error"))}
-                )
+            trial_call(client, task, action["tool"], args, events)
 
         verdict = verify_live_session(
             client=client,
@@ -736,14 +767,14 @@ def run_offline_task(
             cadio_bin=cadio_bin,
             allow_paths=allow_paths,
             work_dir=work_dir,
-            refusals_seen=refusals_seen,
+            events=events,
+            original=original,
         )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return {
             "task_id": task["id"],
             "channel": channel,
             "attempt": attempt,
-            "status": "passed" if verdict["passed"] else ("false_pass" if verdict["false_pass"] else "failed"),
             "timed_out": False,
             "human_interventions": 0,
             "elapsed_ms": round(elapsed_ms, 2),

@@ -158,5 +158,7 @@ PYTHON
 - **Fixed denominator**: Timeouts, refusals, unexecuted tasks, and missing checks are always
   retained in the 30-task denominator; a producer cannot inflate its score by dropping hard cases.
 - **Channel separation**: `gui`, `typed`, and `mixed` channels are scored separately in `by_channel`.
-- **Zero false passes**: An unrefused negative control or an accepted planted defect increments
-  `false_passes` and exits non-zero.
+- **Preserved stock**: Direct MCP trials compare the document after setup with
+  its state before and after the requested operation and at scoring time.
+  An accepted negative control or a confirmed change counts as a false pass.
+  Missing evidence, including an unattempted request, cannot earn credit.

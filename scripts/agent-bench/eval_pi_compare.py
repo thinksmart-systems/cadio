@@ -74,12 +74,8 @@ def main() -> int:
                 if spec.get("format") == "path" and isinstance(value, str) and value:
                     args[name] = str(Path(allow_root) / value)
             journal = os.environ.get("CADIO_BENCH_CALLS") if tool.startswith("doc.") else None
-            before = scorer.stock_state(client) if journal else None
-            is_err, data, raw = client.call_tool(tool, args)
+            is_err, data, event = scorer.observe_call(client, tool, args, track_stock=bool(journal))
             if journal:
-                event = {"tool": tool, "args": args, "ok": not is_err, "before": before}
-                if is_err:
-                    event.update(error=data, after=scorer.stock_state(client))
                 with open(journal, "a", encoding="utf-8") as out:
                     print(json.dumps(event), file=out)
             ok = not is_err
@@ -507,8 +503,7 @@ def check_request(task: dict, work: Path, cadio_bin: str, calls: Path | None) ->
         failed, response, _ = client.call_tool(event["tool"], event["args"])
         if not failed or response != error or scorer.stock_state(client) != original:
             return unknown
-        seen = [dict(tool=event["tool"], args=event["args"], kind=error["kind"])]
-        verdict = scorer.verify_live_session(client, task, cadio_bin, [str(work)], work, seen)
+        verdict = scorer.verify_live_session(client, task, cadio_bin, [str(work)], work, [event], original)
         return ("refused", error["kind"]) if verdict["correct_refusal"] else unknown
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         return unknown
