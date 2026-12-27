@@ -402,6 +402,7 @@ class ProductReadbackTests(unittest.TestCase):
             with (
                 mock.patch.object(sys, "argv", args),
                 mock.patch.object(sys, "stdout"),
+                mock.patch.object(compare, "trial_files"),
                 mock.patch.object(compare.shutil, "which", return_value=sys.executable),
             ):
                 self.assertEqual(compare.main(), 1)
@@ -586,6 +587,53 @@ class ProductReadbackTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     compare.regrade_trial(root, record, "cadio", None)
                 self.assertEqual(runner.call_count, 1)
+
+    def test_archive_failure_keeps_usage_and_missing_files_block_publication(self):
+        task_id = "np_01_bored_plate"
+        usage = json.dumps({"type": "message_end", "message": {"role": "assistant", "usage": {"cost": {"total": 0.03}}}})
+        copy = compare.shutil.copyfile
+        for fault in ("copy", "timeout", "late"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                checkpoint = root / "runs.jsonl"
+                args = ["compare", "--products", "cadio", "--task-ids", task_id, "--trials", "2",
+                        "--workers", "1", "--checkpoint-jsonl", str(checkpoint), "--json-out", str(root / "out.json"),
+                        "--md-out", str(root / "out.md"), "--max-budget-usd", "1", "--i-accept-live-api-spend"]
+                files = []
+
+                def launch(cmd, **kwargs):
+                    if files:
+                        files[0].unlink()
+                    files.append(Path(kwargs["cwd"]) / "output.step")
+                    files[-1].write_bytes(b"submitted")
+                    if fault == "timeout":
+                        raise subprocess.TimeoutExpired(cmd, 1, output=usage.encode())
+                    return subprocess.CompletedProcess(cmd, 0, stdout=usage, stderr="")
+
+                def archive(src, dst):
+                    if fault != "late":
+                        src.unlink()
+                    return copy(src, dst)
+
+                verdict = dict(passed=True, false_pass=False, reopen_survival=True, independent_readback=True)
+                with (
+                    mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stderr"), mock.patch.object(sys, "stdout"),
+                    mock.patch.object(compare.shutil, "which", return_value=sys.executable),
+                    mock.patch.object(subprocess, "run", side_effect=launch),
+                    mock.patch.object(compare.shutil, "copyfile", side_effect=archive),
+                    mock.patch.object(compare, "verify_product_output", return_value=verdict),
+                ):
+                    for _ in range(2):  # initial run and resume
+                        with self.assertRaisesRegex(SystemExit, "2"):
+                            compare.main()
+                records = [json.loads(line) for line in checkpoint.read_text().splitlines()]
+                self.assertEqual(len(files), 2 if fault == "late" else 1)
+                self.assertEqual([r["cost_usd"] for r in records], [0.03] * len(files))
+                if fault != "late":
+                    self.assertTrue(records[0]["invalidated"])
+                    self.assertFalse(records[0]["passed"])
+                self.assertFalse((root / "out.json").exists())
+                self.assertFalse((root / "out.md").exists())
 
     def test_late_replacement_cannot_inherit_a_pass_on_first_grade_or_regrade(self):
         def launch(cmd, **kwargs):

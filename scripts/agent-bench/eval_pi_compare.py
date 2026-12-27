@@ -747,25 +747,6 @@ def run_single_pi_trial(
         pi_stats = parse_pi_json_output(raw_stdout)
         elapsed_ms = (time.monotonic() - t0) * 1000.0
 
-        native = "output.cadio" if product == "cadio" else "output.sc"
-        unsupported = []
-        for name in (native, "output.step", "refusal.json"):
-            path = work_dir / name
-            if path.is_symlink() or (path.exists() and not path.is_file()):
-                unsupported.append(name)
-            elif path.is_file():
-                shutil.copyfile(path, archive / name)
-        # Import commands persist absolute paths. Keep the issued input at
-        # that path after the scratch files disappear, without rewriting the
-        # document or accepting a producer's replacement as the new stock.
-        evidence = {
-            "directory": work_dir.name, "unsupported": unsupported,
-            "files": {p.name: scorer.file_sha256(p) for p in archive.iterdir()},
-        }
-        if product == "cadio" and (archive / "input.step").exists():
-            evidence["import_directory"] = str(work_dir)
-        work_dir.rename(Path(td) / "scratch")
-        archive.rename(work_dir)
         record = {
             "product": product,
             "task_id": task["id"],
@@ -776,7 +757,6 @@ def run_single_pi_trial(
             "expect_refusal": bool(task.get("expect_refusal", False)),
             "attempt": attempt,
             "timed_out": timed_out,
-            "evidence": evidence,
             "returncode": returncode,
             "elapsed_ms": round(elapsed_ms, 1),
             "cost_usd": round(pi_stats["cost_usd"], 6),
@@ -786,13 +766,33 @@ def run_single_pi_trial(
             "model": pi_stats["model"],
             "error": err_msg,
         }
-        if not timed_out:
-            try:
+        # Account for usage even when the submitted files disappear during capture.
+        try:
+            native = "output.cadio" if product == "cadio" else "output.sc"
+            unsupported = []
+            for name in (native, "output.step", "refusal.json"):
+                path = work_dir / name
+                if path.is_symlink() or (path.exists() and not path.is_file()):
+                    unsupported.append(name)
+                elif path.is_file():
+                    shutil.copyfile(path, archive / name)
+            # Import commands persist absolute paths. Keep the issued input at
+            # that path after the scratch files disappear, without rewriting the
+            # document or accepting a producer's replacement as the new stock.
+            evidence = record["evidence"] = {
+                "directory": work_dir.name, "unsupported": unsupported,
+                "files": {p.name: scorer.file_sha256(p) for p in archive.iterdir()},
+            }
+            if product == "cadio" and (archive / "input.step").exists():
+                evidence["import_directory"] = str(work_dir)
+            work_dir.rename(Path(td) / "scratch")
+            archive.rename(work_dir)
+            if not timed_out:
                 verdict = grade_files(evidence_root, record, cadio_bin, occt_bin, retain_export=True)
                 return {**record, **verdict}
-            except (OSError, ValueError) as exc:
-                err_msg = f"Cannot verify trial evidence: {exc}"
-                record.update(invalidated=err_msg, error=err_msg)
+        except (OSError, ValueError) as exc:
+            err_msg = f"Cannot verify trial evidence: {exc}"
+            record.update(invalidated=err_msg, error=err_msg)
         return dict(record, passed=False, correct_refusal=False, false_pass=False, reopen_survival=False,
                     independent_readback=False, measured_volume=None, details={"error": err_msg})
 
@@ -1069,6 +1069,13 @@ def main() -> int:
     records: list[dict[str, Any]] = []
     done_keys: set[tuple[str, str, int]] = set()
     spent_usd = 0.0
+
+    def require_evidence(record: dict[str, Any]) -> None:
+        try:
+            trial_files(evidence_root, record)
+        except (OSError, KeyError, ValueError) as exc:
+            ap.error(f"Cannot use comparison without the original trial evidence: {exc}")
+
     if ckpt_path.exists():
         for line in ckpt_path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -1076,10 +1083,7 @@ def main() -> int:
             r = json.loads(line)
             if r.get("invalidated") or r.get("scoring") != scoring:
                 ap.error("Checkpoint uses different scoring rules. Choose a new --checkpoint-jsonl path.")
-            try:
-                trial_files(evidence_root, r)
-            except (OSError, KeyError, ValueError) as exc:
-                ap.error(f"Cannot resume without the original trial evidence: {exc}")
+            require_evidence(r)
             records.append(r)
             done_keys.add((r["product"], r["task_id"], int(r["attempt"])))
             spent_usd += float(r.get("cost_usd", 0.0))
@@ -1181,6 +1185,10 @@ def main() -> int:
         futs = [pool.submit(worker, j) for j in jobs]
         for f in concurrent.futures.as_completed(futs):
             f.result()
+
+    # Earlier submissions may have changed while later attempts were running.
+    for record in records:
+        require_evidence(record)
 
     model_seen = next((r["model"] for r in records if r.get("model")), args.model or "pi-default")
     summary = {
