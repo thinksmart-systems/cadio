@@ -243,6 +243,13 @@ fn product_identity_comes_from_identifiers_and_survives_record_renumbering() {
     // Another source product has the same display name and shares the same geometry representation.
     let split = text.replace("'plate two','',#327,#323","'plate two','',#327,#403")
         .replace("ENDSEC;\nEND-ISO", "#401=PRODUCT('other part','plate','',(#321));\n#402=PRODUCT_DEFINITION_FORMATION('','',#401);\n#403=PRODUCT_DEFINITION('design','',#402,#324);\n#404=PRODUCT_DEFINITION_SHAPE('','',#403);\n#405=SHAPE_DEFINITION_REPRESENTATION(#404,#347);\nENDSEC;\nEND-ISO");
+    // Distinct leaves with identical identifiers are still ambiguous, even
+    // when they point to the same representation.
+    let ambiguous = split.replace("'other part','plate'", "'plate','plate'");
+    assert!(matches!(
+        cadio_exchange::step::parse_assembly(&ambiguous),
+        Err(StepError::Unsupported(reason)) if reason.contains("ambiguous source product")
+    ));
     std::fs::write(&path, split).unwrap();
     let pair = read_assembly(&path).unwrap().instances;
     assert!(pair[0].body == pair[1].body);

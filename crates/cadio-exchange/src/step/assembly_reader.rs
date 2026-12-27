@@ -121,15 +121,33 @@ impl Part21 {
         }
 
         let mut products = BTreeMap::new();
-        let mut claimed = BTreeSet::new();
+        let mut counts = BTreeMap::new();
         for pd in child_nodes.iter().copied().chain(roots.iter().copied()) {
             let product = self.product_identity(pd)?;
-            if !claimed.insert(product.0.clone()) {
+            *counts.entry(product.0.clone()).or_insert(0usize) += 1;
+            products.insert(pd, product);
+        }
+        // A unique source tuple is already the stable key for links and
+        // usage paths. Only shared tuples need a graph role to disambiguate
+        // them. Record numbers and display names cannot identify a product.
+        let mut claimed = BTreeSet::new();
+        for (pd, (identity, _)) in &mut products {
+            if counts[identity] == 1 {
+                continue;
+            }
+            let role = if !child_nodes.contains(pd) {
+                "root"
+            } else if children_by_parent.contains_key(pd) {
+                "assembly"
+            } else {
+                "part"
+            };
+            *identity = format!("{role}:{identity}");
+            if !claimed.insert(identity.clone()) {
                 return Err(unsupported(format!(
                     "ambiguous source product identity for PRODUCT_DEFINITION #{pd}"
                 )));
             }
-            products.insert(pd, product);
         }
         let mut part_cache: BTreeMap<(u64, u64), (Body, StepSewingDiagnostic)> = BTreeMap::new();
         let mut total_edges = 0usize;
