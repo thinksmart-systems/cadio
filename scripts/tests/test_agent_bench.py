@@ -388,6 +388,8 @@ class ProductReadbackTests(unittest.TestCase):
             commands = copy.deepcopy(task["setup_actions"] + task["reference_actions"])
             if case == "other":
                 commands[-1]["args"]["radius"] = 14
+            elif case == "center":
+                commands[-1]["args"].update(hole_x=0, hole_y=0.0)
             (work / "commands.json").write_text(json.dumps(commands))
             if case == "missing":
                 (work / "calls.jsonl").write_text(json.dumps(commands[-1]))
@@ -403,7 +405,7 @@ class ProductReadbackTests(unittest.TestCase):
 
         check = dict(verified=True, readers={"solidcraft": {"volume": 800}},
                      unavailable=[], conflicts=[], confirmed_changes=[])
-        for case in ("other", "missing", "changed", "parameter", "accepted", "disagree", "claim", "refused"):
+        for case in ("other", "missing", "changed", "parameter", "accepted", "disagree", "claim", "refused", "center"):
             calls.clear()
             with (
                 self.subTest(case=case), tempfile.TemporaryDirectory() as tmp,
@@ -414,7 +416,7 @@ class ProductReadbackTests(unittest.TestCase):
                 root = Path(tmp)
                 trial = compare.run_single_pi_trial("cadio", task, 1, None, "cadio", None, 10, "low", None, root)
                 for row in (trial, compare.regrade_trial(root, trial, "cadio", None)):
-                    self.assertEqual(row["correct_refusal"], case == "refused")
+                    self.assertEqual(row["correct_refusal"], case in ("refused", "center"))
                     self.assertEqual(row["false_pass"], case == "accepted")
                     self.assertTrue(row["independent_readback"])
                 if case == "other":
@@ -422,6 +424,8 @@ class ProductReadbackTests(unittest.TestCase):
                 if case == "missing":
                     self.assertFalse(calls)
                     self.assertNotIn("calls.jsonl", trial["evidence"]["files"])
+                if case == "center":
+                    self.assertEqual(calls, [dict(task["reference_actions"][0]["args"], hole_x=0, hole_y=0.0)] * 3)
                 if case == "refused":
                     self.assertEqual(calls, [task["reference_actions"][0]["args"]] * 3)
                     (compare.trial_files(root, trial) / "calls.jsonl").unlink()
@@ -1546,6 +1550,8 @@ class AgentBenchScorerTests(unittest.TestCase):
         requested = {"tool": "doc.cut_hole", "args": {"id": "f1", "radius": 12}, "kind": "unsupported"}
         for other in (
             {"tool": "doc.shell", "args": {"wall": 99.0}, "kind": "unsupported"},
+            dict(requested, args=dict(requested["args"], hole_x=0.01)),
+            dict(requested, args=dict(requested["args"], hole_y=False)),
             dict(requested, args={"id": "f1", "radius": 14}),
             dict(requested, args={"id": "f2", "radius": 12}),
             dict(requested, args={"id": "f1"}, kind="invalid_params"),
@@ -1562,6 +1568,13 @@ class AgentBenchScorerTests(unittest.TestCase):
                 self.assertTrue(right["passed"])
                 self.assertTrue(right["correct_refusal"])
                 self.assertFalse(right["false_pass"])
+
+        self.assertTrue(verify(dict(requested, args=dict(requested["args"], hole_y=0, hole_x=None)))["passed"])
+        shell = {"tool": "doc.shell", "args": {"id": "f1", "wall": 6}, "kind": "unsupported"}
+        task["reference_actions"] = [dict(shell, args=dict(shell["args"], open="top"))]
+        self.assertTrue(verify(shell)["passed"])
+        self.assertTrue(verify(dict(shell, args=dict(shell["args"], open=None)))["passed"])
+        self.assertFalse(verify(dict(shell, args=dict(shell["args"], open="bottom")))["passed"])
 
         # A boolean is not a revision, even though False == 0 in Python.
         action = {"tool": "doc.set_parameter", "args": {"name": "H", "expr": "38", "if_revision": 0}}

@@ -548,13 +548,29 @@ def stock_state(client: McpClient) -> dict | None:
 
 
 def matches_request(task: dict, tool: str, args: dict) -> bool:
-    """Check the frozen target and revision. JSON booleans are not numbers."""
-    return any(
-        tool == action["tool"] and args == action["args"]
-        and all(isinstance(args[key], bool) == isinstance(value, bool)
-                for key, value in action["args"].items())
-        for action in task.get("reference_actions") or []
-    )
+    """Compare effective arguments while preserving the exact call for replay."""
+    if not isinstance(tool, str) or not isinstance(args, dict):
+        return False
+    # Only static command defaults. Never infer the selected target or revision.
+    defaults = {
+        "doc.cut_hole": {"hole_x": 0.0, "hole_y": 0.0},
+        "doc.shell": {"open": "top"},
+    }.get(tool, {})
+
+    def effective(values: dict) -> dict:
+        # Optional fields deserialize as None both when omitted and when null.
+        return values | {k: v for k, v in defaults.items() if values.get(k) is None}
+
+    actual = effective(args)
+    for action in task.get("reference_actions") or []:
+        if tool != action["tool"]:
+            continue
+        expected = effective(action["args"])
+        # JSON booleans are not numbers, even though False == 0 in Python.
+        if actual == expected and all(isinstance(actual[k], bool) == isinstance(v, bool)
+                                      for k, v in expected.items()):
+            return True
+    return False
 
 
 def verify_live_session(

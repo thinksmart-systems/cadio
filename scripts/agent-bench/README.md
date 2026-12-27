@@ -119,7 +119,9 @@ original location so a reopened document reads the issued STEP input.
 For a negative control the Cadio helper records document calls, rejection
 responses and fingerprints of the live revision, features, bodies, parameters
 and bindings. The verifier checks the request against the frozen task and
-replays the observed call on a fresh copy of the issued stock. Both sessions
+replays the observed call on a fresh copy of the issued stock. The comparison
+applies the default hole center (0, 0) and shell opening (top). The original
+arguments are retained for replay. Both sessions
 must preserve the stock and return the same error. Supplied files still need
 independent readback. The journal is separate from shell output and
 `refusal.json`. It assumes a trusted local runner with an unmodified helper.
