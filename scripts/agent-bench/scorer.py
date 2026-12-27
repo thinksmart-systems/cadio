@@ -531,6 +531,22 @@ def _geometry_checks(
     return checks, observed
 
 
+def stock_state(client: McpClient) -> dict | None:
+    """Fingerprint the live target independently of the save location or dirty flag."""
+    err, document, _ = client.call_tool("observe.document", {})
+    if err or type(document.get("revision")) is not int or not document.get("features"):
+        return None
+    err, facts, _ = client.call_tool("observe.facts", {})
+    if err or not facts.get("bodies"):
+        return None
+    err, parameters, _ = client.call_tool("observe.parameters", {})
+    if err or not all(isinstance(parameters.get(k), list) for k in ("parameters", "bindings")):
+        return None
+    state = [document.get("unit"), document["features"], facts["bodies"], parameters]
+    digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+    return {"revision": document["revision"], "sha256": digest}
+
+
 def matches_request(task: dict, tool: str, args: dict) -> bool:
     """Check the frozen target and revision. JSON booleans are not numbers."""
     return any(
