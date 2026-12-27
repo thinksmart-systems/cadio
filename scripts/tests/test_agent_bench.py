@@ -1414,6 +1414,23 @@ class ComparisonIdentityTests(unittest.TestCase):
         self.assertEqual(self.pi.call_count, 2)
         self.assertEqual(json.loads(self.report.read_text())["summary"]["total_cost_usd"], 0.14)
 
+    def test_timeout_before_message_end_still_locks_the_observed_provider_and_model(self):
+        start = dict(role="assistant", provider="demo", model="A", stopReason="pending")
+        events = [dict(type="message_start", message=start),
+                  dict(type="message_update", usage={"cost": {"total": 0.03}})]
+        stream = "\n".join(map(json.dumps, events)).encode()
+        self.pi.side_effect = [subprocess.TimeoutExpired("pi", 1, output=stream),
+                               self.reply("B", provider="demo")]
+        self.assertEqual(self.compare(budget="0.06"), 0)
+        row = json.loads(self.checkpoint.read_text())
+        self.assertEqual((row["model"], row["cost_usd"]), ("demo/A", 0.03))
+        with self.assertRaisesRegex(SystemExit, "2"):
+            self.compare()
+        cmd = self.pi.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--model") + 1], "demo/A")
+        self.assertFalse(self.report.exists())
+        self.assertFalse(self.report.with_suffix(".md").exists())
+
     def test_timeout_without_a_response_does_not_hide_a_missing_model_on_a_credited_trial(self):
         self.pi.side_effect = [subprocess.TimeoutExpired("pi", 1), self.reply("A")]
         self.assertEqual(self.compare(), 0)

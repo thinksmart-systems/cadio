@@ -181,15 +181,18 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
         if ev_type == "message_update":
             # Each update replaces the cumulative usage of this response.
             partial_usage = ev.get("usage") or partial_usage
-        if ev_type not in ("message_end", "agent_end"):
+        if ev_type not in ("message_start", "message_end", "agent_end"):
             continue
-        messages = [ev.get("message")] if ev_type == "message_end" else ev.get("messages") or []
+        messages = (ev.get("messages") or []) if ev_type == "agent_end" else [ev.get("message")]
         for msg in messages:
             if not isinstance(msg, dict) or msg.get("role") != "assistant":
                 continue
             model = msg.get("model")
             if isinstance(model, str) and model.strip():
                 models.add(f"{msg['provider']}/{model}" if msg.get("provider") else model)
+            # A timeout may leave only the identity, before any usage or final response.
+            if ev_type == "message_start":
+                continue
             rid = msg.get("responseId")
             if rid and rid in seen_response_ids:
                 if ev_type == "message_end":
