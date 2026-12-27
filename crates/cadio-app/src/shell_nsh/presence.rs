@@ -22,11 +22,25 @@ const DEFAULT_WINDOW_WIDTH_PX: f32 = 1440.0;
 const DEFAULT_WINDOW_HEIGHT_PX: f32 = 900.0;
 
 const UNTARGETED_BOTTOM_INSET_PX: f32 = 12.0;
+const UNTARGETED_STACKED_BOTTOM_INSET_PX: f32 = 50.0;
 const UNTARGETED_RIGHT_INSET_PX: f32 = 52.0;
 const UNTARGETED_MAX_WIDTH_PX: f32 = 280.0;
+const UNTARGETED_MIN_RAIL_WIDTH_PX: f32 = 120.0;
 const UNTARGETED_HEIGHT_PX: f32 = 28.0;
+/// Half-width of the centered bottom Command Bar + Pin cluster plus an 8px gap.
+const COMMAND_BAR_HALF_EXTENT_PX: f32 = 258.0;
 
-pub(super) fn place_untargeted_pill(viewport_width: f32, drawer_width: f32) -> (f32, f32) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct UntargetedPillPlacement {
+    pub right_offset: f32,
+    pub bottom_offset: f32,
+    pub max_width: f32,
+}
+
+pub(super) fn place_untargeted_pill(
+    viewport_width: f32,
+    drawer_width: f32,
+) -> UntargetedPillPlacement {
     let win_w = if viewport_width.is_finite() && viewport_width > 0.0 {
         viewport_width
     } else {
@@ -37,12 +51,26 @@ pub(super) fn place_untargeted_pill(viewport_width: f32, drawer_width: f32) -> (
     } else {
         0.0
     };
+    let canvas_w = (win_w - drawer).max(0.0);
     let right_offset = UNTARGETED_RIGHT_INSET_PX + drawer;
-    let available = (win_w - right_offset - EDGE_MARGIN_PX * 2.0).max(0.0);
-    let max_pill_w = available
-        .min(UNTARGETED_MAX_WIDTH_PX)
-        .max(120.0_f32.min(available));
-    (right_offset, max_pill_w)
+    let available = (canvas_w - UNTARGETED_RIGHT_INSET_PX - EDGE_MARGIN_PX * 2.0).max(0.0);
+    let rail_space =
+        (canvas_w - UNTARGETED_RIGHT_INSET_PX) - (canvas_w * 0.5 + COMMAND_BAR_HALF_EXTENT_PX);
+    if rail_space >= UNTARGETED_MIN_RAIL_WIDTH_PX {
+        UntargetedPillPlacement {
+            right_offset,
+            bottom_offset: UNTARGETED_BOTTOM_INSET_PX,
+            max_width: rail_space.min(available).min(UNTARGETED_MAX_WIDTH_PX),
+        }
+    } else {
+        UntargetedPillPlacement {
+            right_offset,
+            bottom_offset: UNTARGETED_STACKED_BOTTOM_INSET_PX,
+            max_width: available
+                .min(UNTARGETED_MAX_WIDTH_PX)
+                .max(UNTARGETED_MIN_RAIL_WIDTH_PX.min(available)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -267,7 +295,7 @@ fn render_cursor(
             .child(badge);
     }
 
-    let (right_offset, max_pill_w) = place_untargeted_pill(viewport[0], fallback_right_inset);
+    let placed = place_untargeted_pill(viewport[0], fallback_right_inset);
     view()
         .absolute()
         .inset_0()
@@ -277,12 +305,10 @@ fn render_cursor(
             view()
                 .test_id("agent:presence_pill")
                 .absolute()
-                .right(px(right_offset))
-                .bottom(px(
-                    crate::theme::NATIVE_STATUS_BAR + UNTARGETED_BOTTOM_INSET_PX
-                ))
+                .right(px(placed.right_offset))
+                .bottom(px(crate::theme::NATIVE_STATUS_BAR + placed.bottom_offset))
                 .h(px(UNTARGETED_HEIGHT_PX))
-                .max_w(px(max_pill_w))
+                .max_w(px(placed.max_width))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -495,20 +521,31 @@ mod tests {
     }
 
     #[test]
-    fn untargeted_pill_grounds_beside_zoom_stack_and_dodges_right_drawer() {
-        let (right, max_w) = place_untargeted_pill(1440.0, 0.0);
-        assert_eq!(right, UNTARGETED_RIGHT_INSET_PX);
-        assert_eq!(max_w, UNTARGETED_MAX_WIDTH_PX);
+    fn untargeted_pill_grounds_beside_zoom_stack_and_dodges_command_bar_and_drawer() {
+        let wide = place_untargeted_pill(1440.0, 0.0);
+        assert_eq!(wide.right_offset, UNTARGETED_RIGHT_INSET_PX);
+        assert_eq!(wide.bottom_offset, UNTARGETED_BOTTOM_INSET_PX);
+        assert_eq!(wide.max_width, UNTARGETED_MAX_WIDTH_PX);
 
-        let (right_with_code, max_w_with_code) = place_untargeted_pill(1440.0, 480.0);
-        assert_eq!(right_with_code, UNTARGETED_RIGHT_INSET_PX + 480.0);
-        assert_eq!(max_w_with_code, UNTARGETED_MAX_WIDTH_PX);
-
-        let (narrow_right, narrow_w) = place_untargeted_pill(400.0, 220.0);
-        assert_eq!(narrow_right, UNTARGETED_RIGHT_INSET_PX + 220.0);
+        // With a 480px Code drawer open on 1440px, canvas is 960px:
+        // pill stays grounded on bottom rail and clamps width strictly right of the command bar.
+        let with_code = place_untargeted_pill(1440.0, 480.0);
+        assert_eq!(with_code.right_offset, UNTARGETED_RIGHT_INSET_PX + 480.0);
+        assert_eq!(with_code.bottom_offset, UNTARGETED_BOTTOM_INSET_PX);
+        let pill_left = 1440.0 - with_code.right_offset - with_code.max_width;
         assert!(
-            narrow_right + narrow_w + EDGE_MARGIN_PX <= 400.0 + 0.01,
-            "narrow untargeted pill must never overflow left viewport margin"
+            pill_left >= 960.0 * 0.5 + COMMAND_BAR_HALF_EXTENT_PX - 0.01,
+            "grounded pill must not overlap centered command bar: {with_code:?}"
+        );
+
+        // On an 800px window, bottom-rail space right of command bar is < 120px,
+        // so the pill lifts cleanly above the command bar instead of overlapping it.
+        let narrow = place_untargeted_pill(800.0, 0.0);
+        assert_eq!(narrow.right_offset, UNTARGETED_RIGHT_INSET_PX);
+        assert_eq!(narrow.bottom_offset, UNTARGETED_STACKED_BOTTOM_INSET_PX);
+        assert!(
+            narrow.right_offset + narrow.max_width + EDGE_MARGIN_PX <= 800.0 + 0.01,
+            "stacked pill must stay inside left viewport margin: {narrow:?}"
         );
     }
 }
