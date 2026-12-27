@@ -158,6 +158,14 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
     final_text = ""
     models: set[str] = set()
     seen_response_ids: set[str] = set()
+    messages_without_id = 0
+    partial_usage: dict[str, Any] = {}
+
+    def add_usage(usage: dict[str, Any]) -> None:
+        nonlocal input_tokens, output_tokens, total_cost
+        input_tokens += int(usage.get("input", 0) or 0)
+        output_tokens += int(usage.get("output", 0) or 0)
+        total_cost += float((usage.get("cost") or {}).get("total", 0.0) or 0.0)
 
     for line in raw_stdout.splitlines():
         line = line.strip()
@@ -170,6 +178,9 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
         ev_type = ev.get("type")
         if ev_type == "tool_execution_start":
             tool_calls += 1
+        if ev_type == "message_update":
+            # Each update replaces the cumulative usage of this response.
+            partial_usage = ev.get("usage") or partial_usage
         if ev_type not in ("message_end", "agent_end"):
             continue
         messages = [ev.get("message")] if ev_type == "message_end" else ev.get("messages") or []
@@ -181,17 +192,26 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
                 models.add(f"{msg['provider']}/{model}" if msg.get("provider") else model)
             rid = msg.get("responseId")
             if rid and rid in seen_response_ids:
+                if ev_type == "message_end":
+                    partial_usage = {}
                 continue
             if rid:
                 seen_response_ids.add(rid)
-            usage = msg.get("usage") or {}
-            input_tokens += int(usage.get("input", 0) or 0)
-            output_tokens += int(usage.get("output", 0) or 0)
-            cost = usage.get("cost") or {}
-            total_cost += float(cost.get("total", 0.0) or 0.0)
+            elif ev_type == "message_end":
+                messages_without_id += 1
+            elif messages_without_id:
+                # agent_end repeats this run's messages in order, even without IDs.
+                messages_without_id -= 1
+                continue
+            add_usage(msg.get("usage") or partial_usage)
+            partial_usage = {}
             for block in msg.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "text":
                     final_text = block.get("text", "")
+        if ev_type == "agent_end":
+            messages_without_id = 0
+    # A timeout can cut off the stream before the final message.
+    add_usage(partial_usage)
     return {
         "cost_usd": total_cost,
         "input_tokens": input_tokens,
