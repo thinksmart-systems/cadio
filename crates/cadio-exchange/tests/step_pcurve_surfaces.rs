@@ -735,6 +735,28 @@ fn check_linear_trim(knots: [f64; 4], file: &str) {
     assert!(stated, "the box states a line to rewrite");
     validate(&body).expect("the rational line is the same rim");
 
+    // Self-read also accepts inherited fields on the knot record. Check the
+    // exported partial entities independently before measuring the round trip.
+    let text = cadio_exchange::step_text(&body, Unit::Millimetre).expect("write the trim");
+    let mut curve = text
+        .lines()
+        .find(|line| line.contains("RATIONAL_B_SPLINE_CURVE("))
+        .expect("a rational trim");
+    for (component, arity) in [
+        ("BOUNDED_CURVE()", 0),
+        ("B_SPLINE_CURVE(", 5),
+        ("B_SPLINE_CURVE_WITH_KNOTS(", 3),
+        ("CURVE()", 0),
+        ("GEOMETRIC_REPRESENTATION_ITEM()", 0),
+        ("RATIONAL_B_SPLINE_CURVE(", 1),
+        ("REPRESENTATION_ITEM(", 1),
+    ] {
+        let start = curve.find(component).expect("complete Part 21 instance");
+        if arity > 0 {
+            assert_eq!(argument_count(&curve[start..]), arity, "{curve}");
+        }
+        curve = &curve[start + component.len()..];
+    }
     let back = round_trip(&body, Unit::Millimetre, file);
     let trims: Vec<_> = back
         .shells
