@@ -18,5 +18,5 @@
 
 ## 4. Distinguish features inside matching bounds
 
-- [ ] 4.1 Compare equal-volume edits with unchanged bounds against the issued geometry at all three stages.
-- [ ] 4.2 Cross-check shell walls and exterior cylinder positions with independent STEP measurements, including the reopened files.
+- [x] 4.1 Compare equal-volume edits with unchanged bounds against the issued geometry at all three stages.
+- [x] 4.2 Cross-check shell walls and exterior cylinder positions with independent STEP measurements, including the reopened files.
