@@ -167,7 +167,8 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
         output_tokens += int(usage.get("output", 0) or 0)
         total_cost += float((usage.get("cost") or {}).get("total", 0.0) or 0.0)
 
-    for line in raw_stdout.splitlines():
+    # JSONL uses LF only. Unicode line separators can be part of a message.
+    for line in raw_stdout.split("\n"):
         line = line.strip()
         if not line.startswith("{"):
             continue
@@ -178,7 +179,9 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
         ev_type = ev.get("type")
         if ev_type == "tool_execution_start":
             tool_calls += 1
-        if ev_type == "message_update":
+        elif ev_type == "compaction_end":
+            add_usage((ev.get("result") or {}).get("usage") or {})
+        elif ev_type == "message_update":
             # Each update replaces the cumulative usage of this response.
             partial_usage = ev.get("usage") or partial_usage
         if ev_type not in ("message_start", "message_end", "agent_end"):

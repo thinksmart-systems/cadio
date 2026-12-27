@@ -1394,6 +1394,31 @@ class ComparisonIdentityTests(unittest.TestCase):
         stats = compare.parse_pi_json_output("\n".join(map(json.dumps, events * 2)))
         self.assertEqual((stats["input_tokens"], stats["output_tokens"], stats["cost_usd"]), (4, 2, 0))
 
+    def test_jsonl_keeps_unicode_separators_inside_assistant_text(self):
+        text = "one\u2028two\u2029three"
+        msg = dict(role="assistant", model="A", content=[dict(type="text", text=text)],
+                   usage=dict(input=5, output=1, cost={"total": 0.01}))
+        events = [dict(type="message_end", message=msg), dict(type="agent_end", messages=[msg])]
+        stream = "\r\n".join(json.dumps(event, ensure_ascii=False) for event in events)
+        stats = compare.parse_pi_json_output(stream)
+        self.assertEqual((stats["final_text"], stats["cost_usd"], stats["models"]), (text, 0.01, ["A"]))
+
+    def test_compaction_counts_towards_the_budget_on_resume(self):
+        msg = dict(role="assistant", model="A", usage=dict(input=5, output=1, cost={"total": 0.01}))
+        events = [
+            dict(type="message_end", message=msg),
+            dict(type="agent_end", messages=[msg]),
+            dict(type="compaction_end", result=dict(usage=dict(input=10, output=6, cost={"total": 0.08}))),
+            dict(type="compaction_end", aborted=True),
+        ]
+        self.pi.side_effect = [subprocess.CompletedProcess(["pi"], 0, stdout="\n".join(map(json.dumps, events))),
+                               self.reply("A")]
+        self.assertEqual(self.compare(budget="0.05"), 0)
+        row = json.loads(self.checkpoint.read_text())
+        self.assertEqual((row["cost_usd"], row["input_tokens"], row["output_tokens"]), (0.09, 15, 7))
+        self.assertEqual(self.compare(budget="0.10"), 0)
+        self.assertEqual(self.pi.call_count, 1)
+
     def test_timeout_charges_last_streamed_usage_before_scheduling_and_on_resume(self):
         events = [
             dict(type="message_end", message=dict(role="assistant", model="A",
