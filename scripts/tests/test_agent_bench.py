@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import math
 import os
 import runpy
 import subprocess
@@ -192,9 +193,20 @@ class AgentBenchFitTests(unittest.TestCase):
         manifest, _ = scorer.load_manifest()
         affected = [t["oracle"]["assembly"] for t in manifest["tasks"]
                     if t["oracle"].get("assembly", {}).get("fits")]
-        self.assertEqual([len(a["fits"]) for a in affected], [19, 19, 5])
+        self.assertEqual([len(a["fits"]) for a in affected], [19, 5, 7, 4, 19, 5])
         affected[0]["fits"][0][0] = "missing"
         self.assertTrue(any("assembly" in e for e in scorer.validate_manifest(manifest)))
+
+    def test_every_multibody_task_freezes_each_placement(self):
+        manifest, _ = scorer.load_manifest()
+        for task in manifest["tasks"]:
+            oracle = task["oracle"]
+            if oracle["expected_bodies"] > 1:
+                with self.subTest(task=task["id"]):
+                    layout = oracle["assembly"]
+                    boxes = list(layout["bounds"].values())
+                    self.assertEqual(len(boxes), oracle["expected_bodies"])
+                    self.assertIsNotNone(scorer.placed_indices(boxes[::-1], layout))
 
     def test_negative_controls_require_every_stock_and_tool_placement(self):
         manifest, _ = scorer.load_manifest()
@@ -254,6 +266,63 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(scorer.check_walls([left, dict(right, **change)], [wall], 0.2))
 
+    def session(self, bodies, volume, count, clean):
+        replies = {"observe.report": {"volume": volume, "bodies": count},
+                   "observe.facts": {"bodies": bodies}, "observe.lint": {"clean": clean}}
+
+        def call(tool, args):
+            if tool in ("doc.save", "doc.export_step"):
+                Path(args["path"]).write_text("ISO-10303-21;\nEND-ISO-10303-21;")
+            return False, replies.get(tool, {}), {}
+
+        return mock.Mock(call_tool=call, timeout_sec=1)
+
+    def verify_sessions(self, task, sessions):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(scorer, "McpClient", side_effect=sessions[1:]):
+            return scorer.verify_live_session(sessions[0], task, "", [tmp], Path(tmp), scorer.trial_observations(task))
+
+    def test_layout_edits_require_each_member_and_both_flange_bores_in_every_session(self):
+        tasks = {t["id"]: t for t in scorer.load_manifest()[0]["tasks"]}
+        flange = tasks["ee_06_bolted_flange_bore_18"]
+        bracket = tasks["ee_09_l_bracket_width_40"]
+
+        def bore(diameter, x, z):
+            return {"kind": "bore", "diameter": diameter, "center": [x, 0, z], "axis": [0, 0, 1]}
+
+        def rings(x=0, radius=32, neck_bore=True):
+            bodies = [
+                {"bounds": [[-42, -42, 0], [42, 42, 12]], "cylinders": [bore(36, 0, 6)]},
+                {"bounds": [[x - 24, -24, 12], [x + 24, 24, 30]],
+                 "cylinders": [bore(36, x, 21)] if neck_bore else []},
+            ]
+            for i in range(6):
+                angle = math.pi * i / 3
+                cx, cy = radius * math.cos(angle), radius * math.sin(angle)
+                bodies.append({"bounds": [[cx - 3, cy - 3, -3], [cx + 3, cy + 3, 15]]})
+            return bodies
+
+        def parts(z=0):
+            return [{"bounds": [[0, 0, z - 20], [50, 50, z + 20]]},
+                    {"bounds": [[18, -16, 0], [42, 16, 6]], "cylinders": [bore(9, 30, 3)]}]
+
+        stages = ("", "reopened_", "step_")
+        for case, task, original, changed, check in (
+            ("neck", flange, rings(), rings(x=5), "placements"),
+            ("bolt circle", flange, rings(), rings(radius=29), "placements"),
+            ("neck bore", flange, rings(), rings(neck_bore=False), "bores"),
+            ("frame", bracket, parts(), parts(z=5), "placements"),
+        ):
+            volume = task["oracle"]["expected_volume"]
+            for stage in stages:
+                with self.subTest(case=case, stage=stage):
+                    sessions = [self.session(changed if s == stage else original, volume, len(original), False)
+                                for s in stages]
+                    result = self.verify_sessions(task, sessions)
+                    self.assertFalse(result["passed"])
+                    for prefix in stages:
+                        self.assertTrue(result["checks"][prefix + "extents"])
+                        self.assertIs(result["checks"][prefix + check], prefix != stage)
+
     def test_every_offline_stage_checks_the_same_geometry_and_frozen_limits(self):
         bore = {"diameter": 3, "center": [0, 0, 0], "axis": [0, 0, 1]}
         wall = {"centroid": [5, 0, 0], "normal": [1, 0, 0]}
@@ -265,20 +334,11 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         def session(volume=400, count=1, clean=True, dx=0, normal=None, bodies=1, x=5):
             body = {"bounds": [[-5, -5, -2], [x, 5, 2]], "planes": [dict(wall, area=40, normal=normal or wall["normal"])],
                     "cylinders": [dict(bore, kind="bore", center=[dx, 0, 0])]}
-            replies = {"observe.report": {"volume": volume, "bodies": count},
-                       "observe.facts": {"bodies": [body] * bodies}, "observe.lint": {"clean": clean}}
-
-            def call(tool, args):
-                if tool in ("doc.save", "doc.export_step"):
-                    Path(args["path"]).write_text("ISO-10303-21;\nEND-ISO-10303-21;")
-                return False, replies.get(tool, {}), {}
-
-            return mock.Mock(call_tool=call, timeout_sec=1)
+            return self.session([body] * bodies, volume, count, clean)
 
         def verify(index, **change):
             sessions = [session(**(change if i == index else {})) for i in range(3)]
-            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(scorer, "McpClient", side_effect=sessions[1:]):
-                return scorer.verify_live_session(sessions[0], task, "", [tmp], Path(tmp), scorer.trial_observations(task))
+            return self.verify_sessions(task, sessions)
 
         result = verify(0)
         self.assertTrue(result["passed"])
@@ -348,6 +408,22 @@ class ProductReadbackTests(unittest.TestCase):
     def negative(self, product, *, refusal=refusal, cadio=good, solidcraft=good, **kwargs):
         task = {"expect_refusal": True, "oracle": self.refusal_oracle}
         return self.verify(product, cadio, solidcraft, task=task, refusal=refusal, **kwargs)
+
+    def test_a_draft_edit_is_distinct_from_a_verified_delivery_for_both_products(self):
+        task = {"oracle": dict(self.oracle, require_lint_clean=False)}
+        dirty = dict(self.good, lint_clean=False)
+        for product in ("cadio", "solidcraft"):
+            for delivered, reopened in [(dirty, self.good), (self.good, dirty), (dirty, dirty)]:
+                result = self.verify(product, delivered, self.good, reopened=reopened, task=task)
+                self.assertFalse(result["passed"])
+                self.assertTrue(result["details"]["draft_edit"])
+                self.assertIs(result["details"]["delivered"]["verified"], delivered["lint_clean"])
+                self.assertIs(result["details"]["reopened"]["verified"], reopened["lint_clean"])
+            self.assertTrue(self.verify(product, self.good, self.good, task=task)["passed"])
+            for change in ({"lint_clean": None}, {"volume": 300}, {"bodies": 2}):
+                result = self.verify(product, dirty | change, self.good, task=task)
+                self.assertFalse(result["passed"] or result["details"].get("draft_edit"))
+            self.assertFalse(self.verify(product, dirty, self.good)["passed"])
 
     def test_assembly_verdict_requires_both_placed_readers_and_measured_gaps(self):
         layout = AgentBenchFitTests.layout
@@ -449,7 +525,7 @@ class ProductReadbackTests(unittest.TestCase):
             stdout = "" if case == "refused" else '{"type":"tool_execution_start"}'
             return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
 
-        check = dict(verified=True, readers={"solidcraft": {"volume": 800}},
+        check = dict(draft_edit=False, verified=True, readers={"solidcraft": {"volume": 800}},
                      unavailable=[], conflicts=[], confirmed_changes=[])
         for case in ("other", "missing", "changed", "parameter", "accepted", "disagree", "claim", "refused", "center"):
             calls.clear()
@@ -781,7 +857,7 @@ class ProductReadbackTests(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0)
 
         def check(path, *_):
-            return dict(verified=path.read_bytes() == b"delivery", readers={"cadio": {"volume": 400}},
+            return dict(draft_edit=False, verified=path.read_bytes() == b"delivery", readers={"cadio": {"volume": 400}},
                         conflicts=[], unavailable=[], failures=[], confirmed_changes=[])
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(compare, "verify_step", side_effect=check):
@@ -936,7 +1012,7 @@ class ProductReadbackTests(unittest.TestCase):
             return False, {}, {}
 
         def check(path, *_):
-            return dict(verified=path.read_bytes() == b"stock", readers={"solidcraft": {"volume": 400}},
+            return dict(draft_edit=False, verified=path.read_bytes() == b"stock", readers={"solidcraft": {"volume": 400}},
                         conflicts=[], unavailable=[], failures=[], confirmed_changes=[])
 
         with (
@@ -1537,6 +1613,28 @@ class AgentBenchTimeoutTests(unittest.TestCase):
 class AgentBenchScorerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.manifest, self.digest = scorer.load_manifest()
+
+    def test_draft_edits_cannot_be_promoted_or_credited_without_evidence(self):
+        task = next(t for t in self.manifest["tasks"] if not t["oracle"]["require_lint_clean"])
+        for stage in ("live", "reopened", "step"):
+            record = _passing_record(task)
+            actual = record["observed"]
+            source = actual if stage == "live" else actual[stage]
+            source["lint_clean"] = False
+            with self.assertRaises(ValueError):
+                scorer.score_trials(self.manifest, [record], "offline_replay", self.digest)
+            record.update(status="draft", passed=False)
+            result = scorer.score_trials(self.manifest, [record], "offline_replay", self.digest)
+            self.assertEqual(result, scorer.recount_scorecard(self.manifest, self.digest, result))
+            self.assertEqual(result["overall"]["pass_at_1_count"], 0)
+            self.assertEqual(result["overall"]["draft_edits_at_1"], 1)
+            self.assertEqual(result["overall"]["scheduled"], 30)
+            for change in ({"lint_clean": None}, {"volume": 0}):
+                original = dict(source)
+                source.update(change)
+                with self.assertRaises(ValueError):
+                    scorer.score_trials(self.manifest, [record], "offline_replay", self.digest)
+                source.update(original)
 
     def test_clean_30_task_run_scores_100_percent_and_zero_false_passes(self) -> None:
         records = [
