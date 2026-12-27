@@ -656,43 +656,15 @@ fn spline_entity(entities: &mut Entities, spline: &cadio_model::NurbsCurve, scal
         .iter()
         .map(|point| format!("#{}", entities.point(*point, scale)))
         .collect();
-    let (knots, multiplicities) = compress(&spline.knots);
-    let multiplicities: Vec<String> = multiplicities
-        .iter()
-        .map(|count| count.to_string())
-        .collect();
-    let knots: Vec<String> = knots.iter().map(|knot| real(*knot)).collect();
     let [low, high] = spline.domain();
     let closed = spline.point_at(low).distance(spline.point_at(high)) <= 1e-9;
-    let closed_flag = if closed { ".T." } else { ".F." };
-    if spline.is_polynomial() {
-        entities.add(
-            "B_SPLINE_CURVE_WITH_KNOTS",
-            format!(
-                "'',{},({}),.UNSPECIFIED.,{closed_flag},.F.,({}),({}),.UNSPECIFIED.",
-                spline.degree,
-                controls.join(","),
-                multiplicities.join(","),
-                knots.join(",")
-            ),
-        )
-    } else {
-        let weights: Vec<String> = spline.weights.iter().map(|w| real(*w)).collect();
-        entities.add_complex(&format!(
-            "(BOUNDED_CURVE() \
-             B_SPLINE_CURVE({},({}),.UNSPECIFIED.,{closed_flag},.F.) \
-             B_SPLINE_CURVE_WITH_KNOTS(({}),({}),.UNSPECIFIED.) \
-             CURVE() \
-             GEOMETRIC_REPRESENTATION_ITEM() \
-             RATIONAL_B_SPLINE_CURVE(({})) \
-             REPRESENTATION_ITEM(''))",
-            spline.degree,
-            controls.join(","),
-            multiplicities.join(","),
-            knots.join(","),
-            weights.join(",")
-        ))
-    }
+    entities.spline_curve(
+        spline.degree,
+        &controls,
+        &spline.knots,
+        &spline.weights,
+        closed,
+    )
 }
 
 struct Entities {
@@ -720,6 +692,50 @@ impl Entities {
         self.next += 1;
         self.lines.push(format!("#{number}={body};"));
         number
+    }
+
+    /// Spatial curves and surface trims differ only in the control points they
+    /// reference. A rational curve states inherited attributes on their own
+    /// partial entities, leaving just the knot data on the knot component.
+    fn spline_curve(
+        &mut self,
+        degree: usize,
+        controls: &[String],
+        knots: &[f64],
+        weights: &[f64],
+        closed: bool,
+    ) -> u64 {
+        let (knots, multiplicities) = compress(knots);
+        let counts: Vec<_> = multiplicities.iter().map(usize::to_string).collect();
+        let values: Vec<_> = knots.into_iter().map(real).collect();
+        let basis = format!(
+            "{degree},({}),.UNSPECIFIED.,{},.F.",
+            controls.join(","),
+            flag(closed)
+        );
+        let knot_data = format!(
+            "({}),({}),.UNSPECIFIED.",
+            counts.join(","),
+            values.join(",")
+        );
+        if weights.iter().all(|w| (*w - 1.0).abs() <= f64::EPSILON) {
+            self.add(
+                "B_SPLINE_CURVE_WITH_KNOTS",
+                format!("'',{basis},{knot_data}"),
+            )
+        } else {
+            let weights: Vec<_> = weights.iter().copied().map(real).collect();
+            self.add_complex(&format!(
+                "(BOUNDED_CURVE() \
+                 B_SPLINE_CURVE({basis}) \
+                 B_SPLINE_CURVE_WITH_KNOTS({knot_data}) \
+                 CURVE() \
+                 GEOMETRIC_REPRESENTATION_ITEM() \
+                 RATIONAL_B_SPLINE_CURVE(({})) \
+                 REPRESENTATION_ITEM(''))",
+                weights.join(",")
+            ))
+        }
     }
 
     fn point(&mut self, point: Point3, scale: f64) -> u64 {

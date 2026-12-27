@@ -530,39 +530,14 @@ pub(super) fn pcurve_reference(
                 let point = parameters::to_file(surface, *point, scale)?;
                 controls.push(format!("#{}", entities.point2(point)));
             }
-            let (knots, multiplicities) = compress(&spline.knots);
-            let multiplicities: Vec<String> = multiplicities
-                .iter()
-                .map(|count| count.to_string())
-                .collect();
-            let knots: Vec<String> = knots.iter().map(|knot| real(*knot)).collect();
             let closed = spline.point_at(0.0).distance(spline.point_at(1.0)) <= 1e-9;
-            let arguments = format!(
-                "'',{},({}),.UNSPECIFIED.,{},{},({}),({}),.UNSPECIFIED.",
+            Ok(entities.spline_curve(
                 spline.degree,
-                controls.join(","),
-                flag(closed),
-                ".F.",
-                multiplicities.join(","),
-                knots.join(",")
-            );
-            if spline
-                .weights
-                .iter()
-                .all(|weight| (*weight - 1.0).abs() <= f64::EPSILON)
-            {
-                Ok(entities.add("B_SPLINE_CURVE_WITH_KNOTS", arguments))
-            } else {
-                let weights: Vec<String> =
-                    spline.weights.iter().map(|weight| real(*weight)).collect();
-                Ok(entities.add_complex_parts(&[
-                    ("B_SPLINE_CURVE_WITH_KNOTS", arguments),
-                    (
-                        "RATIONAL_B_SPLINE_CURVE",
-                        format!("({})", weights.join(",")),
-                    ),
-                ]))
-            }
+                &controls,
+                &spline.knots,
+                &spline.weights,
+                closed,
+            ))
         }
     }
 }
