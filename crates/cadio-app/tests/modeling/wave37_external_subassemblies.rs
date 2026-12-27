@@ -1352,3 +1352,34 @@ fn linked_assembly_keeps_its_document_folder_on_parameter_rebuild() {
     assert_eq!(opened.undo_depth(), before + 1);
     assert_eq!(opened.evaluated_parameters()["span"], 70.);
 }
+
+#[test]
+fn a_unique_step_definition_keeps_its_source_identity_in_a_saved_link() {
+    let tmp = TempDirGuard::new("step-source-identity");
+    let registry = strict_registry();
+    let root = tmp.path("root.cadio");
+    let mut session = Session::new();
+    std::fs::write(
+        tmp.path("plates.step"),
+        include_str!("../../../../fixtures/exchange/assembly-two-plates.step"),
+    )
+    .unwrap();
+    save_before_linking(&registry, &mut session, &root);
+    dispatch(
+        &registry,
+        &mut session,
+        "doc.link_component",
+        json!({"path":"plates.step","definition":"kit","place":true,"quantity":2}),
+    );
+    save_before_linking(&registry, &mut session, &root);
+
+    let mut reopened = Session::new();
+    dispatch(&registry, &mut reopened, "doc.open", json!({"path":root}));
+    let bill = dispatch(&registry, &mut reopened, "observe.bom", json!({}));
+    // The unique (product, formation, definition) tuple is the persisted
+    // source key. Its position in the usage graph cannot rename this part.
+    let key = cadio_model::content_digest(b"5:plate0:6:design");
+    assert_eq!(bill.as_array().unwrap().len(), 1);
+    assert_eq!(bill[0]["definition"], format!("kit/{key}"));
+    assert_eq!(bill[0]["quantity"], 4);
+}
