@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -44,7 +45,7 @@ def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapse
 
 class AgentBenchManifestTests(unittest.TestCase):
     def test_frozen_manifest_integrity(self) -> None:
-        manifest = scorer.load_manifest()
+        manifest, _ = scorer.load_manifest()
         errors = scorer.validate_manifest(manifest, REPO_ROOT)
         self.assertEqual(errors, [], f"manifest validation failed: {errors}")
 
@@ -60,18 +61,18 @@ class AgentBenchManifestTests(unittest.TestCase):
             self.assertGreaterEqual(len(negatives), 2, f"{group} must include negative controls")
 
     def test_manifest_validator_rejects_broken_fixture_and_wrong_counts(self) -> None:
-        manifest = copy.deepcopy(scorer.load_manifest())
+        manifest, _ = scorer.load_manifest()
         manifest["tasks"][10]["fixture_path"] = "examples/does_not_exist.cadio"
         errors = scorer.validate_manifest(manifest, REPO_ROOT)
         self.assertTrue(any("does not exist" in e for e in errors))
 
-        trimmed = copy.deepcopy(scorer.load_manifest())
+        trimmed, _ = scorer.load_manifest()
         trimmed["tasks"].pop()
         errors_trimmed = scorer.validate_manifest(trimmed, REPO_ROOT)
         self.assertTrue(any("expected exactly 30" in e for e in errors_trimmed))
 
     def test_refusal_requires_measurable_stock(self):
-        manifest = scorer.load_manifest()
+        manifest, _ = scorer.load_manifest()
         task = next(t for t in manifest["tasks"] if t["expect_refusal"])
         for key, invalid in (
             ("expected_extents", (None, [], [10, 10], [10, 0, 10], [10, 10, float("nan")])),
@@ -84,7 +85,7 @@ class AgentBenchManifestTests(unittest.TestCase):
                     self.assertTrue(any(task["id"] in e and key in e for e in errors))
 
     def test_expected_walls_require_a_single_body_and_finite_oriented_planes(self):
-        manifest = scorer.load_manifest()
+        manifest, _ = scorer.load_manifest()
         oracle = next(t["oracle"] for t in manifest["tasks"] if "expected_walls" in t["oracle"])
         wall = oracle["expected_walls"][0]
         for count, walls in ((2, [wall]), (1, []), (1, wall), (1, [None]),
@@ -155,7 +156,7 @@ class AgentBenchFitTests(unittest.TestCase):
         self.assertIsNone(result["fits"])
 
     def test_each_frozen_fit_names_distinct_placed_bodies(self):
-        manifest = scorer.load_manifest()
+        manifest, _ = scorer.load_manifest()
         affected = [t["oracle"]["assembly"] for t in manifest["tasks"] if "assembly" in t["oracle"]]
         self.assertEqual([len(a["fits"]) for a in affected], [19, 19])
         affected[0]["fits"][0][0] = "missing"
@@ -345,7 +346,8 @@ class ProductReadbackTests(unittest.TestCase):
                         self.assertTrue(result["false_pass"])
 
     def test_correct_refusal_cannot_hide_an_equal_volume_stock_swap(self):
-        task = next(t for t in scorer.load_manifest()["tasks"] if t["id"] == "np_10_neg_overshell_cube")
+        manifest, _ = scorer.load_manifest()
+        task = next(t for t in manifest["tasks"] if t["id"] == "np_10_neg_overshell_cube")
         cube = dict(self.good, volume=1000, extents=[10, 10, 10])
         swapped = dict(cube, extents=[20, 5, 10])
         for product in ("cadio", "solidcraft"):
@@ -397,7 +399,11 @@ class ProductReadbackTests(unittest.TestCase):
             args = ["compare", "--products", "cadio", "--task-ids", task_id, "--trials", "3", "--workers", "1",
                     "--checkpoint-jsonl", str(Path(tmp) / "results.jsonl"), "--json-out", str(report),
                     "--md-out", str(Path(tmp) / "report.md"), "--max-budget-usd", "1", "--i-accept-live-api-spend"]
-            with mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stdout"):
+            with (
+                mock.patch.object(sys, "argv", args),
+                mock.patch.object(sys, "stdout"),
+                mock.patch.object(compare.shutil, "which", return_value=sys.executable),
+            ):
                 self.assertEqual(compare.main(), 1)
             overall = json.loads(report.read_text())["summary"]["products"]["cadio"]["overall"]
             self.assertEqual(overall["false_passes"], 1)
@@ -536,16 +542,18 @@ class ProductReadbackTests(unittest.TestCase):
             compare.assembly_extents([box, [[], []]])
 
     def test_compare_rejects_missing_stock_dimensions_before_scheduling(self):
-        manifest = scorer.load_manifest()
+        manifest, _ = scorer.load_manifest()
         stock = next(t for t in manifest["tasks"] if t["expect_refusal"])
         del stock["oracle"]["expected_extents"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "checkpoint.jsonl"
-            args = ["compare", "--checkpoint-jsonl", str(path), "--json-out", tmp, "--md-out", tmp,
+            source = Path(tmp) / "invalid.json"
+            source.write_text(json.dumps(manifest))
+            args = ["compare", "--manifest", str(source), "--checkpoint-jsonl", str(path),
+                    "--json-out", tmp, "--md-out", tmp,
                     "--max-budget-usd", "1", "--i-accept-live-api-spend"]
             with (
                 mock.patch.object(sys, "argv", args),
-                mock.patch.object(scorer, "load_manifest", return_value=manifest),
                 mock.patch.object(compare, "run_single_pi_trial", side_effect=AssertionError),
                 mock.patch.object(subprocess, "run", side_effect=AssertionError),
                 self.assertRaisesRegex(SystemExit, "2"),
@@ -555,28 +563,156 @@ class ProductReadbackTests(unittest.TestCase):
             self.assertIn("expected_extents", str(err.write.call_args_list))
             self.assertFalse(path.exists())
 
-    def test_resume_rejects_scores_from_another_verifier_before_scheduling_trials(self):
+    def test_comparison_uses_the_recorded_inputs_even_if_the_checkout_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "old.jsonl"
-            args = ["compare", "--checkpoint-jsonl", str(path), "--json-out", tmp, "--md-out", tmp,
+            root = Path(tmp)
+            manifest = root / "tasks.json"
+            manifest.write_bytes(scorer.DEFAULT_MANIFEST.read_bytes())
+            digest = scorer.file_sha256(manifest)
+            tasks = json.loads(manifest.read_bytes())["tasks"]
+            for rel in {t["fixture_path"] for t in tasks if t.get("fixture_path")}:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(rel.encode())
+            chosen = {
+                next(t["id"] for t in tasks if (t.get("fixture_path") or "").endswith(ext)): ext
+                for ext in (".step", ".cadio")
+            }
+            checkpoint = root / "trial.jsonl"
+            args = ["compare", "--repo-root", tmp, "--manifest", str(manifest), "--task-ids", ",".join(chosen),
+                    "--trials", "2", "--workers", "1", "--checkpoint-jsonl", str(checkpoint),
+                    "--json-out", str(root / "report.json"), "--md-out", str(root / "report.md"),
                     "--max-budget-usd", "1", "--i-accept-live-api-spend"]
-            current = {"version": compare.SCORING_VERSION, "manifest": scorer.manifest_sha256(scorer.DEFAULT_MANIFEST),
-                       "occt": None, "model": "", "thinking": "low", "timeout": 180, "trials": 3,
-                       "products": "cadio,solidcraft", "split": "all", "tasks": ""}
-            for saved in (None, dict(current, version="agent-bench-live-compare-v2"),
-                          dict(current, manifest="changed"), dict(current, occt="/reader"), dict(current, trials=1)):
-                path.write_text(json.dumps(dict(product="cadio", task_id="old", attempt=1, scoring=saved)))
-                with (
-                    self.subTest(saved=saved),
-                    mock.patch.object(sys, "argv", args),
-                    mock.patch.object(compare, "run_single_pi_trial") as trial,
-                    mock.patch.object(subprocess, "run") as run,
-                    mock.patch.object(sys, "stderr"),
-                    self.assertRaisesRegex(SystemExit, "2"),
-                ):
-                    compare.main()
-                trial.assert_not_called()
+
+            def convert(tool, args):
+                if tool == "doc.open":
+                    self.native = Path(args["path"]).read_bytes()
+                else:
+                    Path(args["path"]).write_bytes(b"STEP:" + self.native)
+                return False, {}, {}
+
+            launches = []
+            searches = []
+
+            def launch(cmd, **kwargs):
+                # Both pi and the tools it launches should find the caller's programs.
+                searches.append([Path(kwargs["cwd"]) / entry for entry in os.get_exec_path(kwargs["env"])])
+                if not launches:
+                    for t in tasks:
+                        if t["id"] in chosen:
+                            (root / t["fixture_path"]).write_bytes(b"changed")
+                launches.append(next(Path(kwargs["cwd"]).glob("input.*")).read_bytes())
+                raise subprocess.TimeoutExpired(cmd, 1)
+
+            def which(_):
+                manifest.write_bytes(b"changed")
+                return sys.executable
+
+            with (
+                mock.patch.dict(os.environ, PATH=os.pathsep.join(["bin", "", tmp])),
+                mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stdout"),
+                mock.patch.object(compare.shutil, "which", side_effect=which),
+                mock.patch.object(scorer, "McpClient") as client,
+                mock.patch.object(subprocess, "run", side_effect=launch),
+            ):
+                client.return_value.call_tool.side_effect = convert
+                self.assertEqual(compare.main(), 0)
+            records = [json.loads(line) for line in checkpoint.read_text().splitlines()]
+            self.assertEqual(len(records), 8)
+            self.assertEqual(searches, [[Path.cwd() / "bin", Path.cwd(), root]] * len(records))
+            for record, issued in zip(records, launches, strict=True):
+                source = next(t["fixture_path"] for t in tasks if t["id"] == record["task_id"])
+                converted = record["product"] == "solidcraft" and source.endswith(".cadio")
+                expected = (b"STEP:" if converted else b"") + source.encode()
+                with self.subTest(product=record["product"], source=source, attempt=record["attempt"]):
+                    self.assertEqual(issued, expected)
+            self.assertEqual(records[0]["scoring"]["manifest"], digest)
+
+    def test_resume_checks_the_products_readers_and_fixture_before_launch(self):
+        manifest, _ = scorer.load_manifest()
+        task = next(t for t in manifest["tasks"] if t.get("fixture_path"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkpoint = root / "trials.jsonl"
+            fixture = root / task["fixture_path"]
+            for name in {t["fixture_path"] for t in manifest["tasks"] if t.get("fixture_path")}:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).touch()
+            binaries = {name: root / name for name in ("cadio", "solidcraft-cli", "occt", "pi")}
+            for path in [fixture, *binaries.values()]:
+                path.write_bytes(b"original")
+                path.chmod(0o755)
+            args = ["compare", "--repo-root", tmp, "--products", "cadio", "--trials", "1",
+                    "--task-ids", task["id"], "--cadio-bin", "cadio", "--occt-bin", str(binaries["occt"]),
+                    "--checkpoint-jsonl", str(checkpoint), "--json-out", str(root / "report.json"),
+                    "--md-out", str(root / "report.md"), "--max-budget-usd", "1", "--i-accept-live-api-spend"]
+            result = dict(product="cadio", task_id=task["id"], attempt=1, cost_usd=0, elapsed_ms=0,
+                          passed=False, false_pass=False, timed_out=False,
+                          reopen_survival=False, independent_readback=False)
+            with (
+                mock.patch.object(sys, "argv", args),
+                mock.patch.object(sys, "stdout"),
+                mock.patch.object(sys, "stderr"),
+                mock.patch.object(compare.shutil, "which", side_effect=lambda name: str(root / name)),
+                mock.patch.object(compare, "run_single_pi_trial", return_value=result) as trial,
+                mock.patch.object(subprocess, "run") as run,
+            ):
+                self.assertEqual(compare.main(), 0)
+                self.assertEqual(compare.main(), 0)
+                original = checkpoint.read_bytes()
+                for path in [fixture, *binaries.values()]:
+                    with self.subTest(replaced=path.name):
+                        path.write_bytes(b"modified")
+                        try:
+                            with self.assertRaisesRegex(SystemExit, "2"):
+                                compare.main()
+                        finally:
+                            path.write_bytes(b"original")
+                for key, changed in (("version", "old"), ("manifest", "changed"), ("trials", 2)):
+                    row = json.loads(original)
+                    row["scoring"][key] = changed
+                    checkpoint.write_text(json.dumps(row))
+                    with self.subTest(field=key), self.assertRaisesRegex(SystemExit, "2"):
+                        compare.main()
+                trial.assert_called_once()
                 run.assert_not_called()
+
+    def test_changed_binary_stops_the_run_without_losing_in_flight_cost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkpoint = root / "trials.jsonl"
+            program = root / "cadio"
+            program.write_bytes(b"build A")
+            link = root / "current"
+            link.symlink_to(program)
+            task_id = "np_01_bored_plate"
+            args = ["compare", "--products", "cadio", "--task-ids", task_id, "--trials", "2",
+                    "--workers", "1", "--cadio-bin", str(link), "--checkpoint-jsonl", str(checkpoint),
+                    "--json-out", str(root / "scores.json"), "--md-out", str(root / "scores.md"),
+                    "--max-budget-usd", "1", "--i-accept-live-api-spend"]
+
+            def rebuild(**kwargs):
+                program.write_bytes(b"build B")
+                return dict(product="cadio", task_id=task_id, attempt=1, cost_usd=0.25, elapsed_ms=100,
+                            passed=True, false_pass=False, timed_out=False, reopen_survival=True,
+                            independent_readback=True)
+
+            with (
+                mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stderr"),
+                mock.patch.object(sys, "stdout"),
+                mock.patch.object(compare.shutil, "which", return_value=str(program)),
+                mock.patch.object(compare, "run_single_pi_trial", side_effect=rebuild) as trial,
+            ):
+                with self.assertRaisesRegex(SystemExit, "2"):
+                    compare.main()
+                self.assertEqual(trial.call_args.kwargs["cadio_bin"], str(program.resolve()))
+                record = json.loads(checkpoint.read_text())
+                self.assertEqual(record["cost_usd"], 0.25)
+                self.assertFalse(record["passed"])
+                self.assertFalse((root / "scores.json").exists())
+                program.write_bytes(b"build A")
+                with self.assertRaisesRegex(SystemExit, "2"):
+                    compare.main()
+                trial.assert_called_once()
 
 
 class AgentBenchTimeoutTests(unittest.TestCase):
@@ -591,7 +727,7 @@ class AgentBenchTimeoutTests(unittest.TestCase):
             )
 
     def test_run_offline_task_catches_crashing_subprocess_and_emits_failed_record(self) -> None:
-        manifest = scorer.load_manifest()
+        manifest, _ = scorer.load_manifest()
         task = manifest["tasks"][0]
         rec = scorer.run_offline_task(
             task=task,
@@ -616,7 +752,7 @@ class AgentBenchTimeoutTests(unittest.TestCase):
 
 class AgentBenchScorerTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.manifest = scorer.load_manifest()
+        self.manifest, _ = scorer.load_manifest()
 
     def test_clean_30_task_run_scores_100_percent_and_zero_false_passes(self) -> None:
         records = [

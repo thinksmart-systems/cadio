@@ -444,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
         print("OPENAI_API_KEY is not set; refusing to run live LLM evaluation.", file=sys.stderr)
         return 2
 
-    manifest = scorer.load_manifest(args.manifest)
+    manifest, digest = scorer.load_manifest(args.manifest)
     errors = scorer.validate_manifest(manifest, args.repo_root)
     if errors:
         print("Manifest validation failed:", errors, file=sys.stderr)
@@ -484,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest=manifest,
         trial_records=records,
         mode="live_trial",
-        manifest_digest=scorer.manifest_sha256(args.manifest),
+        manifest_digest=digest,
         metadata={
             "model": args.model,
             "channel": args.channel,

@@ -74,6 +74,19 @@ Offline replay is kept strictly separate from live LLM trials:
      --model gpt-5.4 --channel typed --split dev --trials 3
    ```
 
+## Resuming a comparison
+
+Use one checkpoint per comparison. At startup, `eval_pi_compare.py` records the
+SHA-256 of each selected input file and each executable entry point (Cadio,
+SolidCraft, pi and optional OCCT). The manifest, inputs for every attempt and
+STEP conversions use the same bytes captured at startup. Resuming after
+a file changes requires a new checkpoint. The runner resolves the Cadio
+path once and checks entry points before and after each trial. A change
+during a trial invalidates the result, retains its cost and stops new work.
+Keep the runtime environment and model fixed throughout a run. An entry point
+digest cannot identify a binary behind a launcher, a dynamically loaded library
+or a remote model.
+
 ## Scorecard Invariants
 
 - **Fixed denominator**: Timeouts, refusals, unexecuted tasks, and missing checks are always
