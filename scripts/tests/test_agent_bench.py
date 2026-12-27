@@ -402,6 +402,7 @@ class ProductReadbackTests(unittest.TestCase):
             with (
                 mock.patch.object(sys, "argv", args),
                 mock.patch.object(sys, "stdout"),
+                mock.patch.object(compare, "trial_files"),
                 mock.patch.object(compare.shutil, "which", return_value=sys.executable),
             ):
                 self.assertEqual(compare.main(), 1)
@@ -541,6 +542,250 @@ class ProductReadbackTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare.assembly_extents([box, [[], []]])
 
+    def test_trial_keeps_the_input_and_both_deliveries_for_offline_regrading(self):
+        def produce(cmd, *, cwd, **kwargs):
+            self.assertEqual(cmd[0], "pi")
+            work = Path(cwd)
+            (work / "input.step").write_bytes(b"overwritten")
+            (work / "output.step").write_bytes(b"delivery")
+            (work / "output.sc").write_bytes(b"native")
+            (work / "reopened.step").write_bytes(b"stale")
+            (work / "notes.txt").write_bytes(b"unrelated")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        def launch(cmd, **kwargs):
+            if cmd[0] == "pi":
+                return produce(cmd, **kwargs)
+            self.assertEqual(cmd[:2], ["solidcraft-cli", "run"])
+            self.assertEqual(Path(cmd[cmd.index("--in") + 1]).read_bytes(), b"native")
+            Path(cmd[cmd.index("--out") + 1]).write_bytes(b"reopened")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        def check(path, *_):
+            return dict(verified=path.read_bytes() == b"delivery", readers={"cadio": {"volume": 400}},
+                        conflicts=[], unavailable=[], failures=[], confirmed_changes=[])
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(compare, "verify_step", side_effect=check):
+            root = Path(tmp)
+            task = dict(id="plate", title="plate", prompt="edit", group="step_local_edit", split="dev",
+                        fixture_path="plate.step", oracle=self.oracle)
+            with mock.patch.object(subprocess, "run", side_effect=launch):
+                record = compare.run_single_pi_trial("solidcraft", task, 1, b"initial", "cadio", None,
+                                                     10, "low", None, root)
+            self.assertFalse(record["passed"])
+            archive = compare.trial_files(root, record)
+            self.assertEqual({p.name: p.read_bytes() for p in archive.iterdir()}, {
+                "input.step": b"initial", "output.sc": b"native", "output.step": b"delivery",
+                "reopened.step": b"reopened",
+            })
+            with mock.patch.object(subprocess, "run", side_effect=launch) as runner:
+                result = compare.regrade_trial(root, record, "cadio", None)
+                self.assertTrue(result["independent_readback"])
+                self.assertFalse(result["reopen_survival"])
+                self.assertEqual(runner.call_count, 1)
+                (archive / "output.step").write_bytes(b"modified")
+                with self.assertRaises(ValueError):
+                    compare.regrade_trial(root, record, "cadio", None)
+                self.assertEqual(runner.call_count, 1)
+
+    def test_archive_failure_keeps_usage_and_missing_files_block_publication(self):
+        task_id = "np_01_bored_plate"
+        usage = json.dumps({"type": "message_end", "message": {"role": "assistant", "usage": {"cost": {"total": 0.03}}}})
+        copy = compare.shutil.copyfile
+        for fault in ("copy", "timeout", "late"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                checkpoint = root / "runs.jsonl"
+                args = ["compare", "--products", "cadio", "--task-ids", task_id, "--trials", "2",
+                        "--workers", "1", "--checkpoint-jsonl", str(checkpoint), "--json-out", str(root / "out.json"),
+                        "--md-out", str(root / "out.md"), "--max-budget-usd", "1", "--i-accept-live-api-spend"]
+                files = []
+
+                def launch(cmd, **kwargs):
+                    if files:
+                        files[0].unlink()
+                    files.append(Path(kwargs["cwd"]) / "output.step")
+                    files[-1].write_bytes(b"submitted")
+                    if fault == "timeout":
+                        raise subprocess.TimeoutExpired(cmd, 1, output=usage.encode())
+                    return subprocess.CompletedProcess(cmd, 0, stdout=usage, stderr="")
+
+                def archive(src, dst):
+                    if fault != "late":
+                        src.unlink()
+                    return copy(src, dst)
+
+                verdict = dict(passed=True, false_pass=False, reopen_survival=True, independent_readback=True)
+                with (
+                    mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stderr"), mock.patch.object(sys, "stdout"),
+                    mock.patch.object(compare.shutil, "which", return_value=sys.executable),
+                    mock.patch.object(subprocess, "run", side_effect=launch),
+                    mock.patch.object(compare.shutil, "copyfile", side_effect=archive),
+                    mock.patch.object(compare, "verify_product_output", return_value=verdict),
+                ):
+                    for _ in range(2):  # initial run and resume
+                        with self.assertRaisesRegex(SystemExit, "2"):
+                            compare.main()
+                records = [json.loads(line) for line in checkpoint.read_text().splitlines()]
+                self.assertEqual(len(files), 2 if fault == "late" else 1)
+                self.assertEqual([r["cost_usd"] for r in records], [0.03] * len(files))
+                if fault != "late":
+                    self.assertTrue(records[0]["invalidated"])
+                    self.assertFalse(records[0]["passed"])
+                self.assertFalse((root / "out.json").exists())
+                self.assertFalse((root / "out.md").exists())
+
+    def test_late_replacement_cannot_inherit_a_pass_on_first_grade_or_regrade(self):
+        def launch(cmd, **kwargs):
+            if cmd[0] == "pi":
+                self.trial = Path(kwargs["cwd"])
+                (self.trial / "output.sc").write_bytes(b"native")
+                (self.trial / "output.step").write_bytes(b"issued")
+            else:
+                Path(cmd[cmd.index("--out") + 1]).write_bytes(b"issued")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        def read(cadio_bin, path, *_):
+            self.assertEqual(path.read_bytes(), b"issued")
+            if self.replace and path.name == "output.step":
+                (self.trial / "output.step").write_bytes(b"late replacement")
+            return self.good
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(subprocess, "run", side_effect=launch),
+            mock.patch.object(compare, "measure_step_cadio", side_effect=read),
+            mock.patch.object(compare, "measure_step_solidcraft", return_value=self.good),
+        ):
+            root = Path(tmp)
+            task = dict(id="plate", title="plate", prompt="create", group="new_part", split="dev", oracle=self.oracle)
+            self.replace = True
+            first = compare.run_single_pi_trial("solidcraft", task, 1, None, "cadio", None, 10, "low", None, root)
+            self.assertFalse(first["passed"])
+            self.assertTrue(first["invalidated"])
+            self.replace = False
+            second = compare.run_single_pi_trial("solidcraft", task, 2, None, "cadio", None, 10, "low", None, root)
+            self.assertTrue(second["passed"])
+            self.replace = True
+            with self.assertRaisesRegex(ValueError, "Trial files changed"):
+                compare.regrade_trial(root, second, "cadio", None)
+
+    def test_regrade_cannot_drop_a_dissenting_reader_or_relax_the_trial_tolerance(self):
+        def produce(cmd, *, cwd=None, **kwargs):
+            if cmd[0] == "pi":
+                (Path(cwd) / "output.sc").touch()
+                (Path(cwd) / "output.step").touch()
+            else:
+                Path(cmd[cmd.index("--out") + 1]).touch()
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(subprocess, "run", side_effect=produce),
+            mock.patch.object(compare, "measure_step_cadio", return_value=self.good),
+            mock.patch.object(compare, "measure_step_solidcraft", return_value=self.good),
+            mock.patch.object(compare, "measure_step_occt", return_value=dict(ok=True, solids=1, volume=400.06)),
+        ):
+            root = Path(tmp)
+            task = dict(id="plate", title="plate", prompt="create", group="new_part", split="dev", oracle=self.oracle)
+            record = compare.run_single_pi_trial("solidcraft", task, 1, None, "cadio", Path("occt"),
+                                                10, "low", None, root)
+            self.assertFalse(record["passed"])
+            with self.subTest("missing reader"), self.assertRaisesRegex(ValueError, "OCCT"):
+                compare.regrade_trial(root, record, "cadio", None)
+            record = json.loads(json.dumps(record))
+            task["oracle"] = dict(self.oracle, volume_tolerance=0.1)
+            self.assertEqual(record["oracle"]["volume_tolerance"], 0.05)
+            self.assertFalse(compare.regrade_trial(root, record, "cadio", Path("occt"))["passed"])
+
+    def test_native_regrade_reads_the_issued_step_at_its_recorded_absolute_path(self):
+        def produce(cmd, *, cwd, **kwargs):
+            work = Path(cwd)
+            source = work / "input.step"
+            (work / "output.cadio").write_text(str(source))
+            (work / "output.step").write_bytes(source.read_bytes())
+            source.write_bytes(b"changed")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        def open_native(tool, args):
+            path = Path(args["path"])
+            if tool == "doc.open":
+                self.source = Path(path.read_text())
+            else:
+                path.write_bytes(self.source.read_bytes())
+            return False, {}, {}
+
+        def check(path, *_):
+            return dict(verified=path.read_bytes() == b"stock", readers={"solidcraft": {"volume": 400}},
+                        conflicts=[], unavailable=[], failures=[], confirmed_changes=[])
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(subprocess, "run", side_effect=produce),
+            mock.patch.object(scorer, "McpClient") as client,
+            mock.patch.object(compare, "verify_step", side_effect=check),
+        ):
+            client.return_value.call_tool.side_effect = open_native
+            root = Path(tmp)
+            task = dict(id="plate", title="plate", prompt="edit", group="step_local_edit", split="dev",
+                        fixture_path="plate.step", oracle=self.oracle)
+            record = compare.run_single_pi_trial("cadio", task, 1, b"stock", "cadio", None, 10, "low", None, root)
+            self.assertTrue(record["passed"])
+            self.assertTrue(compare.regrade_trial(root, record, "cadio", None)["passed"])
+            self.assertEqual(self.source.read_bytes(), b"stock")
+
+    def test_a_non_file_native_submission_cannot_disappear_from_a_refusal(self):
+        def produce(cmd, *, cwd, **kwargs):
+            work = Path(cwd)
+            (work / "output.cadio").mkdir()
+            (work / "output.step").touch()
+            (work / "refusal.json").write_text(json.dumps(self.refusal))
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        refusal = self.negative("cadio", native=False)
+        self.assertTrue(refusal["correct_refusal"])
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(subprocess, "run", side_effect=produce),
+            mock.patch.object(compare, "verify_product_output", side_effect=lambda *a, **kw: copy.deepcopy(refusal)),
+        ):
+            root = Path(tmp)
+            task = dict(id="negative", title="plate", prompt="edit", group="new_part", split="dev",
+                        expect_refusal=True, oracle=self.refusal_oracle)
+            record = compare.run_single_pi_trial("cadio", task, 1, None, "cadio", None, 10, "low", None, root)
+            for result in (record, compare.regrade_trial(root, record, "cadio", None)):
+                self.assertFalse(result["passed"])
+                self.assertFalse(result["correct_refusal"])
+                self.assertTrue(result["details"]["missing_evidence"])
+                self.assertEqual(result["details"]["unsupported_outputs"], ["output.cadio"])
+
+    def test_timeout_retains_partial_work_but_cannot_be_turned_into_a_pass(self):
+        def expire(cmd, *, cwd, **kwargs):
+            work = Path(cwd)
+            (work / "output.step").write_bytes(b"partial")
+            (work / "refusal.json").write_text(json.dumps(self.refusal))
+            raise subprocess.TimeoutExpired(cmd, 1)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(subprocess, "run", side_effect=expire) as runner,
+            mock.patch.object(compare, "verify_product_output") as verifier,
+        ):
+            root = Path(tmp)
+            task = dict(id="negative", title="plate", prompt="edit", group="new_part", split="dev",
+                        expect_refusal=True, oracle=self.oracle)
+            record = compare.run_single_pi_trial("cadio", task, 1, None, "cadio", None, 1, "low", None, root)
+            self.assertTrue(record["timed_out"])
+            self.assertFalse(record["correct_refusal"])
+            self.assertFalse(record["passed"])
+            files = compare.trial_files(root, record)
+            self.assertEqual((files / "output.step").read_bytes(), b"partial")
+            self.assertEqual(json.loads((files / "refusal.json").read_text()), self.refusal)
+            with self.assertRaises(ValueError):
+                compare.regrade_trial(root, record, "cadio", None)
+            runner.assert_called_once()
+            verifier.assert_not_called()
+
     def test_compare_rejects_missing_stock_dimensions_before_scheduling(self):
         manifest, _ = scorer.load_manifest()
         stock = next(t for t in manifest["tasks"] if t["expect_refusal"])
@@ -621,10 +866,13 @@ class ProductReadbackTests(unittest.TestCase):
             self.assertEqual(searches, [[Path.cwd() / "bin", Path.cwd(), root]] * len(records))
             for record, issued in zip(records, launches, strict=True):
                 source = next(t["fixture_path"] for t in tasks if t["id"] == record["task_id"])
+                files = compare.trial_files(root / "trial.jsonl.files", record)
                 converted = record["product"] == "solidcraft" and source.endswith(".cadio")
+                name = "input.step" if converted else "input" + chosen[record["task_id"]]
                 expected = (b"STEP:" if converted else b"") + source.encode()
                 with self.subTest(product=record["product"], source=source, attempt=record["attempt"]):
                     self.assertEqual(issued, expected)
+                    self.assertEqual((files / name).read_bytes(), issued)
             self.assertEqual(records[0]["scoring"]["manifest"], digest)
 
     def test_resume_checks_the_products_readers_and_fixture_before_launch(self):
@@ -645,8 +893,13 @@ class ProductReadbackTests(unittest.TestCase):
                     "--task-ids", task["id"], "--cadio-bin", "cadio", "--occt-bin", str(binaries["occt"]),
                     "--checkpoint-jsonl", str(checkpoint), "--json-out", str(root / "report.json"),
                     "--md-out", str(root / "report.md"), "--max-budget-usd", "1", "--i-accept-live-api-spend"]
+            archive = root / "trials.jsonl.files" / "trial-demo"
+            archive.mkdir(parents=True)
+            output = archive / "output.step"
+            output.write_bytes(b"original")
+            evidence = {"directory": archive.name, "files": {"output.step": scorer.file_sha256(output)}}
             result = dict(product="cadio", task_id=task["id"], attempt=1, cost_usd=0, elapsed_ms=0,
-                          passed=False, false_pass=False, timed_out=False,
+                          evidence=evidence, passed=False, false_pass=False, timed_out=False,
                           reopen_survival=False, independent_readback=False)
             with (
                 mock.patch.object(sys, "argv", args),
@@ -659,7 +912,7 @@ class ProductReadbackTests(unittest.TestCase):
                 self.assertEqual(compare.main(), 0)
                 self.assertEqual(compare.main(), 0)
                 original = checkpoint.read_bytes()
-                for path in [fixture, *binaries.values()]:
+                for path in [output, fixture, *binaries.values()]:
                     with self.subTest(replaced=path.name):
                         path.write_bytes(b"modified")
                         try:

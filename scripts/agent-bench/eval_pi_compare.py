@@ -35,7 +35,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v6"
+SCORING_VERSION = "agent-bench-live-compare-v7"
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -473,6 +473,8 @@ def verify_product_output(
     cadio_bin: str,
     occt_bin: Path | None,
     tool_calls: int = 0,
+    *,
+    save_reopened: Path | None = None,
 ) -> dict[str, Any]:
     """Verify nominal or negative-control output independently for either product."""
     oracle = task["oracle"]
@@ -524,6 +526,8 @@ def verify_product_output(
 
     delivered = verify_step(out_step, oracle, cadio_bin, occt_bin) if out_step.exists() else None
     reopened = verify_step(reopen_step, oracle, cadio_bin, occt_bin) if reopen_ok else None
+    if reopen_ok and save_reopened is not None:
+        shutil.copyfile(reopen_step, save_reopened)
     if reopened and native_lint:
         reopened["native_lint"] = native_lint
         for key in ("lint_clean", "placements", "fits"):
@@ -576,6 +580,67 @@ def verify_product_output(
     }
 
 
+def trial_files(root: Path, record: dict[str, Any]) -> Path:
+    """Check the exact set of files before resuming or regrading a trial."""
+    evidence = record["evidence"]
+    root = root.resolve()
+    path = root / evidence["directory"]
+    if not path.name.startswith("trial-") or path.parent != root or path.is_symlink() or not path.is_dir():
+        raise ValueError("Missing trial directory")
+    if evidence.get("import_directory", str(path)) != str(path):
+        raise ValueError("Restore the STEP import beside the native file at its original location")
+    files = list(path.iterdir())
+    if any(p.is_symlink() or not p.is_file() for p in files):
+        raise ValueError("Unexpected entry in trial directory")
+    if {p.name: scorer.file_sha256(p) for p in files} != evidence["files"]:
+        raise ValueError("Trial files changed")
+    return path
+
+
+def grade_files(
+    root: Path, record: dict[str, Any], cadio_bin: str, occt_bin: Path | None, *, retain_export: bool,
+) -> dict[str, Any]:
+    # Keep readbacks on the same volume for readers using a shared mount.
+    directory = trial_files(root, record)
+    files = record["evidence"]["files"]
+    with tempfile.TemporaryDirectory(dir=directory.parent) as tmp:
+        work = Path(tmp)
+        for name, digest in files.items():
+            if name == "reopened.step":
+                continue
+            shutil.copyfile(directory / name, work / name)
+            if scorer.file_sha256(work / name) != digest:
+                raise ValueError("Trial files changed while copying")
+        fresh = work / "reopened.step"
+        result = verify_product_output(record["product"], record, work, cadio_bin, occt_bin,
+                                       record["tool_calls"], save_reopened=fresh if retain_export else None)
+        if retain_export and fresh.is_file():
+            files[fresh.name] = scorer.file_sha256(fresh)
+            fresh.rename(directory / fresh.name)
+    # A late writer cannot inherit a verdict for the private grading copy.
+    trial_files(root, record)
+    unsupported = record["evidence"]["unsupported"]
+    if unsupported:
+        result.update(passed=False, correct_refusal=False)
+        result["details"].update(missing_evidence=True, unsupported_outputs=unsupported)
+        if record["expect_refusal"]:
+            result["details"]["unverified"] = not result["false_pass"]
+    return result
+
+
+def regrade_trial(
+    root: Path, record: dict[str, Any], cadio_bin: str, occt_bin: Path | None,
+) -> dict[str, Any]:
+    """Recheck the recorded requirements offline without changing the original verdict."""
+    if record["timed_out"]:
+        raise ValueError("Regrading requires a completed trial")
+    if record["requires_occt"] and occt_bin is None:
+        raise ValueError("This trial requires the OCCT reader")
+    if record.get("invalidated"):
+        raise ValueError(record["invalidated"])
+    return grade_files(root, record, cadio_bin, occt_bin, retain_export=False)
+
+
 def run_single_pi_trial(
     product: str,
     task: dict[str, Any],
@@ -586,19 +651,25 @@ def run_single_pi_trial(
     timeout_sec: int,
     thinking: str,
     model_arg: str | None,
+    evidence_root: Path,
 ) -> dict[str, Any]:
     """Execute one isolated `pi` trial for `product` on `task`."""
     t0 = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix=f"pi_{product}_{task['id']}_a{attempt}_") as td:
-        work_dir = Path(td)
+    evidence_root = evidence_root.resolve()
+    evidence_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=evidence_root) as td:
+        work_dir = Path(tempfile.mkdtemp(dir=evidence_root, prefix="trial-"))
         if product == "cadio":
             (work_dir / "cadio_run.py").write_text(CADIO_BATCH_HELPER, encoding="utf-8")
 
+        archive = Path(td) / "archive"
+        archive.mkdir(mode=0o700)
         input_note = "Start from a fresh empty document."
         if fixture is not None:
             native = product == "cadio" and task["fixture_path"].endswith(".cadio")
             name = "input.cadio" if native else "input.step"
             (work_dir / name).write_bytes(fixture)
+            (archive / name).write_bytes(fixture)
             if native:
                 input_note = "The existing design is at `./input.cadio`. Open it with `doc.open`."
             elif product == "cadio":
@@ -676,24 +747,11 @@ def run_single_pi_trial(
         pi_stats = parse_pi_json_output(raw_stdout)
         elapsed_ms = (time.monotonic() - t0) * 1000.0
 
-        if timed_out:
-            verdict = {
-                "passed": False,
-                "correct_refusal": False,
-                "false_pass": False,
-                "reopen_survival": False,
-                "independent_readback": False,
-                "measured_volume": None,
-                "details": {"error": err_msg},
-            }
-        else:
-            verdict = verify_product_output(
-                product, task, work_dir, cadio_bin, occt_bin, tool_calls=pi_stats["tool_calls"]
-            )
-
-        return {
+        record = {
             "product": product,
             "task_id": task["id"],
+            "oracle": task["oracle"],
+            "requires_occt": occt_bin is not None,
             "group": task["group"],
             "split": task["split"],
             "expect_refusal": bool(task.get("expect_refusal", False)),
@@ -707,8 +765,36 @@ def run_single_pi_trial(
             "tool_calls": pi_stats["tool_calls"],
             "model": pi_stats["model"],
             "error": err_msg,
-            **verdict,
         }
+        # Account for usage even when the submitted files disappear during capture.
+        try:
+            native = "output.cadio" if product == "cadio" else "output.sc"
+            unsupported = []
+            for name in (native, "output.step", "refusal.json"):
+                path = work_dir / name
+                if path.is_symlink() or (path.exists() and not path.is_file()):
+                    unsupported.append(name)
+                elif path.is_file():
+                    shutil.copyfile(path, archive / name)
+            # Import commands persist absolute paths. Keep the issued input at
+            # that path after the scratch files disappear, without rewriting the
+            # document or accepting a producer's replacement as the new stock.
+            evidence = record["evidence"] = {
+                "directory": work_dir.name, "unsupported": unsupported,
+                "files": {p.name: scorer.file_sha256(p) for p in archive.iterdir()},
+            }
+            if product == "cadio" and (archive / "input.step").exists():
+                evidence["import_directory"] = str(work_dir)
+            work_dir.rename(Path(td) / "scratch")
+            archive.rename(work_dir)
+            if not timed_out:
+                verdict = grade_files(evidence_root, record, cadio_bin, occt_bin, retain_export=True)
+                return {**record, **verdict}
+        except (OSError, ValueError) as exc:
+            err_msg = f"Cannot verify trial evidence: {exc}"
+            record.update(invalidated=err_msg, error=err_msg)
+        return dict(record, passed=False, correct_refusal=False, false_pass=False, reopen_survival=False,
+                    independent_readback=False, measured_volume=None, details={"error": err_msg})
 
 
 def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -979,9 +1065,17 @@ def main() -> int:
     # Load existing checkpoint records for resume
     ckpt_path = Path(args.checkpoint_jsonl)
     ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    evidence_root = ckpt_path.with_name(ckpt_path.name + ".files")
     records: list[dict[str, Any]] = []
     done_keys: set[tuple[str, str, int]] = set()
     spent_usd = 0.0
+
+    def require_evidence(record: dict[str, Any]) -> None:
+        try:
+            trial_files(evidence_root, record)
+        except (OSError, KeyError, ValueError) as exc:
+            ap.error(f"Cannot use comparison without the original trial evidence: {exc}")
+
     if ckpt_path.exists():
         for line in ckpt_path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -989,6 +1083,7 @@ def main() -> int:
             r = json.loads(line)
             if r.get("invalidated") or r.get("scoring") != scoring:
                 ap.error("Checkpoint uses different scoring rules. Choose a new --checkpoint-jsonl path.")
+            require_evidence(r)
             records.append(r)
             done_keys.add((r["product"], r["task_id"], int(r["attempt"])))
             spent_usd += float(r.get("cost_usd", 0.0))
@@ -1056,6 +1151,7 @@ def main() -> int:
                 timeout_sec=args.timeout_sec,
                 thinking=args.thinking,
                 model_arg=args.model or None,
+                evidence_root=evidence_root,
             )
         except Exception:
             stop_event.set()
@@ -1073,6 +1169,7 @@ def main() -> int:
             with ckpt_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec) + "\n")
             if rec.get("invalidated"):
+                stop_event.set()
                 ap.error(rec["invalidated"] + ". Start a new comparison.")
             status = "PASS" if rec["passed"] else ("FP" if rec["false_pass"] else ("TO" if rec["timed_out"] else "FAIL"))
             print(
@@ -1088,6 +1185,10 @@ def main() -> int:
         futs = [pool.submit(worker, j) for j in jobs]
         for f in concurrent.futures.as_completed(futs):
             f.result()
+
+    # Earlier submissions may have changed while later attempts were running.
+    for record in records:
+        require_evidence(record)
 
     model_seen = next((r["model"] for r in records if r.get("model")), args.model or "pi-default")
     summary = {
