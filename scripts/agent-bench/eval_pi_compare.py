@@ -36,7 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v10"
+SCORING_VERSION = "agent-bench-live-compare-v11"
 PRODUCT_NAMES = {"cadio": "Cadio", "solidcraft": "SolidCraft"}
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
@@ -267,7 +267,24 @@ def assembly_extents(boxes: list) -> list[float]:
     return [maxs[k] - mins[k] for k in range(3)]
 
 
-def measure_step_solidcraft(step_path: Path, *, walls: bool = False) -> dict[str, Any] | None:
+def solidcraft_faces(model: dict) -> dict:
+    """Project equal-height cylindrical patches onto their axis, including partial fillets."""
+    planes, cylinders = [], []
+    for face in model["faces"]:
+        if face.get("exact") is not True:
+            continue
+        if face["surface_type"] == "plane":
+            planes.append(dict(centroid=face["centroid"], normal=face["plane_normal"], area=face["area"]))
+        elif face["surface_type"] == "cylinder":
+            cylinder = face["cylinder"]
+            origin, axis = cylinder["origin"], cylinder["axis"]
+            height = sum((c - o) * a for c, o, a in zip(face["centroid"], origin, axis, strict=True))
+            center = [o + height * a for o, a in zip(origin, axis, strict=True)]
+            cylinders.append(dict(center=center, axis=axis, diameter=2 * cylinder["radius"]))
+    return {"planes": planes, "cylinders": cylinders}
+
+
+def measure_step_solidcraft(step_path: Path, *, faces: bool = False) -> dict[str, Any] | None:
     """Measure a STEP file independently via `solidcraft-cli eval`."""
     if not step_path.exists():
         return None
@@ -301,18 +318,15 @@ def measure_step_solidcraft(step_path: Path, *, walls: bool = False) -> dict[str
             "bounds": [[box["min"], box["max"]] for box in boxes],
             "faces": int(total.get("faces", 0)),
         }
-        if walls and result["ok"] and len(bodies) == 1:
-            command = {"command": "model.faces", "params": {"body": bodies[0]["name"]}}
+        if faces and result["ok"]:
+            commands = [{"command": "model.faces", "params": {"body": body["name"]}} for body in bodies]
             response = subprocess.run(
                 ["solidcraft-cli", "run", "-", "--in", str(step_path), "--results", "--param-check", "strict"],
-                input=json.dumps({"commands": [command]}), capture_output=True, text=True, check=True, timeout=60,
+                input=json.dumps({"commands": commands}), capture_output=True, text=True, check=True, timeout=60,
             )
-            [model] = json.loads(response.stdout)
-            planes = [
-                {"centroid": f["centroid"], "normal": f["plane_normal"], "area": f["area"]}
-                for f in model["faces"] if f.get("surface_type") == "plane" and f.get("exact") is True
-            ]
-            result["facts"] = {"bodies": [{"planes": planes}]}
+            models = json.loads(response.stdout)
+            if len(models) == body_count:
+                result["facts"] = {"bodies": [solidcraft_faces(model) for model in models]}
         return result
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:300]}
@@ -401,7 +415,8 @@ def verify_step(
     layout = oracle.get("assembly")
     cadio = measure_step_cadio(cadio_bin, path, layout) or {}
     walls = oracle.get("expected_walls")
-    solidcraft = measure_step_solidcraft(path, walls=bool(walls)) or {}
+    bosses = oracle.get("expected_bosses")
+    solidcraft = measure_step_solidcraft(path, faces=bool(walls or bosses)) or {}
     expected = oracle["expected_extents"]
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
 
@@ -449,6 +464,15 @@ def verify_step(
                 unavailable.append(f"{name}: placements")
             else:
                 compare(name, "placements", scorer.placed_indices(boxes, layout) is not None)
+        if bosses and name != "occt":
+            facts = reading.get("facts") or {}
+            if not facts.get("bodies") or len(facts["bodies"]) != count:
+                unavailable.append(f"{name}: bosses")
+            else:
+                compare(name, "bosses", scorer.check_cylinders(
+                    facts, bosses, kind="boss" if name == "cadio" else None,
+                    tol=float(oracle.get("dimension_tolerance", 0.15)),
+                ))
         if walls and name != "occt" and count == 1:
             bodies = (reading.get("facts") or {}).get("bodies") or []
             planes = bodies[0].get("planes") if len(bodies) == 1 else None
@@ -457,8 +481,8 @@ def verify_step(
             else:
                 compare(name, "walls", scorer.check_walls(planes, walls, dim_tol))
 
-    if cadio.get("ok") and oracle.get("expected_bores") and not scorer.check_bores(
-        cadio.get("facts") or {}, oracle["expected_bores"], tol=float(oracle.get("dimension_tolerance", 0.15))
+    if cadio.get("ok") and oracle.get("expected_bores") and not scorer.check_cylinders(
+        cadio.get("facts") or {}, oracle["expected_bores"], kind="bore", tol=float(oracle.get("dimension_tolerance", 0.15))
     ):
         failures.append("cadio: bores")
     if layout and layout["fits"] and cadio.get("ok"):

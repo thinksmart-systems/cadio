@@ -15,3 +15,8 @@
 
 - [x] 3.1 Measure placements and required contacts for every multi-body edit.
 - [x] 3.2 Verify full replay and independent readback keep draft edits separate from passes.
+
+## 4. Distinguish features inside matching bounds
+
+- [ ] 4.1 Compare equal-volume edits with unchanged bounds against the issued geometry at all three stages.
+- [ ] 4.2 Cross-check shell walls and exterior cylinder positions with independent STEP measurements, including the reopened files.
