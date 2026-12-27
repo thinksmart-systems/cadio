@@ -296,10 +296,9 @@ func run() throws {
     let hole = try at(midX, midY)
     let outside = try at(bgX, bgY)
     let cap = try at(faceX, midY)
-    // On Metal the sheet is visible through the bore with a soft contact shadow.
-    let clear = cpu ? distance(hole, outside) <= 12 : zip(hole.prefix(3), outside.prefix(3)).allSatisfy {
-      Double($0) >= 0.68 * Double($1) - 3 && Double($0) <= 0.86 * Double($1) + 3
-    }
+    // Normal raster modeling disables fake ground shadow blobs (real shadows belong to Studio RT),
+    // so the sheet shows cleanly through the bore on both Metal and CPU.
+    let clear = distance(hole, outside) <= 12
     guard clear && distance(cap, outside) > 32 && distance(cap, hole) > 12 else {
       throw Failure(
         "unexpected pixels: bore \(hole), outside \(outside), cap \(cap), vp \(vp), title \(title)")
