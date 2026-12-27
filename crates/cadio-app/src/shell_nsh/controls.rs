@@ -41,6 +41,7 @@ pub(super) struct Window {
     pub(super) sketch_context: Memo<Option<super::state::SketchContext>>,
     catalog: Memo<catalog::Catalog>,
     layout: Memo<LayoutKey>,
+    row_index: Option<ReadSignal<usize>>,
 }
 
 /// Inputs that affect command availability and the inspector. Orbit and hover keep these unchanged.
@@ -59,6 +60,13 @@ pub(super) struct CommandContext {
 }
 
 impl Window {
+    pub(super) fn in_list(self, index: ReadSignal<usize>) -> Self {
+        Self {
+            row_index: Some(index),
+            ..self
+        }
+    }
+
     pub(super) fn read<T>(self, f: impl FnOnce(&Workbench) -> T) -> T {
         // Do not retain NSH Stored's exclusive guard while rendering nested controls.
         let state = self.state.with(|s| s.clone());
@@ -462,6 +470,10 @@ pub(super) fn named(
     let layout_measure = measure.clone();
     effect(move || {
         w.layout.get();
+        // A retained row can move while its controls keep the same local bounds.
+        if let Some(index) = w.row_index {
+            index.get();
+        }
         layout_measure();
     });
     content
@@ -793,6 +805,7 @@ pub(super) fn workbench_with_camera(
         sketch_context,
         feature_edit: stored(super::parameters::FeatureEdit::default()),
         layout,
+        row_index: None,
         catalog,
         state,
         changed,
