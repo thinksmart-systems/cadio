@@ -637,6 +637,9 @@ def run_single_pi_trial(
         cmd.append(prompt)
 
         env = os.environ.copy()
+        # Preserve the executable search path used for fingerprinting when
+        # pi and its tools switch to the isolated trial directory.
+        env["PATH"] = os.pathsep.join(str(Path(p).absolute()) for p in os.get_exec_path(env))
         env["CADIO_BIN"] = cadio_bin
         env["CADIO_BENCH_DIR"] = str(SCRIPT_DIR)
         env["CADIO_WORK_DIR"] = str(work_dir)

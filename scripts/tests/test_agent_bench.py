@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -590,8 +591,11 @@ class ProductReadbackTests(unittest.TestCase):
                 return False, {}, {}
 
             launches = []
+            searches = []
 
             def launch(cmd, **kwargs):
+                # Both pi and the tools it launches should find the caller's programs.
+                searches.append([Path(kwargs["cwd"]) / entry for entry in os.get_exec_path(kwargs["env"])])
                 if not launches:
                     for t in tasks:
                         if t["id"] in chosen:
@@ -604,6 +608,7 @@ class ProductReadbackTests(unittest.TestCase):
                 return sys.executable
 
             with (
+                mock.patch.dict(os.environ, PATH=os.pathsep.join(["bin", "", tmp])),
                 mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stdout"),
                 mock.patch.object(compare.shutil, "which", side_effect=which),
                 mock.patch.object(scorer, "McpClient") as client,
@@ -613,6 +618,7 @@ class ProductReadbackTests(unittest.TestCase):
                 self.assertEqual(compare.main(), 0)
             records = [json.loads(line) for line in checkpoint.read_text().splitlines()]
             self.assertEqual(len(records), 8)
+            self.assertEqual(searches, [[Path.cwd() / "bin", Path.cwd(), root]] * len(records))
             for record, issued in zip(records, launches, strict=True):
                 source = next(t["fixture_path"] for t in tasks if t["id"] == record["task_id"])
                 converted = record["product"] == "solidcraft" and source.endswith(".cadio")
