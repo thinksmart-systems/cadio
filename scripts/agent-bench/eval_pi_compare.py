@@ -36,6 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import scorer  # noqa: E402
 
 SCORING_VERSION = "agent-bench-live-compare-v9"
+PRODUCT_NAMES = {"cadio": "Cadio", "solidcraft": "SolidCraft"}
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -891,72 +892,76 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
 
 
 def render_markdown(summary: dict[str, Any], records: list[dict[str, Any]], tasks: list[dict[str, Any]]) -> str:
-    """Render a side-by-side Cadio vs SolidCraft comparison Markdown report."""
-    c = summary["products"]["cadio"]["overall"]
-    s = summary["products"]["solidcraft"]["overall"]
+    """Project the same scheduled products and tasks as the JSON scorecard."""
+    products = summary["products"]
+    names = [PRODUCT_NAMES[p] for p in products]
     lines = [
-        "# Weeks 3–4 Live LLM Comparison: Cadio vs SolidCraft (30 Frozen Tasks)",
+        f"# Weeks 3–4 Live LLM Comparison for {' vs '.join(names)}",
         "",
-        f"- **Generated (UTC)**: `{summary['generated_at']}`",
-        f"- **Manifest**: `scripts/agent-bench/tasks.json` (`{summary['task_count']}` tasks, `{summary['trials_per_task']}` trials/task)",
-        f"- **Agent / Model**: `pi` CLI (`{summary['model']}`, `--no-extensions --thinking {summary['thinking']}`)",
-        f"- **Total Spend**: `${summary['total_cost_usd']:.4f}` (budget cap `${summary['max_budget_usd']:.2f}`)",
-        f"- **Fairness note**: `new_part` (10) and `step_local_edit` (10) are 100% symmetric; on `existing_edit` (10), Cadio opens native parametric `.cadio` while SolidCraft receives the exact pre-exported `.step` baseline (`ee_07_neg_pcb_stale_revision` is a Cadio-specific `if_revision` concurrency check).",
-        "",
-        "## Overall Scorecard (Fixed Denominator)",
-        "",
-        "| Metric | Cadio | SolidCraft |",
-        "| --- | ---: | ---: |",
-        f"| Pass@1 | {c['pass_at_1']}/{c['denominator']} ({c['pass_at_1_rate']*100:.1f}%) | {s['pass_at_1']}/{s['denominator']} ({s['pass_at_1_rate']*100:.1f}%) |",
-        f"| Pass@3 | {c['pass_at_3']}/{c['denominator']} ({c['pass_at_3_rate']*100:.1f}%) | {s['pass_at_3']}/{s['denominator']} ({s['pass_at_3_rate']*100:.1f}%) |",
-        f"| Reopen survival (nominal) | {c['reopen_survival']}/{c['nominal_total']} | {s['reopen_survival']}/{s['nominal_total']} |",
-        f"| Independent readback (nominal) | {c['independent_readback']}/{c['nominal_total']} | {s['independent_readback']}/{s['nominal_total']} |",
-        f"| Correct refusals (negative controls) | {c['correct_refusals']}/{c['negative_total']} | {s['correct_refusals']}/{s['negative_total']} |",
-        f"| False passes (negative controls, trial count) | {c['false_passes']} | {s['false_passes']} |",
-        f"| Unverified negative trials | {c['unverified_negatives']} | {s['unverified_negatives']} |",
-        f"| Confirmed wrong deliveries (nominal trials) | {c['wrong_deliveries']} | {s['wrong_deliveries']} |",
-        f"| Reader conflicts (trials) | {c['reader_conflicts']} | {s['reader_conflicts']} |",
-        f"| Missing evidence (trials) | {c['missing_evidence']} | {s['missing_evidence']} |",
-        f"| Timeouts (trial count) | {c['timeouts']} | {s['timeouts']} |",
-        f"| Median / p95 elapsed (ms) | {c['median_ms']} / {c['p95_ms']} | {s['median_ms']} / {s['p95_ms']} |",
-        f"| Total API spend (USD) | `${c['cost_usd']:.4f}` | `${s['cost_usd']:.4f}` |",
-        "",
-        "Trial counts include all attempts and can overlap. Reopen and STEP readback are measured independently. A pass requires both in the same nominal attempt.",
-        "",
-        "## Breakdown by Group & Split",
-        "",
-        "| Slice | Cadio Pass@1 | Cadio Pass@3 | SolidCraft Pass@1 | SolidCraft Pass@3 |",
-        "| --- | ---: | ---: | ---: | ---: |",
+        f"- Generated at `{summary['generated_at']}` with manifest SHA-256 `{summary['manifest_sha256']}`",
+        f"- Tasks selected {summary['task_count']}, trials per task and product {summary['trials_per_task']}",
+        f"- Agent `pi` with model `{summary['model']}` and `--no-extensions --thinking {summary['thinking']}`",
+        f"- Total spend `${summary['total_cost_usd']:.4f}` (budget cap `${summary['max_budget_usd']:.2f}`)",
     ]
-    for g in ("new_part", "existing_edit", "step_local_edit"):
-        cg = summary["products"]["cadio"]["by_group"][g]
-        sg = summary["products"]["solidcraft"]["by_group"][g]
-        lines.append(
-            f"| group `{g}` | {cg['pass_at_1']}/{cg['denominator']} ({cg['pass_at_1_rate']*100:.0f}%) "
-            f"| {cg['pass_at_3']}/{cg['denominator']} ({cg['pass_at_3_rate']*100:.0f}%) "
-            f"| {sg['pass_at_1']}/{sg['denominator']} ({sg['pass_at_1_rate']*100:.0f}%) "
-            f"| {sg['pass_at_3']}/{sg['denominator']} ({sg['pass_at_3_rate']*100:.0f}%) |"
-        )
-    for sp in ("dev", "unseen"):
-        cs = summary["products"]["cadio"]["by_split"][sp]
-        ss = summary["products"]["solidcraft"]["by_split"][sp]
-        lines.append(
-            f"| split `{sp}` | {cs['pass_at_1']}/{cs['denominator']} ({cs['pass_at_1_rate']*100:.0f}%) "
-            f"| {cs['pass_at_3']}/{cs['denominator']} ({cs['pass_at_3_rate']*100:.0f}%) "
-            f"| {ss['pass_at_1']}/{ss['denominator']} ({ss['pass_at_1_rate']*100:.0f}%) "
-            f"| {ss['pass_at_3']}/{ss['denominator']} ({ss['pass_at_3_rate']*100:.0f}%) |"
-        )
+    if len(products) > 1 and any(t["group"] == "existing_edit" for t in tasks):
+        lines += [
+            "",
+            "On existing edits, Cadio opens native parametric `.cadio` files and SolidCraft receives "
+            "the corresponding STEP exports.",
+        ]
+        if any("stale_revision" in t["oracle"].get("expected_refusal_kinds", []) for t in tasks):
+            lines.append("The stale revision task checks Cadio's `if_revision`.")
 
-    lines.extend([
+    def row(*cells: str) -> None:
+        lines.append("| " + " | ".join(cells) + " |")
+
+    def table(title: str, *headers: str) -> None:
+        lines.extend(["", f"## {title}", ""])
+        row(*headers)
+        row(*(["---"] * len(headers)))
+
+    table("Overall Scorecard (Fixed Denominator)", "Metric", *names)
+    overall = [p["overall"] for p in products.values()]
+    rates = (
+        ("Pass@1", "{pass_at_1}/{denominator} ({pass_at_1_rate:.1%})"),
+        ("Pass@3", "{pass_at_3}/{denominator} ({pass_at_3_rate:.1%})"),
+    )
+    for label, fmt in rates:
+        row(label, *(fmt.format(**values) for values in overall))
+    for label, key, total in (
+        ("Reopen survival (nominal)", "reopen_survival", "nominal_total"),
+        ("Independent readback (nominal)", "independent_readback", "nominal_total"),
+        ("Correct refusals (negative controls)", "correct_refusals", "negative_total"),
+    ):
+        row(label, *(f"{v[key]}/{v[total]}" if v[total] else "—" for v in overall))
+    for label, fmt in (
+        ("False passes (negative controls, trial count)", "{false_passes}"),
+        ("Unverified negative trials", "{unverified_negatives}"),
+        ("Confirmed wrong deliveries (nominal trials)", "{wrong_deliveries}"),
+        ("Reader conflicts (trials)", "{reader_conflicts}"),
+        ("Missing evidence (trials)", "{missing_evidence}"),
+        ("Missing tasks", "{missing_tasks}"),
+        ("Timeouts (trial count)", "{timeouts}"),
+        ("Median / p95 elapsed (ms)", "{median_ms} / {p95_ms}"),
+        ("Total API spend (USD)", "${cost_usd:.4f}"),
+    ):
+        row(label, *(fmt.format(**values) for values in overall))
+    lines += [
         "",
-        "## Per-Task Matrix (Pass@1 / Pass@3)",
-        "",
-        "| Task | Group | Split | Neg | Cadio (a1/a2/a3) | SolidCraft (a1/a2/a3) |",
-        "| --- | --- | --- | --- | --- | --- |",
-    ])
+        "Trial counts include all attempts and can overlap. Reopen and STEP readback are measured "
+        "independently. A pass requires both in the same nominal attempt.",
+    ]
+
+    table("Breakdown by Group & Split", "Slice", *(f"{name} {label}" for name in names for label, _ in rates))
+    for field in ("group", "split"):
+        for key in dict.fromkeys(t[field] for t in tasks):
+            slices = [p[f"by_{field}"][key] for p in products.values()]
+            row(f"{field} `{key}`", *(fmt.format(**values) for values in slices for _, fmt in rates))
+
+    table("Per-Task Matrix", "Task", "Group", "Split", "Neg", *(f"{name} attempts" for name in names))
     by_key = {(r["product"], r["task_id"], r["attempt"]): r for r in records}
     for t in tasks:
-        def fmt(prod: str) -> str:
+        def attempts(prod: str) -> str:
             syms = []
             for a in range(1, summary["trials_per_task"] + 1):
                 r = by_key.get((prod, t["id"], a))
@@ -971,10 +976,9 @@ def render_markdown(summary: dict[str, Any], records: list[dict[str, Any]], task
                 else:
                     syms.append("✗")
             return " ".join(syms)
-        lines.append(
-            f"| `{t['id']}` | `{t['group']}` | `{t['split']}` | {'yes' if t['expect_refusal'] else 'no'} "
-            f"| {fmt('cadio')} | {fmt('solidcraft')} |"
-        )
+
+        row(f"`{t['id']}`", f"`{t['group']}`", f"`{t['split']}`", "yes" if t["expect_refusal"] else "no",
+            *(attempts(p) for p in products))
     return "\n".join(lines) + "\n"
 
 
@@ -1035,7 +1039,7 @@ def main() -> int:
 
     wanted = selection(f"--task-ids for --split {args.split}", args.task_ids, [t["id"] for t in tasks])
     tasks = [t for t in tasks if t["id"] in wanted]
-    products = selection("--products", args.products, ["cadio", "solidcraft"])
+    products = selection("--products", args.products, list(PRODUCT_NAMES))
     if args.trials < 1 or args.workers < 1:
         ap.error("--trials and --workers must be positive")
 
@@ -1218,16 +1222,15 @@ def main() -> int:
     summary = {
         "schema_version": SCORING_VERSION,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "manifest_sha256": digest,
+        "task_ids": scoring["tasks"],
         "task_count": len(tasks),
         "trials_per_task": args.trials,
         "model": model_seen or args.model or "pi-default",
         "thinking": args.thinking,
         "max_budget_usd": args.max_budget_usd,
         "total_cost_usd": round(sum(float(r.get("cost_usd", 0.0)) for r in records), 4),
-        "products": {
-            p: summarize_product(p, tasks, records)
-            for p in ("cadio", "solidcraft")
-        },
+        "products": {p: summarize_product(p, tasks, records) for p in products},
     }
     Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.json_out).write_text(json.dumps({"summary": summary, "records": records}, indent=2) + "\n", encoding="utf-8")

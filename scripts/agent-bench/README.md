@@ -81,6 +81,8 @@ Omit `--task-ids` to run every task in the selected split. Repeated
 unknown names and tasks outside the split stop the run before launch.
 Resume with the same split, task set, product order and attempt count.
 Each product, task and attempt can appear only once in a checkpoint.
+JSON and Markdown scorecards cover only scheduled products and tasks.
+Unexecuted tasks stay in each selected product's denominator.
 
 Use one checkpoint per comparison. At startup, `eval_pi_compare.py` records the
 SHA-256 of each selected input file and each executable entry point (Cadio,

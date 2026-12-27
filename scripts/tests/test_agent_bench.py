@@ -1079,8 +1079,25 @@ class ComparisonIdentityTests(unittest.TestCase):
 
     def test_omitting_task_ids_keeps_the_entire_selected_split(self):
         self.assertEqual(self.compare("--products", "cadio", "--split", "unseen", task_ids=None, budget="0.01"), 0)
-        self.assertEqual(json.loads(self.report.read_text())["summary"]["task_count"], 9)
+        summary = json.loads(self.report.read_text())["summary"]
+        self.assertEqual(summary["task_count"], 9)
+        self.assertEqual(len(summary["task_ids"]), 9)
+        self.assertEqual(list(summary["products"]), ["cadio"])
+        self.assertEqual(summary["products"]["cadio"]["overall"]["missing_tasks"], 9)
+        self.assertNotIn("SolidCraft", self.report.with_suffix(".md").read_text())
         self.assertEqual(self.pi.call_count, 0)
+
+    def test_single_product_report_excludes_the_other_product_and_unselected_tasks(self):
+        self.assertEqual(self.compare("--products", "solidcraft"), 0)
+        summary = json.loads(self.report.read_text())["summary"]
+        self.assertEqual(list(summary["products"]), ["solidcraft"])
+        self.assertEqual(summary["task_ids"], ["np_01_bored_plate"])
+        md = self.report.with_suffix(".md").read_text()
+        self.assertIn("| Metric | SolidCraft |", md)
+        self.assertIn("np_01_bored_plate", md)
+        self.assertNotIn("Cadio", md)
+        self.assertNotIn("0/0", md)
+        self.assertNotIn("30 Frozen Tasks", md)
 
     def test_resume_only_accepts_each_scheduled_attempt_once(self):
         self.assertEqual(self.compare("--products", "cadio"), 0)
