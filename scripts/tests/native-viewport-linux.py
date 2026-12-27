@@ -125,6 +125,8 @@ def restore_gate(call, scratch):
     sequence = press("agent:before:").split(":")[-1]
     assert bore() == 22.4
     press("agent:current:"+sequence)
+    wait(lambda: any(h["enabled"] and h["name"] == "agent:before:"+sequence
+                     for h in call("observe.handles")["handles"]))
     press("agent:restore:"+sequence)
     assert bore() == 21
     call("doc.undo")
