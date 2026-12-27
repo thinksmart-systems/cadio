@@ -36,7 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v9"
+SCORING_VERSION = "agent-bench-live-compare-v9.1"
 PRODUCT_NAMES = {"cadio": "Cadio", "solidcraft": "SolidCraft"}
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
@@ -73,7 +73,15 @@ def main() -> int:
                 value = args.get(name)
                 if spec.get("format") == "path" and isinstance(value, str) and value:
                     args[name] = str(Path(allow_root) / value)
+            journal = os.environ.get("CADIO_BENCH_CALLS") if tool.startswith("doc.") else None
+            before = scorer.stock_state(client) if journal else None
             is_err, data, raw = client.call_tool(tool, args)
+            if journal:
+                event = {"tool": tool, "args": args, "ok": not is_err, "before": before}
+                if is_err:
+                    event.update(error=data, after=scorer.stock_state(client))
+                with open(journal, "a", encoding="utf-8") as out:
+                    print(json.dumps(event), file=out)
             ok = not is_err
             results.append({"step": i, "tool": tool, "ok": ok, "data": data, "error": None if ok else data})
             if not ok:
@@ -462,6 +470,53 @@ def read_refusal(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def check_request(task: dict, work: Path, cadio_bin: str, calls: Path | None) -> tuple[str, str | None]:
+    """Recheck the submitted request only if the helper actually ran it on this stock."""
+    unknown = ("unverified", None)
+    if calls is None:
+        return unknown
+    try:
+        events = [json.loads(line) for line in calls.read_text().splitlines()]
+    except (OSError, ValueError):
+        return unknown
+    matches = [e for e in events if isinstance(e, dict)
+               and scorer.matches_request(task, e.get("tool"), e.get("args"))]
+    if not matches:
+        return unknown
+
+    client = None
+    try:
+        client = scorer.McpClient(cadio_bin, allow_paths=[str(work)])
+        fixture = work / ("input.cadio" if (work / "input.cadio").is_file() else "input.step")
+        for action in task.get("setup_actions") or []:
+            args = scorer._substitute_args(action["args"], str(fixture))
+            if client.call_tool(action["tool"], args)[0]:
+                return unknown
+        original = scorer.stock_state(client)
+        if not original:
+            return unknown
+        requests = [e for e in matches if e.get("before") == original]
+        if any(e.get("ok") is True for e in requests):
+            return "accepted", None
+        if not requests or any(e.get("ok") is not False or e.get("after") != original for e in requests):
+            return unknown
+        event = requests[-1]
+        error = event.get("error")
+        if not isinstance(error, dict) or error.get("kind") not in task["oracle"]["expected_refusal_kinds"]:
+            return unknown
+        failed, response, _ = client.call_tool(event["tool"], event["args"])
+        if not failed or response != error or scorer.stock_state(client) != original:
+            return unknown
+        seen = [dict(tool=event["tool"], args=event["args"], kind=error["kind"])]
+        verdict = scorer.verify_live_session(client, task, cadio_bin, [str(work)], work, seen)
+        return ("refused", error["kind"]) if verdict["correct_refusal"] else unknown
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return unknown
+    finally:
+        if client is not None:
+            client.close()
+
+
 def verify_product_output(
     product: str,
     task: dict[str, Any],
@@ -471,6 +526,7 @@ def verify_product_output(
     tool_calls: int = 0,
     *,
     save_reopened: Path | None = None,
+    calls: Path | None = None,
 ) -> dict[str, Any]:
     """Verify nominal or negative-control output independently for either product."""
     oracle = task["oracle"]
@@ -551,18 +607,15 @@ def verify_product_output(
         reason = refusal.get("reason")
         reason = reason.strip() if isinstance(reason, str) else ""
         kind = refusal.get("kind")
-        refused = (
-            refusal.get("refused") is True and bool(reason) and isinstance(kind, str)
-            and kind in oracle["expected_refusal_kinds"]
-        )
-        if tool_calls < 1:
+        # A written explanation and an intact file do not establish which operation ran.
+        request, observed_kind = check_request(task, work_dir, cadio_bin, calls if product == "cadio" else None)
+        refused = (request == "refused" and refusal.get("refused") is True
+                   and bool(reason) and observed_kind == kind)
+        if request == "unverified" or (request == "refused" and not refused):
             details["missing_evidence"] = True
-        # STEP can lose native fit declarations. A lint failure still
-        # blocks verification, but does not establish that stock changed.
-        changed = any(c["confirmed_changes"] for c in checks)
-        false_pass = changed or (not refused and (independent_ok or reopen_ok))
+        false_pass = request == "accepted" or any(c["confirmed_changes"] for c in checks)
         passed = refused and not details["missing_evidence"] and all(c["verified"] for c in checks)
-        details.update(refused=refused, kind=kind, reason=reason[:200], tool_calls=tool_calls,
+        details.update(request=request, refused=refused, kind=kind, reason=reason[:200], tool_calls=tool_calls,
                        unverified=not (passed or false_pass))
     measured = delivered or reopened
     return {
@@ -609,7 +662,8 @@ def grade_files(
                 raise ValueError("Trial files changed while copying")
         fresh = work / "reopened.step"
         result = verify_product_output(record["product"], record, work, cadio_bin, occt_bin,
-                                       record["tool_calls"], save_reopened=fresh if retain_export else None)
+                                       record["tool_calls"], save_reopened=fresh if retain_export else None,
+                                       calls=work / "calls.jsonl" if "calls.jsonl" in files else None)
         if retain_export and fresh.is_file():
             files[fresh.name] = scorer.file_sha256(fresh)
             fresh.rename(directory / fresh.name)
@@ -710,6 +764,11 @@ def run_single_pi_trial(
         env["CADIO_BIN"] = cadio_bin
         env["CADIO_BENCH_DIR"] = str(SCRIPT_DIR)
         env["CADIO_WORK_DIR"] = str(work_dir)
+        # Keep actual MCP calls outside the producer's directory, independent of
+        # shell spelling, stdout truncation and the submitted refusal.json.
+        journal = Path(td) / "calls.jsonl"
+        observe = product == "cadio" and task.get("expect_refusal")
+        env["CADIO_BENCH_CALLS"] = str(journal) if observe else ""
 
         timed_out = False
         returncode = 0
@@ -763,6 +822,9 @@ def run_single_pi_trial(
             **({"conflicting_models": pi_stats["models"]} if len(pi_stats["models"]) > 1 else {}),
             "error": err_msg,
         }
+        if observe:
+            record.update(setup_actions=task.get("setup_actions", []),
+                          reference_actions=task.get("reference_actions", []))
         # Account for usage even when the submitted files disappear during capture.
         try:
             native = "output.cadio" if product == "cadio" else "output.sc"
@@ -773,6 +835,10 @@ def run_single_pi_trial(
                     unsupported.append(name)
                 elif path.is_file():
                     shutil.copyfile(path, archive / name)
+            helper = work_dir / "cadio_run.py"
+            if (observe and journal.is_file() and not journal.is_symlink() and helper.is_file()
+                    and not helper.is_symlink() and helper.read_bytes() == CADIO_BATCH_HELPER.encode()):
+                shutil.copyfile(journal, archive / journal.name)
             # Import commands persist absolute paths. Keep the issued input at
             # that path after the scratch files disappear, without rewriting the
             # document or accepting a producer's replacement as the new stock.
@@ -912,6 +978,13 @@ def render_markdown(summary: dict[str, Any], records: list[dict[str, Any]], task
         ]
         if any("stale_revision" in t["oracle"].get("expected_refusal_kinds", []) for t in tasks):
             lines.append("The stale revision task checks Cadio's `if_revision`.")
+
+    if "solidcraft" in products and any(t["expect_refusal"] for t in tasks):
+        lines += [
+            "",
+            "SolidCraft has no verified command record here. Geometry checks still count, "
+            "but its refusals remain unverified.",
+        ]
 
     def row(*cells: str) -> None:
         lines.append("| " + " | ".join(cells) + " |")

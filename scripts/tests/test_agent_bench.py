@@ -321,12 +321,13 @@ class ProductReadbackTests(unittest.TestCase):
         self.assertFalse(drift["reopen_survival"])
         self.assertTrue(drift["details"]["wrong_delivery"])
 
-    def test_refusal_needs_a_typed_reason_and_evidence_of_preservation(self):
+    def test_unchanged_files_and_a_report_cannot_prove_a_request_was_refused(self):
         for product in ("cadio", "solidcraft"):
             for step, native in ((True, False), (False, True), (True, True)):
                 result = self.negative(product, step=step, native=native)
-                self.assertTrue(result["correct_refusal"])
-                self.assertTrue(result["passed"])
+                self.assertFalse(result["correct_refusal"])
+                self.assertFalse(result["passed"])
+                self.assertTrue(result["details"]["unverified"])
                 self.assertFalse(result["false_pass"])
                 self.assertEqual(result["reopen_survival"], native)
                 self.assertEqual(result["independent_readback"], step)
@@ -336,7 +337,100 @@ class ProductReadbackTests(unittest.TestCase):
                 with self.subTest(product=product, refusal=refusal):
                     result = self.negative(product, refusal=refusal)
                     self.assertFalse(result["passed"])
-                    self.assertTrue(result["false_pass"])
+                    self.assertFalse(result["false_pass"])
+                    self.assertTrue(result["details"]["unverified"])
+
+    def test_regrade_needs_the_observed_batch_request_and_unchanged_session(self):
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "np_07_neg_overbore_plate")
+        calls = []
+
+        class Session:
+            revision = 0
+            parameter = 0
+
+            def call_raw(self, name, args):
+                return {"result": {"tools": []}}
+
+            def call_tool(self, name, args):
+                if name == "doc.create_body":
+                    self.revision = 1
+                if name == "observe.document":
+                    return False, {"revision": self.revision, "features": [{"id": "f1"}]}, {}
+                if name == "observe.parameters":
+                    return False, {"parameters": [{"value": self.parameter}], "bindings": []}, {}
+                if name == "observe.report":
+                    return False, {"volume": 800.0, "bodies": 1}, {}
+                if name == "observe.lint":
+                    return False, {"clean": True}, {}
+                if name == "observe.facts":
+                    return False, {"bodies": [{"bounds": [[-10, -5, -2], [10, 5, 2]]}]}, {}
+                if name == "doc.cut_hole":
+                    calls.append(args)
+                    if case == "changed":
+                        self.revision += 1
+                    if case == "parameter":
+                        self.parameter += 1
+                    if case == "accepted":
+                        return False, {}, {}
+                    if case == "disagree" and len(calls) > 1:
+                        return True, {"kind": "unsupported", "message": "another failure"}, {}
+                    return True, {"kind": "unsupported", "message": "overbore"}, {}
+                return False, {}, {}
+
+            def close(self):
+                pass
+
+        def produce(cmd, *, cwd, env, **kwargs):
+            work = Path(cwd)
+            (work / "output.step").touch()
+            claim = dict(self.refusal, kind="other") if case == "claim" else self.refusal
+            (work / "refusal.json").write_text(json.dumps(claim))
+            commands = copy.deepcopy(task["setup_actions"] + task["reference_actions"])
+            if case == "other":
+                commands[-1]["args"]["radius"] = 14
+            elif case == "center":
+                commands[-1]["args"].update(hole_x=0, hole_y=0.0)
+            (work / "commands.json").write_text(json.dumps(commands))
+            if case == "missing":
+                (work / "calls.jsonl").write_text(json.dumps(commands[-1]))
+            else:
+                with (
+                    mock.patch.dict("os.environ", env), mock.patch.object(sys, "stdout"),
+                    mock.patch.object(sys, "argv", ["cadio_run.py", str(work / "commands.json")]),
+                    mock.patch.object(sys, "path", sys.path.copy()),
+                ):
+                    runpy.run_path(str(work / "cadio_run.py"))["main"]()
+            stdout = "" if case == "refused" else '{"type":"tool_execution_start"}'
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+        check = dict(verified=True, readers={"solidcraft": {"volume": 800}},
+                     unavailable=[], conflicts=[], confirmed_changes=[])
+        for case in ("other", "missing", "changed", "parameter", "accepted", "disagree", "claim", "refused", "center"):
+            calls.clear()
+            with (
+                self.subTest(case=case), tempfile.TemporaryDirectory() as tmp,
+                mock.patch.object(subprocess, "run", side_effect=produce),
+                mock.patch.object(scorer, "McpClient", side_effect=lambda *a, **kw: Session()),
+                mock.patch.object(compare, "verify_step", return_value=check),
+            ):
+                root = Path(tmp)
+                trial = compare.run_single_pi_trial("cadio", task, 1, None, "cadio", None, 10, "low", None, root)
+                for row in (trial, compare.regrade_trial(root, trial, "cadio", None)):
+                    self.assertEqual(row["correct_refusal"], case in ("refused", "center"))
+                    self.assertEqual(row["false_pass"], case == "accepted")
+                    self.assertTrue(row["independent_readback"])
+                if case == "other":
+                    self.assertEqual(calls, [{"id": "f1", "radius": 14}])
+                if case == "missing":
+                    self.assertFalse(calls)
+                    self.assertNotIn("calls.jsonl", trial["evidence"]["files"])
+                if case == "center":
+                    self.assertEqual(calls, [dict(task["reference_actions"][0]["args"], hole_x=0, hole_y=0.0)] * 3)
+                if case == "refused":
+                    self.assertEqual(calls, [task["reference_actions"][0]["args"]] * 3)
+                    (compare.trial_files(root, trial) / "calls.jsonl").unlink()
+                    with self.assertRaisesRegex(ValueError, "Trial files changed"):
+                        compare.regrade_trial(root, trial, "cadio", None)
 
     def test_refusal_cannot_mask_an_independently_confirmed_change(self):
         for product in ("cadio", "solidcraft"):
@@ -357,9 +451,10 @@ class ProductReadbackTests(unittest.TestCase):
             for delivered, reopened, changed in ((cube, cube, False), (swapped, cube, True), (cube, swapped, True)):
                 with self.subTest(product=product, delivered=delivered, reopened=reopened):
                     result = self.verify(product, delivered, delivered, task=task, reopened=reopened, refusal=self.refusal)
-                    self.assertEqual(result["passed"], not changed)
-                    self.assertEqual(result["correct_refusal"], not changed)
+                    self.assertFalse(result["passed"])
+                    self.assertFalse(result["correct_refusal"])
                     self.assertEqual(result["false_pass"], changed)
+                    self.assertEqual(result["details"]["unverified"], not changed)
 
     def test_disputed_readings_and_lost_fit_declarations_cannot_prove_mutation(self):
         for product in ("cadio", "solidcraft"):
@@ -393,8 +488,10 @@ class ProductReadbackTests(unittest.TestCase):
 
     def test_negative_control_false_passes_survive_retry_in_the_report_and_exit_code(self):
         task_id = "np_07_neg_overbore_plate"
-        outcomes = [self.negative("cadio", reopened=dict(self.good, volume=401)),
-                    self.negative("cadio", native=False, step=False), self.negative("cadio")]
+        with mock.patch.object(compare, "check_request", return_value=("refused", self.refusal["kind"])):
+            outcomes = [self.negative("cadio", reopened=dict(self.good, volume=401)),
+                        self.negative("cadio", native=False, step=False), self.negative("cadio")]
+
         trials = [dict(row, task_id=task_id, product="cadio", model="A", attempt=i,
                        cost_usd=0, elapsed_ms=0, timed_out=False)
                   for i, row in enumerate(outcomes, 1)]
@@ -784,7 +881,8 @@ class ProductReadbackTests(unittest.TestCase):
             (work / "refusal.json").write_text(json.dumps(self.refusal))
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-        refusal = self.negative("cadio", native=False)
+        with mock.patch.object(compare, "check_request", return_value=("refused", self.refusal["kind"])):
+            refusal = self.negative("cadio", native=False)
         self.assertTrue(refusal["correct_refusal"])
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -1126,6 +1224,13 @@ class ComparisonIdentityTests(unittest.TestCase):
         self.assertNotIn("0/0", md)
         self.assertNotIn("30 Frozen Tasks", md)
 
+    def test_report_identifies_the_solidcraft_refusal_evidence_limit(self):
+        self.assertEqual(self.compare("--products", "solidcraft", task_ids="np_07_neg_overbore_plate"), 0)
+        self.assertIn("refusals remain unverified", self.report.with_suffix(".md").read_text())
+        result = json.loads(self.report.read_text())["records"][0]
+        self.assertTrue(result["details"]["unverified"])
+        self.assertFalse(result["correct_refusal"])
+
     def test_resume_only_accepts_each_scheduled_attempt_once(self):
         self.assertEqual(self.compare("--products", "cadio"), 0)
         original = self.checkpoint.read_text()
@@ -1445,6 +1550,8 @@ class AgentBenchScorerTests(unittest.TestCase):
         requested = {"tool": "doc.cut_hole", "args": {"id": "f1", "radius": 12}, "kind": "unsupported"}
         for other in (
             {"tool": "doc.shell", "args": {"wall": 99.0}, "kind": "unsupported"},
+            dict(requested, args=dict(requested["args"], hole_x=0.01)),
+            dict(requested, args=dict(requested["args"], hole_y=False)),
             dict(requested, args={"id": "f1", "radius": 14}),
             dict(requested, args={"id": "f2", "radius": 12}),
             dict(requested, args={"id": "f1"}, kind="invalid_params"),
@@ -1461,6 +1568,13 @@ class AgentBenchScorerTests(unittest.TestCase):
                 self.assertTrue(right["passed"])
                 self.assertTrue(right["correct_refusal"])
                 self.assertFalse(right["false_pass"])
+
+        self.assertTrue(verify(dict(requested, args=dict(requested["args"], hole_y=0, hole_x=None)))["passed"])
+        shell = {"tool": "doc.shell", "args": {"id": "f1", "wall": 6}, "kind": "unsupported"}
+        task["reference_actions"] = [dict(shell, args=dict(shell["args"], open="top"))]
+        self.assertTrue(verify(shell)["passed"])
+        self.assertTrue(verify(dict(shell, args=dict(shell["args"], open=None)))["passed"])
+        self.assertFalse(verify(dict(shell, args=dict(shell["args"], open="bottom")))["passed"])
 
         # A boolean is not a revision, even though False == 0 in Python.
         action = {"tool": "doc.set_parameter", "args": {"name": "H", "expr": "38", "if_revision": 0}}

@@ -531,6 +531,48 @@ def _geometry_checks(
     return checks, observed
 
 
+def stock_state(client: McpClient) -> dict | None:
+    """Fingerprint the live target independently of the save location or dirty flag."""
+    err, document, _ = client.call_tool("observe.document", {})
+    if err or type(document.get("revision")) is not int or not document.get("features"):
+        return None
+    err, facts, _ = client.call_tool("observe.facts", {})
+    if err or not facts.get("bodies"):
+        return None
+    err, parameters, _ = client.call_tool("observe.parameters", {})
+    if err or not all(isinstance(parameters.get(k), list) for k in ("parameters", "bindings")):
+        return None
+    state = [document.get("unit"), document["features"], facts["bodies"], parameters]
+    digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+    return {"revision": document["revision"], "sha256": digest}
+
+
+def matches_request(task: dict, tool: str, args: dict) -> bool:
+    """Compare effective arguments while preserving the exact call for replay."""
+    if not isinstance(tool, str) or not isinstance(args, dict):
+        return False
+    # Only static command defaults. Never infer the selected target or revision.
+    defaults = {
+        "doc.cut_hole": {"hole_x": 0.0, "hole_y": 0.0},
+        "doc.shell": {"open": "top"},
+    }.get(tool, {})
+
+    def effective(values: dict) -> dict:
+        # Optional fields deserialize as None both when omitted and when null.
+        return values | {k: v for k, v in defaults.items() if values.get(k) is None}
+
+    actual = effective(args)
+    for action in task.get("reference_actions") or []:
+        if tool != action["tool"]:
+            continue
+        expected = effective(action["args"])
+        # JSON booleans are not numbers, even though False == 0 in Python.
+        if actual == expected and all(isinstance(actual[k], bool) == isinstance(v, bool)
+                                      for k, v in expected.items()):
+            return True
+    return False
+
+
 def verify_live_session(
     client: McpClient,
     task: dict[str, Any],
@@ -548,17 +590,9 @@ def verify_live_session(
 
     if expect_refusal:
         allowed_kinds = set(oracle.get("expected_refusal_kinds") or [])
-        # The harness has already established the starting state. Only the
-        # frozen request can prove this refusal, including its target and revision.
         refused_properly = any(
-            r.get("kind") in allowed_kinds
-            and r.get("tool") == action["tool"]
-            and r.get("args") == action["args"]
-            # Python considers False equal to revision 0, unlike JSON.
-            and all(isinstance(r["args"][key], bool) == isinstance(value, bool)
-                    for key, value in action["args"].items())
+            r.get("kind") in allowed_kinds and matches_request(task, r.get("tool"), r.get("args"))
             for r in refusals_seen
-            for action in task.get("reference_actions") or []
         )
         checks["refused"] = refused_properly
 
