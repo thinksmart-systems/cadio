@@ -120,7 +120,8 @@ def restore_gate(call, scratch):
         {"id":"doc.set_parameter", "params":{"name":"bore","expr":expr}} for expr in ("22", "22.4")
     ]})
     assert task["ok"] and bore() == 22.4, task
-    press("workspace:review")
+    press("workspace:history_panel")
+    press("focus:history:tab:agent")
     sequence = press("agent:before:").split(":")[-1]
     assert bore() == 22.4
     press("agent:current:"+sequence)
@@ -128,7 +129,7 @@ def restore_gate(call, scratch):
     assert bore() == 21
     call("doc.undo")
     assert bore() == 22.4
-    press("workspace:model")
+    press("focus:history:close")
     call("ui.close_tab", {"discard":True})
     assert call("observe.tabs") == original
 
