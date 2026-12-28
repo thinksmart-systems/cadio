@@ -9,12 +9,14 @@ on:
     branches: [main]
     paths:
       - "website/**"
+      - "docs/brand/model.png"
       - "scripts/install.sh"
       - "scripts/install.ps1"
       - ".github/workflows/website.yml"
   pull_request:
     paths:
       - "website/**"
+      - "docs/brand/model.png"
       - "scripts/install.sh"
       - "scripts/install.ps1"
       - ".github/workflows/website.yml"
@@ -49,12 +51,14 @@ jobs:
           cache: pnpm
           cache-dependency-path: website/pnpm-lock.yaml
 
-      - name: Verify installer copies match scripts/install.{sh,ps1}
+      - name: Verify synced website assets match repo sources
         run: |
           test ! -L public/install.sh
           test ! -L public/install.ps1
+          test ! -L src/assets/model.png
           diff -u ../scripts/install.sh public/install.sh
           diff -u ../scripts/install.ps1 public/install.ps1
+          cmp ../docs/brand/model.png src/assets/model.png
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
