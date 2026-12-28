@@ -734,23 +734,27 @@ pub fn import_svg_drawing_str(
                             .map(|p| viewport.map_user_point(elem_xform, p))
                             .collect();
                         if pts.len() >= 2 {
+                            let curve = ImportedCurve2D::Polyline {
+                                points: pts,
+                                closed: local == "polygon",
+                            };
+                            let shape_painted =
+                                elem_paint.is_geometry_painted(std::slice::from_ref(&curve));
+                            let shape_visible = elem_vis_state.is_visible() && shape_painted;
                             let sem = entity_semantic(&cur_ctx, &attrs);
                             ensure_svg_layer(
                                 &mut content.layers,
                                 &cur_ctx.layer,
                                 sem,
-                                elem_effective_visible,
+                                shape_visible,
                             );
                             content.entities.push(ImportedDrawingEntity {
                                 layer: cur_ctx.layer.clone(),
                                 linetype: sem,
-                                curve: ImportedCurve2D::Polyline {
-                                    points: pts,
-                                    closed: local == "polygon",
-                                },
-                                visible: elem_effective_visible,
+                                curve,
+                                visible: shape_visible,
                             });
-                            if elem_painted {
+                            if shape_painted {
                                 report.record_preserved(local);
                             }
                         }
@@ -762,24 +766,21 @@ pub fn import_svg_drawing_str(
                                 line,
                                 what: "<path> missing `d` attribute".to_owned(),
                             })?;
-                        let sem = entity_semantic(&cur_ctx, &attrs);
-                        ensure_svg_layer(
-                            &mut content.layers,
-                            &cur_ctx.layer,
-                            sem,
-                            elem_effective_visible,
-                        );
                         let (curves, achieved_mm) =
                             parse_svg_path_curves(d, elem_xform, viewport, chord_tol, line)?;
+                        let path_painted = elem_paint.is_geometry_painted(&curves);
+                        let path_visible = elem_vis_state.is_visible() && path_painted;
+                        let sem = entity_semantic(&cur_ctx, &attrs);
+                        ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem, path_visible);
                         for curve in curves {
                             content.entities.push(ImportedDrawingEntity {
                                 layer: cur_ctx.layer.clone(),
                                 linetype: sem,
                                 curve,
-                                visible: elem_effective_visible,
+                                visible: path_visible,
                             });
                         }
-                        if elem_painted {
+                        if path_painted {
                             if let Some(err_mm) = achieved_mm {
                                 report.record_approximated("path_curve", err_mm.max(chord_tol));
                                 if err_mm > chord_tol + 1e-6 {

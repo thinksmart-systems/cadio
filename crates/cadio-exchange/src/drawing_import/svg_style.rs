@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use cadio_model::ImportedCurve2D;
 use cadio_model::drawing::LinetypeSemantic;
 
 use super::classify_linetype;
@@ -154,20 +155,147 @@ impl SvgPaintState {
         next
     }
 
+    pub(super) fn has_visible_stroke(self) -> bool {
+        self.stroke_explicit
+            && !(self.stroke_suppressed || self.stroke_opacity_zero || self.stroke_width_zero)
+    }
+
+    pub(super) fn has_visible_fill(self) -> bool {
+        !(self.fill_suppressed || self.fill_opacity_zero)
+    }
+
     /// Return `true` when `local_tag` produces visible paint under this effective paint state.
     pub(super) fn is_element_painted(self, local_tag: &str) -> bool {
-        let no_stroke =
-            self.stroke_suppressed || self.stroke_opacity_zero || self.stroke_width_zero;
-        let no_fill = self.fill_suppressed || self.fill_opacity_zero;
         match local_tag {
             // SVG 1.1 initial `stroke` is `none` and `<line>` has no interior to fill.
-            "line" => self.stroke_explicit && !no_stroke,
+            "line" => self.has_visible_stroke(),
             "rect" | "circle" | "ellipse" | "polyline" | "polygon" | "path" | "text" | "tspan" => {
-                !no_fill || (self.stroke_explicit && !no_stroke)
+                self.has_visible_fill() || self.has_visible_stroke()
             }
             _ => true,
         }
     }
+
+    /// Return `true` when curve geometry (`<path>`, `<polyline>`, `<polygon>`) produces visible
+    /// paint: either an active stroke or an active fill enclosing nonzero area.
+    pub(super) fn is_geometry_painted(self, curves: &[ImportedCurve2D]) -> bool {
+        !curves.is_empty()
+            && (self.has_visible_stroke()
+                || (self.has_visible_fill() && svg_curves_have_fillable_area(curves)))
+    }
+}
+
+/// Return `true` when any connected subpath in `curves` encloses nonzero 2D area under SVG 1.1
+/// fill semantics (circles, nonzero-sweep arcs, or polylines/linear chains with nonzero enclosed
+/// area or strict self-intersections). Disjoint zero-area segments (e.g. `M10 20 H30`) return
+/// `false`.
+pub(super) fn svg_curves_have_fillable_area(curves: &[ImportedCurve2D]) -> bool {
+    let mut subpath: Vec<[f64; 2]> = Vec::new();
+    let flush_subpath = |pts: &mut Vec<[f64; 2]>| -> bool {
+        let fillable = subpath_has_area(pts);
+        pts.clear();
+        fillable
+    };
+    let push_pt = |pts: &mut Vec<[f64; 2]>, p: [f64; 2]| {
+        if pts
+            .last()
+            .is_none_or(|prev| (prev[0] - p[0]).hypot(prev[1] - p[1]) > 1e-9)
+        {
+            pts.push(p);
+        }
+    };
+    for curve in curves {
+        match curve {
+            ImportedCurve2D::Circle { radius, .. } if *radius > 1e-6 => return true,
+            ImportedCurve2D::Arc {
+                radius,
+                start_angle_rad,
+                end_angle_rad,
+                ..
+            } if *radius > 1e-6 && (end_angle_rad - start_angle_rad).abs() > 1e-6 => return true,
+            ImportedCurve2D::Line { start, end } => {
+                if subpath
+                    .last()
+                    .is_some_and(|prev| (prev[0] - start[0]).hypot(prev[1] - start[1]) > 1e-6)
+                    && flush_subpath(&mut subpath)
+                {
+                    return true;
+                }
+                push_pt(&mut subpath, *start);
+                push_pt(&mut subpath, *end);
+            }
+            ImportedCurve2D::Polyline { points, closed } => {
+                if let Some(first) = points.first()
+                    && subpath
+                        .last()
+                        .is_some_and(|prev| (prev[0] - first[0]).hypot(prev[1] - first[1]) > 1e-6)
+                    && flush_subpath(&mut subpath)
+                {
+                    return true;
+                }
+                for &p in points {
+                    push_pt(&mut subpath, p);
+                }
+                if *closed && flush_subpath(&mut subpath) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    flush_subpath(&mut subpath)
+}
+
+fn subpath_has_area(raw: &[[f64; 2]]) -> bool {
+    let mut pts = raw;
+    while pts.len() > 1 {
+        let first = pts[0];
+        let last = pts[pts.len() - 1];
+        if (first[0] - last[0]).hypot(first[1] - last[1]) <= 1e-9 {
+            pts = &pts[..pts.len() - 1];
+        } else {
+            break;
+        }
+    }
+    if pts.len() < 3 {
+        return false;
+    }
+    let mut area_2 = 0.0;
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        area_2 += a[0] * b[1] - b[0] * a[1];
+    }
+    if area_2.abs() > 1e-9 {
+        return true;
+    }
+    // Self-intersecting polygons (e.g. symmetric bowties) can cancel in signed shoelace while
+    // still enclosing nonzero filled area.
+    let n = pts.len();
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        for j in (i + 2)..n {
+            if i == 0 && j + 1 == n {
+                continue;
+            }
+            if segments_strictly_intersect(a, b, pts[j], pts[(j + 1) % n]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn segments_strictly_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    let orient = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let o1 = orient(a, b, c);
+    let o2 = orient(a, b, d);
+    let o3 = orient(c, d, a);
+    let o4 = orient(c, d, b);
+    ((o1 > 1e-9 && o2 < -1e-9) || (o1 < -1e-9 && o2 > 1e-9))
+        && ((o3 > 1e-9 && o4 < -1e-9) || (o3 < -1e-9 && o4 > 1e-9))
 }
 
 /// Inherited SVG 1.1 `stroke-dasharray` state honoring inline CSS `style` precedence
@@ -565,5 +693,68 @@ mod tests {
         assert_eq!(imp.texts[1].text, "AC");
         assert!((imp.texts[1].position_mm[0] - 10.0).abs() < 1e-6);
         assert!((imp.texts[1].position_mm[1] - 70.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn svg_default_font_size_scales_with_transform_and_em_offsets() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES">
+    <text x="10" y="20">A</text>
+    <text x="10" y="20" transform="scale(2)">B</text>
+    <text x="10" y="20" dy="1em">A_EM</text>
+    <text x="10" y="20" dy="1em" transform="scale(2)">B_EM</text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with default font-size and scale(2)");
+        assert!(report.unmapped_entities.is_empty());
+        let texts = &sheet.imported.as_ref().expect("imported SVG").texts;
+        assert_eq!(texts.len(), 4);
+
+        let (a, b, a_em, b_em) = (&texts[0], &texts[1], &texts[2], &texts[3]);
+        assert!(
+            (b.height_mm - 2.0 * a.height_mm).abs() < 1e-6,
+            "transform=\"scale(2)\" must double default height: A={} B={}",
+            a.height_mm,
+            b.height_mm
+        );
+        // `dy="1em"` shifts downward in Y-up sheet coordinates by `height_mm` for both A and B.
+        let shift_a = a.position_mm[1] - a_em.position_mm[1];
+        let shift_b = b.position_mm[1] - b_em.position_mm[1];
+        assert!((shift_a - a.height_mm).abs() < 1e-6);
+        assert!((shift_b - b.height_mm).abs() < 1e-6);
+        assert!((shift_b - 2.0 * shift_a).abs() < 1e-6);
+    }
+
+    #[test]
+    fn svg_zero_area_unstroked_paths_polylines_and_polygons_are_not_visible_or_preserved() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="UNSTROKED">
+    <path d="M10 20 H30"/>
+    <path d="M10 30 H30 M10 40 H30"/>
+    <polyline points="0,0 20,0"/>
+    <polyline points="0,5 10,5 20,5"/>
+    <polygon points="0,10 10,10 20,10"/>
+    <path d="M50 10 L70 10 L60 30 Z"/>
+    <polygon points="50,40 70,40 60,60"/>
+    <path d="M10 50 H30" stroke="black"/>
+    <polyline points="10,60 30,60" stroke="black"/>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG contrasting zero-area unstroked vs stroked/filled paths and polylines");
+        assert!(report.unmapped_entities.is_empty());
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+        // Only the 2 filled triangles (path triangle = 3 lines + polygon triangle = 1 polyline)
+        // plus the 2 stroked open geometries (1 path line + 1 polyline) are visible.
+        let visible_count = imp.entities.iter().filter(|e| e.visible).count();
+        assert_eq!(visible_count, 3 + 1 + 1 + 1);
+        assert_eq!(report.preserved_counts.get("path"), Some(&2));
+        assert_eq!(report.preserved_counts.get("polygon"), Some(&1));
+        assert_eq!(report.preserved_counts.get("polyline"), Some(&1));
     }
 }

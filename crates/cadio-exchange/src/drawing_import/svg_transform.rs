@@ -577,6 +577,9 @@ pub(super) struct ResolvedSvgTextPlacement {
     pub(super) text_anchor: Option<String>,
 }
 
+/// CSS / SVG 1.1 initial `medium` font size in local user units (`16px`).
+pub(super) const DEFAULT_SVG_FONT_USER: f64 = 16.0;
+
 /// Validate and resolve a `<text>` element's similarity transform, font size, anchor, and
 /// scalar `(x, y, dx, dy)` placement in one pass.
 pub(super) fn resolve_svg_text_placement(
@@ -590,13 +593,8 @@ pub(super) fn resolve_svg_text_placement(
 ) -> Result<ResolvedSvgTextPlacement, String> {
     let (text_scale, rot_deg) =
         svg_text_scale_and_rotation(viewport.to_mm_affine().then(elem_xform))?;
-    let default_font_user = if text_scale > 1e-12 {
-        3.0 / text_scale
-    } else {
-        3.0
-    };
     let font_user =
-        resolve_svg_font_size(attrs, parent_font_user, line)?.unwrap_or(default_font_user);
+        resolve_svg_font_size(attrs, parent_font_user, line)?.unwrap_or(DEFAULT_SVG_FONT_USER);
     let [opt_x, opt_y, opt_dx, opt_dy] =
         resolve_svg_text_offsets(attrs, effective_layout, font_user, line)?;
     let ux = opt_x.unwrap_or(0.0) + opt_dx.unwrap_or(0.0);
@@ -1196,7 +1194,7 @@ pub(super) fn resolve_svg_font_size(
             && pct.is_finite()
             && pct > 0.0
         {
-            let base = parent_font_user.clone()?.unwrap_or(16.0);
+            let base = parent_font_user.clone()?.unwrap_or(DEFAULT_SVG_FONT_USER);
             return Ok(Some((pct / 100.0) * base));
         }
         return Err(format!(
@@ -1208,7 +1206,7 @@ pub(super) fn resolve_svg_font_size(
             && mult.is_finite()
             && mult > 0.0
         {
-            let base = parent_font_user.clone()?.unwrap_or(16.0);
+            let base = parent_font_user.clone()?.unwrap_or(DEFAULT_SVG_FONT_USER);
             return Ok(Some(mult * base));
         }
         return Err(format!(
