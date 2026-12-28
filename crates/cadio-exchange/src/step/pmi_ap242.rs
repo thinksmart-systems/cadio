@@ -76,23 +76,28 @@ pub struct ImportedStepPmi {
 }
 
 impl ImportedStepPmi {
-    /// Rebind all local (non-external) datum and frame anchors to `new_body_id`, leaving external
-    /// cross-body anchors untouched (and disambiguating any external anchor whose preserved
-    /// source body ID happens to collide with `new_body_id` so it can never silently bind onto
-    /// the newly imported part).
+    /// Rebind all local (non-external) datum and frame anchors to `new_body_id`, and isolate all
+    /// external cross-body anchors into the `"external:"` namespace (without double-prefixing) so
+    /// an imported external anchor can never silently bind onto either `new_body_id` or any
+    /// pre-existing unrelated body in the destination session.
     pub fn rebind_local_body(&mut self, new_body_id: &str) {
+        let isolate_external = |body_id: &mut String| {
+            if !body_id.starts_with("external:") {
+                *body_id = format!("external:{body_id}");
+            }
+        };
         for datum in &mut self.pmi.datums {
             if !self.external_datum_ids.contains(&datum.id) {
                 datum.anchor.body_id = new_body_id.to_owned();
-            } else if datum.anchor.body_id == new_body_id {
-                datum.anchor.body_id = format!("external:{}", datum.anchor.body_id);
+            } else {
+                isolate_external(&mut datum.anchor.body_id);
             }
         }
         for frame in &mut self.pmi.frames {
             if !self.external_frame_ids.contains(&frame.id) {
                 frame.target.body_id = new_body_id.to_owned();
-            } else if frame.target.body_id == new_body_id {
-                frame.target.body_id = format!("external:{}", frame.target.body_id);
+            } else {
+                isolate_external(&mut frame.target.body_id);
             }
         }
     }

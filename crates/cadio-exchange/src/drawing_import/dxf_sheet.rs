@@ -25,8 +25,8 @@ use crate::dxf::mm_per;
 use super::dxf_helpers::{
     aci_to_rgb, collect_mtext_string, decode_dxf_text_escapes, detect_unsupported_mtext_formatting,
     dxf_has_non_pos_z_ocs, dxf_pre_dispatch_unmapped_reason, dxf_skip_compound_children,
-    intersect_lines_2d, mtext_first_line_down_offset, normalize_dxf_sheet_origin,
-    parse_dxf_insunits, parse_dxf_mtext_layout, parse_dxf_pairs, parse_dxf_text_layout,
+    mtext_first_line_down_offset, normalize_dxf_sheet_origin, parse_dxf_insunits,
+    parse_dxf_mtext_layout, parse_dxf_pairs, parse_dxf_text_layout, resolve_dxf_angular_geometry,
     sanitize_mtext, split_dxf_mtext_paragraphs,
 };
 use super::{classify_linetype, validate_chord_tol};
@@ -1168,6 +1168,7 @@ fn parse_dxf_dimension(
     let p13 = pt(13, 23);
     let p14 = pt(14, 24);
     let p15 = pt(15, 25);
+    let p16 = pt(16, 26);
     let p10 = pt(10, 20);
     let p11 = pt(11, 21);
 
@@ -1185,7 +1186,7 @@ fn parse_dxf_dimension(
     };
 
     let angular_geom = if kind == "angular" {
-        resolve_dxf_angular_geometry(dim_type, p13, p14, p15, p10, raw_42)
+        resolve_dxf_angular_geometry(dim_type, p13, p14, p15, p10, p16, raw_42)
     } else {
         None
     };
@@ -1291,57 +1292,6 @@ fn parse_dxf_dimension(
             dim.kind
         )),
     }
-}
-
-#[derive(Clone, Copy)]
-struct DxfAngularGeom {
-    vertex: [f64; 2],
-    start: [f64; 2],
-    end: [f64; 2],
-    radians: f64,
-}
-
-fn resolve_dxf_angular_geometry(
-    dim_type: i32,
-    p13: Option<[f64; 2]>,
-    p14: Option<[f64; 2]>,
-    p15: Option<[f64; 2]>,
-    p10: Option<[f64; 2]>,
-    raw_angle_rad: Option<f64>,
-) -> Option<DxfAngularGeom> {
-    let (vertex, start, end) = if dim_type == 5 {
-        // 3-point angular: 15/25 = vertex, 13/23 and 14/24 = arm endpoints.
-        (p15?, p13?, p14?)
-    } else {
-        // 2-line angular (dim_type == 2): line 1 = (13/23 -> 14/24), line 2 = (15/25 -> 10/20).
-        let (a1, a2, b1, b2) = (p13?, p14?, p15?, p10?);
-        let v = intersect_lines_2d(a1, a2, b1, b2)?;
-        let farther = |p: [f64; 2], q: [f64; 2]| {
-            let dp = (p[0] - v[0]).hypot(p[1] - v[1]);
-            let dq = (q[0] - v[0]).hypot(q[1] - v[1]);
-            if dp >= dq { p } else { q }
-        };
-        (v, farther(a1, a2), farther(b1, b2))
-    };
-    let v1 = [start[0] - vertex[0], start[1] - vertex[1]];
-    let v2 = [end[0] - vertex[0], end[1] - vertex[1]];
-    let l1 = v1[0].hypot(v1[1]);
-    let l2 = v2[0].hypot(v2[1]);
-    if l1 <= 1e-6 || l2 <= 1e-6 {
-        return None;
-    }
-    let computed = (v1[0] * v2[1] - v1[1] * v2[0])
-        .abs()
-        .atan2(v1[0] * v2[0] + v1[1] * v2[1]);
-    let radians = raw_angle_rad
-        .filter(|r| r.is_finite() && *r > 0.0)
-        .unwrap_or(computed);
-    Some(DxfAngularGeom {
-        vertex,
-        start,
-        end,
-        radians,
-    })
 }
 
 fn dimension_to_annotation(

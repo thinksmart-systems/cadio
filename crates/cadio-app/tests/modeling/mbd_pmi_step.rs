@@ -432,6 +432,85 @@ fn cross_body_single_part_step_export_preserves_external_datum_anchor_on_import(
             .any(|v| v["kind"] == json!("dangling_anchor")),
         "external datum_a in single-body session must report dangling_anchor: {d_a_eval}"
     );
+
+    // Also import into a NON-EMPTY destination session that already owns an unrelated body with
+    // the exact same feature ID (`body_a`) and planar face ID (`a_bot`). The imported feature gets
+    // a different ID (`imported_id_2 != body_a`), yet external `datum_a` must stay isolated in
+    // `external:<body_a>` and report `dangling_anchor` instead of binding to destination `body_a`!
+    let mut dst_nonempty = Session::new();
+    let preexisting_id = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 30.0, "height": 20.0, "below": 4.0, "above": 4.0 }),
+            &mut dst_nonempty,
+            &ui,
+        )
+        .expect("preexisting unrelated body")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(preexisting_id, body_a);
+
+    let imported_id_2 = registry
+        .call(
+            "doc.import_step",
+            json!({ "path": step_b.display().to_string() }),
+            &mut dst_nonempty,
+            &ui,
+        )
+        .expect("import body_b into nonempty session")
+        .result["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(imported_id_2, body_a);
+
+    let datum_a_2 = dst_nonempty
+        .pmi_model()
+        .datums
+        .iter()
+        .find(|d| d.id == "datum_a")
+        .expect("external datum_a in nonempty session");
+    let datum_b_2 = dst_nonempty
+        .pmi_model()
+        .datums
+        .iter()
+        .find(|d| d.id == "datum_b")
+        .expect("local datum_b in nonempty session");
+    let fcf_b_2 = dst_nonempty
+        .pmi_model()
+        .frames
+        .iter()
+        .find(|f| f.id == "fcf_b_para_a")
+        .expect("local fcf_b_para_a in nonempty session");
+    assert_eq!(datum_b_2.anchor.body_id, imported_id_2);
+    assert_eq!(fcf_b_2.target.body_id, imported_id_2);
+    assert_eq!(
+        datum_a_2.anchor.body_id,
+        format!("external:{body_a}"),
+        "external datum_a must remain isolated from unrelated pre-existing body_a in destination"
+    );
+
+    let obs_2 = registry
+        .call("observe.pmi_validate", json!({}), &mut dst_nonempty, &ui)
+        .expect("observe.pmi_validate in nonempty session");
+    assert_eq!(obs_2.result["valid"], json!(false));
+    let d_a_eval_2 = obs_2.result["datums"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["datum_id"] == json!("datum_a"))
+        .expect("datum_a evaluation in nonempty session");
+    assert_eq!(d_a_eval_2["valid"], json!(false));
+    assert!(
+        d_a_eval_2["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["kind"] == json!("dangling_anchor")),
+        "external datum_a must report dangling_anchor even when destination has unrelated {body_a}: {d_a_eval_2}"
+    );
 }
 
 #[test]

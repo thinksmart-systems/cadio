@@ -1444,7 +1444,7 @@ mod tests {
         prepared.rebind_local_body("new_local");
 
         assert_eq!(prepared.pmi.datums[0].id, "d_3");
-        assert_eq!(prepared.pmi.datums[0].anchor.body_id, "ext_body");
+        assert_eq!(prepared.pmi.datums[0].anchor.body_id, "external:ext_body");
         assert_eq!(prepared.pmi.datums[1].id, "d_2");
         assert_eq!(prepared.pmi.datums[1].anchor.body_id, "new_local");
         assert_eq!(
@@ -1453,7 +1453,7 @@ mod tests {
         );
 
         assert_eq!(prepared.pmi.frames[0].id, "f_3");
-        assert_eq!(prepared.pmi.frames[0].target.body_id, "ext_body");
+        assert_eq!(prepared.pmi.frames[0].target.body_id, "external:ext_body");
         assert_eq!(prepared.pmi.frames[1].id, "f_2");
         assert_eq!(prepared.pmi.frames[1].target.body_id, "new_local");
         assert_eq!(

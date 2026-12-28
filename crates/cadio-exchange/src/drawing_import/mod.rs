@@ -7,6 +7,8 @@
 
 mod dxf_helpers;
 pub mod dxf_sheet;
+#[cfg(test)]
+mod dxf_tests;
 pub mod svg_sheet;
 mod svg_style;
 #[cfg(test)]

@@ -719,6 +719,176 @@ pub(crate) fn intersect_lines_2d(
     }
 }
 
+/// Resolved minor-arc (`<= 180°`) DXF angular dimension geometry.
+#[derive(Clone, Copy)]
+pub(crate) struct DxfAngularGeom {
+    pub(crate) vertex: [f64; 2],
+    pub(crate) start: [f64; 2],
+    pub(crate) end: [f64; 2],
+    pub(crate) radians: f64,
+}
+
+/// Resolve DXF type-2 (2-line) or type-5 (3-point) angular dimension geometry.
+///
+/// - For type-2 (`dim_type == 2`), uses the DXF arc location point `p16` (`16`/`26`) to select
+///   the exact quadrant rays via Cramer's rule (`w = c1*u1 + c2*u2`); returns `None` when `p16`
+///   lies on a defining line or when `p16` is omitted while either segment crosses the vertex.
+/// - For type-5 (`dim_type == 5`), rejects reflex (`> 180°`) dimensions indicated by `raw_angle_rad`
+///   (`> PI`) or arc point `p10` (`10`/`20`) lying outside the minor `< 180°` wedge.
+pub(crate) fn resolve_dxf_angular_geometry(
+    dim_type: i32,
+    p13: Option<[f64; 2]>,
+    p14: Option<[f64; 2]>,
+    p15: Option<[f64; 2]>,
+    p10: Option<[f64; 2]>,
+    p16: Option<[f64; 2]>,
+    raw_angle_rad: Option<f64>,
+) -> Option<DxfAngularGeom> {
+    if let Some(r) = raw_angle_rad
+        && (!r.is_finite() || r <= 0.0 || r > std::f64::consts::PI + 1e-6)
+    {
+        return None;
+    }
+
+    let (vertex, start, end) = if dim_type == 5 {
+        // 3-point angular: 15/25 = vertex, 13/23 and 14/24 = arm endpoints, 10/20 = arc point.
+        let (v, s, e) = (p15?, p13?, p14?);
+        let v1 = [s[0] - v[0], s[1] - v[1]];
+        let v2 = [e[0] - v[0], e[1] - v[1]];
+        let l1 = v1[0].hypot(v1[1]);
+        let l2 = v2[0].hypot(v2[1]);
+        if l1 <= 1e-6 || l2 <= 1e-6 {
+            return None;
+        }
+        if let Some(arc_pt) = p10 {
+            let w = [arc_pt[0] - v[0], arc_pt[1] - v[1]];
+            let r_arc = w[0].hypot(w[1]);
+            if r_arc <= 1e-6 {
+                return None;
+            }
+            let wu = [w[0] / r_arc, w[1] / r_arc];
+            let u1 = [v1[0] / l1, v1[1] / l1];
+            let u2 = [v2[0] / l2, v2[1] / l2];
+            let det = u1[0] * u2[1] - u1[1] * u2[0];
+            if det.abs() > 1e-9 {
+                let sign = det.signum();
+                let s1 = (wu[0] * u2[1] - wu[1] * u2[0]) * sign;
+                let s2 = (u1[0] * wu[1] - u1[1] * wu[0]) * sign;
+                if s1 < -1e-6 || s2 < -1e-6 {
+                    return None;
+                }
+            }
+        }
+        (v, s, e)
+    } else {
+        // 2-line angular (dim_type == 2): line 1 = (13/23 -> 14/24), line 2 = (15/25 -> 10/20),
+        // arc point = 16/26.
+        let (a1, a2, b1, b2) = (p13?, p14?, p15?, p10?);
+        let v = intersect_lines_2d(a1, a2, b1, b2)?;
+        let da = [a2[0] - a1[0], a2[1] - a1[1]];
+        let db = [b2[0] - b1[0], b2[1] - b1[1]];
+        let la = da[0].hypot(da[1]);
+        let lb = db[0].hypot(db[1]);
+        if la <= 1e-6 || lb <= 1e-6 {
+            return None;
+        }
+        let u1 = [da[0] / la, da[1] / la];
+        let u2 = [db[0] / lb, db[1] / lb];
+        let det = u1[0] * u2[1] - u1[1] * u2[0];
+        if det.abs() <= 1e-9 {
+            return None;
+        }
+        if let Some(arc_pt) = p16 {
+            let w = [arc_pt[0] - v[0], arc_pt[1] - v[1]];
+            let r_arc = w[0].hypot(w[1]);
+            if r_arc <= 1e-6 {
+                return None;
+            }
+            let wu = [w[0] / r_arc, w[1] / r_arc];
+            let cross_w2 = wu[0] * u2[1] - wu[1] * u2[0];
+            let cross_1w = u1[0] * wu[1] - u1[1] * wu[0];
+            if cross_w2.abs() <= 1e-6 || cross_1w.abs() <= 1e-6 {
+                return None;
+            }
+            let c1 = cross_w2 / det;
+            let c2 = cross_1w / det;
+            let ray1 = [u1[0] * c1.signum(), u1[1] * c1.signum()];
+            let ray2 = [u2[0] * c2.signum(), u2[1] * c2.signum()];
+            let pick_on_ray = |p: [f64; 2], q: [f64; 2], ray: [f64; 2]| -> [f64; 2] {
+                let tp = (p[0] - v[0]) * ray[0] + (p[1] - v[1]) * ray[1];
+                let tq = (q[0] - v[0]) * ray[0] + (q[1] - v[1]) * ray[1];
+                if tp > 1e-6 && tp >= tq {
+                    p
+                } else if tq > 1e-6 {
+                    q
+                } else {
+                    let fallback = (p[0] - v[0])
+                        .hypot(p[1] - v[1])
+                        .max((q[0] - v[0]).hypot(q[1] - v[1]))
+                        .max(r_arc);
+                    [v[0] + ray[0] * fallback, v[1] + ray[1] * fallback]
+                }
+            };
+            (v, pick_on_ray(a1, a2, ray1), pick_on_ray(b1, b2, ray2))
+        } else {
+            let ta1 = (a1[0] - v[0]) * u1[0] + (a1[1] - v[1]) * u1[1];
+            let ta2 = (a2[0] - v[0]) * u1[0] + (a2[1] - v[1]) * u1[1];
+            let tb1 = (b1[0] - v[0]) * u2[0] + (b1[1] - v[1]) * u2[1];
+            let tb2 = (b2[0] - v[0]) * u2[0] + (b2[1] - v[1]) * u2[1];
+            if ta1 * ta2 < -1e-12 || tb1 * tb2 < -1e-12 {
+                return None;
+            }
+            let farther = |p: [f64; 2], q: [f64; 2]| {
+                if (p[0] - v[0]).hypot(p[1] - v[1]) >= (q[0] - v[0]).hypot(q[1] - v[1]) {
+                    p
+                } else {
+                    q
+                }
+            };
+            (v, farther(a1, a2), farther(b1, b2))
+        }
+    };
+
+    let v1 = [start[0] - vertex[0], start[1] - vertex[1]];
+    let v2 = [end[0] - vertex[0], end[1] - vertex[1]];
+    let l1 = v1[0].hypot(v1[1]);
+    let l2 = v2[0].hypot(v2[1]);
+    if l1 <= 1e-6 || l2 <= 1e-6 {
+        return None;
+    }
+    let cross = v1[0] * v2[1] - v1[1] * v2[0];
+    let dot = v1[0] * v2[0] + v1[1] * v2[1];
+    let computed = cross.abs().atan2(dot);
+    if computed <= 1e-6 {
+        return None;
+    }
+    if let Some(r) = raw_angle_rad
+        && (r - computed).abs() > 1e-2
+    {
+        return None;
+    }
+    // Canonicalize (start, end) to CCW minor-arc order so DXF arc exporters sweep the minor wedge.
+    let (start, end) = if cross < 0.0
+        || (cross.abs() <= 1e-9
+            && dot < 0.0
+            && dim_type == 5
+            && p10.is_some_and(|a| v1[0] * (a[1] - vertex[1]) - v1[1] * (a[0] - vertex[0]) < 0.0))
+    {
+        (end, start)
+    } else {
+        (start, end)
+    };
+    let radians = raw_angle_rad
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .unwrap_or(computed);
+    Some(DxfAngularGeom {
+        vertex,
+        start,
+        end,
+        radians,
+    })
+}
+
 /// Return an explicit diagnostic reason when a DXF entity belongs to paper space (group `67 != 0`
 /// or invalid) or a non-`Model` layout tab (group `410` present and not `"Model"`), preventing
 /// paper-space layouts from being silently superimposed onto model-space coordinates.
@@ -1294,51 +1464,5 @@ mod tests {
                 cadio_model::drawing::LinetypeSemantic::HiddenDashed, // LAYER HIDDEN_OMITTED (no group 6)
             ]
         );
-    }
-
-    #[test]
-    fn dxf_leader_and_mleader_arrowheads_splines_and_hooklines_diagnose_unmapped() {
-        let dxf = concat!(
-            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
-            "0\nSECTION\n2\nENTITIES\n",
-            // Preserved: LEADER with omitted 71, LEADER with explicit 71=0, plain straight MLEADER.
-            "0\nLEADER\n8\nKEPT_CALLOUT\n10\n0.0\n20\n0.0\n10\n20.0\n20\n15.0\n",
-            "0\nLEADER\n8\nKEPT_CALLOUT\n71\n0\n72\n0\n75\n0\n10\n0.0\n20\n20.0\n10\n20.0\n20\n35.0\n",
-            "0\nMLEADER\n8\nKEPT_CALLOUT\n170\n1\n42\n0.0\n10\n30.0\n20\n0.0\n10\n45.0\n20\n15.0\n304\nCHAMFER 1X45\n",
-            // Unmapped: LEADER with enabled arrowhead (71=1), spline (72=1), hookline (75=1).
-            "0\nLEADER\n8\nARROW_LAYER\n71\n1\n10\n0.0\n20\n40.0\n10\n20.0\n20\n55.0\n",
-            "0\nLEADER\n8\nSPLINE_LAYER\n71\n0\n72\n1\n10\n0.0\n20\n60.0\n10\n20.0\n20\n75.0\n",
-            "0\nLEADER\n8\nHOOK_LAYER\n71\n0\n75\n1\n10\n0.0\n20\n80.0\n10\n20.0\n20\n95.0\n",
-            // Unmapped: MLEADER with arrowhead size (42=2.5), spline type (170=2), inline formatting.
-            "0\nMLEADER\n8\nMARROW_LAYER\n170\n1\n42\n2.5\n10\n30.0\n20\n40.0\n10\n45.0\n20\n55.0\n304\nARROWED\n",
-            "0\nMLEADER\n8\nMSPLINE_LAYER\n170\n2\n10\n30.0\n20\n60.0\n10\n45.0\n20\n75.0\n304\nSPLINED\n",
-            "0\nMLEADER\n8\nMFMT_LAYER\n170\n1\n10\n30.0\n20\n80.0\n10\n45.0\n20\n95.0\n304\n{\\H2x;BOLD}\n",
-            "0\nENDSEC\n0\nEOF\n",
-        );
-
-        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
-            .expect("DXF contrasting plain vs arrowed/splined/hooked LEADER and MLEADER");
-        let imp = sheet.imported.as_ref().expect("imported DXF");
-        assert_eq!(imp.callouts.len(), 3);
-        assert_eq!(report.preserved_counts.get("LEADER"), Some(&2));
-        assert_eq!(report.preserved_counts.get("MLEADER"), Some(&1));
-        for skipped_layer in [
-            "ARROW_LAYER",
-            "SPLINE_LAYER",
-            "HOOK_LAYER",
-            "MARROW_LAYER",
-            "MSPLINE_LAYER",
-            "MFMT_LAYER",
-        ] {
-            assert!(!imp.layers.contains_key(skipped_layer));
-        }
-
-        assert_eq!(report.unmapped_entities.len(), 6);
-        assert!(report.unmapped_entities[0].reason.contains("group 71"));
-        assert!(report.unmapped_entities[1].reason.contains("group 72"));
-        assert!(report.unmapped_entities[2].reason.contains("group 75"));
-        assert!(report.unmapped_entities[3].reason.contains("group 42"));
-        assert!(report.unmapped_entities[4].reason.contains("group 170"));
-        assert!(report.unmapped_entities[5].reason.contains("formatting"));
     }
 }

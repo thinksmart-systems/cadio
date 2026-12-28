@@ -755,15 +755,15 @@ fn step_ap242_scopes_face_ordinal_rebinding_strictly_to_exported_body() {
     assert_eq!(imported.pmi.datums[0].anchor.face_id, Some(107));
     assert!(imported.external_datum_ids.contains("datum_a"));
 
-    // Session rebinding to a newly assigned imported feature ID rebinds ONLY local anchors.
+    // Session rebinding to a newly assigned imported feature ID rebinds ONLY local anchors and
+    // isolates all external anchors into `external:` so they never bind onto unrelated bodies.
     imported.rebind_local_body("feature_9");
     assert_eq!(imported.pmi.frames[0].target.body_id, "feature_9");
     assert_eq!(imported.pmi.frames[0].target.face_id, Some(b_top_rebuilt));
-    assert_eq!(imported.pmi.datums[0].anchor.body_id, "body_a");
+    assert_eq!(imported.pmi.datums[0].anchor.body_id, "external:body_a");
     assert_eq!(imported.pmi.datums[0].anchor.face_id, Some(107));
 
-    // If the newly imported feature ID collides with the external source body ID,
-    // disambiguate the external anchor so it can never silently bind onto the imported body.
+    // Rebinding again is idempotent (never double-prefixes `external:`).
     imported.rebind_local_body("body_a");
     assert_eq!(imported.pmi.frames[0].target.body_id, "body_a");
     assert_eq!(imported.pmi.datums[0].anchor.body_id, "external:body_a");
