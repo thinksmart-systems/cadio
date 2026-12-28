@@ -197,7 +197,7 @@ mod tests {
     <clipPath id="c1"><rect x="0" y="0" width="50" height="50"/></clipPath>
     <mask id="m1"><rect x="0" y="0" width="50" height="50"/></mask>
   </defs>
-  <g id="KEPT">
+  <g id="KEPT" stroke="black">
     <line x1="0" y1="0" x2="40" y2="0" clip-path="none" style="mask: none"/>
     <line x1="0" y1="10" x2="40" y2="10" clip-path="url(#c1)" style="clip-path: none"/>
     <rect x="0" y="0" width="80" height="80" clip-path="url(#c1)"/>
@@ -321,7 +321,7 @@ mod tests {
     <style>.muted { visibility: hidden; }</style>
     <filter id="f1"><feGaussianBlur stdDeviation="2"/></filter>
   </defs>
-  <g id="OUTLINE">
+  <g id="OUTLINE" stroke="black">
     <line x1="0" y1="0" x2="50" y2="0" filter="none"/>
     <rect x="0" y="0" width="20" height="20" filter="url(#f1)"/>
     <circle cx="20" cy="20" r="5" style="filter: blur(2px)"/>
@@ -402,7 +402,7 @@ mod tests {
     fn svg_dim_callout_labels_avoid_synthetic_leaders_and_inherit_group_font_size() {
         let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 100 100" style="font-size: 6">
-  <g id="dimensions">
+  <g id="dimensions" stroke="black">
     <line x1="10" y1="20" x2="50" y2="20"/>
     <text x="30" y="18">40.00</text>
   </g>
@@ -1001,7 +1001,7 @@ mod tests {
     <text x="10" y="35"><tspan font-size="25%">QUARTER</tspan></text>
     <text x="10" y="50" font-size="large">BAD_KEYWORD</text>
   </g>
-  <g id="BAD_GROUP" font-size="xx-large">
+  <g id="BAD_GROUP" font-size="xx-large" stroke="black">
     <line x1="0" y1="0" x2="10" y2="0"/>
     <text x="10" y="65">INHERITED_BAD</text>
     <text x="10" y="80" font-size="4">EXPLICIT_OK</text>
@@ -1123,6 +1123,7 @@ mod tests {
 <svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
   <g id="DIRECT">
     <line x1="0" y1="0" x2="20" y2="0" stroke="none"/>
+    <line x1="0" y1="2" x2="20" y2="2"/>
     <line x1="0" y1="5" x2="20" y2="5" stroke="#000" style="stroke: none !important"/>
     <line x1="0" y1="10" x2="20" y2="10" stroke="#000" stroke-opacity="0"/>
     <line x1="0" y1="15" x2="20" y2="15" stroke="#000" stroke-width="0"/>
@@ -1303,5 +1304,62 @@ mod tests {
             .map(|t| t.text.as_str())
             .collect();
         assert_eq!(texts, vec!["DRILL THRU", "REAM H7", "TAP M6", "DEPTH 12MM"]);
+    }
+
+    #[test]
+    fn dxf_text_honors_vertical_justification_and_reports_aligned_fit_unmapped() {
+        use super::import_dxf_drawing_str;
+
+        let dxf = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n",
+            // 1. Top-Left (72=0, 73=3): (10,20) ignored; (11,21)=(20,50), h=4 => baseline (20,46)
+            "0\nTEXT\n8\nNOTES\n10\n0.0\n20\n0.0\n11\n20.0\n21\n50.0\n40\n4.0\n72\n0\n73\n3\n1\nTOP_LEFT\n",
+            // 2. Middle-Left (72=0, 73=2): (11,21)=(30,50), h=4 => baseline (30,48)
+            "0\nTEXT\n8\nNOTES\n10\n0.0\n20\n0.0\n11\n30.0\n21\n50.0\n40\n4.0\n72\n0\n73\n2\n1\nMID_LEFT\n",
+            // 3. Middle (72=4, 73=0): (11,21)=(40,50), h=4 => anchor=middle, baseline (40,48)
+            "0\nTEXT\n8\nNOTES\n10\n0.0\n20\n0.0\n11\n40.0\n21\n50.0\n40\n4.0\n72\n4\n73\n0\n1\nMIDDLE_4\n",
+            // 4. Top-Right rotated 90 deg CCW (72=2, 73=3, 50=90): (11,21)=(60,50), h=6 => anchor=end, baseline (66,50)
+            "0\nTEXT\n8\nNOTES\n10\n0.0\n20\n0.0\n11\n60.0\n21\n50.0\n40\n6.0\n50\n90.0\n72\n2\n73\n3\n1\nTOP_RIGHT_90\n",
+            // 5. Aligned (72=3) and Fit (72=5) depend on glyph width stretching => reported unmapped
+            "0\nTEXT\n8\nNOTES\n10\n10.0\n20\n10.0\n11\n50.0\n21\n10.0\n40\n4.0\n72\n3\n73\n0\n1\nALIGNED_SKIP\n",
+            "0\nTEXT\n8\nNOTES\n10\n10.0\n20\n20.0\n11\n50.0\n21\n20.0\n40\n4.0\n72\n5\n73\n0\n1\nFIT_SKIP\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+
+        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
+            .expect("DXF with justified TEXT entities");
+        let imp = sheet.imported.as_ref().expect("imported DXF");
+        assert_eq!(imp.texts.len(), 4);
+        assert_eq!(report.preserved_counts.get("TEXT"), Some(&4));
+        assert_eq!(report.unmapped_entities.len(), 2);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.entity_type == "TEXT" && u.reason.contains("72="))
+        );
+
+        let tl = &imp.texts[0];
+        assert_eq!(tl.text, "TOP_LEFT");
+        assert_eq!(tl.text_anchor, None);
+        assert!((tl.position_mm[0] - 20.0).abs() < 1e-6 && (tl.position_mm[1] - 46.0).abs() < 1e-6);
+
+        let ml = &imp.texts[1];
+        assert_eq!(ml.text, "MID_LEFT");
+        assert_eq!(ml.text_anchor, None);
+        assert!((ml.position_mm[0] - 30.0).abs() < 1e-6 && (ml.position_mm[1] - 48.0).abs() < 1e-6);
+
+        let m4 = &imp.texts[2];
+        assert_eq!(m4.text, "MIDDLE_4");
+        assert_eq!(m4.text_anchor.as_deref(), Some("middle"));
+        assert!((m4.position_mm[0] - 40.0).abs() < 1e-6 && (m4.position_mm[1] - 48.0).abs() < 1e-6);
+
+        let tr90 = &imp.texts[3];
+        assert_eq!(tr90.text, "TOP_RIGHT_90");
+        assert_eq!(tr90.text_anchor.as_deref(), Some("end"));
+        assert!(
+            (tr90.position_mm[0] - 66.0).abs() < 1e-6 && (tr90.position_mm[1] - 50.0).abs() < 1e-6
+        );
     }
 }

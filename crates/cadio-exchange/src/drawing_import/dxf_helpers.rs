@@ -212,6 +212,84 @@ pub(super) fn decode_dxf_text_escapes(raw: &str, replace_para_with_space: bool) 
     out.trim().to_owned()
 }
 
+/// Resolved layout for a DXF `TEXT` entity (whether `(11, 21)` is authoritative, rotation,
+/// horizontal `text_anchor`, and downward offset along the rotated baseline normal to reach the
+/// baseline from the alignment point).
+pub(super) struct DxfTextLayout {
+    pub(super) use_align_pt: bool,
+    pub(super) rot_deg: f64,
+    pub(super) text_anchor: Option<String>,
+    pub(super) baseline_down_off_mm: f64,
+}
+
+/// Resolve DXF `TEXT` justification (groups `72` horizontal, `73` vertical) and rotation (`50`).
+///
+/// Per the DXF `TEXT` reference, whenever either group `72` or group `73` is nonzero, the
+/// second alignment point `(11, 21)` is authoritative and `(10, 20)` is ignored. `Aligned`
+/// (`72=3`), `Fit` (`72=5`), and invalid/out-of-range codes return `Err` so callers report an
+/// explicit `UnmappedDrawingEntity` rather than silently relocating text.
+pub(super) fn parse_dxf_text_layout(
+    fields: &[(i32, String, usize)],
+    height_mm: f64,
+) -> Result<DxfTextLayout, String> {
+    let parse_int_code = |code: i32| -> Result<i32, String> {
+        match fields.iter().find(|(c, _, _)| *c == code) {
+            None => Ok(0),
+            Some((_, raw, _)) => raw.trim().parse::<i32>().map_err(|_| {
+                format!("DXF TEXT justification group {code} has non-integer value `{raw}`")
+            }),
+        }
+    };
+    let halign = parse_int_code(72)?;
+    let valign = parse_int_code(73)?;
+    let rot_deg = fields
+        .iter()
+        .find(|(c, _, _)| *c == 50)
+        .and_then(|(_, v, _)| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+
+    if !(0..=5).contains(&halign) || !(0..=3).contains(&valign) {
+        return Err(format!(
+            "DXF TEXT justification (group 72={halign}, group 73={valign}) is outside valid DXF ranges"
+        ));
+    }
+    if matches!(halign, 3 | 5) {
+        let mode = if halign == 3 { "Aligned" } else { "Fit" };
+        return Err(format!(
+            "DXF TEXT horizontal justification group 72={halign} ({mode}) depends on font glyph width stretching between (10,20) and (11,21); skipped without silently relocating"
+        ));
+    }
+    if halign == 4 && valign != 0 {
+        return Err(format!(
+            "DXF TEXT Middle justification (group 72=4) with nonzero vertical group 73={valign} is unsupported"
+        ));
+    }
+
+    let use_align_pt = halign != 0 || valign != 0;
+    let text_anchor = match halign {
+        1 | 4 => Some("middle".to_owned()),
+        2 => Some("end".to_owned()),
+        _ => None,
+    };
+    let baseline_down_off_mm = if halign == 4 {
+        0.5 * height_mm
+    } else {
+        match valign {
+            3 => height_mm,
+            2 => 0.5 * height_mm,
+            _ => 0.0,
+        }
+    };
+
+    Ok(DxfTextLayout {
+        use_align_pt,
+        rot_deg,
+        text_anchor,
+        baseline_down_off_mm,
+    })
+}
+
 /// Decode DXF `MTEXT` rotation (degrees), horizontal `text_anchor` (`1/4/7` start, `2/5/8` middle,
 /// `3/6/9` end), and vertical attachment row (`0` top, `1` middle, `2` bottom) from groups
 /// `50`, `11/21/31`, and `71`.

@@ -48,36 +48,45 @@ impl SvgPaintState {
             && !v.is_empty()
             && !v.eq_ignore_ascii_case("inherit")
         {
-            let none = is_none_paint(v);
+            let none = is_none_paint(v) || v.eq_ignore_ascii_case("initial");
             next.stroke_suppressed = none;
             next.stroke_explicit = !none;
         }
         if let Some(v) = prop("stroke-opacity")
             && !v.is_empty()
             && !v.eq_ignore_ascii_case("inherit")
-            && let Some(op) = parse_opacity(v)
         {
-            next.stroke_opacity_zero = op <= 0.0;
+            if v.eq_ignore_ascii_case("initial") {
+                next.stroke_opacity_zero = false;
+            } else if let Some(op) = parse_opacity(v) {
+                next.stroke_opacity_zero = op <= 0.0;
+            }
         }
         if let Some(v) = prop("stroke-width")
             && !v.is_empty()
             && !v.eq_ignore_ascii_case("inherit")
-            && let Ok(w) = parse_css_len_mm(v, 1)
         {
-            next.stroke_width_zero = w <= 0.0;
+            if v.eq_ignore_ascii_case("initial") {
+                next.stroke_width_zero = false;
+            } else if let Ok(w) = parse_css_len_mm(v, 1) {
+                next.stroke_width_zero = w <= 0.0;
+            }
         }
         if let Some(v) = prop("fill")
             && !v.is_empty()
             && !v.eq_ignore_ascii_case("inherit")
         {
-            next.fill_suppressed = is_none_paint(v);
+            next.fill_suppressed = !v.eq_ignore_ascii_case("initial") && is_none_paint(v);
         }
         if let Some(v) = prop("fill-opacity")
             && !v.is_empty()
             && !v.eq_ignore_ascii_case("inherit")
-            && let Some(op) = parse_opacity(v)
         {
-            next.fill_opacity_zero = op <= 0.0;
+            if v.eq_ignore_ascii_case("initial") {
+                next.fill_opacity_zero = false;
+            } else if let Some(op) = parse_opacity(v) {
+                next.fill_opacity_zero = op <= 0.0;
+            }
         }
         next
     }
@@ -88,7 +97,8 @@ impl SvgPaintState {
             self.stroke_suppressed || self.stroke_opacity_zero || self.stroke_width_zero;
         let no_fill = self.fill_suppressed || self.fill_opacity_zero;
         match local_tag {
-            "line" => !no_stroke,
+            // SVG 1.1 initial `stroke` is `none` and `<line>` has no interior to fill.
+            "line" => self.stroke_explicit && !no_stroke,
             "rect" | "circle" | "ellipse" | "polyline" | "polygon" | "path" | "text" | "tspan" => {
                 !no_fill || (self.stroke_explicit && !no_stroke)
             }

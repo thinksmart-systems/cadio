@@ -597,7 +597,7 @@ EOF
 ";
     let svg_vis = r#"<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="80mm" viewBox="0 0 120 80">
-  <g data-layer="VIS">
+  <g data-layer="VIS" stroke="black">
     <line x1="10" y1="10" x2="100" y2="10" />
     <text x="10" y="25">VISIBLE_SVG_NOTE</text>
   </g>
@@ -689,7 +689,7 @@ fn svg_mixed_visible_and_hidden_groups_sharing_layer_honor_per_entity_visibility
     // Order A: visible anonymous <g> (layer "0") followed by hidden anonymous <g display="none">,
     // plus a visible named layer with a hidden child element.
     let svg_vis_then_hid = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="80mm" viewBox="0 0 120 80">
-  <g>
+  <g stroke="black">
     <line x1="10" y1="10" x2="90" y2="10"/>
     <text x="15" y="20">ANON_VISIBLE_A</text>
     <circle cx="50" cy="40" r="9" display="none"/>
@@ -713,7 +713,7 @@ fn svg_mixed_visible_and_hidden_groups_sharing_layer_honor_per_entity_visibility
     <circle cx="30" cy="30" r="8"/>
     <text x="15" y="45">ANON_HIDDEN_B</text>
   </g>
-  <g>
+  <g stroke="black">
     <line x1="10" y1="10" x2="90" y2="10"/>
     <text x="15" y="20">ANON_VISIBLE_B</text>
   </g>
@@ -921,7 +921,7 @@ fn svg_nested_svg_reports_unmapped_without_corrupting_viewport_and_honors_inline
     let ui = UiSnapshot::default();
 
     let svg_in = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 200 100">
-  <g data-layer="OUTLINE">
+  <g data-layer="OUTLINE" stroke="black">
     <line x1="0" y1="20" x2="100" y2="20" />
     <svg x="10" y="10" width="20mm" height="10mm" viewBox="0 0 20 10">
       <rect x="0" y="0" width="20" height="10" />
@@ -1222,7 +1222,7 @@ fn svg_css_px_coordinates_respect_scaled_viewbox_and_dxf_text_preserves_height_a
     // 1. SVG with 2x scaled viewBox (200x100 mm over viewBox 0 0 100 50):
     //    `10px` MUST equal `10` user units -> scaled by 2.0 to 20.0 mm (NOT 2.646 mm).
     let svg_in = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 100 50">
-  <g data-layer="PX_TEST">
+  <g data-layer="PX_TEST" stroke="black">
     <line x1="0" y1="10" x2="10px" y2="10" />
     <line x1="0" y1="20" x2="10" y2="20" />
   </g>
@@ -1426,7 +1426,7 @@ fn svg_root_display_none_and_visibility_hidden_propagate_to_children() {
     let ui = UiSnapshot::default();
 
     // 1. Root `<svg display="none">` hides all descendants, even with child `visibility="visible"`.
-    let svg_none = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="80mm" viewBox="0 0 100 80" display="none">
+    let svg_none = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="80mm" viewBox="0 0 100 80" display="none" stroke="black">
   <line x1="10" y1="10" x2="80" y2="10" />
   <text x="10" y="30" visibility="visible">ROOT_DISPLAY_NONE_BLOCKED</text>
 </svg>"#;

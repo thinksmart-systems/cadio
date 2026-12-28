@@ -381,7 +381,7 @@ EOF
 ";
 
 const SVG_11_SAMPLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="210mm" height="148mm" viewBox="0 0 210 148">
+<svg xmlns="http://www.w3.org/2000/svg" width="210mm" height="148mm" viewBox="0 0 210 148" stroke="black">
   <title>Flange Adapter Sheet</title>
   <g id="visible-edges" data-layer="VISIBLE">
     <rect x="10" y="10" width="80" height="50" />
@@ -724,7 +724,7 @@ EOF
 fn svg_import_applies_inherited_group_and_element_transforms() {
     let svg = r#"<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 200 100">
-  <g data-layer="TRANSLATED" transform="translate(20, 10)">
+  <g data-layer="TRANSLATED" stroke="black" transform="translate(20, 10)">
     <line x1="0" y1="0" x2="10" y2="0" />
     <circle cx="5" cy="5" r="4" transform="scale(2)" />
     <text x="5" y="5">MOVED_NOTE</text>
@@ -896,7 +896,7 @@ fn svg_viewport_honors_preserve_aspect_ratio_meet_slice_and_none() {
     // 1. Default xMidYMid meet: width=200mm, height=100mm, viewBox="0 0 100 100"
     //    => scale=1.0, tx=50mm, ty=0mm.
     let svg_meet = r#"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 100 100">
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 100 100" stroke="black">
   <line x1="0" y1="0" x2="100" y2="100" />
   <circle cx="50" cy="50" r="20" />
 </svg>
@@ -922,7 +922,7 @@ fn svg_viewport_honors_preserve_aspect_ratio_meet_slice_and_none() {
     // 2. preserveAspectRatio="none": independent sx=2.0, sy=1.0 => (50,25) -> sheet (100,75),
     //    and <circle> stretches anisotropically into an approximated elliptical polyline.
     let svg_none = r#"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 100 100" preserveAspectRatio="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 100 100" preserveAspectRatio="none" stroke="black">
   <line x1="0" y1="25" x2="50" y2="25" />
   <circle cx="50" cy="50" r="10" />
 </svg>
@@ -948,7 +948,7 @@ fn svg_viewport_honors_preserve_aspect_ratio_meet_slice_and_none() {
 
     // 3. preserveAspectRatio="xMaxYMax slice": scale=2.0, tx=0mm, ty=-100mm.
     let svg_slice = r#"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMax slice">
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 100 100" preserveAspectRatio="xMaxYMax slice" stroke="black">
   <line x1="50" y1="100" x2="100" y2="50" />
 </svg>
 "#;
@@ -968,7 +968,7 @@ fn svg_viewport_honors_preserve_aspect_ratio_meet_slice_and_none() {
 #[test]
 fn svg_skips_uninstantiated_defs_and_reports_unmapped_use() {
     let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100" stroke="black">
   <defs>
     <circle id="hidden_proto" cx="50" cy="50" r="20" />
     <g id="nested_proto"><line x1="0" y1="0" x2="100" y2="100" /></g>

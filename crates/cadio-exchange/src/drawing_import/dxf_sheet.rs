@@ -25,8 +25,8 @@ use crate::dxf::mm_per;
 use super::dxf_helpers::{
     aci_to_rgb, collect_mtext_string, decode_dxf_text_escapes, dxf_has_non_pos_z_ocs,
     dxf_skip_polyline_children, mtext_first_line_down_offset, normalize_dxf_sheet_origin,
-    parse_dxf_insunits, parse_dxf_mtext_layout, parse_dxf_pairs, sanitize_mtext,
-    split_dxf_mtext_paragraphs,
+    parse_dxf_insunits, parse_dxf_mtext_layout, parse_dxf_pairs, parse_dxf_text_layout,
+    sanitize_mtext, split_dxf_mtext_paragraphs,
 };
 use super::{classify_linetype, validate_chord_tol};
 
@@ -337,46 +337,43 @@ pub fn import_dxf_drawing_str(
                 }
             },
             "TEXT" | "MTEXT" => {
-                let halign = field_i32(fields, 72).unwrap_or(0);
-                let use_align_pt = etype == "TEXT" && (halign == 1 || halign == 2);
-                let x = (if use_align_pt {
-                    field_opt_f64(fields, 11).or_else(|| field_opt_f64(fields, 10))
-                } else {
-                    field_opt_f64(fields, 10)
-                })
-                .unwrap_or(0.0)
-                    * to_mm;
-                let y = (if use_align_pt {
-                    field_opt_f64(fields, 21).or_else(|| field_opt_f64(fields, 20))
-                } else {
-                    field_opt_f64(fields, 20)
-                })
-                .unwrap_or(0.0)
-                    * to_mm;
-                let text_anchor = if etype == "TEXT" {
-                    match halign {
-                        1 => Some("middle".to_owned()),
-                        2 => Some("end".to_owned()),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
                 let raw_text = collect_mtext_string(fields);
                 let h = field_opt_f64(fields, 40)
                     .filter(|v| *v > 0.0)
                     .map_or(3.0, |v| v * to_mm);
                 let layout_res = if etype == "MTEXT" {
                     parse_dxf_mtext_layout(fields, &raw_text)
-                        .map(|(deg, anchor, vrow)| (deg, anchor, Some(vrow)))
+                        .map(|(deg, anchor, vrow)| (false, deg, anchor, Some(vrow), 0.0))
                 } else {
-                    Ok((field_opt_f64(fields, 50).unwrap_or(0.0), text_anchor, None))
+                    parse_dxf_text_layout(fields, h).map(|l| {
+                        (
+                            l.use_align_pt,
+                            l.rot_deg,
+                            l.text_anchor,
+                            None,
+                            l.baseline_down_off_mm,
+                        )
+                    })
                 };
                 match layout_res {
                     Err(reason) => {
                         report.record_unmapped(etype, &layer, format!("line {start_line}"), reason);
                     }
-                    Ok((rot, eff_anchor, vert_row)) => {
+                    Ok((use_align_pt, rot, eff_anchor, vert_row, text_down_off)) => {
+                        let has_second_pt = field_opt_f64(fields, 11).is_some()
+                            || field_opt_f64(fields, 21).is_some();
+                        let (raw_x, raw_y) = if use_align_pt && has_second_pt {
+                            (
+                                field_opt_f64(fields, 11).unwrap_or(0.0),
+                                field_opt_f64(fields, 21).unwrap_or(0.0),
+                            )
+                        } else {
+                            (
+                                field_opt_f64(fields, 10).unwrap_or(0.0),
+                                field_opt_f64(fields, 20).unwrap_or(0.0),
+                            )
+                        };
+                        let (x, y) = (raw_x * to_mm, raw_y * to_mm);
                         let lines: Vec<&str> = if etype == "MTEXT" {
                             split_dxf_mtext_paragraphs(&raw_text)
                         } else {
@@ -386,7 +383,7 @@ pub fn import_dxf_drawing_str(
                             .filter(|v| *v > 0.0)
                             .unwrap_or(1.0);
                         let line_step = h * (5.0 / 3.0) * spacing;
-                        let base_off = vert_row.map_or(0.0, |r| {
+                        let base_off = vert_row.map_or(text_down_off, |r| {
                             mtext_first_line_down_offset(r, lines.len(), h, line_step)
                         });
                         let (sin_r, cos_r) = rot.to_radians().sin_cos();
