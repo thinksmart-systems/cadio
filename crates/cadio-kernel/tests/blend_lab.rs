@@ -771,4 +771,18 @@ fn nurbs_continuity_measures_defective_contact_rail_with_large_g1_kink() {
         (cont.g1_max_angle_deg - 60.0).abs() < 1e-3,
         "must detect the 60 deg G1 discontinuity on the defective v=1 contact rail: {cont:?}"
     );
+
+    // Regression test: if ONE contact seam fails measurement (e.g., degenerate zero-normal surface
+    // on wall face 102) while the other contact rail (floor face 101) measures cleanly,
+    // `measure_blend_continuity` MUST return `None` (incomplete evidence) rather than silently
+    // dropping the failed seam and certifying only the good seam!
+    let mut degraded = body;
+    degraded.surfaces[2] = SurfaceDef::Plane {
+        origin: Point3::new(0.0, r, r),
+        normal: Vector3::new(0.0, 0.0, 0.0),
+    };
+    assert!(
+        measure_blend_continuity(&stock, &degraded, &journal, 7).is_none(),
+        "failed contact-seam measurement must return incomplete continuity evidence (`None`)"
+    );
 }

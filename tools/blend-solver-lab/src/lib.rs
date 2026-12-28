@@ -807,7 +807,7 @@ pub fn encode_response_json(resp: &ProposalResponse) -> String {
         }
         let _ = write!(
             &mut s,
-            "{{\"side\":\"{}\",\"wall_face_id\":{},\"floor_face_id\":{},\"rail_floor\":[[{:.12},{:.12},{:.12}],[{:.12},{:.12},{:.12}]],\"rail_wall\":[[{:.12},{:.12},{:.12}],[{:.12},{:.12},{:.12}]],\"midpoint_section\":[",
+            "{{\"side\":\"{}\",\"wall_face_id\":{},\"floor_face_id\":{},\"rail_floor\":[[{:.12},{:.12},{:.12}],[{:.12},{:.12},{:.12}]],\"rail_wall\":[[{:.12},{:.12},{:.12}],[{:.12},{:.12},{:.12}]],\"control_net\":[",
             p.side,
             p.wall_face_id,
             p.floor_face_id,
@@ -824,6 +824,27 @@ pub fn encode_response_json(resp: &ProposalResponse) -> String {
             p.rail_wall[1][1],
             p.rail_wall[1][2],
         );
+        for (u, row) in p.control_net.iter().enumerate() {
+            if u > 0 {
+                s.push(',');
+            }
+            s.push('[');
+            for (v, pt) in row.iter().enumerate() {
+                if v > 0 {
+                    s.push(',');
+                }
+                let _ = write!(&mut s, "[{:.12},{:.12},{:.12}]", pt[0], pt[1], pt[2]);
+            }
+            s.push(']');
+        }
+        s.push_str("],\"weights\":[");
+        for (u, row) in p.weights.iter().enumerate() {
+            if u > 0 {
+                s.push(',');
+            }
+            let _ = write!(&mut s, "[{:.12},{:.12},{:.12}]", row[0], row[1], row[2]);
+        }
+        s.push_str("],\"midpoint_section\":[");
         for (j, pt) in p.midpoint_section.iter().enumerate() {
             if j > 0 {
                 s.push(',');
@@ -1112,7 +1133,10 @@ mod tests {
         let req = &reqs[0]; // rib_gap=6.0, bay_x=[-5, 5], r=2.99
         let valid_resp = solve_proposal(req);
         let valid_refs: BTreeSet<u64> = [101, 102, 103].into_iter().collect();
-        let bytes = encode_response_json(&valid_resp).len();
+        let wire_json = encode_response_json(&valid_resp);
+        assert!(wire_json.contains("\"control_net\":[["));
+        assert!(wire_json.contains("\"weights\":[["));
+        let bytes = wire_json.len();
         assert!(validate_proposal_on_host(req, &valid_resp, &valid_refs, bytes).is_ok());
 
         // 1. Control net describes a smaller radius (1.5 mm) while applied_radius_mm still claims 2.99 mm.

@@ -145,26 +145,26 @@ outside the Cadio workspace, compiled identically to native Rust (`x86_64-unknow
 `wasm32-unknown-unknown`, and benchmarked via `node tools/blend-solver-lab/host_compare.mjs` across
 12 gearbox/rib/unseen cases (`50` iterations, `interface_version = 1`):
 
-- **Source SHA-256** (`tools/blend-solver-lab/src/lib.rs`): `3734250624fcc1a10217ea672eaa4f7b6cbe6eb4ec673625af71c4cf6290df59`
-- **Native Binary SHA-256**: `cd97e11c398c6bd367467cc68d42858a8bab99312ace7bb1d77033454026f04c`
-- **Wasm Module SHA-256**: `7dd4ece65b35005199f1bd5362ce8ce6033377177d166c1c76129a712a103dbb` (`2,272,103` bytes with `--export-all` and `--max-memory=4194304`)
+- **Source SHA-256** (`tools/blend-solver-lab/src/lib.rs`): `345be4e5298f6bc254b29bda9460b5d041db395ff2e29b86c0c5b8236843eb63`
+- **Native Binary SHA-256**: `5c1db03105650f05ba3a27a7c7ab0062f398fe214a921330e4d02c708d8ca346`
+- **Wasm Module SHA-256**: `2255e0ec27fafd8309fcde45f130c463718a7e94210652e47253bcd7f5dc4d86` (`2,272,957` bytes with `--export-all` and `--max-memory=4194304`)
 
 | Metric | Native Rust (`x86_64-linux`) | `wasm32-unknown-unknown` (V8 Sandbox) | Parity / Ratio |
 | --- | ---: | ---: | --- |
-| Direct in-process solve (12 cases, zero wire) | `42.390 µs` | `—` | baseline |
-| Batched wire solve (12 cases, `2,343 B` in / `15,495 B` out) | `114.805 µs` (`1` call) | `207.599 µs` (`3` host calls: `12.000 µs` marshal + `189.229 µs` solve) | **`1.808×`** wire-batch overhead |
-| Per-case wire solve (12 cases) | `112.456 µs` | `200.149 µs` (`36` host calls: `27.100 µs` marshal + `167.169 µs` solve) | **`12×`** host-call reduction via batching |
-| Output canonical SHA-256 (3× replay) | `21b0639cbfa1...1bbfe5` (`true`) | `21b0639cbfa1...1bbfe5` (`true`) | **Byte-identical** |
+| Direct in-process solve (12 cases, zero wire) | `48.995 µs` | `—` | baseline |
+| Batched wire solve (12 cases, `2,343 B` in / `23,823 B` out incl. NURBS `control_net` & `weights`) | `175.659 µs` (`1` call) | `293.145 µs` (`3` host calls: `15.149 µs` marshal + `275.705 µs` solve) | **`1.669×`** wire-batch overhead |
+| Per-case wire solve (12 cases) | `176.777 µs` | `277.025 µs` (`36` host calls: `17.810 µs` marshal + `258.244 µs` solve) | **`12×`** host-call reduction via batching |
+| Output canonical SHA-256 (3× replay) | `9c7329c7b36f...e2746` (`true`) | `9c7329c7b36f...e2746` (`true`) | **Byte-identical** |
 | IEEE-754 `f64` bit-exact SHA-256 per case | `12 / 12` match | `12 / 12` match | **`0.0 mm` max deviation** |
 | Ambient host imports (`WebAssembly.Module.imports`) | `—` | **`0`** | Denied ambient I/O verified |
-| Linear memory peak / hard cap | `—` | `1.19 MiB` / `4.00 MiB` (`1,245,184 B` / `4,194,304 B`) | `16 MiB` alloc probe trapped (`RuntimeError`) |
+| Linear memory peak / hard cap | `—` | `1.25 MiB` / `4.00 MiB` (`1,310,720 B` / `4,194,304 B`) | `16 MiB` alloc probe trapped (`RuntimeError`) |
 | Trap isolation (`panic` / `unreachable`) | `—` | Caught (`RuntimeError`); next instance solves identically | Host survived cleanly |
-| Execution deadline enforcement (`50 ms` worker cap) | `—` | Spin probe terminated at `50.20 ms` | Runaway guest bounded |
-| Host-owned proposal validation gate | `12 / 12` valid admitted; **`8 / 8`** adversarial rejected | Same host gate applied to guest output | Independently verifies rail geometry, bay bounds, NURBS control net/weights, radius, version, refs, `NaN`, oversize, crossed contacts |
+| Execution deadline enforcement (`50 ms` worker cap) | `—` | Spin probe terminated at `50.17 ms` | Runaway guest bounded |
+| Host-owned proposal validation gate | `12 / 12` valid admitted; **`8 / 8`** adversarial rejected | **`12 / 12`** decoded Wasm wire proposals validated; tampered wire surface rejected | Independently verifies wire `control_net`, `weights`, rational Bézier radius, rails, bay bounds, refs, `NaN`, oversize, crossed contacts |
 
 ### Plugin-Host Decision Recommendation
 
 **Decision: Do NOT introduce a Wasm plugin runtime or public plugin ABI into `cadio-app` or `cadio-kernel` in this cycle.**
 
-1. **General geometric rules belong natively in `cadio-kernel`**: Trim-region overlap clustering (`cluster_overlapping_trim_regions`) transferred directly to unseen families (`100%` unseen design-blend met in `1` attempt vs `5` for search, `75%` unseen strict met) with zero marshalling overhead (`42.4 µs` direct vs `207.6 µs` Wasm batch — `4.9×` faster than Wasm marshalling + solve) and full access to exact B-Rep topology.
+1. **General geometric rules belong natively in `cadio-kernel`**: Trim-region overlap clustering (`cluster_overlapping_trim_regions`) transferred directly to unseen families (`100%` unseen design-blend met in `1` attempt vs `5` for search, `75%` unseen strict met) with zero marshalling overhead (`49.0 µs` direct vs `293.1 µs` Wasm batch — `6.0×` faster than full NURBS wire marshalling + Wasm solve) and full access to exact B-Rep topology.
 2. **Sandbox feasibility is proven if third-party solvers are needed later**: The experiment confirms that `#![forbid(unsafe_code)]` Rust compiles cleanly to `wasm32-unknown-unknown` with `0` ambient imports, `0.0 mm` IEEE-754 deviation, byte-identical replay, deterministic trap/OOM/timeout isolation, and `12×` fewer host calls under batched linear-memory marshalling. If Cadio later needs untrusted external design solvers, propose a dedicated sandboxed plugin-host ADR requiring: (a) explicit user opt-in (never auto-run on document open), (b) batched versioned linear-memory ABI with zero ambient I/O, (c) hard memory + fuel/deadline budgets, and (d) Cadio-owned entity identity, trimming, sewing, validation, and rule checking.

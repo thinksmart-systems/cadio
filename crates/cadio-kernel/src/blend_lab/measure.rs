@@ -317,21 +317,24 @@ pub fn measure_blend_continuity(
                 }
                 visited_pairs.insert(pair);
 
-                if let Ok(report) =
+                let Ok(report) =
                     measure_body_face_continuity(blended, blend_face, blended, adj_face, stations)
-                {
-                    seam_count += 1;
-                    sample_count += report.sample_count;
-                    max_g0 = max_g0.max(report.max_position_gap);
-                    max_g1 = max_g1.max(report.max_g1_angle_deg);
-                    if report.max_g2_rel_curvature_err.is_finite() {
-                        max_g2 = Some(max_g2.map_or(report.max_g2_rel_curvature_err, |m| {
-                            m.max(report.max_g2_rel_curvature_err)
-                        }));
-                    }
-                    if report.achieved_order < worst_achieved {
-                        worst_achieved = report.achieved_order;
-                    }
+                else {
+                    // Fail closed: any identified contact seam that cannot be measured leaves
+                    // continuity evidence incomplete rather than certifying only the remaining seams.
+                    return None;
+                };
+                seam_count += 1;
+                sample_count += report.sample_count;
+                max_g0 = max_g0.max(report.max_position_gap);
+                max_g1 = max_g1.max(report.max_g1_angle_deg);
+                if report.max_g2_rel_curvature_err.is_finite() {
+                    max_g2 = Some(max_g2.map_or(report.max_g2_rel_curvature_err, |m| {
+                        m.max(report.max_g2_rel_curvature_err)
+                    }));
+                }
+                if report.achieved_order < worst_achieved {
+                    worst_achieved = report.achieved_order;
                 }
             }
         }

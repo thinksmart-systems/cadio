@@ -215,6 +215,213 @@ async function testExecutionTimeout(wasmPath, deadlineMs) {
   });
 }
 
+function parseRequestLine(line) {
+  const p = line.trim().split("|");
+  return {
+    interface_version: Number(p[0]),
+    case_id: p[1],
+    units: p[2],
+    rib_gap_mm: Number(p[3]),
+    rib_height_mm: Number(p[4]),
+    bay_x0_mm: Number(p[5]),
+    bay_x1_mm: Number(p[6]),
+    floor_z_mm: Number(p[7]),
+    requested_radius_mm: Number(p[8]),
+    allowed_min_mm: Number(p[9]),
+    allowed_max_mm: Number(p[10]),
+    permit_face_consumption: p[11] === "1",
+    strict_contract: p[12] === "1",
+    linear_tol_mm: Number(p[13]),
+    floor_face_id: Number(p[14]),
+    left_wall_id: Number(p[15]),
+    right_wall_id: Number(p[16]),
+    max_output_bytes: Number(p[17]),
+    max_iterations: Number(p[18]),
+  };
+}
+
+/**
+ * Independent host-side validation of a decoded JSON proposal returned across the Wasm wire,
+ * verifying control_net, weights, evaluated rational Bezier arc radius, rails, bay bounds,
+ * midpoint samples, entity references, and contract rules without trusting guest scalar claims.
+ */
+function validateDecodedWireProposalOnHost(req, resp, rawBytes, validRefs) {
+  if (resp.interface_version !== 1) return "version_mismatch";
+  if (rawBytes > req.max_output_bytes) return "oversized_payload";
+  if (!Number.isFinite(resp.applied_radius_mm) || !Number.isFinite(resp.signed_land_mm)) {
+    return "non_finite";
+  }
+  if (resp.status !== "proposed") return null;
+
+  const tol = req.linear_tol_mm;
+  const halfGap = req.rib_gap_mm * 0.5;
+  if (resp.applied_radius_mm <= 0) return "non_positive_radius";
+  if (req.strict_contract) {
+    if (Math.abs(resp.applied_radius_mm - req.requested_radius_mm) > tol) {
+      return "strict_radius_drift";
+    }
+  } else {
+    if (
+      resp.applied_radius_mm < req.allowed_min_mm - tol ||
+      resp.applied_radius_mm > req.allowed_max_mm + tol
+    ) {
+      return "design_radius_out_of_interval";
+    }
+    if (resp.flat_consumed && !req.permit_face_consumption) {
+      return "forbidden_face_consumption";
+    }
+  }
+  if (resp.signed_land_mm < -tol) return "negative_signed_land";
+  if (!Array.isArray(resp.patches) || resp.patches.length !== 2) return "patch_count";
+
+  const expectedSides = [
+    ["left", -1, req.left_wall_id],
+    ["right", 1, req.right_wall_id],
+  ];
+  const measuredFloorY = [0, 0];
+
+  for (let idx = 0; idx < 2; idx++) {
+    const patch = resp.patches[idx];
+    const [sideName, sign, wallId] = expectedSides[idx];
+    if (!validRefs.has(patch.floor_face_id) || !validRefs.has(patch.wall_face_id)) {
+      return "stale_entity_ref";
+    }
+    if (
+      patch.side !== sideName ||
+      patch.floor_face_id !== req.floor_face_id ||
+      patch.wall_face_id !== wallId
+    ) {
+      return "face_binding_mismatch";
+    }
+    if (
+      !Array.isArray(patch.control_net) ||
+      patch.control_net.length !== 2 ||
+      !Array.isArray(patch.weights) ||
+      patch.weights.length !== 2 ||
+      !Array.isArray(patch.midpoint_section) ||
+      patch.midpoint_section.length !== 5
+    ) {
+      return "missing_wire_surface_data";
+    }
+
+    const yWall = sign * halfGap;
+    const yFloor0 = patch.rail_floor[0][1];
+    const yFloor1 = patch.rail_floor[1][1];
+    const zWall0 = patch.rail_wall[0][2];
+    const zWall1 = patch.rail_wall[1][2];
+
+    if (
+      Math.abs(patch.rail_floor[0][0] - req.bay_x0_mm) > tol ||
+      Math.abs(patch.rail_floor[1][0] - req.bay_x1_mm) > tol ||
+      Math.abs(patch.rail_floor[0][2] - req.floor_z_mm) > tol ||
+      Math.abs(patch.rail_floor[1][2] - req.floor_z_mm) > tol ||
+      Math.abs(yFloor0 - yFloor1) > tol
+    ) {
+      return "floor_rail_drift";
+    }
+    if (
+      Math.abs(patch.rail_wall[0][0] - req.bay_x0_mm) > tol ||
+      Math.abs(patch.rail_wall[1][0] - req.bay_x1_mm) > tol ||
+      Math.abs(patch.rail_wall[0][1] - yWall) > tol ||
+      Math.abs(patch.rail_wall[1][1] - yWall) > tol ||
+      Math.abs(zWall0 - zWall1) > tol
+    ) {
+      return "wall_rail_drift";
+    }
+    if (
+      Math.abs(yFloor0) > halfGap + tol ||
+      zWall0 <= req.floor_z_mm + tol ||
+      zWall0 > req.floor_z_mm + req.rib_height_mm + tol
+    ) {
+      return "rail_outside_bay_envelope";
+    }
+
+    const rFloor = sign * (yWall - yFloor0);
+    const rWall = zWall0 - req.floor_z_mm;
+    if (
+      rFloor <= 0 ||
+      rWall <= 0 ||
+      Math.abs(rFloor - rWall) > tol ||
+      Math.abs(rFloor - resp.applied_radius_mm) > tol
+    ) {
+      return "rail_radius_mismatch";
+    }
+    measuredFloorY[idx] = yFloor0;
+
+    const xEnds = [req.bay_x0_mm, req.bay_x1_mm];
+    for (let u = 0; u < 2; u++) {
+      const row = patch.control_net[u];
+      const wRow = patch.weights[u];
+      if (!Array.isArray(row) || row.length !== 3 || !Array.isArray(wRow) || wRow.length !== 3) {
+        return "malformed_control_net";
+      }
+      for (const w of wRow) {
+        if (!Number.isFinite(w) || w <= 0) return "invalid_weight";
+      }
+      const expectedNet = [
+        [xEnds[u], yFloor0, req.floor_z_mm],
+        [xEnds[u], yWall, req.floor_z_mm],
+        [xEnds[u], yWall, zWall0],
+      ];
+      for (let v = 0; v < 3; v++) {
+        for (let a = 0; a < 3; a++) {
+          if (!Number.isFinite(row[v][a])) return "non_finite_control_point";
+        }
+        const err = Math.hypot(
+          row[v][0] - expectedNet[v][0],
+          row[v][1] - expectedNet[v][1],
+          row[v][2] - expectedNet[v][2],
+        );
+        if (err > tol) return "control_net_mismatch";
+      }
+      const [w0, w1, w2] = wRow;
+      for (let k = 0; k <= 4; k++) {
+        const t = k / 4;
+        const om = 1 - t;
+        const b0 = om * om * w0;
+        const b1 = 2 * om * t * w1;
+        const b2 = t * t * w2;
+        const denom = b0 + b1 + b2;
+        const py = (b0 * row[0][1] + b1 * row[1][1] + b2 * row[2][1]) / denom;
+        const pz = (b0 * row[0][2] + b1 * row[1][2] + b2 * row[2][2]) / denom;
+        const dist = Math.hypot(py - yFloor0, pz - zWall0);
+        if (Math.abs(dist - rFloor) > tol) return "evaluated_surface_radius_mismatch";
+      }
+    }
+
+    const xm = 0.5 * (req.bay_x0_mm + req.bay_x1_mm);
+    const wMid = [0, 1, 2].map((v) => 0.5 * (patch.weights[0][v] + patch.weights[1][v]));
+    const cMid = [
+      [xm, yFloor0, req.floor_z_mm],
+      [xm, yWall, req.floor_z_mm],
+      [xm, yWall, zWall0],
+    ];
+    for (let k = 0; k < 5; k++) {
+      const t = k / 4;
+      const om = 1 - t;
+      const b0 = om * om * wMid[0];
+      const b1 = 2 * om * t * wMid[1];
+      const b2 = t * t * wMid[2];
+      const denom = b0 + b1 + b2;
+      const exp = [0, 1, 2].map(
+        (a) => (b0 * cMid[0][a] + b1 * cMid[1][a] + b2 * cMid[2][a]) / denom,
+      );
+      const s = patch.midpoint_section[k];
+      if (Math.hypot(s[0] - exp[0], s[1] - exp[1], s[2] - exp[2]) > tol) {
+        return "midpoint_section_mismatch";
+      }
+    }
+  }
+
+  const measuredLand = measuredFloorY[1] - measuredFloorY[0];
+  if (measuredLand < -tol) return "reversed_rails";
+  if (Math.abs(measuredLand - resp.signed_land_mm) > 2 * tol) return "signed_land_mismatch";
+  if (!req.strict_contract && !req.permit_face_consumption && measuredLand <= tol * 16) {
+    return "hidden_face_consumption";
+  }
+  return null;
+}
+
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)];
@@ -314,10 +521,31 @@ async function main() {
     .trim()
     .split("\n")
     .map((l) => JSON.parse(l));
-  const wasmRows = wasmBatchOut
-    .trim()
-    .split("\n")
-    .map((l) => JSON.parse(l));
+  const wasmLineStrs = wasmBatchOut.trim().split("\n");
+  const wasmRows = wasmLineStrs.map((l) => JSON.parse(l));
+  const parsedReqs = wireLines.map(parseRequestLine);
+  const validRefs = new Set([101, 102, 103]);
+  let wasmWireValidated = 0;
+  for (let i = 0; i < wasmRows.length; i++) {
+    const err = validateDecodedWireProposalOnHost(
+      parsedReqs[i],
+      wasmRows[i],
+      Buffer.byteLength(wasmLineStrs[i], "utf8"),
+      validRefs,
+    );
+    if (err === null) wasmWireValidated += 1;
+  }
+  // Verify the host gate rejects a tampered decoded Wasm wire patch (lying weights / control_net).
+  const tampered = structuredClone(wasmRows[0]);
+  tampered.patches[0].weights[0][1] = 2.0;
+  const tamperedWireRejected =
+    validateDecodedWireProposalOnHost(
+      parsedReqs[0],
+      tampered,
+      Buffer.byteLength(wasmLineStrs[0], "utf8"),
+      validRefs,
+    ) !== null;
+
   const maxNumDev = maxNumericalDeviation(nativeRows, wasmRows);
   const ieeeDigestsEqual = nativeRows.every(
     (nr, i) => nr.ieee_bits_sha256 === wasmRows[i].ieee_bits_sha256,
@@ -400,6 +628,8 @@ async function main() {
       peak_linear_memory_bytes: peakMemoryBytes,
       max_linear_memory_cap_bytes: MAX_MEMORY_BYTES,
       replay_3x_identical: wasmReplayIdentical,
+      host_validated_wire_proposals: `${wasmWireValidated}/${wasmRows.length}`,
+      host_rejected_tampered_wire_surface: tamperedWireRejected,
     },
     parity: {
       byte_identical_native_vs_wasm_batch: nativeOutSha === wasmBatchSha,
@@ -434,6 +664,8 @@ async function main() {
     report.parity.max_abs_numerical_deviation_mm === 0.0 &&
     report.native_rust.replay_3x_identical &&
     report.wasm32.replay_3x_identical &&
+    wasmWireValidated === wasmRows.length &&
+    tamperedWireRejected &&
     report.native_rust.host_validator_all_valid_accepted &&
     nativeBench.adversarial_rejected === nativeBench.adversarial_total &&
     report.isolation.denied_ambient_io &&
