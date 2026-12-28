@@ -172,8 +172,8 @@ pub(super) fn sanitize_mtext(raw: &str) -> String {
     decode_dxf_text_escapes(raw, true)
 }
 
-/// Split DXF `MTEXT` content on unescaped `\P` paragraph breaks while leaving escaped `\\P`
-/// sequences intact for [`decode_dxf_text_escapes`].
+/// Split DXF `MTEXT` content on unescaped `\P` paragraph breaks while leaving escaped `\\`,
+/// `\{`, `\}`, and `\~` sequences intact for [`decode_dxf_text_escapes`].
 pub(super) fn split_dxf_mtext_paragraphs(raw: &str) -> Vec<&str> {
     let bytes = raw.as_bytes();
     let mut parts = Vec::new();
@@ -181,15 +181,18 @@ pub(super) fn split_dxf_mtext_paragraphs(raw: &str) -> Vec<&str> {
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'\\' {
-                i += 2;
-                continue;
-            }
-            if bytes[i + 1] == b'P' {
-                parts.push(&raw[start..i]);
-                i += 2;
-                start = i;
-                continue;
+            match bytes[i + 1] {
+                b'\\' | b'{' | b'}' | b'~' => {
+                    i += 2;
+                    continue;
+                }
+                b'P' => {
+                    parts.push(&raw[start..i]);
+                    i += 2;
+                    start = i;
+                    continue;
+                }
+                _ => {}
             }
         }
         i += 1;
@@ -198,23 +201,84 @@ pub(super) fn split_dxf_mtext_paragraphs(raw: &str) -> Vec<&str> {
     parts
 }
 
-/// Decode DXF text escape sequences (`\\`, `\U+XXXX` Unicode escapes, `%%c`/`%%d`/`%%p`/`%%%`,
-/// and optionally `\P` -> space) in a single non-recursive pass.
+/// Detect unsupported DXF `MTEXT` inline formatting controls (stacked fractions `\S...;`, height
+/// overrides `\H...;`, font/color/alignment/overline/underline/oblique/tracking/width/paragraph
+/// controls, or unescaped `{`/`}` formatting groups) so they are reported unmapped rather than
+/// leaking raw control syntax as preserved text.
+pub(super) fn detect_unsupported_mtext_formatting(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' | b'}' => {
+                return Some(
+                    "DXF MTEXT inline formatting group `{...}` is unsupported in plain 2D text import"
+                        .to_owned(),
+                );
+            }
+            b'\\' if i + 1 < bytes.len() => {
+                let next = bytes[i + 1];
+                if matches!(next, b'\\' | b'{' | b'}' | b'~' | b'P') {
+                    i += 2;
+                    continue;
+                }
+                if (next == b'U' || next == b'u')
+                    && i + 7 <= bytes.len()
+                    && bytes[i + 2] == b'+'
+                    && bytes[i + 3..i + 7].iter().all(u8::is_ascii_hexdigit)
+                {
+                    i += 7;
+                    continue;
+                }
+                if next.is_ascii_alphabetic() {
+                    return Some(format!(
+                        "DXF MTEXT inline formatting control `\\{}` is unsupported in plain 2D text import",
+                        next as char
+                    ));
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Decode DXF text escape sequences (`\\`, `\{`, `\}`, `\~`, `\U+XXXX` Unicode escapes,
+/// `%%c`/`%%d`/`%%p`/`%%%`, and optionally `\P` -> space) in a single non-recursive pass.
 pub(super) fn decode_dxf_text_escapes(raw: &str, replace_para_with_space: bool) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'\\' {
-                out.push('\\');
-                i += 2;
-                continue;
-            }
-            if replace_para_with_space && bytes[i + 1] == b'P' {
-                out.push(' ');
-                i += 2;
-                continue;
+            match bytes[i + 1] {
+                b'\\' => {
+                    out.push('\\');
+                    i += 2;
+                    continue;
+                }
+                b'{' => {
+                    out.push('{');
+                    i += 2;
+                    continue;
+                }
+                b'}' => {
+                    out.push('}');
+                    i += 2;
+                    continue;
+                }
+                b'~' => {
+                    out.push(' ');
+                    i += 2;
+                    continue;
+                }
+                b'P' if replace_para_with_space => {
+                    out.push(' ');
+                    i += 2;
+                    continue;
+                }
+                _ => {}
             }
             if (bytes[i + 1] == b'U' || bytes[i + 1] == b'u')
                 && i + 7 <= bytes.len()
@@ -269,7 +333,11 @@ pub(super) fn decode_dxf_text_escapes(raw: &str, replace_para_with_space: bool) 
 /// `50`, `11/21/31`, and `71`.
 pub(super) fn parse_dxf_mtext_layout(
     fields: &[(i32, String, usize)],
+    raw_text: &str,
 ) -> Result<(f64, Option<String>, u8), String> {
+    if let Some(reason) = detect_unsupported_mtext_formatting(raw_text) {
+        return Err(reason);
+    }
     let rot_deg = parse_dxf_mtext_rotation_deg(fields)?;
     let attach = fields
         .iter()
@@ -1318,5 +1386,77 @@ mod tests {
         assert_eq!(dxf_texts.len(), 2);
         assert!((dxf_texts[0].height_mm - 0.2).abs() < 1e-9);
         assert!((dxf_texts[1].height_mm - 0.15).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dxf_mtext_inline_formatting_and_svg_percentage_or_keyword_font_size() {
+        use super::import_dxf_drawing_str;
+
+        // 1. DXF MTEXT with inline formatting controls reports unmapped while plain escapes decode.
+        let dxf = "\
+0\nSECTION\n2\nENTITIES\n\
+0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n20.0\n40\n3.0\n1\nOK\\~\\{BRACE\\}\n\
+0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n30.0\n40\n3.0\n1\n10\\S+0.1^-0.0;\n\
+0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n40.0\n40\n3.0\n1\n{\\H2x;BIG}\n\
+0\nENDSEC\n0\nEOF\n";
+        let (dxf_sheet, dxf_report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
+            .expect("DXF with plain and formatted MTEXT");
+        let dxf_texts = &dxf_sheet.imported.as_ref().expect("imported DXF").texts;
+        assert_eq!(dxf_texts.len(), 1);
+        assert_eq!(dxf_texts[0].text, "OK {BRACE}");
+        assert_eq!(dxf_report.preserved_counts.get("MTEXT"), Some(&1));
+        assert_eq!(dxf_report.unmapped_entities.len(), 2);
+        assert!(
+            dxf_report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.entity_type == "MTEXT")
+        );
+        assert!(dxf_report.unmapped_entities[0].reason.contains("\\S"));
+        assert!(dxf_report.unmapped_entities[1].reason.contains("{...}"));
+
+        // 2. SVG percentage font-size resolves against parent font-size; unsupported keywords report unmapped.
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="PCT" font-size="10">
+    <text x="10" y="20" font-size="50%">HALF</text>
+    <text x="10" y="35"><tspan font-size="25%">QUARTER</tspan></text>
+    <text x="10" y="50" font-size="large">BAD_KEYWORD</text>
+  </g>
+  <g id="BAD_GROUP" font-size="xx-large">
+    <line x1="0" y1="0" x2="10" y2="0"/>
+    <text x="10" y="65">INHERITED_BAD</text>
+    <text x="10" y="80" font-size="4">EXPLICIT_OK</text>
+  </g>
+</svg>"##;
+        let (svg_sheet, svg_report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with percentage and unsupported keyword font-size");
+        let svg_imp = svg_sheet.imported.as_ref().expect("imported SVG");
+        assert_eq!(svg_imp.entities.len(), 1);
+        let labels: Vec<(&str, f64)> = svg_imp
+            .texts
+            .iter()
+            .map(|t| (t.text.as_str(), t.height_mm))
+            .collect();
+        assert_eq!(labels.len(), 3);
+        assert_eq!(labels[0].0, "HALF");
+        assert!((labels[0].1 - 5.0).abs() < 1e-9);
+        assert_eq!(labels[1].0, "QUARTER");
+        assert!((labels[1].1 - 2.5).abs() < 1e-9);
+        assert_eq!(labels[2].0, "EXPLICIT_OK");
+        assert!((labels[2].1 - 4.0).abs() < 1e-9);
+
+        assert_eq!(
+            svg_report.unmapped_entities.len(),
+            2,
+            "expected unmapped reports for `large` and inherited `xx-large`: {:?}",
+            svg_report.unmapped_entities
+        );
+        assert!(
+            svg_report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.entity_type == "<text>" && u.reason.contains("font-size"))
+        );
     }
 }

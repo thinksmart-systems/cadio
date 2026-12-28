@@ -55,7 +55,7 @@ struct GroupContext {
     in_title_block: bool,
     in_metadata: bool,
     transform: Affine2D,
-    font_size_user: Option<f64>,
+    font_size_user: Result<Option<f64>, String>,
     text_anchor: Option<String>,
 }
 
@@ -205,7 +205,7 @@ pub fn import_svg_drawing_str(
         in_title_block: false,
         in_metadata: false,
         transform: Affine2D::identity(),
-        font_size_user: None,
+        font_size_user: Ok(None),
         text_anchor: None,
     }];
     let mut skip_unmapped_depth = 0usize;
@@ -270,7 +270,7 @@ pub fn import_svg_drawing_str(
                     in_title_block: false,
                     in_metadata: false,
                     transform: Affine2D::identity(),
-                    font_size_user: None,
+                    font_size_user: Ok(None),
                     text_anchor: None,
                 });
                 let (elem_display_none, elem_vis) = resolve_svg_visibility(&cur_ctx, &attrs);
@@ -356,7 +356,7 @@ pub fn import_svg_drawing_str(
                             root.display_none = elem_display_none;
                             root.visible = elem_vis;
                             root.transform = elem_xform;
-                            root.font_size_user = resolve_svg_font_size(&attrs, None, line);
+                            root.font_size_user = resolve_svg_font_size(&attrs, &Ok(None), line);
                             root.text_anchor = resolve_svg_text_anchor(&attrs, None);
                             if let Some(dash) = attrs
                                 .get("stroke-dasharray")
@@ -427,7 +427,7 @@ pub fn import_svg_drawing_str(
 
                         if !self_closing {
                             let font_size_user =
-                                resolve_svg_font_size(&attrs, cur_ctx.font_size_user, line);
+                                resolve_svg_font_size(&attrs, &cur_ctx.font_size_user, line);
                             let text_anchor =
                                 resolve_svg_text_anchor(&attrs, cur_ctx.text_anchor.as_deref());
                             group_stack.push(GroupContext {
@@ -791,7 +791,7 @@ pub fn import_svg_drawing_str(
                             viewport,
                             elem_xform,
                             &attrs,
-                            cur_ctx.font_size_user,
+                            &cur_ctx.font_size_user,
                             cur_ctx.text_anchor.as_deref(),
                             line,
                         ) {
@@ -865,14 +865,36 @@ pub fn import_svg_drawing_str(
                             || attrs.contains_key("dy")
                             || attrs.contains_key("rotate")
                             || attrs.contains_key("transform");
-                        if !has_pos_attr {
-                            let Some(parent_run) = state.runs.last().cloned() else {
+                        let Some(parent_run) = state.runs.last().cloned() else {
+                            continue;
+                        };
+                        let span_effective_visible = !span_disp_none && span_vis;
+                        let font_user = match resolve_svg_font_size(
+                            &attrs,
+                            &Ok(Some(parent_run.font_user)),
+                            line,
+                        ) {
+                            Ok(v) => v.unwrap_or(parent_run.font_user),
+                            Err(reason) => {
+                                if span_effective_visible {
+                                    if let Some(cur) = state.runs.last_mut() {
+                                        cur.after_positioned_tspan = true;
+                                    }
+                                    report.record_unmapped(
+                                        "<tspan>",
+                                        cur_ctx.layer.clone(),
+                                        format!("line:{line}"),
+                                        reason,
+                                    );
+                                }
+                                if !self_closing {
+                                    skip_unmapped_depth = 1;
+                                    tag_stack.push(local.to_owned());
+                                }
                                 continue;
-                            };
-                            let span_effective_visible = !span_disp_none && span_vis;
-                            let font_user =
-                                resolve_svg_font_size(&attrs, Some(parent_run.font_user), line)
-                                    .unwrap_or(parent_run.font_user);
+                            }
+                        };
+                        if !has_pos_attr {
                             let text_anchor =
                                 resolve_svg_text_anchor(&attrs, parent_run.text_anchor.as_deref());
                             let font_changed = (font_user - parent_run.font_user).abs() > 1e-9;
@@ -930,13 +952,6 @@ pub fn import_svg_drawing_str(
                                 state.visibility_stack.push((span_disp_none, span_vis));
                             }
                         } else {
-                            let parent_run = state.runs.last().cloned();
-                            let Some(parent_run) = parent_run else {
-                                continue;
-                            };
-                            let font_user =
-                                resolve_svg_font_size(&attrs, Some(parent_run.font_user), line)
-                                    .unwrap_or(parent_run.font_user);
                             let parsed_x =
                                 parse_single_tspan_coord(attrs.get("x"), font_user, line);
                             let parsed_y =

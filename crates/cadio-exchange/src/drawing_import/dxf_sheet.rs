@@ -361,11 +361,12 @@ pub fn import_dxf_drawing_str(
                 } else {
                     None
                 };
+                let raw_text = collect_mtext_string(fields);
                 let h = field_opt_f64(fields, 40)
                     .filter(|v| *v > 0.0)
                     .map_or(3.0, |v| v * to_mm);
                 let layout_res = if etype == "MTEXT" {
-                    parse_dxf_mtext_layout(fields)
+                    parse_dxf_mtext_layout(fields, &raw_text)
                         .map(|(deg, anchor, vrow)| (deg, anchor, Some(vrow)))
                 } else {
                     Ok((field_opt_f64(fields, 50).unwrap_or(0.0), text_anchor, None))
@@ -375,7 +376,6 @@ pub fn import_dxf_drawing_str(
                         report.record_unmapped(etype, &layer, format!("line {start_line}"), reason);
                     }
                     Ok((rot, eff_anchor, vert_row)) => {
-                        let raw_text = collect_mtext_string(fields);
                         let lines: Vec<&str> = if etype == "MTEXT" {
                             split_dxf_mtext_paragraphs(&raw_text)
                         } else {

@@ -622,7 +622,7 @@ pub(super) fn resolve_svg_text_placement(
     viewport: SvgViewport,
     elem_xform: Affine2D,
     attrs: &std::collections::BTreeMap<String, String>,
-    parent_font_user: Option<f64>,
+    parent_font_user: &Result<Option<f64>, String>,
     parent_anchor: Option<&str>,
     line: usize,
 ) -> Result<ResolvedSvgTextPlacement, String> {
@@ -634,7 +634,7 @@ pub(super) fn resolve_svg_text_placement(
         3.0
     };
     let font_user =
-        resolve_svg_font_size(attrs, parent_font_user, line).unwrap_or(default_font_user);
+        resolve_svg_font_size(attrs, parent_font_user, line)?.unwrap_or(default_font_user);
     let [opt_x, opt_y, opt_dx, opt_dy] = resolve_svg_text_offsets(attrs, font_user, line)?;
     let ux = opt_x.unwrap_or(0.0) + opt_dx.unwrap_or(0.0);
     let uy = opt_y.unwrap_or(0.0) + opt_dy.unwrap_or(0.0);
@@ -1210,34 +1210,58 @@ fn decode_xml_char_ref(entity: &str) -> Option<char> {
 }
 
 /// Resolve an element's inherited or explicit `font-size` in local user units, honoring inline
-/// CSS `style` precedence over the presentation attribute and relative `em` inheritance.
+/// CSS `style` precedence over the presentation attribute, relative `em` and `%` inheritance,
+/// and returning an explicit diagnostic error for unsupported values/keywords instead of silently
+/// falling back to the inherited size.
 pub(super) fn resolve_svg_font_size(
     attrs: &std::collections::BTreeMap<String, String>,
-    parent_font_user: Option<f64>,
+    parent_font_user: &Result<Option<f64>, String>,
     line: usize,
-) -> Option<f64> {
+) -> Result<Option<f64>, String> {
     let raw = attrs
         .get("style")
         .and_then(|s| inline_css_prop(s, "font-size"))
         .or_else(|| attrs.get("font-size").map(String::as_str))
         .map(str::trim);
     let Some(val) = raw else {
-        return parent_font_user;
+        return parent_font_user.clone();
     };
     if val.is_empty() || val.eq_ignore_ascii_case("inherit") {
-        return parent_font_user;
+        return parent_font_user.clone();
     }
-    if let Some(num) = val.strip_suffix("em")
-        && let Ok(mult) = num.trim().parse::<f64>()
-        && mult.is_finite()
-        && mult > 0.0
+    if let Some(num) = val.strip_suffix('%') {
+        if let Ok(pct) = num.trim().parse::<f64>()
+            && pct.is_finite()
+            && pct > 0.0
+        {
+            let base = parent_font_user.clone()?.unwrap_or(16.0);
+            return Ok(Some((pct / 100.0) * base));
+        }
+        return Err(format!(
+            "unsupported SVG `font-size` percentage `{val}` cannot be resolved to a physical text height"
+        ));
+    }
+    if let Some(num) = val.strip_suffix("em") {
+        if let Ok(mult) = num.trim().parse::<f64>()
+            && mult.is_finite()
+            && mult > 0.0
+        {
+            let base = parent_font_user.clone()?.unwrap_or(16.0);
+            return Ok(Some(mult * base));
+        }
+        return Err(format!(
+            "unsupported SVG `font-size` em value `{val}` cannot be resolved to a physical text height"
+        ));
+    }
+    if let Ok(v) = parse_coord(Some(&val.to_owned()), 1.0, 0.0, line)
+        && v.is_finite()
+        && v > 0.0
     {
-        return Some(mult * parent_font_user.unwrap_or(16.0));
+        return Ok(Some(v));
     }
-    parse_coord(Some(&val.to_owned()), 1.0, 0.0, line)
-        .ok()
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .or(parent_font_user)
+    Err(format!(
+        "unsupported SVG `font-size` value `{val}` cannot be resolved to a physical text height"
+    ))
 }
 
 /// Resolve an element's inherited or explicit `text-anchor` (`"middle"`, `"end"`, or default
