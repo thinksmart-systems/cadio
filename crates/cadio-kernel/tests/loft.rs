@@ -1226,8 +1226,8 @@ fn check_round_sweep(turns: usize) {
         SweepOptions::default(),
         tolerance,
     )
-    .unwrap();
-    validate(&body).unwrap();
+    .expect("sweep the helical spine");
+    validate(&body).expect("validate the swept body");
     // The volume of a tube with centred cross section is area times
     // arclength. Integrate the actual cubic path independently by chords.
     let mut previous = spine.point_at(0.);
@@ -1243,7 +1243,7 @@ fn check_round_sweep(turns: usize) {
         relative(measured, expected) < 1e-4,
         "expected {expected}, got {measured}"
     );
-    let mesh = tessellate(&body, tolerance).unwrap();
+    let mesh = tessellate(&body, tolerance).expect("tessellate the coil");
     assert!(is_closed(&mesh));
     assert!(relative(cadio_kernel::tessellate::mesh_volume(&mesh), expected) < 0.005);
 }
