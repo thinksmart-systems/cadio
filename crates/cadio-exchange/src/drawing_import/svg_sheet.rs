@@ -21,8 +21,8 @@ use cadio_model::{
 };
 
 use super::svg_style::{
-    SvgDashState, SvgPaintState, SvgTextLayoutState, SvgVisState, emit_svg_path_subpaths,
-    resolve_svg_linetype, svg_unmapped_text_attr,
+    SvgDashState, SvgMarkerState, SvgPaintState, SvgTextLayoutState, SvgVisState,
+    emit_svg_path_subpaths, record_svg_approx, resolve_svg_linetype, svg_unmapped_text_attr,
 };
 use super::svg_transform::{
     Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, ensure_svg_layer, extract_numeric_mm,
@@ -62,6 +62,25 @@ struct GroupContext {
     text_anchor: Option<String>,
     paint: SvgPaintState,
     text_layout: SvgTextLayoutState,
+    markers: SvgMarkerState,
+}
+
+impl GroupContext {
+    fn root() -> Self {
+        Self {
+            layer: "0".to_owned(),
+            dash: SvgDashState::Unset,
+            vis: SvgVisState::default(),
+            in_title_block: false,
+            in_metadata: false,
+            transform: Affine2D::identity(),
+            font_size_user: Ok(None),
+            text_anchor: None,
+            paint: SvgPaintState::default(),
+            text_layout: SvgTextLayoutState::default(),
+            markers: SvgMarkerState::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -198,18 +217,7 @@ pub fn import_svg_drawing_str(
 
     let mut seen_svg = false;
     let mut tag_stack: Vec<String> = Vec::new();
-    let mut group_stack: Vec<GroupContext> = vec![GroupContext {
-        layer: "0".to_owned(),
-        dash: SvgDashState::Unset,
-        vis: SvgVisState::default(),
-        in_title_block: false,
-        in_metadata: false,
-        transform: Affine2D::identity(),
-        font_size_user: Ok(None),
-        text_anchor: None,
-        paint: SvgPaintState::default(),
-        text_layout: SvgTextLayoutState::default(),
-    }];
+    let mut group_stack: Vec<GroupContext> = vec![GroupContext::root()];
     let mut skip_unmapped_depth = 0usize;
     let mut skip_is_defs = false;
 
@@ -263,18 +271,10 @@ pub fn import_svg_drawing_str(
                     continue;
                 }
 
-                let cur_ctx = group_stack.last().cloned().unwrap_or(GroupContext {
-                    layer: "0".to_owned(),
-                    dash: SvgDashState::Unset,
-                    vis: SvgVisState::default(),
-                    in_title_block: false,
-                    in_metadata: false,
-                    transform: Affine2D::identity(),
-                    font_size_user: Ok(None),
-                    text_anchor: None,
-                    paint: SvgPaintState::default(),
-                    text_layout: SvgTextLayoutState::default(),
-                });
+                let cur_ctx = group_stack
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(GroupContext::root);
                 let elem_vis_state = cur_ctx.vis.resolve(&attrs);
                 let elem_paint = cur_ctx.paint.resolve(&attrs);
                 let elem_painted = elem_paint.is_element_painted(local);
@@ -323,6 +323,26 @@ pub fn import_svg_drawing_str(
                     continue;
                 }
 
+                if matches!(local, "line" | "polyline" | "polygon" | "path")
+                    && let Some((prop, val)) = cur_ctx.markers.resolve(&attrs).active_ref()
+                {
+                    if elem_vis_state.is_visible() {
+                        report.record_unmapped(
+                            format!("<{local}>"),
+                            cur_ctx.layer.clone(),
+                            format!("line:{line}"),
+                            format!(
+                                "SVG `{prop}` ({val}) marker symbols are unsupported on 2D engineering import; skipped without dropping arrowheads"
+                            ),
+                        );
+                    }
+                    if !self_closing {
+                        skip_unmapped_depth = 1;
+                        tag_stack.push(local.to_owned());
+                    }
+                    continue;
+                }
+
                 match local {
                     "svg" => {
                         if seen_svg {
@@ -364,6 +384,7 @@ pub fn import_svg_drawing_str(
                             root.paint = elem_paint;
                             root.dash = root.dash.resolve(&attrs);
                             root.text_layout = root.text_layout.resolve(&attrs);
+                            root.markers = root.markers.resolve(&attrs);
                         }
                         if let Some((prop, val)) = svg_unmapped_clip_or_mask(&attrs) {
                             report.record_unmapped(
@@ -436,6 +457,7 @@ pub fn import_svg_drawing_str(
                                 text_anchor,
                                 paint: elem_paint,
                                 text_layout: cur_ctx.text_layout.resolve(&attrs),
+                                markers: cur_ctx.markers.resolve(&attrs),
                             });
                         }
                     }
@@ -646,17 +668,15 @@ pub fn import_svg_drawing_str(
                                 visible: elem_effective_visible,
                             });
                             if elem_painted {
-                                report.record_approximated("circle", achieved_mm.max(chord_tol));
-                                if achieved_mm > chord_tol + 1e-6 {
-                                    report.record_unmapped(
-                                        "<circle>",
-                                        cur_ctx.layer.clone(),
-                                        format!("line:{line}"),
-                                        format!(
-                                            "achieved chord deviation {achieved_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
-                                        ),
-                                    );
-                                }
+                                record_svg_approx(
+                                    &mut report,
+                                    "circle",
+                                    "<circle>",
+                                    &cur_ctx.layer,
+                                    line,
+                                    achieved_mm,
+                                    chord_tol,
+                                );
                             }
                         }
                     }
@@ -708,17 +728,15 @@ pub fn import_svg_drawing_str(
                             visible: elem_effective_visible,
                         });
                         if elem_painted {
-                            report.record_approximated("ellipse", achieved_mm.max(chord_tol));
-                            if achieved_mm > chord_tol + 1e-6 {
-                                report.record_unmapped(
-                                    "<ellipse>",
-                                    cur_ctx.layer.clone(),
-                                    format!("line:{line}"),
-                                    format!(
-                                        "achieved chord deviation {achieved_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
-                                    ),
-                                );
-                            }
+                            record_svg_approx(
+                                &mut report,
+                                "ellipse",
+                                "<ellipse>",
+                                &cur_ctx.layer,
+                                line,
+                                achieved_mm,
+                                chord_tol,
+                            );
                         }
                     }
                     "polyline" | "polygon" => {
@@ -1428,10 +1446,13 @@ fn parse_tag_header(
         });
     }
     let mut attrs = BTreeMap::new();
-    while pos < bytes.len() {
-        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-            pos += 1;
+    let skip_ws = |p: &mut usize| {
+        while *p < bytes.len() && bytes[*p].is_ascii_whitespace() {
+            *p += 1;
         }
+    };
+    while pos < bytes.len() {
+        skip_ws(&mut pos);
         if pos >= bytes.len() {
             break;
         }
@@ -1440,17 +1461,13 @@ fn parse_tag_header(
             pos += 1;
         }
         let key = body[k_start..pos].to_owned();
-        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-            pos += 1;
-        }
+        skip_ws(&mut pos);
         if pos >= bytes.len() || bytes[pos] != b'=' {
             attrs.insert(key, String::new());
             continue;
         }
         pos += 1;
-        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-            pos += 1;
-        }
+        skip_ws(&mut pos);
         if pos >= bytes.len() || (bytes[pos] != b'"' && bytes[pos] != b'\'') {
             return Err(DrawingImportError::Malformed {
                 line,

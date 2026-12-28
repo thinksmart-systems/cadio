@@ -276,20 +276,40 @@ pub(super) fn emit_svg_path_subpaths(
     super::svg_transform::ensure_svg_layer(&mut content.layers, layer, sem, any_visible);
     if any_painted {
         if let Some(err_mm) = painted_approx {
-            report.record_approximated("path_curve", err_mm.max(chord_tol));
-            if err_mm > chord_tol + 1e-6 {
-                report.record_unmapped(
-                    "<path>",
-                    layer.to_owned(),
-                    format!("line:{line}"),
-                    format!(
-                        "achieved chord deviation {err_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
-                    ),
-                );
-            }
+            record_svg_approx(
+                report,
+                "path_curve",
+                "<path>",
+                layer,
+                line,
+                err_mm,
+                chord_tol,
+            );
         } else {
             report.record_preserved("path");
         }
+    }
+}
+
+pub(super) fn record_svg_approx(
+    report: &mut cadio_model::DrawingImportReport,
+    kind: &str,
+    tag: &str,
+    layer: &str,
+    line: usize,
+    achieved_mm: f64,
+    chord_tol: f64,
+) {
+    report.record_approximated(kind, achieved_mm.max(chord_tol));
+    if achieved_mm > chord_tol + 1e-6 {
+        report.record_unmapped(
+            tag,
+            layer.to_owned(),
+            format!("line:{line}"),
+            format!(
+                "achieved chord deviation {achieved_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
+            ),
+        );
     }
 }
 
@@ -798,6 +818,98 @@ pub(super) fn svg_unmapped_text_attr(
     effective_layout.unmapped_reason(local_tag)
 }
 
+/// Inherited SVG 1.1 `marker` / `marker-start` / `marker-mid` / `marker-end` state honoring
+/// inline CSS `style` precedence (`!important`), `marker` shorthand vs longhand ordering, and
+/// `none`/`inherit`/`initial`/`unset` resets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct SvgMarkerState {
+    pub(super) marker_start: Option<String>,
+    pub(super) marker_mid: Option<String>,
+    pub(super) marker_end: Option<String>,
+}
+
+impl SvgMarkerState {
+    pub(super) fn resolve(&self, attrs: &BTreeMap<String, String>) -> Self {
+        let mut style_norm: [Option<String>; 3] = [None, None, None];
+        let mut style_imp: [Option<String>; 3] = [None, None, None];
+        if let Some(style) = attrs.get("style") {
+            for decl in style.split(';') {
+                let Some((k, v)) = decl.split_once(':') else {
+                    continue;
+                };
+                let key = k.trim();
+                let raw_val = v.trim();
+                let (val, important) = match raw_val.rsplit_once('!') {
+                    Some((prefix, suffix)) if suffix.trim().eq_ignore_ascii_case("important") => {
+                        (prefix.trim(), true)
+                    }
+                    _ => (raw_val, false),
+                };
+                if val.is_empty() {
+                    continue;
+                }
+                let slots: &[usize] = if key.eq_ignore_ascii_case("marker") {
+                    &[0, 1, 2]
+                } else if key.eq_ignore_ascii_case("marker-start") {
+                    &[0]
+                } else if key.eq_ignore_ascii_case("marker-mid") {
+                    &[1]
+                } else if key.eq_ignore_ascii_case("marker-end") {
+                    &[2]
+                } else {
+                    continue;
+                };
+                for &slot in slots {
+                    if important {
+                        style_imp[slot] = Some(val.to_owned());
+                    } else {
+                        style_norm[slot] = Some(val.to_owned());
+                    }
+                }
+            }
+        }
+        let attr_shorthand = attrs.get("marker").map(|s| s.trim());
+        let apply = |parent: &Option<String>, slot: usize, attr_name: &str| -> Option<String> {
+            let effective = style_imp[slot]
+                .as_deref()
+                .or(style_norm[slot].as_deref())
+                .or_else(|| attrs.get(attr_name).map(|s| s.trim()))
+                .or(attr_shorthand);
+            let Some(val) = effective else {
+                return parent.clone();
+            };
+            if val.is_empty()
+                || val.eq_ignore_ascii_case("inherit")
+                || val.eq_ignore_ascii_case("unset")
+            {
+                return parent.clone();
+            }
+            if val.eq_ignore_ascii_case("none") || val.eq_ignore_ascii_case("initial") {
+                return None;
+            }
+            Some(val.to_owned())
+        };
+        Self {
+            marker_start: apply(&self.marker_start, 0, "marker-start"),
+            marker_mid: apply(&self.marker_mid, 1, "marker-mid"),
+            marker_end: apply(&self.marker_end, 2, "marker-end"),
+        }
+    }
+
+    pub(super) fn active_ref(&self) -> Option<(&'static str, &str)> {
+        if let Some(ref v) = self.marker_start {
+            return Some(("marker-start", v.as_str()));
+        }
+        if let Some(ref v) = self.marker_mid {
+            return Some(("marker-mid", v.as_str()));
+        }
+        if let Some(ref v) = self.marker_end {
+            return Some(("marker-end", v.as_str()));
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -1276,5 +1388,66 @@ mod tests {
                 report.unmapped_entities
             );
         }
+    }
+
+    #[test]
+    fn svg_marker_references_diagnose_unmapped_with_inheritance_shorthand_and_resets() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="100mm" viewBox="0 0 120 100">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6">
+      <path d="M 0 0 L 10 5 L 0 10 z"/>
+    </marker>
+    <marker id="dot" viewBox="0 0 6 6" refX="3" refY="3" markerWidth="4" markerHeight="4">
+      <circle cx="3" cy="3" r="2"/>
+    </marker>
+  </defs>
+  <g id="DIRECT">
+    <line x1="5" y1="10" x2="25" y2="10" stroke="black" marker-end="url(#arrow)"/>
+    <line x1="5" y1="20" x2="25" y2="20" marker-end="url(#arrow)"/>
+    <path d="M 5 30 L 25 30 L 25 45" style="marker: url(#dot)" stroke="black" fill="none"/>
+  </g>
+  <g id="INHERITED" marker-start="url(#arrow)" stroke="black">
+    <polyline points="40,10 55,10 55,25" fill="none"/>
+    <line x1="40" y1="35" x2="60" y2="35" marker-start="none"/>
+    <rect x="40" y="45" width="15" height="10"/>
+  </g>
+  <g id="HIDDEN_MARKER" display="none" marker-end="url(#arrow)">
+    <line x1="5" y1="80" x2="25" y2="80" stroke="black"/>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with direct, shorthand, inherited, reset, and hidden markers");
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+
+        // Only the reset line and the rect (markers do not apply to <rect>) emit geometry.
+        assert!(imp.entities.iter().all(|e| e.layer != "DIRECT"));
+        assert!(imp.entities.iter().all(|e| e.layer != "HIDDEN_MARKER"));
+        let kept_inherited: Vec<_> = imp
+            .entities
+            .iter()
+            .filter(|e| e.layer == "INHERITED" && e.visible)
+            .collect();
+        assert_eq!(kept_inherited.len(), 2);
+        assert_eq!(report.preserved_counts.get("line"), Some(&1));
+        assert_eq!(report.preserved_counts.get("rect"), Some(&1));
+        assert_eq!(report.preserved_counts.get("path"), None);
+        assert_eq!(report.preserved_counts.get("polyline"), None);
+
+        // 4 visible marker-bearing elements (2 lines, 1 path, 1 polyline); hidden group emits 0.
+        assert_eq!(report.unmapped_entities.len(), 4);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.reason.contains("marker symbols"))
+        );
+        let types: Vec<&str> = report
+            .unmapped_entities
+            .iter()
+            .map(|u| u.entity_type.as_str())
+            .collect();
+        assert_eq!(types, vec!["<line>", "<line>", "<path>", "<polyline>"]);
     }
 }
