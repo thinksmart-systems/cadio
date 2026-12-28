@@ -8,6 +8,7 @@
 mod dxf_helpers;
 pub mod dxf_sheet;
 pub mod svg_sheet;
+mod svg_style;
 mod svg_transform;
 
 use std::path::Path;
@@ -1178,5 +1179,95 @@ mod tests {
         assert!(!invis_txt.visible);
         let outline_txt = imp.texts.iter().find(|t| t.text == "OUTLINE_TEXT").unwrap();
         assert!(outline_txt.visible);
+    }
+
+    #[test]
+    fn svg_stroke_dasharray_none_overrides_inherited_dashes_across_groups_and_css() {
+        use cadio_model::drawing::LinetypeSemantic;
+
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g stroke="black" stroke-dasharray="4,2">
+    <line x1="0" y1="5" x2="20" y2="5"/>
+    <line x1="0" y1="10" x2="20" y2="10" stroke-dasharray="none"/>
+    <line x1="0" y1="15" x2="20" y2="15" style="stroke-dasharray: none"/>
+    <line x1="0" y1="20" x2="20" y2="20" stroke-dasharray="4,2" style="stroke-dasharray: none !important; stroke-dasharray: 4,2"/>
+    <g stroke-dasharray="none">
+      <line x1="0" y1="25" x2="20" y2="25"/>
+      <line x1="0" y1="30" x2="20" y2="30" stroke-dasharray="inherit"/>
+      <line x1="0" y1="35" x2="20" y2="35" stroke-dasharray="6,1.5,1.5,1.5"/>
+    </g>
+    <g style="stroke-dasharray: none">
+      <line x1="0" y1="40" x2="20" y2="40"/>
+    </g>
+  </g>
+  <g id="HIDDEN" stroke="black" stroke-dasharray="4,2">
+    <line x1="0" y1="50" x2="20" y2="50"/>
+    <line x1="0" y1="55" x2="20" y2="55" stroke-dasharray="none"/>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with explicit solid stroke-dasharray overrides");
+        assert!(report.unmapped_entities.is_empty());
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+        let linetypes: Vec<LinetypeSemantic> = imp.entities.iter().map(|e| e.linetype).collect();
+        assert_eq!(
+            linetypes,
+            vec![
+                LinetypeSemantic::HiddenDashed, // inherited 4,2
+                LinetypeSemantic::VisibleThick, // child stroke-dasharray="none"
+                LinetypeSemantic::VisibleThick, // child style="stroke-dasharray: none"
+                LinetypeSemantic::VisibleThick, // CSS !important none overrides attr and later decl
+                LinetypeSemantic::VisibleThick, // nested <g stroke-dasharray="none">
+                LinetypeSemantic::VisibleThick, // stroke-dasharray="inherit" from solid nested <g>
+                LinetypeSemantic::Centerline,   // explicit 4-value pattern re-enables centerline
+                LinetypeSemantic::VisibleThick, // nested <g style="stroke-dasharray: none">
+                LinetypeSemantic::HiddenDashed, // HIDDEN layer inherited 4,2
+                LinetypeSemantic::VisibleThick, // explicit none overrides HIDDEN dashed semantics
+            ]
+        );
+    }
+
+    #[test]
+    fn svg_nested_tspan_restores_paint_without_tainting_visibility_stack() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES">
+    <text x="10" y="15"><tspan fill="none"><tspan fill="black">VISIBLE</tspan></tspan></text>
+    <text x="10" y="25">BORE<tspan fill="none"> SKIP<tspan fill="black"> Ø12</tspan></tspan></text>
+    <text x="10" y="35" fill="none"><tspan fill="black">FROM_UNPAINTED_TEXT</tspan></text>
+    <text x="10" y="45">PREFIX<tspan x="10" y="55" fill="none"><tspan fill="black">POS_RESTORED</tspan></tspan></text>
+    <text x="10" y="65"><tspan x="10" y="75" fill="none">POS_INVIS</tspan></text>
+    <text x="10" y="85"><tspan opacity="0"><tspan fill="black">OPACITY_STAYS_HIDDEN</tspan></tspan></text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with nested tspan paint restoration");
+        assert!(
+            report.unmapped_entities.is_empty(),
+            "unexpected unmapped: {:?}",
+            report.unmapped_entities
+        );
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+        let by_text = |s: &str| {
+            imp.texts
+                .iter()
+                .find(|t| t.text == s)
+                .unwrap_or_else(|| panic!("missing text `{s}` in {:?}", imp.texts))
+        };
+        assert!(by_text("VISIBLE").visible);
+        assert!(by_text("BORE Ø12").visible);
+        assert!(by_text("FROM_UNPAINTED_TEXT").visible);
+        assert!(by_text("PREFIX").visible);
+        let pos_restored = by_text("POS_RESTORED");
+        assert!(pos_restored.visible);
+        assert!((pos_restored.position_mm[1] - 45.0).abs() < 1e-6);
+        assert!(!by_text("POS_INVIS").visible);
+        assert!(
+            imp.texts.iter().all(|t| t.text != "OPACITY_STAYS_HIDDEN"),
+            "opacity=0 ancestor must stay non-overridably hidden"
+        );
     }
 }

@@ -20,13 +20,14 @@ use cadio_model::{
     ImportedTextNote, Point2, Unit,
 };
 
+use super::svg_style::{SvgDashState, SvgPaintState, resolve_svg_linetype};
 use super::svg_transform::{
-    Affine2D, MM_PER_PX, PreserveAspectRatio, SvgPaintState, SvgViewport, ensure_svg_layer,
-    extract_numeric_mm, extract_titleblock_attrs, find_tag_end, local_tag_name, parse_coord,
-    parse_css_len_mm, parse_hex_color, parse_points, parse_preserve_aspect_ratio,
-    parse_single_tspan_coord, parse_svg_path_curves, parse_svg_transform, parse_view_box,
-    resolve_svg_font_size, resolve_svg_text_anchor, resolve_svg_text_placement,
-    resolve_svg_visibility_attrs, rounded_rect_path_d, svg_unmapped_clip_or_mask, unescape_xml,
+    Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, ensure_svg_layer, extract_numeric_mm,
+    extract_titleblock_attrs, find_tag_end, local_tag_name, parse_coord, parse_css_len_mm,
+    parse_hex_color, parse_points, parse_preserve_aspect_ratio, parse_single_tspan_coord,
+    parse_svg_path_curves, parse_svg_transform, parse_view_box, resolve_svg_font_size,
+    resolve_svg_text_anchor, resolve_svg_text_placement, resolve_svg_visibility_attrs,
+    rounded_rect_path_d, svg_unmapped_clip_or_mask, unescape_xml,
 };
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
 
@@ -49,8 +50,7 @@ enum XmlNode {
 #[derive(Clone, Debug)]
 struct GroupContext {
     layer: String,
-    dash: Option<String>,
-    semantic: LinetypeSemantic,
+    dash: SvgDashState,
     display_none: bool,
     visible: bool,
     in_title_block: bool,
@@ -88,7 +88,6 @@ struct ActiveTextState {
     xform: Affine2D,
     text_scale: f64,
     cursor_user: [f64; 2],
-    has_emitted_text: bool,
     runs: Vec<SvgTextRun>,
     tspan_is_positioned: Vec<bool>,
     /// Scoped `(display_none, visible)` stack across `<text>` and nested `<tspan>` elements.
@@ -201,8 +200,7 @@ pub fn import_svg_drawing_str(
     let mut tag_stack: Vec<String> = Vec::new();
     let mut group_stack: Vec<GroupContext> = vec![GroupContext {
         layer: "0".to_owned(),
-        dash: None,
-        semantic: LinetypeSemantic::VisibleThick,
+        dash: SvgDashState::Unset,
         display_none: false,
         visible: true,
         in_title_block: false,
@@ -267,8 +265,7 @@ pub fn import_svg_drawing_str(
 
                 let cur_ctx = group_stack.last().cloned().unwrap_or(GroupContext {
                     layer: "0".to_owned(),
-                    dash: None,
-                    semantic: LinetypeSemantic::VisibleThick,
+                    dash: SvgDashState::Unset,
                     display_none: false,
                     visible: true,
                     in_title_block: false,
@@ -366,13 +363,7 @@ pub fn import_svg_drawing_str(
                             root.font_size_user = resolve_svg_font_size(&attrs, &Ok(None), line);
                             root.text_anchor = resolve_svg_text_anchor(&attrs, None);
                             root.paint = elem_paint;
-                            if let Some(dash) = attrs
-                                .get("stroke-dasharray")
-                                .filter(|d| !d.eq_ignore_ascii_case("none"))
-                            {
-                                root.dash = Some(dash.clone());
-                                root.semantic = classify_linetype(&root.layer, "", Some(dash));
-                            }
+                            root.dash = root.dash.resolve(&attrs);
                         }
                         if let Some((prop, val)) = svg_unmapped_clip_or_mask(&attrs) {
                             report.record_unmapped(
@@ -398,12 +389,8 @@ pub fn import_svg_drawing_str(
                             .map(|s| s.trim().to_owned())
                             .filter(|s| !s.is_empty())
                             .unwrap_or_else(|| cur_ctx.layer.clone());
-                        let dash = attrs
-                            .get("stroke-dasharray")
-                            .filter(|d| !d.eq_ignore_ascii_case("none"))
-                            .cloned()
-                            .or_else(|| cur_ctx.dash.clone());
-                        let semantic = classify_linetype(&layer, "", dash.as_deref());
+                        let dash = cur_ctx.dash.resolve(&attrs);
+                        let semantic = resolve_svg_linetype(&layer, &dash);
                         let in_tb = cur_ctx.in_title_block
                             || attrs.contains_key("data-titleblock")
                             || layer.eq_ignore_ascii_case("title-block")
@@ -426,8 +413,8 @@ pub fn import_svg_drawing_str(
                                 color_rgb: attrs.get("stroke").and_then(|s| parse_hex_color(s)),
                                 aci_color: None,
                                 linetype_name: dash
-                                    .clone()
-                                    .unwrap_or_else(|| "CONTINUOUS".to_owned()),
+                                    .pattern_str()
+                                    .map_or_else(|| "CONTINUOUS".to_owned(), str::to_owned),
                                 semantic,
                                 visible: elem_effective_visible,
                                 frozen: false,
@@ -441,7 +428,6 @@ pub fn import_svg_drawing_str(
                             group_stack.push(GroupContext {
                                 layer,
                                 dash,
-                                semantic,
                                 display_none: elem_display_none,
                                 visible: elem_vis,
                                 in_title_block: in_tb,
@@ -841,7 +827,6 @@ pub fn import_svg_drawing_str(
                                 xform: elem_xform,
                                 text_scale: placed.text_scale,
                                 cursor_user: placed.cursor_user,
-                                has_emitted_text: false,
                                 runs: vec![SvgTextRun {
                                     layer: cur_ctx.layer.clone(),
                                     line,
@@ -933,7 +918,7 @@ pub fn import_svg_drawing_str(
                             let style_or_vis_differs = span_effective_visible
                                 && (font_changed || anchor_changed || becomes_visible);
                             if style_or_vis_differs
-                                && (parent_run.has_non_ws_text || state.has_emitted_text)
+                                && (parent_run.has_non_ws_text || parent_run.after_positioned_tspan)
                             {
                                 if let Some(cur) = state.runs.last_mut() {
                                     cur.after_positioned_tspan = true;
@@ -954,7 +939,7 @@ pub fn import_svg_drawing_str(
                                 let push_styled_run = (style_or_vis_differs
                                     || ((font_changed || anchor_changed) && !span_disp_none))
                                     && !parent_run.has_non_ws_text
-                                    && !state.has_emitted_text;
+                                    && !parent_run.after_positioned_tspan;
                                 if push_styled_run {
                                     state.runs.push(SvgTextRun {
                                         layer: parent_run.layer.clone(),
@@ -979,10 +964,7 @@ pub fn import_svg_drawing_str(
                                 } else {
                                     state.tspan_is_positioned.push(false);
                                 }
-                                state.visibility_stack.push((
-                                    span_disp_none,
-                                    span_vis && span_paint.is_element_painted("tspan"),
-                                ));
+                                state.visibility_stack.push((span_disp_none, span_vis));
                                 state.paint_stack.push(span_paint);
                             }
                         } else {
@@ -1019,7 +1001,7 @@ pub fn import_svg_drawing_str(
                                     "positioned <tspan> dy ({e}) cannot be resolved to a single text anchor; skipped"
                                 ))
                             } else if parsed_x.as_ref().ok().copied().flatten().is_none()
-                                && (parent_run.has_non_ws_text || state.has_emitted_text)
+                                && (parent_run.has_non_ws_text || parent_run.after_positioned_tspan)
                             {
                                 Some(
                                         "positioned <tspan> without explicit x after inline text depends on font glyph advance metrics; skipped without silently merging"
@@ -1085,17 +1067,14 @@ pub fn import_svg_drawing_str(
                                         .cloned()
                                         .or(parent_run.field_tag),
                                     in_title_block: parent_run.in_title_block,
-                                    visible: !span_disp_none && span_vis,
+                                    visible: span_effective_visible,
                                     has_non_ws_text: false,
                                     after_positioned_tspan: false,
                                     reported_trailing_after_tspan: false,
                                     buf: String::new(),
                                 });
                                 state.tspan_is_positioned.push(true);
-                                state.visibility_stack.push((
-                                    span_disp_none,
-                                    span_vis && span_paint.is_element_painted("tspan"),
-                                ));
+                                state.visibility_stack.push((span_disp_none, span_vis));
                                 state.paint_stack.push(span_paint);
                             }
                         }
@@ -1189,10 +1168,16 @@ pub fn import_svg_drawing_str(
                         .last()
                         .copied()
                         .unwrap_or((false, true));
+                    let cur_painted = state
+                        .paint_stack
+                        .last()
+                        .copied()
+                        .is_none_or(|p| p.is_element_painted("tspan"));
+                    let cur_eff_vis = !cur_disp_none && cur_vis && cur_painted;
                     let in_span = state.visibility_stack.len() > 1;
                     if let Some(cur_run) = state.runs.last_mut() {
                         let suppressed_hidden_span =
-                            in_span && (cur_disp_none || (!cur_vis && cur_run.visible));
+                            in_span && (cur_disp_none || (!cur_eff_vis && cur_run.visible));
                         if !suppressed_hidden_span {
                             if cur_run.after_positioned_tspan {
                                 if cur_run.visible
@@ -1211,7 +1196,6 @@ pub fn import_svg_drawing_str(
                                 cur_run.buf.push_str(&decoded);
                                 if !decoded.trim().is_empty() {
                                     cur_run.has_non_ws_text = true;
-                                    state.has_emitted_text = true;
                                 }
                             }
                         }
@@ -1475,11 +1459,6 @@ fn parse_tag_header(
 }
 
 fn entity_semantic(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> LinetypeSemantic {
-    if let Some(dash) = attrs
-        .get("stroke-dasharray")
-        .filter(|d| !d.eq_ignore_ascii_case("none"))
-    {
-        return classify_linetype(&ctx.layer, "", Some(dash));
-    }
-    ctx.semantic
+    let dash = ctx.dash.resolve(attrs);
+    resolve_svg_linetype(&ctx.layer, &dash)
 }
