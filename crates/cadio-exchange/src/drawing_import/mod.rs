@@ -169,13 +169,142 @@ pub(super) fn collect_mtext_string(fields: &[(i32, String, usize)]) -> String {
 }
 
 pub(super) fn sanitize_mtext(raw: &str) -> String {
-    raw.replace("\\P", " ")
-        .replace("%%c", "\u{00D8}")
-        .replace("%%C", "\u{00D8}")
-        .replace("%%p", "\u{00B1}")
-        .replace("%%d", "\u{00B0}")
-        .trim()
-        .to_owned()
+    decode_dxf_text_escapes(raw, true)
+}
+
+/// Split DXF `MTEXT` content on unescaped `\P` paragraph breaks while leaving escaped `\\P`
+/// sequences intact for [`decode_dxf_text_escapes`].
+pub(super) fn split_dxf_mtext_paragraphs(raw: &str) -> Vec<&str> {
+    let bytes = raw.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i + 1] == b'P' {
+                parts.push(&raw[start..i]);
+                i += 2;
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    parts.push(&raw[start..]);
+    parts
+}
+
+/// Decode DXF text escape sequences (`\\`, `\U+XXXX` Unicode escapes, `%%c`/`%%d`/`%%p`/`%%%`,
+/// and optionally `\P` -> space) in a single non-recursive pass.
+pub(super) fn decode_dxf_text_escapes(raw: &str, replace_para_with_space: bool) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'\\' {
+                out.push('\\');
+                i += 2;
+                continue;
+            }
+            if replace_para_with_space && bytes[i + 1] == b'P' {
+                out.push(' ');
+                i += 2;
+                continue;
+            }
+            if (bytes[i + 1] == b'U' || bytes[i + 1] == b'u')
+                && i + 7 <= bytes.len()
+                && bytes[i + 2] == b'+'
+                && let Ok(hex) = std::str::from_utf8(&bytes[i + 3..i + 7])
+                && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Ok(code) = u32::from_str_radix(hex, 16)
+                && code != 0
+                && let Some(ch) = char::from_u32(code)
+            {
+                out.push(ch);
+                i += 7;
+                continue;
+            }
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() && bytes[i + 1] == b'%' {
+            match bytes[i + 2] {
+                b'c' | b'C' => {
+                    out.push('\u{00D8}');
+                    i += 3;
+                    continue;
+                }
+                b'p' | b'P' => {
+                    out.push('\u{00B1}');
+                    i += 3;
+                    continue;
+                }
+                b'd' | b'D' => {
+                    out.push('\u{00B0}');
+                    i += 3;
+                    continue;
+                }
+                b'%' => {
+                    out.push('%');
+                    i += 3;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if let Some(ch) = raw[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// Decode DXF `MTEXT` rotation (degrees), horizontal `text_anchor` (`1/4/7` start, `2/5/8` middle,
+/// `3/6/9` end), and vertical attachment row (`0` top, `1` middle, `2` bottom) from groups
+/// `50`, `11/21/31`, and `71`.
+pub(super) fn parse_dxf_mtext_layout(
+    fields: &[(i32, String, usize)],
+) -> Result<(f64, Option<String>, u8), String> {
+    let rot_deg = parse_dxf_mtext_rotation_deg(fields)?;
+    let attach = fields
+        .iter()
+        .find(|(c, _, _)| *c == 71)
+        .and_then(|(_, v, _)| v.trim().parse::<i32>().ok())
+        .unwrap_or(1);
+    if !(1..=9).contains(&attach) {
+        return Err(format!(
+            "DXF MTEXT attachment point group 71 `{attach}` is outside valid 1..=9 range"
+        ));
+    }
+    let anchor = match (attach - 1) % 3 {
+        1 => Some("middle".to_owned()),
+        2 => Some("end".to_owned()),
+        _ => None,
+    };
+    let vert_row = ((attach - 1) / 3) as u8;
+    Ok((rot_deg, anchor, vert_row))
+}
+
+/// Offset (in mm along the downward baseline normal) from the DXF `MTEXT` insertion point to
+/// the first line's baseline for `vert_row` (`0` = Top `1..=3`, `1` = Middle `4..=6`,
+/// `2` = Bottom `7..=9`).
+pub(super) fn mtext_first_line_down_offset(
+    vert_row: u8,
+    line_count: usize,
+    height_mm: f64,
+    line_step: f64,
+) -> f64 {
+    let extra_lines = line_count.saturating_sub(1) as f64;
+    match vert_row {
+        0 => height_mm,
+        1 => 0.5 * height_mm - 0.5 * extra_lines * line_step,
+        _ => -extra_lines * line_step,
+    }
 }
 
 /// Decode DXF `MTEXT` orientation in degrees per the DXF specification: group `50` carries radians,
@@ -939,26 +1068,29 @@ mod tests {
         assert_eq!(report.preserved_counts.get("MTEXT"), Some(&4));
         assert_eq!(imported.texts.len(), 7);
 
-        // 1. Horizontal MTEXT (rot=0): line pitch = 3.0 * (5/3) = 5.0 mm downward (-Y).
+        // 1. Horizontal MTEXT (rot=0, default 71=1 Top-Left, h=3, pitch=5):
+        //    cap top at y=50 -> line 0 baseline at y=47, line 1 baseline at y=42.
         assert_eq!(imported.texts[0].text, "DRILL");
         assert!((imported.texts[0].position_mm[0] - 20.0).abs() < 1e-6);
-        assert!((imported.texts[0].position_mm[1] - 50.0).abs() < 1e-6);
+        assert!((imported.texts[0].position_mm[1] - 47.0).abs() < 1e-6);
         assert_eq!(imported.texts[1].text, "Ø10 THRU");
         assert!((imported.texts[1].position_mm[0] - 20.0).abs() < 1e-6);
-        assert!((imported.texts[1].position_mm[1] - 45.0).abs() < 1e-6);
+        assert!((imported.texts[1].position_mm[1] - 42.0).abs() < 1e-6);
 
-        // 2. Group 50 = pi/2 radians => 90 deg CCW: baseline normal shifts +5.0 mm in +X.
+        // 2. Group 50 = pi/2 radians => 90 deg CCW: down normal is +X (+3 for cap height, +5 pitch).
         assert_eq!(imported.texts[2].text, "RAD1");
         assert!((imported.texts[2].rotation_deg - 90.0).abs() < 1e-6);
+        assert!((imported.texts[2].position_mm[0] - 13.0).abs() < 1e-6);
         assert_eq!(imported.texts[3].text, "RAD2");
-        assert!((imported.texts[3].position_mm[0] - 15.0).abs() < 1e-6);
+        assert!((imported.texts[3].position_mm[0] - 18.0).abs() < 1e-6);
         assert!((imported.texts[3].position_mm[1] - 10.0).abs() < 1e-6);
 
         // 3. WCS direction (0, 1, 0) supplied AFTER group 50 = 0 overrides to 90 deg CCW.
         assert_eq!(imported.texts[4].text, "DIR1");
         assert!((imported.texts[4].rotation_deg - 90.0).abs() < 1e-6);
+        assert!((imported.texts[4].position_mm[0] - 33.0).abs() < 1e-6);
         assert_eq!(imported.texts[5].text, "DIR2");
-        assert!((imported.texts[5].position_mm[0] - 35.0).abs() < 1e-6);
+        assert!((imported.texts[5].position_mm[0] - 38.0).abs() < 1e-6);
         assert!((imported.texts[5].position_mm[1] - 10.0).abs() < 1e-6);
 
         // 4. Group 50 = 0 supplied AFTER direction (0, 1, 0) overrides back to 0 deg.
@@ -969,6 +1101,52 @@ mod tests {
         assert_eq!(report.unmapped_entities.len(), 1);
         assert_eq!(report.unmapped_entities[0].entity_type, "MTEXT");
         assert!(report.unmapped_entities[0].reason.contains("non-planar"));
+    }
+
+    #[test]
+    fn dxf_unicode_escapes_and_mtext_group_71_attachment_points() {
+        use super::import_dxf_drawing_str;
+
+        let dxf = "\
+0\nSECTION\n2\nENTITIES\n\
+0\nTEXT\n8\nNOTES\n10\n10.0\n20\n20.0\n40\n3.0\n1\n90\\U+00B0 \\U+00D810 \\U+00B10.05 \\\\U+00B0\n\
+0\nMTEXT\n8\nNOTES\n10\n80.0\n20\n60.0\n40\n3.0\n71\n3\n1\nTOP_RIGHT\\PLINE2\n\
+0\nMTEXT\n8\nNOTES\n10\n50.0\n20\n40.0\n40\n3.0\n71\n5\n1\nMID_CENTER\\PLINE2\n\
+0\nMTEXT\n8\nNOTES\n10\n20.0\n20\n10.0\n40\n3.0\n71\n7\n1\nBOT_LEFT\\PLINE2\n\
+0\nENDSEC\n0\nEOF\n";
+
+        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
+            .expect("DXF with \\U+XXXX escapes and MTEXT group 71 attachment points");
+        assert!(report.unmapped_entities.is_empty());
+        let imported = sheet.imported.as_ref().expect("imported content");
+        assert_eq!(imported.texts.len(), 7);
+
+        // 1. Single-pass Unicode escape decoding respects `\\` escaped backslashes.
+        assert_eq!(imported.texts[0].text, "90° Ø10 ±0.05 \\U+00B0");
+
+        // 2. 71=3 (Top-Right): anchor="end", cap top at y=60 -> baselines at y=57 and y=52.
+        assert_eq!(imported.texts[1].text, "TOP_RIGHT");
+        assert_eq!(imported.texts[1].text_anchor.as_deref(), Some("end"));
+        assert!((imported.texts[1].position_mm[1] - 57.0).abs() < 1e-6);
+        assert_eq!(imported.texts[2].text, "LINE2");
+        assert_eq!(imported.texts[2].text_anchor.as_deref(), Some("end"));
+        assert!((imported.texts[2].position_mm[1] - 52.0).abs() < 1e-6);
+
+        // 3. 71=5 (Middle-Center): anchor="middle", 2-line block centered at y=40
+        //    (block_h = 3 + 5 = 8 => [36, 44], baselines at y=41 and y=36).
+        assert_eq!(imported.texts[3].text, "MID_CENTER");
+        assert_eq!(imported.texts[3].text_anchor.as_deref(), Some("middle"));
+        assert!((imported.texts[3].position_mm[1] - 41.0).abs() < 1e-6);
+        assert_eq!(imported.texts[4].text, "LINE2");
+        assert_eq!(imported.texts[4].text_anchor.as_deref(), Some("middle"));
+        assert!((imported.texts[4].position_mm[1] - 36.0).abs() < 1e-6);
+
+        // 4. 71=7 (Bottom-Left): anchor=None, line 1 baseline at y=10, line 0 at y=15.
+        assert_eq!(imported.texts[5].text, "BOT_LEFT");
+        assert_eq!(imported.texts[5].text_anchor, None);
+        assert!((imported.texts[5].position_mm[1] - 15.0).abs() < 1e-6);
+        assert_eq!(imported.texts[6].text, "LINE2");
+        assert!((imported.texts[6].position_mm[1] - 10.0).abs() < 1e-6);
     }
 
     #[test]

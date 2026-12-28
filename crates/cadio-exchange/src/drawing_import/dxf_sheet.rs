@@ -24,8 +24,9 @@ use crate::dxf::mm_per;
 
 use super::{
     aci_to_rgb, classify_linetype, collect_mtext_string, compute_dxf_sheet_size,
-    dxf_has_non_pos_z_ocs, dxf_skip_polyline_children, parse_dxf_mtext_rotation_deg,
-    sanitize_mtext, sheet_size_from_extents, validate_chord_tol,
+    decode_dxf_text_escapes, dxf_has_non_pos_z_ocs, dxf_skip_polyline_children,
+    mtext_first_line_down_offset, parse_dxf_mtext_layout, sanitize_mtext, sheet_size_from_extents,
+    split_dxf_mtext_paragraphs, validate_chord_tol,
 };
 
 /// Parse an ASCII DXF R12 (`AC1009`) or DXF R2010 (`AC1024`) drawing string into a neutral
@@ -361,19 +362,20 @@ pub fn import_dxf_drawing_str(
                     None
                 };
                 let h = (field_opt_f64(fields, 40).unwrap_or(3.0) * to_mm).max(0.5);
-                let rot_res = if etype == "MTEXT" {
-                    parse_dxf_mtext_rotation_deg(fields)
+                let layout_res = if etype == "MTEXT" {
+                    parse_dxf_mtext_layout(fields)
+                        .map(|(deg, anchor, vrow)| (deg, anchor, Some(vrow)))
                 } else {
-                    Ok(field_opt_f64(fields, 50).unwrap_or(0.0))
+                    Ok((field_opt_f64(fields, 50).unwrap_or(0.0), text_anchor, None))
                 };
-                match rot_res {
+                match layout_res {
                     Err(reason) => {
                         report.record_unmapped(etype, &layer, format!("line {start_line}"), reason);
                     }
-                    Ok(rot) => {
+                    Ok((rot, eff_anchor, vert_row)) => {
                         let raw_text = collect_mtext_string(fields);
                         let lines: Vec<&str> = if etype == "MTEXT" {
-                            raw_text.split("\\P").collect()
+                            split_dxf_mtext_paragraphs(&raw_text)
                         } else {
                             vec![raw_text.as_str()]
                         };
@@ -381,12 +383,15 @@ pub fn import_dxf_drawing_str(
                             .filter(|v| *v > 0.0)
                             .unwrap_or(1.0);
                         let line_step = h * (5.0 / 3.0) * spacing;
+                        let base_off = vert_row.map_or(0.0, |r| {
+                            mtext_first_line_down_offset(r, lines.len(), h, line_step)
+                        });
                         let (sin_r, cos_r) = rot.to_radians().sin_cos();
                         let mut emitted = false;
                         for (line_idx, seg) in lines.into_iter().enumerate() {
-                            let cleaned = sanitize_mtext(seg);
+                            let cleaned = decode_dxf_text_escapes(seg, false);
                             if !cleaned.is_empty() {
-                                let off = line_idx as f64 * line_step;
+                                let off = base_off + line_idx as f64 * line_step;
                                 maybe_extract_title_block_text(
                                     &layer,
                                     &cleaned,
@@ -397,7 +402,7 @@ pub fn import_dxf_drawing_str(
                                     position_mm: [x + sin_r * off, y - cos_r * off],
                                     height_mm: h,
                                     rotation_deg: rot,
-                                    text_anchor: text_anchor.clone(),
+                                    text_anchor: eff_anchor.clone(),
                                     text: cleaned,
                                     visible: ent_visible,
                                 });
