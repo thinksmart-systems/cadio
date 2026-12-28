@@ -32,10 +32,10 @@ part family. The last two questions require evidence beyond the kernel.
 
 | Question | Evidence to collect | Gearbox study today |
 | --- | --- | --- |
-| E1 · Mathematical correctness | Compare the measured geometry to analytical values with units, error bounds and tolerances. Identify sampled checks. | Radius, signed land and volume checks on bounded sections. |
-| E2 · Robustness | Sweep both sides of topology changes, reverse operation order, check continuity and replay, and retain infeasible inputs. | Two section sweeps expose mismatches. Global continuity and replay remain open. |
-| E3 · Generalization | Freeze unseen families and evaluate each operation independently of import success. | The six pinned NIST FTC inputs are development controls. They cannot serve as unseen families. |
-| E4 · Engineering intent | Verify protected interfaces, assembly fit, process allowances and limits on the resulting part. | [Design rules](../crates/cadio-design/src/rules.rs) cover individual properties such as clearance and mass. Full housing acceptance remains open. |
+| E1 · Mathematical correctness | Compare the measured geometry to analytical values with units, error bounds and tolerances. Identify sampled checks. | Analytic radius, signed land, and closed-form volume checks on baseline sections, 4 gearbox housing variants (`< 1e-3 mm³`), and 4 unseen STEP stocks. |
+| E2 · Robustness | Sweep both sides of topology changes, reverse operation order, check continuity and replay, and retain infeasible inputs. | Frozen `blend-lab-v2` suite (96 evaluations) checks G0/G1/G2 continuity, topology events, no-search replay equality, isolated attempt timeouts/crashes, and preserves rib-to-boss/mid-face failures in denominator (`0` false acceptances). |
+| E3 · Generalization | Freeze unseen families and evaluate each operation independently of import success. | 4 frozen unseen STEP families (`unseen_stepped_pocket`, `unseen_clevis_lug`, `unseen_manifold_block`, `unseen_island_ribs`) tested independently of the 6 `dev` NIST FTC controls; see [Gearbox Blend Lab evidence](evidence/gearbox-blend-lab.md). |
+| E4 · Engineering intent | Verify protected interfaces, assembly fit, process allowances and limits on the resulting part. | [Design rules](../crates/cadio-design/src/rules.rs) plus Blend Lab protected mounting-plane (`z = 0`), coaxial through-bore, min-wall, and permitted-adjustment gates; shape review tracked separately. |
 | E5 · Physical prediction | Record the prediction, simulation assumptions where applicable, as-built measurements, uncertainty and residual. Separate calibration and validation parts. | Planned. Manufacturing a part alone cannot establish predictive accuracy. |
 
 ### Reproducing a result

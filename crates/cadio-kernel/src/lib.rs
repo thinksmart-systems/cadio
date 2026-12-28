@@ -14,6 +14,7 @@ pub const BUILD: &str = env!("CADIO_BUILD");
 
 pub mod bezier2d;
 pub mod blend;
+pub mod blend_lab;
 pub mod boolean;
 pub mod cam;
 pub mod capability;

@@ -1,10 +1,15 @@
 # Cadio Blend Lab
 
 Can a designer keep the shape they want by changing the solver for one part?
-The first experiment uses two sections. The complete gearbox, search and
-plugin host are research proposals. See the [proposal](../../openspec/changes/evaluate-blend-intent/proposal.md),
-[evaluation requirements](../../openspec/changes/evaluate-blend-intent/specs/cad-kernel/spec.md)
-and [implementation tasks](../../openspec/changes/evaluate-blend-intent/tasks.md).
+The experiment starts with two analytical sections and now extends to the full
+parametric gearbox housing, frozen tolerances and budget, family-level unseen
+holdouts, three comparative strategies, external STEP transfer, and an out-of-product
+Rust vs. WebAssembly solver comparison. See the
+[proposal](../../openspec/changes/evaluate-blend-intent/proposal.md),
+[evaluation requirements](../../openspec/changes/evaluate-blend-intent/specs/cad-kernel/spec.md),
+[implementation tasks](../../openspec/changes/evaluate-blend-intent/tasks.md),
+[frozen manifest](../../fixtures/kernel/blend-lab-manifest.json), and
+[Gearbox Blend Lab evidence report](../evidence/gearbox-blend-lab.md).
 
 ## What the experiment tells us
 
@@ -46,19 +51,32 @@ unequal-radius cases the respective build rates were 88% and 99%. These
 self-reported results motivate separate contracts and unseen families.
 They establish neither a NIST fillet standard nor a Cadio performance target.
 
-## Reproduce two counterexamples
+## Reproduce the baseline and full Blend Lab suite
 
 Run `just kernel-eval` from the repository root with dependencies cached.
-The [Rust example](../../crates/cadio-kernel/examples/blend_lab.rs) measures
-the returned bodies. An [independent scorer](../../scripts/kernel_eval.py)
-checks the raw values against a fixed 31-attempt schedule. To inspect the
-observations or rescore them separately, use a temporary directory.
+By default, the [Rust example](../../crates/cadio-kernel/examples/blend_lab.rs)
+runs the frozen `blend-lab-v2` suite (32 cases × 3 strategies = 96 evaluations
+across `dev` and `unseen` families) and pipes observations to the
+[independent scorer](../../scripts/kernel_eval.py) checked against
+[blend-lab-manifest.json](../../fixtures/kernel/blend-lab-manifest.json).
+Pass `--v1` to reproduce the original 31-attempt section sweep. To inspect or
+rescore observations separately, use a temporary directory.
 
 ```sh
 out=$(mktemp -d)
-cargo run --offline --locked --profile ci -p cadio-kernel --example blend_lab > "$out/observations.jsonl"
-python3 scripts/kernel_eval.py < "$out/observations.jsonl" > "$out/report.json"
+cargo run --offline --locked --profile ci -p cadio-kernel --example blend_lab > "$out/observations-v2.jsonl"
+python3 scripts/kernel_eval.py < "$out/observations-v2.jsonl" > "$out/report-v2.json"
+
+# Legacy 31-attempt section sweep (blend-sections-v1)
+cargo run --offline --locked --profile ci -p cadio-kernel --example blend_lab -- --v1 > "$out/observations-v1.jsonl"
+python3 scripts/kernel_eval.py < "$out/observations-v1.jsonl" > "$out/report-v1.json"
 ```
+
+For full comparative tables, external unseen STEP recipes
+([fixtures/kernel/blend-lab-external](../../fixtures/kernel/blend-lab-external/README.md)),
+failure breakdown, and the out-of-product native Rust vs. `wasm32-unknown-unknown`
+solver benchmark ([tools/blend-solver-lab](../../tools/blend-solver-lab/)), see
+[docs/evidence/gearbox-blend-lab.md](../evidence/gearbox-blend-lab.md).
 
 The JSON report groups results by section, strategy and control type.
 `met` means all listed checks hold for this section. `mismatch` has a measured

@@ -1,12 +1,27 @@
-//! Offline Blend Lab diagnostics. See docs/product/blend-lab.md for the scope of each measurement.
+//! Offline Blend Lab diagnostics (`blend-sections-v1` and `blend-lab-v2`).
+//! See `docs/product/blend-lab.md` for the scope of each measurement.
+
 use cadio_kernel::{
     KernelError, Limit,
-    blend::{OverflowMode, fillet_edges, fillet_edges_with_overflow},
+    blend::{BlendResult, OverflowMode, fillet_edges, fillet_edges_with_overflow},
+    blend_lab::{
+        AttemptExecOutcome, AttemptWorkerRequest, AttemptWorkerResponse, BlendStrategy,
+        CandidateRecipe, EvalBudget, EvalTolerances,
+        housing::GearboxHousingSpec,
+        solvers::{SolveInput, execute_worker_request},
+        suite::{build_frozen_v2_cases_filtered, evaluate_case, evaluate_case_with_executor},
+    },
     extrude, is_closed, mass, pcurve, tessellate, validate,
 };
 use cadio_model::{Body, EntityId, Point2, Point3, Profile, SurfaceDef, Tolerance};
 use serde_json::{Value, json};
+use std::env;
 use std::f64::consts::FRAC_PI_4;
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const RADIUS_TOL_MM: f64 = 1e-6;
 const VOLUME_TOL_MM3: f64 = 1e-5;
@@ -55,7 +70,6 @@ fn radii(body: &Body) -> Option<(usize, f64, f64, bool)> {
             SurfaceDef::Cylinder { radius, .. } => samples.push(*radius),
             SurfaceDef::Nurbs(_) => {
                 sampled = true;
-                // These rollover ribbons run along u and have a unit v section domain.
                 for u in [0.1, 0.3, 0.5, 0.7, 0.9] {
                     let at = |v| pcurve::point_at(surface, (u, v));
                     for mid in [0.25, 0.5, 0.75] {
@@ -75,8 +89,6 @@ fn radii(body: &Body) -> Option<(usize, f64, f64, bool)> {
     Some((count, min, max, sampled))
 }
 
-// Label each contact by the rib wall its curved face reaches. Sorting the
-// contacts by x would hide the reversal we are trying to detect.
 fn signed_land(body: &Body) -> Option<f64> {
     let mut contacts = [None; 2];
     for face in body.shells.iter().flat_map(|s| &s.faces) {
@@ -128,7 +140,6 @@ fn observe(result: Result<Body, Failure>, r: f64, ribs: bool) -> Value {
         row["ordered_contacts"] = json!(land.map(|d| d >= -body.tolerance.linear()));
     }
     if ribs && 2. * r <= 6. {
-        // Two 4 x 8 ribs on a 24 x 4 base, each inside round adds a square less a quadrant.
         let expected = LENGTH * (24. * 4. + 2. * 4. * 8. + 2. * r * r * (1. - FRAC_PI_4));
         match mass::try_volume(&body) {
             Ok(actual) if actual.is_finite() => {
@@ -164,7 +175,6 @@ fn solve_error(error: KernelError) -> Failure {
 
 fn narrow_face() -> Result<(), String> {
     let tol = Tolerance::default();
-    // Same 2 mm transverse span as blend_l5::narrow_face_overflow_rollover_and_absorption_refusal.
     let bar = prism(Profile::rectangle(2., 10.));
     let edge = longitudinal(&bar, 1., 5.)?;
     let keep = longitudinal(&bar, -1., 5.)?;
@@ -184,13 +194,11 @@ fn narrow_face() -> Result<(), String> {
             result.map(|s| s.body).map_err(solve_error),
         );
     }
-
     Ok(())
 }
 
 fn rib_roots() -> Result<(), String> {
     let tol = Tolerance::default();
-    // An independently drawn section of a gearbox flange. Opposing rib roots share no vertex.
     let points = [
         (-12., -4.),
         (12., -4.),
@@ -234,7 +242,268 @@ fn rib_roots() -> Result<(), String> {
     Ok(())
 }
 
+fn run_attempt_worker() -> Result<(), String> {
+    let mut raw = Vec::new();
+    io::stdin()
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("worker stdin read failed: {e}"))?;
+    let req: AttemptWorkerRequest =
+        serde_json::from_slice(&raw).map_err(|e| format!("worker request decode failed: {e}"))?;
+    let resp = execute_worker_request(&req);
+    let out =
+        serde_json::to_vec(&resp).map_err(|e| format!("worker response encode failed: {e}"))?;
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(&out)
+        .map_err(|e| format!("worker stdout write failed: {e}"))?;
+    stdout
+        .flush()
+        .map_err(|e| format!("worker stdout flush failed: {e}"))
+}
+
+fn spawn_isolated_attempt(
+    exe: &Path,
+    input: &SolveInput<'_>,
+    recipe: &CandidateRecipe,
+    timeout_ms: u64,
+) -> AttemptExecOutcome {
+    let t0 = Instant::now();
+    let req = AttemptWorkerRequest {
+        stock: input.stock.clone(),
+        selectors: input.selectors.to_vec(),
+        keep_selectors: input.keep_selectors.to_vec(),
+        recipe: recipe.clone(),
+        body_tol: input.body_tol,
+    };
+    let payload = match serde_json::to_vec(&req) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return AttemptExecOutcome::Crashed {
+                duration_us: t0.elapsed().as_micros() as u64,
+                exit_code: None,
+                reason: format!("failed to serialize attempt request: {err}"),
+            };
+        }
+    };
+
+    let mut child = match Command::new(exe)
+        .arg("--attempt-worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return AttemptExecOutcome::Crashed {
+                duration_us: t0.elapsed().as_micros() as u64,
+                exit_code: None,
+                reason: format!("failed to spawn isolated attempt worker: {err}"),
+            };
+        }
+    };
+
+    let stdin_handle = child.stdin.take().map(|mut stdin| {
+        thread::spawn(move || {
+            let _ = stdin.write_all(&payload);
+        })
+    });
+    let stdout_handle = child.stdout.take().map(|mut stdout| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Duration::from_millis(timeout_ms.max(1));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if t0.elapsed() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    let duration_us = t0.elapsed().as_micros() as u64;
+    if let Some(h) = stdin_handle {
+        let _ = h.join();
+    }
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    let Some(exit_status) = status else {
+        return AttemptExecOutcome::TimedOut {
+            duration_us,
+            reason: format!("isolated attempt exceeded {timeout_ms} ms budget"),
+        };
+    };
+
+    if !exit_status.success() {
+        let stderr_text = String::from_utf8_lossy(&stderr_bytes);
+        let snippet: String = stderr_text.trim().chars().take(240).collect();
+        return AttemptExecOutcome::Crashed {
+            duration_us,
+            exit_code: exit_status.code(),
+            reason: if snippet.is_empty() {
+                format!("isolated attempt worker exited with status {exit_status}")
+            } else {
+                format!("isolated attempt worker exited with status {exit_status}: {snippet}")
+            },
+        };
+    }
+
+    match serde_json::from_slice::<AttemptWorkerResponse>(&stdout_bytes) {
+        Ok(AttemptWorkerResponse::Ok { body, journal }) => AttemptExecOutcome::Built {
+            result: Box::new(BlendResult {
+                body: *body,
+                journal,
+            }),
+            duration_us,
+        },
+        Ok(AttemptWorkerResponse::Err { kind, reason }) => AttemptExecOutcome::Failed {
+            kind,
+            reason,
+            duration_us,
+            exit_code: Some(0),
+        },
+        Err(err) => AttemptExecOutcome::Crashed {
+            duration_us,
+            exit_code: exit_status.code(),
+            reason: format!("isolated attempt worker returned invalid JSON: {err}"),
+        },
+    }
+}
+
+fn run_v2(
+    case_filter: Option<&str>,
+    strategy_filter: Option<&str>,
+    budget: EvalBudget,
+    isolate_attempts: bool,
+) -> Result<(), String> {
+    let cases = build_frozen_v2_cases_filtered(case_filter)?;
+    let tolerances = EvalTolerances::default();
+    let strategies = [
+        BlendStrategy::OneShot,
+        BlendStrategy::BoundedSearch,
+        BlendStrategy::JointOverlap,
+    ];
+    let current_exe = if isolate_attempts {
+        Some(env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?)
+    } else {
+        None
+    };
+
+    for case in &cases {
+        for strategy in strategies {
+            if let Some(sf) = strategy_filter
+                && strategy.as_str() != sf
+            {
+                continue;
+            }
+            let row = if let Some(exe) = current_exe.as_deref() {
+                evaluate_case_with_executor(case, strategy, budget, tolerances, |input, recipe| {
+                    spawn_isolated_attempt(exe, input, recipe, budget.timeout_ms_per_attempt)
+                })
+            } else {
+                evaluate_case(case, strategy, budget, tolerances)
+            };
+            println!("{row}");
+        }
+    }
+    Ok(())
+}
+
+fn inspect_housing() -> Result<(), String> {
+    let spec = GearboxHousingSpec::default();
+    let body = spec
+        .build(Tolerance::default())
+        .map_err(|e| format!("build housing: {e}"))?;
+    eprintln!(
+        "Housing faces={} edges={} verts={} vol={:.6} expected={:.6}",
+        body.face_count(),
+        body.edges.len(),
+        body.vertices.len(),
+        mass::try_volume(&body).unwrap_or(f64::NAN),
+        spec.analytical_stock_volume_mm3()
+    );
+    for e in &body.edges {
+        let Some(c) = body.curve(e.curve) else {
+            continue;
+        };
+        if matches!(c, cadio_model::CurveDef::Circle { .. }) {
+            eprintln!("  circle edge {:?}: {:?} verts={:?}", e.id, c, e.vertices);
+        } else {
+            let p0 = body.vertex(e.vertices[0]).map(|v| v.point);
+            let p1 = body.vertex(e.vertices[1]).map(|v| v.point);
+            if let (Some(a), Some(b)) = (p0, p1)
+                && a.x > -2.0
+                && a.x < 1.0
+                && (a.z - b.z).abs() > 1.0
+            {
+                eprintln!(
+                    "  rib-boss vert edge {:?}: ({:.4},{:.4},{:.4})->({:.4},{:.4},{:.4}) curve={:?}",
+                    e.id, a.x, a.y, a.z, b.x, b.y, b.z, c
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|w| w[0] == name)
+        .map(|w| w[1].as_str())
+}
+
 fn main() -> Result<(), String> {
-    rib_roots()?;
-    narrow_face()
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--attempt-worker") {
+        return run_attempt_worker();
+    }
+    if args.iter().any(|a| a == "--inspect-housing") {
+        return inspect_housing();
+    }
+    if args.iter().any(|a| a == "--v1") {
+        rib_roots()?;
+        return narrow_face();
+    }
+    let case_filter = parse_flag(&args, "--case");
+    let strategy_filter = parse_flag(&args, "--strategy");
+    let mut budget = EvalBudget::default();
+    if let Some(v) = parse_flag(&args, "--max-attempts") {
+        budget.max_attempts = v
+            .parse::<usize>()
+            .map_err(|e| format!("invalid --max-attempts `{v}`: {e}"))?;
+    }
+    if let Some(v) = parse_flag(&args, "--timeout-ms") {
+        budget.timeout_ms_per_attempt = v
+            .parse::<u64>()
+            .map_err(|e| format!("invalid --timeout-ms `{v}`: {e}"))?;
+    }
+    let isolate_attempts = !args.iter().any(|a| a == "--in-process");
+    run_v2(case_filter, strategy_filter, budget, isolate_attempts)
 }
