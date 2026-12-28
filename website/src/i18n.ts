@@ -28,8 +28,8 @@ export const MCP_SNIPPETS = {
 
 export const INSTALL_COMMANDS = {
   stable: {
-    unix: [`curl -fsSL ${SITE_URL}/install.sh |`, 'sh'],
-    windows: [`irm ${SITE_URL}/install.ps1 |`, 'iex'],
+    unix: [`curl -fsSL ${SITE_URL}/install.sh |`, 'sh -s -- --channel stable'],
+    windows: [`& ([scriptblock]::Create((irm ${SITE_URL}/install.ps1)))`, '--channel stable'],
   },
   beta: {
     unix: [`curl -fsSL ${SITE_URL}/install.sh |`, 'sh -s -- --channel beta'],

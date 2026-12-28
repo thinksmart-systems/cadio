@@ -321,9 +321,10 @@ test('curl banner advertises stable + beta installers and manifests', async () =
       )
       assert.equal(res.status, 200)
       const text = await res.text()
-      assert.match(text, /usecad\.io\/install\.sh \| sh/)
-      assert.match(text, /usecad\.io\/install\.ps1/)
-      assert.match(text, /--channel beta/)
+      assert.match(text, /usecad\.io\/install\.sh \| sh -s -- --channel stable/)
+      assert.match(text, /usecad\.io\/install\.ps1.*--channel stable/)
+      assert.match(text, /usecad\.io\/install\.sh \| sh -s -- --channel beta/)
+      assert.match(text, /usecad\.io\/install\.ps1.*--channel beta/)
       assert.match(text, /usecad\.io\/latest\.json/)
       assert.match(text, /usecad\.io\/beta\.json/)
     },

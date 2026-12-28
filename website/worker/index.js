@@ -23,8 +23,8 @@ const ANSI_BANNER = `
 
   ${S}INSTALL STABLE (macOS Apple Silicon / Linux x86_64 / Windows x86_64)${X}
     https://usecad.io/#download
-    curl -fsSL https://usecad.io/install.sh | sh
-    irm https://usecad.io/install.ps1 | iex
+    curl -fsSL https://usecad.io/install.sh | sh -s -- --channel stable
+    & ([scriptblock]::Create((irm https://usecad.io/install.ps1))) --channel stable
 
   ${S}INSTALL BETA (rolling)${X}
     curl -fsSL https://usecad.io/install.sh | sh -s -- --channel beta
