@@ -1,7 +1,7 @@
 import { createSignal } from 'solid-js'
 import { SegmentedControl, SegmentedControlItem } from '@ui-sdk/solid/segmented-control'
 import icon from '../../../crates/cadio-app/assets/cadio-icon.svg?url'
-import workbench from '../../../docs/brand/model.png?url'
+import workbench from '../assets/model.png?url'
 import { INSTALL_COMMANDS, REPO_URL, t } from '../i18n'
 import { releases, useReleases, type ReleaseChannel } from '../release'
 import { Arrow } from '../ui'

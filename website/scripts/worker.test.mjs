@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { lstatSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import worker from '../worker/index.js'
 
@@ -328,5 +329,16 @@ test('curl banner advertises stable + beta installers and manifests', async () =
       assert.match(text, /usecad\.io\/latest\.json/)
       assert.match(text, /usecad\.io\/beta\.json/)
     },
+  )
+})
+
+test('website/src/assets/model.png is a non-symlink byte-exact copy of docs/brand/model.png', () => {
+  const websiteCopy = new URL('../src/assets/model.png', import.meta.url)
+  const brandSource = new URL('../../docs/brand/model.png', import.meta.url)
+  assert.equal(lstatSync(websiteCopy).isSymbolicLink(), false, 'model.png copy must not be a symlink')
+  assert.equal(
+    Buffer.compare(readFileSync(websiteCopy), readFileSync(brandSource)),
+    0,
+    'website/src/assets/model.png must match docs/brand/model.png byte-for-byte',
   )
 })
