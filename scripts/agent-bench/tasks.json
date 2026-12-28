@@ -45,6 +45,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-10, -5, -2], [10, 5, 2]]
+          },
+          "fits": []
+        },
         "expected_volume": 686.9026644708274,
         "volume_tolerance": 0.05,
         "expected_bodies": 1,
@@ -96,6 +103,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-30, -30, 0], [30, 30, 8]]
+          },
+          "fits": []
+        },
         "expected_volume": 20106.192982974677,
         "volume_tolerance": 0.5,
         "expected_bodies": 1,
@@ -153,6 +167,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-20, -15, -10], [20, 15, 10]]
+          },
+          "fits": []
+        },
         "expected_volume": 7152.0,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -201,6 +222,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-15, -10, -5], [15, 10, 5]]
+          },
+          "fits": []
+        },
         "expected_volume": 5965.663706143592,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -262,6 +290,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-10, -10, -6], [10, 10, 14]]
+          },
+          "fits": []
+        },
         "expected_volume": 4674.689868536003,
         "volume_tolerance": 0.5,
         "expected_bodies": 1,
@@ -302,6 +337,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-25, -25, 0], [25, 25, 14]]
+          },
+          "fits": []
+        },
         "expected_volume": 17695.54422012011,
         "volume_tolerance": 0.5,
         "expected_bodies": 1,
@@ -432,6 +474,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-15, -10, -6], [15, 10, 6]]
+          },
+          "fits": []
+        },
         "expected_volume": 6257.522203923062,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -527,6 +576,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-20, -10, -3], [20, 10, 9]]
+          },
+          "fits": []
+        },
         "expected_volume": 5403.185307179586,
         "volume_tolerance": 0.5,
         "expected_bodies": 1,
@@ -789,6 +845,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-23, -23, -3], [23, 23, 3]]
+          },
+          "fits": []
+        },
         "expected_volume": 9981.663947298419,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -1135,6 +1198,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-23, -23, -4], [23, 23, 4]]
+          },
+          "fits": []
+        },
         "expected_volume": 14157.115279533802,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -1335,6 +1405,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-10, -5, -5], [10, 5, 5]]
+          },
+          "fits": []
+        },
         "expected_volume": 1717.2566611769182,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -1405,6 +1482,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-10, -5, -5], [10, 5, 5]]
+          },
+          "fits": []
+        },
         "expected_volume": 1874.336293856408,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -1477,6 +1561,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-10, -5, -5], [10, 5, 8]]
+          },
+          "fits": []
+        },
         "expected_volume": 2108.0,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -1524,6 +1615,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-10, -5, -5], [10, 5, 5]]
+          },
+          "fits": []
+        },
         "expected_volume": 988.5,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -1586,6 +1684,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-10, -10, -9.5395], [10, 10, 9.5395]]
+          },
+          "fits": []
+        },
         "expected_volume": 3636.224576399919,
         "volume_tolerance": 0.5,
         "expected_bodies": 1,
@@ -1656,6 +1761,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-10, -5, -5], [10, 5, 5]]
+          },
+          "fits": []
+        },
         "expected_volume": 1874.336293856408,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -1779,6 +1891,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-10, -5, -5], [10, 5, 8]]
+          },
+          "fits": []
+        },
         "expected_volume": 1765.2571342915917,
         "volume_tolerance": 0.2,
         "expected_bodies": 1,
@@ -1858,6 +1977,13 @@
         }
       ],
       "oracle": {
+        "assembly": {
+          "tolerance": 0.2,
+          "bounds": {
+            "part": [[-10, -5, -5], [10, 5, 5]]
+          },
+          "fits": []
+        },
         "expected_volume": 1557.2578439636009,
         "volume_tolerance": 0.2,
         "expected_bodies": 1,

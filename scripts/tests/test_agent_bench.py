@@ -79,6 +79,13 @@ def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapse
 
 
 class AgentBenchManifestTests(unittest.TestCase):
+    def test_single_part_requires_world_bounds(self):
+        manifest, _ = scorer.load_manifest()
+        task = manifest["tasks"][0]
+        del task["oracle"]["assembly"]
+        errors = scorer.validate_manifest(manifest, REPO_ROOT)
+        self.assertTrue(any(task["id"] in error and "placement" in error for error in errors))
+
     def test_frozen_manifest_integrity(self) -> None:
         manifest, _ = scorer.load_manifest()
         errors = scorer.validate_manifest(manifest, REPO_ROOT)
@@ -229,6 +236,23 @@ class AgentBenchFitTests(unittest.TestCase):
 
 
 class AgentBenchGeometryChecksTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise native save, reopen and STEP")
+    def test_centered_bore_requires_the_block_to_share_its_center(self):
+        binary = os.environ["CADIO_BIN"]
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "np_08_counterbored_block")
+        self.assertTrue(scorer.run_offline_task(task, binary, REPO_ROOT)["passed"])
+        # Translate just the plate. The tool stays on the specified axis.
+        profile = dict(tool="doc.create_profile", args=dict(
+            points=[[-13, -10], [17, -10], [17, 10], [-13, 10]], above=6, below=6,
+        ))
+        shifted = dict(task, reference_actions=[profile, *task["reference_actions"][1:]])
+        result = scorer.run_offline_task(shifted, binary, REPO_ROOT)
+        self.assertFalse(result["passed"])
+        for stage in ("", "reopened_", "step_"):
+            for metric in ("volume", "bodies", "extents"):
+                self.assertIs(result["checks"][stage + metric], True)
+            self.assertIs(result["checks"][stage + "placements"], False)
+
     def test_wrong_aspect_plate_and_off_center_bore_fail_facts_checks(self) -> None:
         # Correct 20x10x4 plate with centered Ø6 bore.
         good_facts = {
@@ -1899,6 +1923,7 @@ class AgentBenchScorerTests(unittest.TestCase):
             ("np_01", ["reopened", "lint_clean"], None),
             ("np_01", ["bodies"], True),
             ("np_01", ["reopened", "members", 0, "bounds", 1], [5, 6, 7]),
+            ("np_01", ["step", "members", 0, "bounds"], [[-8, -5, -2], [12, 5, 2]]),
             ("np_01", ["step", "members", 0, "cylinders"], []),
             ("se_03", ["members", 0, "planes"], []),
             ("ee_01", ["members", 0, "bounds"], [[0, 0, 0], [1, 1, 1]]),
@@ -1977,9 +2002,6 @@ class AgentBenchScorerTests(unittest.TestCase):
 
     def test_score_trials_cli_recounts_its_own_card_and_rejects_mismatched_sources(self) -> None:
         record = _passing_record(self.manifest["tasks"][0])
-        geometry = ("volume", "bodies", "lint_clean", "extents", "bores")
-        record["checks"] = {prefix + key: True for prefix in ("", "reopened_", "step_") for key in geometry}
-        record["checks"].update(reopen_survival=True, independent_readback=True)
         card = scorer.score_trials(self.manifest, [record], "offline_replay", self.digest, {"channel": "typed"})
         with tempfile.TemporaryDirectory() as tmp:
             source, output = Path(tmp) / "card.json", Path(tmp) / "out.json"
