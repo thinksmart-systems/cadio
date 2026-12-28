@@ -1158,32 +1158,49 @@ class ProductReadbackTests(unittest.TestCase):
                 result = compare.summarize_product("cadio", [task], [trial])["overall"]
                 self.assertEqual((result["timeouts"], result["false_passes"]), (1, int(violation)))
 
-    def test_timeout_retains_partial_work_but_cannot_be_turned_into_a_pass(self):
+    def test_timeout_rechecks_available_edits_without_awarding_credit(self):
+        task = dict(id="nominal", title="plate", prompt="edit", group="new_part", split="dev",
+                    expect_refusal=False, oracle=dict(self.oracle, require_lint_clean=False))
+
         def expire(cmd, *, cwd, **kwargs):
-            work = Path(cwd)
-            (work / "output.step").write_bytes(b"partial")
-            (work / "refusal.json").write_text(json.dumps(self.refusal))
+            (Path(cwd) / "output.step").write_bytes(b"submitted")
+            if native:
+                (Path(cwd) / "output.cadio").touch()
             raise subprocess.TimeoutExpired(cmd, 1)
 
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(subprocess, "run", side_effect=expire) as runner,
-            mock.patch.object(compare, "verify_product_output") as verifier,
+        def reopen(tool, args):
+            if tool == "doc.export_step":
+                Path(args["path"]).write_bytes(b"reopened")
+            return False, {}, None
+
+        wrong = dict(self.good, volume=360)
+        draft = dict(self.good, lint_clean=False)
+        for reading, native, missing, changed in (
+            (None, False, True, False), (wrong, False, True, True), (wrong, True, False, True),
+            (self.good, True, False, False), (draft, True, False, False),
         ):
-            root = Path(tmp)
-            task = dict(id="nominal", title="plate", prompt="edit", group="new_part", split="dev",
-                        expect_refusal=False, oracle=self.oracle)
-            record = compare.run_single_pi_trial("cadio", task, 1, None, "cadio", None, 1, "low", None, root)
-            self.assertTrue(record["timed_out"])
-            self.assertFalse(record["correct_refusal"])
-            self.assertFalse(record["passed"])
-            files = compare.trial_files(root, record)
-            self.assertEqual((files / "output.step").read_bytes(), b"partial")
-            self.assertEqual(json.loads((files / "refusal.json").read_text()), self.refusal)
-            with self.assertRaises(ValueError):
-                compare.regrade_trial(root, record, "cadio", None)
-            runner.assert_called_once()
-            verifier.assert_not_called()
+            with (
+                self.subTest(reading=reading, native=native), tempfile.TemporaryDirectory() as tmp,
+                mock.patch.object(subprocess, "run", side_effect=expire) as runner,
+                mock.patch.object(scorer, "McpClient") as client,
+                mock.patch.object(compare, "measure_step_cadio", return_value=reading),
+                mock.patch.object(compare, "measure_step_solidcraft", return_value=reading),
+            ):
+                client.return_value.call_tool.side_effect = reopen
+                root = Path(tmp)
+                trial = compare.run_single_pi_trial("cadio", task, 1, None, "cadio", None, 1, "low", None, root)
+                self.assertTrue(trial["timed_out"])
+                files = compare.trial_files(root, trial)
+                self.assertEqual((files / "output.step").read_bytes(), b"submitted")
+                if native:
+                    self.assertEqual((files / "reopened.step").read_bytes(), b"reopened")
+                for row in (trial, compare.regrade_trial(root, trial, "cadio", None)):
+                    self.assertFalse(row["passed"] or row["correct_refusal"] or row["false_pass"])
+                    self.assertFalse(row["reopen_survival"] or row["independent_readback"])
+                    self.assertFalse(row["details"]["draft_edit"])
+                    self.assertEqual(row["details"]["wrong_delivery"], changed)
+                    self.assertEqual(row["details"]["missing_evidence"], missing)
+                runner.assert_called_once()
 
     def test_compare_rejects_missing_stock_dimensions_before_scheduling(self):
         manifest, _ = scorer.load_manifest()
