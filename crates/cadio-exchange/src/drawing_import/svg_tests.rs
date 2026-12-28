@@ -161,3 +161,34 @@ LINE2</text>
             .all(|u| u.entity_type == "<text>" && u.reason.contains("xml:space"))
     );
 }
+
+#[test]
+fn svg_default_whitespace_collapses_ascii_runs_across_tspans_and_preserves_nbsp() {
+    let svg = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100mm\" height=\"100mm\" viewBox=\"0 0 100 100\">\n",
+        "  <g id=\"NOTES\">\n",
+        "    <text x=\"10\" y=\"15\">DRILL  THRU</text>\n",
+        "    <text x=\"10\" y=\"30\">DRILL <tspan>  THRU</tspan></text>\n",
+        "    <text x=\"10\" y=\"45\">  REAM\t\n  H7  </text>\n",
+        "    <text x=\"10\" y=\"60\">M8\u{00A0}X\u{00A0}1.25</text>\n",
+        "  </g>\n",
+        "</svg>\n",
+    );
+
+    let (sheet, report) =
+        import_svg_drawing_str(svg, Unit::Millimetre, None).expect("SVG with default whitespace");
+    assert!(report.unmapped_entities.is_empty());
+    let imp = sheet.imported.as_ref().expect("imported SVG");
+    let labels: Vec<&str> = imp.texts.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "DRILL THRU",
+            "DRILL THRU",
+            "REAM H7",
+            "M8\u{00A0}X\u{00A0}1.25"
+        ]
+    );
+    assert_eq!(report.preserved_counts.get("text"), Some(&4));
+}

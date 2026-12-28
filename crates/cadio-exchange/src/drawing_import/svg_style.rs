@@ -847,6 +847,28 @@ pub(super) fn svg_unmapped_text_attr(
     effective_layout.unmapped_reason(local_tag)
 }
 
+/// Normalize SVG default (`xml:space="default"` / `white-space: normal`) whitespace by
+/// collapsing contiguous ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`) into a single space
+/// and stripping leading/trailing ASCII whitespace while preserving non-breaking spaces (`U+00A0`).
+pub(super) fn normalize_svg_default_ws(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if matches!(ch, ' ' | '\t' | '\n' | '\r') {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Inherited SVG 1.1 `marker` / `marker-start` / `marker-mid` / `marker-end` state honoring
 /// inline CSS `style` precedence (`!important`), `marker` shorthand vs longhand ordering, and
 /// `none`/`inherit`/`initial`/`unset` resets.

@@ -22,7 +22,8 @@ use cadio_model::{
 
 use super::svg_style::{
     SvgDashState, SvgMarkerState, SvgPaintState, SvgTextLayoutState, SvgVisState,
-    emit_svg_path_subpaths, record_svg_approx, resolve_svg_linetype, svg_unmapped_text_attr,
+    emit_svg_path_subpaths, normalize_svg_default_ws, record_svg_approx, resolve_svg_linetype,
+    svg_unmapped_text_attr,
 };
 use super::svg_transform::{
     Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, ensure_svg_layer, extract_numeric_mm,
@@ -121,8 +122,7 @@ fn emit_svg_text_run(
     content: &mut ImportedDrawingContent,
     report: &mut DrawingImportReport,
 ) {
-    let trimmed = run.buf.trim().to_owned();
-    if trimmed.is_empty() {
+    if run.buf.trim().is_empty() {
         return;
     }
     if run.has_significant_preserved_ws || run.ends_with_preserved_ws {
@@ -134,6 +134,10 @@ fn emit_svg_text_run(
                 "SVG text with `xml:space=\"preserve\"` / `white-space: pre*` contains significant leading, trailing, repeated, or control whitespace that shifts glyph placement; skipped without trimming",
             );
         }
+        return;
+    }
+    let trimmed = normalize_svg_default_ws(&run.buf);
+    if trimmed.is_empty() {
         return;
     }
     ensure_svg_layer(
