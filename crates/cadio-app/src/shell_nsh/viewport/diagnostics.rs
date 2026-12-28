@@ -870,7 +870,7 @@ mod tests {
                 a.face_index == b.face_index
                     && (a.shade * 255.0).round() == (b.shade * 255.0).round()
             })
-            .filter(|g| g.len() >= 1 && g[0].face_index == 5)
+            .filter(|g| g.first().is_some_and(|f| f.face_index == 5))
             .count();
 
         let batches = batch_software_faces(raw_faces);
