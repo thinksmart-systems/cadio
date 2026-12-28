@@ -70,7 +70,10 @@ impl Part {
             }
             if matches!(
                 feature.command.as_str(),
-                cadio_model::commands::DIMENSION | SET_HIDDEN
+                cadio_model::commands::DIMENSION
+                    | cadio_model::commands::ADD_DATUM_FEATURE
+                    | cadio_model::commands::ADD_FCF
+                    | SET_HIDDEN
             ) {
                 continue;
             }

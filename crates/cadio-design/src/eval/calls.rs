@@ -1,6 +1,7 @@
 use super::*;
 
 impl EvalCtx<'_> {
+    #[inline(never)]
     pub(super) fn eval_call(&mut self, c: &syn::ExprCall) -> Result<Value, DslEvalError> {
         let syn::Expr::Path(func_path) = c.func.as_ref() else {
             return Err(self
@@ -192,17 +193,17 @@ impl EvalCtx<'_> {
             }
             "Placement::origin" | "cadio_design::Placement::origin" => {
                 check_arity(&fn_name, &args, 0, span, self.source)?;
-                Ok(Value::Placement(TrackedPlacement::origin_at(
+                Ok(Value::Placement(Box::new(TrackedPlacement::origin_at(
                     line,
                     self.active_loop(),
-                )))
+                ))))
             }
             "Placement::at" | "cadio_design::Placement::at" => {
                 check_arity(&fn_name, &args, 3, span, self.source)?;
                 let x = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
                 let y = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
                 let z = expect_into_mm(&args[2], c.args[2].span(), self.source)?;
-                Ok(Value::Placement(TrackedPlacement {
+                Ok(Value::Placement(Box::new(TrackedPlacement {
                     placement: Placement::at(mm(x.value), mm(y.value), mm(z.value)),
                     x,
                     y,
@@ -225,13 +226,13 @@ impl EvalCtx<'_> {
                         line,
                         self.active_loop(),
                     ),
-                }))
+                })))
             }
             "Placement::at_x" | "cadio_design::Placement::at_x" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
                 let x = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
                 let active_loop = self.active_loop();
-                Ok(Value::Placement(TrackedPlacement {
+                Ok(Value::Placement(Box::new(TrackedPlacement {
                     placement: Placement::at_x(mm(x.value)),
                     x,
                     y: TrackedScalar::implicit(0.0, "implicit y (0.0)", line, active_loop),
@@ -239,13 +240,13 @@ impl EvalCtx<'_> {
                     spin: TrackedScalar::implicit(0.0, "implicit spin (0.0)", line, active_loop),
                     tilt: TrackedScalar::implicit(0.0, "implicit tilt (0.0)", line, active_loop),
                     roll: TrackedScalar::implicit(0.0, "implicit roll (0.0)", line, active_loop),
-                }))
+                })))
             }
             "Placement::at_y" | "cadio_design::Placement::at_y" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
                 let y = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
                 let active_loop = self.active_loop();
-                Ok(Value::Placement(TrackedPlacement {
+                Ok(Value::Placement(Box::new(TrackedPlacement {
                     placement: Placement::at_y(mm(y.value)),
                     x: TrackedScalar::implicit(0.0, "implicit x (0.0)", line, active_loop),
                     y,
@@ -253,13 +254,13 @@ impl EvalCtx<'_> {
                     spin: TrackedScalar::implicit(0.0, "implicit spin (0.0)", line, active_loop),
                     tilt: TrackedScalar::implicit(0.0, "implicit tilt (0.0)", line, active_loop),
                     roll: TrackedScalar::implicit(0.0, "implicit roll (0.0)", line, active_loop),
-                }))
+                })))
             }
             "Placement::at_z" | "cadio_design::Placement::at_z" => {
                 check_arity(&fn_name, &args, 1, span, self.source)?;
                 let z = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
                 let active_loop = self.active_loop();
-                Ok(Value::Placement(TrackedPlacement {
+                Ok(Value::Placement(Box::new(TrackedPlacement {
                     placement: Placement::at_z(mm(z.value)),
                     x: TrackedScalar::implicit(0.0, "implicit x (0.0)", line, active_loop),
                     y: TrackedScalar::implicit(0.0, "implicit y (0.0)", line, active_loop),
@@ -267,14 +268,14 @@ impl EvalCtx<'_> {
                     spin: TrackedScalar::implicit(0.0, "implicit spin (0.0)", line, active_loop),
                     tilt: TrackedScalar::implicit(0.0, "implicit tilt (0.0)", line, active_loop),
                     roll: TrackedScalar::implicit(0.0, "implicit roll (0.0)", line, active_loop),
-                }))
+                })))
             }
             "Placement::at_xy" | "cadio_design::Placement::at_xy" => {
                 check_arity(&fn_name, &args, 2, span, self.source)?;
                 let x = expect_into_mm(&args[0], c.args[0].span(), self.source)?;
                 let y = expect_into_mm(&args[1], c.args[1].span(), self.source)?;
                 let active_loop = self.active_loop();
-                Ok(Value::Placement(TrackedPlacement {
+                Ok(Value::Placement(Box::new(TrackedPlacement {
                     placement: Placement::at_xy(mm(x.value), mm(y.value)),
                     x,
                     y,
@@ -282,7 +283,7 @@ impl EvalCtx<'_> {
                     spin: TrackedScalar::implicit(0.0, "implicit spin (0.0)", line, active_loop),
                     tilt: TrackedScalar::implicit(0.0, "implicit tilt (0.0)", line, active_loop),
                     roll: TrackedScalar::implicit(0.0, "implicit roll (0.0)", line, active_loop),
-                }))
+                })))
             }
             "Placement::polar" | "cadio_design::Placement::polar" => {
                 check_arity(&fn_name, &args, 3, span, self.source)?;
@@ -315,7 +316,7 @@ impl EvalCtx<'_> {
                     model_expr: y_model,
                     refs_param: refs_xy,
                 };
-                Ok(Value::Placement(TrackedPlacement {
+                Ok(Value::Placement(Box::new(TrackedPlacement {
                     placement: Placement::at(mm(x_val), mm(y_val), mm(z.value)),
                     x,
                     y,
@@ -323,7 +324,7 @@ impl EvalCtx<'_> {
                     spin: TrackedScalar::implicit(0.0, "implicit spin (0.0)", line, active_loop),
                     tilt: TrackedScalar::implicit(0.0, "implicit tilt (0.0)", line, active_loop),
                     roll: TrackedScalar::implicit(0.0, "implicit roll (0.0)", line, active_loop),
-                }))
+                })))
             }
             "ArcTarget::sketch_arc"
             | "ArcTarget::SketchArc"

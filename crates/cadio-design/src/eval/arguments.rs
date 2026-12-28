@@ -965,6 +965,7 @@ pub(super) fn format_value(
             Ok(format!("{}", s.value))
         }
         Value::Str(s) => Ok(s.clone()),
+        Value::Char(c) => Ok(c.to_string()),
         Value::Bool(b) => Ok(b.to_string()),
         other => Err(source.err(
             span,
@@ -980,6 +981,7 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
     match val {
         Value::Unit => "()",
         Value::Bool(_) => "bool",
+        Value::Char(_) => "char",
         Value::Int { .. } => "integer",
         Value::Scalar(_) => "f64",
         Value::LengthMm(_) => "Length<Millimetre>",
@@ -1033,6 +1035,11 @@ pub(super) fn value_kind_name(val: &Value) -> &'static str {
         Value::RotaryConvention(_) => "RotaryConvention",
         Value::CamSetup(_) => "CamSetup",
         Value::Axis3D(_) => "Axis3D",
+        Value::PmiStandard(_) => "PmiStandard",
+        Value::DatumGeometryKind(_) => "DatumGeometryKind",
+        Value::MaterialCondition(_) => "MaterialCondition",
+        Value::PmiDatum(_) => "Datum",
+        Value::PmiFcf(_) => "Fcf",
         Value::Command(_) => "Command",
         Value::Rule(_) => "Rule",
         Value::Process(_) => "Process",

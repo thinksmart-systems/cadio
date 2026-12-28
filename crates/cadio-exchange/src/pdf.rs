@@ -8,6 +8,7 @@
 //! a bordered engineering title block, and exact 20-byte `xref` offsets.
 
 mod drawing_polish;
+pub mod pmi_render;
 mod render;
 mod resolved_sheet;
 
@@ -24,6 +25,9 @@ use crate::dxf::mm_per;
 pub use crate::dxf::{
     DatumSymbol, DimensionalTolerance, DrawingGdtOverlay, FeatureControlFrame, GdtCharacteristic,
     TolerancedDimension, ViewGdtAnnotations,
+};
+pub use pmi_render::{
+    emit_projected_pmi_pdf, pdf_resolved_sheet_bytes_with_pmi, write_pdf_resolved_sheet_with_pmi,
 };
 pub use resolved_sheet::{
     PdfSheetError, pdf_resolved_sheet_bytes, pdf_resolved_sheet_bytes_with_welds,

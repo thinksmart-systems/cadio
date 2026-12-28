@@ -11,6 +11,7 @@
 //! and Y-down to Y-up coordinate conversion into closed `Profile`s.
 
 mod drawing_polish;
+pub mod pmi_render;
 mod reader;
 mod render;
 mod resolved_sheet;
@@ -28,6 +29,9 @@ pub use crate::dxf::{
     TolerancedDimension, ViewGdtAnnotations,
 };
 use crate::threemf::escape_xml;
+pub use pmi_render::{
+    render_projected_pmi_svg, svg_resolved_sheet_with_pmi, write_svg_resolved_sheet_with_pmi,
+};
 pub use reader::{
     read_svg, read_svg_profiles, read_svg_profiles_with_report, read_svg_str, svg_to_profiles,
     svg_to_profiles_with_report,

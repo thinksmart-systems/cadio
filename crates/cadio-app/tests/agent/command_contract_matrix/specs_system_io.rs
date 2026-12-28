@@ -1326,5 +1326,33 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             result_check: Some(|r| r["profiles"] == json!(1)),
             needs_allow_paths: true,
         },
+        ContractSpec {
+            id: "doc.import_drawing",
+            seed: Empty,
+            undo: DocUndo,
+            valid_params: |c| {
+                json!({
+                    "path": c.dxf_file.display().to_string(),
+                    "sheet_name": "imported_dxf"
+                })
+            },
+            invalid_params: |c| json!({ "path": c.tmp.path("unsupported.dwg").display().to_string() }),
+            expect_result_keys: &[
+                "sheet",
+                "path",
+                "format",
+                "size_mm",
+                "layer_count",
+                "entity_count",
+                "dimension_count",
+                "callout_count",
+                "title_block",
+                "report",
+            ],
+            result_check: Some(|r| {
+                r["sheet"] == json!("imported_dxf") && r["entity_count"].as_u64().unwrap_or(0) >= 1
+            }),
+            needs_allow_paths: true,
+        },
     ]
 }

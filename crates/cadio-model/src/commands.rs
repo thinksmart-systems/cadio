@@ -182,6 +182,7 @@ pub mod cam_modal;
 mod direct;
 mod drawing;
 mod features;
+mod pmi_import;
 mod sheet_metal;
 mod sketch3d;
 mod surfacing;
@@ -217,6 +218,10 @@ pub use features::{
     MirrorParams, PatternCircularParams, PatternLinearParams, PlaneRef, RemoveConfigurationParams,
     SetConfigurationParams, SweepCurve, SweepParams, SweepPath, SweepSourceRecipe,
     default_pattern_angle,
+};
+pub use pmi_import::{
+    ADD_DATUM_FEATURE, ADD_FCF, AddDatumFeatureParams, AddFcfParams, DatumRefParam, IMPORT_DRAWING,
+    ImportDrawingParams, OBSERVE_PMI_VALIDATE, ObservePmiValidateParams,
 };
 pub use sheet_metal::{
     ExportFlatPatternDxfParams, ObserveSheetMetalParams, SheetBaseFlangeParams,

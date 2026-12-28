@@ -51,6 +51,7 @@ mod part21_geom;
 mod part21_parse;
 mod part21_shells;
 mod pmi;
+pub mod pmi_ap242;
 mod product;
 mod products;
 mod syntax;
@@ -71,6 +72,12 @@ pub use assembly::{
     step_nested_assembly_text, step_nested_assembly_text_in_unit, step_nested_assembly_with_pmi,
     write_step_assembly, write_step_assembly_in_unit, write_step_nested_assembly,
     write_step_nested_assembly_in_unit,
+};
+pub use pmi_ap242::{
+    ImportedStepPmi, parse_step_with_imported_pmi, parse_step_with_semantic_pmi,
+    parse_step_with_semantic_pmi_as, read_step_with_semantic_pmi, read_step_with_semantic_pmi_as,
+    step_text_with_semantic_pmi, step_text_with_semantic_pmi_for_body,
+    write_step_with_semantic_pmi, write_step_with_semantic_pmi_for_body,
 };
 pub use products::{StepOccurrence, StepProducts, step_products};
 

@@ -1430,6 +1430,12 @@ impl EvalCtx<'_> {
                 }
                 Ok(Value::Part(tp))
             }
+            "datum_feature"
+            | "try_datum_feature"
+            | "feature_control_frame"
+            | "try_feature_control_frame" => {
+                self.eval_part_pmi_method(tp, method, args, arg_exprs, line, span)
+            }
             _ => {
                 if self
                     .try_eval_part_vertical_method(&mut tp, method, args, arg_exprs, line, span)?

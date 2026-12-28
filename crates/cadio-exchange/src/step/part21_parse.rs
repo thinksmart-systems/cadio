@@ -190,6 +190,8 @@ pub(super) struct Part21 {
     pub(super) value_items: BTreeMap<u64, (String, f64)>,
     /// Geometric tolerances in file order: `(kind, name, magnitude_ref, target_aspect_ref, datum_refs)`.
     pub(super) geometric_tolerances: Vec<(GeometricToleranceKind, String, u64, u64, Vec<u64>)>,
+    /// Extended AP242 semantic PMI entity graph (all 8 characteristics, datum systems, modifiers).
+    pub(super) ap242_pmi: pmi_ap242::Ap242PmiStore,
     pub(super) vertices: Vec<(u64, u64)>,
     pub(super) edges: Vec<EdgeEntity>,
     pub(super) oriented: BTreeMap<u64, (u64, bool)>,
@@ -858,6 +860,12 @@ impl Part21 {
             }
             "FLATNESS_TOLERANCE" => {
                 self.parse_geometric_tolerance(GeometricToleranceKind::Flatness, &arguments, line)?;
+                pmi_ap242::record_legacy_simple_tolerance(
+                    self,
+                    GeometricToleranceKind::Flatness,
+                    &arguments,
+                    line,
+                )?;
             }
             "PERPENDICULARITY_TOLERANCE" => {
                 self.parse_geometric_tolerance(
@@ -865,9 +873,21 @@ impl Part21 {
                     &arguments,
                     line,
                 )?;
+                pmi_ap242::record_legacy_simple_tolerance(
+                    self,
+                    GeometricToleranceKind::Perpendicularity,
+                    &arguments,
+                    line,
+                )?;
             }
             "POSITION_TOLERANCE" => {
                 self.parse_geometric_tolerance(GeometricToleranceKind::Position, &arguments, line)?;
+                pmi_ap242::record_legacy_simple_tolerance(
+                    self,
+                    GeometricToleranceKind::Position,
+                    &arguments,
+                    line,
+                )?;
             }
             "PARALLELISM_TOLERANCE" => {
                 self.parse_geometric_tolerance(
@@ -875,9 +895,30 @@ impl Part21 {
                     &arguments,
                     line,
                 )?;
+                pmi_ap242::record_legacy_simple_tolerance(
+                    self,
+                    GeometricToleranceKind::Parallelism,
+                    &arguments,
+                    line,
+                )?;
             }
             "GEOMETRIC_TOLERANCE" => {
                 self.parse_geometric_tolerance(GeometricToleranceKind::Flatness, &arguments, line)?;
+                pmi_ap242::record_legacy_simple_tolerance(
+                    self,
+                    GeometricToleranceKind::Flatness,
+                    &arguments,
+                    line,
+                )?;
+            }
+            "DATUM_REFERENCE_COMPARTMENT"
+            | "DATUM_SYSTEM"
+            | "CYLINDRICITY_TOLERANCE"
+            | "CONCENTRICITY_TOLERANCE"
+            | "CIRCULAR_RUNOUT_TOLERANCE"
+            | "TOTAL_RUNOUT_TOLERANCE"
+            | "SURFACE_PROFILE_TOLERANCE" => {
+                pmi_ap242::parse_ap242_pmi_simple(self, number, entity.as_str(), &arguments, line)?;
             }
             "AXIS2_PLACEMENT_2D" => {
                 let items = named(&arguments, 2).map_err(malformed)?;
@@ -1030,6 +1071,9 @@ impl Part21 {
         parts: &[(String, String)],
         line: usize,
     ) -> Result<(), StepError> {
+        if pmi_ap242::parse_ap242_pmi_complex(self, parts, line)? {
+            return Ok(());
+        }
         let malformed = |what: String| StepError::Malformed { line, what };
         let mut is_curve = false;
         let mut is_surface = false;

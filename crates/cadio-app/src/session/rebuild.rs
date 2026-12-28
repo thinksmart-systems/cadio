@@ -92,12 +92,14 @@ pub struct EvaluatedDocument {
     /// Production drawing sheets the document states, which a background rebuild carries over
     /// unchanged: a drawing is not derived from the program, it is authored beside it.
     pub drawing_sheets: std::collections::BTreeMap<String, cadio_model::drawing::DrawingSheet>,
+    pub(super) drawing_inputs: std::collections::BTreeMap<String, super::imports::Input>,
     pub custom_features: Vec<cadio_model::CustomFeatureInstance>,
     pub entity_materials: std::collections::BTreeMap<String, String>,
     pub weld_callouts: Vec<cadio_model::WeldCallout>,
     pub weld_butt_ends: std::collections::BTreeMap<String, (bool, bool)>,
     pub sheet_metals: std::collections::BTreeMap<String, cadio_model::SheetMetalModel>,
     pub sketches_3d: std::collections::BTreeMap<String, cadio_model::Sketch3D>,
+    pub pmi: cadio_model::PmiModel,
     pub cam_toolpaths: std::collections::BTreeMap<String, cadio_model::Toolpath>,
     pub cam_toolpath_sources: std::collections::BTreeMap<String, u64>,
 }
@@ -117,12 +119,14 @@ impl EvaluatedDocument {
             && self.configurations == live.configurations
             && self.active_configuration == live.active_configuration
             && self.drawing_sheets == live.drawing_sheets
+            && self.drawing_inputs == live.drawing_inputs
             && self.custom_features == live.custom_features
             && self.entity_materials == live.entity_materials
             && self.weld_callouts == live.weld_callouts
             && self.weld_butt_ends == live.weld_butt_ends
             && self.sheet_metals == live.sheet_metals
             && self.sketches_3d == live.sketches_3d
+            && self.pmi == live.pmi
             && self.cam_toolpaths == live.cam_toolpaths
             && self.cam_toolpath_sources == live.cam_toolpath_sources
             && self.feature_aliases == live.feature_aliases
@@ -154,12 +158,14 @@ impl EvaluatedDocument {
             }),
             brep_scope: Box::new(session.brep_scope),
             drawing_sheets: session.document.drawing_sheets,
+            drawing_inputs: session.document.drawing_inputs,
             custom_features: session.document.custom_features,
             entity_materials: session.document.entity_materials,
             weld_callouts: session.document.weld_callouts,
             weld_butt_ends: session.document.weld_butt_ends,
             sheet_metals: session.document.sheet_metals,
             sketches_3d: session.document.sketches_3d,
+            pmi: session.document.pmi,
             cam_toolpaths: session.document.cam_toolpaths,
             cam_toolpath_sources: session.document.cam_toolpath_sources,
         }

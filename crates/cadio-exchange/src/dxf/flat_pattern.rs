@@ -97,6 +97,8 @@ pub fn dxf_flat_pattern_output(
             layer: LAYER_DIMENSIONS.to_owned(),
             position: mid,
             height: text_height,
+            rotation_deg: 0.0,
+            halign: 0,
             text: dxf_ascii_sanitize(&callout),
         });
     }
@@ -423,6 +425,8 @@ fn render_flat_pattern_dxf(unit: Unit, entities: &[DxfEntity]) -> String {
                 layer,
                 position,
                 height,
+                rotation_deg,
+                halign,
                 text,
             } => {
                 pair(0, "TEXT");
@@ -431,6 +435,14 @@ fn render_flat_pattern_dxf(unit: Unit, entities: &[DxfEntity]) -> String {
                 pair(20, &fmt_num(position[1]));
                 pair(30, "0.0");
                 pair(40, &fmt_num(*height));
+                if rotation_deg.is_finite() && rotation_deg.abs() > 1e-6 {
+                    pair(50, &fmt_num(*rotation_deg));
+                }
+                if *halign != 0 {
+                    pair(72, &halign.to_string());
+                    pair(11, &fmt_num(position[0]));
+                    pair(21, &fmt_num(position[1]));
+                }
                 pair(1, &dxf_ascii_sanitize(text));
             }
             DxfEntity::LwPolyline { .. } | DxfEntity::Polyline { .. } => {}
