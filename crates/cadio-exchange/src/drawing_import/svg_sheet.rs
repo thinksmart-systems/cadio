@@ -734,12 +734,18 @@ pub fn import_svg_drawing_str(
                             .map(|p| viewport.map_user_point(elem_xform, p))
                             .collect();
                         if pts.len() >= 2 {
-                            let curve = ImportedCurve2D::Polyline {
+                            let mut curve = ImportedCurve2D::Polyline {
                                 points: pts,
                                 closed: local == "polygon",
                             };
                             let shape_painted =
                                 elem_paint.is_geometry_painted(std::slice::from_ref(&curve));
+                            if shape_painted
+                                && !elem_paint.has_visible_stroke()
+                                && let ImportedCurve2D::Polyline { ref mut closed, .. } = curve
+                            {
+                                *closed = true;
+                            }
                             let shape_visible = elem_vis_state.is_visible() && shape_painted;
                             let sem = entity_semantic(&cur_ctx, &attrs);
                             ensure_svg_layer(

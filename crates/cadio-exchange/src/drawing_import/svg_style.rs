@@ -224,19 +224,37 @@ pub(super) fn emit_svg_path_subpaths(
     let mut any_painted = false;
     let mut any_visible = false;
     let mut painted_approx: Option<f64> = None;
-    for (curves, approx_err) in subpaths {
-        let subpath_painted = paint.is_geometry_painted(&curves);
+    for subpath in subpaths {
+        let subpath_painted = paint.is_geometry_painted(&subpath.curves);
         let subpath_visible = vis.is_visible() && subpath_painted;
         any_painted |= subpath_painted;
         any_visible |= subpath_visible;
-        if subpath_painted && let Some(err_mm) = approx_err {
+        if subpath_painted && let Some(err_mm) = subpath.approx_err_mm {
             painted_approx = Some(painted_approx.map_or(err_mm, |prev| prev.max(err_mm)));
         }
-        for curve in curves {
+        for curve in subpath.curves {
             content.entities.push(cadio_model::ImportedDrawingEntity {
                 layer: layer.to_owned(),
                 linetype: sem,
                 curve,
+                visible: subpath_visible,
+            });
+        }
+        // Per SVG 1.1 Section 11.3, fill-only open subpaths implicitly close back to their
+        // subpath origin when painted.
+        if subpath_painted
+            && !paint.has_visible_stroke()
+            && (subpath.end_mm[0] - subpath.start_mm[0])
+                .hypot(subpath.end_mm[1] - subpath.start_mm[1])
+                > 1e-6
+        {
+            content.entities.push(cadio_model::ImportedDrawingEntity {
+                layer: layer.to_owned(),
+                linetype: sem,
+                curve: ImportedCurve2D::Line {
+                    start: subpath.end_mm,
+                    end: subpath.start_mm,
+                },
                 visible: subpath_visible,
             });
         }
@@ -611,7 +629,7 @@ pub(super) fn svg_unmapped_text_attr(
     reason = "unit tests fail fast"
 )]
 mod tests {
-    use cadio_model::Unit;
+    use cadio_model::{ImportedCurve2D, Unit};
 
     use super::super::import_svg_drawing_str;
 
@@ -893,5 +911,77 @@ mod tests {
         let vis: Vec<bool> = imp.entities.iter().map(|e| e.visible).collect();
         assert_eq!(vis, vec![false, false, false, true, false, true]);
         assert_eq!(report.preserved_counts.get("line"), Some(&2));
+    }
+
+    #[test]
+    fn svg_fill_only_open_paths_and_polylines_emit_implicit_closure_while_stroked_stay_open() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="FILL_OPEN_PATH">
+    <path d="M10 10 L30 10 L20 30"/>
+  </g>
+  <g id="FILL_OPEN_ARC">
+    <path d="M10 50 A20 20 0 0 1 50 50"/>
+  </g>
+  <g id="FILL_OPEN_POLYLINE">
+    <polyline points="60,10 80,10 70,30"/>
+  </g>
+  <g id="STROKED_OPEN" fill="none" stroke="black">
+    <path d="M10 70 L30 70 L20 90"/>
+    <polyline points="60,70 80,70 70,90"/>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG contrasting fill-only vs stroked open contours");
+        assert!(report.unmapped_entities.is_empty());
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+
+        let on = |layer: &str| -> Vec<&ImportedCurve2D> {
+            imp.entities
+                .iter()
+                .filter(|e| e.layer == layer && e.visible)
+                .map(|e| &e.curve)
+                .collect()
+        };
+
+        // 1. Unstroked open triangle path emits all 3 closed edges (including [20,70]->[10,90]).
+        let fill_tri = on("FILL_OPEN_PATH");
+        assert_eq!(fill_tri.len(), 3);
+        assert!(matches!(
+            fill_tri[2],
+            ImportedCurve2D::Line { start, end }
+                if (start[0] - 20.0).abs() < 1e-6 && (start[1] - 70.0).abs() < 1e-6
+                    && (end[0] - 10.0).abs() < 1e-6 && (end[1] - 90.0).abs() < 1e-6
+        ));
+
+        // 2. Unstroked open arc emits Arc + implicit closing chord [50,50]->[10,50].
+        let fill_arc = on("FILL_OPEN_ARC");
+        assert_eq!(fill_arc.len(), 2);
+        assert!(matches!(fill_arc[0], ImportedCurve2D::Arc { .. }));
+        assert!(matches!(
+            fill_arc[1],
+            ImportedCurve2D::Line { start, end }
+                if (start[0] - 50.0).abs() < 1e-6 && (start[1] - 50.0).abs() < 1e-6
+                    && (end[0] - 10.0).abs() < 1e-6 && (end[1] - 50.0).abs() < 1e-6
+        ));
+
+        // 3. Unstroked filled polyline is promoted to closed=true.
+        let fill_poly = on("FILL_OPEN_POLYLINE");
+        assert_eq!(fill_poly.len(), 1);
+        assert!(matches!(
+            fill_poly[0],
+            ImportedCurve2D::Polyline { closed: true, .. }
+        ));
+
+        // 4. Stroked fill="none" path & polyline stay open (2 edges, closed=false).
+        let stroked = on("STROKED_OPEN");
+        assert_eq!(stroked.len(), 3);
+        assert!(matches!(stroked[0], ImportedCurve2D::Line { .. }));
+        assert!(matches!(stroked[1], ImportedCurve2D::Line { .. }));
+        assert!(matches!(
+            stroked[2],
+            ImportedCurve2D::Polyline { closed: false, .. }
+        ));
     }
 }

@@ -813,11 +813,17 @@ pub(super) fn resolve_svg_text_offsets(
     ])
 }
 
-/// One explicit `M`/`m`/`Z`-delimited SVG `<path>` subpath and its optional achieved chord error.
-pub(super) type SvgPathSubpath = (Vec<ImportedCurve2D>, Option<f64>);
+/// One explicit `M`/`m`/`Z`-delimited SVG `<path>` subpath with its exact sheet endpoints
+/// `(start_mm, end_mm)` and optional achieved Bézier/elliptical-arc chord error in mm.
+pub(super) struct SvgPathSubpath {
+    pub(super) curves: Vec<ImportedCurve2D>,
+    pub(super) approx_err_mm: Option<f64>,
+    pub(super) start_mm: [f64; 2],
+    pub(super) end_mm: [f64; 2],
+}
 
 /// Parse an SVG `<path d="...">` into explicit `M`/`m`/`Z`-delimited subpaths, each carrying
-/// its exact lines/arcs/polylines and optional achieved Bézier/elliptical-arc chord error in mm.
+/// its exact lines/arcs/polylines, endpoints in sheet mm, and optional achieved chord error.
 pub(super) fn parse_svg_path_subpaths(
     d: &str,
     xform: Affine2D,
@@ -836,18 +842,24 @@ pub(super) fn parse_svg_path_subpaths(
     let record_approx = |slot: &mut Option<f64>, err_mm: f64| {
         *slot = Some(slot.map_or(err_mm, |prev| prev.max(err_mm)));
     };
+    let total = viewport.to_mm_affine().then(xform);
+    let map = |p: [f64; 2]| viewport.mm_down_to_sheet(total.apply(p));
     let flush_subpath = |subpaths: &mut Vec<SvgPathSubpath>,
                          curves: &mut Vec<ImportedCurve2D>,
-                         approx: &mut Option<f64>| {
+                         approx: &mut Option<f64>,
+                         sub_start: [f64; 2],
+                         sub_end: [f64; 2]| {
         if !curves.is_empty() {
-            subpaths.push((std::mem::take(curves), approx.take()));
+            subpaths.push(SvgPathSubpath {
+                curves: std::mem::take(curves),
+                approx_err_mm: approx.take(),
+                start_mm: map(sub_start),
+                end_mm: map(sub_end),
+            });
         } else {
             *approx = None;
         }
     };
-
-    let total = viewport.to_mm_affine().then(xform);
-    let map = |p: [f64; 2]| viewport.mm_down_to_sheet(total.apply(p));
     let next_num = |idx: &mut usize| -> Result<f64, DrawingImportError> {
         let tok = tokens
             .get(*idx)
@@ -877,7 +889,7 @@ pub(super) fn parse_svg_path_subpaths(
         };
         match c {
             'M' | 'm' => {
-                flush_subpath(&mut subpaths, &mut curves, &mut approx_err);
+                flush_subpath(&mut subpaths, &mut curves, &mut approx_err, start, cur);
                 let x = next_num(&mut i)?;
                 let y = next_num(&mut i)?;
                 cur = if c == 'm' {
@@ -1068,8 +1080,8 @@ pub(super) fn parse_svg_path_subpaths(
                         end: map(start),
                     });
                 }
-                flush_subpath(&mut subpaths, &mut curves, &mut approx_err);
                 cur = start;
+                flush_subpath(&mut subpaths, &mut curves, &mut approx_err, start, cur);
                 cmd = None;
             }
             other => {
@@ -1080,7 +1092,7 @@ pub(super) fn parse_svg_path_subpaths(
             }
         }
     }
-    flush_subpath(&mut subpaths, &mut curves, &mut approx_err);
+    flush_subpath(&mut subpaths, &mut curves, &mut approx_err, start, cur);
     Ok(subpaths)
 }
 
@@ -1095,9 +1107,9 @@ pub(super) fn parse_svg_path_curves(
     let subpaths = parse_svg_path_subpaths(d, xform, viewport, chord_tol_mm, line)?;
     let mut curves = Vec::new();
     let mut approx_err: Option<f64> = None;
-    for (mut sub, err) in subpaths {
-        curves.append(&mut sub);
-        if let Some(e) = err {
+    for mut sub in subpaths {
+        curves.append(&mut sub.curves);
+        if let Some(e) = sub.approx_err_mm {
             approx_err = Some(approx_err.map_or(e, |p| p.max(e)));
         }
     }
