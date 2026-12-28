@@ -624,6 +624,7 @@ pub(super) fn resolve_svg_text_placement(
     attrs: &std::collections::BTreeMap<String, String>,
     parent_font_user: &Result<Option<f64>, String>,
     parent_anchor: Option<&str>,
+    effective_layout: &super::svg_style::SvgTextLayoutState,
     line: usize,
 ) -> Result<ResolvedSvgTextPlacement, String> {
     let (text_scale, rot_deg) =
@@ -635,7 +636,8 @@ pub(super) fn resolve_svg_text_placement(
     };
     let font_user =
         resolve_svg_font_size(attrs, parent_font_user, line)?.unwrap_or(default_font_user);
-    let [opt_x, opt_y, opt_dx, opt_dy] = resolve_svg_text_offsets(attrs, font_user, line)?;
+    let [opt_x, opt_y, opt_dx, opt_dy] =
+        resolve_svg_text_offsets(attrs, effective_layout, font_user, line)?;
     let ux = opt_x.unwrap_or(0.0) + opt_dx.unwrap_or(0.0);
     let uy = opt_y.unwrap_or(0.0) + opt_dy.unwrap_or(0.0);
     Ok(ResolvedSvgTextPlacement {
@@ -831,10 +833,12 @@ pub(super) fn parse_single_tspan_coord(
 /// with an explicit diagnostic reason.
 pub(super) fn resolve_svg_text_offsets(
     attrs: &std::collections::BTreeMap<String, String>,
+    effective_layout: &super::svg_style::SvgTextLayoutState,
     font_user_units: f64,
     line: usize,
 ) -> Result<[Option<f64>; 4], String> {
-    if let Some(reason) = super::svg_style::svg_unmapped_text_attr("text", attrs) {
+    if let Some(reason) = super::svg_style::svg_unmapped_text_attr("text", attrs, effective_layout)
+    {
         return Err(reason);
     }
     let parse_one = |name: &str| {

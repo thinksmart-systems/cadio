@@ -24,7 +24,7 @@ use crate::dxf::mm_per;
 
 use super::dxf_helpers::{
     aci_to_rgb, collect_mtext_string, decode_dxf_text_escapes, detect_unsupported_mtext_formatting,
-    dxf_has_non_pos_z_ocs, dxf_skip_compound_children, dxf_unsupported_space_reason,
+    dxf_has_non_pos_z_ocs, dxf_pre_dispatch_unmapped_reason, dxf_skip_compound_children,
     mtext_first_line_down_offset, normalize_dxf_sheet_origin, parse_dxf_insunits,
     parse_dxf_mtext_layout, parse_dxf_pairs, parse_dxf_text_layout, sanitize_mtext,
     split_dxf_mtext_paragraphs,
@@ -148,7 +148,7 @@ pub fn import_dxf_drawing_str(
     while idx_ent < raw_entities.len() {
         let (etype, start_line, fields) = &raw_entities[idx_ent];
         let layer = field_str(fields, 8).unwrap_or("0").to_owned();
-        if let Some(reason) = dxf_unsupported_space_reason(fields) {
+        if let Some(reason) = dxf_pre_dispatch_unmapped_reason(etype, fields) {
             dxf_skip_compound_children(etype, fields, &raw_entities, &mut idx_ent);
             report.record_unmapped(etype, &layer, format!("line {start_line}"), reason);
             idx_ent += 1;
@@ -255,6 +255,9 @@ pub fn import_dxf_drawing_str(
                     if next_type == "VERTEX" {
                         idx_ent += 1;
                         let (_, vline, vfields) = &raw_entities[idx_ent];
+                        if (field_i32(vfields, 70).unwrap_or(0) & 16) != 0 {
+                            continue;
+                        }
                         let x = field_f64(vfields, 10, *vline)? * to_mm;
                         let y = field_f64(vfields, 20, *vline)? * to_mm;
                         let bulge = field_opt_f64(vfields, 42).unwrap_or(0.0);

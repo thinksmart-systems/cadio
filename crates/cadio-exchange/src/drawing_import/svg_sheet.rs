@@ -20,7 +20,9 @@ use cadio_model::{
     ImportedTextNote, Point2, Unit,
 };
 
-use super::svg_style::{SvgDashState, SvgPaintState, resolve_svg_linetype, svg_unmapped_text_attr};
+use super::svg_style::{
+    SvgDashState, SvgPaintState, SvgTextLayoutState, resolve_svg_linetype, svg_unmapped_text_attr,
+};
 use super::svg_transform::{
     Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, ensure_svg_layer, extract_numeric_mm,
     extract_titleblock_attrs, find_tag_end, local_tag_name, parse_coord, parse_css_len_mm,
@@ -59,6 +61,7 @@ struct GroupContext {
     font_size_user: Result<Option<f64>, String>,
     text_anchor: Option<String>,
     paint: SvgPaintState,
+    text_layout: SvgTextLayoutState,
 }
 
 fn resolve_svg_visibility(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> (bool, bool) {
@@ -93,6 +96,7 @@ struct ActiveTextState {
     /// Scoped `(display_none, visible)` stack across `<text>` and nested `<tspan>` elements.
     visibility_stack: Vec<(bool, bool)>,
     paint_stack: Vec<SvgPaintState>,
+    text_layout_stack: Vec<SvgTextLayoutState>,
 }
 
 fn emit_svg_text_run(
@@ -209,6 +213,7 @@ pub fn import_svg_drawing_str(
         font_size_user: Ok(None),
         text_anchor: None,
         paint: SvgPaintState::default(),
+        text_layout: SvgTextLayoutState::default(),
     }];
     let mut skip_unmapped_depth = 0usize;
     let mut skip_is_defs = false;
@@ -274,6 +279,7 @@ pub fn import_svg_drawing_str(
                     font_size_user: Ok(None),
                     text_anchor: None,
                     paint: SvgPaintState::default(),
+                    text_layout: SvgTextLayoutState::default(),
                 });
                 let (elem_display_none, elem_vis) = resolve_svg_visibility(&cur_ctx, &attrs);
                 let elem_paint = cur_ctx.paint.resolve(&attrs);
@@ -364,6 +370,7 @@ pub fn import_svg_drawing_str(
                             root.text_anchor = resolve_svg_text_anchor(&attrs, None);
                             root.paint = elem_paint;
                             root.dash = root.dash.resolve(&attrs);
+                            root.text_layout = root.text_layout.resolve(&attrs);
                         }
                         if let Some((prop, val)) = svg_unmapped_clip_or_mask(&attrs) {
                             report.record_unmapped(
@@ -436,6 +443,7 @@ pub fn import_svg_drawing_str(
                                 font_size_user,
                                 text_anchor,
                                 paint: elem_paint,
+                                text_layout: cur_ctx.text_layout.resolve(&attrs),
                             });
                         }
                     }
@@ -798,12 +806,14 @@ pub fn import_svg_drawing_str(
                         }
                     }
                     "text" => {
+                        let elem_text_layout = cur_ctx.text_layout.resolve(&attrs);
                         let placed = match resolve_svg_text_placement(
                             viewport,
                             elem_xform,
                             &attrs,
                             &cur_ctx.font_size_user,
                             cur_ctx.text_anchor.as_deref(),
+                            &elem_text_layout,
                             line,
                         ) {
                             Ok(p) => p,
@@ -846,6 +856,7 @@ pub fn import_svg_drawing_str(
                                 tspan_is_positioned: Vec::new(),
                                 visibility_stack: vec![(elem_display_none, elem_vis)],
                                 paint_stack: vec![elem_paint],
+                                text_layout_stack: vec![elem_text_layout],
                             });
                         }
                     }
@@ -870,7 +881,14 @@ pub fn import_svg_drawing_str(
                             .unwrap_or((cur_ctx.display_none, cur_ctx.visible));
                         let (span_disp_none, span_vis) =
                             resolve_svg_visibility_attrs(parent_disp_none, parent_vis, &attrs);
-                        if let Some(reason) = svg_unmapped_text_attr("tspan", &attrs) {
+                        let span_text_layout = state
+                            .text_layout_stack
+                            .last()
+                            .unwrap_or(&cur_ctx.text_layout)
+                            .resolve(&attrs);
+                        if let Some(reason) =
+                            svg_unmapped_text_attr("tspan", &attrs, &span_text_layout)
+                        {
                             if let Some(cur) = state.runs.last_mut() {
                                 cur.after_positioned_tspan = true;
                             }
@@ -980,6 +998,7 @@ pub fn import_svg_drawing_str(
                                 }
                                 state.visibility_stack.push((span_disp_none, span_vis));
                                 state.paint_stack.push(span_paint);
+                                state.text_layout_stack.push(span_text_layout);
                             }
                         } else {
                             let parsed_x =
@@ -1082,6 +1101,7 @@ pub fn import_svg_drawing_str(
                                 state.tspan_is_positioned.push(true);
                                 state.visibility_stack.push((span_disp_none, span_vis));
                                 state.paint_stack.push(span_paint);
+                                state.text_layout_stack.push(span_text_layout);
                             }
                         }
                     }
@@ -1243,6 +1263,9 @@ pub fn import_svg_drawing_str(
                     }
                     if state.paint_stack.len() > 1 {
                         state.paint_stack.pop();
+                    }
+                    if state.text_layout_stack.len() > 1 {
+                        state.text_layout_stack.pop();
                     }
                     if state.tspan_is_positioned.pop().unwrap_or(false)
                         && state.runs.len() > 1

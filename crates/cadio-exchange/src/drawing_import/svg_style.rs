@@ -214,12 +214,84 @@ pub(super) fn resolve_svg_linetype(layer: &str, dash: &SvgDashState) -> Linetype
     }
 }
 
+/// Inherited SVG 1.1 text layout properties (`writing-mode`, `dominant-baseline`, `direction`)
+/// honoring inline CSS `style` precedence (`!important`), `inherit`, `initial`, and child resets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct SvgTextLayoutState {
+    pub(super) writing_mode: Option<String>,
+    pub(super) dominant_baseline: Option<String>,
+    pub(super) direction: Option<String>,
+}
+
+impl SvgTextLayoutState {
+    pub(super) fn resolve(&self, attrs: &BTreeMap<String, String>) -> Self {
+        let style = attrs.get("style").map(String::as_str);
+        let prop = |name: &str| {
+            style
+                .and_then(|s| inline_css_prop(s, name))
+                .or_else(|| attrs.get(name).map(String::as_str))
+                .map(str::trim)
+        };
+        let resolve_prop = |parent: &Option<String>,
+                            name: &str,
+                            is_supported: fn(&str) -> bool|
+         -> Option<String> {
+            let Some(val) = prop(name) else {
+                return parent.clone();
+            };
+            if val.is_empty()
+                || val.eq_ignore_ascii_case("inherit")
+                || val.eq_ignore_ascii_case("unset")
+            {
+                return parent.clone();
+            }
+            if val.eq_ignore_ascii_case("initial") || is_supported(val) {
+                return None;
+            }
+            Some(val.to_owned())
+        };
+        Self {
+            writing_mode: resolve_prop(&self.writing_mode, "writing-mode", |v| {
+                v.eq_ignore_ascii_case("lr")
+                    || v.eq_ignore_ascii_case("lr-tb")
+                    || v.eq_ignore_ascii_case("horizontal-tb")
+            }),
+            dominant_baseline: resolve_prop(&self.dominant_baseline, "dominant-baseline", |v| {
+                v.eq_ignore_ascii_case("auto") || v.eq_ignore_ascii_case("alphabetic")
+            }),
+            direction: resolve_prop(&self.direction, "direction", |v| {
+                v.eq_ignore_ascii_case("ltr")
+            }),
+        }
+    }
+
+    pub(super) fn unmapped_reason(&self, local_tag: &str) -> Option<String> {
+        if let Some(ref wm) = self.writing_mode {
+            return Some(format!(
+                "<{local_tag}> with effective `writing-mode: {wm}` is unsupported on 2D sheet import; skipped"
+            ));
+        }
+        if let Some(ref db) = self.dominant_baseline {
+            return Some(format!(
+                "<{local_tag}> with effective `dominant-baseline: {db}` is unsupported on 2D sheet import; skipped"
+            ));
+        }
+        if let Some(ref dir) = self.direction {
+            return Some(format!(
+                "<{local_tag}> with effective `direction: {dir}` is unsupported on 2D sheet import; skipped"
+            ));
+        }
+        None
+    }
+}
+
 /// Return an explicit diagnostic reason when an SVG `<text>` or `<tspan>` carries unsupported
-/// glyph-layout attributes (`rotate`, `<tspan>` `transform`, `textLength`, non-horizontal
-/// `writing-mode`, non-baseline `baseline-shift`, or non-alphabetic `dominant-baseline`).
+/// direct or inherited glyph-layout attributes (`rotate`, `<tspan>` `transform`, `textLength`,
+/// `baseline-shift`, or inherited `writing-mode`, `dominant-baseline`, `direction`).
 pub(super) fn svg_unmapped_text_attr(
     local_tag: &str,
     attrs: &BTreeMap<String, String>,
+    effective_layout: &SvgTextLayoutState,
 ) -> Option<String> {
     let style = attrs.get("style").map(String::as_str);
     let prop = |name: &str| {
@@ -251,18 +323,6 @@ pub(super) fn svg_unmapped_text_attr(
             "<{local_tag}> with `textLength` glyph scaling is unsupported; skipped without dropping width constraint"
         ));
     }
-    if let Some(wm) = prop("writing-mode")
-        && !wm.is_empty()
-        && !wm.eq_ignore_ascii_case("lr")
-        && !wm.eq_ignore_ascii_case("lr-tb")
-        && !wm.eq_ignore_ascii_case("horizontal-tb")
-        && !wm.eq_ignore_ascii_case("inherit")
-        && !wm.eq_ignore_ascii_case("initial")
-    {
-        return Some(format!(
-            "<{local_tag}> with `writing-mode: {wm}` is unsupported on 2D sheet import; skipped"
-        ));
-    }
     if let Some(bs) = prop("baseline-shift")
         && !bs.is_empty()
         && !bs.eq_ignore_ascii_case("baseline")
@@ -274,18 +334,7 @@ pub(super) fn svg_unmapped_text_attr(
             "<{local_tag}> with `baseline-shift: {bs}` is unsupported on 2D sheet import; skipped"
         ));
     }
-    if let Some(db) = prop("dominant-baseline")
-        && !db.is_empty()
-        && !db.eq_ignore_ascii_case("auto")
-        && !db.eq_ignore_ascii_case("alphabetic")
-        && !db.eq_ignore_ascii_case("inherit")
-        && !db.eq_ignore_ascii_case("initial")
-    {
-        return Some(format!(
-            "<{local_tag}> with `dominant-baseline: {db}` is unsupported on 2D sheet import; skipped"
-        ));
-    }
-    None
+    effective_layout.unmapped_reason(local_tag)
 }
 
 #[cfg(test)]
@@ -345,5 +394,50 @@ mod tests {
                 .iter()
                 .any(|u| u.entity_type == "<text>" && u.reason.contains("writing-mode"))
         );
+    }
+
+    #[test]
+    fn svg_inherited_writing_mode_dominant_baseline_and_direction_validate_and_allow_resets() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="VERT_GRP" writing-mode="tb" stroke="black">
+    <line x1="0" y1="5" x2="20" y2="5"/>
+    <text x="10" y="20">INHERITED_VERT</text>
+    <text x="10" y="30" writing-mode="lr-tb">RESET_HORIZ</text>
+  </g>
+  <g id="BASE_GRP" style="dominant-baseline: middle">
+    <text x="10" y="45">INHERITED_MID_BASE</text>
+    <text x="10" y="55" style="dominant-baseline: alphabetic">RESET_ALPHA_BASE</text>
+  </g>
+  <g id="RTL_GRP" direction="rtl">
+    <text x="10" y="70">INHERITED_RTL</text>
+    <text x="10" y="80" direction="ltr">RESET_LTR</text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with inherited writing-mode, dominant-baseline, and direction");
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+        assert_eq!(imp.entities.len(), 1);
+        assert_eq!(report.preserved_counts.get("line"), Some(&1));
+
+        let labels: Vec<&str> = imp.texts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(labels, vec!["RESET_HORIZ", "RESET_ALPHA_BASE", "RESET_LTR"]);
+        assert_eq!(report.preserved_counts.get("text"), Some(&3));
+
+        assert_eq!(report.unmapped_entities.len(), 3);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.entity_type == "<text>")
+        );
+        assert!(report.unmapped_entities[0].reason.contains("writing-mode"));
+        assert!(
+            report.unmapped_entities[1]
+                .reason
+                .contains("dominant-baseline")
+        );
+        assert!(report.unmapped_entities[2].reason.contains("direction"));
     }
 }

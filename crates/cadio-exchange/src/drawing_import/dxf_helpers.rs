@@ -526,6 +526,42 @@ pub(crate) fn dxf_has_non_pos_z_ocs(etype: &str, fields: &[(i32, String, usize)]
         || z <= 1e-6
 }
 
+/// Return an explicit diagnostic reason when a DXF `POLYLINE` represents a 3D polyline (bit `8`)
+/// or a polygon/polyface mesh (bits `16 | 32 | 64`) rather than a 2D polyline.
+pub(crate) fn dxf_unsupported_polyline_reason(fields: &[(i32, String, usize)]) -> Option<String> {
+    let flags = fields
+        .iter()
+        .find(|(c, _, _)| *c == 70)
+        .and_then(|(_, v, _)| v.trim().parse::<i32>().ok())
+        .unwrap_or(0);
+    if (flags & (16 | 32 | 64)) != 0 {
+        return Some(format!(
+            "DXF polygon/polyface mesh POLYLINE (group 70={flags}) is unsupported on 2D sheet import; skipped without connecting mesh vertices"
+        ));
+    }
+    if (flags & 8) != 0 {
+        return Some(format!(
+            "DXF 3D POLYLINE (group 70={flags}) is unsupported on 2D sheet import; skipped without flattening 3D vertices"
+        ));
+    }
+    None
+}
+
+/// Combined pre-dispatch guard for DXF entities that must be skipped before layer registration:
+/// paper-space / non-`Model` layout entities (`67`/`410`) and mesh / 3D `POLYLINE` entities.
+pub(crate) fn dxf_pre_dispatch_unmapped_reason(
+    etype: &str,
+    fields: &[(i32, String, usize)],
+) -> Option<String> {
+    if let Some(reason) = dxf_unsupported_space_reason(fields) {
+        return Some(reason);
+    }
+    if etype == "POLYLINE" {
+        return dxf_unsupported_polyline_reason(fields);
+    }
+    None
+}
+
 /// Return an explicit diagnostic reason when a DXF entity belongs to paper space (group `67 != 0`
 /// or invalid) or a non-`Model` layout tab (group `410` present and not `"Model"`), preventing
 /// paper-space layouts from being silently superimposed onto model-space coordinates.
@@ -927,5 +963,67 @@ mod tests {
                 .iter()
                 .all(|u| u.reason.contains("model space"))
         );
+    }
+
+    #[test]
+    fn dxf_mesh_and_3d_polylines_are_rejected_without_connecting_vertices() {
+        let dxf = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n",
+            // Valid 2D spline-fit POLYLINE (70=4): spline-frame control vertex (70=16) skipped,
+            // fitted 2D vertices kept cleanly.
+            "0\nPOLYLINE\n8\nOUTLINE\n66\n1\n70\n4\n",
+            "0\nVERTEX\n8\nOUTLINE\n10\n0.0\n20\n0.0\n70\n8\n",
+            "0\nVERTEX\n8\nOUTLINE\n10\n5.0\n20\n99.0\n70\n16\n",
+            "0\nVERTEX\n8\nOUTLINE\n10\n10.0\n20\n0.0\n70\n8\n",
+            "0\nSEQEND\n8\nOUTLINE\n",
+            // Polygon mesh POLYLINE (70=16) — skipped with all VERTEX/SEQEND consumed.
+            "0\nPOLYLINE\n8\nMESH_LAYER\n66\n1\n70\n16\n71\n2\n72\n2\n",
+            "0\nVERTEX\n8\nMESH_LAYER\n10\n0.0\n20\n0.0\n30\n0.0\n70\n64\n",
+            "0\nVERTEX\n8\nMESH_LAYER\n10\n10.0\n20\n0.0\n30\n1.0\n70\n64\n",
+            "0\nVERTEX\n8\nMESH_LAYER\n10\n0.0\n20\n10.0\n30\n2.0\n70\n64\n",
+            "0\nSEQEND\n8\nMESH_LAYER\n",
+            // Polyface mesh POLYLINE (70=64) — skipped without emitting segments.
+            "0\nPOLYLINE\n8\nPOLYFACE_LAYER\n66\n1\n70\n64\n71\n3\n72\n1\n",
+            "0\nVERTEX\n8\nPOLYFACE_LAYER\n10\n0.0\n20\n0.0\n30\n0.0\n70\n192\n",
+            "0\nVERTEX\n8\nPOLYFACE_LAYER\n10\n5.0\n20\n0.0\n30\n0.0\n70\n192\n",
+            "0\nVERTEX\n8\nPOLYFACE_LAYER\n10\n5.0\n20\n5.0\n30\n0.0\n70\n192\n",
+            "0\nVERTEX\n8\nPOLYFACE_LAYER\n70\n128\n71\n1\n72\n2\n73\n3\n",
+            "0\nSEQEND\n8\nPOLYFACE_LAYER\n",
+            // 3D POLYLINE (70=8) — skipped without flattening.
+            "0\nPOLYLINE\n8\nPOLY3D_LAYER\n66\n1\n70\n8\n",
+            "0\nVERTEX\n8\nPOLY3D_LAYER\n10\n0.0\n20\n0.0\n30\n0.0\n70\n32\n",
+            "0\nVERTEX\n8\nPOLY3D_LAYER\n10\n10.0\n20\n10.0\n30\n10.0\n70\n32\n",
+            "0\nSEQEND\n8\nPOLY3D_LAYER\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+
+        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
+            .expect("DXF with 2D, mesh, polyface, and 3D polylines");
+        let imp = sheet.imported.as_ref().expect("imported DXF");
+
+        assert_eq!(imp.entities.len(), 1);
+        assert_eq!(report.preserved_counts.get("POLYLINE"), Some(&1));
+        assert!(matches!(
+            &imp.entities[0].curve,
+            cadio_model::ImportedCurve2D::Polyline { points, closed: false }
+                if points.len() == 2
+                    && (points[0][0] - 0.0).abs() < 1e-6
+                    && (points[1][0] - 10.0).abs() < 1e-6
+        ));
+        assert!(!imp.layers.contains_key("MESH_LAYER"));
+        assert!(!imp.layers.contains_key("POLYFACE_LAYER"));
+        assert!(!imp.layers.contains_key("POLY3D_LAYER"));
+
+        assert_eq!(report.unmapped_entities.len(), 3);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.entity_type == "POLYLINE")
+        );
+        assert!(report.unmapped_entities[0].reason.contains("70=16"));
+        assert!(report.unmapped_entities[1].reason.contains("70=64"));
+        assert!(report.unmapped_entities[2].reason.contains("70=8"));
     }
 }
