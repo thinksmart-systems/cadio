@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mass::try_face_area;
 use crate::spatial::Aabb3;
-use crate::wall::{parameter_box, rim_points, wall_distribution};
+use crate::wall::{include_interval, parameter_box, rim_points, wall_distribution};
 
 /// Compact deterministic geometric fact sheet for one exact B-Rep [`Body`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -23,7 +23,7 @@ pub struct BodyFacts {
     pub bounds: [[f64; 3]; 2],
     /// Merged coplanar planar faces, sorted by area descending.
     pub planes: Vec<PlaneFact>,
-    /// Merged coaxial cylindrical faces (`bore` or `boss`), sorted by diameter descending.
+    /// Edge-connected coaxial cylindrical faces (`bore` or `boss`), sorted by diameter descending.
     pub cylinders: Vec<CylinderFact>,
     /// Mirror-symmetry flags about the body's bounding-box midplanes (`None` when the body
     /// contains surface types outside the analytic plane/cylinder/sphere symmetry checker).
@@ -61,7 +61,7 @@ pub enum CylinderKind {
     Boss,
 }
 
-/// Merged coaxial cylindrical feature extracted from exact `SurfaceDef::Cylinder` faces.
+/// One edge-connected cylindrical wall extracted from exact `SurfaceDef::Cylinder` faces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CylinderFact {
     pub kind: CylinderKind,
@@ -342,14 +342,15 @@ struct CylinderAccum {
     anchor: Point3,
     z_min: f64,
     z_max: f64,
-    angular_span: f64,
+    angles: (f64, f64),
     face_count: usize,
 }
 
 fn compile_cylinders(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Vec<CylinderFact> {
     let linear_tol = tolerance.linear().max(1e-6);
     let angular_tol = 1e-6;
-    let mut groups: Vec<CylinderAccum> = Vec::new();
+    let mut walls = Vec::new();
+    let mut patches = Vec::new();
 
     for face in faces {
         let Some(surface) = body.surface(face.surface) else {
@@ -390,50 +391,74 @@ fn compile_cylinders(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Vec<
             z_max = z0;
         }
         let ((u0, u1), _) = parameter_box(body, face, surface, tolerance);
-        let span = (u1 - u0).abs().min(TAU);
-        let span = if span > 1e-9 { span } else { TAU };
-
-        if let Some(group) = groups.iter_mut().find(|g| {
-            g.kind == kind
-                && (g.radius - *radius).abs() <= linear_tol
-                && dot(g.axis, canon_axis).abs() > 1.0 - angular_tol
-                && distance(g.anchor, anchor) <= linear_tol
-        }) {
-            group.z_min = group.z_min.min(z_min);
-            group.z_max = group.z_max.max(z_max);
-            group.angular_span = (group.angular_span + span).min(TAU);
-            group.face_count += 1;
+        // CurveDef::basis negates the first radial direction and retains
+        // the second when the cylinder axis flips. Use one angular chart.
+        let angles = if (u1 - u0).abs() <= 1e-9 {
+            (0., TAU)
+        } else if dot(unit_axis, canon_axis) < 0. {
+            (std::f64::consts::PI - u1, std::f64::consts::PI - u0)
         } else {
-            groups.push(CylinderAccum {
-                kind,
-                radius: *radius,
-                axis: canon_axis,
-                anchor,
-                z_min,
-                z_max,
-                angular_span: span,
-                face_count: 1,
-            });
-        }
+            (u0, u1)
+        };
+        walls.push(*face);
+        patches.push(Some(CylinderAccum {
+            kind,
+            radius: *radius,
+            axis: canon_axis,
+            anchor,
+            z_min,
+            z_max,
+            angles,
+            face_count: 1,
+        }));
     }
 
-    let mut out: Vec<CylinderFact> = groups
-        .into_iter()
-        .map(|g| {
-            let z_mid = 0.5 * (g.z_min + g.z_max);
-            let center_v = Vector3::from(g.anchor) + g.axis * z_mid;
-            CylinderFact {
-                kind: g.kind,
-                diameter: clean_scalar(2.0 * g.radius),
-                radius: clean_scalar(g.radius),
-                axis: clean_vec(g.axis),
-                center: clean_vec(center_v),
-                height: clean_scalar((g.z_max - g.z_min).max(0.0)),
-                angular_span: clean_scalar(g.angular_span.min(TAU)),
-                face_count: g.face_count,
+    // Equal supporting cylinders can belong to opposite blind holes or to
+    // lands separated by a groove. Only cross an edge shared by both walls.
+    let users = crate::dfm::edge_users(&walls);
+    let mut out = Vec::new();
+    for seed in 0..walls.len() {
+        let Some(mut group) = patches[seed].take() else {
+            continue;
+        };
+        let mut pending = vec![seed];
+        while let Some(index) = pending.pop() {
+            let neighbours = walls[index]
+                .loops
+                .iter()
+                .flat_map(|rim| &rim.coedges)
+                .flat_map(|edge| &users[&edge.edge]);
+            for &(next, _) in neighbours {
+                let Some(patch) = patches[next].take_if(|p| {
+                    p.kind == group.kind
+                        && (p.radius - group.radius).abs() <= linear_tol
+                        && dot(p.axis, group.axis).abs() > 1.0 - angular_tol
+                        && distance(p.anchor, group.anchor) <= linear_tol
+                }) else {
+                    continue;
+                };
+                group.z_min = group.z_min.min(patch.z_min);
+                group.z_max = group.z_max.max(patch.z_max);
+                // Axial splits cover the same arc. Circumferential splits
+                // extend it, including when they meet at the periodic seam.
+                include_interval(&mut group.angles, patch.angles, Some(TAU));
+                group.face_count += 1;
+                pending.push(next);
             }
-        })
-        .collect();
+        }
+        let z_mid = 0.5 * (group.z_min + group.z_max);
+        let center = Vector3::from(group.anchor) + group.axis * z_mid;
+        out.push(CylinderFact {
+            kind: group.kind,
+            diameter: clean_scalar(2.0 * group.radius),
+            radius: clean_scalar(group.radius),
+            axis: clean_vec(group.axis),
+            center: clean_vec(center),
+            height: clean_scalar((group.z_max - group.z_min).max(0.0)),
+            angular_span: clean_scalar((group.angles.1 - group.angles.0).min(TAU)),
+            face_count: group.face_count,
+        });
+    }
 
     out.sort_by(|a, b| {
         b.diameter
