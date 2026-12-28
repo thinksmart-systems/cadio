@@ -914,6 +914,9 @@ mod tests {
     <text x="10" y="55">F<tspan fill="none">BBB</tspan>G</text>
     <text x="10" y="65">KEEP<tspan visibility="hidden"> DROP</tspan></text>
     <text x="10" y="75"><tspan visibility="hidden">BBB</tspan><tspan x="10" y="85">EXPLICIT_X</tspan></text>
+    <text x="50" y="15">A<tspan display="none"> </tspan>C</text>
+    <text x="50" y="25">H<tspan visibility="hidden"> </tspan>I</text>
+    <text x="50" y="35">J<tspan opacity="0"> </tspan>K</text>
   </g>
 </svg>"##;
 
@@ -922,10 +925,13 @@ mod tests {
         let imp = sheet.imported.as_ref().expect("imported SVG");
         let labels: Vec<&str> = imp.texts.iter().map(|t| t.text.as_str()).collect();
         // `display="none"` collapses cleanly to "AC"; space-occupying invisible/unpainted spans
-        // retain preceding text ("A", "D", "F", "KEEP") without shifting/merging subsequent text,
-        // and explicit-x spans after hidden spans still emit cleanly.
-        assert_eq!(labels, vec!["AC", "A", "D", "F", "KEEP", "EXPLICIT_X"]);
-        assert_eq!(report.unmapped_entities.len(), 4);
+        // (including whitespace-only spans) retain preceding text without shifting/merging
+        // subsequent text, and explicit-x spans after hidden spans still emit cleanly.
+        assert_eq!(
+            labels,
+            vec!["AC", "A", "D", "F", "KEEP", "EXPLICIT_X", "AC", "H", "J"]
+        );
+        assert_eq!(report.unmapped_entities.len(), 6);
         assert!(
             report
                 .unmapped_entities

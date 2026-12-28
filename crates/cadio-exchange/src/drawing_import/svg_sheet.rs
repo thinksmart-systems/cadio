@@ -1191,7 +1191,7 @@ pub fn import_svg_drawing_str(
                             && (cur_vis.non_overridably_hidden()
                                 || (!cur_eff_vis && cur_run.visible));
                         if suppressed_hidden_span {
-                            if !cur_vis.display_none && !decoded.trim().is_empty() {
+                            if !cur_vis.display_none && !decoded.is_empty() {
                                 cur_run.after_positioned_tspan = true;
                             }
                         } else if cur_run.after_positioned_tspan {
