@@ -249,24 +249,40 @@ fn a_blind_cut_can_move_across_a_bore_but_cannot_stop_at_zero_web() {
 
 #[test]
 fn doc_cut_and_doc_boolean_agree_on_blind_pocket_in_pristine_plate() {
+    // Both tools start at z = 1. One projects beyond the cap, the other ends on it.
+    for (height, z) in [(10, 6), (4, 3)] {
+        check_blind_pocket(height, z);
+    }
+}
+
+fn positioned_drill(height: i32, z: i32) -> Driver {
+    let mut d = Driver::new();
+    d.call(
+        "doc.create_body",
+        json!({"width": 20, "height": 10, "below": 5, "above": 5}),
+    )
+    .unwrap();
+    d.call(
+        "doc.create_cylinder",
+        json!({"radius": 2, "height": height}),
+    )
+    .unwrap();
+    d.call("doc.place", json!({"id": "f2", "x": 0, "y": 0, "z": z}))
+        .unwrap();
+    d
+}
+
+fn check_blind_pocket(height: i32, z: i32) {
     let dir = TempDirGuard::new("blind-pocket-unification");
     let pocket = 16.0 * std::f64::consts::PI;
     let expected = 2000.0 - pocket;
     let expected_center_z = -(pocket * 3.0) / expected;
 
-    // 1. Pristine 20x10x10 box (z in [-5, 5]) cut by a blind cylinder (R=2, z in [1, 11] -> depth 4).
-    let mut cut_driver = Driver::new();
-    for (cmd, params) in [
-        (
-            "doc.create_body",
-            json!({"width": 20, "height": 10, "below": 5, "above": 5}),
-        ),
-        ("doc.create_cylinder", json!({"radius": 2, "height": 10})),
-        ("doc.place", json!({"id": "f2", "x": 0, "y": 0, "z": 6})),
-        ("doc.cut", json!({"target": "f1", "tool": "f2"})),
-    ] {
-        cut_driver.call(cmd, params).unwrap();
-    }
+    // 1. Pristine 20x10x10 box (z in [-5, 5]) cut by a blind cylinder (R=2, depth 4).
+    let mut cut_driver = positioned_drill(height, z);
+    cut_driver
+        .call("doc.cut", json!({"target": "f1", "tool": "f2"}))
+        .unwrap();
     let cut_vol = cut_driver
         .session()
         .document_feature("f3")
@@ -279,21 +295,13 @@ fn doc_cut_and_doc_boolean_agree_on_blind_pocket_in_pristine_plate() {
     );
 
     // 2. Exact same geometry via doc.boolean(operation="difference").
-    let mut bool_driver = Driver::new();
-    for (cmd, params) in [
-        (
-            "doc.create_body",
-            json!({"width": 20, "height": 10, "below": 5, "above": 5}),
-        ),
-        ("doc.create_cylinder", json!({"radius": 2, "height": 10})),
-        ("doc.place", json!({"id": "f2", "x": 0, "y": 0, "z": 6})),
-        (
+    let mut bool_driver = positioned_drill(height, z);
+    bool_driver
+        .call(
             "doc.boolean",
             json!({"a": "f1", "b": "f2", "operation": "difference"}),
-        ),
-    ] {
-        bool_driver.call(cmd, params).unwrap();
-    }
+        )
+        .unwrap();
     let bool_vol = bool_driver
         .session()
         .document_feature("f3")
@@ -337,4 +345,25 @@ fn doc_cut_and_doc_boolean_agree_on_blind_pocket_in_pristine_plate() {
             &expected_center_z.to_string(),
         ],
     );
+}
+
+#[test]
+fn a_tool_just_touching_a_cap_cannot_create_or_replace_a_cut() {
+    let mut d = positioned_drill(4, 7);
+    let cut = json!({"target": "f1", "tool": "f2"});
+    let unchanged = |d: &mut Driver, command, args| {
+        let before = d.call("observe.document", json!({})).unwrap().result;
+        let undo = d.session().undo_depth();
+        let err = d.call(command, args).unwrap_err();
+        assert!(err.to_string().contains("removes nothing"), "{err}");
+        assert_eq!(
+            d.call("observe.document", json!({})).unwrap().result,
+            before
+        );
+        assert_eq!(d.session().undo_depth(), undo);
+    };
+    unchanged(&mut d, "doc.cut", cut.clone());
+    d.call("doc.place", json!({"id": "f2", "z": 3})).unwrap();
+    d.call("doc.cut", cut).unwrap();
+    unchanged(&mut d, "doc.place", json!({"id": "f2", "z": 7}));
 }
