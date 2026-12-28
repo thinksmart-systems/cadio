@@ -108,6 +108,16 @@ impl PreviewScene {
     /// kinematic placements without touching the filesystem or OS threads.
     pub fn from_rust_dsl(source: &str) -> Result<Self, PreviewError> {
         let evaluated = eval_rust_dsl(source).map_err(|err| PreviewError(err.to_string()))?;
+        // A part may place several tools from one definition. Its evaluated
+        // mesh already contains their effects. Only assembly placements
+        // contribute separate meshes and participate in the motion solve.
+        let local_instances: BTreeSet<_> = evaluated
+            .parts
+            .iter()
+            .flat_map(|part| part.features())
+            .filter(|feature| feature.command == OCCURRENCE)
+            .map(|feature| feature.id.qualified())
+            .collect();
         let document = evaluated.document;
 
         let mut instances = Vec::new();
@@ -116,7 +126,7 @@ impl PreviewScene {
         let mut needed_defs = BTreeSet::new();
 
         for record in &document.program {
-            if record.command != OCCURRENCE {
+            if record.command != OCCURRENCE || local_instances.contains(&record.id) {
                 continue;
             }
             let params: OccurrenceParams =
@@ -284,12 +294,14 @@ impl PreviewScene {
         let mut mates: Vec<AssemblyMate> = Vec::new();
 
         for record in &doc.program {
-            if record.command == OCCURRENCE {
+            if record.command == OCCURRENCE
+                && let Some(placement) = base.get_mut(&record.id)
+            {
                 let params: OccurrenceParams = serde_json::from_value(record.params.clone())
                     .map_err(|err| {
                         PreviewError(format!("invalid occurrence `{}`: {err}", record.id))
                     })?;
-                base.insert(record.id.clone(), params.world_placement());
+                *placement = params.world_placement();
             } else if record.command == MATE {
                 let params: MateParams = serde_json::from_value(record.params.clone())
                     .map_err(|err| PreviewError(format!("invalid mate `{}`: {err}", record.id)))?;

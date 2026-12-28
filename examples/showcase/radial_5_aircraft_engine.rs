@@ -755,15 +755,17 @@ pub fn cyl_head_dome() -> Part {
         // Integral cast aluminum intake (+X) and exhaust (-X) port bosses extending from the
         // head wall out to z = -26.1 mm (local y = +26.1 mm under tilted(-90°)).
         let boss_raw = p.cylinder("boss_raw", 5.0.mm(), 15.4.mm());
-        let in_boss = p.place_feature(
+        let in_boss = p.occurrence(
             "in_boss",
             boss_raw,
             Placement::at(10.5.mm(), 18.8.mm(), 7.0.mm()).tilted(90.0.deg()),
+            1,
         );
-        let ex_boss = p.place_feature(
+        let ex_boss = p.occurrence(
             "ex_boss",
             boss_raw,
             Placement::at(-10.5.mm(), 18.8.mm(), 7.0.mm()).tilted(90.0.deg()),
+            1,
         );
         let u1 = p.union("u1", outer, in_boss);
         let u2 = p.union("u2", u1, ex_boss);

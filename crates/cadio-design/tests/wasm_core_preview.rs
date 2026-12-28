@@ -39,11 +39,7 @@ fn radial_5_aircraft_engine_evaluates_and_sweeps_deterministically_without_host_
         619,
         "expected all 619 placed occurrences"
     );
-    assert!(
-        scene.meshes().len() >= 75,
-        "expected >= 75 unique referenced part meshes, got {}",
-        scene.meshes().len()
-    );
+    assert_eq!(scene.meshes().len(), 109, "one mesh per part definition");
     assert!(
         scene.parameters().iter().any(|p| p.name == "crank_deg"),
         "expected top-level `crank_deg` parameter metadata for slider UI"
@@ -249,4 +245,42 @@ fn in_memory_svg_profile_import_works_without_host_os() {
         .body()
         .expect("part from in-memory SVG builds cleanly");
     assert!((cadio_kernel::mass::volume(&body) - 800.0).abs() < 1e-3);
+}
+
+#[test]
+fn two_local_tool_instances_cut_one_part_and_stay_out_of_the_assembly() {
+    let part = r#"
+use cadio_design::prelude::*;
+pub fn cutter_test() -> Part {
+    Part::new("demo")
+        .box_("stock", 20.0.mm(), 10.0.mm(), 2.0.mm(), 2.0.mm())
+        .box_("tool", 2.0.mm(), 2.0.mm(), 3.0.mm(), 3.0.mm())
+        .occurrence("p1", "tool", Placement::at(4.0.mm(), 0.0.mm(), 0.0.mm()), 1)
+        .occurrence("p2", "tool", Placement::at(-3.0.mm(), 0.0.mm(), 0.0.mm()), 1)
+        .subtract("d1", "stock", "p1")
+        .subtract("d2", "d1", "p2")
+}
+"#;
+    let assembly = r#"
+pub fn pair() -> Assembly {
+    Assembly::build("pair", |a| {
+        a.place(cutter_test, Placement::origin());
+        a.place(cutter_test, Placement::at(30.0.mm(), 0.0.mm(), 0.0.mm()));
+    })
+}
+"#;
+    for (source, count) in [(part.to_owned(), 1), (format!("{part}{assembly}"), 2)] {
+        let design = eval_rust_dsl(&source).expect("tool occurrences");
+        let body = design.parts[0].body().expect("double pocket");
+        let volume = cadio_kernel::mass::try_volume(&body).expect("closed plate");
+        assert!((volume - (20. * 10. * 4. - 2. * 2. * 2. * 4.)).abs() < 1e-8);
+        let scene = PreviewScene::from_rust_dsl(&source).expect("preview the finished plate");
+        assert_eq!(scene.meshes().len(), 1);
+        assert_eq!(scene.instances().len(), count);
+        let frame = scene
+            .solve_frame(&BTreeMap::new())
+            .expect("unchanged placement");
+        assert_eq!(frame.len(), count);
+        assert!(scene.instances().iter().all(|i| frame.contains_key(&i.id)));
+    }
 }
