@@ -200,14 +200,26 @@ fn doc_export_step_and_import_step_restores_semantic_pmi_with_undo_and_replay() 
         "all imported FCFs must rebind to the newly created feature ID"
     );
 
+    let assert_imported_statuses = |result: &serde_json::Value| {
+        let frames = result["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), 3);
+        for frame in frames {
+            if frame["frame_id"] == json!("fcf_pos") {
+                assert_eq!(frame["status"], json!("unsupported"), "frame: {frame}");
+                assert!(frame["measured_deviation_mm"].is_null());
+                assert_eq!(
+                    frame["violations"][0]["kind"],
+                    json!("unsupported_evaluation")
+                );
+            } else {
+                assert_eq!(frame["status"], json!("valid"), "frame: {frame}");
+            }
+        }
+    };
     let obs = registry
         .call("observe.pmi_validate", json!({}), &mut dst, &ui)
         .expect("observe.pmi_validate after doc.import_step");
-    assert_eq!(obs.result["valid"], json!(true), "report: {}", obs.result);
-    assert_eq!(obs.result["frames"].as_array().unwrap().len(), 3);
-    for frame in obs.result["frames"].as_array().unwrap() {
-        assert_eq!(frame["status"], json!("valid"), "frame: {frame}");
-    }
+    assert_imported_statuses(&obs.result);
 
     // 2. Atomic undo/redo removes and restores both the imported body and its semantic PMI.
     registry
@@ -224,7 +236,7 @@ fn doc_export_step_and_import_step_restores_semantic_pmi_with_undo_and_replay() 
     let obs_redo = registry
         .call("observe.pmi_validate", json!({}), &mut dst, &ui)
         .expect("observe.pmi_validate after redo");
-    assert_eq!(obs_redo.result["valid"], json!(true));
+    assert_imported_statuses(&obs_redo.result);
 
     // 3. `.cadio` save/replay restores the imported STEP body AND all semantic PMI cleanly.
     let cadio_path = tmp.path("imported_pmi.cadio");
@@ -244,7 +256,7 @@ fn doc_export_step_and_import_step_restores_semantic_pmi_with_undo_and_replay() 
     let obs_replay = registry
         .call("observe.pmi_validate", json!({}), &mut replayed, &ui)
         .expect("observe.pmi_validate after replay");
-    assert_eq!(obs_replay.result["valid"], json!(true));
+    assert_imported_statuses(&obs_replay.result);
 }
 
 #[test]
@@ -595,11 +607,7 @@ fn importing_same_annotated_step_twice_remaps_datum_labels_and_refuses_when_exha
                 "characteristic": { "kind": "position" },
                 "diameter_zone": true,
                 "tolerance_mm": 0.08,
-                "material_condition": "mmc",
-                "datum_frame": [
-                    { "label": "A" },
-                    { "label": "B", "modifier": "mmc" }
-                ],
+                "datum_frame": [{ "label": "A" }, { "label": "B" }],
                 "body_id": holed,
                 "face_id": bore
             }),

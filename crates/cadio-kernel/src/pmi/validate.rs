@@ -393,6 +393,17 @@ fn evaluate_frame(
         }
     }
 
+    let finish = |status, measured_deviation_mm, target_face_id, violations| PmiFrameEvaluation {
+        frame_id: frame.id.clone(),
+        standard: frame.standard,
+        characteristic: frame.characteristic,
+        status,
+        tolerance_mm: frame.tolerance_mm,
+        measured_deviation_mm,
+        target_face_id,
+        violations,
+    };
+
     // Resolve target anchor against live B-Rep.
     let target_resolved = resolve_pmi_anchor(&frame.target, body_map);
     let target_face_id = target_resolved.map(|(_, f)| f.id.value());
@@ -405,16 +416,7 @@ fn evaluate_frame(
                 frame.id, frame.target.body_id
             ),
         });
-        return PmiFrameEvaluation {
-            frame_id: frame.id.clone(),
-            standard: frame.standard,
-            characteristic: frame.characteristic,
-            status: PmiFrameStatus::Invalid,
-            tolerance_mm: frame.tolerance_mm,
-            measured_deviation_mm: None,
-            target_face_id: None,
-            violations,
-        };
+        return finish(PmiFrameStatus::Invalid, None, None, violations);
     };
 
     let Some(surface) = body.surface(face.surface) else {
@@ -426,16 +428,7 @@ fn evaluate_frame(
                 frame.id, face.id
             ),
         });
-        return PmiFrameEvaluation {
-            frame_id: frame.id.clone(),
-            standard: frame.standard,
-            characteristic: frame.characteristic,
-            status: PmiFrameStatus::Invalid,
-            tolerance_mm: frame.tolerance_mm,
-            measured_deviation_mm: None,
-            target_face_id,
-            violations,
-        };
+        return finish(PmiFrameStatus::Invalid, None, target_face_id, violations);
     };
 
     // Feature-of-size check for MMC/LMC on non-form tolerances.
@@ -484,16 +477,7 @@ fn evaluate_frame(
     }
 
     if !violations.is_empty() {
-        return PmiFrameEvaluation {
-            frame_id: frame.id.clone(),
-            standard: frame.standard,
-            characteristic: frame.characteristic,
-            status: PmiFrameStatus::Invalid,
-            tolerance_mm: frame.tolerance_mm,
-            measured_deviation_mm: None,
-            target_face_id,
-            violations,
-        };
+        return finish(PmiFrameStatus::Invalid, None, target_face_id, violations);
     }
 
     // Measure live geometric deviation against the B-Rep and convert into millimetres.
@@ -514,18 +498,36 @@ fn evaluate_frame(
                     kind,
                     message,
                 });
-                return PmiFrameEvaluation {
-                    frame_id: frame.id.clone(),
-                    standard: frame.standard,
-                    characteristic: frame.characteristic,
-                    status,
-                    tolerance_mm: frame.tolerance_mm,
-                    measured_deviation_mm: None,
-                    target_face_id,
-                    violations,
-                };
+                return finish(status, None, target_face_id, violations);
             }
         };
+
+    // Evaluating MMC/LMC bonus tolerance or datum shift requires feature-of-size limits not
+    // carried by `SemanticFeatureControlFrame`; diagnose `Unsupported` instead of judging
+    // against the unmodified RFS tolerance.
+    if frame.material_condition != MaterialCondition::Rfs
+        || frame
+            .datum_frame
+            .iter()
+            .any(|d| d.modifier != MaterialCondition::Rfs)
+    {
+        violations.push(PmiViolation {
+            entity_id: frame.id.clone(),
+            kind: PmiViolationKind::UnsupportedEvaluation,
+            message: format!(
+                "frame `{}` ({}) uses MMC/LMC bonus tolerance or datum shift, which requires \
+                 feature-of-size limits not carried by SemanticFeatureControlFrame",
+                frame.id,
+                frame.characteristic.ascii_tag()
+            ),
+        });
+        return finish(
+            PmiFrameStatus::Unsupported,
+            None,
+            target_face_id,
+            violations,
+        );
+    }
 
     let status = if measured <= frame.tolerance_mm + 1e-9 {
         PmiFrameStatus::Valid
@@ -544,16 +546,7 @@ fn evaluate_frame(
         PmiFrameStatus::OutOfTolerance
     };
 
-    PmiFrameEvaluation {
-        frame_id: frame.id.clone(),
-        standard: frame.standard,
-        characteristic: frame.characteristic,
-        status,
-        tolerance_mm: frame.tolerance_mm,
-        measured_deviation_mm: Some(measured),
-        target_face_id,
-        violations,
-    }
+    finish(status, Some(measured), target_face_id, violations)
 }
 
 fn measure_frame_deviation(

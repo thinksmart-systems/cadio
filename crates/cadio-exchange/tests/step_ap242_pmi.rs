@@ -292,20 +292,27 @@ fn step_ap242_semantic_pmi_round_trips_all_eight_characteristics_losslessly() {
         }
     }
 
-    // Rebound face IDs on `body_back` must resolve cleanly: all 7 directly measurable GD&T
-    // kinds validate as `Valid`, while `ProfileOfSurface` honestly reports `Unsupported`
-    // (no independent nominal reference surface) with its rebound target face ID intact.
+    // Rebound face IDs on `body_back` must resolve cleanly: RFS directly measurable frames
+    // validate as `Valid`, while `ProfileOfSurface` and MMC/LMC frames honestly report
+    // `Unsupported` with their rebound target face IDs intact.
     let back_validation =
         validate_pmi(&[("plate", &body_back)], &pmi_back.datums, &pmi_back.frames);
     assert!(back_validation.datums.iter().all(|d| d.valid));
-    for fe in &back_validation.frames {
+    for (frame, fe) in pmi_back.frames.iter().zip(&back_validation.frames) {
         assert!(
             fe.target_face_id.is_some(),
             "rebound AP242 target face ID must resolve for frame {}",
             fe.frame_id
         );
-        if matches!(fe.characteristic, SemanticGdtKind::ProfileOfSurface { .. }) {
-            assert_eq!(fe.status, PmiFrameStatus::Unsupported);
+        let expect_unsupported =
+            matches!(fe.characteristic, SemanticGdtKind::ProfileOfSurface { .. })
+                || frame.material_condition != MaterialCondition::Rfs
+                || frame
+                    .datum_frame
+                    .iter()
+                    .any(|d| d.modifier != MaterialCondition::Rfs);
+        if expect_unsupported {
+            assert_eq!(fe.status, PmiFrameStatus::Unsupported, "{}", fe.frame_id);
             assert!(
                 fe.violations
                     .iter()
@@ -510,12 +517,18 @@ fn step_ap242_semantic_pmi_preserves_selector_based_anchors_without_fabricating_
     }
     assert_eq!(pmi_back.frames[0].target.selector, Some(compound_top));
 
-    // Re-imported selector-based anchors must resolve & validate cleanly against the round-tripped B-Rep.
+    // Re-imported selector-based anchors must resolve cleanly: RFS parallelism validates as
+    // `Valid`, while MMC position honestly reports `Unsupported` with its resolved target face.
     let validation = validate_pmi(&[("plate", &body_back)], &pmi_back.datums, &pmi_back.frames);
+    assert!(validation.datums.iter().all(|d| d.valid));
+    assert_eq!(validation.frames[0].status, PmiFrameStatus::Valid);
+    assert_eq!(validation.frames[1].status, PmiFrameStatus::Unsupported);
+    assert!(validation.frames[1].target_face_id.is_some());
     assert!(
-        validation.valid,
-        "round-tripped selector PMI must validate cleanly: {:?}",
-        validation.violations
+        validation.frames[1]
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
     );
 }
 
@@ -604,10 +617,16 @@ fn step_ap242_rebinds_noncontiguous_face_ids_to_imported_topology() {
     assert_eq!(pmi_back.frames[2].target.face_id, Some(bore_rebuilt));
 
     let validation = validate_pmi(&[("plate", &body_back)], &pmi_back.datums, &pmi_back.frames);
+    assert!(validation.datums.iter().all(|d| d.valid));
+    assert_eq!(validation.frames[0].status, PmiFrameStatus::Valid);
+    assert_eq!(validation.frames[1].status, PmiFrameStatus::Valid);
+    assert_eq!(validation.frames[2].status, PmiFrameStatus::Unsupported);
+    assert_eq!(validation.frames[2].target_face_id, Some(bore_rebuilt));
     assert!(
-        validation.valid,
-        "rebound noncontiguous face-ID PMI must validate cleanly on imported B-Rep: {:?}",
-        validation.violations
+        validation.frames[2]
+            .violations
+            .iter()
+            .any(|v| v.kind == PmiViolationKind::UnsupportedEvaluation)
     );
 }
 

@@ -28,6 +28,22 @@ fn build_holed_plate() -> Body {
     cut_through_hole(&plate, Hole::at(0.0, 0.0, 5.0)).expect("holed plate")
 }
 
+fn build_two_hole_plate() -> Body {
+    let plate = build_holed_plate();
+    let offset_tool = extrude_on(
+        &Profile::circle(3.0),
+        Plane {
+            origin: Point3::new(10.0, 0.0, 0.0),
+            ..Plane::xy()
+        },
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("offset hole tool");
+    cut(&plate, &offset_tool).expect("two-hole plate")
+}
+
 fn build_coaxial_shaft_and_bore() -> Body {
     let outer = extrude(
         &Profile::circle(15.0),
@@ -93,130 +109,119 @@ fn valid_semantic_pmi_all_eight_characteristics_pass_and_project_deterministical
     let inner_cyl = sleeve_cyls[0].0;
     let outer_cyl = sleeve_cyls[1].0;
 
+    let datum = |id: &str, label: char, body: &str, face: u64, datum_kind| DatumFeature {
+        id: id.to_owned(),
+        label,
+        anchor: PmiAnchor::face(body, face),
+        datum_kind,
+    };
     let datums = vec![
-        DatumFeature {
-            id: "d_a".to_owned(),
-            label: 'A',
-            anchor: PmiAnchor::face("plate", bot_face),
-            datum_kind: DatumGeometryKind::Plane,
-        },
-        DatumFeature {
-            id: "d_b".to_owned(),
-            label: 'B',
-            anchor: PmiAnchor::face("sleeve", inner_cyl),
-            datum_kind: DatumGeometryKind::Axis,
-        },
-        DatumFeature {
-            id: "d_c".to_owned(),
-            label: 'C',
-            anchor: PmiAnchor::face("plate", side_x_face),
-            datum_kind: DatumGeometryKind::Plane,
-        },
+        datum("d_a", 'A', "plate", bot_face, DatumGeometryKind::Plane),
+        datum("d_b", 'B', "sleeve", inner_cyl, DatumGeometryKind::Axis),
+        datum("d_c", 'C', "plate", side_x_face, DatumGeometryKind::Plane),
     ];
 
+    let rfs_frame =
+        |id: &str, std, ch, dz, tol, refs: &[char], target| SemanticFeatureControlFrame {
+            id: id.to_owned(),
+            standard: std,
+            characteristic: ch,
+            diameter_zone: dz,
+            tolerance_mm: tol,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: refs.iter().copied().map(DatumRefEntry::new).collect(),
+            target,
+        };
     let frames = vec![
-        SemanticFeatureControlFrame {
-            id: "f_flat".to_owned(),
-            standard: PmiStandard::Iso1101,
-            characteristic: SemanticGdtKind::Flatness,
-            diameter_zone: false,
-            tolerance_mm: 0.05,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: Vec::new(),
-            target: PmiAnchor::face("plate", bot_face),
-        },
-        SemanticFeatureControlFrame {
-            id: "f_para".to_owned(),
-            standard: PmiStandard::Iso1101,
-            characteristic: SemanticGdtKind::Parallelism,
-            diameter_zone: false,
-            tolerance_mm: 0.05,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: vec![DatumRefEntry::new('A')],
-            target: PmiAnchor::face("plate", top_face),
-        },
-        SemanticFeatureControlFrame {
-            id: "f_perp".to_owned(),
-            standard: PmiStandard::AsmeY14_5,
-            characteristic: SemanticGdtKind::Perpendicularity,
-            diameter_zone: false,
-            tolerance_mm: 0.05,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: vec![DatumRefEntry::new('A')],
-            target: PmiAnchor::face("plate", side_y_face),
-        },
-        SemanticFeatureControlFrame {
-            id: "f_conc".to_owned(),
-            standard: PmiStandard::GbT1182,
-            characteristic: SemanticGdtKind::Concentricity,
-            diameter_zone: true,
-            tolerance_mm: 0.04,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: vec![DatumRefEntry::new('B')],
-            target: PmiAnchor::face("sleeve", outer_cyl),
-        },
-        SemanticFeatureControlFrame {
-            id: "f_pos".to_owned(),
-            standard: PmiStandard::AsmeY14_5,
-            characteristic: SemanticGdtKind::Position,
-            diameter_zone: true,
-            tolerance_mm: 0.08,
-            material_condition: MaterialCondition::Mmc,
-            datum_frame: vec![
-                DatumRefEntry::new('A'),
-                DatumRefEntry::with_modifier('B', MaterialCondition::Mmc),
-                DatumRefEntry::new('C'),
-            ],
-            target: PmiAnchor::face("plate", bore_face),
-        },
-        SemanticFeatureControlFrame {
-            id: "f_cyl".to_owned(),
-            standard: PmiStandard::Iso1101,
-            characteristic: SemanticGdtKind::Cylindricity,
-            diameter_zone: false,
-            tolerance_mm: 0.02,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: Vec::new(),
-            target: PmiAnchor::selector(
+        rfs_frame(
+            "f_flat",
+            PmiStandard::Iso1101,
+            SemanticGdtKind::Flatness,
+            false,
+            0.05,
+            &[],
+            PmiAnchor::face("plate", bot_face),
+        ),
+        rfs_frame(
+            "f_para",
+            PmiStandard::Iso1101,
+            SemanticGdtKind::Parallelism,
+            false,
+            0.05,
+            &['A'],
+            PmiAnchor::face("plate", top_face),
+        ),
+        rfs_frame(
+            "f_perp",
+            PmiStandard::AsmeY14_5,
+            SemanticGdtKind::Perpendicularity,
+            false,
+            0.05,
+            &['A'],
+            PmiAnchor::face("plate", side_y_face),
+        ),
+        rfs_frame(
+            "f_conc",
+            PmiStandard::GbT1182,
+            SemanticGdtKind::Concentricity,
+            true,
+            0.04,
+            &['B'],
+            PmiAnchor::face("sleeve", outer_cyl),
+        ),
+        rfs_frame(
+            "f_pos",
+            PmiStandard::AsmeY14_5,
+            SemanticGdtKind::Position,
+            true,
+            0.08,
+            &['A', 'B', 'C'],
+            PmiAnchor::face("plate", bore_face),
+        ),
+        rfs_frame(
+            "f_cyl",
+            PmiStandard::Iso1101,
+            SemanticGdtKind::Cylindricity,
+            false,
+            0.02,
+            &[],
+            PmiAnchor::selector(
                 "plate",
                 FaceSelector::SurfaceKind {
                     surface: SurfaceKindFilter::Cylinder,
                 },
             ),
-        },
-        SemanticFeatureControlFrame {
-            id: "f_runout_circ".to_owned(),
-            standard: PmiStandard::Iso1101,
-            characteristic: SemanticGdtKind::Runout { total: false },
-            diameter_zone: false,
-            tolerance_mm: 0.03,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: vec![DatumRefEntry::new('B')],
-            target: PmiAnchor::face("sleeve", outer_cyl),
-        },
-        SemanticFeatureControlFrame {
-            id: "f_runout_tot".to_owned(),
-            standard: PmiStandard::GbT1182,
-            characteristic: SemanticGdtKind::Runout { total: true },
-            diameter_zone: false,
-            tolerance_mm: 0.03,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: vec![DatumRefEntry::new('B')],
-            target: PmiAnchor::face("sleeve", outer_cyl),
-        },
-        SemanticFeatureControlFrame {
-            id: "f_profile".to_owned(),
-            standard: PmiStandard::Iso1101,
-            characteristic: SemanticGdtKind::ProfileOfSurface {
+        ),
+        rfs_frame(
+            "f_runout_circ",
+            PmiStandard::Iso1101,
+            SemanticGdtKind::Runout { total: false },
+            false,
+            0.03,
+            &['B'],
+            PmiAnchor::face("sleeve", outer_cyl),
+        ),
+        rfs_frame(
+            "f_runout_tot",
+            PmiStandard::GbT1182,
+            SemanticGdtKind::Runout { total: true },
+            false,
+            0.03,
+            &['B'],
+            PmiAnchor::face("sleeve", outer_cyl),
+        ),
+        rfs_frame(
+            "f_profile",
+            PmiStandard::Iso1101,
+            SemanticGdtKind::ProfileOfSurface {
                 bilateral: true,
                 unequal_outer_mm: None,
             },
-            diameter_zone: false,
-            tolerance_mm: 0.10,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: vec![DatumRefEntry::new('A')],
-            target: PmiAnchor::face("plate", top_face),
-        },
+            false,
+            0.10,
+            &['A'],
+            PmiAnchor::face("plate", top_face),
+        ),
     ];
 
     let bodies = [("plate", &plate), ("sleeve", &sleeve)];
@@ -295,88 +300,83 @@ fn semantic_pmi_negative_controls_return_named_violations() {
         datum_kind: DatumGeometryKind::Plane,
     }];
 
+    let mk = |id: &str, std, ch, mc, refs: &[char], face: u64| SemanticFeatureControlFrame {
+        id: id.to_owned(),
+        standard: std,
+        characteristic: ch,
+        diameter_zone: false,
+        tolerance_mm: 0.05,
+        material_condition: mc,
+        datum_frame: refs.iter().copied().map(DatumRefEntry::new).collect(),
+        target: PmiAnchor::face("plate", face),
+    };
     let frames = vec![
-        // (a1) Flatness with datum reference -> ForbiddenDatumOnFormTolerance
-        SemanticFeatureControlFrame {
-            id: "bad_flat_datum".to_owned(),
-            standard: PmiStandard::Iso1101,
-            characteristic: SemanticGdtKind::Flatness,
-            diameter_zone: false,
-            tolerance_mm: 0.05,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: vec![DatumRefEntry::new('A')],
-            target: PmiAnchor::face("plate", top_face),
-        },
-        // (a2) Cylindricity with datum + MMC -> ForbiddenDatumOnFormTolerance + InvalidMaterialModifier
-        SemanticFeatureControlFrame {
-            id: "bad_cyl_datum_mmc".to_owned(),
-            standard: PmiStandard::Iso1101,
-            characteristic: SemanticGdtKind::Cylindricity,
-            diameter_zone: false,
-            tolerance_mm: 0.05,
-            material_condition: MaterialCondition::Mmc,
-            datum_frame: vec![DatumRefEntry::new('A')],
-            target: PmiAnchor::face("plate", bore_face),
-        },
-        // (b) MMC attached to single non-feature-of-size planar face -> ModifierRequiresFeatureOfSize
-        SemanticFeatureControlFrame {
-            id: "bad_mmc_plane".to_owned(),
-            standard: PmiStandard::AsmeY14_5,
-            characteristic: SemanticGdtKind::Parallelism,
-            diameter_zone: false,
-            tolerance_mm: 0.05,
-            material_condition: MaterialCondition::Mmc,
-            datum_frame: vec![DatumRefEntry::new('A')],
-            target: PmiAnchor::face("plate", top_face),
-        },
-        // (c1) Cylindricity targeting planar face -> IncompatibleTargetGeometry
-        SemanticFeatureControlFrame {
-            id: "bad_cyl_plane".to_owned(),
-            standard: PmiStandard::Iso1101,
-            characteristic: SemanticGdtKind::Cylindricity,
-            diameter_zone: false,
-            tolerance_mm: 0.05,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: Vec::new(),
-            target: PmiAnchor::face("plate", top_face),
-        },
-        // (c2) Runout targeting planar face -> IncompatibleTargetGeometry
-        SemanticFeatureControlFrame {
-            id: "bad_runout_plane".to_owned(),
-            standard: PmiStandard::GbT1182,
-            characteristic: SemanticGdtKind::Runout { total: true },
-            diameter_zone: false,
-            tolerance_mm: 0.05,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: vec![DatumRefEntry::new('A')],
-            target: PmiAnchor::face("plate", top_face),
-        },
-        // (d) Undeclared datum letter Z -> UnknownDatumReference
-        SemanticFeatureControlFrame {
-            id: "bad_unknown_datum".to_owned(),
-            standard: PmiStandard::Iso1101,
-            characteristic: SemanticGdtKind::Perpendicularity,
-            diameter_zone: false,
-            tolerance_mm: 0.05,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: vec![DatumRefEntry::new('Z')],
-            target: PmiAnchor::face("plate", bore_face),
-        },
-        // (e) Dangling anchor referencing non-existent face ID after upstream face deletion -> DanglingAnchor
-        SemanticFeatureControlFrame {
-            id: "bad_dangling".to_owned(),
-            standard: PmiStandard::Iso1101,
-            characteristic: SemanticGdtKind::Flatness,
-            diameter_zone: false,
-            tolerance_mm: 0.05,
-            material_condition: MaterialCondition::Rfs,
-            datum_frame: Vec::new(),
-            target: PmiAnchor::face("plate", 999_999),
-        },
+        mk(
+            "bad_flat_datum",
+            PmiStandard::Iso1101,
+            SemanticGdtKind::Flatness,
+            MaterialCondition::Rfs,
+            &['A'],
+            top_face,
+        ),
+        mk(
+            "bad_cyl_datum_mmc",
+            PmiStandard::Iso1101,
+            SemanticGdtKind::Cylindricity,
+            MaterialCondition::Mmc,
+            &['A'],
+            bore_face,
+        ),
+        mk(
+            "bad_mmc_plane",
+            PmiStandard::AsmeY14_5,
+            SemanticGdtKind::Parallelism,
+            MaterialCondition::Mmc,
+            &['A'],
+            top_face,
+        ),
+        mk(
+            "bad_cyl_plane",
+            PmiStandard::Iso1101,
+            SemanticGdtKind::Cylindricity,
+            MaterialCondition::Rfs,
+            &[],
+            top_face,
+        ),
+        mk(
+            "bad_runout_plane",
+            PmiStandard::GbT1182,
+            SemanticGdtKind::Runout { total: true },
+            MaterialCondition::Rfs,
+            &['A'],
+            top_face,
+        ),
+        mk(
+            "bad_unknown_datum",
+            PmiStandard::Iso1101,
+            SemanticGdtKind::Perpendicularity,
+            MaterialCondition::Rfs,
+            &['Z'],
+            bore_face,
+        ),
+        mk(
+            "bad_dangling",
+            PmiStandard::Iso1101,
+            SemanticGdtKind::Flatness,
+            MaterialCondition::Rfs,
+            &[],
+            999_999,
+        ),
     ];
 
     let report = validate_pmi(&[("plate", &plate)], &datums, &frames);
     assert!(!report.valid);
+    assert!(
+        report
+            .frames
+            .iter()
+            .all(|f| f.status == PmiFrameStatus::Invalid)
+    );
 
     let has_violation = |frame_id: &str, kind: PmiViolationKind| {
         report
@@ -384,56 +384,42 @@ fn semantic_pmi_negative_controls_return_named_violations() {
             .iter()
             .any(|v| v.entity_id == frame_id && v.kind == kind)
     };
-    assert!(has_violation(
-        "bad_flat_datum",
-        PmiViolationKind::ForbiddenDatumOnFormTolerance
-    ));
-    assert!(has_violation(
-        "bad_cyl_datum_mmc",
-        PmiViolationKind::ForbiddenDatumOnFormTolerance
-    ));
-    assert!(has_violation(
-        "bad_cyl_datum_mmc",
-        PmiViolationKind::InvalidMaterialModifier
-    ));
-    assert!(has_violation(
-        "bad_mmc_plane",
-        PmiViolationKind::ModifierRequiresFeatureOfSize
-    ));
-    assert!(has_violation(
-        "bad_cyl_plane",
-        PmiViolationKind::IncompatibleTargetGeometry
-    ));
-    assert!(has_violation(
-        "bad_runout_plane",
-        PmiViolationKind::IncompatibleTargetGeometry
-    ));
-    assert!(has_violation(
-        "bad_unknown_datum",
-        PmiViolationKind::UnknownDatumReference
-    ));
-    assert!(has_violation(
-        "bad_dangling",
-        PmiViolationKind::DanglingAnchor
-    ));
+    for (id, kind) in [
+        (
+            "bad_flat_datum",
+            PmiViolationKind::ForbiddenDatumOnFormTolerance,
+        ),
+        (
+            "bad_cyl_datum_mmc",
+            PmiViolationKind::ForbiddenDatumOnFormTolerance,
+        ),
+        (
+            "bad_cyl_datum_mmc",
+            PmiViolationKind::InvalidMaterialModifier,
+        ),
+        (
+            "bad_mmc_plane",
+            PmiViolationKind::ModifierRequiresFeatureOfSize,
+        ),
+        (
+            "bad_cyl_plane",
+            PmiViolationKind::IncompatibleTargetGeometry,
+        ),
+        (
+            "bad_runout_plane",
+            PmiViolationKind::IncompatibleTargetGeometry,
+        ),
+        ("bad_unknown_datum", PmiViolationKind::UnknownDatumReference),
+        ("bad_dangling", PmiViolationKind::DanglingAnchor),
+    ] {
+        assert!(has_violation(id, kind), "expected {kind:?} for {id}");
+    }
 }
 
 #[test]
 fn live_brep_measurement_detects_out_of_tolerance_concentricity_and_flatness_on_nurbs() {
     // 1. Eccentric hole vs datum bore detects exact 2 * eccentricity concentricity deviation.
-    let plate = build_holed_plate();
-    let offset_tool = cadio_kernel::extrude::extrude_on(
-        &Profile::circle(3.0),
-        Plane {
-            origin: Point3::new(10.0, 0.0, 0.0),
-            ..Plane::xy()
-        },
-        Limit::offset(10.0),
-        Limit::offset(10.0),
-        Tolerance::default(),
-    )
-    .expect("offset hole tool");
-    let plate_2 = cut(&plate, &offset_tool).expect("two-hole plate");
+    let plate_2 = build_two_hole_plate();
     let cyls = find_cylindrical_faces(&plate_2);
     assert_eq!(cyls.len(), 2);
     let small_hole = cyls[0].0; // r = 3 at x = 10
@@ -445,29 +431,59 @@ fn live_brep_measurement_detects_out_of_tolerance_concentricity_and_flatness_on_
         anchor: PmiAnchor::face("p", big_hole),
         datum_kind: DatumGeometryKind::Axis,
     }];
-    let frames = vec![SemanticFeatureControlFrame {
-        id: "f_ecc".to_owned(),
-        standard: PmiStandard::Iso1101,
-        characteristic: SemanticGdtKind::Concentricity,
-        diameter_zone: true,
-        tolerance_mm: 0.1,
-        material_condition: MaterialCondition::Rfs,
-        datum_frame: vec![DatumRefEntry::new('A')],
-        target: PmiAnchor::face("p", small_hole),
-    }];
+    let frames = vec![
+        SemanticFeatureControlFrame {
+            id: "f_ecc".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Concentricity,
+            diameter_zone: true,
+            tolerance_mm: 0.1,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("p", small_hole),
+        },
+        // MMC on frame or LMC on datum must report Unsupported (not OutOfTolerance) even when
+        // RFS deviation (20 mm) exceeds base tolerance_mm (0.1 mm), since size limits are absent.
+        SemanticFeatureControlFrame {
+            id: "f_pos_mmc".to_owned(),
+            standard: PmiStandard::AsmeY14_5,
+            characteristic: SemanticGdtKind::Position,
+            diameter_zone: true,
+            tolerance_mm: 0.1,
+            material_condition: MaterialCondition::Mmc,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("p", small_hole),
+        },
+        SemanticFeatureControlFrame {
+            id: "f_pos_datum_lmc".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Position,
+            diameter_zone: true,
+            tolerance_mm: 0.1,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::with_modifier('A', MaterialCondition::Lmc)],
+            target: PmiAnchor::face("p", small_hole),
+        },
+    ];
     let rep = validate_pmi(&[("p", &plate_2)], &datums, &frames);
     assert!(!rep.valid);
     assert_eq!(rep.frames[0].status, PmiFrameStatus::OutOfTolerance);
     let dev = rep.frames[0].measured_deviation_mm.unwrap();
-    assert!(
-        (dev - 20.0).abs() < 1e-6,
-        "concentricity diameter zone for 10mm offset is 20mm, got {dev}"
-    );
+    assert!((dev - 20.0).abs() < 1e-6, "got {dev}");
     assert!(
         rep.violations
             .iter()
             .any(|v| { v.entity_id == "f_ecc" && v.kind == PmiViolationKind::ToleranceExceeded })
     );
+    for fe in &rep.frames[1..] {
+        assert_eq!(fe.status, PmiFrameStatus::Unsupported, "{}", fe.frame_id);
+        assert!(fe.measured_deviation_mm.is_none());
+        assert!(
+            fe.violations
+                .iter()
+                .any(|v| { v.kind == PmiViolationKind::UnsupportedEvaluation })
+        );
+    }
 
     // 2. Curved NURBS surface fails tight flatness tolerance with positive live deviation.
     let mut curved_plate = extrude(
@@ -534,19 +550,7 @@ fn live_brep_measurement_detects_out_of_tolerance_concentricity_and_flatness_on_
 #[test]
 fn position_evaluates_secondary_datum_axis_and_parallelism_rejects_plane_perpendicular_to_axis() {
     // Build a 40x30x10 mm plate with primary bore at (0, 0) and displaced bore at (10, 0).
-    let plate = build_holed_plate();
-    let offset_tool = cadio_kernel::extrude::extrude_on(
-        &Profile::circle(3.0),
-        Plane {
-            origin: Point3::new(10.0, 0.0, 0.0),
-            ..Plane::xy()
-        },
-        Limit::offset(10.0),
-        Limit::offset(10.0),
-        Tolerance::default(),
-    )
-    .expect("offset hole tool");
-    let two_hole = cut(&plate, &offset_tool).expect("two-hole plate");
+    let two_hole = build_two_hole_plate();
 
     let bot_face = find_face_by_normal(&two_hole, Vector3::new(0.0, 0.0, -1.0));
     let top_face = find_face_by_normal(&two_hole, Vector3::new(0.0, 0.0, 1.0));
@@ -807,19 +811,7 @@ fn profile_of_surface_reports_unsupported_instead_of_certifying_by_self_projecti
 #[test]
 fn position_without_coaxial_datum_axis_or_on_planar_face_reports_unsupported() {
     // Build a plate with an off-center bore at (10, 0) plus a centered bore at (0, 0).
-    let plate = build_holed_plate();
-    let offset_tool = cadio_kernel::extrude::extrude_on(
-        &Profile::circle(3.0),
-        Plane {
-            origin: Point3::new(10.0, 0.0, 0.0),
-            ..Plane::xy()
-        },
-        Limit::offset(10.0),
-        Limit::offset(10.0),
-        Tolerance::default(),
-    )
-    .expect("offset bore tool");
-    let two_hole = cut(&plate, &offset_tool).expect("plate with two holes");
+    let two_hole = build_two_hole_plate();
 
     let bot = find_face_by_normal(&two_hole, Vector3::new(0.0, 0.0, -1.0));
     let top = find_face_by_normal(&two_hole, Vector3::new(0.0, 0.0, 1.0));

@@ -80,101 +80,31 @@ fn semantic_mbd_pmi_session_undo_replay_sheet_export_and_step_ap242_roundtrip() 
     let bore_face = find_cylindrical_face(&body);
 
     // 2. Attach semantic datums A (plane) and B (axis).
-    registry
-        .call(
-            "doc.add_datum_feature",
-            json!({
-                "id": "datum_a",
-                "label": "A",
-                "body_id": body_id,
-                "face_id": bot_face,
-                "datum_kind": "plane"
-            }),
-            &mut session,
-            &ui,
-        )
-        .expect("add datum A");
-    registry
-        .call(
-            "doc.add_datum_feature",
-            json!({
-                "id": "datum_b",
-                "label": "B",
-                "body_id": body_id,
-                "face_id": bore_face,
-                "datum_kind": "axis"
-            }),
-            &mut session,
-            &ui,
-        )
-        .expect("add datum B");
+    for (id, label, face_id, datum_kind) in [
+        ("datum_a", "A", bot_face, "plane"),
+        ("datum_b", "B", bore_face, "axis"),
+    ] {
+        registry
+            .call(
+                "doc.add_datum_feature",
+                json!({ "id": id, "label": label, "body_id": body_id, "face_id": face_id, "datum_kind": datum_kind }),
+                &mut session,
+                &ui,
+            )
+            .expect("add datum");
+    }
 
     // 3. Attach FCFs across ISO 1101, ASME Y14.5, and GB/T 1182.
-    registry
-        .call(
-            "doc.add_fcf",
-            json!({
-                "id": "fcf_flat",
-                "standard": "iso1101",
-                "characteristic": { "kind": "flatness" },
-                "tolerance_mm": 0.05,
-                "body_id": body_id,
-                "face_id": bot_face
-            }),
-            &mut session,
-            &ui,
-        )
-        .expect("add flatness FCF");
-    registry
-        .call(
-            "doc.add_fcf",
-            json!({
-                "id": "fcf_para",
-                "standard": "iso1101",
-                "characteristic": { "kind": "parallelism" },
-                "tolerance_mm": 0.04,
-                "datum_frame": [{ "label": "A" }],
-                "body_id": body_id,
-                "face_id": top_face
-            }),
-            &mut session,
-            &ui,
-        )
-        .expect("add parallelism FCF");
-    registry
-        .call(
-            "doc.add_fcf",
-            json!({
-                "id": "fcf_pos",
-                "standard": "asme_y14_5",
-                "characteristic": { "kind": "position" },
-                "diameter_zone": true,
-                "tolerance_mm": 0.12,
-                "material_condition": "mmc",
-                "datum_frame": [{ "label": "A" }, { "label": "B", "modifier": "mmc" }],
-                "body_id": body_id,
-                "face_id": bore_face
-            }),
-            &mut session,
-            &ui,
-        )
-        .expect("add position FCF");
-    registry
-        .call(
-            "doc.add_fcf",
-            json!({
-                "id": "fcf_runout",
-                "standard": "gb_t_1182",
-                "characteristic": { "kind": "runout", "total": true },
-                "tolerance_mm": 0.03,
-                "datum_frame": [{ "label": "B" }],
-                "body_id": body_id,
-                "face_id": bore_face
-            }),
-            &mut session,
-            &ui,
-        )
-        .expect("add runout FCF");
+    for payload in [
+        json!({ "id": "fcf_flat", "standard": "iso1101", "characteristic": { "kind": "flatness" }, "tolerance_mm": 0.05, "body_id": body_id, "face_id": bot_face }),
+        json!({ "id": "fcf_para", "standard": "iso1101", "characteristic": { "kind": "parallelism" }, "tolerance_mm": 0.04, "datum_frame": [{ "label": "A" }], "body_id": body_id, "face_id": top_face }),
+        json!({ "id": "fcf_pos", "standard": "asme_y14_5", "characteristic": { "kind": "position" }, "diameter_zone": true, "tolerance_mm": 0.12, "material_condition": "mmc", "datum_frame": [{ "label": "A" }, { "label": "B", "modifier": "mmc" }], "body_id": body_id, "face_id": bore_face }),
+        json!({ "id": "fcf_runout", "standard": "gb_t_1182", "characteristic": { "kind": "runout", "total": true }, "tolerance_mm": 0.03, "datum_frame": [{ "label": "B" }], "body_id": body_id, "face_id": bore_face }),
+    ] {
+        registry
+            .call("doc.add_fcf", payload, &mut session, &ui)
+            .expect("add FCF");
+    }
 
     // 4. Read-only observe.pmi_validate must pass with zero revision/undo mutation.
     let before = (
@@ -194,9 +124,20 @@ fn semantic_mbd_pmi_session_undo_replay_sheet_export_and_step_ap242_roundtrip() 
         before, after,
         "observe.pmi_validate must be strictly read-only"
     );
-    assert_eq!(obs.result["valid"], json!(true));
+    // RFS frames validate as `valid`, while MMC `fcf_pos` honestly reports `unsupported`.
+    assert_eq!(obs.result["valid"], json!(false));
     assert_eq!(obs.result["datums"].as_array().unwrap().len(), 2);
-    assert_eq!(obs.result["frames"].as_array().unwrap().len(), 4);
+    let frames_out = obs.result["frames"].as_array().unwrap();
+    assert_eq!(frames_out.len(), 4);
+    for f in frames_out {
+        if f["frame_id"] == json!("fcf_pos") {
+            assert_eq!(f["status"], json!("unsupported"));
+            assert!(f["measured_deviation_mm"].is_null());
+            assert_eq!(f["violations"][0]["kind"], json!("unsupported_evaluation"));
+        } else {
+            assert_eq!(f["status"], json!("valid"), "frame: {f}");
+        }
+    }
 
     // 5. Atomic undo / redo removes and restores the last FCF cleanly.
     registry
@@ -271,16 +212,13 @@ fn semantic_mbd_pmi_session_undo_replay_sheet_export_and_step_ap242_roundtrip() 
             .expect("export drawing sheet with PMI");
     }
     let svg_text = std::fs::read_to_string(&svg_path).unwrap();
-    assert!(
-        svg_text.contains("id=\"pmi-gdt\""),
-        "SVG must render pmi-gdt layer"
-    );
-    assert!(svg_text.contains("0.12"));
+    assert!(svg_text.contains("id=\"pmi-gdt\""));
+    assert!(svg_text.contains("0.12") && svg_text.contains('\u{24C2}'));
     let pdf_bytes = std::fs::read(&pdf_path).unwrap();
     assert!(pdf_bytes.starts_with(b"%PDF-1.4\n"));
     let dxf_text = std::fs::read_to_string(&dxf_path).unwrap();
-    assert!(dxf_text.is_ascii());
-    assert!(dxf_text.contains(&format!("8\n{LAYER_GDT}\n")));
+    assert!(dxf_text.is_ascii() && dxf_text.contains(&format!("8\n{LAYER_GDT}\n")));
+    assert!(dxf_text.contains("(M)"));
 
     // 8. Save .cadio and replay in a fresh session -> all datums & FCFs preserved.
     let doc_path = tmp.path("mbd_pmi.cadio");
@@ -306,7 +244,7 @@ fn semantic_mbd_pmi_session_undo_replay_sheet_export_and_step_ap242_roundtrip() 
     let obs_replayed = registry
         .call("observe.pmi_validate", json!({}), &mut replayed, &ui)
         .expect("validate replayed PMI");
-    assert_eq!(obs_replayed.result["valid"], json!(true));
+    assert_eq!(obs_replayed.result["frames"], obs.result["frames"]);
 }
 
 #[test]
