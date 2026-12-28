@@ -1391,6 +1391,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_spherical_trim_uses_the_longitude_frame_stated_in_step() {
+        let source = include_str!("../../../../fixtures/exchange/spherical-end.step");
+        let (stock, _) = parse_step_with_report(source).unwrap();
+        for turn in [-90., 90.] {
+            let mut body = stock.rotated_about(cadio_model::Axis::X, turn);
+            cadio_kernel::pcurve::fill_pcurves(&mut body);
+            let text = step_text(&body, Unit::Millimetre).unwrap();
+            let file = Part21::parse(&text).unwrap();
+            let ((origin, axis, x), radius) = file
+                .surfaces
+                .iter()
+                .find_map(|(_, surface)| match surface {
+                    SurfaceEntity::Sphere { placement, radius } => {
+                        Some((file.frame_at(*placement, 1.).unwrap(), *radius))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let (back, _) = parse_step_with_report(&text).unwrap();
+            let face = back.shells[0]
+                .faces
+                .iter()
+                .find(|f| matches!(back.surface(f.surface), Some(SurfaceDef::Sphere { .. })))
+                .unwrap();
+            let coedge = &face.loops[0].coedges[0];
+            let edge = back.edge(coedge.edge).unwrap();
+            let curve = back.curve(edge.curve).unwrap();
+            let trim = coedge
+                .pcurve
+                .as_ref()
+                .expect("a latitude has an exact parameter line");
+            for t in [0., 0.125, 0.25, 0.625, 1.] {
+                let uv = trim.point_at(t);
+                let radial = x * uv.x.cos() + axis.cross(x) * uv.x.sin();
+                let lifted = origin + (radial * uv.y.cos() + axis * uv.y.sin()) * radius;
+                assert!(
+                    lifted.distance(curve.point_at(t)) <= edge.tolerance.linear(),
+                    "rotation {turn} at {t} missed by {}",
+                    lifted.distance(curve.point_at(t))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_spherical_end_keeps_its_rim_on_a_latitude_across_step() {
         let source = include_str!("../../../../fixtures/exchange/spherical-end.step");
         let (mut stock, _) = parse_step_with_report(source).unwrap();
