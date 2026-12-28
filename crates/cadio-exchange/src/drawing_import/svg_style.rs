@@ -185,6 +185,61 @@ impl SvgPaintState {
     }
 }
 
+/// Emit parsed SVG `<path>` subpaths into `content` and `report`, evaluating fill/stroke paint
+/// visibility independently per explicit `M`/`m`/`Z` subpath so disjoint or vertex-touching
+/// zero-area segments never inherit visibility from sibling fillable subpaths.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_svg_path_subpaths(
+    subpaths: Vec<super::svg_transform::SvgPathSubpath>,
+    layer: &str,
+    sem: LinetypeSemantic,
+    vis: SvgVisState,
+    paint: SvgPaintState,
+    chord_tol: f64,
+    line: usize,
+    content: &mut cadio_model::ImportedDrawingContent,
+    report: &mut cadio_model::DrawingImportReport,
+) {
+    let mut any_painted = false;
+    let mut any_visible = false;
+    let mut painted_approx: Option<f64> = None;
+    for (curves, approx_err) in subpaths {
+        let subpath_painted = paint.is_geometry_painted(&curves);
+        let subpath_visible = vis.is_visible() && subpath_painted;
+        any_painted |= subpath_painted;
+        any_visible |= subpath_visible;
+        if subpath_painted && let Some(err_mm) = approx_err {
+            painted_approx = Some(painted_approx.map_or(err_mm, |prev| prev.max(err_mm)));
+        }
+        for curve in curves {
+            content.entities.push(cadio_model::ImportedDrawingEntity {
+                layer: layer.to_owned(),
+                linetype: sem,
+                curve,
+                visible: subpath_visible,
+            });
+        }
+    }
+    super::svg_transform::ensure_svg_layer(&mut content.layers, layer, sem, any_visible);
+    if any_painted {
+        if let Some(err_mm) = painted_approx {
+            report.record_approximated("path_curve", err_mm.max(chord_tol));
+            if err_mm > chord_tol + 1e-6 {
+                report.record_unmapped(
+                    "<path>",
+                    layer.to_owned(),
+                    format!("line:{line}"),
+                    format!(
+                        "achieved chord deviation {err_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
+                    ),
+                );
+            }
+        } else {
+            report.record_preserved("path");
+        }
+    }
+}
+
 /// Return `true` when any connected subpath in `curves` encloses nonzero 2D area under SVG 1.1
 /// fill semantics (circles, nonzero-sweep arcs, or polylines/linear chains with nonzero enclosed
 /// area or strict self-intersections). Disjoint zero-area segments (e.g. `M10 20 H30`) return
@@ -756,5 +811,41 @@ mod tests {
         assert_eq!(report.preserved_counts.get("path"), Some(&2));
         assert_eq!(report.preserved_counts.get("polygon"), Some(&1));
         assert_eq!(report.preserved_counts.get("polyline"), Some(&1));
+    }
+
+    #[test]
+    fn svg_mixed_subpath_unstroked_path_resolves_fill_visibility_per_subpath() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="MIXED_DISJOINT">
+    <path d="M10 20 H30 M50 10 L70 10 L60 30 Z"/>
+  </g>
+  <g id="MIXED_TOUCHING">
+    <path d="M10 20 H30 M30 20 L50 20 L40 40 Z"/>
+  </g>
+  <g id="MIXED_STROKED" stroke="black">
+    <path d="M10 20 H30 M50 10 L70 10 L60 30 Z"/>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with mixed fillable and zero-area subpaths");
+        assert!(report.unmapped_entities.is_empty());
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+
+        let vis_on = |layer: &str| {
+            imp.entities
+                .iter()
+                .filter(|e| e.layer == layer)
+                .map(|e| e.visible)
+                .collect::<Vec<_>>()
+        };
+        // Both disjoint and vertex-touching unstroked paths keep the zero-area segment hidden
+        // and only mark the 3 triangle edges visible.
+        assert_eq!(vis_on("MIXED_DISJOINT"), vec![false, true, true, true]);
+        assert_eq!(vis_on("MIXED_TOUCHING"), vec![false, true, true, true]);
+        // When stroked, all 4 edges across both subpaths are visible.
+        assert_eq!(vis_on("MIXED_STROKED"), vec![true, true, true, true]);
+        assert_eq!(report.preserved_counts.get("path"), Some(&3));
     }
 }

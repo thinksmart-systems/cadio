@@ -21,16 +21,16 @@ use cadio_model::{
 };
 
 use super::svg_style::{
-    SvgDashState, SvgPaintState, SvgTextLayoutState, SvgVisState, resolve_svg_linetype,
-    svg_unmapped_text_attr,
+    SvgDashState, SvgPaintState, SvgTextLayoutState, SvgVisState, emit_svg_path_subpaths,
+    resolve_svg_linetype, svg_unmapped_text_attr,
 };
 use super::svg_transform::{
     Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, ensure_svg_layer, extract_numeric_mm,
     extract_titleblock_attrs, find_tag_end, local_tag_name, parse_coord, parse_css_len_mm,
     parse_hex_color, parse_points, parse_preserve_aspect_ratio, parse_single_tspan_coord,
-    parse_svg_path_curves, parse_svg_transform, parse_view_box, resolve_svg_font_size,
-    resolve_svg_text_anchor, resolve_svg_text_placement, rounded_rect_path_d,
-    svg_unmapped_clip_or_mask, unescape_xml,
+    parse_svg_path_curves, parse_svg_path_subpaths, parse_svg_transform, parse_view_box,
+    resolve_svg_font_size, resolve_svg_text_anchor, resolve_svg_text_placement,
+    rounded_rect_path_d, svg_unmapped_clip_or_mask, unescape_xml,
 };
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
 
@@ -766,37 +766,20 @@ pub fn import_svg_drawing_str(
                                 line,
                                 what: "<path> missing `d` attribute".to_owned(),
                             })?;
-                        let (curves, achieved_mm) =
-                            parse_svg_path_curves(d, elem_xform, viewport, chord_tol, line)?;
-                        let path_painted = elem_paint.is_geometry_painted(&curves);
-                        let path_visible = elem_vis_state.is_visible() && path_painted;
+                        let subpaths =
+                            parse_svg_path_subpaths(d, elem_xform, viewport, chord_tol, line)?;
                         let sem = entity_semantic(&cur_ctx, &attrs);
-                        ensure_svg_layer(&mut content.layers, &cur_ctx.layer, sem, path_visible);
-                        for curve in curves {
-                            content.entities.push(ImportedDrawingEntity {
-                                layer: cur_ctx.layer.clone(),
-                                linetype: sem,
-                                curve,
-                                visible: path_visible,
-                            });
-                        }
-                        if path_painted {
-                            if let Some(err_mm) = achieved_mm {
-                                report.record_approximated("path_curve", err_mm.max(chord_tol));
-                                if err_mm > chord_tol + 1e-6 {
-                                    report.record_unmapped(
-                                        "<path>",
-                                        cur_ctx.layer.clone(),
-                                        format!("line:{line}"),
-                                        format!(
-                                            "achieved chord deviation {err_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
-                                        ),
-                                    );
-                                }
-                            } else {
-                                report.record_preserved("path");
-                            }
-                        }
+                        emit_svg_path_subpaths(
+                            subpaths,
+                            &cur_ctx.layer,
+                            sem,
+                            elem_vis_state,
+                            elem_paint,
+                            chord_tol,
+                            line,
+                            &mut content,
+                            &mut report,
+                        );
                     }
                     "text" => {
                         let elem_text_layout = cur_ctx.text_layout.resolve(&attrs);

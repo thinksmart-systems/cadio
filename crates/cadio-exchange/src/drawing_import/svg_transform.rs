@@ -813,27 +813,37 @@ pub(super) fn resolve_svg_text_offsets(
     ])
 }
 
-/// Parse an SVG `<path d="...">` into exact lines/arcs/polylines plus tolerance-bounded
-/// flattened Bézier and elliptical-arc polylines.
-pub(super) fn parse_svg_path_curves(
+/// One explicit `M`/`m`/`Z`-delimited SVG `<path>` subpath and its optional achieved chord error.
+pub(super) type SvgPathSubpath = (Vec<ImportedCurve2D>, Option<f64>);
+
+/// Parse an SVG `<path d="...">` into explicit `M`/`m`/`Z`-delimited subpaths, each carrying
+/// its exact lines/arcs/polylines and optional achieved Bézier/elliptical-arc chord error in mm.
+pub(super) fn parse_svg_path_subpaths(
     d: &str,
     xform: Affine2D,
     viewport: SvgViewport,
     chord_tol_mm: f64,
     line: usize,
-) -> Result<(Vec<ImportedCurve2D>, Option<f64>), DrawingImportError> {
+) -> Result<Vec<SvgPathSubpath>, DrawingImportError> {
     let tokens = tokenize_path_d(d);
     let mut i = 0usize;
     let mut cur = [0.0_f64, 0.0_f64];
     let mut start = [0.0_f64, 0.0_f64];
     let mut cmd: Option<char> = None;
+    let mut subpaths: Vec<SvgPathSubpath> = Vec::new();
     let mut curves = Vec::new();
     let mut approx_err: Option<f64> = None;
-    let mut record_approx = |err_mm: f64| {
-        approx_err = Some(match approx_err {
-            Some(prev) => prev.max(err_mm),
-            None => err_mm,
-        });
+    let record_approx = |slot: &mut Option<f64>, err_mm: f64| {
+        *slot = Some(slot.map_or(err_mm, |prev| prev.max(err_mm)));
+    };
+    let flush_subpath = |subpaths: &mut Vec<SvgPathSubpath>,
+                         curves: &mut Vec<ImportedCurve2D>,
+                         approx: &mut Option<f64>| {
+        if !curves.is_empty() {
+            subpaths.push((std::mem::take(curves), approx.take()));
+        } else {
+            *approx = None;
+        }
     };
 
     let total = viewport.to_mm_affine().then(xform);
@@ -867,6 +877,7 @@ pub(super) fn parse_svg_path_curves(
         };
         match c {
             'M' | 'm' => {
+                flush_subpath(&mut subpaths, &mut curves, &mut approx_err);
                 let x = next_num(&mut i)?;
                 let y = next_num(&mut i)?;
                 cur = if c == 'm' {
@@ -947,7 +958,7 @@ pub(super) fn parse_svg_path_curves(
                     closed: false,
                 });
                 cur = p3;
-                record_approx(flat.max_achieved_error);
+                record_approx(&mut approx_err, flat.max_achieved_error);
             }
             'Q' | 'q' => {
                 let x1 = next_num(&mut i)?;
@@ -972,7 +983,7 @@ pub(super) fn parse_svg_path_curves(
                     closed: false,
                 });
                 cur = p2;
-                record_approx(flat.max_achieved_error);
+                record_approx(&mut approx_err, flat.max_achieved_error);
             }
             'A' | 'a' => {
                 let rx = next_num(&mut i)?;
@@ -1037,7 +1048,10 @@ pub(super) fn parse_svg_path_curves(
                             points: pts,
                             closed: false,
                         });
-                        record_approx(flat.max_achieved_error * total.max_linear_scale());
+                        record_approx(
+                            &mut approx_err,
+                            flat.max_achieved_error * total.max_linear_scale(),
+                        );
                     }
                 } else {
                     curves.push(ImportedCurve2D::Line {
@@ -1054,6 +1068,7 @@ pub(super) fn parse_svg_path_curves(
                         end: map(start),
                     });
                 }
+                flush_subpath(&mut subpaths, &mut curves, &mut approx_err);
                 cur = start;
                 cmd = None;
             }
@@ -1063,6 +1078,27 @@ pub(super) fn parse_svg_path_curves(
                     what: format!("unsupported SVG path command `{other}`"),
                 });
             }
+        }
+    }
+    flush_subpath(&mut subpaths, &mut curves, &mut approx_err);
+    Ok(subpaths)
+}
+
+/// Flatten all parsed SVG `<path>` subpaths into a single curve list (used by rounded `<rect>`).
+pub(super) fn parse_svg_path_curves(
+    d: &str,
+    xform: Affine2D,
+    viewport: SvgViewport,
+    chord_tol_mm: f64,
+    line: usize,
+) -> Result<(Vec<ImportedCurve2D>, Option<f64>), DrawingImportError> {
+    let subpaths = parse_svg_path_subpaths(d, xform, viewport, chord_tol_mm, line)?;
+    let mut curves = Vec::new();
+    let mut approx_err: Option<f64> = None;
+    for (mut sub, err) in subpaths {
+        curves.append(&mut sub);
+        if let Some(e) = err {
+            approx_err = Some(approx_err.map_or(e, |p| p.max(e)));
         }
     }
     Ok((curves, approx_err))
