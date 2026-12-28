@@ -249,13 +249,42 @@ mod a_cylinder_through_a_plate {
     }
 
     #[test]
-    fn a_tool_end_on_a_cap_plane_is_refused_by_name() {
-        assert_refused(
-            &plate(),
-            &tool_at(0.0, 0.0, 2.0, 5.0, 5.0),
-            "a tool end lies in the plane of a plate cap: coincident faces are outside this \
-             closure",
-        );
+    fn flush_drill_ends_cut_only_the_material_between_the_caps() {
+        let stock = plate();
+        for (below, above, depth) in [
+            (5., 5., 10.),
+            (5., 7., 10.),
+            (7., 5., 10.),
+            (1., 5., 6.),
+            (5., 1., 6.),
+        ] {
+            let tool = tool_at(1., 0., 2., below, above);
+            let (body, journal) = cadio_kernel::boolean::cut_journalled(&stock, &tool).unwrap();
+            validate::validate(&body).unwrap();
+            let expected = 2000. - std::f64::consts::PI * 4. * depth;
+            assert!((mass::volume(&body) - expected).abs() < 1e-8);
+            let difference = cadio_kernel::fuse::general_fuse(
+                &stock,
+                &tool,
+                BooleanOperation::Removal,
+                Tolerance::for_scale(stock.extent().max(tool.extent())),
+            )
+            .unwrap();
+            assert_eq!(body, difference.body);
+            assert_eq!(journal.changes(), difference.journal.changes());
+        }
+    }
+
+    #[test]
+    fn touching_a_cap_without_removing_material_is_not_a_cut() {
+        for z in [-8., 8.] {
+            let tool = tool_at(1., 0., 2., 3., 3.).translated([0., 0., z]);
+            assert_refused(
+                &plate(),
+                &tool,
+                "the tool lies outside the stock material and removes nothing",
+            );
+        }
     }
 
     #[test]

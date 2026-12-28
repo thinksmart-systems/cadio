@@ -58,22 +58,10 @@ pub(super) fn check_drill(
     let section_at =
         |z| cylinder.origin + cylinder.axis * ((z - cylinder.origin.z) / cylinder.axis.z);
     let (bottom, top) = (section_at(bounds.z0), section_at(bounds.z1));
-    // Coincident cap ends and tools strictly outside the plate are refused before cellular fusion;
-    // blind pockets stop inside the plate and are subtracted directly by `fuse`.
+    // A flush end can open a pocket or merely touch the plate. Cellular selection
+    // distinguishes these cases by whether the cut removes any material.
     let (tool_low, tool_high) = cylinder.z_range();
     let end_relief = radius * cylinder.axis.x.hypot(cylinder.axis.y);
-    if end_relief <= tolerance.linear() {
-        for end in [tool_low, tool_high] {
-            if (end - bounds.z0).abs() <= tolerance.linear()
-                || (end - bounds.z1).abs() <= tolerance.linear()
-            {
-                return Err(unsupported(
-                    "a tool end lies in the plane of a plate cap: coincident faces are outside \
-                     this closure",
-                ));
-            }
-        }
-    }
     if tool_high + end_relief < bounds.z0 - tolerance.linear()
         || tool_low - end_relief > bounds.z1 + tolerance.linear()
     {
