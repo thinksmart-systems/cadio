@@ -1242,4 +1242,81 @@ mod tests {
             "expected explicit invalid $INSUNITS refusal, got {err_bad:?}"
         );
     }
+
+    #[test]
+    fn svg_zero_opacity_suppresses_subtree_and_sub_half_mm_text_heights_are_preserved() {
+        use super::import_dxf_drawing_str;
+
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="HIDDEN_OPACITY" opacity="0">
+    <text x="10" y="20" opacity="1" visibility="visible">DO NOT USE</text>
+  </g>
+  <g id="HIDDEN_CSS" style="opacity: 0%">
+    <text x="10" y="30">HIDDEN CSS</text>
+  </g>
+  <g id="VISIBLE_OVERRIDE" opacity="0" style="opacity: 1">
+    <text x="10" y="40" font-size="0.2">FINE_SVG</text>
+    <text x="10" y="50" font-size="1"><tspan font-size="0.25">FINE_TSPAN</tspan></text>
+    <text x="10" y="60" font-size="2">KEPT<tspan opacity="0"> SECRET</tspan></text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with zero opacity and sub-0.5 mm text heights");
+        assert!(report.unmapped_entities.is_empty());
+        let imported = sheet.imported.as_ref().expect("imported content");
+        let hidden_1 = imported
+            .texts
+            .iter()
+            .find(|t| t.text == "DO NOT USE")
+            .expect("DO NOT USE recorded with visible=false");
+        assert!(
+            !hidden_1.visible,
+            "child inside opacity=\"0\" group must stay non-overridably hidden"
+        );
+        let hidden_2 = imported
+            .texts
+            .iter()
+            .find(|t| t.text == "HIDDEN CSS")
+            .expect("HIDDEN CSS recorded with visible=false");
+        assert!(!hidden_2.visible);
+
+        let fine_svg = imported
+            .texts
+            .iter()
+            .find(|t| t.text == "FINE_SVG")
+            .expect("FINE_SVG visible via style override");
+        assert!(fine_svg.visible);
+        assert!(
+            (fine_svg.height_mm - 0.2).abs() < 1e-9,
+            "expected exact 0.2 mm SVG text height, got {}",
+            fine_svg.height_mm
+        );
+        let fine_tspan = imported
+            .texts
+            .iter()
+            .find(|t| t.text == "FINE_TSPAN")
+            .expect("FINE_TSPAN present");
+        assert!((fine_tspan.height_mm - 0.25).abs() < 1e-9);
+        let kept = imported
+            .texts
+            .iter()
+            .find(|t| t.text == "KEPT")
+            .expect("opacity=0 inline tspan must not leak into parent text");
+        assert!(kept.visible);
+
+        // DXF TEXT and MTEXT preserve exact sub-0.5 mm heights without clamping to 0.5 mm.
+        let dxf = "\
+0\nSECTION\n2\nENTITIES\n\
+0\nTEXT\n8\nNOTES\n10\n10.0\n20\n20.0\n40\n0.2\n1\nFINE_DXF_TEXT\n\
+0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n30.0\n40\n0.15\n1\nFINE_DXF_MTEXT\n\
+0\nENDSEC\n0\nEOF\n";
+        let (dxf_sheet, _) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
+            .expect("DXF with sub-0.5 mm text heights");
+        let dxf_texts = &dxf_sheet.imported.as_ref().expect("imported DXF").texts;
+        assert_eq!(dxf_texts.len(), 2);
+        assert!((dxf_texts[0].height_mm - 0.2).abs() < 1e-9);
+        assert!((dxf_texts[1].height_mm - 0.15).abs() < 1e-9);
+    }
 }

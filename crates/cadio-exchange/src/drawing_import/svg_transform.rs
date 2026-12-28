@@ -504,8 +504,21 @@ pub(super) fn resolve_svg_visibility_attrs(
     let display = style
         .and_then(|s| inline_css_prop(s, "display"))
         .or_else(|| attrs.get("display").map(String::as_str));
-    let display_none =
-        parent_display_none || display.is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
+    let opacity_zero = style
+        .and_then(|s| inline_css_prop(s, "opacity"))
+        .or_else(|| attrs.get("opacity").map(String::as_str))
+        .map(str::trim)
+        .and_then(|raw| {
+            raw.strip_suffix('%')
+                .unwrap_or(raw)
+                .trim()
+                .parse::<f64>()
+                .ok()
+        })
+        .is_some_and(|v| v.is_finite() && v <= 0.0);
+    let display_none = parent_display_none
+        || display.is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
+        || opacity_zero;
 
     let visibility = style
         .and_then(|s| inline_css_prop(s, "visibility"))
@@ -629,7 +642,7 @@ pub(super) fn resolve_svg_text_placement(
         text_scale,
         rot_deg,
         font_user,
-        font_mm: (font_user * text_scale).max(0.5),
+        font_mm: font_user * text_scale,
         cursor_user: [ux, uy],
         pos_mm: viewport.map_user_point(elem_xform, [ux, uy]),
         text_anchor: resolve_svg_text_anchor(attrs, parent_anchor),

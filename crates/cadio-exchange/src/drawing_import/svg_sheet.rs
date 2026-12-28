@@ -909,7 +909,7 @@ pub fn import_svg_drawing_str(
                                         line,
                                         pos_mm: parent_run.pos_mm,
                                         font_user,
-                                        font_mm: (font_user * state.text_scale).max(0.5),
+                                        font_mm: font_user * state.text_scale,
                                         rot_deg: parent_run.rot_deg,
                                         text_anchor,
                                         field_tag: attrs
@@ -1028,7 +1028,7 @@ pub fn import_svg_drawing_str(
                                     line,
                                     pos_mm,
                                     font_user,
-                                    font_mm: (font_user * state.text_scale).max(0.5),
+                                    font_mm: font_user * state.text_scale,
                                     rot_deg: parent_run.rot_deg,
                                     text_anchor,
                                     field_tag: attrs

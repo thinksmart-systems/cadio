@@ -361,7 +361,9 @@ pub fn import_dxf_drawing_str(
                 } else {
                     None
                 };
-                let h = (field_opt_f64(fields, 40).unwrap_or(3.0) * to_mm).max(0.5);
+                let h = field_opt_f64(fields, 40)
+                    .filter(|v| *v > 0.0)
+                    .map_or(3.0, |v| v * to_mm);
                 let layout_res = if etype == "MTEXT" {
                     parse_dxf_mtext_layout(fields)
                         .map(|(deg, anchor, vrow)| (deg, anchor, Some(vrow)))
