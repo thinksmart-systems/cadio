@@ -431,7 +431,9 @@ fn showcase_radial_5_aircraft_engine_evaluates_cleanly_with_declarative_kinemati
         .iter()
         .filter(|r| r.command == cadio_model::commands::OCCURRENCE)
         .count();
-    assert_eq!(occ_count, 619, "expected 619 total occurrences");
+    let leaves = Assembly::try_leaves(&evaluated.assemblies).expect("placed parts");
+    assert_eq!(leaves.len(), 619, "expected 619 assembly occurrences");
+    assert_eq!(occ_count, leaves.len() + 2, "two local cylinder head tools");
     let driven_bindings: Vec<_> = evaluated
         .document
         .bindings

@@ -38,6 +38,24 @@ fn the_radial_engine_transfers_every_occurrence_after_reopen() {
     );
     assert_eq!(steps[7]["result"]["definitions"], 109);
     assert_eq!(steps[7]["result"]["instances"], 619);
+    // A transfer can agree with the wrong design. Each symmetric port boss
+    // must add the same amount of material before the bores are machined.
+    let volume = |id: &str| {
+        features
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == id)
+            .unwrap()["volume"]
+            .as_f64()
+            .unwrap()
+    };
+    let first = volume("cyl_head_dome/u1") - volume("cyl_head_dome/outer");
+    let second = volume("cyl_head_dome/u2") - volume("cyl_head_dome/u1");
+    assert!(
+        first > 0. && (first - second).abs() < 1e-5,
+        "boss volumes {first}, {second}"
+    );
     let parts: Vec<_> = features
         .as_array()
         .unwrap()
