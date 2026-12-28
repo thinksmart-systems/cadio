@@ -20,7 +20,7 @@ use cadio_model::{
     ImportedTextNote, Point2, Unit,
 };
 
-use super::svg_style::{SvgDashState, SvgPaintState, resolve_svg_linetype};
+use super::svg_style::{SvgDashState, SvgPaintState, resolve_svg_linetype, svg_unmapped_text_attr};
 use super::svg_transform::{
     Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, ensure_svg_layer, extract_numeric_mm,
     extract_titleblock_attrs, find_tag_end, local_tag_name, parse_coord, parse_css_len_mm,
@@ -870,12 +870,26 @@ pub fn import_svg_drawing_str(
                             .unwrap_or((cur_ctx.display_none, cur_ctx.visible));
                         let (span_disp_none, span_vis) =
                             resolve_svg_visibility_attrs(parent_disp_none, parent_vis, &attrs);
+                        if let Some(reason) = svg_unmapped_text_attr("tspan", &attrs) {
+                            if let Some(cur) = state.runs.last_mut() {
+                                cur.after_positioned_tspan = true;
+                            }
+                            report.record_unmapped(
+                                "<tspan>",
+                                cur_ctx.layer.clone(),
+                                format!("line:{line}"),
+                                reason,
+                            );
+                            if !self_closing {
+                                skip_unmapped_depth = 1;
+                                tag_stack.push(local.to_owned());
+                            }
+                            continue;
+                        }
                         let has_pos_attr = attrs.contains_key("x")
                             || attrs.contains_key("y")
                             || attrs.contains_key("dx")
-                            || attrs.contains_key("dy")
-                            || attrs.contains_key("rotate")
-                            || attrs.contains_key("transform");
+                            || attrs.contains_key("dy");
                         let Some(parent_run) = state.runs.last().cloned() else {
                             continue;
                         };
@@ -976,15 +990,7 @@ pub fn import_svg_drawing_str(
                                 parse_single_tspan_coord(attrs.get("dx"), font_user, line);
                             let parsed_dy =
                                 parse_single_tspan_coord(attrs.get("dy"), font_user, line);
-                            let unresolvable_reason: Option<String> = if attrs
-                                .contains_key("rotate")
-                                || attrs.contains_key("transform")
-                            {
-                                Some(
-                                        "positioned <tspan> with rotate/transform is unsupported; skipped without silently merging"
-                                            .to_owned(),
-                                    )
-                            } else if let Err(e) = &parsed_x {
+                            let unresolvable_reason: Option<String> = if let Err(e) = &parsed_x {
                                 Some(format!(
                                     "positioned <tspan> x ({e}) cannot be resolved to a single text anchor; skipped"
                                 ))

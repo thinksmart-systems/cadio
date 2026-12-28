@@ -834,11 +834,8 @@ pub(super) fn resolve_svg_text_offsets(
     font_user_units: f64,
     line: usize,
 ) -> Result<[Option<f64>; 4], String> {
-    if attrs.contains_key("rotate") {
-        return Err(
-            "<text> with per-glyph `rotate` attribute is unsupported; skipped without silently dropping rotation"
-                .to_owned(),
-        );
+    if let Some(reason) = super::svg_style::svg_unmapped_text_attr("text", attrs) {
+        return Err(reason);
     }
     let parse_one = |name: &str| {
         parse_single_tspan_coord(attrs.get(name), font_user_units, line).map_err(|e| {

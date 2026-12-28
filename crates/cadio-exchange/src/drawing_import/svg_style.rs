@@ -213,3 +213,137 @@ pub(super) fn resolve_svg_linetype(layer: &str, dash: &SvgDashState) -> Linetype
         }
     }
 }
+
+/// Return an explicit diagnostic reason when an SVG `<text>` or `<tspan>` carries unsupported
+/// glyph-layout attributes (`rotate`, `<tspan>` `transform`, `textLength`, non-horizontal
+/// `writing-mode`, non-baseline `baseline-shift`, or non-alphabetic `dominant-baseline`).
+pub(super) fn svg_unmapped_text_attr(
+    local_tag: &str,
+    attrs: &BTreeMap<String, String>,
+) -> Option<String> {
+    let style = attrs.get("style").map(String::as_str);
+    let prop = |name: &str| {
+        style
+            .and_then(|s| inline_css_prop(s, name))
+            .or_else(|| attrs.get(name).map(String::as_str))
+            .map(str::trim)
+    };
+    if attrs.contains_key("rotate") {
+        return Some(format!(
+            "<{local_tag}> with per-glyph `rotate` attribute is unsupported; skipped without silently dropping rotation"
+        ));
+    }
+    if local_tag == "tspan"
+        && (attrs.contains_key("transform")
+            || style
+                .and_then(|s| inline_css_prop(s, "transform"))
+                .is_some_and(|v| !v.eq_ignore_ascii_case("none")))
+    {
+        return Some(
+            "<tspan> with `transform` is unsupported; skipped without silently merging".to_owned(),
+        );
+    }
+    if attrs
+        .get("textLength")
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return Some(format!(
+            "<{local_tag}> with `textLength` glyph scaling is unsupported; skipped without dropping width constraint"
+        ));
+    }
+    if let Some(wm) = prop("writing-mode")
+        && !wm.is_empty()
+        && !wm.eq_ignore_ascii_case("lr")
+        && !wm.eq_ignore_ascii_case("lr-tb")
+        && !wm.eq_ignore_ascii_case("horizontal-tb")
+        && !wm.eq_ignore_ascii_case("inherit")
+        && !wm.eq_ignore_ascii_case("initial")
+    {
+        return Some(format!(
+            "<{local_tag}> with `writing-mode: {wm}` is unsupported on 2D sheet import; skipped"
+        ));
+    }
+    if let Some(bs) = prop("baseline-shift")
+        && !bs.is_empty()
+        && !bs.eq_ignore_ascii_case("baseline")
+        && !bs.eq_ignore_ascii_case("inherit")
+        && !bs.eq_ignore_ascii_case("initial")
+        && !matches!(bs, "0" | "0px" | "0mm" | "0%")
+    {
+        return Some(format!(
+            "<{local_tag}> with `baseline-shift: {bs}` is unsupported on 2D sheet import; skipped"
+        ));
+    }
+    if let Some(db) = prop("dominant-baseline")
+        && !db.is_empty()
+        && !db.eq_ignore_ascii_case("auto")
+        && !db.eq_ignore_ascii_case("alphabetic")
+        && !db.eq_ignore_ascii_case("inherit")
+        && !db.eq_ignore_ascii_case("initial")
+    {
+        return Some(format!(
+            "<{local_tag}> with `dominant-baseline: {db}` is unsupported on 2D sheet import; skipped"
+        ));
+    }
+    None
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit tests fail fast"
+)]
+mod tests {
+    use cadio_model::Unit;
+
+    use super::super::import_svg_drawing_str;
+
+    #[test]
+    fn svg_tspan_rotate_transform_and_unsupported_text_layout_attrs_are_diagnosed_unmapped() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES">
+    <text x="10" y="20"><tspan rotate="90">DRILL</tspan></text>
+    <text x="10" y="30"><tspan transform="rotate(45)">ROT_SPAN</tspan></text>
+    <text x="10" y="40">PREFIX<tspan rotate="15">R</tspan>TRAILING</text>
+    <text x="10" y="50" textLength="80">STRETCHED</text>
+    <text x="10" y="60" writing-mode="tb">VERT_TEXT</text>
+    <text x="10" y="70" writing-mode="lr-tb" dominant-baseline="alphabetic">NORMAL_OK</text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with rotated tspans and unsupported text layout attrs");
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+        let labels: Vec<&str> = imp.texts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(labels, vec!["PREFIX", "NORMAL_OK"]);
+        assert_eq!(report.preserved_counts.get("text"), Some(&2));
+        assert!(imp.texts.iter().all(|t| t.text != "DRILL"));
+
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "<tspan>" && u.reason.contains("rotate"))
+        );
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "<tspan>" && u.reason.contains("transform"))
+        );
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "<text>" && u.reason.contains("textLength"))
+        );
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "<text>" && u.reason.contains("writing-mode"))
+        );
+    }
+}
