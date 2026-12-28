@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-SCORECARD_VERSION = "agent-bench-scorecard-v3"
+SCORECARD_VERSION = "agent-bench-scorecard-v4"
 REQUIRED_GROUPS = ("new_part", "existing_edit", "step_local_edit")
 REQUIRED_CHANNELS = ("gui", "typed", "mixed")
 REQUIRED_SPLITS = ("dev", "unseen")
@@ -135,6 +135,8 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
         if not isinstance(oracle, dict):
             errors.append(f"{tid}: missing oracle object")
         else:
+            if type(oracle.get("require_lint_clean")) is not bool or (expect_refusal and not oracle["require_lint_clean"]):
+                errors.append(f"{tid}: declare the lint requirement and require clean stock for refusals")
             if (expect_refusal or "assembly" in oracle) and not _valid_assembly(
                 oracle.get("assembly"), oracle.get("expected_bodies")
             ):
@@ -554,7 +556,9 @@ def _observed_checks(observed: dict, oracle: dict, *, step: bool) -> dict[str, b
         checks["expected_bodies" if preserve else "bodies"] = (
             count == oracle["expected_bodies"] if type(count) is int else None
         )
-    if oracle.get("require_lint_clean"):
+    if oracle.get("require_lint_clean") is False:
+        checks["lint_observed"] = True if type(observed.get("lint_clean")) is bool else None
+    else:
         checks["lint_clean"] = observed.get("lint_clean")
     if layout:
         indices = placed_indices(boxes, layout) if boxes is not None else None
@@ -720,6 +724,20 @@ def interrupted_trial(task: dict, channel: str, attempt: int, start: float, stat
     return trial
 
 
+def draft_edit(oracle: dict, *stages: dict) -> bool:
+    """A measured clash may preserve edit credit, never a verified delivery."""
+    return oracle.get("require_lint_clean") is False and any(stage.get("lint_clean") is False for stage in stages)
+
+
+def _nominal_status(oracle: dict, observed: dict) -> str:
+    stages = [observed]
+    if oracle.get("require_reopen_survival"):
+        stages.append(observed["reopened"])
+    if oracle.get("require_step_readback"):
+        stages.append(observed["step"])
+    return "draft" if draft_edit(oracle, *stages) else "passed"
+
+
 def verify_live_session(
     client: McpClient,
     task: dict[str, Any],
@@ -807,9 +825,10 @@ def verify_live_session(
 
     has_missing = any(v is None for v in checks.values())
     all_ok = (not has_missing) and all(v is True for v in checks.values())
+    status = _nominal_status(oracle, observed) if all_ok else "failed"
     return {
-        "status": "passed" if all_ok else "failed",
-        "passed": all_ok,
+        "status": status,
+        "passed": status == "passed",
         "refused": bool(observed["refusals"]),
         "correct_refusal": False,
         "false_pass": False,
@@ -942,6 +961,7 @@ def _aggregate_bucket(
     timeouts = 0
     refusals = 0
     missing_checks = 0
+    draft_edits = 0
     correct_refusals = 0
     false_passes = 0
     human_interventions = 0
@@ -988,6 +1008,7 @@ def _aggregate_bucket(
             return True
 
         eligible = [tr for tr in trials if tr["attempt"] <= 3 and not _timed_out(tr)]
+        draft_edits += int(any(tr["attempt"] == 1 and tr.get("status") == "draft" for tr in eligible))
         p1 = any(trial_is_valid_pass(tr) for tr in eligible if tr["attempt"] == 1)
         p3 = any(trial_is_valid_pass(tr) for tr in eligible)
         if p1:
@@ -1019,6 +1040,7 @@ def _aggregate_bucket(
         "scheduled_nominal": scheduled_nominal,
         "scheduled_negative": scheduled_negative,
         "pass_at_1_count": pass_at_1,
+        "draft_edits_at_1": draft_edits,
         "pass_at_1_rate": rate(pass_at_1, scheduled),
         "pass_at_3_count": pass_at_3,
         "pass_at_3_rate": rate(pass_at_3, scheduled),
@@ -1151,12 +1173,17 @@ def score_trials(
 def _check_recorded_successes(task: dict[str, Any], trial: dict[str, Any]) -> None:
     """Validate each credited readback, including on edits that failed elsewhere."""
     passed = trial.get("passed") is True
+    draft = trial.get("status") == "draft"
     oracle = task["oracle"]
     observed = trial.get("observed")
     invalid = ValueError(f"missing or unsuccessful checks or contradictory measurements for claimed pass on {task['id']!r}")
     required: dict[str, bool | None] = {}
     try:
-        if passed:
+        if passed or draft:
+            if draft and (passed or task["expect_refusal"] or trial.get("missing_check") or trial.get("false_pass")):
+                raise invalid
+            if not task["expect_refusal"] and _nominal_status(oracle, observed) != ("draft" if draft else "passed"):
+                raise invalid
             required = _observed_checks(observed, oracle, step=False)
             if task["expect_refusal"]:
                 required.update(_refusal_checks(task, observed))
@@ -1164,6 +1191,8 @@ def _check_recorded_successes(task: dict[str, Any], trial: dict[str, Any]) -> No
             ("reopened", "reopen_survival", "require_reopen_survival", "reopen_survived"),
             ("step", "independent_readback", "require_step_readback", "independent_readback_ok"),
         ):
+            if draft and oracle.get(flag) and trial.get(metric) is not True:
+                raise invalid
             if oracle.get(flag) and (passed or trial.get(metric) is True):
                 values = _observed_checks(observed[stage], oracle, step=stage == "step")
                 required.update({f"{stage}_{key}": value for key, value in values.items()})
@@ -1173,7 +1202,7 @@ def _check_recorded_successes(task: dict[str, Any], trial: dict[str, Any]) -> No
     if not required:
         return
     checks = trial.get("checks")
-    if (not isinstance(checks, dict) or (passed and not all(value is True for value in checks.values()))
+    if (not isinstance(checks, dict) or ((passed or draft) and not all(value is True for value in checks.values()))
             or not all(value is True and checks.get(key) is True for key, value in required.items())):
         raise invalid
 
@@ -1226,6 +1255,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- **Mode**: `{report['mode']}`",
         f"- **Manifest**: `{report.get('manifest_schema_version')}` (`sha256: {report.get('manifest_sha256') or 'uncomputed'}`)",
         f"- **Scheduled denominator**: `{ov['scheduled']}` task/channel pairs (`{ov['scheduled_nominal']}` nominal + `{ov['scheduled_negative']}` negative controls)",
+        "",
+        f"First attempts include {ov['draft_edits_at_1']} draft edits excluded from passes.",
         "",
         "## Summary by Channel (`gui`, `typed`, `mixed`)",
         "",

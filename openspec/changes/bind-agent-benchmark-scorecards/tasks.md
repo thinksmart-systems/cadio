@@ -10,3 +10,8 @@
 - [x] 2.2 Exercise missing and conflicting observations, timeouts and independent stage credit on failed edits.
 - [x] 2.3 Check negative evidence from later attempts even without the summary flag.
 - [x] 2.4 Exercise interrupted runs after a completed operation with a local scripted responder and real headless CAD.
+
+## 3. Check placed assemblies and draft outcomes
+
+- [x] 3.1 Measure placements and required contacts for every multi-body edit.
+- [x] 3.2 Verify full replay and independent readback keep draft edits separate from passes.

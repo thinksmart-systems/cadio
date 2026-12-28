@@ -56,3 +56,17 @@ Recording and recounting SHALL apply the same frozen task limits to each credite
 - **WHEN** an offline or live run stops before verification
 - **THEN** retain completed requests and measured stock states
 - **AND** keep the interruption status without granting a pass or querying a broken session
+
+### Requirement: Draft edits remain distinct from verified outcomes
+
+Both benchmark drivers SHALL distinguish successful edits of drafts from verified outcomes. Where the task permits draft edits, an observed lint failure SHALL exclude a trial from passes while preserving the edit result if all other required checks succeed. Missing lint evidence SHALL earn neither outcome.
+
+#### Scenario: A placed assembly has a known interference
+
+- **WHEN** the edit and both readbacks preserve all required geometry but the submitted STEP or a reopened assembly contains an interference
+- **THEN** the score retains the draft in the denominator and reports the edit separately from passes
+
+#### Scenario: A draft is shifted or missing an observation
+
+- **WHEN** a required member moves out of bounds or a required observation is missing
+- **THEN** the edit earns neither a pass nor draft credit in the initial score or a recount

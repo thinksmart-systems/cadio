@@ -36,7 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v9.2"
+SCORING_VERSION = "agent-bench-live-compare-v10"
 PRODUCT_NAMES = {"cadio": "Cadio", "solidcraft": "SolidCraft"}
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
@@ -466,14 +466,16 @@ def verify_step(
             failures.append("cadio: fits")
         elif cadio.get("fits") is not True:
             unavailable.append("cadio: fits")
-    if cadio.get("ok") and oracle.get("require_lint_clean"):
+    draft = scorer.draft_edit(oracle, cadio)
+    if cadio.get("ok") and not draft:
         if cadio.get("lint_clean") is False:
             failures.append("cadio: lint")
         elif cadio.get("lint_clean") is not True:
             unavailable.append("cadio: lint")
 
     return {
-        "verified": not failures and not unavailable,
+        "verified": not draft and not failures and not unavailable,
+        "draft_edit": draft and not failures and not unavailable,
         "conflicts": [key for key, values in results.items() if any(values) and not all(values)],
         # Refusing the file does not measure a change to the stock.
         "confirmed_changes": [key for key, values in results.items()
@@ -608,14 +610,21 @@ def verify_product_output(
         shutil.copyfile(reopen_step, save_reopened)
     if reopened and native_lint:
         reopened["native_lint"] = native_lint
-        required = ("lint_clean", "placements", "fits") if oracle["assembly"]["fits"] else ("lint_clean", "placements")
+        required = ["placements"]
+        if oracle["assembly"]["fits"]:
+            required.append("fits")
+        if scorer.draft_edit(oracle, native_lint):
+            reopened["draft_edit"] = reopened["draft_edit"] or reopened["verified"]
+            reopened["verified"] = False
+        else:
+            required.append("lint_clean")
         for key in required:
             if native_lint[key] is not True:
                 category = "unavailable" if native_lint[key] is None else "failures"
                 reopened[category].append(f"native: {key}")
-                reopened["verified"] = False
-    independent_ok = delivered is not None and delivered["verified"]
-    reopen_ok = reopened is not None and reopened["verified"]
+                reopened.update(verified=False, draft_edit=False)
+    independent_ok = delivered is not None and (delivered["verified"] or delivered["draft_edit"])
+    reopen_ok = reopened is not None and (reopened["verified"] or reopened["draft_edit"])
     peer = "solidcraft" if product == "cadio" else "cadio"
     checks = [check for check in (delivered, reopened) if check is not None]
     missing = len(checks) < (1 if expect_refusal else 2) or (has_native and reopened is None)
@@ -627,7 +636,9 @@ def verify_product_output(
     }
     if has_native and reopened is None:
         details["error"] = "could not re-export native file"
-    passed = independent_ok and reopen_ok
+    passed = independent_ok and reopen_ok and all(c["verified"] for c in checks)
+    if not expect_refusal:
+        details["draft_edit"] = independent_ok and reopen_ok and not passed
     false_pass = False
     if expect_refusal:
         refusal = read_refusal(refusal_file)
@@ -699,7 +710,7 @@ def grade_files(
     unsupported = record["evidence"]["unsupported"]
     if unsupported:
         result.update(passed=False, correct_refusal=False)
-        result["details"].update(missing_evidence=True, unsupported_outputs=unsupported)
+        result["details"].update(missing_evidence=True, unsupported_outputs=unsupported, draft_edit=False)
         if record["expect_refusal"]:
             result["details"]["unverified"] = not result["false_pass"]
     return result
@@ -898,6 +909,7 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
         denom = len(sub_tasks)
         nominal = [t for t in sub_tasks if not t.get("expect_refusal")]
         neg = [t for t in sub_tasks if t.get("expect_refusal")]
+        draft_edits = 0
         p1 = 0
         p3 = 0
         reopen = 0
@@ -933,6 +945,8 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
                     unverified_negatives += 1
             a1 = [x for x in trs if x["attempt"] == 1]
             a13 = [x for x in trs if 1 <= x["attempt"] <= 3]
+            if any(not x.get("timed_out") and x.get("details", {}).get("draft_edit") for x in a1):
+                draft_edits += 1
             if any(x["passed"] for x in a1):
                 p1 += 1
             if any(x["passed"] for x in a13):
@@ -951,6 +965,7 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
         p95 = round(latencies[min(len(latencies) - 1, int(math.ceil(0.95 * len(latencies))) - 1)], 1) if latencies else 0.0
         return {
             "denominator": denom,
+            "draft_edits_at_1": draft_edits,
             "pass_at_1": p1,
             "pass_at_1_rate": round(p1 / denom, 4) if denom else 0.0,
             "pass_at_3": p3,
@@ -1036,6 +1051,7 @@ def render_markdown(summary: dict[str, Any], records: list[dict[str, Any]], task
     ):
         row(label, *(f"{v[key]}/{v[total]}" if v[total] else "—" for v in overall))
     for label, fmt in (
+        ("Draft edits at attempt 1 (excluded from passes)", "{draft_edits_at_1}"),
         ("False passes (negative controls, trial count)", "{false_passes}"),
         ("Unverified negative trials", "{unverified_negatives}"),
         ("Confirmed wrong deliveries (nominal trials)", "{wrong_deliveries}"),
@@ -1070,6 +1086,8 @@ def render_markdown(summary: dict[str, Any], records: list[dict[str, Any]], task
                     syms.append("·")
                 elif r["passed"]:
                     syms.append("✓")
+                elif r.get("details", {}).get("draft_edit"):
+                    syms.append("draft")
                 elif r.get("false_pass"):
                     syms.append("FP")
                 elif r.get("timed_out"):
@@ -1337,6 +1355,8 @@ def main() -> int:
             # Keep the evidence and charge even if pi switched models.
             check_model(rec)
             status = "PASS" if rec["passed"] else ("FP" if rec["false_pass"] else ("TO" if rec["timed_out"] else "FAIL"))
+            if rec.get("details", {}).get("draft_edit"):
+                status = "DRAFT"
             print(
                 f"[{len(records)}/{resumed+len(jobs)}] {prod:10s} {t['id']:32s} a{att} -> {status:4s} "
                 f"({rec['elapsed_ms']/1000:.1f}s, ${rec['cost_usd']:.4f}, total=${spent_usd:.4f})",

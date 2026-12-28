@@ -34,6 +34,20 @@ The optional `expected_walls` check fixes planar wall centroids in world millime
 
 The local-edit position checks add acceptance criteria to the existing requests. Always compare runs with the same manifest digest and verifier version. The archived results predate these checks.
 
+## Draft edits and verified outcomes
+
+A draft may meet the requested dimensions with a known interference. Tasks with
+`require_lint_clean: false` allow reporting this as a draft edit only when the
+requested geometry, placements, required contacts and both readbacks succeed.
+Every stage still needs a lint result. A dirty stage excludes the trial from
+Pass@1 and Pass@3. A missing result or an incorrect edit earns neither outcome.
+The same rules apply to original sessions, reopened files and submitted STEP.
+
+The flange and bracket layouts have known overlaps. Editing both correctly
+can leave two draft edits in the 30-task denominator. In this case the
+offline verifier exits with status 1 and retains the scorecard. A successful
+readback of a draft confirms the edited geometry survived transfer.
+
 ## Offline Verification vs Live Trials
 
 Offline replay is kept strictly separate from live LLM trials:
@@ -66,7 +80,7 @@ Offline replay is kept strictly separate from live LLM trials:
    - `scripts/agent-bench/eval_live.py` requires **both** `--i-accept-live-api-spend` and a
      positive `--max-budget-usd` cap, plus `OPENAI_API_KEY`. It never runs in CI.
    - Both `eval_live.py` and `scorer.py` use headless MCP for execution. They accept
-     only `typed` for these runs and emit `agent-bench-scorecard-v3` JSON and Markdown.
+     only `typed` for these runs and emit `agent-bench-scorecard-v4` JSON and Markdown.
 
    ```bash
    CADIO_BIN=~/.cache/cadio-target/debug/cadio \
