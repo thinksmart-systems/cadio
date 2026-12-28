@@ -221,6 +221,20 @@ pub(super) fn emit_svg_path_subpaths(
     content: &mut cadio_model::ImportedDrawingContent,
     report: &mut cadio_model::DrawingImportReport,
 ) {
+    if !paint.has_visible_stroke()
+        && paint.has_visible_fill()
+        && has_overlapping_fillable_subpaths(&subpaths)
+    {
+        if vis.is_visible() {
+            report.record_unmapped(
+                "<path>",
+                layer.to_owned(),
+                format!("line:{line}"),
+                "overlapping fill-only compound <path> subpaths depend on SVG nonzero/evenodd winding rules; recorded unmapped without emitting ambiguous boundaries",
+            );
+        }
+        return;
+    }
     let mut any_painted = false;
     let mut any_visible = false;
     let mut painted_approx: Option<f64> = None;
@@ -277,6 +291,84 @@ pub(super) fn emit_svg_path_subpaths(
             report.record_preserved("path");
         }
     }
+}
+
+/// Return `true` when at least two area-enclosing subpaths in `subpaths` have overlapping 2D
+/// AABBs, meaning fill-only compound winding (`nonzero`/`evenodd`) can cancel or invert regions.
+fn has_overlapping_fillable_subpaths(subpaths: &[super::svg_transform::SvgPathSubpath]) -> bool {
+    let aabbs: Vec<([f64; 2], [f64; 2])> = subpaths
+        .iter()
+        .filter(|sp| svg_curves_have_fillable_area(&sp.curves))
+        .filter_map(|sp| subpath_aabb_mm(&sp.curves))
+        .collect();
+    for i in 0..aabbs.len() {
+        let (a_min, a_max) = aabbs[i];
+        for &(b_min, b_max) in &aabbs[(i + 1)..] {
+            if a_min[0] < b_max[0] - 1e-6
+                && b_min[0] < a_max[0] - 1e-6
+                && a_min[1] < b_max[1] - 1e-6
+                && b_min[1] < a_max[1] - 1e-6
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn subpath_aabb_mm(curves: &[ImportedCurve2D]) -> Option<([f64; 2], [f64; 2])> {
+    let mut min_xy = [f64::INFINITY, f64::INFINITY];
+    let mut max_xy = [f64::NEG_INFINITY, f64::NEG_INFINITY];
+    let mut include = |p: [f64; 2]| {
+        if p[0].is_finite() && p[1].is_finite() {
+            min_xy[0] = min_xy[0].min(p[0]);
+            min_xy[1] = min_xy[1].min(p[1]);
+            max_xy[0] = max_xy[0].max(p[0]);
+            max_xy[1] = max_xy[1].max(p[1]);
+        }
+    };
+    for curve in curves {
+        match curve {
+            ImportedCurve2D::Line { start, end } => {
+                include(*start);
+                include(*end);
+            }
+            ImportedCurve2D::Polyline { points, .. } => {
+                for &p in points {
+                    include(p);
+                }
+            }
+            ImportedCurve2D::Circle { center, radius } => {
+                let r = radius.abs();
+                include([center[0] - r, center[1] - r]);
+                include([center[0] + r, center[1] + r]);
+            }
+            ImportedCurve2D::Arc {
+                center,
+                radius,
+                start_angle_rad,
+                end_angle_rad,
+                ccw,
+            } => {
+                let r = radius.abs();
+                let pt = |a: f64| [center[0] + r * a.cos(), center[1] + r * a.sin()];
+                include(pt(*start_angle_rad));
+                include(pt(*end_angle_rad));
+                let tau = std::f64::consts::TAU;
+                let s = start_angle_rad.rem_euclid(tau);
+                let e = end_angle_rad.rem_euclid(tau);
+                let span = if *ccw { e - s } else { s - e }.rem_euclid(tau);
+                for k in 0..4 {
+                    let a = f64::from(k) * std::f64::consts::FRAC_PI_2;
+                    let off = if *ccw { a - s } else { s - a }.rem_euclid(tau);
+                    if span <= 1e-9 || off <= span + 1e-9 {
+                        include(pt(a));
+                    }
+                }
+            }
+        }
+    }
+    (min_xy[0].is_finite() && max_xy[0].is_finite()).then_some((min_xy, max_xy))
 }
 
 /// Return `true` when any connected subpath in `curves` encloses nonzero 2D area under SVG 1.1
@@ -983,5 +1075,65 @@ mod tests {
             stroked[2],
             ImportedCurve2D::Polyline { closed: false, .. }
         ));
+    }
+
+    #[test]
+    fn svg_overlapping_fill_only_compound_paths_report_unmapped_while_disjoint_and_stroked_preserve()
+     {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="100mm" viewBox="0 0 120 100">
+  <g id="CANCELLED_NONZERO">
+    <path d="M10 10H30V30H10Z M10 10V30H30V10Z"/>
+  </g>
+  <g id="NESTED_EVENODD">
+    <path fill-rule="evenodd" d="M40 10H70V40H40Z M48 18H62V32H48Z"/>
+  </g>
+  <g id="HIDDEN_OVERLAP" visibility="hidden">
+    <path d="M10 10H30V30H10Z M10 10V30H30V10Z"/>
+  </g>
+  <g id="DISJOINT_FILL">
+    <path d="M10 50H25V65H10Z M40 50H55V65H40Z"/>
+  </g>
+  <g id="STROKED_COINCIDENT" stroke="black">
+    <path d="M70 50H90V70H70Z M70 50V70H90V50Z"/>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with overlapping and disjoint compound paths");
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+
+        let vis_count = |layer: &str| {
+            imp.entities
+                .iter()
+                .filter(|e| e.layer == layer && e.visible)
+                .count()
+        };
+
+        // Overlapping fill-only compound paths emit zero entities and record unmapped.
+        assert_eq!(vis_count("CANCELLED_NONZERO"), 0);
+        assert_eq!(vis_count("NESTED_EVENODD"), 0);
+        assert_eq!(vis_count("HIDDEN_OVERLAP"), 0);
+        assert!(imp.entities.iter().all(|e| e.layer != "CANCELLED_NONZERO"));
+        assert!(imp.entities.iter().all(|e| e.layer != "NESTED_EVENODD"));
+
+        assert_eq!(report.unmapped_entities.len(), 2);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.entity_type == "<path>" && u.reason.contains("nonzero/evenodd"))
+        );
+        let unmapped_layers: Vec<&str> = report
+            .unmapped_entities
+            .iter()
+            .map(|u| u.layer.as_str())
+            .collect();
+        assert_eq!(unmapped_layers, vec!["CANCELLED_NONZERO", "NESTED_EVENODD"]);
+
+        // Disjoint fill-only dual squares (8 edges) and stroked coincident contours (8 edges) preserve.
+        assert_eq!(vis_count("DISJOINT_FILL"), 8);
+        assert_eq!(vis_count("STROKED_COINCIDENT"), 8);
+        assert_eq!(report.preserved_counts.get("path"), Some(&2));
     }
 }
