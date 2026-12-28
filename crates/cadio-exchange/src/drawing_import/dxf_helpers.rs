@@ -547,8 +547,36 @@ pub(crate) fn dxf_unsupported_polyline_reason(fields: &[(i32, String, usize)]) -
     None
 }
 
+/// Return an explicit diagnostic reason when a DXF `DIMENSION` uses user-positioned text
+/// (group `70` bit `128`) or explicit text rotation (nonzero/invalid group `53`) that cannot be
+/// preserved in default-placed sheet annotations.
+pub(crate) fn dxf_unsupported_dimension_reason(fields: &[(i32, String, usize)]) -> Option<String> {
+    let raw_flags = fields
+        .iter()
+        .find(|(c, _, _)| *c == 70)
+        .and_then(|(_, v, _)| v.trim().parse::<i32>().ok())
+        .unwrap_or(0);
+    if (raw_flags & 128) != 0 {
+        return Some(format!(
+            "DXF DIMENSION user-positioned text (group 70={raw_flags}, bit 128) cannot preserve manual label placement; skipped"
+        ));
+    }
+    if let Some((_, raw_rot, _)) = fields.iter().find(|(c, _, _)| *c == 53) {
+        match raw_rot.trim().parse::<f64>() {
+            Ok(rot) if rot.is_finite() && rot.abs() <= 1e-6 => {}
+            _ => {
+                return Some(format!(
+                    "DXF DIMENSION explicit text rotation (group 53=`{raw_rot}`) is unsupported on 2D sheet import; skipped"
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Combined pre-dispatch guard for DXF entities that must be skipped before layer registration:
-/// paper-space / non-`Model` layout entities (`67`/`410`) and mesh / 3D `POLYLINE` entities.
+/// paper-space / non-`Model` layout entities (`67`/`410`), mesh / 3D `POLYLINE` entities, and
+/// user-positioned or explicitly rotated `DIMENSION` text.
 pub(crate) fn dxf_pre_dispatch_unmapped_reason(
     etype: &str,
     fields: &[(i32, String, usize)],
@@ -558,6 +586,9 @@ pub(crate) fn dxf_pre_dispatch_unmapped_reason(
     }
     if etype == "POLYLINE" {
         return dxf_unsupported_polyline_reason(fields);
+    }
+    if etype == "DIMENSION" {
+        return dxf_unsupported_dimension_reason(fields);
     }
     None
 }
@@ -1025,5 +1056,42 @@ mod tests {
         assert!(report.unmapped_entities[0].reason.contains("70=16"));
         assert!(report.unmapped_entities[1].reason.contains("70=64"));
         assert!(report.unmapped_entities[2].reason.contains("70=8"));
+    }
+
+    #[test]
+    fn dxf_user_positioned_and_rotated_dimension_text_are_diagnosed_unmapped() {
+        let dxf = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n",
+            // Default placement (70=0 and 70=32 with benign unique-block bit 32) preserved cleanly.
+            "0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n0.0\n23\n0.0\n14\n40.0\n24\n0.0\n10\n20.0\n20\n10.0\n42\n40.0\n",
+            "0\nDIMENSION\n8\nDIMENSIONS\n70\n32\n13\n0.0\n23\n20.0\n14\n50.0\n24\n20.0\n10\n25.0\n20\n30.0\n42\n50.0\n",
+            // User-positioned text (bit 128: 70=128 and 70=160 = 32|128) diagnosed unmapped.
+            "0\nDIMENSION\n8\nMANUAL_DIM\n70\n128\n13\n0.0\n23\n40.0\n14\n40.0\n24\n40.0\n10\n20.0\n20\n50.0\n11\n80.0\n21\n60.0\n42\n40.0\n",
+            "0\nDIMENSION\n8\nMANUAL_DIM\n70\n160\n13\n0.0\n23\n60.0\n14\n40.0\n24\n60.0\n10\n20.0\n20\n70.0\n11\n85.0\n21\n75.0\n42\n40.0\n",
+            // Nonzero explicit dimension text rotation (group 53=45.0) diagnosed unmapped.
+            "0\nDIMENSION\n8\nROT_DIM\n70\n32\n53\n45.0\n13\n0.0\n23\n80.0\n14\n40.0\n24\n80.0\n10\n20.0\n20\n90.0\n42\n40.0\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+
+        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
+            .expect("DXF with default, user-positioned, and rotated DIMENSION text");
+        let imp = sheet.imported.as_ref().expect("imported DXF");
+        assert_eq!(imp.dimensions.len(), 2);
+        assert_eq!(report.preserved_counts.get("DIMENSION"), Some(&2));
+        assert_eq!(sheet.annotations.values().flatten().count(), 2);
+        assert!(!imp.layers.contains_key("MANUAL_DIM"));
+        assert!(!imp.layers.contains_key("ROT_DIM"));
+
+        assert_eq!(report.unmapped_entities.len(), 3);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.entity_type == "DIMENSION")
+        );
+        assert!(report.unmapped_entities[0].reason.contains("70=128"));
+        assert!(report.unmapped_entities[1].reason.contains("70=160"));
+        assert!(report.unmapped_entities[2].reason.contains("group 53"));
     }
 }

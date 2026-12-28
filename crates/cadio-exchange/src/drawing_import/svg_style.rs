@@ -10,7 +10,7 @@ use cadio_model::ImportedCurve2D;
 use cadio_model::drawing::LinetypeSemantic;
 
 use super::classify_linetype;
-use super::svg_transform::{inline_css_prop, parse_css_len_mm};
+use super::svg_transform::inline_css_prop;
 
 /// Inherited SVG 1.1 visibility state separating layout-removing `display: none` from
 /// space-occupying `opacity: 0` and overridable `visibility: hidden`.
@@ -132,8 +132,8 @@ impl SvgPaintState {
         {
             if v.eq_ignore_ascii_case("initial") {
                 next.stroke_width_zero = false;
-            } else if let Ok(w) = parse_css_len_mm(v, 1) {
-                next.stroke_width_zero = w <= 0.0;
+            } else if let Some(is_zero) = parse_svg_stroke_width_is_zero(v) {
+                next.stroke_width_zero = is_zero;
             }
         }
         if let Some(v) = prop("fill")
@@ -183,6 +183,27 @@ impl SvgPaintState {
             && (self.has_visible_stroke()
                 || (self.has_visible_fill() && svg_curves_have_fillable_area(curves)))
     }
+}
+
+/// Parse an SVG 1.1 `stroke-width` length or percentage (unitless, `%`, `em`, `rem`, `ex`, `ch`,
+/// `px`, `mm`, `cm`, `in`, `pt`, `pc`, `m`, viewport units) and return `Some(true)` when it is
+/// zero (suppressing stroke paint), `Some(false)` when strictly positive, or `None` when invalid
+/// (including negative lengths, which CSS/SVG ignores).
+fn parse_svg_stroke_width_is_zero(raw: &str) -> Option<bool> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let num_str = [
+        "vmin", "vmax", "rem", "px", "mm", "cm", "in", "pt", "pc", "em", "ex", "ch", "vw", "vh",
+        "%", "m",
+    ]
+    .iter()
+    .find_map(|unit| lower.strip_suffix(unit))
+    .unwrap_or(&lower)
+    .trim();
+    let val = num_str.parse::<f64>().ok()?;
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    Some(val == 0.0)
 }
 
 /// Emit parsed SVG `<path>` subpaths into `content` and `report`, evaluating fill/stroke paint
@@ -847,5 +868,30 @@ mod tests {
         // When stroked, all 4 edges across both subpaths are visible.
         assert_eq!(vis_on("MIXED_STROKED"), vec![true, true, true, true]);
         assert_eq!(report.preserved_counts.get("path"), Some(&3));
+    }
+
+    #[test]
+    fn svg_percentage_and_relative_zero_stroke_widths_suppress_paint() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="PCT_ZERO" stroke="black">
+    <line x1="0" y1="5" x2="20" y2="5" stroke-width="0%"/>
+    <line x1="0" y1="10" x2="20" y2="10" stroke-width="0em"/>
+    <line x1="0" y1="15" x2="20" y2="15" style="stroke-width: 0%"/>
+    <line x1="0" y1="20" x2="20" y2="20" stroke-width="1%"/>
+  </g>
+  <g id="INHERITED_PCT_ZERO" stroke="black" stroke-width="0%">
+    <line x1="0" y1="30" x2="20" y2="30"/>
+    <line x1="0" y1="35" x2="20" y2="35" stroke-width="0.5em"/>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with percentage and relative stroke widths");
+        assert!(report.unmapped_entities.is_empty());
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+        let vis: Vec<bool> = imp.entities.iter().map(|e| e.visible).collect();
+        assert_eq!(vis, vec![false, false, false, true, false, true]);
+        assert_eq!(report.preserved_counts.get("line"), Some(&2));
     }
 }
