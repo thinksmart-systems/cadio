@@ -10,11 +10,13 @@ on:
     paths:
       - "website/**"
       - "scripts/install.sh"
+      - "scripts/install.ps1"
       - ".github/workflows/website.yml"
   pull_request:
     paths:
       - "website/**"
       - "scripts/install.sh"
+      - "scripts/install.ps1"
       - ".github/workflows/website.yml"
   workflow_dispatch:
 
@@ -47,13 +49,17 @@ jobs:
           cache: pnpm
           cache-dependency-path: website/pnpm-lock.yaml
 
-      - name: Verify installer copy matches scripts/install.sh
-        run: diff -u ../scripts/install.sh public/install.sh
+      - name: Verify installer copies match scripts/install.{sh,ps1}
+        run: |
+          test ! -L public/install.sh
+          test ! -L public/install.ps1
+          diff -u ../scripts/install.sh public/install.sh
+          diff -u ../scripts/install.ps1 public/install.ps1
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify beta package links and fallback behavior
+      - name: Verify release manifests, worker caching, and fallback behavior
         run: pnpm test
 
       - name: Typecheck, build and prerender (en + zh)
@@ -68,6 +74,9 @@ jobs:
           test -f $out/assets/install.sh
           test ! -L $out/assets/install.sh
           cmp ../scripts/install.sh $out/assets/install.sh
+          test -f $out/assets/install.ps1
+          test ! -L $out/assets/install.ps1
+          cmp ../scripts/install.ps1 $out/assets/install.ps1
           test -f $out/bundle/index.js
           grep -q 'lang="en"' $out/assets/index.html
           grep -q 'CADIO' $out/assets/index.html

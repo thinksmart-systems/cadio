@@ -8,22 +8,31 @@ const X = '\x1b[0m'
 
 const REPO_URL = 'https://github.com/thinksmart-systems/cadio'
 const LATEST_MANIFEST_UPSTREAM = `${REPO_URL}/releases/latest/download/latest.json`
-const BETA_MANIFEST_UPSTREAM = `${REPO_URL}/releases/download/beta/beta.json`
+const BETA_MANIFEST_UPSTREAM = `${REPO_URL}/releases/download/beta/beta-v2.json`
+const BETA_MANIFEST_FALLBACK_UPSTREAM = `${REPO_URL}/releases/download/beta/beta.json`
 const RELEASES_URL = `${REPO_URL}/releases`
 const LANG_COOKIE = 'cadio_lang'
 const ROOT_VARY = 'Accept-Language, Cookie, User-Agent'
+const MANIFEST_STALE_RETENTION_SECONDS = 86400
+const CACHED_AT_HEADER = 'x-cadio-cached-at'
 
 const ANSI_BANNER = `
   ${B}${W}C Λ D I O${X}  ${M}·${X}  ${S}3D CAD for people and agents.${X}
   ${D}Deterministic pure-Rust B-Rep CAD stack. Zero binary black boxes.${X}
   ${M}确定性纯 Rust B-Rep 几何内核 · 实时双向 Rust DSL · CLI${X}
 
-  ${S}CADIO BETA (macOS Apple Silicon / Linux x86_64)${X}
+  ${S}INSTALL STABLE (macOS Apple Silicon / Linux x86_64 / Windows x86_64)${X}
     https://usecad.io/#download
-    curl -fsSL https://usecad.io/install.sh | sh -s -- --channel beta
+    curl -fsSL https://usecad.io/install.sh | sh
+    irm https://usecad.io/install.ps1 | iex
 
-  ${S}BETA MANIFEST${X}
-    https://usecad.io/beta.json
+  ${S}INSTALL BETA (rolling)${X}
+    curl -fsSL https://usecad.io/install.sh | sh -s -- --channel beta
+    & ([scriptblock]::Create((irm https://usecad.io/install.ps1))) --channel beta
+
+  ${S}RELEASE MANIFESTS${X}
+    Stable: https://usecad.io/latest.json
+    Beta:   https://usecad.io/beta.json
 
   ${S}DESIGN AS CODE${X}
     ${REPO_URL}/tree/main/website/film
@@ -107,19 +116,20 @@ function negotiateLocale(request) {
   )
 }
 
-function jsonResponse(payload, status = 200, cacheControl = 'no-store') {
+function jsonResponse(payload, status = 200, cacheControl = 'no-store', isHead = false, extraHeaders = {}) {
   const headers = withSecurityHeaders(
     new Headers({
       'content-type': 'application/json; charset=utf-8',
       'cache-control': cacheControl,
       'access-control-allow-origin': '*',
+      ...extraHeaders,
     }),
     false,
   )
-  return new Response(JSON.stringify(payload, null, 2), { status, headers })
+  return new Response(isHead ? null : JSON.stringify(payload, null, 2), { status, headers })
 }
 
-async function serveInstaller(request, env, url) {
+async function serveInstaller(request, env, url, assetPath, contentType) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method Not Allowed\n', {
       status: 405,
@@ -130,12 +140,13 @@ async function serveInstaller(request, env, url) {
     })
   }
 
-  const assetUrl = new URL('/install.sh', url.origin)
+  const assetUrl = new URL(assetPath, url.origin)
   const assetResponse = await env.ASSETS.fetch(
     new Request(assetUrl.toString(), { method: request.method, headers: request.headers }),
   )
   if (!assetResponse.ok && assetResponse.status !== 304) {
-    return new Response('Installer script not found\n', {
+    assetResponse.body?.cancel?.()
+    return new Response(request.method === 'HEAD' ? null : 'Installer script not found\n', {
       status: assetResponse.status === 404 ? 404 : 502,
       headers: withSecurityHeaders(
         new Headers({ 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }),
@@ -145,38 +156,133 @@ async function serveInstaller(request, env, url) {
   }
 
   const headers = withSecurityHeaders(new Headers(assetResponse.headers), false)
-  headers.set('content-type', 'text/x-shellscript; charset=utf-8')
+  headers.set('content-type', contentType)
   headers.set('cache-control', 'public, max-age=300')
-  return new Response(request.method === 'HEAD' ? null : assetResponse.body, {
+  if (request.method === 'HEAD' || assetResponse.status === 304) {
+    assetResponse.body?.cancel?.()
+    return new Response(null, { status: assetResponse.status, headers })
+  }
+  return new Response(assetResponse.body, {
     status: assetResponse.status,
     headers,
   })
 }
 
-async function serveManifest(request, upstreamUrl, cacheMaxAge) {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return jsonResponse({ error: 'method_not_allowed', message: 'Use GET or HEAD.' }, 405)
+function buildManifestClientResponse(cached, cacheMaxAge, cacheState, isHead) {
+  const headers = withSecurityHeaders(new Headers(cached.headers), false)
+  headers.delete(CACHED_AT_HEADER)
+  headers.set('content-type', 'application/json; charset=utf-8')
+  headers.set('cache-control', `public, max-age=${cacheMaxAge}`)
+  headers.set('access-control-allow-origin', '*')
+  headers.set('x-cadio-cache', cacheState)
+  if (isHead) {
+    cached.body?.cancel?.()
+    return new Response(null, { status: 200, headers })
   }
+  return new Response(cached.body, { status: 200, headers })
+}
 
+async function fetchUpstreamManifest(primaryUrl, fallbackUrl) {
   let upstream
   try {
-    upstream = await fetch(upstreamUrl, {
-      method: request.method,
+    upstream = await fetch(primaryUrl, {
+      method: 'GET',
       headers: { 'user-agent': 'cadio-website-worker', accept: 'application/json' },
       redirect: 'follow',
     })
   } catch {
-    return jsonResponse(
-      {
+    return {
+      kind: 'error',
+      error: 'upstream_unavailable',
+      message: 'Unable to reach GitHub Releases for manifest.',
+    }
+  }
+
+  if (upstream.status === 404 && fallbackUrl) {
+    upstream.body?.cancel?.()
+    try {
+      upstream = await fetch(fallbackUrl, {
+        method: 'GET',
+        headers: { 'user-agent': 'cadio-website-worker', accept: 'application/json' },
+        redirect: 'follow',
+      })
+    } catch {
+      return {
+        kind: 'error',
         error: 'upstream_unavailable',
         message: 'Unable to reach GitHub Releases for manifest.',
-        releases_url: RELEASES_URL,
-      },
-      502,
-    )
+      }
+    }
   }
 
   if (upstream.status === 404) {
+    upstream.body?.cancel?.()
+    return { kind: 'not_found' }
+  }
+
+  if (!upstream.ok) {
+    upstream.body?.cancel?.()
+    return {
+      kind: 'error',
+      error: 'upstream_error',
+      message: 'GitHub Releases manifest fetch returned an unexpected status.',
+      upstreamStatus: upstream.status,
+    }
+  }
+
+  let bodyText
+  try {
+    bodyText = await upstream.text()
+    const parsed = JSON.parse(bodyText)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('manifest must be a JSON object')
+    }
+  } catch {
+    return {
+      kind: 'error',
+      error: 'invalid_manifest',
+      message: 'Upstream release manifest was not valid JSON.',
+    }
+  }
+
+  return { kind: 'ok', bodyText }
+}
+
+async function serveManifest(request, url, ctx, primaryUrl, cacheMaxAge, fallbackUrl = null) {
+  const isHead = request.method === 'HEAD'
+  if (request.method !== 'GET' && !isHead) {
+    return jsonResponse(
+      { error: 'method_not_allowed', message: 'Use GET or HEAD.' },
+      405,
+      'no-store',
+      false,
+      { allow: 'GET, HEAD' },
+    )
+  }
+
+  const cache = typeof caches !== 'undefined' ? caches.default : null
+  const cacheKey = new Request(new URL(url.pathname, url.origin).toString(), { method: 'GET' })
+  let cached = null
+  if (cache) {
+    try {
+      cached = await cache.match(cacheKey)
+    } catch {
+      cached = null
+    }
+  }
+
+  const now = Date.now()
+  if (cached) {
+    const cachedAt = Number(cached.headers.get(CACHED_AT_HEADER))
+    if (Number.isFinite(cachedAt) && now >= cachedAt && now - cachedAt < cacheMaxAge * 1000) {
+      return buildManifestClientResponse(cached, cacheMaxAge, 'hit', isHead)
+    }
+  }
+
+  const result = await fetchUpstreamManifest(primaryUrl, fallbackUrl)
+
+  if (result.kind === 'not_found') {
+    cached?.body?.cancel?.()
     return jsonResponse(
       {
         error: 'release_not_found',
@@ -185,58 +291,55 @@ async function serveManifest(request, upstreamUrl, cacheMaxAge) {
       },
       404,
       'public, max-age=60',
+      isHead,
     )
   }
 
-  if (!upstream.ok) {
-    return jsonResponse(
-      {
-        error: 'upstream_error',
-        message: 'GitHub Releases manifest fetch returned an unexpected status.',
-        upstream_status: upstream.status,
-        releases_url: RELEASES_URL,
-      },
-      502,
-    )
+  if (result.kind === 'error') {
+    if (cached) {
+      return buildManifestClientResponse(cached, Math.min(cacheMaxAge, 60), 'stale', isHead)
+    }
+    const payload = {
+      error: result.error,
+      message: result.message,
+      ...(result.upstreamStatus !== undefined ? { upstream_status: result.upstreamStatus } : {}),
+      releases_url: RELEASES_URL,
+    }
+    return jsonResponse(payload, 502, 'no-store', isHead)
   }
 
-  const cacheControl = `public, max-age=${cacheMaxAge}`
-  if (request.method === 'HEAD') {
-    const headers = withSecurityHeaders(
+  cached?.body?.cancel?.()
+
+  if (cache) {
+    const storeHeaders = withSecurityHeaders(
       new Headers({
         'content-type': 'application/json; charset=utf-8',
-        'cache-control': cacheControl,
+        'cache-control': `public, max-age=${MANIFEST_STALE_RETENTION_SECONDS}`,
         'access-control-allow-origin': '*',
+        [CACHED_AT_HEADER]: String(Date.now()),
       }),
       false,
     )
-    return new Response(null, { status: 200, headers })
-  }
-
-  let bodyText
-  try {
-    bodyText = await upstream.text()
-    JSON.parse(bodyText)
-  } catch {
-    return jsonResponse(
-      {
-        error: 'invalid_manifest',
-        message: 'Upstream release manifest was not valid JSON.',
-        releases_url: RELEASES_URL,
-      },
-      502,
-    )
+    const putPromise = cache
+      .put(cacheKey, new Response(result.bodyText, { status: 200, headers: storeHeaders }))
+      .catch(() => { /* Ignore transient edge cache write errors. */ })
+    if (ctx?.waitUntil) {
+      ctx.waitUntil(putPromise)
+    } else {
+      await putPromise
+    }
   }
 
   const headers = withSecurityHeaders(
     new Headers({
       'content-type': 'application/json; charset=utf-8',
-      'cache-control': cacheControl,
+      'cache-control': `public, max-age=${cacheMaxAge}`,
       'access-control-allow-origin': '*',
+      'x-cadio-cache': 'miss',
     }),
     false,
   )
-  return new Response(bodyText, { status: 200, headers })
+  return new Response(isHead ? null : result.bodyText, { status: 200, headers })
 }
 
 function notFound() {
@@ -289,7 +392,7 @@ function filmResponse(request, res, headers, path) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url)
 
     // Canonical domain 301 redirect: www.usecad.io & cadio.thinksmart.systems -> usecad.io
@@ -311,13 +414,23 @@ export default {
       return notFound()
     }
     if (url.pathname === '/install' || url.pathname === '/install.sh') {
-      return serveInstaller(request, env, url)
+      return serveInstaller(request, env, url, '/install.sh', 'text/x-shellscript; charset=utf-8')
+    }
+    if (url.pathname === '/install.ps1') {
+      return serveInstaller(request, env, url, '/install.ps1', 'text/plain; charset=utf-8')
     }
     if (url.pathname === '/latest.json') {
-      return serveManifest(request, LATEST_MANIFEST_UPSTREAM, 300)
+      return serveManifest(request, url, ctx, LATEST_MANIFEST_UPSTREAM, 300)
     }
     if (url.pathname === '/beta.json') {
-      return serveManifest(request, BETA_MANIFEST_UPSTREAM, 60)
+      return serveManifest(
+        request,
+        url,
+        ctx,
+        BETA_MANIFEST_UPSTREAM,
+        60,
+        BETA_MANIFEST_FALLBACK_UPSTREAM,
+      )
     }
 
     if (isRoot && (ua.includes('curl') || ua.includes('wget') || ua.includes('httpie'))) {
