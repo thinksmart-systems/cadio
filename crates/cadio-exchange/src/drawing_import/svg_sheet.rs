@@ -872,6 +872,13 @@ pub fn import_svg_drawing_str(
                             .copied()
                             .unwrap_or(cur_ctx.vis);
                         let span_vis_state = parent_vis.resolve(&attrs);
+                        if span_vis_state.display_none {
+                            if !self_closing {
+                                skip_unmapped_depth = 1;
+                                tag_stack.push(local.to_owned());
+                            }
+                            continue;
+                        }
                         let span_text_layout = state
                             .text_layout_stack
                             .last()

@@ -535,4 +535,35 @@ mod tests {
                 .all(|u| u.entity_type == "<text>" && u.reason.contains("glyph advance"))
         );
     }
+
+    #[test]
+    fn svg_display_none_positioned_tspan_does_not_mutate_cursor_or_split_parent_run() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES">
+    <text x="10" y="20"><tspan display="none" x="30" y="40">B</tspan><tspan x="50">C</tspan></text>
+    <text x="10" y="30">A<tspan style="display: none" x="30" y="60">B</tspan>C</text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with positioned display=none tspans");
+        assert!(
+            report.unmapped_entities.is_empty(),
+            "display=none positioned tspans must not trigger unmapped diagnostics: {:?}",
+            report.unmapped_entities
+        );
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+        assert_eq!(imp.texts.len(), 2);
+
+        // `C` inherits y=20 (sheet Y-up 80.0), NOT y=40 from the display="none" span.
+        assert_eq!(imp.texts[0].text, "C");
+        assert!((imp.texts[0].position_mm[0] - 50.0).abs() < 1e-6);
+        assert!((imp.texts[0].position_mm[1] - 80.0).abs() < 1e-6);
+
+        // `A` + `C` collapses cleanly to `"AC"` at (10, 30) -> sheet (10, 70).
+        assert_eq!(imp.texts[1].text, "AC");
+        assert!((imp.texts[1].position_mm[0] - 10.0).abs() < 1e-6);
+        assert!((imp.texts[1].position_mm[1] - 70.0).abs() < 1e-6);
+    }
 }
