@@ -1376,8 +1376,12 @@ mod tests {
             "0\nTEXT\n8\nNOTES\n10\n10.0\n20\n20.0\n40\n3.0\n41\n2.0\n1\nWIDE_TEXT\n",
             "0\nTEXT\n8\nNOTES\n10\n10.0\n20\n30.0\n40\n3.0\n51\n15.0\n1\nSLANT_TEXT\n",
             "0\nTEXT\n8\nNOTES\n10\n10.0\n20\n40.0\n40\n3.0\n71\n2\n1\nMIRROR_TEXT\n",
-            // Vertical MTEXT drawing direction (72=3) diagnosed unmapped.
+            // Unbounded MTEXT (41=0.0, 75=0) is accepted; width-constrained (41>0), multi-column
+            // (75!=0), and vertical drawing direction (72=3) MTEXT are diagnosed unmapped.
+            "0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n45.0\n40\n3.0\n41\n0.0\n75\n0\n1\nUNBOUNDED_MTEXT\n",
             "0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n50.0\n40\n3.0\n72\n3\n1\nVERT_MTEXT\n",
+            "0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n55.0\n40\n3.0\n41\n15.0\n1\nWRAPPED_MTEXT\n",
+            "0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n60.0\n40\n3.0\n75\n1\n1\nCOLUMN_MTEXT\n",
             // Normal DIMENSION with empty group-1 displays measurement; single-space group-1
             // suppression marker is diagnosed unmapped without fabricating a visible label.
             "0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n0.0\n23\n0.0\n14\n40.0\n24\n0.0\n10\n20.0\n20\n10.0\n42\n40.0\n1\n\n",
@@ -1388,15 +1392,16 @@ mod tests {
         let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
             .expect("DXF with TEXT modifiers and suppressed DIMENSION text");
         let imp = sheet.imported.as_ref().expect("imported DXF");
-        assert_eq!(imp.texts.len(), 1);
-        assert_eq!(imp.texts[0].text, "DEFAULT_OK");
+        let labels: Vec<&str> = imp.texts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(labels, vec!["DEFAULT_OK", "UNBOUNDED_MTEXT"]);
         assert_eq!(report.preserved_counts.get("TEXT"), Some(&1));
+        assert_eq!(report.preserved_counts.get("MTEXT"), Some(&1));
         assert_eq!(imp.dimensions.len(), 1);
         assert_eq!(imp.dimensions[0].text, "40.00");
         assert_eq!(report.preserved_counts.get("DIMENSION"), Some(&1));
         assert_eq!(sheet.annotations.values().flatten().count(), 1);
 
-        assert_eq!(report.unmapped_entities.len(), 5);
+        assert_eq!(report.unmapped_entities.len(), 7);
         assert!(
             report
                 .unmapped_entities
@@ -1420,6 +1425,18 @@ mod tests {
                 .unmapped_entities
                 .iter()
                 .any(|u| u.entity_type == "MTEXT" && u.reason.contains("group 72"))
+        );
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "MTEXT" && u.reason.contains("group 41"))
+        );
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "MTEXT" && u.reason.contains("group 75"))
         );
         assert!(
             report

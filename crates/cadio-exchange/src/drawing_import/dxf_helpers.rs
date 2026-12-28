@@ -331,11 +331,12 @@ pub(super) fn parse_dxf_mtext_layout(
         return Err(reason);
     }
     let rot_deg = parse_dxf_mtext_rotation_deg(fields)?;
-    let attach = fields
-        .iter()
-        .find(|(c, _, _)| *c == 71)
-        .and_then(|(_, v, _)| v.trim().parse::<i32>().ok())
-        .unwrap_or(1);
+    let attach = match fields.iter().find(|(c, _, _)| *c == 71) {
+        None => 1,
+        Some((_, raw_a, _)) => raw_a.trim().parse::<i32>().map_err(|_| {
+            format!("DXF MTEXT attachment point group 71 has non-integer value `{raw_a}`")
+        })?,
+    };
     if !(1..=9).contains(&attach) {
         return Err(format!(
             "DXF MTEXT attachment point group 71 `{attach}` is outside valid 1..=9 range"
@@ -348,6 +349,31 @@ pub(super) fn parse_dxf_mtext_layout(
         if dir != 1 && dir != 5 {
             return Err(format!(
                 "DXF MTEXT drawing direction group 72 `{dir}` is unsupported on 2D sheet import; skipped"
+            ));
+        }
+    }
+    if let Some((_, raw_w, _)) = fields.iter().find(|(c, _, _)| *c == 41) {
+        let w = raw_w
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| {
+                format!("DXF MTEXT reference rectangle width group 41 has invalid value `{raw_w}`")
+            })?;
+        if w.abs() > 1e-6 {
+            return Err(format!(
+                "DXF MTEXT width-constrained wrapping (group 41={w}) depends on font glyph advance metrics; skipped without emitting overflowing single-line text"
+            ));
+        }
+    }
+    if let Some((_, raw_col, _)) = fields.iter().find(|(c, _, _)| *c == 75) {
+        let col = raw_col.trim().parse::<i32>().map_err(|_| {
+            format!("DXF MTEXT column type group 75 has non-integer value `{raw_col}`")
+        })?;
+        if col != 0 {
+            return Err(format!(
+                "DXF MTEXT multi-column layout (group 75={col}) is unsupported on 2D sheet import; skipped"
             ));
         }
     }
