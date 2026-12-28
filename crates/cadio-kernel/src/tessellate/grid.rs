@@ -153,14 +153,13 @@ impl ChordalPatchSampler {
                 } else {
                     MAX_SPAN_STEPS
                 };
-                positions = if steps <= limit {
-                    spans
-                        .iter()
-                        .flat_map(|&(a, b)| [a, (a + b) * 0.5])
-                        .collect()
+                // A knot cluster can leave a long curved span. Its midpoint
+                // supplements the chordal samples, which still bound its error.
+                if steps <= limit {
+                    positions.extend(spans.iter().flat_map(|&(a, b)| [a, (a + b) * 0.5]));
                 } else {
-                    uniform_positions([t0, t1], limit)
-                };
+                    positions.extend(uniform_positions([t0, t1], limit));
+                }
             }
         }
 
