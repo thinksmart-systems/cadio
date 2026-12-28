@@ -320,13 +320,34 @@ pub fn validate_proposal_on_host(
             "expected two opposing rib patch proposals".to_string(),
         ));
     }
-    for patch in &resp.patches {
+
+    let half_gap = req.rib_gap_mm * 0.5;
+    let tol = req.linear_tol_mm;
+    let expected_sides = [
+        ("left", -1.0_f64, req.left_wall_id),
+        ("right", 1.0_f64, req.right_wall_id),
+    ];
+
+    let mut measured_floor_y = [0.0_f64; 2];
+
+    for (idx, (patch, &(expected_side, sign, expected_wall_id))) in
+        resp.patches.iter().zip(expected_sides.iter()).enumerate()
+    {
         if !valid_entity_refs.contains(&patch.floor_face_id) {
             return Err(HostRejection::StaleEntityReference(patch.floor_face_id));
         }
         if !valid_entity_refs.contains(&patch.wall_face_id) {
             return Err(HostRejection::StaleEntityReference(patch.wall_face_id));
         }
+        if patch.side != expected_side
+            || patch.floor_face_id != req.floor_face_id
+            || patch.wall_face_id != expected_wall_id
+        {
+            return Err(HostRejection::InvalidJoin(
+                "patch face bindings do not match requested bay side".to_string(),
+            ));
+        }
+
         for row in &patch.control_net {
             for pt in row {
                 if !pt.iter().all(|v| v.is_finite()) {
@@ -344,22 +365,168 @@ pub fn validate_proposal_on_host(
                 return Err(HostRejection::NonFiniteValue);
             }
         }
-        // Check contact rails stay inside [bay_x0_mm, bay_x1_mm] and on floor_z_mm.
-        if (patch.rail_floor[0][0] - req.bay_x0_mm).abs() > req.linear_tol_mm
-            || (patch.rail_floor[1][0] - req.bay_x1_mm).abs() > req.linear_tol_mm
-            || (patch.rail_floor[0][2] - req.floor_z_mm).abs() > req.linear_tol_mm
+        for pt in patch.rail_floor.iter().chain(patch.rail_wall.iter()) {
+            if !pt.iter().all(|v| v.is_finite()) {
+                return Err(HostRejection::NonFiniteValue);
+            }
+        }
+
+        // Independently check BOTH contact rails lie on the requested bay span, floor plane,
+        // and rib wall plane, without trusting scalar response claims.
+        let y_wall_expected = sign * half_gap;
+        let y_floor_0 = patch.rail_floor[0][1];
+        let y_floor_1 = patch.rail_floor[1][1];
+        let z_wall_0 = patch.rail_wall[0][2];
+        let z_wall_1 = patch.rail_wall[1][2];
+
+        if (patch.rail_floor[0][0] - req.bay_x0_mm).abs() > tol
+            || (patch.rail_floor[1][0] - req.bay_x1_mm).abs() > tol
+            || (patch.rail_floor[0][2] - req.floor_z_mm).abs() > tol
+            || (patch.rail_floor[1][2] - req.floor_z_mm).abs() > tol
+            || (y_floor_0 - y_floor_1).abs() > tol
         {
             return Err(HostRejection::InvalidJoin(
-                "contact rail drifts outside bay bounds or floor plane".to_string(),
+                "floor contact rail drifts outside bay bounds or floor plane".to_string(),
             ));
         }
+        if (patch.rail_wall[0][0] - req.bay_x0_mm).abs() > tol
+            || (patch.rail_wall[1][0] - req.bay_x1_mm).abs() > tol
+            || (patch.rail_wall[0][1] - y_wall_expected).abs() > tol
+            || (patch.rail_wall[1][1] - y_wall_expected).abs() > tol
+            || (z_wall_0 - z_wall_1).abs() > tol
+        {
+            return Err(HostRejection::InvalidJoin(
+                "wall contact rail drifts outside bay bounds or rib wall plane".to_string(),
+            ));
+        }
+        if y_floor_0.abs() > half_gap + tol
+            || z_wall_0 <= req.floor_z_mm + tol
+            || z_wall_0 > req.floor_z_mm + req.rib_height_mm + tol
+        {
+            return Err(HostRejection::OutsidePermittedRegion(
+                "contact rail lies outside rib-bay envelope".to_string(),
+            ));
+        }
+
+        // Independently measure radius directly from rail offsets and verify consistency with
+        // both the request contract and the declared `applied_radius_mm`.
+        let r_floor = sign * (y_wall_expected - y_floor_0);
+        let r_wall = z_wall_0 - req.floor_z_mm;
+        if r_floor <= 0.0
+            || r_wall <= 0.0
+            || (r_floor - r_wall).abs() > tol
+            || (r_floor - resp.applied_radius_mm).abs() > tol
+        {
+            return Err(HostRejection::OutsidePermittedRegion(
+                "rail geometry disagrees with declared or permitted blend radius".to_string(),
+            ));
+        }
+        measured_floor_y[idx] = y_floor_0;
+
+        // Independently validate the 2x3 rational quadratic control net and weights against
+        // bay bounds, declared contact rails, and exact quarter-circle geometry of radius `r_floor`.
+        let x_ends = [req.bay_x0_mm, req.bay_x1_mm];
+        let cy = y_floor_0;
+        let cz = z_wall_0;
+        for (u, &x_end) in x_ends.iter().enumerate() {
+            let expected_c0 = [x_end, y_floor_0, req.floor_z_mm];
+            let expected_c1 = [x_end, y_wall_expected, req.floor_z_mm];
+            let expected_c2 = [x_end, y_wall_expected, z_wall_0];
+            for (actual, expected) in [
+                (patch.control_net[u][0], expected_c0),
+                (patch.control_net[u][1], expected_c1),
+                (patch.control_net[u][2], expected_c2),
+            ] {
+                let err = ((actual[0] - expected[0]).powi(2)
+                    + (actual[1] - expected[1]).powi(2)
+                    + (actual[2] - expected[2]).powi(2))
+                .sqrt();
+                if err > tol {
+                    return Err(HostRejection::OutsidePermittedRegion(
+                        "proposed control net disagrees with contact rails or bay bounds"
+                            .to_string(),
+                    ));
+                }
+            }
+            // Evaluate the rational quadratic Bézier cross-section from the guest's control net
+            // and weights and verify every point lies on the circle of radius `r_floor`.
+            let [w0, w1, w2] = patch.weights[u];
+            for k in 0..=4 {
+                let t = k as f64 / 4.0;
+                let om = 1.0 - t;
+                let b0 = om * om * w0;
+                let b1 = 2.0 * om * t * w1;
+                let b2 = t * t * w2;
+                let denom = b0 + b1 + b2;
+                let py = (b0 * patch.control_net[u][0][1]
+                    + b1 * patch.control_net[u][1][1]
+                    + b2 * patch.control_net[u][2][1])
+                    / denom;
+                let pz = (b0 * patch.control_net[u][0][2]
+                    + b1 * patch.control_net[u][1][2]
+                    + b2 * patch.control_net[u][2][2])
+                    / denom;
+                let dist = (py - cy).hypot(pz - cz);
+                if (dist - r_floor).abs() > tol {
+                    return Err(HostRejection::OutsidePermittedRegion(
+                        "evaluated patch surface deviates from declared circular radius"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+
+        // Verify midpoint cross-section samples agree with the host-evaluated midpoint surface.
+        let xm = 0.5 * (req.bay_x0_mm + req.bay_x1_mm);
+        let c_mid = [
+            [xm, y_floor_0, req.floor_z_mm],
+            [xm, y_wall_expected, req.floor_z_mm],
+            [xm, y_wall_expected, z_wall_0],
+        ];
+        let [w0, w1, w2] = [
+            0.5 * (patch.weights[0][0] + patch.weights[1][0]),
+            0.5 * (patch.weights[0][1] + patch.weights[1][1]),
+            0.5 * (patch.weights[0][2] + patch.weights[1][2]),
+        ];
+        for (k, &sample) in patch.midpoint_section.iter().enumerate() {
+            let t = k as f64 / 4.0;
+            let om = 1.0 - t;
+            let b0 = om * om * w0;
+            let b1 = 2.0 * om * t * w1;
+            let b2 = t * t * w2;
+            let denom = b0 + b1 + b2;
+            let expected = [
+                (b0 * c_mid[0][0] + b1 * c_mid[1][0] + b2 * c_mid[2][0]) / denom,
+                (b0 * c_mid[0][1] + b1 * c_mid[1][1] + b2 * c_mid[2][1]) / denom,
+                (b0 * c_mid[0][2] + b1 * c_mid[1][2] + b2 * c_mid[2][2]) / denom,
+            ];
+            let err = ((sample[0] - expected[0]).powi(2)
+                + (sample[1] - expected[1]).powi(2)
+                + (sample[2] - expected[2]).powi(2))
+            .sqrt();
+            if err > tol {
+                return Err(HostRejection::InvalidJoin(
+                    "midpoint section samples disagree with evaluated patch surface".to_string(),
+                ));
+            }
+        }
     }
-    // Verify ordered floor contacts between left and right patches.
-    let left_y = resp.patches[0].rail_floor[0][1];
-    let right_y = resp.patches[1].rail_floor[0][1];
-    if right_y - left_y < -req.linear_tol_mm {
+
+    // Verify ordered floor contacts and consistency with declared `signed_land_mm` & face consumption.
+    let measured_land = measured_floor_y[1] - measured_floor_y[0];
+    if measured_land < -tol {
         return Err(HostRejection::InvalidJoin(
             "patch rail order reversed across opposing walls".to_string(),
+        ));
+    }
+    if (measured_land - resp.signed_land_mm).abs() > 2.0 * tol {
+        return Err(HostRejection::InvalidJoin(
+            "declared signed_land_mm disagrees with contact rail geometry".to_string(),
+        ));
+    }
+    if !req.strict_contract && !req.permit_face_consumption && measured_land <= tol * 16.0 {
+        return Err(HostRejection::OutsidePermittedRegion(
+            "floor flat consumed despite design brief forbidding face consumption".to_string(),
         ));
     }
     Ok(())
@@ -937,5 +1104,51 @@ mod tests {
         assert!(
             validate_proposal_on_host(design_overlap, &design_resp, &valid_refs, wire_len).is_ok()
         );
+    }
+
+    #[test]
+    fn host_gate_rejects_lying_patch_geometry_despite_valid_scalar_claims() {
+        let reqs = benchmark_requests();
+        let req = &reqs[0]; // rib_gap=6.0, bay_x=[-5, 5], r=2.99
+        let valid_resp = solve_proposal(req);
+        let valid_refs: BTreeSet<u64> = [101, 102, 103].into_iter().collect();
+        let bytes = encode_response_json(&valid_resp).len();
+        assert!(validate_proposal_on_host(req, &valid_resp, &valid_refs, bytes).is_ok());
+
+        // 1. Control net describes a smaller radius (1.5 mm) while applied_radius_mm still claims 2.99 mm.
+        let mut wrong_net = valid_resp.clone();
+        wrong_net.patches[0].control_net[0][0][1] = -1.5;
+        wrong_net.patches[0].control_net[1][0][1] = -1.5;
+        assert!(matches!(
+            validate_proposal_on_host(req, &wrong_net, &valid_refs, bytes),
+            Err(HostRejection::OutsidePermittedRegion(_))
+        ));
+
+        // 2. Shoulder weight mutated so rational surface bulges off the circle despite exact control net.
+        let mut wrong_weight = valid_resp.clone();
+        wrong_weight.patches[0].weights[0][1] = 2.0;
+        assert!(matches!(
+            validate_proposal_on_host(req, &wrong_weight, &valid_refs, bytes),
+            Err(HostRejection::OutsidePermittedRegion(_))
+        ));
+
+        // 3. Control net drifts outside bay X bounds while rails stay inside.
+        let mut out_of_bay = valid_resp.clone();
+        out_of_bay.patches[0].control_net[1][2][0] = req.bay_x1_mm + 2.0;
+        assert!(matches!(
+            validate_proposal_on_host(req, &out_of_bay, &valid_refs, bytes),
+            Err(HostRejection::OutsidePermittedRegion(_))
+        ));
+
+        // 4. Rails describe a different radius (2.0 mm) while applied_radius_mm claims 2.99 mm.
+        let mut lying_rails = valid_resp.clone();
+        lying_rails.patches[0].rail_floor[0][1] = -1.0;
+        lying_rails.patches[0].rail_floor[1][1] = -1.0;
+        lying_rails.patches[0].rail_wall[0][2] = 2.0;
+        lying_rails.patches[0].rail_wall[1][2] = 2.0;
+        assert!(matches!(
+            validate_proposal_on_host(req, &lying_rails, &valid_refs, bytes),
+            Err(HostRejection::OutsidePermittedRegion(_))
+        ));
     }
 }

@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::{
-    Body, BodyKind, CurveDef, EntityId, Face, PCurve, Point2, Point3, Sense, SolidBoundary,
+    Body, BodyKind, Coedge, CurveDef, EntityId, Face, PCurve, Point2, Point3, Sense, SolidBoundary,
     SurfaceDef, Tolerance, TopologyChange, TopologyJournal, Vector2, Vector3,
 };
 
@@ -150,19 +150,20 @@ pub fn measure_blend_radii(
 
 /// Determine whether a shared edge between a blend face and an adjacent face is a contact seam
 /// (tangent rail / blend-to-blend seam) rather than a transverse cross-section end cap.
+///
+/// Classification relies strictly on topology and blend-ribbon parameterization — never on
+/// normal continuity — so a defective contact rail with a large G1 discontinuity is always
+/// retained and measured.
 fn is_contact_seam_edge(
     body: &Body,
     blend_face: &Face,
-    adj_face: &Face,
-    edge_id: EntityId,
+    coedge: &Coedge,
+    adj_is_new_blend: bool,
 ) -> bool {
     let Some(blend_surf) = body.surface(blend_face.surface) else {
         return false;
     };
-    let Some(adj_surf) = body.surface(adj_face.surface) else {
-        return false;
-    };
-    let Some(edge) = body.edge(edge_id) else {
+    let Some(edge) = body.edge(coedge.edge) else {
         return false;
     };
     let Some(curve) = body.curve(edge.curve) else {
@@ -196,37 +197,64 @@ fn is_contact_seam_edge(
                 _ => false,
             }
         }
-        SurfaceDef::Nurbs(_) => {
-            // On a NURBS ribbon, check midpoint normal angle against the adjacent face:
-            // end-cap planar walls meet the ribbon roughly perpendicularly (~90 deg), whereas
-            // contact rails are nearly tangent (<< 45 deg).
-            let mid = curve.point_at(0.5);
-            let tol = body.tolerance.linear().max(1e-5);
-            let na = blend_surf
-                .closest_point(mid, blend_face.domain, tol)
-                .and_then(|uv| {
-                    let n = blend_surf.eval(uv.u, uv.v).normal;
-                    let n = match blend_face.sense {
-                        Sense::Forward => n,
-                        Sense::Reversed => n * -1.0,
-                    };
-                    n.normalized()
-                });
-            let nb = adj_surf
-                .closest_point(mid, adj_face.domain, tol)
-                .and_then(|uv| {
-                    let n = adj_surf.eval(uv.u, uv.v).normal;
-                    let n = match adj_face.sense {
-                        Sense::Forward => n,
-                        Sense::Reversed => n * -1.0,
-                    };
-                    n.normalized()
-                });
-            if let (Some(a), Some(b)) = (na, nb) {
-                a.dot(b).clamp(-1.0, 1.0).acos().to_degrees() < 45.0
-            } else {
-                false
+        SurfaceDef::Nurbs(ns) => {
+            // 1. Any edge shared with another newly created blend face is always a blend-to-blend seam.
+            if adj_is_new_blend {
+                return true;
             }
+            // 2. On Cadio NURBS blend ribbons, `u` runs along the spine/contact rails (`v = v_min`
+            //    or `v = v_max`) and `v` runs across the cross-section arc (`u = u_min` or `u = u_max`
+            //    are transverse end caps). Exclude only constant-`u` end-cap boundaries meeting
+            //    non-blend faces; retain all contact rails regardless of normal discontinuity.
+            let (u0, u1, v0, v1) = if let Some(dom) = blend_face.domain {
+                (dom.u0, dom.u1, dom.v0, dom.v1)
+            } else if ns.knots_u.len() > ns.degree_u && ns.knots_v.len() > ns.degree_v {
+                (
+                    ns.knots_u[ns.degree_u],
+                    ns.knots_u[ns.knots_u.len() - ns.degree_u - 1],
+                    ns.knots_v[ns.degree_v],
+                    ns.knots_v[ns.knots_v.len() - ns.degree_v - 1],
+                )
+            } else {
+                (0.0, 1.0, 0.0, 1.0)
+            };
+            let u_len = (u1 - u0).abs();
+            let v_len = (v1 - v0).abs();
+            if u_len <= 1e-12 || v_len <= 1e-12 {
+                return true;
+            }
+            let tol = body.tolerance.linear().max(1e-5);
+            let mut u_min = f64::INFINITY;
+            let mut u_max = f64::NEG_INFINITY;
+            let mut v_min = f64::INFINITY;
+            let mut v_max = f64::NEG_INFINITY;
+            let mut count = 0usize;
+            for t in [0.1, 0.3, 0.5, 0.7, 0.9] {
+                let uv_opt = coedge.pcurve_at(t).map(|p| (p.x, p.y)).or_else(|| {
+                    blend_surf
+                        .closest_point(curve.point_at(t), blend_face.domain, tol)
+                        .map(|uv| (uv.u, uv.v))
+                });
+                if let Some((u, v)) = uv_opt {
+                    let un = (u - u0) / u_len;
+                    let vn = (v - v0) / v_len;
+                    u_min = u_min.min(un);
+                    u_max = u_max.max(un);
+                    v_min = v_min.min(vn);
+                    v_max = v_max.max(vn);
+                    count += 1;
+                }
+            }
+            if count < 3 {
+                // Fail closed: never exclude an edge whose ribbon parameterization is unresolved.
+                return true;
+            }
+            let u_span = u_max - u_min;
+            let v_span = v_max - v_min;
+            let u_mid = 0.5 * (u_min + u_max);
+            let is_transverse_end_cap =
+                u_span <= 0.05 && v_span > 0.05 && (u_mid <= 0.05 || u_mid >= 0.95);
+            !is_transverse_end_cap
         }
         _ => false,
     }
@@ -284,7 +312,7 @@ pub fn measure_blend_continuity(
                 let Some(&adj_face) = faces_by_id.get(&adj_id) else {
                     continue;
                 };
-                if !is_contact_seam_edge(blended, blend_face, adj_face, coedge.edge) {
+                if !is_contact_seam_edge(blended, blend_face, coedge, new_ids.contains(&adj_id)) {
                     continue;
                 }
                 visited_pairs.insert(pair);

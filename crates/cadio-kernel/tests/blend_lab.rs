@@ -12,7 +12,7 @@ use cadio_kernel::blend_lab::housing::{
     build_unseen_manifold_block, build_unseen_stepped_pocket, check_protected_interfaces,
     resolve_selector,
 };
-use cadio_kernel::blend_lab::measure::canonical_body_digest;
+use cadio_kernel::blend_lab::measure::{canonical_body_digest, measure_blend_continuity};
 use cadio_kernel::blend_lab::solvers::{
     SolveInput, cluster_overlapping_trim_regions, execute_recipe_in_process,
     run_strategy_with_executor,
@@ -27,8 +27,9 @@ use cadio_kernel::mass;
 use cadio_kernel::tessellate::{is_closed, tessellate};
 use cadio_kernel::validate::validate;
 use cadio_model::{
-    CurveDef, Domain, NurbsCurve, NurbsCurve2, NurbsSurface, PCurve, Point2, Point3, SurfaceDef,
-    Tolerance,
+    Body, BodyKind, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop, NurbsCurve,
+    NurbsCurve2, NurbsSurface, PCurve, Point2, Point3, Sense, Shell, SurfaceDef, SurfaceRef,
+    Tolerance, TopologyJournal, Vector3, Vertex,
 };
 
 #[test]
@@ -524,4 +525,250 @@ fn isolated_attempt_executor_recovers_after_timeout_and_crash_and_enforces_wall_
     assert!(!run_wall.built);
     assert!(run_wall.budget_exhausted);
     assert_eq!(run_wall.failure_kind.as_deref(), Some("timeout"));
+}
+
+#[test]
+fn nurbs_continuity_measures_defective_contact_rail_with_large_g1_kink() {
+    // Regression test: a NURBS blend ribbon whose v=0 rail is G1-tangent (0 deg) but whose
+    // v=1 rail has a 60 deg normal kink MUST NOT exclude the defective v=1 rail as an end cap,
+    // while still excluding the transverse constant-u end caps at u=0 and u=1.
+    let tol = Tolerance::default();
+    let r = 1.0_f64;
+    let w_mid = std::f64::consts::FRAC_1_SQRT_2;
+    let ribbon_surf = SurfaceDef::nurbs(
+        NurbsSurface::new(
+            1,
+            2,
+            vec![
+                vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(0.0, r, 0.0),
+                    Point3::new(0.0, r, r),
+                ],
+                vec![
+                    Point3::new(10.0, 0.0, 0.0),
+                    Point3::new(10.0, r, 0.0),
+                    Point3::new(10.0, r, r),
+                ],
+            ],
+            vec![vec![1.0, w_mid, 1.0], vec![1.0, w_mid, 1.0]],
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+        .expect("valid quarter-cylinder NURBS ribbon"),
+    );
+
+    // At v=0 (y=0, z=0), ribbon normal is +Z (matches floor_surf normal (0, 0, 1) -> 0 deg G1).
+    // At v=1 (y=1, z=1), ribbon normal is -Y (0, -1, 0). Give wall_surf a tilted normal
+    // rotated 60 deg away from -Y -> 60 deg G1 kink (exceeds old 45 deg filter!).
+    let angle = 60.0_f64.to_radians();
+    let kinked_normal = Vector3::new(0.0, -angle.cos(), angle.sin());
+
+    let surfaces = vec![
+        ribbon_surf, // 0: blend ribbon
+        SurfaceDef::plane(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0)), // 1: floor (0 deg)
+        SurfaceDef::plane(Point3::new(0.0, r, r), kinked_normal), // 2: wall (60 deg kink!)
+        SurfaceDef::plane(Point3::new(0.0, 0.0, 0.0), Vector3::new(-1.0, 0.0, 0.0)), // 3: u=0 end cap
+        SurfaceDef::plane(Point3::new(10.0, 0.0, 0.0), Vector3::new(1.0, 0.0, 0.0)), // 4: u=1 end cap
+    ];
+
+    let v00 = EntityId::new(1);
+    let v10 = EntityId::new(2);
+    let v11 = EntityId::new(3);
+    let v01 = EntityId::new(4);
+    let vertices = vec![
+        Vertex {
+            id: v00,
+            point: Point3::new(0.0, 0.0, 0.0),
+            tolerance: tol,
+        },
+        Vertex {
+            id: v10,
+            point: Point3::new(10.0, 0.0, 0.0),
+            tolerance: tol,
+        },
+        Vertex {
+            id: v11,
+            point: Point3::new(10.0, r, r),
+            tolerance: tol,
+        },
+        Vertex {
+            id: v01,
+            point: Point3::new(0.0, r, r),
+            tolerance: tol,
+        },
+    ];
+
+    let e_rail0 = EntityId::new(10); // v = 0 contact rail
+    let e_cap1 = EntityId::new(11); // u = 1 transverse end cap
+    let e_rail1 = EntityId::new(12); // v = 1 contact rail (60 deg kink!)
+    let e_cap0 = EntityId::new(13); // u = 0 transverse end cap
+
+    let arc_curve = |x: f64| {
+        CurveDef::Nurbs(
+            NurbsCurve::new(
+                2,
+                vec![
+                    Point3::new(x, 0.0, 0.0),
+                    Point3::new(x, r, 0.0),
+                    Point3::new(x, r, r),
+                ],
+                vec![1.0, w_mid, 1.0],
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            )
+            .expect("valid arc curve"),
+        )
+    };
+    let curves = vec![
+        CurveDef::line(Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0)),
+        arc_curve(10.0),
+        CurveDef::line(Point3::new(10.0, r, r), Point3::new(0.0, r, r)),
+        arc_curve(0.0),
+    ];
+    let edges = vec![
+        Edge {
+            id: e_rail0,
+            curve: CurveRef(0),
+            vertices: [v00, v10],
+            tolerance: tol,
+        },
+        Edge {
+            id: e_cap1,
+            curve: CurveRef(1),
+            vertices: [v10, v11],
+            tolerance: tol,
+        },
+        Edge {
+            id: e_rail1,
+            curve: CurveRef(2),
+            vertices: [v11, v01],
+            tolerance: tol,
+        },
+        Edge {
+            id: e_cap0,
+            curve: CurveRef(3),
+            vertices: [v01, v00],
+            tolerance: tol,
+        },
+    ];
+
+    let blend_face_id = EntityId::new(100);
+    let faces = vec![
+        Face {
+            id: blend_face_id,
+            surface: SurfaceRef(0),
+            sense: Sense::Forward,
+            loops: vec![Loop::outer(vec![
+                Coedge {
+                    edge: e_rail0,
+                    sense: Sense::Forward,
+                    pcurve: Some(PCurve::Line2 {
+                        from: Point2::new(0.0, 0.0),
+                        to: Point2::new(1.0, 0.0),
+                    }),
+                },
+                Coedge {
+                    edge: e_cap1,
+                    sense: Sense::Forward,
+                    pcurve: Some(PCurve::Line2 {
+                        from: Point2::new(1.0, 0.0),
+                        to: Point2::new(1.0, 1.0),
+                    }),
+                },
+                Coedge {
+                    edge: e_rail1,
+                    sense: Sense::Forward,
+                    pcurve: Some(PCurve::Line2 {
+                        from: Point2::new(1.0, 1.0),
+                        to: Point2::new(0.0, 1.0),
+                    }),
+                },
+                Coedge {
+                    edge: e_cap0,
+                    sense: Sense::Forward,
+                    pcurve: Some(PCurve::Line2 {
+                        from: Point2::new(0.0, 1.0),
+                        to: Point2::new(0.0, 0.0),
+                    }),
+                },
+            ])],
+            domain: Some(Domain::new(0.0, 1.0, 0.0, 1.0)),
+            tolerance: tol,
+        },
+        Face {
+            id: EntityId::new(101),
+            surface: SurfaceRef(1),
+            sense: Sense::Forward,
+            loops: vec![Loop::outer(vec![Coedge {
+                edge: e_rail0,
+                sense: Sense::Reversed,
+                pcurve: None,
+            }])],
+            domain: None,
+            tolerance: tol,
+        },
+        Face {
+            id: EntityId::new(102),
+            surface: SurfaceRef(2),
+            sense: Sense::Forward,
+            loops: vec![Loop::outer(vec![Coedge {
+                edge: e_rail1,
+                sense: Sense::Reversed,
+                pcurve: None,
+            }])],
+            domain: None,
+            tolerance: tol,
+        },
+        Face {
+            id: EntityId::new(103),
+            surface: SurfaceRef(3),
+            sense: Sense::Forward,
+            loops: vec![Loop::outer(vec![Coedge {
+                edge: e_cap0,
+                sense: Sense::Reversed,
+                pcurve: None,
+            }])],
+            domain: None,
+            tolerance: tol,
+        },
+        Face {
+            id: EntityId::new(104),
+            surface: SurfaceRef(4),
+            sense: Sense::Forward,
+            loops: vec![Loop::outer(vec![Coedge {
+                edge: e_cap1,
+                sense: Sense::Reversed,
+                pcurve: None,
+            }])],
+            domain: None,
+            tolerance: tol,
+        },
+    ];
+
+    let body = Body {
+        id: EntityId::new(999),
+        kind: BodyKind::Sheet,
+        sweep: None,
+        shells: vec![Shell::new(faces)],
+        edges,
+        vertices,
+        surfaces,
+        curves,
+        tolerance: tol,
+    };
+    let mut stock = body.clone();
+    stock.shells[0].faces.retain(|f| f.id != blend_face_id);
+    let mut journal = TopologyJournal::default();
+    journal.created(blend_face_id);
+
+    let cont = measure_blend_continuity(&stock, &body, &journal, 7)
+        .expect("continuity evidence must be produced");
+    assert_eq!(
+        cont.seam_count, 2,
+        "must measure both contact rails and exclude both transverse end caps: {cont:?}"
+    );
+    assert!(
+        (cont.g1_max_angle_deg - 60.0).abs() < 1e-3,
+        "must detect the 60 deg G1 discontinuity on the defective v=1 contact rail: {cont:?}"
+    );
 }

@@ -89,7 +89,7 @@ fn main() {
     }
     let per_case_total_us = t2.elapsed().as_secs_f64() * 1e6 / iterations as f64;
 
-    // 4. Verify host-side validator accepts all valid benchmark outputs and rejects 6 adversarial cases.
+    // 4. Verify host-side validator accepts all valid benchmark outputs and rejects 8 adversarial cases.
     let valid_refs: BTreeSet<u64> = [101, 102, 103].into_iter().collect();
     let all_valid_accepted = reqs.iter().zip(&direct_out).all(|(req, resp)| {
         let bytes = encode_response_json(resp).len();
@@ -99,7 +99,7 @@ fn main() {
     let sample_req = &reqs[0];
     let sample_resp = &direct_out[0];
     let mut adversarial_rejected = 0usize;
-    let adversarial_total = 6usize;
+    let adversarial_total = 8usize;
 
     // 4a. Version mismatch
     let mut bad = sample_resp.clone();
@@ -152,6 +152,24 @@ fn main() {
     // 4f. Edit outside permitted region (radius shrunk under strict contract)
     let mut bad = sample_resp.clone();
     bad.applied_radius_mm = 1.0;
+    if matches!(
+        validate_proposal_on_host(sample_req, &bad, &valid_refs, 512),
+        Err(HostRejection::OutsidePermittedRegion(_))
+    ) {
+        adversarial_rejected += 1;
+    }
+    // 4g. Lying control net (scalar applied_radius_mm valid, but NURBS weights bulge off circle)
+    let mut bad = sample_resp.clone();
+    bad.patches[0].weights[0][1] = 2.0;
+    if matches!(
+        validate_proposal_on_host(sample_req, &bad, &valid_refs, 512),
+        Err(HostRejection::OutsidePermittedRegion(_))
+    ) {
+        adversarial_rejected += 1;
+    }
+    // 4h. Out-of-bay control net (scalar applied_radius_mm valid, control point outside bay X span)
+    let mut bad = sample_resp.clone();
+    bad.patches[0].control_net[1][2][0] = sample_req.bay_x1_mm + 2.0;
     if matches!(
         validate_proposal_on_host(sample_req, &bad, &valid_refs, 512),
         Err(HostRejection::OutsidePermittedRegion(_))
