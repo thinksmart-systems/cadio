@@ -1,7 +1,7 @@
 //! Map a model check's result to the bodies shown by both native presenters,
 //! and record structured 120 FPS viewport frame-budget telemetry.
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 /// Target frame budget for 120 FPS rendering (8.333... ms).
@@ -220,6 +220,52 @@ fn check_names_entity(query: &str, id: &str) -> bool {
     })
 }
 
+/// Coalesced set of projected polygons sharing a model face and quantized shade,
+/// sorted back-to-front by representative depth so one planar face is painted in a
+/// single compound path without interleaved depth-sort splits.
+pub(super) struct SoftwareFaceBatch {
+    pub(super) face_index: usize,
+    pub(super) shade_key: i32,
+    pub(super) shade: f32,
+    pub(super) depth: f32,
+    pub(super) faces: Vec<cadio_viewer::FaceOutline>,
+}
+
+pub(super) fn batch_software_faces(
+    faces: Vec<cadio_viewer::FaceOutline>,
+) -> Vec<SoftwareFaceBatch> {
+    let mut grouped: BTreeMap<(usize, i32), Vec<cadio_viewer::FaceOutline>> = BTreeMap::new();
+    for face in faces {
+        let shade_key = (face.shade * 255.0).round() as i32;
+        grouped
+            .entry((face.face_index, shade_key))
+            .or_default()
+            .push(face);
+    }
+    let mut batches: Vec<SoftwareFaceBatch> = grouped
+        .into_iter()
+        .map(|((face_index, shade_key), group)| {
+            let shade = group.first().map_or(1.0, |f| f.shade);
+            let count = group.len() as f32;
+            let depth = group.iter().map(|f| f.depth).sum::<f32>() / count;
+            SoftwareFaceBatch {
+                face_index,
+                shade_key,
+                shade,
+                depth,
+                faces: group,
+            }
+        })
+        .collect();
+    batches.sort_by(|a, b| {
+        b.depth
+            .total_cmp(&a.depth)
+            .then_with(|| a.face_index.cmp(&b.face_index))
+            .then_with(|| a.shade_key.cmp(&b.shade_key))
+    });
+    batches
+}
+
 pub(super) fn software_model(
     mut paint: Painter,
     wb: &Workbench,
@@ -246,7 +292,7 @@ pub(super) fn software_model(
         return paint;
     };
     let t = crate::theme::tokens(dark);
-    for mut item in frame.items {
+    for item in frame.items {
         let id = item.entity.to_string();
         let diff = source_tint(wb, &id, &t)
             .or_else(|| patch.and_then(|p| patch_tint(p, &id, &t)))
@@ -275,24 +321,21 @@ pub(super) fn software_model(
             }
         };
         if style.paints_faces() {
-            item.faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-            // A planar model face can contain hundreds of adjacent polygons. A
-            // separate antialiased fill on each leaves dark internal seams. Fill
-            // consecutive pieces of the same face and shade as one compound path;
-            // boundaries of holes remain boundaries and painter order is preserved.
-            for group in item.faces.chunk_by(|a, b| {
-                a.face_index == b.face_index && (a.shade * 255.).round() == (b.shade * 255.).round()
-            }) {
-                let first = &group[0];
-                let base = tint(PickKind::Face, first.face_index).unwrap_or(color!(t, body_face));
+            // Group every polygon belonging to the same model face and quantized
+            // shade BEFORE painter depth sorting. Sorting raw triangles first
+            // interleaves neighboring faces (e.g. a cylindrical bore wall) between
+            // triangles of a single planar face, splitting one face into separate
+            // antialiased fills that bleed the light viewport through internal edges.
+            for batch in batch_software_faces(item.faces) {
+                let base = tint(PickKind::Face, batch.face_index).unwrap_or(color!(t, body_face));
                 let color = nsh_core::Rgba {
-                    r: base.r * first.shade,
-                    g: base.g * first.shade,
-                    b: base.b * first.shade,
+                    r: base.r * batch.shade,
+                    g: base.g * batch.shade,
+                    b: base.b * batch.shade,
                     a: if style.see_through() { 0.36 } else { base.a },
                 };
                 paint = paint.begin_path().fill_color(color);
-                for face in group {
+                for face in &batch.faces {
                     if let Some((a, rest)) = face.points.split_first() {
                         paint = paint.move_to(a.x, a.y);
                         for p in rest {
@@ -301,7 +344,13 @@ pub(super) fn software_model(
                         paint = paint.close_path();
                     }
                 }
-                paint = paint.fill();
+                if style.see_through() {
+                    paint = paint.fill();
+                } else {
+                    // Seal subpixel AA seams between adjacent curved strips or neighboring
+                    // faces with a hairline same-color stroke before sharp edges paint on top.
+                    paint = paint.stroke_color(color).line_width(0.6).fill().stroke();
+                }
             }
         }
         if style.paints_edges() {
@@ -312,7 +361,7 @@ pub(super) fn software_model(
                     } else {
                         color!(t, ink)
                     });
-                paint = paint.begin_path().stroke_color(ink);
+                paint = paint.begin_path().stroke_color(ink).line_width(1.0);
                 if let Some((a, rest)) = edge.points.split_first() {
                     paint = paint.move_to(a.x, a.y);
                     for p in rest {
@@ -561,5 +610,79 @@ mod tests {
         let summary = latest.expect("second window emits summary");
         assert_eq!(summary.cpu_encode_over_budget_count, 0);
         assert!((summary.cpu_encode_p99_ms - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn software_face_batching_coalesces_interleaved_triangles_by_mean_depth() {
+        let mk = |face_index, shade, depth| cadio_viewer::FaceOutline {
+            face_index,
+            points: vec![
+                cadio_viewer::Point2::new(0.0, 0.0),
+                cadio_viewer::Point2::new(10.0, 0.0),
+                cadio_viewer::Point2::new(0.0, 10.0),
+            ],
+            depth,
+            anchor: cadio_viewer::Vec3::ZERO,
+            normal: cadio_viewer::Vec3::new(0.0, 0.0, 1.0),
+            shade,
+        };
+        // Face 0 spans depths [10, 30] (mean 20); Face 1 sits at 22 between them.
+        // Grouping before depth sorting keeps Face 0 in one compound path painted after Face 1.
+        let batches = batch_software_faces(vec![
+            mk(0, 0.85, 30.0),
+            mk(1, 0.65, 22.0),
+            mk(0, 0.85, 10.0),
+        ]);
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].face_index, 1);
+        assert_eq!(batches[0].faces.len(), 1);
+        assert_eq!(batches[1].face_index, 0);
+        assert_eq!(batches[1].faces.len(), 2);
+        assert!((batches[1].depth - 20.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn software_face_batching_keeps_planar_holed_motor_plate_face_unsplit() {
+        let mut wb = Workbench::new();
+        let plate = include_str!("../../../../../examples/gallery/motor_plate.cadio");
+        wb.call("doc.load_text", json!({ "text": plate })).unwrap();
+        wb.resize_viewport(1440.0, 827.0);
+        wb.call("view.named", json!({ "name": "iso" })).unwrap();
+        wb.call("view.fit", json!({})).unwrap();
+        let scene = displayed_scene(&wb);
+        let frame = cadio_viewer::Frame::build(
+            &scene,
+            wb.session().view().camera(),
+            Viewport::new(1440.0, 827.0),
+        )
+        .expect("motor plate frame builds");
+        assert_eq!(frame.items.len(), 1);
+        let raw_count = frame.items[0].faces.len();
+        assert!(
+            raw_count > 10,
+            "holed motor plate should triangulate into many pieces, got {raw_count}"
+        );
+        let batches = batch_software_faces(frame.items.into_iter().next().unwrap().faces);
+        let mut seen = BTreeSet::new();
+        for batch in &batches {
+            assert!(
+                seen.insert((batch.face_index, batch.shade_key)),
+                "face {} shade {} must not be split across multiple paint batches",
+                batch.face_index,
+                batch.shade_key
+            );
+        }
+        for pair in batches.windows(2) {
+            assert!(
+                pair[0].depth >= pair[1].depth,
+                "batches must remain sorted back-to-front: {} < {}",
+                pair[0].depth,
+                pair[1].depth
+            );
+        }
+        assert!(
+            batches.iter().any(|b| b.faces.len() > 4),
+            "triangulated planar cap should coalesce into one multi-triangle batch"
+        );
     }
 }

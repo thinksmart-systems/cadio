@@ -617,6 +617,45 @@ fn command(state: &Shared, changed: Signal<u64>, id: &str, params: Value) {
     changed.update(|n| *n = n.wrapping_add(1));
 }
 
+/// Cold-start Metal/Vulkan/DX12 shader compilation can take ~3.5–5s on first launch.
+/// Wait long enough that normal GPU initialization completes without flashing or falling
+/// back into the 2D software canvas presenter.
+pub(super) const GPU_READY_FALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(super) fn viewport_status_caption(
+    ready: bool,
+    fallback: bool,
+    base: String,
+    rt_on: bool,
+    rt_spp: Option<(u32, u32)>,
+) -> String {
+    if ready {
+        if rt_on {
+            let rt_label = match rt_spp {
+                Some((0, _)) => "Studio RT · Live SVGF".into(),
+                Some((spp, target)) if spp >= target => format!("Studio RT · {spp} spp"),
+                Some((spp, target)) => format!("Studio RT · {spp}/{target} spp"),
+                None => "Studio RT".into(),
+            };
+            if base.is_empty() {
+                rt_label
+            } else {
+                format!("{base} · {rt_label}")
+            }
+        } else {
+            base
+        }
+    } else if fallback {
+        if base.is_empty() {
+            "Software".into()
+        } else {
+            format!("{base} · Software")
+        }
+    } else {
+        "Starting graphics…".into()
+    }
+}
+
 #[derive(Clone)]
 struct Interaction {
     state: Shared,
@@ -624,6 +663,7 @@ struct Interaction {
     changed: Signal<u64>,
     wake: Signal<u64>,
     ready: Signal<bool>,
+    fallback: Signal<bool>,
     rt_spp: Signal<Option<(u32, u32)>>,
 }
 
@@ -689,7 +729,10 @@ impl Interaction {
                     format_args!("CADIO_VIEWPORT native-gpu {}\n", event.data),
                 );
             }
-            self.ready.set(true);
+            batch(|| {
+                self.ready.set(true);
+                self.fallback.set(false);
+            });
             return;
         }
         if event.name.as_ref() == "rt_progress" {
@@ -745,11 +788,13 @@ pub(super) fn viewport(
     let software = std::env::var("CADIO_SOFTWARE_RENDERING").as_deref() == Ok("1");
     let fallback = signal(software);
     let traced_software = std::cell::Cell::new(false);
-    nsh_core::element::set_timeout(Duration::from_secs(3), move || {
-        if !ready.get_untracked() {
-            fallback.set(true);
-        }
-    });
+    if !software {
+        nsh_core::element::set_timeout(GPU_READY_FALLBACK_TIMEOUT, move || {
+            if !ready.get_untracked() {
+                fallback.set(true);
+            }
+        });
+    }
     let wake = signal(0_u64);
     let rt_spp = signal(None::<(u32, u32)>);
     let wheel_settle_gen = Rc::new(std::cell::Cell::new(0_u64));
@@ -784,6 +829,7 @@ pub(super) fn viewport(
         changed,
         wake,
         ready,
+        fallback,
         rt_spp,
     };
     let theme_state = state.clone();
@@ -1390,34 +1436,21 @@ pub(super) fn viewport(
                 .pointer_events(PointerEvents::None)
                 .child(
                     text(move || {
-                        if ready.get() {
+                        let is_ready = ready.get();
+                        let is_fallback = fallback.get();
+                        if is_ready {
                             changed.get();
-                            let base = caption.get();
                             let rt_on = rt_caption_state.borrow().session().view().render_mode()
                                 == RenderMode::StudioRt;
-                            if rt_on {
-                                let rt_label = match rt_spp.get() {
-                                    Some((0, _)) => "Studio RT · Live SVGF".into(),
-                                    Some((spp, target)) if spp >= target => {
-                                        format!("Studio RT · {spp} spp")
-                                    }
-                                    Some((spp, target)) => {
-                                        format!("Studio RT · {spp}/{target} spp")
-                                    }
-                                    None => "Studio RT".into(),
-                                };
-                                if base.is_empty() {
-                                    rt_label
-                                } else {
-                                    format!("{base} · {rt_label}")
-                                }
-                            } else {
-                                base
-                            }
-                        } else if fallback.get() {
-                            format!("{} · Software", caption.get())
+                            viewport_status_caption(
+                                true,
+                                is_fallback,
+                                caption.get(),
+                                rt_on,
+                                rt_spp.get(),
+                            )
                         } else {
-                            "Starting graphics…".into()
+                            viewport_status_caption(false, is_fallback, caption.get(), false, None)
                         }
                     })
                     .text_size(px(colors().text_micro))

@@ -131,3 +131,34 @@ fn raster_viewport_never_enables_ground_shadow_and_gates_crevice_ao_on_opaque_fa
         assert!(!sec_ao, "section cut disables crevice AO");
     }
 }
+
+#[test]
+fn gpu_fallback_timeout_exceeds_cold_shader_compile_and_ready_supersedes_fallback() {
+    assert!(
+        GPU_READY_FALLBACK_TIMEOUT >= Duration::from_secs(10),
+        "GPU fallback timeout ({GPU_READY_FALLBACK_TIMEOUT:?}) must accommodate cold shader compilation"
+    );
+    // Starting state before GPU ready or fallback timeout.
+    assert_eq!(
+        viewport_status_caption(false, false, String::new(), false, None),
+        "Starting graphics…"
+    );
+    // Software fallback omits stray leading separator when base caption is empty.
+    assert_eq!(
+        viewport_status_caption(false, true, String::new(), false, None),
+        "Software"
+    );
+    assert_eq!(
+        viewport_status_caption(false, true, "1 body".into(), false, None),
+        "1 body · Software"
+    );
+    // GPU ready always supersedes fallback even if fallback had previously fired.
+    assert_eq!(
+        viewport_status_caption(true, true, "1 body".into(), false, None),
+        "1 body"
+    );
+    assert_eq!(
+        viewport_status_caption(true, true, String::new(), true, Some((16, 64))),
+        "Studio RT · 16/64 spp"
+    );
+}
