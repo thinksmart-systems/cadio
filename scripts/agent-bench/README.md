@@ -66,7 +66,7 @@ Offline replay is kept strictly separate from live LLM trials:
    - `scripts/agent-bench/eval_live.py` requires **both** `--i-accept-live-api-spend` and a
      positive `--max-budget-usd` cap, plus `OPENAI_API_KEY`. It never runs in CI.
    - Both `eval_live.py` and `scorer.py` use headless MCP for execution. They accept
-     only `typed` for these runs and emit `agent-bench-scorecard-v2` JSON and Markdown.
+     only `typed` for these runs and emit `agent-bench-scorecard-v3` JSON and Markdown.
 
    ```bash
    CADIO_BIN=~/.cache/cadio-target/debug/cadio \
@@ -166,8 +166,18 @@ Use the complete JSON scorecard and the original manifest. Recounting computes
 totals from individual attempts and their recorded checks without invoking CAD
 or a model. It preserves the original mode and returns exit 1 for a false pass
 or an incomplete offline result. An older format, different manifest, missing
-task row, conflicting trial identity or absent required check on a claimed pass
-is an input error (exit 2).
+task row, conflicting trial identity or missing or contradictory evidence for
+a credited result is an input error (exit 2).
+
+Recording and recounting apply the same manifest limits to the original edit,
+native reopen and STEP import. The scorecard records body bounds and, where
+required, bore and wall measurements, body IDs and pairwise gaps. Negative
+controls retain the request, refusal and stock snapshots. A failed edit can
+still earn a reopen or STEP result if that stage has its own complete evidence.
+Timeouts earn neither. An interrupted run retains completed requests. If a
+forbidden operation already succeeded or the stock changed, that violation
+still counts after a timeout or truncated reply. Missing observations alone
+cannot establish a violation. Recounting uses only the recorded measurements.
 
 GUI and mixed drivers can call `score_trials` with `mode="live_trial"` and
 the digest from `load_manifest`. Record the task ID, channel and attempt number

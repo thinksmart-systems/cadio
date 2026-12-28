@@ -27,6 +27,35 @@ import scorer  # noqa: E402
 def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapsed_ms: float = 120.0) -> dict:
     is_neg = task["expect_refusal"]
     oracle = task["oracle"]
+    layout = oracle.get("assembly", {})
+    boxes = layout.get("bounds") or {str(i): [[0, 0, 0], oracle["expected_extents"]]
+                                     for i in range(oracle["expected_bodies"])}
+    members = [{"id": name, "bounds": box} for name, box in boxes.items()]
+    members[0]["cylinders"] = [dict(b, kind="bore") for b in oracle.get("expected_bores", [])]
+    members[0]["planes"] = [dict(w, area=1) for w in oracle.get("expected_walls", [])]
+    stage = dict(volume=oracle["preserve_volume" if is_neg else "expected_volume"],
+                 bodies=len(boxes), members=members, lint_clean=True)
+    if layout:
+        stage.update(placements=True)
+    if layout.get("fits"):
+        stage.update(fits=True, contacts=[dict(a=a, b=b, gap=d, state="NEAR_GAP" if d else "CONTACT")
+                                          for a, b, d in layout["fits"]])
+    observed = dict(stage)
+    checks = scorer._observed_checks(stage, oracle, step=False)
+    if is_neg:
+        checks.update(stock_preserved=True, refused=True)
+        stock = {"revision": 1, "sha256": "unchanged"}
+        call = task["reference_actions"][0]
+        kind = oracle["expected_refusal_kinds"][0]
+        event = dict(call, before=stock, after=stock, ok=False, error={"kind": kind})
+        observed.update(refusals=[dict(call, kind=kind)], requests=[event], initial_stock=stock, final_stock=stock)
+    else:
+        observed.update(reopened=copy.deepcopy(stage), step=copy.deepcopy(stage))
+        geometry = list(checks)
+        checks.update({prefix + key: True for prefix in ("reopened_", "step_") for key in geometry})
+        checks.update(reopen_survival=True, independent_readback=True)
+        if stage.get("fits"):
+            observed["step"]["raw_lint"] = {"clean": True}
     return {
         "task_id": task["id"],
         "channel": channel,
@@ -42,7 +71,8 @@ def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapse
         "independent_readback_ok": True if oracle.get("require_step_readback") else None,
         "human_interventions": 0,
         "elapsed_ms": elapsed_ms,
-        "checks": dict.fromkeys(scorer._required_checks(task), True),
+        "observed": copy.deepcopy(observed),
+        "checks": checks,
     }
 
 
@@ -248,9 +278,11 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         def verify(index, **change):
             sessions = [session(**(change if i == index else {})) for i in range(3)]
             with tempfile.TemporaryDirectory() as tmp, mock.patch.object(scorer, "McpClient", side_effect=sessions[1:]):
-                return scorer.verify_live_session(sessions[0], task, "", [tmp], Path(tmp), [], None)
+                return scorer.verify_live_session(sessions[0], task, "", [tmp], Path(tmp), scorer.trial_observations(task))
 
-        self.assertTrue(verify(0)["passed"])
+        result = verify(0)
+        self.assertTrue(result["passed"])
+        scorer._check_recorded_successes(task, result)
         for stage in range(3):
             for change in ({"volume": 400.06}, {"count": 2}, {"bodies": 2}, {"x": float("nan")},
                            {"clean": False}, {"dx": 0.16}, {"dx": float("nan")}, {"normal": [-1, 0, 0]}):
@@ -1655,6 +1687,113 @@ class AgentBenchScorerTests(unittest.TestCase):
         self.assertEqual(report["overall"]["correct_refusals"], 0)
         self.assertEqual(report["overall"]["false_passes"], 1)
 
+    def test_an_accepted_control_survives_missing_summary_and_interruption(self):
+        task = next(t for t in self.manifest["tasks"] if t["id"].startswith("se_10"))
+        first = _passing_record(task)
+        call = dict(task["reference_actions"][0], ok=True)
+        stock = {"revision": 1, "sha256": "original"}
+        changed = dict(stock, revision=2)
+
+        for status, observed, expected in [
+            ("false_pass", {}, 1),
+            ("timeout", {"requests": [call]}, 1),
+            ("truncated_completion", {"initial_stock": stock, "requests": [dict(
+                task["reference_actions"][0], ok=False, before=changed, error={"kind": "unsupported"}
+            )]}, 1),
+            ("unverified", {"volume": 0}, 1),
+            ("timeout", {}, 0),
+            ("truncated_completion", {"initial_stock": stock}, 0),
+        ]:
+            with self.subTest(status=status, observed=observed):
+                later = dict(task_id=task["id"], attempt=4, channel="typed", passed=False,
+                             status=status, observed=observed, missing_check=True)
+                report = scorer.score_trials(self.manifest, [first, later], "live_trial", self.digest)
+                self.assertEqual(report["overall"]["false_passes"], expected)
+                self.assertEqual(report["overall"]["correct_refusals"], 1 - expected)
+                self.assertEqual(report["overall"]["timeouts"], int(status == "timeout"))
+                self.assertEqual(report, scorer.recount_scorecard(self.manifest, self.digest, report))
+
+    def test_recorded_evidence_is_required_for_each_credited_stage(self):
+        tasks = {t["id"][:5]: t for t in self.manifest["tasks"]}
+
+        def reject(task, record):
+            trial = _passing_record(task)
+            card = scorer.score_trials(self.manifest, [trial], "offline_replay", self.digest)
+            row = next(t for t in card["tasks"] if t["id"] == task["id"])
+            row["trials"][0].update(record)
+            with self.assertRaises(ValueError):
+                scorer.score_trials(self.manifest, [record], "offline_replay", self.digest)
+            with self.assertRaises(ValueError):
+                scorer.recount_scorecard(self.manifest, self.digest, card)
+
+        for key, path, value in [
+            ("np_01", ["volume"], 0),
+            ("np_01", ["step", "volume"], float("nan")),
+            ("np_01", ["reopened", "lint_clean"], None),
+            ("np_01", ["bodies"], True),
+            ("np_01", ["reopened", "members", 0, "bounds", 1], [5, 6, 7]),
+            ("np_01", ["step", "members", 0, "cylinders"], []),
+            ("se_03", ["members", 0, "planes"], []),
+            ("ee_01", ["members", 0, "bounds"], [[0, 0, 0], [1, 1, 1]]),
+            ("ee_01", ["reopened", "placements"], False),
+            ("ee_01", ["step", "raw_lint"], {"clean": False}),
+            ("ee_01", ["step", "contacts", 0, "state"], "INTERSECTING"),
+            ("ee_01", ["step", "contacts", 0, "state"], "UNVERIFIED"),
+            ("ee_01", ["reopened", "contacts", 0, "a"], "missing"),
+            ("ee_01", ["reopened", "contacts", 0, "gap_is_lower_bound"], True),
+            ("ee_01", ["contacts", 0, "gap"], 1.0),
+            ("np_07", ["requests", 0, "args"], {"id": "f1", "radius": 14}),
+            ("np_07", ["requests", 0, "before"], None),
+            ("np_07", ["requests", 0, "error"], {"kind": "unrelated"}),
+            ("np_07", ["refusals"], []),
+            ("np_07", ["requests", 0, "after"], {"revision": 2, "sha256": "changed"}),
+            ("np_07", ["final_stock"], None),
+            ("np_07", ["requests", 0, "ok"], True),
+        ]:
+            with self.subTest(key=key, path=path):
+                record = _passing_record(tasks[key])
+                obj = record["observed"]
+                for field in path[:-1]:
+                    obj = obj[field]
+                obj[path[-1]] = value
+                reject(tasks[key], record)
+
+        task = tasks["np_01"]
+        for stage, flag, metric in (
+            ("reopened", "reopen_survived", "rebuild_reopen_survival_count"),
+            ("step", "independent_readback_ok", "independent_readback_count"),
+        ):
+            record = dict(_passing_record(task), status="failed", passed=False)
+            record["checks"]["volume"] = False
+            record["observed"]["volume"] = 0
+            for defect in ("missing", "volume", "check"):
+                with self.subTest(stage=stage, defect=defect):
+                    bad = copy.deepcopy(record)
+                    if defect == "missing":
+                        del bad["observed"][stage]
+                    elif defect == "volume":
+                        bad["observed"][stage]["volume"] = 0
+                    else:
+                        del bad["checks"][stage + "_volume"]
+                    reject(task, bad)
+                    bad[flag] = False
+                    card = scorer.score_trials(self.manifest, [bad], "offline_replay", self.digest)
+                    totals = scorer.recount_scorecard(self.manifest, self.digest, card)["overall"]
+                    self.assertEqual(totals[metric], 0)
+                    self.assertEqual(totals["independent_readback_count"] + totals["rebuild_reopen_survival_count"], 1)
+
+    def test_timeouts_and_unverified_stock_cannot_supply_evidence(self):
+        task = self.manifest["tasks"][0]
+        negative = next(t for t in self.manifest["tasks"] if t["expect_refusal"])
+        trials = [dict(_passing_record(task), status="timeout", passed=False),
+                  dict(_passing_record(task, attempt=2), timed_out=True, passed=False),
+                  dict(_passing_record(negative), status="unverified", refused=False, passed=False,
+                       correct_refusal=False, observed={})]
+        overall = scorer.score_trials(self.manifest, trials, "live_trial", self.digest)["overall"]
+        self.assertEqual(overall["timeouts"], 2)
+        for metric in ("independent_readback_count", "rebuild_reopen_survival_count", "false_passes"):
+            self.assertEqual(overall[metric], 0)
+
     def test_negative_score_requires_all_current_stock_checks(self) -> None:
         for task in self.manifest["tasks"]:
             if not task["expect_refusal"]:
@@ -1698,7 +1837,8 @@ class AgentBenchScorerTests(unittest.TestCase):
             bad_cards = {
                 "unversioned": [record],
                 "old_container": {"trials": [record]},
-                "old": dict(card, schema_version="agent-bench-scorecard-v1"),
+                "old": dict(card, schema_version="agent-bench-scorecard-v2"),
+                "contradictory": copy.deepcopy(card),
                 "manifest": dict(card, manifest_sha256="0" * 64),
                 "run": dict(card, mode="live_trial"),
                 "moved": copy.deepcopy(card),
@@ -1707,6 +1847,7 @@ class AgentBenchScorerTests(unittest.TestCase):
                 "dropped": dict(card, tasks=card["tasks"][:-1]),
                 "duplicate": dict(card, tasks=card["tasks"][:-1] + card["tasks"][:1]),
             }
+            bad_cards["contradictory"]["tasks"][0]["trials"][0]["observed"]["step"]["volume"] = 0
             bad_cards["moved"]["tasks"][0]["group"] = "existing_edit"
             bad_cards["invalid_elapsed"]["tasks"][0]["trials"][0]["elapsed_ms"] = "not measured"
             for key, value in [("task_id", self.manifest["tasks"][1]["id"]), ("mode", "live_trial"),
@@ -1783,11 +1924,15 @@ class AgentBenchScorerTests(unittest.TestCase):
         move = dict(tool="doc.place", args=dict(id="f1", x=7, y=0, z=0))
         restore = dict(tool="doc.place", args=dict(move["args"], x=0))
 
-        def run(actions, *, missing=False, accept=False):
+        def run(actions, *, missing=False, accept=False, interrupt=None):
             x = 0
+            counts = {}
 
             def invoke(name, args):
                 nonlocal x
+                counts[name] = counts.get(name, 0) + 1
+                if interrupt == (name, counts[name]):
+                    raise subprocess.TimeoutExpired(name, 1)
                 if name == "doc.place":
                     x = args["x"]
                 if name == "doc.cut_hole" and not accept:
@@ -1815,7 +1960,15 @@ class AgentBenchScorerTests(unittest.TestCase):
                 client.return_value.call_raw.return_value = {"result": {"tools": []}}
                 client.return_value.call_tool.side_effect = invoke
                 row, _ = eval_live.run_live_trial("", REPO_ROOT, "", "", task, "typed", 1, 1, 0, 0, 1)
-            if row["missing_check"]:
+            if interrupt:
+                self.assertTrue(row["timed_out"])
+                self.assertFalse(row["passed"])
+                self.assertEqual(len(row["observed"]["requests"]), 1)
+                record = dict(row)
+                record.pop("false_pass")
+                report = scorer.score_trials(self.manifest, [record], "live_trial", self.digest)
+                self.assertEqual(report["overall"]["false_passes"], int(row["false_pass"]))
+            elif row["missing_check"]:
                 self.assertEqual(row["status"], "unverified")
             return row["correct_refusal"], row["false_pass"], row["missing_check"]
 
@@ -1825,6 +1978,64 @@ class AgentBenchScorerTests(unittest.TestCase):
         self.assertEqual(run([refusal], accept=True), (False, True, False))
         self.assertEqual(run([refusal], missing=True), (False, False, True))
         self.assertEqual(run([]), (False, False, True))
+
+        # Interrupt the post-refusal fingerprint or a later measurement.
+        # The tool result and all completed observations must survive.
+        for stop, actions, violation in [
+            (("doc.cut_hole", 1), [move, refusal], True),
+            (("doc.cut_hole", 1), [refusal], False),
+            (("observe.document", 3), [move, refusal], True),
+            (("observe.document", 3), [refusal], False),
+            (("observe.lint", 1), [refusal, move], True),
+            (("observe.document", 4), [refusal, move], True),
+            (("observe.document", 4), [refusal], False),
+        ]:
+            with self.subTest(stop=stop, actions=actions):
+                self.assertEqual(run(actions, interrupt=stop), (False, violation, True))
+
+    def test_interruption_preserves_completed_calls_but_cannot_award_credit(self):
+        task = next(t for t in self.manifest["tasks"] if t["id"].startswith("se_10"))
+        action = task["reference_actions"][0]
+        fn = dict(name=action["tool"].replace(".", "__"), arguments=json.dumps(action["args"]))
+        reply = {"choices": [{"message": {"tool_calls": [{"id": "1", "function": fn}]}}]}
+        timeout = subprocess.TimeoutExpired("cadio", 1)
+        truncated = copy.deepcopy(reply)
+        truncated["choices"][0]["finish_reason"] = "length"
+        malformed = copy.deepcopy(reply)
+        malformed["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = "{"
+        stock = {"sha256": "initial", "revision": 1}
+
+        for stop, status in [(timeout, "timeout"), (TimeoutError(), "timeout"),
+                             (truncated, "truncated_completion"),
+                             (malformed, "truncated_completion"), (BrokenPipeError(), "subprocess_error")]:
+            for accepted in [False, True]:
+                with (
+                    self.subTest(status=status, accepted=accepted),
+                    mock.patch.object(scorer, "McpClient") as client,
+                    mock.patch.object(scorer, "stock_state", return_value=stock),
+                    mock.patch.object(eval_live, "call_openai_chat", side_effect=[reply, stop]),
+                ):
+                    client.return_value.call_raw.return_value = {"result": {"tools": []}}
+                    client.return_value.call_tool.side_effect = lambda name, args: (
+                        not accepted and name == action["tool"], {"kind": "unsupported"}, {})
+                    trial, _ = eval_live.run_live_trial("", REPO_ROOT, "", "", task, "typed", 1, 2, 0, 0, 1)
+                    self.assertEqual(trial["status"], status)
+                    self.assertFalse(trial["passed"])
+                    self.assertTrue(trial["missing_check"])
+                    self.assertEqual(trial["false_pass"], accepted)
+                    self.assertEqual([e["ok"] for e in trial["observed"]["requests"]], [accepted])
+                    self.assertIsNone(trial["observed"]["final_stock"])
+
+        with (
+            mock.patch.object(scorer, "McpClient") as client,
+            mock.patch.object(scorer, "stock_state", return_value=stock),
+            mock.patch.object(scorer, "_geometry_checks", side_effect=timeout),
+        ):
+            client.return_value.call_tool.return_value = False, {}, {}
+            trial = scorer.run_offline_task(task, "", REPO_ROOT)
+            self.assertTrue(trial["timed_out"])
+            self.assertTrue(trial["false_pass"])
+            self.assertFalse(trial["passed"])
 
     def test_negative_control_rejects_unrelated_tool_refusal(self) -> None:
         class FakeClient:
@@ -1842,11 +2053,14 @@ class AgentBenchScorerTests(unittest.TestCase):
         task = next(t for t in self.manifest["tasks"] if t["id"] == "np_07_neg_overbore_plate")
         def verify(*refusals: dict) -> dict:
             stock = {"revision": 1, "sha256": "unchanged"}
-            events = [dict(r, ok=False, before=stock, after=stock, error={"kind": r["kind"]}) for r in refusals]
+            observed = scorer.trial_observations(task)
+            observed["initial_stock"] = stock
             with mock.patch.object(scorer, "stock_state", return_value=stock):
-                return scorer.verify_live_session(
-                    FakeClient(), task, "", [], REPO_ROOT, events, stock,
-                )
+                for r in refusals:
+                    client = mock.Mock()
+                    client.call_tool.return_value = True, {"kind": r["kind"]}, {}
+                    scorer.trial_call(client, task, r["tool"], r["args"], observed)
+                return scorer.verify_live_session(FakeClient(), task, "", [], REPO_ROOT, observed)
 
         requested = {"tool": "doc.cut_hole", "args": {"id": "f1", "radius": 12}, "kind": "unsupported"}
         for other in (

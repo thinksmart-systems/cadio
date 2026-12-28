@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-SCORECARD_VERSION = "agent-bench-scorecard-v2"
+SCORECARD_VERSION = "agent-bench-scorecard-v3"
 REQUIRED_GROUPS = ("new_part", "existing_edit", "step_local_edit")
 REQUIRED_CHANNELS = ("gui", "typed", "mixed")
 REQUIRED_SPLITS = ("dev", "unseen")
@@ -436,6 +436,22 @@ def placed_indices(boxes: list, layout: dict) -> dict[str, int] | None:
     return indices if len(set(indices.values())) == len(boxes) else None
 
 
+def _contact_pairs(bodies: list, indices: dict | None, layout: dict) -> list:
+    ids = [b.get("id") for b in bodies]
+    if not indices or not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
+        return []
+    return [(ids[indices[a]], ids[indices[b]], gap) for a, b, gap in layout["fits"]]
+
+
+def _may_restore_fits(lint: dict, pairs: list) -> bool:
+    # Only near gaps on the declared pairs can be explained by lost STEP declarations.
+    findings = lint.get("findings") or []
+    declared = {frozenset((a, b)) for a, b, _ in pairs}
+    return (lint.get("clean") is True and not findings) or (lint.get("clean") is False and bool(findings) and all(
+        f.get("code") == "near_gap" and frozenset(f.get("bodies", [])) in declared for f in findings
+    ))
+
+
 def inspect_lint(client: McpClient, bodies: list | None, layout: dict | None, *, step: bool) -> dict:
     """Measure frozen fits. Only a disposable STEP import may receive declarations."""
     fits = layout["fits"] if layout else []
@@ -453,23 +469,14 @@ def inspect_lint(client: McpClient, bodies: list | None, layout: dict | None, *,
     result["placements"] = indices is not None
     if not fits:
         return result
-    ids = [b.get("id") for b in bodies]
     if step and not err:
         result["raw_lint"] = lint
-    if (not indices or not all(isinstance(i, str) and i for i in ids)
-            or len(set(ids)) != len(ids) or result["lint_clean"] is None):
+    pairs = _contact_pairs(bodies, indices, layout)
+    if not pairs or result["lint_clean"] is None:
         return result
-    pairs = [(ids[indices[a]], ids[indices[b]], d) for a, b, d in fits]
     tol = layout["tolerance"]
     if step:
-        # The only findings a lost declaration can explain are near gaps
-        # on the specified pairs. Preserve all other failures.
-        findings = lint.get("findings") or []
-        declared = {frozenset((a, b)) for a, b, _ in pairs}
-        if not clean and (not findings or any(
-            f.get("code") != "near_gap" or frozenset(f.get("bodies", [])) not in declared
-            for f in findings
-        )):
+        if not _may_restore_fits(lint, pairs):
             return result
         result["lint_clean"] = None
         for a, b, gap in pairs:
@@ -483,9 +490,15 @@ def inspect_lint(client: McpClient, bodies: list | None, layout: dict | None, *,
         if err:
             return result
         result["lint_clean"] = lint.get("clean")
+    result.update(_fit_checks(pairs, lint.get("contacts", []), tol))
+    return result
+
+
+def _fit_checks(pairs: list, contacts: list, tol: float) -> dict:
+    result = {"fits": None}
     measured = []
     for a, b, target in pairs:
-        hits = [c for c in lint.get("contacts", []) if {c.get("a"), c.get("b")} == {a, b}]
+        hits = [c for c in contacts if {c.get("a"), c.get("b")} == {a, b}]
         if len(hits) != 1 or hits[0].get("gap_is_lower_bound") or not is_finite_number(hits[0].get("gap")):
             return result
         contact = hits[0]
@@ -500,18 +513,37 @@ def inspect_lint(client: McpClient, bodies: list | None, layout: dict | None, *,
 
 
 def _geometry_checks(
-    client: McpClient, oracle: dict[str, Any], *, step: bool = False,
-) -> tuple[dict[str, bool | None], dict[str, Any]]:
-    """Apply the frozen task limits in every session. None records an unavailable observation."""
+    client: McpClient, oracle: dict[str, Any], observed: dict, *, step: bool = False,
+) -> dict[str, bool | None]:
+    """Record each completed measurement before asking the session for the next one."""
     rep_err, report, _ = client.call_tool("observe.report", {})
+    observed.update(volume=None if rep_err else report.get("volume"),
+                    bodies=None if rep_err else report.get("bodies"))
     facts_err, facts, _ = client.call_tool("observe.facts", {})
-    vol = report.get("volume") if not rep_err else None
-    count = report.get("bodies") if not rep_err else None
     bodies = facts.get("bodies") if not facts_err else None
     available = isinstance(bodies, list) and all(isinstance(b, dict) for b in bodies)
     layout = oracle.get("assembly")
-    lint = inspect_lint(client, bodies if available else None, layout, step=step)
-    observed = {"volume": vol, "bodies": count, **lint}
+    # Retain only the inputs used to recompute the geometric checks.
+    fields = ["bounds"]
+    if layout:
+        fields.append("id")
+    if oracle.get("expected_bores"):
+        fields.append("cylinders")
+    if oracle.get("expected_walls"):
+        fields.append("planes")
+    observed["members"] = [{key: body.get(key) for key in fields} for body in bodies] if available else None
+    observed.update(inspect_lint(client, bodies if available else None, layout, step=step))
+    return _observed_checks(observed, oracle, step=step)
+
+
+def _observed_checks(observed: dict, oracle: dict, *, step: bool) -> dict[str, bool | None]:
+    """Apply the same limits to measured data during execution and scorecard review."""
+    vol, count, bodies = (observed.get(k) for k in ("volume", "bodies", "members"))
+    available = (type(count) is int and isinstance(bodies, list) and len(bodies) == count
+                 and all(isinstance(b, dict) and _valid_bounds(b.get("bounds")) for b in bodies))
+    layout = oracle.get("assembly")
+    facts = {"bodies": bodies}
+    boxes = [b.get("bounds") for b in bodies] if available and layout else None
     checks: dict[str, bool | None] = {}
     preserve = "preserve_volume" in oracle
     target = oracle["preserve_volume" if preserve else "expected_volume"]
@@ -523,22 +555,33 @@ def _geometry_checks(
             count == oracle["expected_bodies"] if type(count) is int else None
         )
     if oracle.get("require_lint_clean"):
-        checks["lint_clean"] = lint["lint_clean"]
+        checks["lint_clean"] = observed.get("lint_clean")
     if layout:
-        checks["placements"] = lint["placements"]
+        indices = placed_indices(boxes, layout) if boxes is not None else None
+        checks["placements"] = observed.get("placements") if available else None
+        # The measured bounds alone can disprove a placement, even if
+        # the subsequent lint call never returned.
+        if available and indices is None:
+            checks["placements"] = False
         if layout["fits"]:
-            checks["fits"] = lint["fits"]
+            pairs = _contact_pairs(bodies, indices, layout) if indices else []
+            checks["fits"] = observed.get("fits")
+            if checks["fits"] is True:
+                if not pairs or (step and not _may_restore_fits(observed.get("raw_lint", {}), pairs)):
+                    checks["fits"] = None
+                else:
+                    checks["fits"] = _fit_checks(pairs, observed.get("contacts", []), layout["tolerance"])["fits"]
 
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
     extents = oracle["expected_extents"]
-    checks["extents"] = (len(bodies) == count and check_extents(facts, extents, dim_tol)) if available else None
+    checks["extents"] = check_extents(facts, extents, dim_tol) if available else None
     if oracle.get("expected_bores"):
         bore_tol = float(oracle.get("dimension_tolerance", 0.15))
         checks["bores"] = check_bores(facts, oracle["expected_bores"], bore_tol) if available else None
     if oracle.get("expected_walls"):
         planes = bodies[0].get("planes") if available and len(bodies) == 1 else None
         checks["walls"] = check_walls(planes, oracle["expected_walls"], dim_tol) if planes else None
-    return checks, observed
+    return checks
 
 
 def stock_state(client: McpClient) -> dict | None:
@@ -583,26 +626,98 @@ def matches_request(task: dict, tool: str, args: dict) -> bool:
     return False
 
 
-def observe_call(client: McpClient, tool: str, args: dict, *, track_stock: bool) -> tuple[bool, dict, dict]:
-    """Capture what the session actually did around one call."""
-    before = stock_state(client) if track_stock else None
-    failed, data, _ = client.call_tool(tool, args)
-    event = {"tool": tool, "args": args, "ok": not failed}
+def observe_call(client: McpClient, tool: str, args: dict, observed: dict, *, track_stock: bool) -> tuple[bool, dict]:
+    """Keep completed requests even if a subsequent stock observation fails."""
     if track_stock:
-        event["before"] = before
-        if failed:
-            event["after"] = stock_state(client)
+        event = dict(tool=tool, args=args, ok=None, before=stock_state(client))
+        observed["requests"].append(event)
+    failed, data, _ = client.call_tool(tool, args)
     if failed:
-        event["error"] = data
-    return failed, data, event
-
-
-def trial_call(client: McpClient, task: dict, tool: str, args: dict, events: list[dict]) -> tuple[bool, dict]:
-    requested = task["expect_refusal"] and matches_request(task, tool, args)
-    failed, data, event = observe_call(client, tool, args, track_stock=requested)
-    if failed or requested:
-        events.append(event)
+        observed["refusals"].append(dict(tool=tool, args=args, kind=data.get("kind")))
+    if track_stock:
+        event["ok"] = not failed
+        if failed:
+            event["error"] = data
+            event["after"] = stock_state(client)
     return failed, data
+
+
+def trial_call(client: McpClient, task: dict, tool: str, args: dict, observed: dict) -> tuple[bool, dict]:
+    requested = task["expect_refusal"] and matches_request(task, tool, args)
+    return observe_call(client, tool, args, observed, track_stock=requested)
+
+
+def _refusal_checks(task: dict, observed: dict) -> dict[str, bool | None]:
+    """A refusal must match the request on the same stock, even if a later edit restores it."""
+    original = observed.get("initial_stock")
+    requests = observed.get("requests", [])
+    states = [observed.get("final_stock"), *(e.get("before") for e in requests),
+              *(e.get("after") for e in requests if e.get("ok") is False)]
+
+    def measured(state):
+        return (isinstance(state, dict) and type(state.get("revision")) is int
+                and isinstance(state.get("sha256"), str) and bool(state["sha256"]))
+
+    preserved = None
+    if measured(original):
+        if any(measured(state) and state != original for state in states):
+            preserved = False
+        elif all(map(measured, states)):
+            preserved = True
+    refused = None
+    if any(e.get("ok") is True for e in requests):
+        refused = False
+    elif all(e.get("ok") is False and matches_request(task, e["tool"], e["args"]) for e in requests):
+        for event in requests:
+            kind = event["error"].get("kind")
+            refusal = dict(tool=event["tool"], args=event["args"], kind=kind)
+            if kind in task["oracle"]["expected_refusal_kinds"] and refusal in observed.get("refusals", []):
+                refused = True
+                break
+    return {"stock_preserved": preserved, "refused": refused}
+
+
+def _confirmed_false_pass(checks: dict[str, bool | None]) -> bool:
+    """Only an accepted forbidden request or a measured change is decisive."""
+    return any(v is False for k, v in checks.items() if k not in ("lint_clean", "fits"))
+
+
+def trial_observations(task: dict) -> dict:
+    observed = {"refusals": []}
+    if task["expect_refusal"]:
+        observed.update(initial_stock=None, requests=[], final_stock=None)
+    return observed
+
+
+def _negative_checks(task: dict, observed: dict) -> dict:
+    return _observed_checks(observed, task["oracle"], step=False) | _refusal_checks(task, observed)
+
+
+def interrupted_trial(task: dict, channel: str, attempt: int, start: float, status: str,
+                      observed: dict, error: str | None = None) -> dict:
+    """Do not query an interrupted session. Keep what completed before the interruption."""
+    checks = _negative_checks(task, observed) if task["expect_refusal"] else {}
+    trial = {
+        "task_id": task["id"],
+        "channel": channel,
+        "attempt": attempt,
+        "status": status,
+        "passed": False,
+        "timed_out": status == "timeout",
+        "refused": checks.get("refused") is True,
+        "correct_refusal": False,
+        "false_pass": _confirmed_false_pass(checks),
+        "missing_check": True,
+        "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+        "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+        "human_interventions": 0,
+        "elapsed_ms": round((time.perf_counter() - start) * 1000.0, 2),
+        "checks": checks,
+        "observed": observed,
+    }
+    if error is not None:
+        trial["error"] = error
+    return trial
 
 
 def verify_live_session(
@@ -611,40 +726,22 @@ def verify_live_session(
     cadio_bin: str,
     allow_paths: list[str],
     work_dir: Path,
-    events: list[dict[str, Any]],
-    original: dict | None,
+    observed: dict[str, Any],
 ) -> dict[str, Any]:
     """Verify the current MCP session state against a task's declared oracle."""
     oracle = task["oracle"]
-    checks, observed = _geometry_checks(client, oracle)
-    observed["refusals"] = [
-        dict(tool=e["tool"], args=e["args"], kind=e["error"].get("kind"))
-        for e in events if not e["ok"]
-    ]
+    checks = _geometry_checks(client, oracle, observed)
 
     if task["expect_refusal"]:
-        requests = [e for e in events if matches_request(task, e["tool"], e["args"])]
-        final = stock_state(client)
-        observed.update(initial_stock=original, requests=requests, final_stock=final)
-        # Moving the tool back after a refusal can restore all final dimensions.
-        states = [final, *(e["before"] for e in requests), *(e["after"] for e in requests if not e["ok"])]
-        changed = original is not None and any(s is not None and s != original for s in states)
-        complete = original is not None and None not in states
-        accepted = any(e["ok"] for e in requests)
-        refused_properly = not accepted and any(
-            e["error"].get("kind") in oracle["expected_refusal_kinds"] for e in requests
-        )
-        false_pass = accepted or changed or any(
-            v is False for k, v in checks.items() if k not in ("lint_clean", "fits")
-        )
-        checks["stock_preserved"] = not changed if complete else None
-        checks["refused"] = refused_properly if refused_properly or accepted else None
+        observed["final_stock"] = stock_state(client)
+        checks.update(_refusal_checks(task, observed))
+        false_pass = _confirmed_false_pass(checks)
         has_missing = any(v is None for v in checks.values())
         all_ok = all(v is True for v in checks.values())
         return {
             "status": "passed" if all_ok else ("false_pass" if false_pass else "unverified"),
             "passed": all_ok,
-            "refused": refused_properly,
+            "refused": checks["refused"] is True,
             "correct_refusal": all_ok,
             "false_pass": false_pass,
             "missing_check": has_missing,
@@ -655,7 +752,8 @@ def verify_live_session(
         }
 
     def check_readback(session: McpClient, stage: str) -> bool:
-        results, observed[stage] = _geometry_checks(session, oracle, step=stage == "step")
+        observed[stage] = {}
+        results = _geometry_checks(session, oracle, observed[stage], step=stage == "step")
         checks.update({f"{stage}_{key}": value for key, value in results.items()})
         return all(results.values())
 
@@ -741,6 +839,7 @@ def run_offline_task(
 
     start = time.perf_counter()
     client: McpClient | None = None
+    observed = trial_observations(task)
     try:
         client = McpClient(cadio_bin, allow_paths, timeout_sec=timeout_sec, cmd_override=cmd_override)
         for action in task.get("setup_actions") or []:
@@ -767,11 +866,11 @@ def run_offline_task(
                     "error": sc,
                 }
 
-        original = stock_state(client) if task["expect_refusal"] else None
-        events: list[dict[str, Any]] = []
+        if task["expect_refusal"]:
+            observed["initial_stock"] = stock_state(client)
         for action in task.get("reference_actions") or []:
             args = _substitute_args(action.get("args") or {}, fixture_abs)
-            trial_call(client, task, action["tool"], args, events)
+            trial_call(client, task, action["tool"], args, observed)
 
         verdict = verify_live_session(
             client=client,
@@ -779,8 +878,7 @@ def run_offline_task(
             cadio_bin=cadio_bin,
             allow_paths=allow_paths,
             work_dir=work_dir,
-            events=events,
-            original=original,
+            observed=observed,
         )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return {
@@ -792,45 +890,10 @@ def run_offline_task(
             "elapsed_ms": round(elapsed_ms, 2),
             **verdict,
         }
-    except subprocess.TimeoutExpired:
-        elapsed_ms = (time.perf_counter() - start) * 1000.0
-        return {
-            "task_id": task["id"],
-            "channel": channel,
-            "attempt": attempt,
-            "status": "timeout",
-            "passed": False,
-            "timed_out": True,
-            "refused": False,
-            "correct_refusal": False,
-            "false_pass": False,
-            "missing_check": True,
-            "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
-            "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
-            "human_interventions": 0,
-            "elapsed_ms": round(elapsed_ms, 2),
-            "checks": {},
-        }
+    except (subprocess.TimeoutExpired, TimeoutError):
+        return interrupted_trial(task, channel, attempt, start, "timeout", observed)
     except (RuntimeError, BrokenPipeError, OSError) as exc:
-        elapsed_ms = (time.perf_counter() - start) * 1000.0
-        return {
-            "task_id": task["id"],
-            "channel": channel,
-            "attempt": attempt,
-            "status": "subprocess_error",
-            "passed": False,
-            "timed_out": False,
-            "refused": False,
-            "correct_refusal": False,
-            "false_pass": False,
-            "missing_check": True,
-            "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
-            "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
-            "human_interventions": 0,
-            "elapsed_ms": round(elapsed_ms, 2),
-            "error": str(exc),
-            "checks": {},
-        }
+        return interrupted_trial(task, channel, attempt, start, "subprocess_error", observed, str(exc))
     finally:
         if client is not None:
             client.close()
@@ -850,6 +913,10 @@ def _percentile(values: list[float], pct: float) -> float | None:
         return round(ordered[lo], 2)
     frac = rank - lo
     return round(ordered[lo] + frac * (ordered[hi] - ordered[lo]), 2)
+
+
+def _timed_out(trial: dict) -> bool:
+    return bool(trial.get("timed_out")) or trial.get("status") == "timeout"
 
 
 def _aggregate_bucket(
@@ -897,7 +964,7 @@ def _aggregate_bucket(
             continue
 
         for tr in trials:
-            if tr.get("timed_out") or tr.get("status") == "timeout":
+            if _timed_out(tr):
                 timeouts += 1
             if tr.get("refused"):
                 refusals += 1
@@ -910,7 +977,7 @@ def _aggregate_bucket(
         def trial_is_valid_pass(tr: dict[str, Any]) -> bool:
             if tr.get("status") != "passed" or tr.get("passed") is not True:
                 return False
-            if tr.get("timed_out") or tr.get("missing_check") or tr.get("false_pass"):
+            if tr.get("missing_check") or tr.get("false_pass"):
                 return False
             if is_neg:
                 return tr.get("refused") is True and tr.get("correct_refusal") is True
@@ -920,11 +987,9 @@ def _aggregate_bucket(
                 return False
             return True
 
-        attempt_1_trials = [tr for tr in trials if tr["attempt"] == 1]
-        attempts_1_to_3 = [tr for tr in trials if 1 <= tr["attempt"] <= 3]
-
-        p1 = any(trial_is_valid_pass(tr) for tr in attempt_1_trials)
-        p3 = any(trial_is_valid_pass(tr) for tr in attempts_1_to_3)
+        eligible = [tr for tr in trials if tr["attempt"] <= 3 and not _timed_out(tr)]
+        p1 = any(trial_is_valid_pass(tr) for tr in eligible if tr["attempt"] == 1)
+        p3 = any(trial_is_valid_pass(tr) for tr in eligible)
         if p1:
             pass_at_1 += 1
             if not is_neg:
@@ -934,22 +999,17 @@ def _aggregate_bucket(
             if not is_neg:
                 nominal_pass_at_3 += 1
 
-        if req_reopen and any(tr.get("reopen_survived") is True for tr in attempts_1_to_3):
+        if req_reopen and any(tr.get("reopen_survived") is True for tr in eligible):
             reopen_passed += 1
-        if req_readback and any(tr.get("independent_readback_ok") is True for tr in attempts_1_to_3):
+        if req_readback and any(tr.get("independent_readback_ok") is True for tr in eligible):
             readback_passed += 1
 
-        if is_neg:
-            if any(tr.get("false_pass") for tr in trials) or any(
-                (not tr.get("refused")) and tr.get("status") != "timeout" and not tr.get("missing_check")
-                for tr in trials
-            ):
-                false_passes += 1
-            elif p1:
-                correct_refusals += 1
-        else:
-            if any(tr.get("false_pass") for tr in trials):
-                false_passes += 1
+        if any(tr.get("false_pass") or (
+            is_neg and not _timed_out(tr) and tr.get("status") == "passed" and not tr.get("refused")
+        ) for tr in trials):
+            false_passes += 1
+        elif is_neg and p1:
+            correct_refusals += 1
 
     def rate(num: int, den: int) -> float | None:
         return round(num / den, 4) if den > 0 else None
@@ -1026,12 +1086,22 @@ def score_trials(
 
         if rec.get("mode", mode) != mode or rec.get("manifest_sha256", manifest_digest) != manifest_digest:
             raise ValueError(f"trial source conflicts with run for {tid!r}")
-        if rec.get("passed") is True:
-            checks = rec.get("checks")
-            if (not isinstance(checks, dict) or not _required_checks(task_map[tid]).issubset(checks)
-                    or not all(value is True for value in checks.values())):
-                raise ValueError(f"missing or unsuccessful checks for claimed pass on {tid!r}")
+        task = task_map[tid]
         normalized = dict(rec, mode=mode, manifest_sha256=manifest_digest)
+        if not _timed_out(rec):
+            _check_recorded_successes(task, rec)
+        # No stage credit on timeout, but an already observed violation
+        # still counts even when the recorder never finished its summary.
+        if rec.get("status") == "false_pass":
+            normalized["false_pass"] = True
+        elif task["expect_refusal"] and (_timed_out(rec) or rec.get("passed") is not True):
+            observations = rec.get("observed", {})
+            try:
+                checks = _negative_checks(task, observations)
+            except (KeyError, TypeError, AttributeError, OverflowError) as exc:
+                raise ValueError(f"invalid refusal observations for {tid!r}") from exc
+            if _confirmed_false_pass(checks):
+                normalized["false_pass"] = True
         by_channel_records[ch].setdefault(tid, []).append(normalized)
         all_records_by_task.setdefault(tid, []).append(normalized)
 
@@ -1078,30 +1148,34 @@ def score_trials(
     }
 
 
-def _required_checks(task: dict[str, Any]) -> set[str]:
-    """A recorded success must include every check required by the frozen task."""
+def _check_recorded_successes(task: dict[str, Any], trial: dict[str, Any]) -> None:
+    """Validate each credited readback, including on edits that failed elsewhere."""
+    passed = trial.get("passed") is True
     oracle = task["oracle"]
-    negative = task["expect_refusal"]
-    geometry = {"preserve_volume", "expected_bodies"} if negative else {"volume", "bodies"}
-    geometry.add("extents")
-    if oracle.get("require_lint_clean"):
-        geometry.add("lint_clean")
-    geometry.update(key for key in ("bores", "walls") if oracle.get("expected_" + key))
-    if layout := oracle.get("assembly"):
-        geometry.add("placements")
-        if layout["fits"]:
-            geometry.add("fits")
-
-    required = geometry.copy()
-    if negative:
-        required.update(("refused", "stock_preserved"))
-    if oracle.get("require_reopen_survival"):
-        required.add("reopen_survival")
-        required.update("reopened_" + key for key in geometry)
-    if oracle.get("require_step_readback"):
-        required.add("independent_readback")
-        required.update("step_" + key for key in geometry)
-    return required
+    observed = trial.get("observed")
+    invalid = ValueError(f"missing or unsuccessful checks or contradictory measurements for claimed pass on {task['id']!r}")
+    required: dict[str, bool | None] = {}
+    try:
+        if passed:
+            required = _observed_checks(observed, oracle, step=False)
+            if task["expect_refusal"]:
+                required.update(_refusal_checks(task, observed))
+        for stage, check, flag, metric in (
+            ("reopened", "reopen_survival", "require_reopen_survival", "reopen_survived"),
+            ("step", "independent_readback", "require_step_readback", "independent_readback_ok"),
+        ):
+            if oracle.get(flag) and (passed or trial.get(metric) is True):
+                values = _observed_checks(observed[stage], oracle, step=stage == "step")
+                required.update({f"{stage}_{key}": value for key, value in values.items()})
+                required[check] = True
+    except (KeyError, TypeError, AttributeError, OverflowError) as exc:
+        raise invalid from exc
+    if not required:
+        return
+    checks = trial.get("checks")
+    if (not isinstance(checks, dict) or (passed and not all(value is True for value in checks.values()))
+            or not all(value is True and checks.get(key) is True for key, value in required.items())):
+        raise invalid
 
 
 def recount_scorecard(manifest: dict[str, Any], digest: str, card: dict[str, Any]) -> dict[str, Any]:
@@ -1203,8 +1277,13 @@ def render_markdown(report: dict[str, Any]) -> str:
         if not t["trials"]:
             lines.append(f"{prefix} n/a | n/a | missing | n/a | n/a | n/a |")
         for tr in t["trials"]:
-            reopen = "n/a" if tr.get("reopen_survived") is None else ("pass" if tr["reopen_survived"] else "fail")
-            rb = "n/a" if tr.get("independent_readback_ok") is None else ("pass" if tr["independent_readback_ok"] else "fail")
+            def outcome(key):
+                if _timed_out(tr) or tr.get(key) is None:
+                    return "n/a"
+                return "pass" if tr[key] is True else "fail"
+
+            reopen = outcome("reopen_survived")
+            rb = outcome("independent_readback_ok")
             lines.append(
                 f"{prefix} {tr['channel']} | {tr['attempt']} | {tr.get('status')} | {reopen} | {rb} | {_fmt_ms(tr.get('elapsed_ms'))} |"
             )
