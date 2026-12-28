@@ -328,7 +328,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cadio-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "alan-app-sdk",
  "async-channel",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "cadio-design"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cadio-exchange",
  "cadio-kernel",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "cadio-exchange"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cadio-kernel",
  "cadio-model",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "cadio-kernel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cadio-model",
  "proptest",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "cadio-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "schemars",
  "serde",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "cadio-viewer"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "cairo-rs"
