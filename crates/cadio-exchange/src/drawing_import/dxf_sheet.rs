@@ -23,10 +23,10 @@ use crate::contour2d::segments_from_bulge;
 use crate::dxf::mm_per;
 
 use super::dxf_helpers::{
-    aci_to_rgb, collect_mtext_string, decode_dxf_text_escapes, dxf_has_non_pos_z_ocs,
-    dxf_skip_polyline_children, mtext_first_line_down_offset, normalize_dxf_sheet_origin,
-    parse_dxf_insunits, parse_dxf_mtext_layout, parse_dxf_pairs, parse_dxf_text_layout,
-    sanitize_mtext, split_dxf_mtext_paragraphs,
+    aci_to_rgb, collect_mtext_string, decode_dxf_text_escapes, detect_unsupported_mtext_formatting,
+    dxf_has_non_pos_z_ocs, dxf_skip_polyline_children, mtext_first_line_down_offset,
+    normalize_dxf_sheet_origin, parse_dxf_insunits, parse_dxf_mtext_layout, parse_dxf_pairs,
+    parse_dxf_text_layout, sanitize_mtext, split_dxf_mtext_paragraphs,
 };
 use super::{classify_linetype, validate_chord_tol};
 
@@ -416,28 +416,27 @@ pub fn import_dxf_drawing_str(
                 }
             }
             "DIMENSION" => {
-                let (dim, ann) = parse_dxf_dimension(&layer, fields, to_mm);
                 let visible = content
                     .layers
                     .get(&layer)
                     .map(|l| l.visible && !l.frozen)
                     .unwrap_or(true);
-                if let Some(ann) = ann {
-                    if visible && ent_visible {
-                        annotations.push(ann);
+                match parse_dxf_dimension(&layer, fields, to_mm) {
+                    Ok((dim, ann)) => {
+                        if visible && ent_visible {
+                            annotations.push(ann);
+                        }
+                        content.dimensions.push(dim);
+                        report.record_preserved("DIMENSION");
                     }
-                    content.dimensions.push(dim);
-                    report.record_preserved("DIMENSION");
-                } else {
-                    report.record_unmapped(
-                        "DIMENSION",
-                        &layer,
-                        format!("line {start_line}"),
-                        format!(
-                            "DXF {} DIMENSION could not be mapped into an exportable sheet annotation",
-                            dim.kind
-                        ),
-                    );
+                    Err(reason) => {
+                        report.record_unmapped(
+                            "DIMENSION",
+                            &layer,
+                            format!("line {start_line}"),
+                            reason,
+                        );
+                    }
                 }
             }
             "LEADER" | "MLEADER" => {
@@ -1144,7 +1143,7 @@ fn parse_dxf_dimension(
     layer: &str,
     fields: &[(i32, String, usize)],
     to_mm: f64,
-) -> (ImportedDimension, Option<DrawingAnnotation>) {
+) -> Result<(ImportedDimension, DrawingAnnotation), String> {
     let dim_type = field_i32(fields, 70).unwrap_or(0) & 0x0F;
     let kind = match dim_type {
         0 | 1 => "linear",
@@ -1215,7 +1214,19 @@ fn parse_dxf_dimension(
         }
     };
 
-    let raw_text = field_str(fields, 1).unwrap_or("").trim();
+    let raw_override = field_str(fields, 1);
+    if raw_override.is_some_and(|s| !s.is_empty() && s.trim().is_empty()) {
+        return Err(
+            "DXF DIMENSION group 1 whitespace-only text suppression marker (` `) is unsupported without emitting a label; skipped"
+                .to_owned(),
+        );
+    }
+    let raw_text = raw_override.unwrap_or("").trim();
+    if let Some(fmt_reason) = detect_unsupported_mtext_formatting(raw_text) {
+        return Err(format!(
+            "DXF DIMENSION override text uses unsupported formatting: {fmt_reason}"
+        ));
+    }
     let has_explicit_override = !raw_text.is_empty() && raw_text != "<>";
     let text = if has_explicit_override {
         let cleaned = sanitize_mtext(raw_text);
@@ -1253,7 +1264,13 @@ fn parse_dxf_dimension(
             a
         }
     });
-    (dim, ann)
+    match ann {
+        Some(ann) => Ok((dim, ann)),
+        None => Err(format!(
+            "DXF {} DIMENSION could not be mapped into an exportable sheet annotation",
+            dim.kind
+        )),
+    }
 }
 
 #[derive(Clone, Copy)]

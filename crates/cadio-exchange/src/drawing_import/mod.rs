@@ -1362,4 +1362,70 @@ mod tests {
             (tr90.position_mm[0] - 66.0).abs() < 1e-6 && (tr90.position_mm[1] - 50.0).abs() < 1e-6
         );
     }
+
+    #[test]
+    fn dxf_text_modifiers_and_dimension_space_suppression_are_diagnosed_unmapped() {
+        use super::import_dxf_drawing_str;
+
+        let dxf = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n",
+            // Default TEXT modifiers (41=1.0, 51=0.0, 71=0) are accepted normally.
+            "0\nTEXT\n8\nNOTES\n10\n10.0\n20\n10.0\n40\n3.0\n41\n1.0\n51\n0.0\n71\n0\n1\nDEFAULT_OK\n",
+            // Non-default TEXT width factor (41=2.0), oblique angle (51=15.0), and gen flags (71=2).
+            "0\nTEXT\n8\nNOTES\n10\n10.0\n20\n20.0\n40\n3.0\n41\n2.0\n1\nWIDE_TEXT\n",
+            "0\nTEXT\n8\nNOTES\n10\n10.0\n20\n30.0\n40\n3.0\n51\n15.0\n1\nSLANT_TEXT\n",
+            "0\nTEXT\n8\nNOTES\n10\n10.0\n20\n40.0\n40\n3.0\n71\n2\n1\nMIRROR_TEXT\n",
+            // Vertical MTEXT drawing direction (72=3) diagnosed unmapped.
+            "0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n50.0\n40\n3.0\n72\n3\n1\nVERT_MTEXT\n",
+            // Normal DIMENSION with empty group-1 displays measurement; single-space group-1
+            // suppression marker is diagnosed unmapped without fabricating a visible label.
+            "0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n0.0\n23\n0.0\n14\n40.0\n24\n0.0\n10\n20.0\n20\n10.0\n42\n40.0\n1\n\n",
+            "0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n0.0\n23\n20.0\n14\n40.0\n24\n20.0\n10\n20.0\n20\n30.0\n42\n40.0\n1\n \n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+
+        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
+            .expect("DXF with TEXT modifiers and suppressed DIMENSION text");
+        let imp = sheet.imported.as_ref().expect("imported DXF");
+        assert_eq!(imp.texts.len(), 1);
+        assert_eq!(imp.texts[0].text, "DEFAULT_OK");
+        assert_eq!(report.preserved_counts.get("TEXT"), Some(&1));
+        assert_eq!(imp.dimensions.len(), 1);
+        assert_eq!(imp.dimensions[0].text, "40.00");
+        assert_eq!(report.preserved_counts.get("DIMENSION"), Some(&1));
+        assert_eq!(sheet.annotations.values().flatten().count(), 1);
+
+        assert_eq!(report.unmapped_entities.len(), 5);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "TEXT" && u.reason.contains("group 41"))
+        );
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "TEXT" && u.reason.contains("group 51"))
+        );
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "TEXT" && u.reason.contains("group 71"))
+        );
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "MTEXT" && u.reason.contains("group 72"))
+        );
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .any(|u| u.entity_type == "DIMENSION" && u.reason.contains("suppression"))
+        );
+    }
 }

@@ -240,14 +240,44 @@ pub(super) fn parse_dxf_text_layout(
             }),
         }
     };
+    let parse_f64_code = |code: i32, default_val: f64, label: &str| -> Result<f64, String> {
+        match fields.iter().find(|(c, _, _)| *c == code) {
+            None => Ok(default_val),
+            Some((_, raw, _)) => raw
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| format!("DXF TEXT {label} group {code} has invalid value `{raw}`")),
+        }
+    };
     let halign = parse_int_code(72)?;
     let valign = parse_int_code(73)?;
+    let gen_flags = parse_int_code(71)?;
+    let width_factor = parse_f64_code(41, 1.0, "width factor")?;
+    let oblique_deg = parse_f64_code(51, 0.0, "oblique angle")?;
     let rot_deg = fields
         .iter()
         .find(|(c, _, _)| *c == 50)
         .and_then(|(_, v, _)| v.trim().parse::<f64>().ok())
         .filter(|v| v.is_finite())
         .unwrap_or(0.0);
+
+    if width_factor <= 0.0 || (width_factor - 1.0).abs() > 1e-6 {
+        return Err(format!(
+            "DXF TEXT relative X scale / width factor group 41 `{width_factor}` is unsupported on 2D sheet import; skipped without dropping horizontal scaling"
+        ));
+    }
+    if oblique_deg.abs() > 1e-6 {
+        return Err(format!(
+            "DXF TEXT oblique angle group 51 `{oblique_deg}` is unsupported on 2D sheet import; skipped without dropping text slant"
+        ));
+    }
+    if gen_flags != 0 {
+        return Err(format!(
+            "DXF TEXT generation flags group 71 `{gen_flags}` (mirrored/upside-down) is unsupported on 2D sheet import; skipped without dropping mirroring"
+        ));
+    }
 
     if !(0..=5).contains(&halign) || !(0..=3).contains(&valign) {
         return Err(format!(
@@ -310,6 +340,16 @@ pub(super) fn parse_dxf_mtext_layout(
         return Err(format!(
             "DXF MTEXT attachment point group 71 `{attach}` is outside valid 1..=9 range"
         ));
+    }
+    if let Some((_, raw_dir, _)) = fields.iter().find(|(c, _, _)| *c == 72) {
+        let dir = raw_dir.trim().parse::<i32>().map_err(|_| {
+            format!("DXF MTEXT drawing direction group 72 has non-integer value `{raw_dir}`")
+        })?;
+        if dir != 1 && dir != 5 {
+            return Err(format!(
+                "DXF MTEXT drawing direction group 72 `{dir}` is unsupported on 2D sheet import; skipped"
+            ));
+        }
     }
     let anchor = match (attach - 1) % 3 {
         1 => Some("middle".to_owned()),
