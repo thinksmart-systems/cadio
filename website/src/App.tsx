@@ -21,7 +21,7 @@ export function App(props: {filmPage?: boolean}) {
       <a href="#films">{t('Films','影片')}</a>
       <a href={REPO_URL}>GitHub <Arrow/></a>
       <button class="language" onClick={toggleLocale}>{t('中文','EN')}</button>
-      <a class="btn solid" href="#download">{t('Download beta','下载 Beta')} <Arrow down/></a>
+      <a class="btn solid" href="#download">{t('Download','下载')} <Arrow down/></a>
     </nav>
     <main id="home">
       <section class="hero">
@@ -60,7 +60,7 @@ export function App(props: {filmPage?: boolean}) {
     <footer>
       <a href="#home" class="logo"><Wordmark/></a>
       <a href={REPO_URL}>GitHub <Arrow/></a>
-      <a href="#download">{t('Download beta','下载 Beta')} <Arrow down/></a>
+      <a href="#download">{t('Download','下载')} <Arrow down/></a>
       <a href={REPO_URL+'/blob/main/docs/product/roadmap.md'} id="roadmap">{t('Roadmap','路线图')} <Arrow/></a>
       <a href="#home">{t('Top','顶部')} ↑</a>
     </footer>
