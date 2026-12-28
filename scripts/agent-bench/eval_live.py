@@ -149,12 +149,11 @@ def run_live_trial(
     spent_usd = 0.0
     total_tokens = 0
     turns = 0
-    events: list[dict[str, Any]] = []
-    original = None
+    observed = scorer.trial_observations(task)
     budget_stopped = False
 
     def interrupted(status: str, error: str | None = None) -> tuple[dict, float]:
-        trial = scorer.interrupted_trial(task, channel, attempt, start, status, events, original, error)
+        trial = scorer.interrupted_trial(task, channel, attempt, start, status, observed, error)
         trial.update(turns=turns, tokens=total_tokens, estimated_cost_usd=round(spent_usd, 4),
                      budget_stopped=budget_stopped)
         return trial, spent_usd
@@ -223,7 +222,8 @@ def run_live_trial(
             {"role": "user", "content": task["prompt"] + setup_note},
         ]
 
-        original = scorer.stock_state(client) if task["expect_refusal"] else None
+        if task["expect_refusal"]:
+            observed["initial_stock"] = scorer.stock_state(client)
         for _ in range(max_turns):
             remaining_usd = remaining_budget_usd - spent_usd
             max_comp_tokens = max_completion_tokens_for_budget(
@@ -257,7 +257,7 @@ def run_live_trial(
                 except json.JSONDecodeError as exc:
                     budget_stopped = True
                     return interrupted("truncated_completion", f"malformed tool arguments: {exc}")
-                is_err, sc = scorer.trial_call(client, task, tool_name, args, events)
+                is_err, sc = scorer.trial_call(client, task, tool_name, args, observed)
                 messages.append(
                     {
                         "role": "tool",
@@ -275,8 +275,7 @@ def run_live_trial(
             cadio_bin=cadio_bin,
             allow_paths=allow_paths,
             work_dir=work_dir,
-            events=events,
-            original=original,
+            observed=observed,
         )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return (
@@ -295,7 +294,7 @@ def run_live_trial(
             },
             spent_usd,
         )
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, TimeoutError):
         return interrupted("timeout")
     except (RuntimeError, BrokenPipeError, OSError) as exc:
         return interrupted("subprocess_error", str(exc))

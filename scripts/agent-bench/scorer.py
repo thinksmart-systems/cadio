@@ -513,17 +513,16 @@ def _fit_checks(pairs: list, contacts: list, tol: float) -> dict:
 
 
 def _geometry_checks(
-    client: McpClient, oracle: dict[str, Any], *, step: bool = False,
-) -> tuple[dict[str, bool | None], dict[str, Any]]:
-    """Apply the frozen task limits in every session. None records an unavailable observation."""
+    client: McpClient, oracle: dict[str, Any], observed: dict, *, step: bool = False,
+) -> dict[str, bool | None]:
+    """Record each completed measurement before asking the session for the next one."""
     rep_err, report, _ = client.call_tool("observe.report", {})
+    observed.update(volume=None if rep_err else report.get("volume"),
+                    bodies=None if rep_err else report.get("bodies"))
     facts_err, facts, _ = client.call_tool("observe.facts", {})
-    vol = report.get("volume") if not rep_err else None
-    count = report.get("bodies") if not rep_err else None
     bodies = facts.get("bodies") if not facts_err else None
     available = isinstance(bodies, list) and all(isinstance(b, dict) for b in bodies)
     layout = oracle.get("assembly")
-    lint = inspect_lint(client, bodies if available else None, layout, step=step)
     # Retain only the inputs used to recompute the geometric checks.
     fields = ["bounds"]
     if layout:
@@ -532,9 +531,9 @@ def _geometry_checks(
         fields.append("cylinders")
     if oracle.get("expected_walls"):
         fields.append("planes")
-    members = [{key: body.get(key) for key in fields} for body in bodies] if available else None
-    observed = {"volume": vol, "bodies": count, "members": members, **lint}
-    return _observed_checks(observed, oracle, step=step), observed
+    observed["members"] = [{key: body.get(key) for key in fields} for body in bodies] if available else None
+    observed.update(inspect_lint(client, bodies if available else None, layout, step=step))
+    return _observed_checks(observed, oracle, step=step)
 
 
 def _observed_checks(observed: dict, oracle: dict, *, step: bool) -> dict[str, bool | None]:
@@ -560,8 +559,10 @@ def _observed_checks(observed: dict, oracle: dict, *, step: bool) -> dict[str, b
     if layout:
         indices = placed_indices(boxes, layout) if boxes is not None else None
         checks["placements"] = observed.get("placements") if available else None
-        if checks["placements"] is True:
-            checks["placements"] = indices is not None
+        # The measured bounds alone can disprove a placement, even if
+        # the subsequent lint call never returned.
+        if available and indices is None:
+            checks["placements"] = False
         if layout["fits"]:
             pairs = _contact_pairs(bodies, indices, layout) if indices else []
             checks["fits"] = observed.get("fits")
@@ -625,26 +626,25 @@ def matches_request(task: dict, tool: str, args: dict) -> bool:
     return False
 
 
-def observe_call(client: McpClient, tool: str, args: dict, *, track_stock: bool) -> tuple[bool, dict, dict]:
-    """Capture what the session actually did around one call."""
-    before = stock_state(client) if track_stock else None
-    failed, data, _ = client.call_tool(tool, args)
-    event = {"tool": tool, "args": args, "ok": not failed}
+def observe_call(client: McpClient, tool: str, args: dict, observed: dict, *, track_stock: bool) -> tuple[bool, dict]:
+    """Keep completed requests even if a subsequent stock observation fails."""
     if track_stock:
-        event["before"] = before
-        if failed:
-            event["after"] = stock_state(client)
+        event = dict(tool=tool, args=args, ok=None, before=stock_state(client))
+        observed["requests"].append(event)
+    failed, data, _ = client.call_tool(tool, args)
     if failed:
-        event["error"] = data
-    return failed, data, event
-
-
-def trial_call(client: McpClient, task: dict, tool: str, args: dict, events: list[dict]) -> tuple[bool, dict]:
-    requested = task["expect_refusal"] and matches_request(task, tool, args)
-    failed, data, event = observe_call(client, tool, args, track_stock=requested)
-    if failed or requested:
-        events.append(event)
+        observed["refusals"].append(dict(tool=tool, args=args, kind=data.get("kind")))
+    if track_stock:
+        event["ok"] = not failed
+        if failed:
+            event["error"] = data
+            event["after"] = stock_state(client)
     return failed, data
+
+
+def trial_call(client: McpClient, task: dict, tool: str, args: dict, observed: dict) -> tuple[bool, dict]:
+    requested = task["expect_refusal"] and matches_request(task, tool, args)
+    return observe_call(client, tool, args, observed, track_stock=requested)
 
 
 def _refusal_checks(task: dict, observed: dict) -> dict[str, bool | None]:
@@ -682,22 +682,21 @@ def _confirmed_false_pass(checks: dict[str, bool | None]) -> bool:
     return any(v is False for k, v in checks.items() if k not in ("lint_clean", "fits"))
 
 
-def _trial_observations(task: dict, events: list[dict], original: dict | None, final: dict | None) -> dict:
-    observed = {"refusals": [
-        dict(tool=e["tool"], args=e["args"], kind=e["error"].get("kind"))
-        for e in events if not e["ok"]
-    ]}
+def trial_observations(task: dict) -> dict:
+    observed = {"refusals": []}
     if task["expect_refusal"]:
-        requests = [e for e in events if matches_request(task, e["tool"], e["args"])]
-        observed.update(initial_stock=original, requests=requests, final_stock=final)
+        observed.update(initial_stock=None, requests=[], final_stock=None)
     return observed
 
 
+def _negative_checks(task: dict, observed: dict) -> dict:
+    return _observed_checks(observed, task["oracle"], step=False) | _refusal_checks(task, observed)
+
+
 def interrupted_trial(task: dict, channel: str, attempt: int, start: float, status: str,
-                      events: list[dict], original: dict | None, error: str | None = None) -> dict:
+                      observed: dict, error: str | None = None) -> dict:
     """Do not query an interrupted session. Keep what completed before the interruption."""
-    observed = _trial_observations(task, events, original, None)
-    checks = _refusal_checks(task, observed) if task["expect_refusal"] else {}
+    checks = _negative_checks(task, observed) if task["expect_refusal"] else {}
     trial = {
         "task_id": task["id"],
         "channel": channel,
@@ -727,16 +726,14 @@ def verify_live_session(
     cadio_bin: str,
     allow_paths: list[str],
     work_dir: Path,
-    events: list[dict[str, Any]],
-    original: dict | None,
+    observed: dict[str, Any],
 ) -> dict[str, Any]:
     """Verify the current MCP session state against a task's declared oracle."""
     oracle = task["oracle"]
-    checks, observed = _geometry_checks(client, oracle)
-    final = stock_state(client) if task["expect_refusal"] else None
-    observed.update(_trial_observations(task, events, original, final))
+    checks = _geometry_checks(client, oracle, observed)
 
     if task["expect_refusal"]:
+        observed["final_stock"] = stock_state(client)
         checks.update(_refusal_checks(task, observed))
         false_pass = _confirmed_false_pass(checks)
         has_missing = any(v is None for v in checks.values())
@@ -755,7 +752,8 @@ def verify_live_session(
         }
 
     def check_readback(session: McpClient, stage: str) -> bool:
-        results, observed[stage] = _geometry_checks(session, oracle, step=stage == "step")
+        observed[stage] = {}
+        results = _geometry_checks(session, oracle, observed[stage], step=stage == "step")
         checks.update({f"{stage}_{key}": value for key, value in results.items()})
         return all(results.values())
 
@@ -841,8 +839,7 @@ def run_offline_task(
 
     start = time.perf_counter()
     client: McpClient | None = None
-    original = None
-    events: list[dict[str, Any]] = []
+    observed = trial_observations(task)
     try:
         client = McpClient(cadio_bin, allow_paths, timeout_sec=timeout_sec, cmd_override=cmd_override)
         for action in task.get("setup_actions") or []:
@@ -869,10 +866,11 @@ def run_offline_task(
                     "error": sc,
                 }
 
-        original = stock_state(client) if task["expect_refusal"] else None
+        if task["expect_refusal"]:
+            observed["initial_stock"] = stock_state(client)
         for action in task.get("reference_actions") or []:
             args = _substitute_args(action.get("args") or {}, fixture_abs)
-            trial_call(client, task, action["tool"], args, events)
+            trial_call(client, task, action["tool"], args, observed)
 
         verdict = verify_live_session(
             client=client,
@@ -880,8 +878,7 @@ def run_offline_task(
             cadio_bin=cadio_bin,
             allow_paths=allow_paths,
             work_dir=work_dir,
-            events=events,
-            original=original,
+            observed=observed,
         )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return {
@@ -893,10 +890,10 @@ def run_offline_task(
             "elapsed_ms": round(elapsed_ms, 2),
             **verdict,
         }
-    except subprocess.TimeoutExpired:
-        return interrupted_trial(task, channel, attempt, start, "timeout", events, original)
+    except (subprocess.TimeoutExpired, TimeoutError):
+        return interrupted_trial(task, channel, attempt, start, "timeout", observed)
     except (RuntimeError, BrokenPipeError, OSError) as exc:
-        return interrupted_trial(task, channel, attempt, start, "subprocess_error", events, original, str(exc))
+        return interrupted_trial(task, channel, attempt, start, "subprocess_error", observed, str(exc))
     finally:
         if client is not None:
             client.close()
@@ -1100,8 +1097,7 @@ def score_trials(
         elif task["expect_refusal"] and (_timed_out(rec) or rec.get("passed") is not True):
             observations = rec.get("observed", {})
             try:
-                checks = _observed_checks(observations, task["oracle"], step=False)
-                checks.update(_refusal_checks(task, observations))
+                checks = _negative_checks(task, observations)
             except (KeyError, TypeError, AttributeError, OverflowError) as exc:
                 raise ValueError(f"invalid refusal observations for {tid!r}") from exc
             if _confirmed_false_pass(checks):

@@ -278,7 +278,7 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         def verify(index, **change):
             sessions = [session(**(change if i == index else {})) for i in range(3)]
             with tempfile.TemporaryDirectory() as tmp, mock.patch.object(scorer, "McpClient", side_effect=sessions[1:]):
-                return scorer.verify_live_session(sessions[0], task, "", [tmp], Path(tmp), [], None)
+                return scorer.verify_live_session(sessions[0], task, "", [tmp], Path(tmp), scorer.trial_observations(task))
 
         result = verify(0)
         self.assertTrue(result["passed"])
@@ -1924,11 +1924,15 @@ class AgentBenchScorerTests(unittest.TestCase):
         move = dict(tool="doc.place", args=dict(id="f1", x=7, y=0, z=0))
         restore = dict(tool="doc.place", args=dict(move["args"], x=0))
 
-        def run(actions, *, missing=False, accept=False):
+        def run(actions, *, missing=False, accept=False, interrupt=None):
             x = 0
+            counts = {}
 
             def invoke(name, args):
                 nonlocal x
+                counts[name] = counts.get(name, 0) + 1
+                if interrupt == (name, counts[name]):
+                    raise subprocess.TimeoutExpired(name, 1)
                 if name == "doc.place":
                     x = args["x"]
                 if name == "doc.cut_hole" and not accept:
@@ -1956,7 +1960,15 @@ class AgentBenchScorerTests(unittest.TestCase):
                 client.return_value.call_raw.return_value = {"result": {"tools": []}}
                 client.return_value.call_tool.side_effect = invoke
                 row, _ = eval_live.run_live_trial("", REPO_ROOT, "", "", task, "typed", 1, 1, 0, 0, 1)
-            if row["missing_check"]:
+            if interrupt:
+                self.assertTrue(row["timed_out"])
+                self.assertFalse(row["passed"])
+                self.assertEqual(len(row["observed"]["requests"]), 1)
+                record = dict(row)
+                record.pop("false_pass")
+                report = scorer.score_trials(self.manifest, [record], "live_trial", self.digest)
+                self.assertEqual(report["overall"]["false_passes"], int(row["false_pass"]))
+            elif row["missing_check"]:
                 self.assertEqual(row["status"], "unverified")
             return row["correct_refusal"], row["false_pass"], row["missing_check"]
 
@@ -1966,6 +1978,20 @@ class AgentBenchScorerTests(unittest.TestCase):
         self.assertEqual(run([refusal], accept=True), (False, True, False))
         self.assertEqual(run([refusal], missing=True), (False, False, True))
         self.assertEqual(run([]), (False, False, True))
+
+        # Interrupt the post-refusal fingerprint or a later measurement.
+        # The tool result and all completed observations must survive.
+        for stop, actions, violation in [
+            (("doc.cut_hole", 1), [move, refusal], True),
+            (("doc.cut_hole", 1), [refusal], False),
+            (("observe.document", 3), [move, refusal], True),
+            (("observe.document", 3), [refusal], False),
+            (("observe.lint", 1), [refusal, move], True),
+            (("observe.document", 4), [refusal, move], True),
+            (("observe.document", 4), [refusal], False),
+        ]:
+            with self.subTest(stop=stop, actions=actions):
+                self.assertEqual(run(actions, interrupt=stop), (False, violation, True))
 
     def test_interruption_preserves_completed_calls_but_cannot_award_credit(self):
         task = next(t for t in self.manifest["tasks"] if t["id"].startswith("se_10"))
@@ -1979,7 +2005,8 @@ class AgentBenchScorerTests(unittest.TestCase):
         malformed["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = "{"
         stock = {"sha256": "initial", "revision": 1}
 
-        for stop, status in [(timeout, "timeout"), (truncated, "truncated_completion"),
+        for stop, status in [(timeout, "timeout"), (TimeoutError(), "timeout"),
+                             (truncated, "truncated_completion"),
                              (malformed, "truncated_completion"), (BrokenPipeError(), "subprocess_error")]:
             for accepted in [False, True]:
                 with (
@@ -2026,11 +2053,14 @@ class AgentBenchScorerTests(unittest.TestCase):
         task = next(t for t in self.manifest["tasks"] if t["id"] == "np_07_neg_overbore_plate")
         def verify(*refusals: dict) -> dict:
             stock = {"revision": 1, "sha256": "unchanged"}
-            events = [dict(r, ok=False, before=stock, after=stock, error={"kind": r["kind"]}) for r in refusals]
+            observed = scorer.trial_observations(task)
+            observed["initial_stock"] = stock
             with mock.patch.object(scorer, "stock_state", return_value=stock):
-                return scorer.verify_live_session(
-                    FakeClient(), task, "", [], REPO_ROOT, events, stock,
-                )
+                for r in refusals:
+                    client = mock.Mock()
+                    client.call_tool.return_value = True, {"kind": r["kind"]}, {}
+                    scorer.trial_call(client, task, r["tool"], r["args"], observed)
+                return scorer.verify_live_session(FakeClient(), task, "", [], REPO_ROOT, observed)
 
         requested = {"tool": "doc.cut_hole", "args": {"id": "f1", "radius": 12}, "kind": "unsupported"}
         for other in (

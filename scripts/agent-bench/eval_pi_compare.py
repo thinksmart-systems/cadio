@@ -74,10 +74,13 @@ def main() -> int:
                 if spec.get("format") == "path" and isinstance(value, str) and value:
                     args[name] = str(Path(allow_root) / value)
             journal = os.environ.get("CADIO_BENCH_CALLS") if tool.startswith("doc.") else None
-            is_err, data, event = scorer.observe_call(client, tool, args, track_stock=bool(journal))
-            if journal:
-                with open(journal, "a", encoding="utf-8") as out:
-                    print(json.dumps(event), file=out)
+            observed = {"requests": [], "refusals": []}
+            try:
+                is_err, data = scorer.observe_call(client, tool, args, observed, track_stock=bool(journal))
+            finally:
+                if journal and observed["requests"]:
+                    with open(journal, "a", encoding="utf-8") as out:
+                        print(json.dumps(observed["requests"][0]), file=out)
             ok = not is_err
             results.append({"step": i, "tool": tool, "ok": ok, "data": data, "error": None if ok else data})
             if not ok:
@@ -529,7 +532,9 @@ def check_request(task: dict, work: Path, cadio_bin: str, calls: Path | None) ->
         failed, response, _ = client.call_tool(event["tool"], event["args"])
         if not failed or response != error or scorer.stock_state(client) != original:
             return unknown
-        verdict = scorer.verify_live_session(client, task, cadio_bin, [str(work)], work, [event], original)
+        observed = dict(initial_stock=original, requests=[event],
+                        refusals=[dict(tool=event["tool"], args=event["args"], kind=error["kind"])])
+        verdict = scorer.verify_live_session(client, task, cadio_bin, [str(work)], work, observed)
         return ("refused", error["kind"]) if verdict["correct_refusal"] else unknown
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         return unknown
