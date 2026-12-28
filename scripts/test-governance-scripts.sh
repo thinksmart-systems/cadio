@@ -189,5 +189,6 @@ assert_pass "harness: test_verify_changed.py" python3 "$ROOT/scripts/tests/test_
 
 # Keep the comparison scorer offline. No model, API key or CAD installation is needed.
 assert_pass "benchmark: frozen task scoring" python3 -B "$ROOT/scripts/tests/test_agent_bench.py"
+assert_pass "blend-lab: kernel eval scorer" python3 -B "$ROOT/scripts/tests/test_kernel_eval.py"
 
 printf 'Governance scripts self-test passed.\n'

@@ -1,11 +1,19 @@
-//! Offline Blend Lab diagnostics. See docs/product/blend-lab.md for the scope of each measurement.
+//! Offline Blend Lab diagnostics (`blend-sections-v1` and `blend-lab-v2`).
+//! See `docs/product/blend-lab.md` for the scope of each measurement.
+
 use cadio_kernel::{
     KernelError, Limit,
     blend::{OverflowMode, fillet_edges, fillet_edges_with_overflow},
+    blend_lab::{
+        BlendStrategy, EvalBudget, EvalTolerances,
+        housing::GearboxHousingSpec,
+        suite::{build_frozen_v2_cases, evaluate_case},
+    },
     extrude, is_closed, mass, pcurve, tessellate, validate,
 };
 use cadio_model::{Body, EntityId, Point2, Point3, Profile, SurfaceDef, Tolerance};
 use serde_json::{Value, json};
+use std::env;
 use std::f64::consts::FRAC_PI_4;
 
 const RADIUS_TOL_MM: f64 = 1e-6;
@@ -55,7 +63,6 @@ fn radii(body: &Body) -> Option<(usize, f64, f64, bool)> {
             SurfaceDef::Cylinder { radius, .. } => samples.push(*radius),
             SurfaceDef::Nurbs(_) => {
                 sampled = true;
-                // These rollover ribbons run along u and have a unit v section domain.
                 for u in [0.1, 0.3, 0.5, 0.7, 0.9] {
                     let at = |v| pcurve::point_at(surface, (u, v));
                     for mid in [0.25, 0.5, 0.75] {
@@ -75,8 +82,6 @@ fn radii(body: &Body) -> Option<(usize, f64, f64, bool)> {
     Some((count, min, max, sampled))
 }
 
-// Label each contact by the rib wall its curved face reaches. Sorting the
-// contacts by x would hide the reversal we are trying to detect.
 fn signed_land(body: &Body) -> Option<f64> {
     let mut contacts = [None; 2];
     for face in body.shells.iter().flat_map(|s| &s.faces) {
@@ -128,7 +133,6 @@ fn observe(result: Result<Body, Failure>, r: f64, ribs: bool) -> Value {
         row["ordered_contacts"] = json!(land.map(|d| d >= -body.tolerance.linear()));
     }
     if ribs && 2. * r <= 6. {
-        // Two 4 x 8 ribs on a 24 x 4 base, each inside round adds a square less a quadrant.
         let expected = LENGTH * (24. * 4. + 2. * 4. * 8. + 2. * r * r * (1. - FRAC_PI_4));
         match mass::try_volume(&body) {
             Ok(actual) if actual.is_finite() => {
@@ -164,7 +168,6 @@ fn solve_error(error: KernelError) -> Failure {
 
 fn narrow_face() -> Result<(), String> {
     let tol = Tolerance::default();
-    // Same 2 mm transverse span as blend_l5::narrow_face_overflow_rollover_and_absorption_refusal.
     let bar = prism(Profile::rectangle(2., 10.));
     let edge = longitudinal(&bar, 1., 5.)?;
     let keep = longitudinal(&bar, -1., 5.)?;
@@ -184,13 +187,11 @@ fn narrow_face() -> Result<(), String> {
             result.map(|s| s.body).map_err(solve_error),
         );
     }
-
     Ok(())
 }
 
 fn rib_roots() -> Result<(), String> {
     let tol = Tolerance::default();
-    // An independently drawn section of a gearbox flange. Opposing rib roots share no vertex.
     let points = [
         (-12., -4.),
         (12., -4.),
@@ -234,7 +235,87 @@ fn rib_roots() -> Result<(), String> {
     Ok(())
 }
 
+fn run_v2(case_filter: Option<&str>, strategy_filter: Option<&str>) -> Result<(), String> {
+    let cases = build_frozen_v2_cases()?;
+    let budget = EvalBudget::default();
+    let tolerances = EvalTolerances::default();
+    let strategies = [
+        BlendStrategy::OneShot,
+        BlendStrategy::BoundedSearch,
+        BlendStrategy::JointOverlap,
+    ];
+    for case in &cases {
+        if let Some(cf) = case_filter
+            && case.case_id != cf
+        {
+            continue;
+        }
+        for strategy in strategies {
+            if let Some(sf) = strategy_filter
+                && strategy.as_str() != sf
+            {
+                continue;
+            }
+            let row = evaluate_case(case, strategy, budget, tolerances);
+            println!("{row}");
+        }
+    }
+    Ok(())
+}
+
+fn inspect_housing() -> Result<(), String> {
+    let spec = GearboxHousingSpec::default();
+    let body = spec
+        .build(Tolerance::default())
+        .map_err(|e| format!("build housing: {e}"))?;
+    eprintln!(
+        "Housing faces={} edges={} verts={} vol={:.6} expected={:.6}",
+        body.face_count(),
+        body.edges.len(),
+        body.vertices.len(),
+        mass::try_volume(&body).unwrap_or(f64::NAN),
+        spec.analytical_stock_volume_mm3()
+    );
+    for e in &body.edges {
+        let Some(c) = body.curve(e.curve) else {
+            continue;
+        };
+        if matches!(c, cadio_model::CurveDef::Circle { .. }) {
+            eprintln!("  circle edge {:?}: {:?} verts={:?}", e.id, c, e.vertices);
+        } else {
+            let p0 = body.vertex(e.vertices[0]).map(|v| v.point);
+            let p1 = body.vertex(e.vertices[1]).map(|v| v.point);
+            if let (Some(a), Some(b)) = (p0, p1)
+                && a.x > -2.0
+                && a.x < 1.0
+                && (a.z - b.z).abs() > 1.0
+            {
+                eprintln!(
+                    "  rib-boss vert edge {:?}: ({:.4},{:.4},{:.4})->({:.4},{:.4},{:.4}) curve={:?}",
+                    e.id, a.x, a.y, a.z, b.x, b.y, b.z, c
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), String> {
-    rib_roots()?;
-    narrow_face()
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--inspect-housing") {
+        return inspect_housing();
+    }
+    if args.iter().any(|a| a == "--v1") {
+        rib_roots()?;
+        return narrow_face();
+    }
+    let case_filter = args
+        .windows(2)
+        .find(|w| w[0] == "--case")
+        .map(|w| w[1].as_str());
+    let strategy_filter = args
+        .windows(2)
+        .find(|w| w[0] == "--strategy")
+        .map(|w| w[1].as_str());
+    run_v2(case_filter, strategy_filter)
 }

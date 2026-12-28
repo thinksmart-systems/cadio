@@ -1,0 +1,22 @@
+[package]
+name = "blend-solver-lab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "Standalone Blend Lab Rust vs. wasm32-unknown-unknown solver comparison (outside Cadio product)"
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+expect_used = "deny"
+unwrap_used = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = false
+strip = false
