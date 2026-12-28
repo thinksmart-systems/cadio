@@ -50,8 +50,15 @@ def _unit_xyz(value: Any) -> bool:
     return _finite_xyz(value) and abs(math.hypot(*value) - 1) <= 1e-6
 
 
+def _valid_cylinder(cylinder: Any) -> bool:
+    return (isinstance(cylinder, dict) and is_finite_number(cylinder.get("diameter"))
+            and cylinder["diameter"] > 0 and _finite_xyz(cylinder.get("center"))
+            and _unit_xyz(cylinder.get("axis")))
+
+
 def _valid_wall(wall: Any) -> bool:
-    return isinstance(wall, dict) and _finite_xyz(wall.get("centroid")) and _unit_xyz(wall.get("normal"))
+    return (isinstance(wall, dict) and _finite_xyz(wall.get("centroid")) and _unit_xyz(wall.get("normal"))
+            and ("area" not in wall or (is_finite_number(wall["area"]) and wall["area"] > 0)))
 
 
 def file_sha256(path: Path) -> str:
@@ -141,11 +148,16 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
                 oracle.get("assembly"), oracle.get("expected_bodies")
             ):
                 errors.append(f"{tid}: invalid assembly placements or fit requirements")
+            for key in ("expected_bores", "expected_bosses"):
+                if key in oracle:
+                    targets = oracle[key]
+                    if not isinstance(targets, list) or not targets or not all(map(_valid_cylinder, targets)):
+                        errors.append(f"{tid}: {key} requires positive diameters, finite centers and unit axes")
             if "expected_walls" in oracle:
                 walls = oracle["expected_walls"]
                 if (type(oracle.get("expected_bodies")) is not int or oracle["expected_bodies"] != 1
                         or not isinstance(walls, list) or not walls or not all(map(_valid_wall, walls))):
-                    errors.append(f"{tid}: expected_walls requires one body and finite centroids with unit normals")
+                    errors.append(f"{tid}: expected_walls requires one body, finite centroids, unit normals and positive stated areas")
             if expect_refusal:
                 kinds = oracle.get("expected_refusal_kinds")
                 if not isinstance(kinds, list) or not kinds:
@@ -322,26 +334,19 @@ def check_extents(facts: dict[str, Any], expected_extents: list[float], tol: flo
     return all(abs(measured[i] - float(expected_extents[i])) <= tol for i in range(3))
 
 
-def check_bores(facts: dict[str, Any], expected_bores: list[dict[str, Any]], tol: float = 0.15) -> bool:
-    """Verify every expected bore's diameter, center placement, and axis alignment from `observe.facts`."""
+def check_cylinders(
+    facts: dict, expected: list[dict], *, kind: str | None, tol: float = 0.15,
+) -> bool:
+    """Match distinct cylinders. SolidCraft reports the axes without classifying the material side."""
     bodies = facts.get("bodies")
-    if not isinstance(bodies, list):
+    if not isinstance(bodies, list) or not expected or not all(map(_valid_cylinder, expected)):
         return False
-    found: list[dict[str, Any]] = []
-    for body in bodies:
-        for cyl in body.get("cylinders") or []:
-            if (
-                cyl.get("kind") == "bore"
-                and is_finite_number(cyl.get("diameter"))
-                and _finite_xyz(cyl.get("center"))
-                and _unit_xyz(cyl.get("axis"))
-            ):
-                found.append(cyl)
-
-    for exp in expected_bores:
+    found = [cyl for body in bodies for cyl in body.get("cylinders") or []
+             if _valid_cylinder(cyl) and (kind is None or cyl.get("kind") == kind)]
+    for exp in expected:
         exp_d = float(exp["diameter"])
         exp_c = [float(v) for v in exp["center"]]
-        exp_a = [float(v) for v in exp.get("axis", [0.0, 0.0, 1.0])]
+        exp_a = [float(v) for v in exp["axis"]]
         matched = False
         for index, cyl in enumerate(found):
             if abs(float(cyl["diameter"]) - exp_d) > tol:
@@ -369,7 +374,7 @@ def check_walls(planes: list[dict[str, Any]], expected: list[dict[str, Any]], to
         return False
     faces = []
     for plane in planes:
-        if not _valid_wall(plane) or not is_finite_number(plane.get("area")) or plane["area"] <= 0:
+        if not _valid_wall(plane) or "area" not in plane:
             return False
         normal, center = plane["normal"], plane["centroid"]
         faces.append((normal, dot(normal, center), center, plane["area"]))
@@ -388,7 +393,9 @@ def check_walls(planes: list[dict[str, Any]], expected: list[dict[str, Any]], to
         for index, (normal, _, patches) in enumerate(groups):
             if dot(normal, wall["normal"]) <= 1 - 1e-6:
                 continue
-            area = sum(a for _, a in patches)
+            area = math.fsum(a for _, a in patches)
+            if "area" in wall and abs(area - wall["area"]) > 1e-6:  # mm², distinct from the linear tolerance
+                continue
             center = [sum(c[i] * a for c, a in patches) / area for i in range(3)]
             if math.dist(center, wall["centroid"]) <= tol:
                 groups.pop(index)
@@ -529,7 +536,7 @@ def _geometry_checks(
     fields = ["bounds"]
     if layout:
         fields.append("id")
-    if oracle.get("expected_bores"):
+    if oracle.get("expected_bores") or oracle.get("expected_bosses"):
         fields.append("cylinders")
     if oracle.get("expected_walls"):
         fields.append("planes")
@@ -579,9 +586,10 @@ def _observed_checks(observed: dict, oracle: dict, *, step: bool) -> dict[str, b
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
     extents = oracle["expected_extents"]
     checks["extents"] = check_extents(facts, extents, dim_tol) if available else None
-    if oracle.get("expected_bores"):
-        bore_tol = float(oracle.get("dimension_tolerance", 0.15))
-        checks["bores"] = check_bores(facts, oracle["expected_bores"], bore_tol) if available else None
+    for check, kind in (("bores", "bore"), ("bosses", "boss")):
+        if targets := oracle.get("expected_" + check):
+            tol = float(oracle.get("dimension_tolerance", 0.15))
+            checks[check] = check_cylinders(facts, targets, kind=kind, tol=tol) if available else None
     if oracle.get("expected_walls"):
         planes = bodies[0].get("planes") if available and len(bodies) == 1 else None
         checks["walls"] = check_walls(planes, oracle["expected_walls"], dim_tol) if planes else None

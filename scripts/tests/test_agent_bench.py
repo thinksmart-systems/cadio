@@ -33,7 +33,8 @@ def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapse
                                      for i in range(oracle["expected_bodies"])}
     members = [{"id": name, "bounds": box} for name, box in boxes.items()]
     members[0]["cylinders"] = [dict(b, kind="bore") for b in oracle.get("expected_bores", [])]
-    members[0]["planes"] = [dict(w, area=1) for w in oracle.get("expected_walls", [])]
+    members[0]["cylinders"].extend(dict(c, kind="boss") for c in oracle.get("expected_bosses", []))
+    members[0]["planes"] = [dict(w, area=w.get("area", 1)) for w in oracle.get("expected_walls", [])]
     stage = dict(volume=oracle["preserve_volume" if is_neg else "expected_volume"],
                  bodies=len(boxes), members=members, lint_clean=True)
     if layout:
@@ -117,6 +118,15 @@ class AgentBenchManifestTests(unittest.TestCase):
                 with self.subTest(key=key, value=value), mock.patch.dict(task["oracle"], {key: value}):
                     errors = scorer.validate_manifest(manifest)
                     self.assertTrue(any(task["id"] in e and key in e for e in errors))
+
+    def test_cylinder_targets_require_positive_diameters_centers_and_unit_axes(self):
+        manifest, _ = scorer.load_manifest()
+        oracle = manifest["tasks"][0]["oracle"]
+        target = oracle["expected_bores"][0]
+        for key in ("expected_bores", "expected_bosses"):
+            for change in ({"axis": [0, 0, 2]}, {"center": [0, None, 0]}, {"diameter": 0}):
+                with self.subTest(key=key, change=change), mock.patch.dict(oracle, {key: [dict(target, **change)]}):
+                    self.assertTrue(any(key in error for error in scorer.validate_manifest(manifest)))
 
     def test_expected_walls_require_a_single_body_and_finite_oriented_planes(self):
         manifest, _ = scorer.load_manifest()
@@ -233,7 +243,7 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         }
         self.assertTrue(scorer.check_extents(good_facts, [20.0, 10.0, 4.0]))
         self.assertTrue(
-            scorer.check_bores(good_facts, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}])
+            scorer.check_cylinders(good_facts, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}], kind="bore")
         )
 
         # Wrong aspect ratio (40x5x4 has identical volume 800, but wrong extents!).
@@ -245,14 +255,14 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         off_center = copy.deepcopy(good_facts)
         off_center["bodies"][0]["cylinders"][0]["center"] = [3.0, 0.0, 0.0]
         self.assertFalse(
-            scorer.check_bores(off_center, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}])
+            scorer.check_cylinders(off_center, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}], kind="bore")
         )
 
         # Tilted bore axis -> must fail axis alignment check!
         tilted_axis = copy.deepcopy(good_facts)
         tilted_axis["bodies"][0]["cylinders"][0]["axis"] = [1.0, 0.0, 0.0]
         self.assertFalse(
-            scorer.check_bores(tilted_axis, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}])
+            scorer.check_cylinders(tilted_axis, [{"diameter": 6.0, "center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}], kind="bore")
         )
 
 
@@ -261,6 +271,9 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         left = dict(wall, centroid=[5, -3, 0], area=1)
         right = dict(wall, centroid=[5, 1, 0], area=3)
         self.assertTrue(scorer.check_walls([right, left], [wall], 0.2))
+        self.assertTrue(scorer.check_walls([right, left], [dict(wall, area=4)], 0.2))
+        for area in (3, 5, float("nan")):
+            self.assertFalse(scorer.check_walls([right, left], [dict(wall, area=area)], 0.2))
         for change in ({"normal": [-1, 0, 0]}, {"centroid": [5.1, 1, 0]}, {"area": 1},
                        {"area": float("nan")}, {"normal": [2, 0, 0]}, {"centroid": [5, float("nan"), 0]}):
             with self.subTest(change=change):
@@ -280,6 +293,33 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
     def verify_sessions(self, task, sessions):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(scorer, "McpClient", side_effect=sessions[1:]):
             return scorer.verify_live_session(sessions[0], task, "", [tmp], Path(tmp), scorer.trial_observations(task))
+
+    def test_equal_volume_feature_changes_fail_at_the_affected_stage_and_recount(self):
+        tasks = {t["id"]: t for t in scorer.load_manifest()[0]["tasks"]}
+        for name, check, field, move in (
+            ("np_03_shelled_box", "walls", "planes", {"centroid": [0, 0, 8], "normal": [0, 0, -1]}),
+            ("np_04_filleted_prism", "bosses", "cylinders", {"kind": "chamfer"}),
+            ("np_06_tapered_collar", "walls", "planes", {"area": math.pi * (25**2 - 8**2)}),
+            ("se_04_bspline_window_shell", "walls", "planes", {"centroid": [0, 0, 3.5], "normal": [0, 0, -1]}),
+            ("np_05_stepped_cylinder_union", "bosses", "cylinders", {"center": [2, 0, 10]}),
+            ("np_09_twin_boss_plate", "bosses", "cylinders", {"center": [10, 3, 6]}),
+            ("ee_09_l_bracket_width_40", "bosses", "cylinders", {"center": [48, 48, 0]}),
+        ):
+            task = tasks[name]
+            record = _passing_record(task)
+            measured = record["observed"]
+            for prefix, stage in (("", measured), ("reopened_", measured["reopened"]), ("step_", measured["step"])):
+                with self.subTest(name=name, stage=prefix):
+                    item = stage["members"][0][field][-1]
+                    original = item.copy()
+                    item.update(move)
+                    checks = scorer._observed_checks(stage, task["oracle"], step=prefix == "step_")
+                    self.assertTrue(checks["volume"] and checks["extents"])
+                    self.assertFalse(checks[check])
+                    with self.assertRaises(ValueError):
+                        scorer._check_recorded_successes(task, record)
+                    item.update(original)
+                    scorer._check_recorded_successes(task, record)
 
     def test_layout_edits_require_each_member_and_both_flange_bores_in_every_session(self):
         tasks = {t["id"]: t for t in scorer.load_manifest()[0]["tasks"]}
@@ -408,6 +448,35 @@ class ProductReadbackTests(unittest.TestCase):
     def negative(self, product, *, refusal=refusal, cadio=good, solidcraft=good, **kwargs):
         task = {"expect_refusal": True, "oracle": self.refusal_oracle}
         return self.verify(product, cadio, solidcraft, task=task, refusal=refusal, **kwargs)
+
+    def test_partial_cylinders_use_axis_centers_and_distinct_exact_faces(self):
+        face = dict(surface_type="cylinder", centroid=[0.8, 0.8, 0], exact=True,
+                    cylinder=dict(origin=[2, 2, 20], axis=[0, 0, -1], radius=2))
+        body = compare.solidcraft_faces({"faces": [face, dict(face, exact=False)]})
+        facts = {"bodies": [body]}
+        target = dict(center=[2, 2, 0], diameter=4, axis=[0, 0, 1])
+        self.assertTrue(scorer.check_cylinders(facts, [target], kind=None))
+        self.assertFalse(scorer.check_cylinders(facts, [target, target], kind=None))
+        self.assertFalse(scorer.check_cylinders(facts, [target], kind="boss"))
+        body["cylinders"][0]["kind"] = "bore"
+        self.assertFalse(scorer.check_cylinders(facts, [target], kind="boss"))
+
+    def test_both_readers_must_find_the_exterior_axis_even_for_a_draft(self):
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "ee_09_l_bracket_width_40")
+        oracle = task["oracle"]
+        members = _passing_record(task)["observed"]["members"]
+        good = dict(self.good, volume=oracle["expected_volume"], bodies=2, extents=oracle["expected_extents"],
+                    bounds=[b["bounds"] for b in members], facts={"bodies": members})
+        moved = copy.deepcopy(good)
+        moved["facts"]["bodies"][0]["cylinders"][-1]["center"] = [48, 48, 0]
+        for product in ("cadio", "solidcraft"):
+            for clean in (True, False):
+                valid = self.verify(product, dict(good, lint_clean=clean), good, reopened=good, task=task)
+                self.assertEqual(valid["passed"], clean)
+                self.assertEqual(valid["details"]["draft_edit"], not clean)
+                for a, b in ((moved, good), (good, moved), (moved, moved), (good, dict(good, facts={}))):
+                    result = self.verify(product, dict(a, lint_clean=clean), b, reopened=good, task=task)
+                    self.assertFalse(result["passed"] or result["details"]["draft_edit"])
 
     def test_a_draft_edit_is_distinct_from_a_verified_delivery_for_both_products(self):
         task = {"oracle": dict(self.oracle, require_lint_clean=False)}

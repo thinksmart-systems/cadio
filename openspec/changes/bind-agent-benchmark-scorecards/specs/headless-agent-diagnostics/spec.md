@@ -70,3 +70,12 @@ Both benchmark drivers SHALL distinguish successful edits of drafts from verifie
 
 - **WHEN** a required member moves out of bounds or a required observation is missing
 - **THEN** the edit earns neither a pass nor draft credit in the initial score or a recount
+
+### Requirement: Measure the position of requested features
+
+Where the manifest specifies wall orientation, face area or exterior cylinder locations, the benchmark SHALL verify these features in world coordinates on the edit, native reopen and STEP readback. The comparison SHALL require independent STEP location evidence. The original and recomputed scores SHALL enforce the same checks.
+
+#### Scenario: Matching mass and bounds conceal a moved feature
+
+- **WHEN** a shell opens on the wrong side, a taper reverses, a boss shifts, a chamfer replaces a fillet, or a frame turns within its original bounds
+- **THEN** unchanged volume and bounds cannot earn credit for the affected stage or the edit, including draft credit

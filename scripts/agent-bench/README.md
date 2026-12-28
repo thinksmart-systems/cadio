@@ -23,14 +23,16 @@ Each entry in `tasks.json` declares:
 - `fixture_path`: repository-relative `.cadio` or `.step` fixture (`null` for `new_part`)
 - `setup_actions` and `reference_actions`: deterministic offline replay commands (`$FIXTURE` resolves to `fixture_path`)
 - `oracle`:
-  - Nominal tasks: `expected_volume`, `volume_tolerance`, `expected_bodies`, `expected_extents` (`[dx, dy, dz]`), optional `expected_bores` (`diameter`, `center`, `axis`), `require_lint_clean`, `require_reopen_survival`, `require_step_readback`
+  - Nominal tasks: `expected_volume`, `volume_tolerance`, `expected_bodies`, `expected_extents` (`[dx, dy, dz]`), optional `expected_bores` and `expected_bosses` (`diameter`, `center`, `axis`), `require_lint_clean`, `require_reopen_survival`, `require_step_readback`
   - Negative controls: `expected_refusal_kinds`, `preserve_volume`, `volume_tolerance`, `expected_bodies`, `expected_extents` of the original stock including any tool already placed before refusal, `require_lint_clean`
 
 Every negative control requires an `assembly` oracle, including single-body stock and any positioned tools. It specifies each body's world bounds and the required fits as `[role, role, gap_mm]` pairs. An empty `fits` list requires placement checks alone. The tolerance in millimetres applies to each bound and gap. Both full STEP readers must match every placement uniquely in each supplied STEP and each fresh export of a reopened native file.
 
 For declared fits, Cadio checks actual contact distances against the frozen pairs in live and reopened documents. For each disposable STEP import only, it records raw lint, reapplies the frozen fits and measures the pairs again. Unrelated warnings, missing pairs and lower bounds cannot certify a fit. The source documents remain untouched.
 
-The optional `expected_walls` check fixes planar wall centroids in world millimetres and outward unit normals for a single body. The reader combines coplanar patches by area, so splitting a wall or reordering faces does not change its position. A through-slot and a boss have opposite outward normals. The comparison checks each STEP independently with Cadio and SolidCraft, including a fresh export after opening the native file.
+For `expected_bosses`, Cadio checks distinct exterior cylinders, including rounded outside corners. The comparison also checks the axis, diameter and axial center with SolidCraft. Its exact face data has no bore or boss classification. For these constant-height cylindrical patches, projecting each face centroid onto its own axis gives the axial center even for a quarter round. This check does not cover oblique trims.
+
+The optional `expected_walls` check fixes planar wall centroids in world millimetres and outward unit normals for a single body. The reader combines coplanar patches by area, so splitting a wall or reordering faces does not change its position. A through-slot and a boss have opposite outward normals. Where the manifest specifies area, the merged patches must match within 1e-6 mm². This distinguishes the two annular ends of a tapered collar even when swapping their radii preserves volume. The comparison checks each STEP independently with Cadio and SolidCraft, including a fresh export after opening the native file.
 
 The local-edit position checks add acceptance criteria to the existing requests. Always compare runs with the same manifest digest and verifier version. The archived results predate these checks.
 

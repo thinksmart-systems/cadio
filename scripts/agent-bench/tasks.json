@@ -159,6 +159,13 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_walls": [
+          {"centroid": [-18, 0, 1], "normal": [1, 0, 0]},
+          {"centroid": [18, 0, 1], "normal": [-1, 0, 0]},
+          {"centroid": [0, -13, 1], "normal": [0, 1, 0]},
+          {"centroid": [0, 13, 1], "normal": [0, -1, 0]},
+          {"centroid": [0, 0, -8], "normal": [0, 0, 1]}
+        ],
         "expected_extents": [
           40.0,
           30.0,
@@ -200,6 +207,12 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_bosses": [
+          {"diameter": 4, "center": [-13, -8, 0], "axis": [0, 0, 1]},
+          {"diameter": 4, "center": [-13, 8, 0], "axis": [0, 0, 1]},
+          {"diameter": 4, "center": [13, -8, 0], "axis": [0, 0, 1]},
+          {"diameter": 4, "center": [13, 8, 0], "axis": [0, 0, 1]}
+        ],
         "expected_extents": [
           30.0,
           20.0,
@@ -255,6 +268,10 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_bosses": [
+          {"diameter": 20, "center": [0, 0, 0], "axis": [0, 0, 1]},
+          {"diameter": 12, "center": [0, 0, 10], "axis": [0, 0, 1]}
+        ],
         "expected_extents": [
           20.0,
           20.0,
@@ -291,6 +308,10 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_walls": [
+          {"centroid": [0, 0, 0], "normal": [0, 0, -1], "area": 1762.433478663874},
+          {"centroid": [0, 0, 14], "normal": [0, 0, 1], "area": 816.8140899333462}
+        ],
         "expected_extents": [
           50.0,
           50.0,
@@ -512,6 +533,10 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_bosses": [
+          {"diameter": 8, "center": [-10, 0, 6], "axis": [0, 0, 1]},
+          {"diameter": 8, "center": [10, 0, 6], "axis": [0, 0, 1]}
+        ],
         "expected_extents": [
           40.0,
           20.0,
@@ -1178,6 +1203,13 @@
         "require_lint_clean": false,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_bosses": [
+          {"diameter": 4, "center": [2, 48, 0], "axis": [0, 0, 1]},
+          {"diameter": 4, "center": [4, 48, 0], "axis": [0, 0, 1]},
+          {"diameter": 4, "center": [48, 2, 0], "axis": [0, 0, 1]},
+          {"diameter": 4, "center": [48, 4, 0], "axis": [0, 0, 1]},
+          {"diameter": 4, "center": [2, 2, 0], "axis": [0, 0, 1]}
+        ],
         "expected_extents": [
           50.0,
           66.0,
@@ -1498,6 +1530,13 @@
         "require_lint_clean": true,
         "require_reopen_survival": true,
         "require_step_readback": true,
+        "expected_walls": [
+          {"centroid": [-8.5, 0, 0.75], "normal": [1, 0, 0]},
+          {"centroid": [8.5, 0, 0.75], "normal": [-1, 0, 0]},
+          {"centroid": [0, -3.5, 0.75], "normal": [0, 1, 0]},
+          {"centroid": [0, 3.5, 0.75], "normal": [0, -1, 0]},
+          {"centroid": [0, 0, -3.5], "normal": [0, 0, 1]}
+        ],
         "expected_extents": [
           20.0,
           10.0,
