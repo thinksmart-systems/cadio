@@ -147,9 +147,12 @@ independent readback. The journal is separate from shell output and
 SolidCraft has no equivalent call record in this runner. Missing request
 evidence leaves the refusal unverified and preserves geometry results.
 An observed acceptance or independently confirmed stock change counts as
-a false pass.
+a false pass. If the producer times out on a negative control, the verifier
+still checks the archived calls and files for these violations. A timeout
+earns no pass, refusal, reopen or readback credit. Without a confirmed
+violation the negative remains unverified.
 
-To check a completed trial with the current verifier offline, run this from
+To recheck a completed trial or a timed-out negative control, run this from
 the repository root. The ordinal is the one-based JSONL line number. If the
 trial used OCCT, supply the reader as the fourth argument. Regrading uses
 the recorded task requirements even if the manifest has changed. It opens a

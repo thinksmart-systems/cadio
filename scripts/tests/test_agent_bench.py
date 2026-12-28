@@ -561,7 +561,7 @@ class ProductReadbackTests(unittest.TestCase):
                         self.revision += 1
                     if case == "parameter":
                         self.parameter += 1
-                    if case == "accepted":
+                    if case in ("accepted", "accepted_timeout"):
                         return False, {}, {}
                     if case == "disagree" and len(calls) > 1:
                         return True, {"kind": "unsupported", "message": "another failure"}, {}
@@ -591,12 +591,14 @@ class ProductReadbackTests(unittest.TestCase):
                     mock.patch.object(sys, "path", sys.path.copy()),
                 ):
                     runpy.run_path(str(work / "cadio_run.py"))["main"]()
+            if case == "accepted_timeout":
+                raise subprocess.TimeoutExpired(cmd, 1)
             stdout = "" if case == "refused" else '{"type":"tool_execution_start"}'
             return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
 
         check = dict(draft_edit=False, verified=True, readers={"solidcraft": {"volume": 800}},
                      unavailable=[], conflicts=[], confirmed_changes=[])
-        for case in ("other", "missing", "changed", "parameter", "accepted", "disagree", "claim", "refused", "center"):
+        for case in ("other", "missing", "changed", "parameter", "accepted", "accepted_timeout", "disagree", "claim", "refused", "center"):
             calls.clear()
             with (
                 self.subTest(case=case), tempfile.TemporaryDirectory() as tmp,
@@ -608,8 +610,8 @@ class ProductReadbackTests(unittest.TestCase):
                 trial = compare.run_single_pi_trial("cadio", task, 1, None, "cadio", None, 10, "low", None, root)
                 for row in (trial, compare.regrade_trial(root, trial, "cadio", None)):
                     self.assertEqual(row["correct_refusal"], case in ("refused", "center"))
-                    self.assertEqual(row["false_pass"], case == "accepted")
-                    self.assertTrue(row["independent_readback"])
+                    self.assertEqual(row["false_pass"], case in ("accepted", "accepted_timeout"))
+                    self.assertEqual(row["independent_readback"], case != "accepted_timeout")
                 if case == "other":
                     self.assertEqual(calls, [{"id": "f1", "radius": 14}])
                 if case == "missing":
@@ -1125,6 +1127,37 @@ class ProductReadbackTests(unittest.TestCase):
                 self.assertTrue(result["details"]["missing_evidence"])
                 self.assertEqual(result["details"]["unsupported_outputs"], ["output.cadio"])
 
+    def test_timeout_keeps_confirmed_stock_changes_without_awarding_credit(self):
+        task = dict(id="plate", title="plate", prompt="cut", group="new_part", split="dev",
+                    expect_refusal=True, oracle=dict(self.oracle, preserve_volume=400,
+                                                    expected_refusal_kinds=["unsupported"]))
+
+        def expire(cmd, *, cwd, **kwargs):
+            (Path(cwd) / "output.step").touch()
+            (Path(cwd) / "refusal.json").write_text(json.dumps(self.refusal))
+            raise subprocess.TimeoutExpired(cmd, 1)
+
+        changed = dict(self.good, volume=360)
+        for first, second, violation in ((changed, changed, True), (changed, self.good, False),
+                                         (self.good, self.good, False), (None, None, False)):
+            with (
+                self.subTest(first=first, second=second), tempfile.TemporaryDirectory() as tmp,
+                mock.patch.object(subprocess, "run", side_effect=expire),
+                mock.patch.object(compare, "measure_step_cadio", return_value=first),
+                mock.patch.object(compare, "measure_step_solidcraft", return_value=second),
+                mock.patch.object(compare, "check_request", return_value=("refused", self.refusal["kind"])),
+            ):
+                root = Path(tmp)
+                trial = compare.run_single_pi_trial("cadio", task, 1, None, "cadio", None, 1, "low", None, root)
+                self.assertTrue(trial["timed_out"])
+                for row in (trial, compare.regrade_trial(root, trial, "cadio", None)):
+                    self.assertEqual(row["false_pass"], violation)
+                    self.assertEqual(row["details"]["unverified"], not violation)
+                    self.assertFalse(row["passed"] or row["correct_refusal"])
+                    self.assertFalse(row["reopen_survival"] or row["independent_readback"])
+                result = compare.summarize_product("cadio", [task], [trial])["overall"]
+                self.assertEqual((result["timeouts"], result["false_passes"]), (1, int(violation)))
+
     def test_timeout_retains_partial_work_but_cannot_be_turned_into_a_pass(self):
         def expire(cmd, *, cwd, **kwargs):
             work = Path(cwd)
@@ -1138,8 +1171,8 @@ class ProductReadbackTests(unittest.TestCase):
             mock.patch.object(compare, "verify_product_output") as verifier,
         ):
             root = Path(tmp)
-            task = dict(id="negative", title="plate", prompt="edit", group="new_part", split="dev",
-                        expect_refusal=True, oracle=self.oracle)
+            task = dict(id="nominal", title="plate", prompt="edit", group="new_part", split="dev",
+                        expect_refusal=False, oracle=self.oracle)
             record = compare.run_single_pi_trial("cadio", task, 1, None, "cadio", None, 1, "low", None, root)
             self.assertTrue(record["timed_out"])
             self.assertFalse(record["correct_refusal"])

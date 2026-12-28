@@ -36,7 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v11"
+SCORING_VERSION = "agent-bench-live-compare-v12-timeouts"
 PRODUCT_NAMES = {"cadio": "Cadio", "solidcraft": "SolidCraft"}
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
@@ -732,11 +732,16 @@ def grade_files(
     # A late writer cannot inherit a verdict for the private grading copy.
     trial_files(root, record)
     unsupported = record["evidence"]["unsupported"]
-    if unsupported:
+    if unsupported or record["timed_out"]:
         result.update(passed=False, correct_refusal=False)
-        result["details"].update(missing_evidence=True, unsupported_outputs=unsupported, draft_edit=False)
         if record["expect_refusal"]:
             result["details"]["unverified"] = not result["false_pass"]
+    if unsupported:
+        result["details"].update(missing_evidence=True, unsupported_outputs=unsupported, draft_edit=False)
+    if record["timed_out"]:
+        # Completed calls and changed stock still count against the attempt.
+        # A late readback cannot earn credit, even on an offline recount.
+        result.update(independent_readback=False, reopen_survival=False)
     return result
 
 
@@ -744,7 +749,7 @@ def regrade_trial(
     root: Path, record: dict[str, Any], cadio_bin: str, occt_bin: Path | None,
 ) -> dict[str, Any]:
     """Recheck the recorded requirements offline without changing the original verdict."""
-    if record["timed_out"]:
+    if record["timed_out"] and not record["expect_refusal"]:
         raise ValueError("Regrading requires a completed trial")
     if record["requires_occt"] and occt_bin is None:
         raise ValueError("This trial requires the OCCT reader")
@@ -912,7 +917,7 @@ def run_single_pi_trial(
                 evidence["import_directory"] = str(work_dir)
             work_dir.rename(Path(td) / "scratch")
             archive.rename(work_dir)
-            if not timed_out:
+            if not timed_out or record["expect_refusal"]:
                 verdict = grade_files(evidence_root, record, cadio_bin, occt_bin, retain_export=True)
                 return {**record, **verdict}
         except (OSError, ValueError) as exc:
