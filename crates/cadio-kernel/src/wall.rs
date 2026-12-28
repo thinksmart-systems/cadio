@@ -589,7 +589,7 @@ fn sample_rim(body: &Body, loop_: &cadio_model::Loop, steps: usize, found: &mut 
 }
 
 /// Compare separate rims on the same turn, even if their seam or traversal differs.
-fn include_interval(range: &mut (f64, f64), (lo, hi): (f64, f64), period: Option<f64>) {
+pub(crate) fn include_interval(range: &mut (f64, f64), (lo, hi): (f64, f64), period: Option<f64>) {
     let shift = match period {
         Some(p) if range.0.is_finite() => ((range.0 + range.1 - lo - hi) / (2. * p)).round() * p,
         _ => 0.,

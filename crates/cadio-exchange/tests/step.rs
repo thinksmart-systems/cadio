@@ -460,3 +460,93 @@ fn cylindrical_wall_spans_survive_step_across_the_periodic_seam() {
         }
     }
 }
+
+fn split_sleeve(middle_radius: f64, degrees: f64) -> Body {
+    use cadio_model::Point2;
+
+    // Three coaxial sections, with either a continuous wall, a thin web
+    // between blind bores, or an internal relief between two lands.
+    let p = Point2::new;
+    let mut points = vec![
+        p(1.6, -3.),
+        p(4., -3.),
+        p(4., 3.),
+        p(1.6, 3.),
+        p(1.6, 0.005),
+    ];
+    if middle_radius != 1.6 {
+        points.extend([p(middle_radius, 0.005), p(middle_radius, -0.005)]);
+    }
+    points.push(p(1.6, -0.005));
+    cadio_kernel::revolve::revolve_angle(
+        &Profile::polyline(&points).expect("sleeve section"),
+        plane_for(Axis::Z),
+        Axis::Z,
+        degrees.to_radians(),
+        Tolerance::default(),
+    )
+    .expect("turned sleeve")
+}
+
+#[test]
+fn separate_coaxial_walls_keep_their_own_depths_across_step() {
+    use cadio_kernel::facts::{CylinderKind, compile_body_facts};
+    for middle in [0., 2.1] {
+        let stock = split_sleeve(middle, 360.);
+        let (back, _) = round_trip(
+            &stock,
+            Unit::Millimetre,
+            &format!("separated-{middle}.step"),
+        );
+        for body in [&stock, &back] {
+            let facts = compile_body_facts(body, body.tolerance);
+            let bores: Vec<_> = facts
+                .cylinders
+                .iter()
+                .filter(|c| c.kind == CylinderKind::Bore && (c.diameter - 3.2).abs() < 1e-9)
+                .collect();
+            assert_eq!(bores.len(), 2, "{bores:?}");
+            for (bore, z) in bores.iter().zip([-1.5025, 1.5025]) {
+                assert!(
+                    (bore.center[2] - z).abs() < 1e-9 && (bore.height - 2.995).abs() < 1e-9,
+                    "{bore:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn axial_splits_preserve_one_angular_span_across_step() {
+    use cadio_kernel::facts::{CylinderKind, compile_body_facts};
+    for degrees in [360., 90., -270.] {
+        let mut stock = split_sleeve(1.6, degrees);
+        // Visit both ends before the patch that joins them.
+        let faces = &stock.shells[0].faces;
+        let inner:Vec<_>=faces.iter().enumerate().filter_map(|(i,face)| {
+            matches!(stock.surface(face.surface),Some(cadio_model::SurfaceDef::Cylinder{radius,..}) if (radius-1.6).abs()<1e-9).then_some(i)
+        }).collect();
+        assert_eq!(inner.len(), 3);
+        stock.shells[0].faces.swap(inner[1], inner[2]);
+        let (back, _) = round_trip(
+            &stock,
+            Unit::Millimetre,
+            &format!("continuous-{degrees}.step"),
+        );
+        for body in [&stock, &back] {
+            let facts = compile_body_facts(body, body.tolerance);
+            let mut bores = facts
+                .cylinders
+                .iter()
+                .filter(|c| c.kind == CylinderKind::Bore);
+            let bore = bores.next().expect("sleeve bore");
+            assert!(bores.next().is_none());
+            assert_eq!(bore.face_count, 3);
+            assert!((bore.height - 6.).abs() < 1e-9);
+            assert!(
+                (bore.angular_span - degrees.to_radians().abs()).abs() < 1e-9,
+                "{bore:?}"
+            );
+        }
+    }
+}
