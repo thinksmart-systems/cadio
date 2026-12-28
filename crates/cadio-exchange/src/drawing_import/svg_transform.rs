@@ -1345,3 +1345,66 @@ pub(super) fn find_tag_end(slice: &str) -> Option<usize> {
 pub(super) fn local_tag_name(name: &str) -> &str {
     name.rsplit_once(':').map_or(name, |(_, local)| local)
 }
+
+pub(super) fn parse_tag_header(
+    body: &str,
+    line: usize,
+) -> Result<(String, std::collections::BTreeMap<String, String>), DrawingImportError> {
+    let bytes = body.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    let name = body[..pos].trim().to_owned();
+    if name.is_empty() {
+        return Err(DrawingImportError::Malformed {
+            line,
+            what: "empty XML tag name".to_owned(),
+        });
+    }
+    let mut attrs = std::collections::BTreeMap::new();
+    let skip_ws = |p: &mut usize| {
+        while *p < bytes.len() && bytes[*p].is_ascii_whitespace() {
+            *p += 1;
+        }
+    };
+    while pos < bytes.len() {
+        skip_ws(&mut pos);
+        if pos >= bytes.len() {
+            break;
+        }
+        let k_start = pos;
+        while pos < bytes.len() && bytes[pos] != b'=' && !bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        let key = body[k_start..pos].to_owned();
+        skip_ws(&mut pos);
+        if pos >= bytes.len() || bytes[pos] != b'=' {
+            attrs.insert(key, String::new());
+            continue;
+        }
+        pos += 1;
+        skip_ws(&mut pos);
+        if pos >= bytes.len() || (bytes[pos] != b'"' && bytes[pos] != b'\'') {
+            return Err(DrawingImportError::Malformed {
+                line,
+                what: format!("expected quoted value for attribute `{key}`"),
+            });
+        }
+        let q = bytes[pos];
+        pos += 1;
+        let v_start = pos;
+        while pos < bytes.len() && bytes[pos] != q {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return Err(DrawingImportError::Malformed {
+                line,
+                what: format!("unterminated attribute `{key}`"),
+            });
+        }
+        attrs.insert(key, unescape_xml(&body[v_start..pos]));
+        pos += 1;
+    }
+    Ok((name, attrs))
+}

@@ -1450,4 +1450,47 @@ mod tests {
             .collect();
         assert_eq!(types, vec!["<line>", "<line>", "<path>", "<polyline>"]);
     }
+
+    #[test]
+    fn svg_zero_radius_and_zero_size_shapes_skip_cleanly_while_negative_radii_error() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="SHAPES" stroke="black">
+    <circle cx="10" cy="10" r="0"/>
+    <circle cx="15" cy="15" r="0"><title>zero</title></circle>
+    <circle cx="20" cy="20"/>
+    <ellipse cx="30" cy="30" rx="0" ry="10"/>
+    <ellipse cx="40" cy="40" rx="10" ry="0"></ellipse>
+    <rect x="5" y="5" width="0" height="10"></rect>
+    <circle cx="60" cy="60" r="8"/>
+    <text x="10" y="85">KEPT_NOTE</text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with zero-radius circle/ellipse and zero-width rect must succeed");
+        assert!(report.unmapped_entities.is_empty());
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+        assert_eq!(imp.entities.len(), 1);
+        assert!(matches!(
+            imp.entities[0].curve,
+            ImportedCurve2D::Circle { radius, .. } if (radius - 8.0).abs() < 1e-6
+        ));
+        assert_eq!(imp.texts.len(), 1);
+        assert_eq!(imp.texts[0].text, "KEPT_NOTE");
+        assert_eq!(report.preserved_counts.get("circle"), Some(&1));
+
+        for bad_shape in [
+            r#"<circle cx="10" cy="10" r="-5"/>"#,
+            r#"<ellipse cx="10" cy="10" rx="-1" ry="5"/>"#,
+        ] {
+            let bad = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm">{bad_shape}</svg>"#
+            );
+            assert!(matches!(
+                import_svg_drawing_str(&bad, Unit::Millimetre, None),
+                Err(cadio_model::DrawingImportError::Malformed { .. })
+            ));
+        }
+    }
 }
