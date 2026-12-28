@@ -591,13 +591,47 @@ pub(super) fn resolve_svg_linetype(layer: &str, dash: &SvgDashState) -> Linetype
     }
 }
 
-/// Inherited SVG 1.1 text layout properties (`writing-mode`, `dominant-baseline`, `direction`)
-/// honoring inline CSS `style` precedence (`!important`), `inherit`, `initial`, and child resets.
+/// Inherited SVG 1.1 Section 10 text-layout properties (`writing-mode`, `dominant-baseline`,
+/// `direction`, `letter-spacing`, `word-spacing`, `kerning`, `glyph-orientation-horizontal`,
+/// `glyph-orientation-vertical`) honoring inline CSS `style` precedence (`!important`),
+/// `inherit`, `initial`, and child resets.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct SvgTextLayoutState {
     pub(super) writing_mode: Option<String>,
     pub(super) dominant_baseline: Option<String>,
     pub(super) direction: Option<String>,
+    pub(super) letter_spacing: Option<String>,
+    pub(super) word_spacing: Option<String>,
+    pub(super) kerning: Option<String>,
+    pub(super) glyph_orientation_horizontal: Option<String>,
+    pub(super) glyph_orientation_vertical: Option<String>,
+}
+
+fn is_svg_zero_length(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    let num_str = [
+        "vmin", "vmax", "rem", "px", "mm", "cm", "in", "pt", "pc", "em", "ex", "ch", "vw", "vh",
+        "%", "m",
+    ]
+    .iter()
+    .find_map(|unit| lower.strip_suffix(unit))
+    .unwrap_or(&lower)
+    .trim();
+    num_str
+        .parse::<f64>()
+        .is_ok_and(|v| v.is_finite() && v == 0.0)
+}
+
+fn is_svg_zero_angle(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    let num_str = ["grad", "turn", "deg", "rad"]
+        .iter()
+        .find_map(|unit| lower.strip_suffix(unit))
+        .unwrap_or(&lower)
+        .trim();
+    num_str
+        .parse::<f64>()
+        .is_ok_and(|v| v.is_finite() && v == 0.0)
 }
 
 impl SvgTextLayoutState {
@@ -639,32 +673,57 @@ impl SvgTextLayoutState {
             direction: resolve_prop(&self.direction, "direction", |v| {
                 v.eq_ignore_ascii_case("ltr")
             }),
+            letter_spacing: resolve_prop(&self.letter_spacing, "letter-spacing", |v| {
+                v.eq_ignore_ascii_case("normal") || is_svg_zero_length(v)
+            }),
+            word_spacing: resolve_prop(&self.word_spacing, "word-spacing", |v| {
+                v.eq_ignore_ascii_case("normal") || is_svg_zero_length(v)
+            }),
+            kerning: resolve_prop(&self.kerning, "kerning", |v| {
+                v.eq_ignore_ascii_case("auto") || is_svg_zero_length(v)
+            }),
+            glyph_orientation_horizontal: resolve_prop(
+                &self.glyph_orientation_horizontal,
+                "glyph-orientation-horizontal",
+                is_svg_zero_angle,
+            ),
+            glyph_orientation_vertical: resolve_prop(
+                &self.glyph_orientation_vertical,
+                "glyph-orientation-vertical",
+                |v| v.eq_ignore_ascii_case("auto") || is_svg_zero_angle(v),
+            ),
         }
     }
 
     pub(super) fn unmapped_reason(&self, local_tag: &str) -> Option<String> {
-        if let Some(ref wm) = self.writing_mode {
-            return Some(format!(
-                "<{local_tag}> with effective `writing-mode: {wm}` is unsupported on 2D sheet import; skipped"
-            ));
-        }
-        if let Some(ref db) = self.dominant_baseline {
-            return Some(format!(
-                "<{local_tag}> with effective `dominant-baseline: {db}` is unsupported on 2D sheet import; skipped"
-            ));
-        }
-        if let Some(ref dir) = self.direction {
-            return Some(format!(
-                "<{local_tag}> with effective `direction: {dir}` is unsupported on 2D sheet import; skipped"
-            ));
+        for (name, value) in [
+            ("writing-mode", self.writing_mode.as_deref()),
+            ("dominant-baseline", self.dominant_baseline.as_deref()),
+            ("direction", self.direction.as_deref()),
+            ("letter-spacing", self.letter_spacing.as_deref()),
+            ("word-spacing", self.word_spacing.as_deref()),
+            ("kerning", self.kerning.as_deref()),
+            (
+                "glyph-orientation-horizontal",
+                self.glyph_orientation_horizontal.as_deref(),
+            ),
+            (
+                "glyph-orientation-vertical",
+                self.glyph_orientation_vertical.as_deref(),
+            ),
+        ] {
+            if let Some(val) = value {
+                return Some(format!(
+                    "<{local_tag}> with effective `{name}: {val}` is unsupported on 2D sheet import; skipped"
+                ));
+            }
         }
         None
     }
 }
 
 /// Return an explicit diagnostic reason when an SVG `<text>` or `<tspan>` carries unsupported
-/// direct or inherited glyph-layout attributes (`rotate`, `<tspan>` `transform`, `textLength`,
-/// `baseline-shift`, or inherited `writing-mode`, `dominant-baseline`, `direction`).
+/// direct or inherited SVG 1.1 Section 10 glyph-layout attributes.
 pub(super) fn svg_unmapped_text_attr(
     local_tag: &str,
     attrs: &BTreeMap<String, String>,
@@ -705,10 +764,35 @@ pub(super) fn svg_unmapped_text_attr(
         && !bs.eq_ignore_ascii_case("baseline")
         && !bs.eq_ignore_ascii_case("inherit")
         && !bs.eq_ignore_ascii_case("initial")
-        && !matches!(bs, "0" | "0px" | "0mm" | "0%")
+        && !bs.eq_ignore_ascii_case("unset")
+        && !is_svg_zero_length(bs)
     {
         return Some(format!(
             "<{local_tag}> with `baseline-shift: {bs}` is unsupported on 2D sheet import; skipped"
+        ));
+    }
+    if let Some(ab) = prop("alignment-baseline")
+        && !ab.is_empty()
+        && !ab.eq_ignore_ascii_case("auto")
+        && !ab.eq_ignore_ascii_case("baseline")
+        && !ab.eq_ignore_ascii_case("alphabetic")
+        && !ab.eq_ignore_ascii_case("inherit")
+        && !ab.eq_ignore_ascii_case("initial")
+        && !ab.eq_ignore_ascii_case("unset")
+    {
+        return Some(format!(
+            "<{local_tag}> with `alignment-baseline: {ab}` is unsupported on 2D sheet import; skipped"
+        ));
+    }
+    if let Some(ub) = prop("unicode-bidi")
+        && !ub.is_empty()
+        && !ub.eq_ignore_ascii_case("normal")
+        && !ub.eq_ignore_ascii_case("inherit")
+        && !ub.eq_ignore_ascii_case("initial")
+        && !ub.eq_ignore_ascii_case("unset")
+    {
+        return Some(format!(
+            "<{local_tag}> with `unicode-bidi: {ub}` is unsupported on 2D sheet import; skipped"
         ));
     }
     effective_layout.unmapped_reason(local_tag)
@@ -1135,5 +1219,56 @@ mod tests {
         assert_eq!(vis_count("DISJOINT_FILL"), 8);
         assert_eq!(vis_count("STROKED_COINCIDENT"), 8);
         assert_eq!(report.preserved_counts.get("path"), Some(&2));
+    }
+
+    #[test]
+    fn svg_letter_word_spacing_kerning_glyph_orientation_and_bidi_layout_attrs_diagnose_unmapped() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="SPACING">
+    <text x="10" y="15" letter-spacing="5">DIRECT_LS</text>
+    <text x="10" y="25" style="letter-spacing: 2px !important" letter-spacing="normal">STYLE_LS</text>
+    <text x="10" y="35" word-spacing="4">DIRECT_WS</text>
+    <text x="10" y="45" kerning="1.5">DIRECT_KERN</text>
+    <text x="10" y="55" glyph-orientation-horizontal="90deg">DIRECT_GOH</text>
+    <text x="10" y="65" alignment-baseline="middle">DIRECT_AB</text>
+    <text x="10" y="75" unicode-bidi="bidi-override">DIRECT_BIDI</text>
+    <text x="10" y="85" letter-spacing="normal" word-spacing="0px" kerning="auto" glyph-orientation-horizontal="0deg" alignment-baseline="alphabetic" unicode-bidi="normal">NEUTRAL_OK</text>
+  </g>
+  <g id="INHERITED_LS" letter-spacing="5">
+    <text x="50" y="15">INHERITED_SKIP</text>
+    <text x="50" y="25" letter-spacing="normal">RESET_NORMAL_OK</text>
+    <text x="50" y="35" letter-spacing="0">RESET_ZERO_OK</text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with letter/word spacing and Section 10 text layout props");
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+        let labels: Vec<&str> = imp.texts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["NEUTRAL_OK", "RESET_NORMAL_OK", "RESET_ZERO_OK"]
+        );
+        assert_eq!(report.preserved_counts.get("text"), Some(&3));
+
+        assert_eq!(report.unmapped_entities.len(), 8);
+        for needle in [
+            "letter-spacing",
+            "word-spacing",
+            "kerning",
+            "glyph-orientation-horizontal",
+            "alignment-baseline",
+            "unicode-bidi",
+        ] {
+            assert!(
+                report
+                    .unmapped_entities
+                    .iter()
+                    .any(|u| u.entity_type == "<text>" && u.reason.contains(needle)),
+                "expected unmapped diagnostic for `{needle}`, got {:?}",
+                report.unmapped_entities
+            );
+        }
     }
 }
