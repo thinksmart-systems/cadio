@@ -24,9 +24,10 @@ use crate::dxf::mm_per;
 
 use super::dxf_helpers::{
     aci_to_rgb, collect_mtext_string, decode_dxf_text_escapes, detect_unsupported_mtext_formatting,
-    dxf_has_non_pos_z_ocs, dxf_skip_polyline_children, mtext_first_line_down_offset,
-    normalize_dxf_sheet_origin, parse_dxf_insunits, parse_dxf_mtext_layout, parse_dxf_pairs,
-    parse_dxf_text_layout, sanitize_mtext, split_dxf_mtext_paragraphs,
+    dxf_has_non_pos_z_ocs, dxf_skip_compound_children, dxf_unsupported_space_reason,
+    mtext_first_line_down_offset, normalize_dxf_sheet_origin, parse_dxf_insunits,
+    parse_dxf_mtext_layout, parse_dxf_pairs, parse_dxf_text_layout, sanitize_mtext,
+    split_dxf_mtext_paragraphs,
 };
 use super::{classify_linetype, validate_chord_tol};
 
@@ -147,14 +148,18 @@ pub fn import_dxf_drawing_str(
     while idx_ent < raw_entities.len() {
         let (etype, start_line, fields) = &raw_entities[idx_ent];
         let layer = field_str(fields, 8).unwrap_or("0").to_owned();
+        if let Some(reason) = dxf_unsupported_space_reason(fields) {
+            dxf_skip_compound_children(etype, fields, &raw_entities, &mut idx_ent);
+            report.record_unmapped(etype, &layer, format!("line {start_line}"), reason);
+            idx_ent += 1;
+            continue;
+        }
         let ent_ltype = field_str(fields, 6);
         let semantic = resolve_entity_linetype(&content.layers, &ltype_dashes, &layer, ent_ltype);
         ensure_layer(&mut content.layers, &layer, ent_ltype, semantic);
         let ent_visible = field_i32(fields, 60).unwrap_or(0) == 0;
         if dxf_has_non_pos_z_ocs(etype.as_str(), fields) {
-            if etype == "POLYLINE" {
-                dxf_skip_polyline_children(&raw_entities, &mut idx_ent);
-            }
+            dxf_skip_compound_children(etype, fields, &raw_entities, &mut idx_ent);
             report.record_unmapped(
                 etype,
                 &layer,

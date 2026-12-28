@@ -526,16 +526,81 @@ pub(crate) fn dxf_has_non_pos_z_ocs(etype: &str, fields: &[(i32, String, usize)]
         || z <= 1e-6
 }
 
-/// Advance `idx_ent` past trailing `VERTEX`/`SEQEND` sub-entities belonging to a skipped `POLYLINE`.
-pub(crate) fn dxf_skip_polyline_children(raw_entities: &[RawDxfEntity], idx_ent: &mut usize) {
-    while *idx_ent + 1 < raw_entities.len() {
-        match raw_entities[*idx_ent + 1].0.as_str() {
-            "VERTEX" => *idx_ent += 1,
-            "SEQEND" => {
-                *idx_ent += 1;
-                break;
+/// Return an explicit diagnostic reason when a DXF entity belongs to paper space (group `67 != 0`
+/// or invalid) or a non-`Model` layout tab (group `410` present and not `"Model"`), preventing
+/// paper-space layouts from being silently superimposed onto model-space coordinates.
+pub(crate) fn dxf_unsupported_space_reason(fields: &[(i32, String, usize)]) -> Option<String> {
+    if let Some((_, raw_space, _)) = fields.iter().find(|(c, _, _)| *c == 67) {
+        match raw_space.trim().parse::<i32>() {
+            Ok(0) => {}
+            Ok(1) => {
+                let layout = fields
+                    .iter()
+                    .find(|(c, _, _)| *c == 410)
+                    .map(|(_, v, _)| v.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Paper_Space");
+                return Some(format!(
+                    "DXF paper-space entity (group 67=1, layout `{layout}`) is skipped rather than superimposed onto model space"
+                ));
             }
-            _ => break,
+            Ok(other) => {
+                return Some(format!(
+                    "DXF entity uses unsupported space indicator group 67={other}; skipped rather than merging into model space"
+                ));
+            }
+            Err(_) => {
+                return Some(format!(
+                    "DXF entity has non-integer space indicator group 67=`{raw_space}`; skipped"
+                ));
+            }
+        }
+    }
+    if let Some((_, raw_layout, _)) = fields.iter().find(|(c, _, _)| *c == 410) {
+        let layout = raw_layout.trim();
+        if !layout.is_empty() && !layout.eq_ignore_ascii_case("Model") {
+            return Some(format!(
+                "DXF non-Model layout entity (group 410=`{layout}`) is skipped rather than superimposed onto model space"
+            ));
+        }
+    }
+    None
+}
+
+/// Advance `idx_ent` past trailing sub-entities (`VERTEX`/`SEQEND` for `POLYLINE`, or
+/// `ATTRIB`/`SEQEND` for `INSERT` with group `66 != 0`) belonging to a skipped parent entity.
+pub(crate) fn dxf_skip_compound_children(
+    etype: &str,
+    fields: &[(i32, String, usize)],
+    raw_entities: &[RawDxfEntity],
+    idx_ent: &mut usize,
+) {
+    let child_kind = if etype == "POLYLINE" {
+        Some("VERTEX")
+    } else if etype == "INSERT"
+        && fields
+            .iter()
+            .find(|(c, _, _)| *c == 66)
+            .and_then(|(_, v, _)| v.trim().parse::<i32>().ok())
+            .unwrap_or(0)
+            != 0
+    {
+        Some("ATTRIB")
+    } else {
+        None
+    };
+    let Some(child_tag) = child_kind else {
+        return;
+    };
+    while *idx_ent + 1 < raw_entities.len() {
+        let next = raw_entities[*idx_ent + 1].0.as_str();
+        if next == child_tag {
+            *idx_ent += 1;
+        } else if next == "SEQEND" {
+            *idx_ent += 1;
+            break;
+        } else {
+            break;
         }
     }
 }
@@ -793,5 +858,74 @@ pub(crate) fn aci_to_rgb(aci: i32) -> [u8; 3] {
         6 => [255, 0, 255],
         8 | 9 => [128, 128, 128],
         _ => [0, 0, 0],
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit tests fail fast"
+)]
+mod tests {
+    use cadio_model::Unit;
+
+    use super::super::import_dxf_drawing_str;
+
+    #[test]
+    fn dxf_paper_space_and_non_model_layout_entities_are_diagnosed_without_superimposing() {
+        let dxf = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n",
+            // Model space (implicit, explicit 67=0, explicit 410=Model) — preserved.
+            "0\nLINE\n8\nMODEL_GEOM\n10\n0.0\n20\n0.0\n11\n50.0\n21\n0.0\n",
+            "0\nLINE\n8\nMODEL_GEOM\n67\n0\n410\nModel\n10\n50.0\n20\n0.0\n11\n50.0\n21\n30.0\n",
+            // Paper space via group 67=1 (with layout name) — skipped before ensure_layer.
+            "0\nLINE\n8\nPAPER_BORDER\n67\n1\n410\nLayout1\n10\n0.0\n20\n0.0\n11\n297.0\n21\n210.0\n",
+            // Non-Model layout via group 410 without 67=1 — also skipped.
+            "0\nCIRCLE\n8\nLAYOUT2_ONLY\n410\nLayout2\n10\n100.0\n20\n100.0\n40\n25.0\n",
+            // Paper-space POLYLINE with VERTEX + SEQEND — child sub-entities skipped cleanly.
+            "0\nPOLYLINE\n8\nPAPER_POLY\n67\n1\n66\n1\n",
+            "0\nVERTEX\n8\nPAPER_POLY\n67\n1\n10\n1.0\n20\n1.0\n",
+            "0\nVERTEX\n8\nPAPER_POLY\n67\n1\n10\n9.0\n20\n9.0\n",
+            "0\nSEQEND\n8\nPAPER_POLY\n67\n1\n",
+            // Paper-space INSERT with 66=1 + ATTRIB + SEQEND — paper title-block tags must not leak.
+            "0\nINSERT\n8\nPAPER_TITLE\n67\n1\n410\nLayout1\n2\nTB_PAPER\n66\n1\n10\n0.0\n20\n0.0\n",
+            "0\nATTRIB\n8\nPAPER_TITLE\n67\n1\n2\nPART_NUMBER\n1\nPAPER-LEAK\n",
+            "0\nSEQEND\n8\nPAPER_TITLE\n67\n1\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+
+        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
+            .expect("DXF with mixed model-space and paper-space entities");
+        let imp = sheet.imported.as_ref().expect("imported DXF");
+
+        assert_eq!(imp.entities.len(), 2);
+        assert_eq!(report.preserved_counts.get("LINE"), Some(&2));
+        assert!(!report.preserved_counts.contains_key("CIRCLE"));
+        assert!(!report.preserved_counts.contains_key("POLYLINE"));
+        assert!(!report.preserved_counts.contains_key("ATTRIB"));
+        assert_eq!(imp.title_block, cadio_model::ImportedTitleBlock::default());
+
+        // Paper-space-only layers must not pollute content.layers.
+        assert!(imp.layers.contains_key("MODEL_GEOM"));
+        assert!(!imp.layers.contains_key("PAPER_BORDER"));
+        assert!(!imp.layers.contains_key("LAYOUT2_ONLY"));
+        assert!(!imp.layers.contains_key("PAPER_POLY"));
+        assert!(!imp.layers.contains_key("PAPER_TITLE"));
+
+        // Exactly 4 unmapped entries (LINE, CIRCLE, POLYLINE, INSERT) — zero leaked VERTEX/ATTRIB/SEQEND.
+        let kinds: Vec<&str> = report
+            .unmapped_entities
+            .iter()
+            .map(|u| u.entity_type.as_str())
+            .collect();
+        assert_eq!(kinds, vec!["LINE", "CIRCLE", "POLYLINE", "INSERT"]);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.reason.contains("model space"))
+        );
     }
 }
