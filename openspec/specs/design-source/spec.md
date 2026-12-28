@@ -1255,3 +1255,45 @@ An occurrence SHALL record its placement relative to the immediate parent. Each 
 
 - **WHEN** a Rust design source adds a `Sketch3D` constraint referencing an undeclared point/entity ID or a non-positive `distance` / out-of-range `angle`
 - **THEN** `cadio-design::sketch3d` refuses before lowering with a typed error naming the sketch feature and offending constraint argument
+
+### Requirement: Design sources author Class-A fairing, G2/G3 surface matching, and Sub-D cages with lossless lifting
+
+`cadio-design::surfacing` SHALL provide typed Rust DSL builders and `eval_rust_dsl` support for variational NURBS fairing, G1/G2/G3 surface continuity matching, and Catmull-Clark `SubdCage` solid construction and extraction. Lowered `.cadio` programs containing these operations SHALL round-trip losslessly through `lift_document` with `unlifted.is_empty()`.
+
+#### Scenario: Fairing, surface match, and Sub-D cage authored in Rust DSL evaluate and lift losslessly
+
+- **WHEN** a Rust design source constructs a `SubdCage` solid, fairs a NURBS surface with `delta_max`, and matches a boundary to `G2`/`G3` via `cadio-design::surfacing`
+- **THEN** `eval_rust_dsl` produces validated watertight solids matching kernel metrics, `lift_document` lifts every surfacing command with `unlifted.is_empty()`, and re-evaluating the lifted source yields identical geometry
+
+#### Scenario: Invalid surfacing DSL arguments refuse before lowering
+
+- **WHEN** a Rust design source passes a non-positive `delta_max` or an empty `SubdCage`
+- **THEN** `cadio-design::surfacing` refuses before emitting document commands with a typed error naming the feature and offending parameter
+
+### Requirement: Design sources author Mold & Castings and Sketch3D-based Piping/Wire Routing with lossless lifting
+
+`cadio-design::mold` and `cadio-design::routing` SHALL provide typed Rust DSL builders and `eval_rust_dsl` support for shrinkage scaling, core/cavity mold splitting, `Sketch3D`-driven pipe runs, standard fittings (`Elbow`, `Tee`, `Flange`), and multi-conductor wire harnesses. Lowered `.cadio` programs SHALL round-trip losslessly through `lift_document` with zero unlifted records.
+
+#### Scenario: Mold core/cavity split and Sketch3D pipe/harness assembly round-trip through eval_rust_dsl and lift_document
+
+- **WHEN** a Rust design source authors (a) a drafted enclosure with shrinkage and `Mold::split` core/cavity blocks and (b) a `Sketch3D`-driven `PipeRoute` with `Elbow`/`Tee`/`Flange` fittings and a `WireHarness`
+- **THEN** `eval_rust_dsl` builds closed validated B-Rep solids conserving mold volume and satisfying routing BOM lengths, `lift_document` lifts all mold and routing commands with `unlifted.is_empty()`, and re-evaluating the lifted source produces bit-identical geometry and BOMs
+
+#### Scenario: Out-of-bounds shrinkage or bend-radius violations in DSL refuse before lowering
+
+- **WHEN** a Rust design source declares a pipe or harness with bend radius below `min_bend_radius_mm`, invalid pipe wall thickness, or non-positive shrinkage scale
+- **THEN** `cadio-design::{mold,routing}` refuses before emitting document commands with a typed diagnostic naming the offending feature and parameter
+
+### Requirement: Design sources declare semantic MBD/PMI datums, feature control frames, and CAM operations with lossless lifting
+
+`cadio-design::pmi` and `cadio-design::cam` SHALL provide typed Rust DSL builders and `eval_rust_dsl` support for semantic `DatumFeature`s, `SemanticFeatureControlFrame`s (all 8 GD&T characteristics, `MMC`/`LMC` modifiers, datum frames), and neutral `CamOperation` toolpath setups (`Facing`, `Pocket25D`, `Contour25D`, `DrillCycle`, `BallEnd3Axis`, `Indexed5Axis`). Lowered `.cadio` programs SHALL round-trip losslessly through `lift_document` with `unlifted.is_empty()`.
+
+#### Scenario: Semantic PMI annotations and multi-axis CAM setup authored in Rust DSL evaluate and lift losslessly
+
+- **WHEN** a Rust design source attaches semantic `DatumFeature`s and `FeatureControlFrame`s via `cadio-design::pmi` and declares a multi-operation CAM setup via `cadio-design::cam`
+- **THEN** `eval_rust_dsl` evaluates live PMI validation and zero-gouge CAM toolpaths deterministically, `lift_document` lifts all PMI and CAM commands with `unlifted.is_empty()`, and re-evaluating the lifted source yields identical validation results and RS-274 G-code
+
+#### Scenario: Invalid PMI or CAM DSL parameters refuse before lowering
+
+- **WHEN** a Rust design source declares a `Flatness` frame with a datum reference, a non-positive tolerance, or a CAM `ToolSpec` with `diameter_mm <= 0.0` or `feed_mm_min <= 0.0`
+- **THEN** `cadio-design::{pmi,cam}` refuses before emitting document commands with a typed error naming the offending feature and parameter
