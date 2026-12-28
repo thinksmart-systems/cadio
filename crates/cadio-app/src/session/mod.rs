@@ -846,6 +846,9 @@ struct Document {
     title_block: cadio_kernel::hlr::TitleBlock,
     /// Production drawing sheets by name (part of undo snapshot).
     drawing_sheets: std::collections::BTreeMap<String, cadio_model::drawing::DrawingSheet>,
+    /// Tracked source files (path + SHA-256 digest) for imported 2D DXF/SVG drawing sheets
+    /// (part of undo snapshot; included in `review_digest` and `check_imports`).
+    drawing_inputs: std::collections::BTreeMap<String, imports::Input>,
     custom_features: Vec<cadio_model::CustomFeatureInstance>,
     entity_materials: std::collections::BTreeMap<String, String>,
     weld_callouts: Vec<cadio_model::WeldCallout>,

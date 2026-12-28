@@ -324,6 +324,9 @@ impl Session {
             .validate()
             .map_err(|error| CommandError::Refused(error.to_string()))?;
         self.checkpoint();
+        if sheet.imported.is_none() {
+            self.document.drawing_inputs.remove(&name);
+        }
         self.document.drawing_sheets.insert(name, sheet);
         self.invalidate_caches();
         Ok(())

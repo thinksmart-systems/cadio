@@ -26,6 +26,7 @@ impl Session {
             .iter()
             .filter_map(|f| f.recipe.as_ref())
             .flat_map(|r| r.inputs.iter())
+            .chain(self.document.drawing_inputs.values())
     }
 
     /// The text identifies the commands and paths. Append one fixed-size SHA-256
@@ -285,5 +286,128 @@ pub(super) fn parse_profiles(
             .and_then(|drawing| cadio_exchange::svg::svg_to_profiles(&drawing, unit))
             .map_err(|error| format!("{path}: {error}")),
         other => Err(format!("unsupported 2D profile import command `{other}`")),
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit tests fail fast"
+)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn import_drawing_tracks_bytes_in_review_digest_check_imports_and_undo() {
+        let dir =
+            std::env::temp_dir().join(format!("cadio_drawing_input_review_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let dxf_path = dir.join("sheet.dxf");
+        let svg_path = dir.join("detail.svg");
+        let empty_cadio = dir.join("empty.cadio");
+        let proposal_cadio = dir.join("proposal.cadio");
+
+        let dxf_v1 = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n",
+            "0\nLINE\n8\nVISIBLE\n10\n0.0\n20\n0.0\n11\n40.0\n21\n0.0\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+        let dxf_v2 = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n",
+            "0\nLINE\n8\nVISIBLE\n10\n0.0\n20\n0.0\n11\n85.0\n21\n0.0\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+        let svg_v1 = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><line x1="0" y1="0" x2="20" y2="0" stroke="black"/></svg>"#;
+        let svg_v2 = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><line x1="0" y1="0" x2="45" y2="0" stroke="black"/></svg>"#;
+
+        std::fs::write(&dxf_path, dxf_v1).expect("write dxf v1");
+        std::fs::write(&svg_path, svg_v1).expect("write svg v1");
+
+        let empty_drv = super::super::driver::Driver::new();
+        std::fs::write(
+            &empty_cadio,
+            super::super::program::save(empty_drv.session()).to_text(),
+        )
+        .expect("write empty cadio");
+
+        let mut d = super::super::driver::Driver::new();
+        let initial_doc = super::super::program::save(d.session());
+        let initial_digest = d.session().review_digest(&initial_doc);
+
+        d.call(
+            "doc.import_drawing",
+            json!({ "path": dxf_path, "sheet_name": "main_dxf" }),
+        )
+        .expect("import dxf");
+        let after_dxf_doc = super::super::program::save(d.session());
+        let dxf_v1_digest = d.session().review_digest(&after_dxf_doc);
+        assert_ne!(dxf_v1_digest, initial_digest);
+        assert!(d.session().check_imports(None).is_ok());
+
+        // Proposal importing the SVG on top of the DXF; write & review against v1 bytes.
+        let mut prop_drv = super::super::driver::Driver::new();
+        prop_drv
+            .call(
+                "doc.import_drawing",
+                json!({ "path": dxf_path, "sheet_name": "main_dxf" }),
+            )
+            .expect("proposal dxf");
+        prop_drv
+            .call(
+                "doc.import_drawing",
+                json!({ "path": svg_path, "sheet_name": "detail_svg" }),
+            )
+            .expect("proposal svg");
+        std::fs::write(
+            &proposal_cadio,
+            super::super::program::save(prop_drv.session()).to_text(),
+        )
+        .expect("write proposal cadio");
+
+        let review = d
+            .call("doc.patch", json!({ "path": proposal_cadio }))
+            .expect("review proposal")
+            .result;
+        let accept = json!({
+            "path": proposal_cadio,
+            "base_digest": review["base_digest"],
+            "expected_digest": review["digest"],
+            "discard": true
+        });
+
+        // Modifying the SVG input on disk between review and apply must reject stale expected_digest.
+        std::fs::write(&svg_path, svg_v2).expect("write svg v2");
+        let svg_err = d
+            .call("doc.apply_patch", accept.clone())
+            .expect_err("apply_patch must reject modified SVG input");
+        assert!(svg_err.to_string().contains("changed since review"));
+
+        // Restore SVG, then modify the base DXF on disk: check_imports and apply_patch must fail.
+        std::fs::write(&svg_path, svg_v1).expect("restore svg v1");
+        std::fs::write(&dxf_path, dxf_v2).expect("write dxf v2");
+        assert!(d.session().check_imports(None).is_err());
+        assert!(d.call("doc.patch", json!({ "path": empty_cadio })).is_err());
+        assert!(d.call("doc.apply_patch", accept.clone()).is_err());
+
+        // Undo removes the tracked DXF input and restores review_digest + check_imports.
+        d.call("doc.undo", json!({})).expect("undo import_drawing");
+        let undone_doc = super::super::program::save(d.session());
+        assert_eq!(d.session().review_digest(&undone_doc), initial_digest);
+        assert!(d.session().check_imports(None).is_ok());
+
+        // Redo restores the tracked v1 DXF input (still mismatches v2 on disk until v1 restored).
+        d.call("doc.redo", json!({})).expect("redo import_drawing");
+        assert!(d.session().check_imports(None).is_err());
+        std::fs::write(&dxf_path, dxf_v1).expect("restore dxf v1");
+        assert!(d.session().check_imports(None).is_ok());
+        d.call("doc.apply_patch", accept)
+            .expect("apply_patch succeeds once reviewed inputs match");
+        assert!(d.session().drawing_sheets().contains_key("detail_svg"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

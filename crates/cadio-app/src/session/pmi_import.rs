@@ -747,10 +747,31 @@ impl Session {
     ) -> Result<ImportDrawingResult, String> {
         params.validate()?;
         let path = Path::new(params.path.trim());
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext == "dwg" {
+            return Err(
+                cadio_model::DrawingImportError::UnsupportedFormat("DWG".to_owned()).to_string(),
+            );
+        }
+        if !ext.is_empty() && ext != "dxf" && ext != "svg" {
+            return Err(cadio_model::DrawingImportError::UnsupportedFormat(
+                ext.to_ascii_uppercase(),
+            )
+            .to_string());
+        }
+        let (input, bytes) = super::imports::Input::read(path)
+            .map_err(|err| cadio_model::DrawingImportError::Io(err).to_string())?;
         let target_unit = self.document.units;
-        let (sheet, report) =
-            cadio_exchange::import_drawing(path, target_unit, params.chord_tolerance_mm)
-                .map_err(|err| err.to_string())?;
+        let (sheet, report) = cadio_exchange::import_drawing_bytes(
+            &bytes,
+            Some(&ext),
+            target_unit,
+            params.chord_tolerance_mm,
+        )
+        .map_err(|err| err.to_string())?;
 
         let sheet_name = params
             .sheet_name
@@ -783,6 +804,9 @@ impl Session {
         self.document
             .drawing_sheets
             .insert(sheet_name.clone(), sheet);
+        self.document
+            .drawing_inputs
+            .insert(sheet_name.clone(), input);
         self.revision += 1;
         self.dirty = true;
 
