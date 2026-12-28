@@ -37,8 +37,9 @@ mod surface_diagnostics;
 pub(in crate::shell_nsh) mod tag_input;
 use diagnostics::displayed_scene_with_rt;
 use diagnostics::{
-    Diagnostics, FrameBudgetRecorder, MeshLodKey, geometry_caption, patch_tint, software_model,
-    source_tint,
+    Diagnostics, FrameBudgetRecorder, GPU_DEVICE_OPEN_TIMEOUT, GPU_READY_SAFETY_TIMEOUT,
+    MeshLodKey, geometry_caption, patch_tint, should_activate_software_fallback, software_model,
+    source_tint, viewport_status_caption,
 };
 pub(super) use diagnostics::{displayed_scene, displayed_scene_shared};
 
@@ -366,6 +367,7 @@ struct CachedMesh {
 
 struct ModelRenderer {
     shared: SharedFrame,
+    device_opened: Arc<std::sync::atomic::AtomicBool>,
     renderer: Option<gpu::Renderer>,
     studio_rt: studio_rt::StudioRtViewport,
     mesh: Option<CachedMesh>,
@@ -377,6 +379,10 @@ struct ModelRenderer {
 
 impl GpuRenderer for ModelRenderer {
     fn prepare(&mut self, cx: &nsh_gpu::GpuContext<'_>) {
+        // Signal that the host opened a real GPU device so the viewport never prematurely
+        // drops into 2D software fallback while the first frame compiles/uploads.
+        self.device_opened
+            .store(true, std::sync::atomic::Ordering::Release);
         // Drop any swapchain-device-bound pipelines, buffers, or cached meshes before
         // binding to a newly opened GPU device (NSH 0.11 multi-window / device recreation).
         self.renderer = None;
@@ -411,7 +417,18 @@ impl ModelRenderer {
         };
         let (width, height) = (frame.width(), frame.height());
         let renderer = self.renderer.get_or_insert_with(|| {
-            gpu::Renderer::on_device(frame.device(), frame.queue(), width, height)
+            let started = std::time::Instant::now();
+            let r = gpu::Renderer::on_device(frame.device(), frame.queue(), width, height);
+            if std::env::var_os("CADIO_TRACE_VIEW").is_some() {
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!(
+                        "CADIO_VIEWPORT on_device {}ms\n",
+                        started.elapsed().as_millis()
+                    ),
+                );
+            }
+            r
         });
         if renderer.size() != (width, height) {
             renderer.resize(width, height);
@@ -617,45 +634,6 @@ fn command(state: &Shared, changed: Signal<u64>, id: &str, params: Value) {
     changed.update(|n| *n = n.wrapping_add(1));
 }
 
-/// Cold-start Metal/Vulkan/DX12 shader compilation can take ~3.5–5s on first launch.
-/// Wait long enough that normal GPU initialization completes without flashing or falling
-/// back into the 2D software canvas presenter.
-pub(super) const GPU_READY_FALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
-
-pub(super) fn viewport_status_caption(
-    ready: bool,
-    fallback: bool,
-    base: String,
-    rt_on: bool,
-    rt_spp: Option<(u32, u32)>,
-) -> String {
-    if ready {
-        if rt_on {
-            let rt_label = match rt_spp {
-                Some((0, _)) => "Studio RT · Live SVGF".into(),
-                Some((spp, target)) if spp >= target => format!("Studio RT · {spp} spp"),
-                Some((spp, target)) => format!("Studio RT · {spp}/{target} spp"),
-                None => "Studio RT".into(),
-            };
-            if base.is_empty() {
-                rt_label
-            } else {
-                format!("{base} · {rt_label}")
-            }
-        } else {
-            base
-        }
-    } else if fallback {
-        if base.is_empty() {
-            "Software".into()
-        } else {
-            format!("{base} · Software")
-        }
-    } else {
-        "Starting graphics…".into()
-    }
-}
-
 #[derive(Clone)]
 struct Interaction {
     state: Shared,
@@ -787,10 +765,28 @@ pub(super) fn viewport(
     let ready = signal(false);
     let software = std::env::var("CADIO_SOFTWARE_RENDERING").as_deref() == Ok("1");
     let fallback = signal(software);
+    let device_opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let traced_software = std::cell::Cell::new(false);
     if !software {
-        nsh_core::element::set_timeout(GPU_READY_FALLBACK_TIMEOUT, move || {
-            if !ready.get_untracked() {
+        let opened_fast = device_opened.clone();
+        nsh_core::element::set_timeout(GPU_DEVICE_OPEN_TIMEOUT, move || {
+            let opened = opened_fast.load(std::sync::atomic::Ordering::Acquire);
+            if should_activate_software_fallback(
+                ready.get_untracked(),
+                opened,
+                GPU_DEVICE_OPEN_TIMEOUT,
+            ) {
+                fallback.set(true);
+            }
+        });
+        let opened_safety = device_opened.clone();
+        nsh_core::element::set_timeout(GPU_READY_SAFETY_TIMEOUT, move || {
+            let opened = opened_safety.load(std::sync::atomic::Ordering::Acquire);
+            if should_activate_software_fallback(
+                ready.get_untracked(),
+                opened,
+                GPU_READY_SAFETY_TIMEOUT,
+            ) {
                 fallback.set(true);
             }
         });
@@ -812,8 +808,10 @@ pub(super) fn viewport(
     }));
     let source = renderer_source({
         let frame = frame.clone();
+        let device_opened = device_opened.clone();
         move || ModelRenderer {
             shared: frame.clone(),
+            device_opened: device_opened.clone(),
             renderer: None,
             studio_rt: studio_rt::StudioRtViewport::new(),
             mesh: None,

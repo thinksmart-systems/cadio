@@ -395,6 +395,66 @@ impl MeshLodKey {
     }
 }
 
+/// Fast fallback window when `nsh-engine` never opens a GPU adapter/device (`prepare` not called).
+pub(super) const GPU_DEVICE_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Generous safety net if a host opens a GPU device (`prepare` called) yet never delivers frame 1.
+pub(super) const GPU_READY_SAFETY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Decide whether the 2D software canvas presenter should activate at `elapsed` since viewport mount.
+///
+/// Hosts with no GPU adapter never call `GpuRenderer::prepare()`, so `!device_opened` falls back
+/// quickly at [`GPU_DEVICE_OPEN_TIMEOUT`]. Hosts that opened a GPU device wait up to
+/// [`GPU_READY_SAFETY_TIMEOUT`] instead of racing shader compilation.
+pub(super) fn should_activate_software_fallback(
+    ready: bool,
+    device_opened: bool,
+    elapsed: Duration,
+) -> bool {
+    if ready {
+        return false;
+    }
+    if device_opened {
+        elapsed >= GPU_READY_SAFETY_TIMEOUT
+    } else {
+        elapsed >= GPU_DEVICE_OPEN_TIMEOUT
+    }
+}
+
+pub(super) fn viewport_status_caption(
+    ready: bool,
+    fallback: bool,
+    base: String,
+    rt_on: bool,
+    rt_spp: Option<(u32, u32)>,
+) -> String {
+    if ready {
+        if rt_on {
+            let rt_label = match rt_spp {
+                Some((0, _)) => "Studio RT · Live SVGF".into(),
+                Some((spp, target)) if spp >= target => format!("Studio RT · {spp} spp"),
+                Some((spp, target)) => format!("Studio RT · {spp}/{target} spp"),
+                None => "Studio RT".into(),
+            };
+            if base.is_empty() {
+                rt_label
+            } else {
+                format!("{base} · {rt_label}")
+            }
+        } else {
+            base
+        }
+    } else if fallback {
+        if base.is_empty() {
+            "Software".into()
+        } else {
+            format!("{base} · Software")
+        }
+    } else {
+        "Starting graphics…".into()
+    }
+}
+
 pub(super) fn geometry_caption(session: &crate::session::Session) -> String {
     if let Some(pending) = session.pending() {
         return match pending.error.as_deref() {

@@ -208,7 +208,7 @@ impl Renderer {
         if comb.vertex_count > 0
             && let Some(ref buffer) = comb.vertex_buffer
         {
-            pass.set_pipeline(&self.curvature_comb);
+            pass.set_pipeline(self.curvature_comb_pipeline());
             pass.set_bind_group(0, bg, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..comb.vertex_count, 0..1);

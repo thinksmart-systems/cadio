@@ -133,11 +133,48 @@ fn raster_viewport_never_enables_ground_shadow_and_gates_crevice_ao_on_opaque_fa
 }
 
 #[test]
-fn gpu_fallback_timeout_exceeds_cold_shader_compile_and_ready_supersedes_fallback() {
-    assert!(
-        GPU_READY_FALLBACK_TIMEOUT >= Duration::from_secs(10),
-        "GPU fallback timeout ({GPU_READY_FALLBACK_TIMEOUT:?}) must accommodate cold shader compilation"
-    );
+fn gpu_fallback_distinguishes_missing_device_from_active_compile_and_ready_supersedes() {
+    assert!(GPU_READY_SAFETY_TIMEOUT >= Duration::from_secs(15));
+    // GPU-less host (`device_opened == false`) falls back once open timeout elapses.
+    assert!(!should_activate_software_fallback(
+        false,
+        false,
+        Duration::from_secs(1)
+    ));
+    assert!(should_activate_software_fallback(
+        false,
+        false,
+        GPU_DEVICE_OPEN_TIMEOUT
+    ));
+    // Active GPU host (`device_opened == true`) does NOT fall back at the open timeout;
+    // it waits until the generous hung-host safety net.
+    assert!(!should_activate_software_fallback(
+        false,
+        true,
+        GPU_DEVICE_OPEN_TIMEOUT
+    ));
+    assert!(!should_activate_software_fallback(
+        false,
+        true,
+        Duration::from_secs(10)
+    ));
+    assert!(should_activate_software_fallback(
+        false,
+        true,
+        GPU_READY_SAFETY_TIMEOUT
+    ));
+    // Ready GPU never activates software fallback regardless of elapsed time.
+    assert!(!should_activate_software_fallback(
+        true,
+        true,
+        Duration::from_secs(60)
+    ));
+    assert!(!should_activate_software_fallback(
+        true,
+        false,
+        Duration::from_secs(60)
+    ));
+
     // Starting state before GPU ready or fallback timeout.
     assert_eq!(
         viewport_status_caption(false, false, String::new(), false, None),

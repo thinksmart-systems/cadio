@@ -251,7 +251,7 @@ impl Renderer {
         if buf.vertex_count > 0
             && let Some(ref buffer) = buf.vertex_buffer
         {
-            pass.set_pipeline(&self.sketch3d_overlay);
+            pass.set_pipeline(self.sketch3d_overlay_pipeline());
             pass.set_bind_group(0, bg, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..buf.vertex_count, 0..1);
