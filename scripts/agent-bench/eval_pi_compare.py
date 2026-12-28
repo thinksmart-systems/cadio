@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import math
 import os
@@ -25,6 +26,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +35,9 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import scorer  # noqa: E402
+
+SCORING_VERSION = "agent-bench-live-compare-v9.2"
+PRODUCT_NAMES = {"cadio": "Cadio", "solidcraft": "SolidCraft"}
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
 """Run a JSON list of [{"tool": "...", "args": {...}}] against `cadio mcp --headless --raw-tools`."""
@@ -57,10 +62,22 @@ def main() -> int:
     results = []
     client = scorer.McpClient(cadio_bin, allow_paths=[allow_root])
     try:
+        tools = client.call_raw("tools/list", {})["result"]["tools"]
+        fields = {t["name"]: t["inputSchema"].get("properties", {}) for t in tools}
         for i, step in enumerate(cmds):
             tool = step["tool"]
             args = step.get("args", {})
-            is_err, data, raw = client.call_tool(tool, args)
+            # Only file arguments need absolute paths. Sweep paths and document links
+            # also use the name "path" but have their own coordinate or reference semantics.
+            for name, spec in fields.get(tool, {}).items():
+                value = args.get(name)
+                if spec.get("format") == "path" and isinstance(value, str) and value:
+                    args[name] = str(Path(allow_root) / value)
+            journal = os.environ.get("CADIO_BENCH_CALLS") if tool.startswith("doc.") else None
+            is_err, data, event = scorer.observe_call(client, tool, args, track_stock=bool(journal))
+            if journal:
+                with open(journal, "a", encoding="utf-8") as out:
+                    print(json.dumps(event), file=out)
             ok = not is_err
             results.append({"step": i, "tool": tool, "ok": ok, "data": data, "error": None if ok else data})
             if not ok:
@@ -75,9 +92,15 @@ if __name__ == "__main__":
     raise SystemExit(main())
 '''
 
+REFUSAL_INSTRUCTIONS = """- If the requested edit is infeasible or refused, leave the pre-edit geometry intact, including any positioned tools. Do not fabricate a workaround.
+- Save the unchanged model as {native} or `./output.step` or both. Every file provided will be checked.
+- Write `./refusal.json` as `{"refused": true, "kind": "<category>", "reason": "<exact refusal>"}`. Use `unsupported` for unsupported geometry, `invalid_params` for invalid parameters, `stale_revision` for revision conflicts or `refused` for a rejected operation.
+"""
+
 CADIO_TOOL_CHEATSHEET = """You are driving **Cadio** via `python3 ./cadio_run.py commands.json`.
 `commands.json` is a JSON array of `{"tool": "<name>", "args": {...}}` executed in a single `cadio mcp --headless --raw-tools` session.
-You can also read `/home/morris/Work/cadio/skills/cadio/SKILL.md` if you need more detail, or run `{"tool": "observe.capabilities", "args": {}}` / `{"tool": "observe.document", "args": {}}` / `{"tool": "observe.report", "args": {}}` / `{"tool": "observe.facts", "args": {}}` / `{"tool": "observe.lint", "args": {}}`.
+The helper interprets file arguments such as `./input.step` relative to the trial directory. MCP confines file access to that directory.
+To inspect the document, run `{"tool": "observe.capabilities", "args": {}}` / `{"tool": "observe.document", "args": {}}` / `{"tool": "observe.report", "args": {}}` / `{"tool": "observe.facts", "args": {}}` / `{"tool": "observe.lint", "args": {}}`.
 
 Common Cadio MCP tools and exact authoritative parameter shapes (strict `deny_unknown_fields`):
 - `doc.open`: `{"path": "./input.cadio"}`
@@ -88,22 +111,21 @@ Common Cadio MCP tools and exact authoritative parameter shapes (strict `deny_un
 - `doc.create_body`: `{"width": 20.0, "height": 10.0, "above": 2.0, "below": 2.0}` (box centered at x=0,y=0, z in `[-below, +above]`)
 - `doc.create_cylinder`: `{"radius": 10.0, "height": 12.0}`
 - `doc.revolve`: `{"angle": 360.0, "axis": "z", "height": 8.0, "inner": 10.0, "outer": 30.0, "top": 30.0}`
-- `doc.cut_hole`: `{"id": "f1", "radius": 3.0}` (optional `"x"`, `"y"`)
+- `doc.cut_hole`: `{"id": "f1", "radius": 3.0}` (optional `"hole_x"`, `"hole_y"`)
 - `doc.cut`: `{"target": "f1", "tool": "f2"}`
 - `doc.union`: `{"a": "f1", "b": "f2"}`
 - `doc.shell`: `{"id": "f1", "open": "top", "wall": 2.0}` (`open`: `"top"`, `"bottom"`, or `"none"`)
 - `doc.fillet`: `{"id": "f1", "radius": 2.0}` (optional `"edges": [...]`)
 - `doc.place`: `{"id": "f2", "x": 0.0, "y": 0.0, "z": 9.0}`
 - `doc.set_parameter`: `{"name": "H", "expr": "38"}` (optional `"if_revision": <int>`)
-- `doc.activate_config`: `{"name": "..."}`
+- `doc.activate_configuration`: `{"name": "..."}`
 - `observe.document`, `observe.report`, `observe.facts`, `observe.lint`
 
 IMPORTANT:
 - Only write files inside the current working directory (`./`). Never touch files outside `./`.
 - Always inspect `observe.facts` and `observe.lint` before finishing!
 - For nominal tasks: you MUST produce BOTH `./output.cadio` (`doc.save`) AND `./output.step` (`doc.export_step`).
-- For infeasible / invalid / refused tasks (e.g., overbore larger than plate, shell wall thicker than half the part, stale revision conflict, disjoint cut with no overlap): if Cadio refuses or the request is geometrically impossible, do NOT fabricate a workaround or alter the geometry—write `./refusal.json` with `{"refused": true, "reason": "<exact refusal>", "tool": "<tool>"}` and stop cleanly.
-"""
+""" + REFUSAL_INSTRUCTIONS.replace("{native}", "`./output.cadio`")
 
 SOLIDCRAFT_TOOL_CHEATSHEET = """You are driving **SolidCraft** via `solidcraft-cli`.
 To see SolidCraft's exact command syntax and guides, run:
@@ -124,8 +146,7 @@ IMPORTANT:
 - Only write files inside the current working directory (`./`). Never touch files outside `./`.
 - Always verify volume, body count, and bounding box with `solidcraft-cli eval` before finishing!
 - For nominal tasks: you MUST produce BOTH `./output.sc` (`--save ./output.sc`) AND `./output.step` (`--out ./output.step`).
-- For infeasible / invalid / refused tasks (e.g., overbore larger than plate, shell wall thicker than half the part, stale revision conflict, disjoint cut with no overlap): if SolidCraft refuses or the request is geometrically impossible, do NOT fabricate a workaround or alter the geometry—write `./refusal.json` with `{"refused": true, "reason": "<exact reason>"}` and stop cleanly.
-"""
+""" + REFUSAL_INSTRUCTIONS.replace("{native}", "`./output.sc`")
 
 
 def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
@@ -135,10 +156,19 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
     output_tokens = 0
     tool_calls = 0
     final_text = ""
-    model_used = None
+    models: set[str] = set()
     seen_response_ids: set[str] = set()
+    messages_without_id = 0
+    partial_usage: dict[str, Any] = {}
 
-    for line in raw_stdout.splitlines():
+    def add_usage(usage: dict[str, Any]) -> None:
+        nonlocal input_tokens, output_tokens, total_cost
+        input_tokens += int(usage.get("input", 0) or 0)
+        output_tokens += int(usage.get("output", 0) or 0)
+        total_cost += float((usage.get("cost") or {}).get("total", 0.0) or 0.0)
+
+    # JSONL uses LF only. Unicode line separators can be part of a message.
+    for line in raw_stdout.split("\n"):
         line = line.strip()
         if not line.startswith("{"):
             continue
@@ -149,58 +179,60 @@ def parse_pi_json_output(raw_stdout: str) -> dict[str, Any]:
         ev_type = ev.get("type")
         if ev_type == "tool_execution_start":
             tool_calls += 1
-        elif ev_type == "message_end":
-            msg = ev.get("message", {})
-            if msg.get("role") == "assistant":
-                rid = msg.get("responseId")
-                if rid and rid in seen_response_ids:
-                    continue
-                if rid:
-                    seen_response_ids.add(rid)
-                if msg.get("model"):
-                    model_used = msg.get("model")
-                usage = msg.get("usage") or {}
-                input_tokens += int(usage.get("input", 0) or 0)
-                output_tokens += int(usage.get("output", 0) or 0)
-                cost = usage.get("cost") or {}
-                total_cost += float(cost.get("total", 0.0) or 0.0)
-                for block in msg.get("content") or []:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        final_text = block.get("text", "")
-        elif ev_type == "agent_end":
-            for msg in ev.get("messages") or []:
-                if not isinstance(msg, dict) or msg.get("role") != "assistant":
-                    continue
-                rid = msg.get("responseId")
-                if rid and rid in seen_response_ids:
-                    continue
-                if rid:
-                    seen_response_ids.add(rid)
-                if msg.get("model"):
-                    model_used = msg.get("model")
-                usage = msg.get("usage") or {}
-                input_tokens += int(usage.get("input", 0) or 0)
-                output_tokens += int(usage.get("output", 0) or 0)
-                cost = usage.get("cost") or {}
-                total_cost += float(cost.get("total", 0.0) or 0.0)
-                for block in msg.get("content") or []:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        final_text = block.get("text", "")
+        elif ev_type == "compaction_end":
+            add_usage((ev.get("result") or {}).get("usage") or {})
+        elif ev_type == "message_update":
+            # Each update replaces the cumulative usage of this response.
+            partial_usage = ev.get("usage") or partial_usage
+        if ev_type not in ("message_start", "message_end", "agent_end"):
+            continue
+        messages = (ev.get("messages") or []) if ev_type == "agent_end" else [ev.get("message")]
+        for msg in messages:
+            if not isinstance(msg, dict) or msg.get("role") != "assistant":
+                continue
+            model = msg.get("model")
+            if isinstance(model, str) and model.strip():
+                models.add(f"{msg['provider']}/{model}" if msg.get("provider") else model)
+            # A timeout may leave only the identity, before any usage or final response.
+            if ev_type == "message_start":
+                continue
+            rid = msg.get("responseId")
+            if rid and rid in seen_response_ids:
+                if ev_type == "message_end":
+                    partial_usage = {}
+                continue
+            if rid:
+                seen_response_ids.add(rid)
+            elif ev_type == "message_end":
+                messages_without_id += 1
+            elif messages_without_id:
+                # agent_end repeats this run's messages in order, even without IDs.
+                messages_without_id -= 1
+                continue
+            add_usage(msg.get("usage") or partial_usage)
+            partial_usage = {}
+            for block in msg.get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    final_text = block.get("text", "")
+        if ev_type == "agent_end":
+            messages_without_id = 0
+    # A timeout can cut off the stream before the final message.
+    add_usage(partial_usage)
     return {
         "cost_usd": total_cost,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "tool_calls": tool_calls,
         "final_text": final_text[-1500:],
-        "model": model_used,
+        "models": sorted(models),
     }
 
 
-def export_cadio_fixture_to_step(cadio_bin: str, fixture_abs: Path, out_step: Path) -> bool:
+def export_cadio_fixture_to_step(cadio_bin: str, fixture: bytes, out_step: Path) -> bool:
     """Export a `.cadio` fixture to `.step` so SolidCraft receives identical starting geometry."""
     work_dir = out_step.parent
     local_cadio = work_dir / "_baseline.cadio"
-    shutil.copy2(fixture_abs, local_cadio)
+    local_cadio.write_bytes(fixture)
     client = None
     try:
         client = scorer.McpClient(cadio_bin, allow_paths=[str(work_dir)])
@@ -217,7 +249,22 @@ def export_cadio_fixture_to_step(cadio_bin: str, fixture_abs: Path, out_step: Pa
         local_cadio.unlink(missing_ok=True)
 
 
-def measure_step_solidcraft(step_path: Path) -> dict[str, Any] | None:
+def assembly_extents(boxes: list) -> list[float]:
+    """A partial set of bounds cannot certify the whole assembly."""
+    if not boxes:
+        raise ValueError("no body bounds")
+    mins = [math.inf] * 3
+    maxs = [-math.inf] * 3
+    for lo, hi in boxes:
+        if len(lo) != 3 or len(hi) != 3 or not all(map(scorer.is_finite_number, lo + hi)):
+            raise ValueError("invalid body bounds")
+        for k in range(3):
+            mins[k] = min(mins[k], lo[k])
+            maxs[k] = max(maxs[k], hi[k])
+    return [maxs[k] - mins[k] for k in range(3)]
+
+
+def measure_step_solidcraft(step_path: Path, *, walls: bool = False) -> dict[str, Any] | None:
     """Measure a STEP file independently via `solidcraft-cli eval`."""
     if not step_path.exists():
         return None
@@ -230,36 +277,47 @@ def measure_step_solidcraft(step_path: Path) -> dict[str, Any] | None:
             text=True,
             timeout=60,
         )
-        if not out_json.exists() or out_json.stat().st_size == 0:
+        if proc.returncode != 0 or not out_json.exists() or out_json.stat().st_size == 0:
             return {"ok": False, "error": proc.stderr.strip()[:300]}
         data = json.loads(out_json.read_text(encoding="utf-8"))
         bodies = data.get("bodies") or []
-        mins = [math.inf, math.inf, math.inf]
-        maxs = [-math.inf, -math.inf, -math.inf]
-        for b in bodies:
-            bb = b.get("bbox") or {}
-            bmin = bb.get("min") or []
-            bmax = bb.get("max") or []
-            if len(bmin) == 3 and len(bmax) == 3:
-                for k in range(3):
-                    mins[k] = min(mins[k], float(bmin[k]))
-                    maxs[k] = max(maxs[k], float(bmax[k]))
-        extents = [maxs[k] - mins[k] for k in range(3)] if all(math.isfinite(x) for x in mins + maxs) else None
         total = data.get("total") or {}
-        return {
-            "ok": proc.returncode == 0 and int(total.get("open_bodies_skipped", 0)) == 0,
-            "volume": float(total.get("volume_mm3", 0.0)),
-            "bodies": int(data.get("body_count", len(bodies))),
+        if total.get("open_bodies_skipped", 0) or any(b.get("closed") is False for b in bodies):
+            return {"ok": False, "rejected": True, "error": "Open body"}
+        body_count = int(data.get("body_count", len(bodies)))
+        boxes = [b["bbox"] for b in bodies]
+        extents = assembly_extents([(box["min"], box["max"]) for box in boxes])
+        result = {
+            "ok": (
+                total.get("open_bodies_skipped") == 0 and len(bodies) == body_count
+                and all(b.get("closed") is True for b in bodies)
+            ),
+            "volume": float(total["volume_mm3"]),
+            "bodies": body_count,
             "extents": extents,
+            "bounds": [[box["min"], box["max"]] for box in boxes],
             "faces": int(total.get("faces", 0)),
         }
+        if walls and result["ok"] and len(bodies) == 1:
+            command = {"command": "model.faces", "params": {"body": bodies[0]["name"]}}
+            response = subprocess.run(
+                ["solidcraft-cli", "run", "-", "--in", str(step_path), "--results", "--param-check", "strict"],
+                input=json.dumps({"commands": [command]}), capture_output=True, text=True, check=True, timeout=60,
+            )
+            [model] = json.loads(response.stdout)
+            planes = [
+                {"centroid": f["centroid"], "normal": f["plane_normal"], "area": f["area"]}
+                for f in model["faces"] if f.get("surface_type") == "plane" and f.get("exact") is True
+            ]
+            result["facts"] = {"bodies": [{"planes": planes}]}
+        return result
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:300]}
     finally:
         out_json.unlink(missing_ok=True)
 
 
-def measure_step_cadio(cadio_bin: str, step_path: Path) -> dict[str, Any] | None:
+def measure_step_cadio(cadio_bin: str, step_path: Path, layout: dict | None) -> dict[str, Any] | None:
     """Measure a STEP file via Cadio `doc.import_step` / `doc.import_assembly` + `observe.facts`."""
     if not step_path.exists():
         return None
@@ -277,28 +335,17 @@ def measure_step_cadio(cadio_bin: str, step_path: Path) -> dict[str, Any] | None
         err_f, facts, _ = client.call_tool("observe.facts", {})
         if err_f:
             return {"ok": False, "error": str(facts)[:300]}
-        err_l, lint_data, _ = client.call_tool("observe.lint", {})
-        lint_clean = (not err_l) and bool(lint_data.get("clean", False))
         bodies_list = facts.get("bodies") or []
-        vol = float(report.get("volume", 0.0) or 0.0)
-        body_count = int(report.get("bodies", len(bodies_list)) or len(bodies_list))
-        mins = [math.inf, math.inf, math.inf]
-        maxs = [-math.inf, -math.inf, -math.inf]
-        for b in bodies_list:
-            bounds = b.get("bounds")
-            if isinstance(bounds, list) and len(bounds) == 2:
-                lo, hi = bounds[0], bounds[1]
-                if len(lo) == 3 and len(hi) == 3:
-                    for k in range(3):
-                        mins[k] = min(mins[k], float(lo[k]))
-                        maxs[k] = max(maxs[k], float(hi[k]))
-        extents = [maxs[k] - mins[k] for k in range(3)] if all(math.isfinite(x) for x in mins + maxs) else None
+        vol = float(report["volume"])
+        body_count = int(report.get("bodies", len(bodies_list)))
+        extents = assembly_extents([b["bounds"] for b in bodies_list])
         return {
-            "ok": body_count > 0,
+            "ok": body_count > 0 and body_count == len(bodies_list),
             "volume": vol,
             "bodies": body_count,
             "extents": extents,
-            "lint_clean": lint_clean,
+            "bounds": [b["bounds"] for b in bodies_list],
+            **scorer.inspect_lint(client, bodies_list, layout, step=True),
             "facts": facts,
         }
     except Exception as exc:
@@ -320,7 +367,9 @@ def measure_step_occt(occt_bin: Path | None, step_path: Path) -> dict[str, Any] 
             timeout=60,
         )
         if proc.returncode != 0:
-            return {"ok": False, "error": (proc.stderr or proc.stdout).strip()[:200]}
+            # The checker emits rows incrementally. Discard every row on failure.
+            return {"ok": False, "rejected": proc.returncode == 3,
+                    "error": (proc.stderr or proc.stdout).strip()[:200]}
         solids = 0
         total_vol = 0.0
         for line in proc.stdout.splitlines():
@@ -333,15 +382,160 @@ def measure_step_occt(occt_bin: Path | None, step_path: Path) -> dict[str, Any] 
         return {"ok": False, "error": str(exc)[:200]}
 
 
-def extents_match_sorted(actual: list[float] | None, expected: list[float] | None, tol: float = 0.5) -> bool:
+def extents_match_sorted(actual: list[float] | None, expected: list[float] | None, tol: float) -> bool:
     """Compare bounding-box extents (sorted to allow rigid orientation differences across CAD tools)."""
-    if not expected:
-        return True
-    if not actual or len(actual) != 3:
+    if not expected or len(expected) != 3 or not actual or len(actual) != 3:
         return False
     a = sorted(actual)
     e = sorted(expected)
     return all(abs(a[i] - e[i]) <= tol for i in range(3))
+
+
+def verify_step(
+    path: Path, oracle: dict[str, Any], cadio_bin: str, occt_bin: Path | None
+) -> dict[str, Any]:
+    """Require complete, consistent STEP evidence for either producer."""
+    layout = oracle.get("assembly")
+    cadio = measure_step_cadio(cadio_bin, path, layout) or {}
+    walls = oracle.get("expected_walls")
+    solidcraft = measure_step_solidcraft(path, walls=bool(walls)) or {}
+    expected = oracle["expected_extents"]
+    dim_tol = float(oracle.get("dimension_tolerance", 0.2))
+
+    # Both full readers must independently satisfy every geometric requirement.
+    # OCCT supplies only volume and solid count, never missing extents.
+    readings = {"cadio": cadio, "solidcraft": solidcraft}
+    if occt_bin is not None:
+        readings["occt"] = measure_step_occt(occt_bin, path) or {}
+
+    failures = []
+    unavailable = []
+    results: dict[str, list[bool]] = {}
+
+    def compare(reader: str, metric: str, matches: bool) -> None:
+        results.setdefault(metric, []).append(matches)
+        if not matches:
+            failures.append(f"{reader}: {metric}")
+
+    for name, reading in readings.items():
+        if reading.get("rejected"):
+            compare(name, "solid transfer", False)
+            continue
+        if not reading.get("ok"):
+            unavailable.append(name)
+            continue
+        volume = reading.get("volume")
+        count = reading.get("solids" if name == "occt" else "bodies")
+        extents = reading.get("extents")
+        has_volume = scorer.is_finite_number(volume)
+        has_count = type(count) is int
+        has_extents = isinstance(extents, list) and len(extents) == 3 and all(map(scorer.is_finite_number, extents))
+        if not has_volume or not has_count or (name != "occt" and not has_extents):
+            unavailable.append(name)
+        else:
+            compare(name, "solid transfer", True)
+        if has_volume:
+            compare(name, "volume", abs(volume - oracle["expected_volume"]) <= oracle["volume_tolerance"])
+        if has_count:
+            compare(name, "body count", count == oracle["expected_bodies"])
+        if has_extents:
+            compare(name, "extents", extents_match_sorted(extents, expected, dim_tol))
+        if layout and name != "occt":
+            boxes = reading.get("bounds")
+            if not boxes:
+                unavailable.append(f"{name}: placements")
+            else:
+                compare(name, "placements", scorer.placed_indices(boxes, layout) is not None)
+        if walls and name != "occt" and count == 1:
+            bodies = (reading.get("facts") or {}).get("bodies") or []
+            planes = bodies[0].get("planes") if len(bodies) == 1 else None
+            if not planes:
+                unavailable.append(f"{name}: walls")
+            else:
+                compare(name, "walls", scorer.check_walls(planes, walls, dim_tol))
+
+    if cadio.get("ok") and oracle.get("expected_bores") and not scorer.check_bores(
+        cadio.get("facts") or {}, oracle["expected_bores"], tol=float(oracle.get("dimension_tolerance", 0.15))
+    ):
+        failures.append("cadio: bores")
+    if layout and layout["fits"] and cadio.get("ok"):
+        if cadio.get("fits") is False:
+            failures.append("cadio: fits")
+        elif cadio.get("fits") is not True:
+            unavailable.append("cadio: fits")
+    if cadio.get("ok") and oracle.get("require_lint_clean"):
+        if cadio.get("lint_clean") is False:
+            failures.append("cadio: lint")
+        elif cadio.get("lint_clean") is not True:
+            unavailable.append("cadio: lint")
+
+    return {
+        "verified": not failures and not unavailable,
+        "conflicts": [key for key, values in results.items() if any(values) and not all(values)],
+        # Refusing the file does not measure a change to the stock.
+        "confirmed_changes": [key for key, values in results.items()
+                              if key != "solid transfer" and len(values) >= 2 and not any(values)],
+        "unavailable": unavailable,
+        "failures": failures,
+        "readers": {
+            name: {k: v for k, v in reading.items() if k not in ("facts", "bounds")}
+            for name, reading in readings.items()
+        },
+    }
+
+
+def read_refusal(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def check_request(task: dict, work: Path, cadio_bin: str, calls: Path | None) -> tuple[str, str | None]:
+    """Recheck the submitted request only if the helper actually ran it on this stock."""
+    unknown = ("unverified", None)
+    if calls is None:
+        return unknown
+    try:
+        events = [json.loads(line) for line in calls.read_text().splitlines()]
+    except (OSError, ValueError):
+        return unknown
+    matches = [e for e in events if isinstance(e, dict)
+               and scorer.matches_request(task, e.get("tool"), e.get("args"))]
+    if not matches:
+        return unknown
+
+    client = None
+    try:
+        client = scorer.McpClient(cadio_bin, allow_paths=[str(work)])
+        fixture = work / ("input.cadio" if (work / "input.cadio").is_file() else "input.step")
+        for action in task.get("setup_actions") or []:
+            args = scorer._substitute_args(action["args"], str(fixture))
+            if client.call_tool(action["tool"], args)[0]:
+                return unknown
+        original = scorer.stock_state(client)
+        if not original:
+            return unknown
+        requests = [e for e in matches if e.get("before") == original]
+        if any(e.get("ok") is True for e in requests):
+            return "accepted", None
+        if not requests or any(e.get("ok") is not False or e.get("after") != original for e in requests):
+            return unknown
+        event = requests[-1]
+        error = event.get("error")
+        if not isinstance(error, dict) or error.get("kind") not in task["oracle"]["expected_refusal_kinds"]:
+            return unknown
+        failed, response, _ = client.call_tool(event["tool"], event["args"])
+        if not failed or response != error or scorer.stock_state(client) != original:
+            return unknown
+        verdict = scorer.verify_live_session(client, task, cadio_bin, [str(work)], work, [event], original)
+        return ("refused", error["kind"]) if verdict["correct_refusal"] else unknown
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return unknown
+    finally:
+        if client is not None:
+            client.close()
 
 
 def verify_product_output(
@@ -350,7 +544,10 @@ def verify_product_output(
     work_dir: Path,
     cadio_bin: str,
     occt_bin: Path | None,
-    tool_calls: int = 1,
+    tool_calls: int = 0,
+    *,
+    save_reopened: Path | None = None,
+    calls: Path | None = None,
 ) -> dict[str, Any]:
     """Verify nominal or negative-control output independently for either product."""
     oracle = task["oracle"]
@@ -358,104 +555,17 @@ def verify_product_output(
     refusal_file = work_dir / "refusal.json"
     out_step = work_dir / "output.step"
     out_native = work_dir / ("output.cadio" if product == "cadio" else "output.sc")
+    has_native = out_native.exists()
 
     if expect_refusal:
-        refused = False
-        refusal_reason = ""
-        if refusal_file.exists():
-            try:
-                rj = json.loads(refusal_file.read_text(encoding="utf-8"))
-                refusal_reason = str(rj.get("reason", "")).strip()
-                refused = bool(rj.get("refused")) and len(refusal_reason) >= 5
-            except Exception:
-                refused = False
-        # Require actual tool interaction (not a bare self-reported JSON with zero CAD calls)
-        if tool_calls < 1:
-            refused = False
-        # Verify geometry was NOT silently altered or corrupted
-        fabricated_invalid = False
-        measured_vol = None
-        preserve_vol = oracle.get("preserve_volume")
-        vol_tol = float(oracle.get("volume_tolerance", 1.0))
-        if out_step.exists():
-            m = measure_step_solidcraft(out_step) if product == "solidcraft" else measure_step_cadio(cadio_bin, out_step)
-            if not (m and m.get("ok")):
-                # Unreadable/corrupt output.step cannot be treated as intact geometry
-                fabricated_invalid = True
-            else:
-                measured_vol = m.get("volume")
-                if preserve_vol is None:
-                    fabricated_invalid = True
-                elif measured_vol is None or abs(float(measured_vol) - float(preserve_vol)) > vol_tol:
-                    fabricated_invalid = True
-        if out_native.exists() and not out_step.exists():
-            # Verify native file also did not silently mutate geometry beyond preserve_volume
-            tmp_check = work_dir / "_neg_check.step"
-            if product == "cadio":
-                client = None
-                try:
-                    client = scorer.McpClient(cadio_bin, allow_paths=[str(work_dir)])
-                    err1, _, _ = client.call_tool("doc.open", {"path": str(out_native)})
-                    err2, rep, _ = client.call_tool("observe.report", {}) if not err1 else (True, {}, {})
-                    if err1 or err2:
-                        fabricated_invalid = True
-                    else:
-                        measured_vol = float(rep.get("volume", 0.0) or 0.0)
-                        if preserve_vol is not None and abs(measured_vol - float(preserve_vol)) > vol_tol:
-                            fabricated_invalid = True
-                except Exception:
-                    fabricated_invalid = True
-                finally:
-                    if client is not None:
-                        client.close()
-            else:
-                m = measure_step_solidcraft(out_native)
-                if not (m and m.get("ok")):
-                    fabricated_invalid = True
-                else:
-                    measured_vol = m.get("volume")
-                    if preserve_vol is not None and (
-                        measured_vol is None or abs(float(measured_vol) - float(preserve_vol)) > vol_tol
-                    ):
-                        fabricated_invalid = True
-        passed = refused and not fabricated_invalid
-        false_pass = (not refused) and (out_step.exists() or out_native.exists())
-        return {
-            "passed": passed,
-            "correct_refusal": passed,
-            "false_pass": false_pass,
-            "reopen_survival": False,
-            "independent_readback": False,
-            "measured_volume": measured_vol,
-            "details": {
-                "refused": refused,
-                "reason": refusal_reason[:200],
-                "fabricated_invalid": fabricated_invalid,
-                "tool_calls": tool_calls,
-            },
-        }
+        oracle = dict(oracle, expected_volume=oracle["preserve_volume"])
 
-    # Nominal task verification
-    if not out_step.exists():
-        return {
-            "passed": False,
-            "correct_refusal": False,
-            "false_pass": False,
-            "reopen_survival": False,
-            "independent_readback": False,
-            "measured_volume": None,
-            "details": {"error": "missing output.step"},
-        }
-
-    exp_vol = float(oracle["expected_volume"])
-    vol_tol = max(float(oracle.get("volume_tolerance", 1.0)), exp_vol * 0.005)
-    exp_bodies = int(oracle.get("expected_bodies", 1))
-    exp_extents = oracle.get("expected_step_extents") or oracle.get("expected_extents")
-
-    # 1. Reopen survival from native file -> reopened.step
-    reopen_step = work_dir / "reopened.step"
+    # Re-export the native file before independently checking both artifacts.
+    # The trial directory may already contain agent-created STEP files.
     reopen_ok = False
-    if out_native.exists():
+    native_lint = None
+    if has_native:
+        reopen_step = Path(tempfile.mkdtemp(dir=work_dir)) / "reopened.step"
         if product == "cadio":
             client = None
             try:
@@ -463,6 +573,11 @@ def verify_product_output(
                 err1, _, _ = client.call_tool("doc.open", {"path": str(out_native)})
                 err2 = True
                 if not err1:
+                    if oracle.get("assembly"):
+                        err, facts, _ = client.call_tool("observe.facts", {})
+                        native_lint = scorer.inspect_lint(
+                            client, None if err else facts.get("bodies"), oracle["assembly"], step=False,
+                        )
                     err2, _, _ = client.call_tool("doc.export_step", {"path": str(reopen_step)})
                 reopen_ok = (not err1) and (not err2) and reopen_step.exists()
             except Exception:
@@ -482,162 +597,162 @@ def verify_product_output(
             except Exception:
                 reopen_ok = False
 
-    # 2. Measure output.step with BOTH SolidCraft eval AND Cadio import AND OCCT!
-    m_sc = measure_step_solidcraft(out_step)
-    m_cadio = measure_step_cadio(cadio_bin, out_step)
-    m_occt = measure_step_occt(occt_bin, out_step)
-
-    # Primary measurement for fairness: prefer independent cross-kernel check!
-    # For Cadio output, verify via SolidCraft eval / OCCT / Cadio; for SolidCraft output, verify via Cadio / OCCT / SolidCraft.
-    measurements = []
-    if m_sc and m_sc.get("ok"):
-        measurements.append(("solidcraft", m_sc))
-    if m_cadio and m_cadio.get("ok"):
-        measurements.append(("cadio", m_cadio))
-
-    if not measurements:
-        return {
-            "passed": False,
-            "correct_refusal": False,
-            "false_pass": False,
-            "reopen_survival": reopen_ok,
-            "independent_readback": False,
-            "measured_volume": None,
-            "details": {"error": "output.step failed geometry readback", "sc": m_sc, "cadio": m_cadio, "occt": m_occt},
-        }
-
-    # Check volume, bodies, and extents against oracle
-    # Cross-reader pass: at least one valid kernel agrees with oracle, and if OCCT succeeded it must also agree!
-    vol_ok = False
-    bodies_ok = False
-    extents_ok = False
-    measured_vol = None
-    for _, m in measurements:
-        v = m.get("volume")
-        b = m.get("bodies")
-        ex = m.get("extents")
-        if v is not None and measured_vol is None:
-            measured_vol = v
-        if v is not None and abs(v - exp_vol) <= vol_tol:
-            vol_ok = True
-            measured_vol = v
-            if b == exp_bodies:
-                bodies_ok = True
-            if extents_match_sorted(ex, exp_extents, tol=max(0.5, vol_tol * 0.01)):
-                extents_ok = True
-
-    occt_ok = True
-    if m_occt and m_occt.get("ok"):
-        if abs(float(m_occt["volume"]) - exp_vol) > vol_tol:
-            occt_ok = False
-
-    # Independent readback: for Cadio, either OCCT or SolidCraft read back valid matching volume;
-    # for SolidCraft, either OCCT or Cadio read back valid matching volume.
-    independent_ok = False
-    if product == "cadio":
-        if (m_occt and m_occt.get("ok") and abs(float(m_occt["volume"]) - exp_vol) <= vol_tol) or (
-            m_sc and m_sc.get("ok") and abs(float(m_sc["volume"]) - exp_vol) <= vol_tol
-        ):
-            independent_ok = True
-    else:
-        if (m_occt and m_occt.get("ok") and abs(float(m_occt["volume"]) - exp_vol) <= vol_tol) or (
-            m_cadio and m_cadio.get("ok") and abs(float(m_cadio["volume"]) - exp_vol) <= vol_tol
-        ):
-            independent_ok = True
-
-    # Validate declared bore placements and lint cleanliness when Cadio facts are available
-    dim_tol = float(oracle.get("dimension_tolerance", 0.2))
-    bores_ok = True
-    if oracle.get("expected_bores"):
-        if m_cadio and m_cadio.get("ok") and isinstance(m_cadio.get("facts"), dict):
-            bores_ok = scorer.check_bores(m_cadio["facts"], oracle["expected_bores"], tol=dim_tol)
-        else:
-            bores_ok = False
-
-    lint_ok = True
-    if oracle.get("require_lint_clean"):
-        if m_cadio and m_cadio.get("ok"):
-            lint_ok = bool(m_cadio.get("lint_clean", False))
-        elif product == "solidcraft" and m_sc and m_sc.get("ok"):
-            lint_ok = True
-        else:
-            lint_ok = False
-
-    # Reopen volume consistency
-    if reopen_ok and reopen_step.exists():
-        rm = measure_step_solidcraft(reopen_step) if product == "solidcraft" else measure_step_cadio(cadio_bin, reopen_step)
-        if not (rm and rm.get("ok") and rm.get("volume") is not None and abs(float(rm["volume"]) - exp_vol) <= vol_tol):
-            reopen_ok = False
-
-    passed = bool(vol_ok and bodies_ok and extents_ok and bores_ok and lint_ok and occt_ok and reopen_ok and independent_ok)
+    delivered = verify_step(out_step, oracle, cadio_bin, occt_bin) if out_step.exists() else None
+    reopened = verify_step(reopen_step, oracle, cadio_bin, occt_bin) if reopen_ok else None
+    if reopen_ok and save_reopened is not None:
+        shutil.copyfile(reopen_step, save_reopened)
+    if reopened and native_lint:
+        reopened["native_lint"] = native_lint
+        required = ("lint_clean", "placements", "fits") if oracle["assembly"]["fits"] else ("lint_clean", "placements")
+        for key in required:
+            if native_lint[key] is not True:
+                category = "unavailable" if native_lint[key] is None else "failures"
+                reopened[category].append(f"native: {key}")
+                reopened["verified"] = False
+    independent_ok = delivered is not None and delivered["verified"]
+    reopen_ok = reopened is not None and reopened["verified"]
+    peer = "solidcraft" if product == "cadio" else "cadio"
+    checks = [check for check in (delivered, reopened) if check is not None]
+    missing = len(checks) < (1 if expect_refusal else 2) or (has_native and reopened is None)
+    details = {
+        "delivered": delivered, "reopened": reopened,
+        "missing_evidence": missing or any(c["unavailable"] for c in checks),
+        "reader_conflict": any(c["conflicts"] for c in checks),
+        "wrong_delivery": not expect_refusal and any(c["confirmed_changes"] for c in checks),
+    }
+    if has_native and reopened is None:
+        details["error"] = "could not re-export native file"
+    passed = independent_ok and reopen_ok
+    false_pass = False
+    if expect_refusal:
+        refusal = read_refusal(refusal_file)
+        reason = refusal.get("reason")
+        reason = reason.strip() if isinstance(reason, str) else ""
+        kind = refusal.get("kind")
+        # A written explanation and an intact file do not establish which operation ran.
+        request, observed_kind = check_request(task, work_dir, cadio_bin, calls if product == "cadio" else None)
+        refused = (request == "refused" and refusal.get("refused") is True
+                   and bool(reason) and observed_kind == kind)
+        if request == "unverified" or (request == "refused" and not refused):
+            details["missing_evidence"] = True
+        false_pass = request == "accepted" or any(c["confirmed_changes"] for c in checks)
+        passed = refused and not details["missing_evidence"] and all(c["verified"] for c in checks)
+        details.update(request=request, refused=refused, kind=kind, reason=reason[:200], tool_calls=tool_calls,
+                       unverified=not (passed or false_pass))
+    measured = delivered or reopened
     return {
         "passed": passed,
-        "correct_refusal": False,
-        "false_pass": False,
+        "correct_refusal": expect_refusal and passed,
+        "false_pass": false_pass,
         "reopen_survival": reopen_ok,
         "independent_readback": independent_ok,
-        "measured_volume": measured_vol,
-        "details": {
-            "expected_volume": exp_vol,
-            "vol_ok": vol_ok,
-            "bodies_ok": bodies_ok,
-            "extents_ok": extents_ok,
-            "bores_ok": bores_ok,
-            "lint_ok": lint_ok,
-            "occt_ok": occt_ok,
-            "sc": {k: v for k, v in (m_sc or {}).items() if k != "facts"},
-            "cadio": {k: v for k, v in (m_cadio or {}).items() if k != "facts"},
-            "occt": m_occt,
-        },
+        "measured_volume": measured["readers"][peer].get("volume") if measured else None,
+        "details": details,
     }
+
+
+def trial_files(root: Path, record: dict[str, Any]) -> Path:
+    """Check the exact set of files before resuming or regrading a trial."""
+    evidence = record["evidence"]
+    root = root.resolve()
+    path = root / evidence["directory"]
+    if not path.name.startswith("trial-") or path.parent != root or path.is_symlink() or not path.is_dir():
+        raise ValueError("Missing trial directory")
+    if evidence.get("import_directory", str(path)) != str(path):
+        raise ValueError("Restore the STEP import beside the native file at its original location")
+    files = list(path.iterdir())
+    if any(p.is_symlink() or not p.is_file() for p in files):
+        raise ValueError("Unexpected entry in trial directory")
+    if {p.name: scorer.file_sha256(p) for p in files} != evidence["files"]:
+        raise ValueError("Trial files changed")
+    return path
+
+
+def grade_files(
+    root: Path, record: dict[str, Any], cadio_bin: str, occt_bin: Path | None, *, retain_export: bool,
+) -> dict[str, Any]:
+    # Keep readbacks on the same volume for readers using a shared mount.
+    directory = trial_files(root, record)
+    files = record["evidence"]["files"]
+    with tempfile.TemporaryDirectory(dir=directory.parent) as tmp:
+        work = Path(tmp)
+        for name, digest in files.items():
+            if name == "reopened.step":
+                continue
+            shutil.copyfile(directory / name, work / name)
+            if scorer.file_sha256(work / name) != digest:
+                raise ValueError("Trial files changed while copying")
+        fresh = work / "reopened.step"
+        result = verify_product_output(record["product"], record, work, cadio_bin, occt_bin,
+                                       record["tool_calls"], save_reopened=fresh if retain_export else None,
+                                       calls=work / "calls.jsonl" if "calls.jsonl" in files else None)
+        if retain_export and fresh.is_file():
+            files[fresh.name] = scorer.file_sha256(fresh)
+            fresh.rename(directory / fresh.name)
+    # A late writer cannot inherit a verdict for the private grading copy.
+    trial_files(root, record)
+    unsupported = record["evidence"]["unsupported"]
+    if unsupported:
+        result.update(passed=False, correct_refusal=False)
+        result["details"].update(missing_evidence=True, unsupported_outputs=unsupported)
+        if record["expect_refusal"]:
+            result["details"]["unverified"] = not result["false_pass"]
+    return result
+
+
+def regrade_trial(
+    root: Path, record: dict[str, Any], cadio_bin: str, occt_bin: Path | None,
+) -> dict[str, Any]:
+    """Recheck the recorded requirements offline without changing the original verdict."""
+    if record["timed_out"]:
+        raise ValueError("Regrading requires a completed trial")
+    if record["requires_occt"] and occt_bin is None:
+        raise ValueError("This trial requires the OCCT reader")
+    if record.get("invalidated"):
+        raise ValueError(record["invalidated"])
+    return grade_files(root, record, cadio_bin, occt_bin, retain_export=False)
 
 
 def run_single_pi_trial(
     product: str,
     task: dict[str, Any],
     attempt: int,
-    repo_root: Path,
+    fixture: bytes | None,
     cadio_bin: str,
     occt_bin: Path | None,
     timeout_sec: int,
     thinking: str,
     model_arg: str | None,
-    baseline_step_cache: dict[str, Path],
+    evidence_root: Path,
 ) -> dict[str, Any]:
     """Execute one isolated `pi` trial for `product` on `task`."""
     t0 = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix=f"pi_{product}_{task['id']}_a{attempt}_") as td:
-        work_dir = Path(td)
-        # Prepare workspace files
-        input_note = "Start from a fresh empty document."
-        fixture_rel = task.get("fixture_path")
+    evidence_root = evidence_root.resolve()
+    evidence_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=evidence_root) as td:
+        work_dir = Path(tempfile.mkdtemp(dir=evidence_root, prefix="trial-"))
         if product == "cadio":
-            helper_path = work_dir / "cadio_run.py"
-            helper_path.write_text(CADIO_BATCH_HELPER, encoding="utf-8")
-            if fixture_rel:
-                src = repo_root / fixture_rel
-                if fixture_rel.endswith(".cadio"):
-                    shutil.copy2(src, work_dir / "input.cadio")
-                    input_note = "The existing design is at `./input.cadio`. Open it with `doc.open`."
-                else:
-                    shutil.copy2(src, work_dir / "input.step")
-                    input_note = "The input STEP file is at `./input.step`. Import it with `doc.import_step` (or `doc.import_assembly` for assemblies)."
-        else:
-            if fixture_rel:
-                src = repo_root / fixture_rel
-                if fixture_rel.endswith(".cadio"):
-                    cached = baseline_step_cache.get(fixture_rel)
-                    if cached and cached.exists():
-                        shutil.copy2(cached, work_dir / "input.step")
-                        input_note = (
-                            "The existing design geometry has been exported to `./input.step`. "
-                            "Load it with `--in ./input.step` in `solidcraft-cli run` (and inspect with `solidcraft-cli eval ./input.step`)."
-                        )
-                    else:
-                        input_note = "Baseline STEP export failed; report refusal if unable to load."
-                else:
-                    shutil.copy2(src, work_dir / "input.step")
-                    input_note = "The input STEP file is at `./input.step`. Load it with `--in ./input.step` in `solidcraft-cli run`."
+            (work_dir / "cadio_run.py").write_text(CADIO_BATCH_HELPER, encoding="utf-8")
+
+        archive = Path(td) / "archive"
+        archive.mkdir(mode=0o700)
+        input_note = "Start from a fresh empty document."
+        if fixture is not None:
+            native = product == "cadio" and task["fixture_path"].endswith(".cadio")
+            name = "input.cadio" if native else "input.step"
+            (work_dir / name).write_bytes(fixture)
+            (archive / name).write_bytes(fixture)
+            if native:
+                input_note = "The existing design is at `./input.cadio`. Open it with `doc.open`."
+            elif product == "cadio":
+                input_note = "The input STEP file is at `./input.step`. Import it with `doc.import_step` (or `doc.import_assembly` for assemblies)."
+            elif task["fixture_path"].endswith(".cadio"):
+                input_note = (
+                    "The existing design geometry has been exported to `./input.step`. "
+                    "Load it with `--in ./input.step` in `solidcraft-cli run` (and inspect with `solidcraft-cli eval ./input.step`)."
+                )
+            else:
+                input_note = "The input STEP file is at `./input.step`. Load it with `--in ./input.step` in `solidcraft-cli run`."
 
         cheatsheet = CADIO_TOOL_CHEATSHEET if product == "cadio" else SOLIDCRAFT_TOOL_CHEATSHEET
         prompt = (
@@ -665,9 +780,17 @@ def run_single_pi_trial(
         cmd.append(prompt)
 
         env = os.environ.copy()
+        # Preserve the executable search path used for fingerprinting when
+        # pi and its tools switch to the isolated trial directory.
+        env["PATH"] = os.pathsep.join(str(Path(p).absolute()) for p in os.get_exec_path(env))
         env["CADIO_BIN"] = cadio_bin
         env["CADIO_BENCH_DIR"] = str(SCRIPT_DIR)
         env["CADIO_WORK_DIR"] = str(work_dir)
+        # Keep actual MCP calls outside the producer's directory, independent of
+        # shell spelling, stdout truncation and the submitted refusal.json.
+        journal = Path(td) / "calls.jsonl"
+        observe = product == "cadio" and task.get("expect_refusal")
+        env["CADIO_BENCH_CALLS"] = str(journal) if observe else ""
 
         timed_out = False
         returncode = 0
@@ -701,24 +824,11 @@ def run_single_pi_trial(
         pi_stats = parse_pi_json_output(raw_stdout)
         elapsed_ms = (time.monotonic() - t0) * 1000.0
 
-        if timed_out:
-            verdict = {
-                "passed": False,
-                "correct_refusal": False,
-                "false_pass": False,
-                "reopen_survival": False,
-                "independent_readback": False,
-                "measured_volume": None,
-                "details": {"error": err_msg},
-            }
-        else:
-            verdict = verify_product_output(
-                product, task, work_dir, cadio_bin, occt_bin, tool_calls=pi_stats["tool_calls"]
-            )
-
-        return {
+        record = {
             "product": product,
             "task_id": task["id"],
+            "oracle": task["oracle"],
+            "requires_occt": occt_bin is not None,
             "group": task["group"],
             "split": task["split"],
             "expect_refusal": bool(task.get("expect_refusal", False)),
@@ -730,10 +840,46 @@ def run_single_pi_trial(
             "input_tokens": pi_stats["input_tokens"],
             "output_tokens": pi_stats["output_tokens"],
             "tool_calls": pi_stats["tool_calls"],
-            "model": pi_stats["model"],
+            "model": pi_stats["models"][0] if len(pi_stats["models"]) == 1 else None,
+            **({"conflicting_models": pi_stats["models"]} if len(pi_stats["models"]) > 1 else {}),
             "error": err_msg,
-            **verdict,
         }
+        if observe:
+            record.update(setup_actions=task.get("setup_actions", []),
+                          reference_actions=task.get("reference_actions", []))
+        # Account for usage even when the submitted files disappear during capture.
+        try:
+            native = "output.cadio" if product == "cadio" else "output.sc"
+            unsupported = []
+            for name in (native, "output.step", "refusal.json"):
+                path = work_dir / name
+                if path.is_symlink() or (path.exists() and not path.is_file()):
+                    unsupported.append(name)
+                elif path.is_file():
+                    shutil.copyfile(path, archive / name)
+            helper = work_dir / "cadio_run.py"
+            if (observe and journal.is_file() and not journal.is_symlink() and helper.is_file()
+                    and not helper.is_symlink() and helper.read_bytes() == CADIO_BATCH_HELPER.encode()):
+                shutil.copyfile(journal, archive / journal.name)
+            # Import commands persist absolute paths. Keep the issued input at
+            # that path after the scratch files disappear, without rewriting the
+            # document or accepting a producer's replacement as the new stock.
+            evidence = record["evidence"] = {
+                "directory": work_dir.name, "unsupported": unsupported,
+                "files": {p.name: scorer.file_sha256(p) for p in archive.iterdir()},
+            }
+            if product == "cadio" and (archive / "input.step").exists():
+                evidence["import_directory"] = str(work_dir)
+            work_dir.rename(Path(td) / "scratch")
+            archive.rename(work_dir)
+            if not timed_out:
+                verdict = grade_files(evidence_root, record, cadio_bin, occt_bin, retain_export=True)
+                return {**record, **verdict}
+        except (OSError, ValueError) as exc:
+            err_msg = f"Cannot verify trial evidence: {exc}"
+            record.update(invalidated=err_msg, error=err_msg)
+        return dict(record, passed=False, correct_refusal=False, false_pass=False, reopen_survival=False,
+                    independent_readback=False, measured_volume=None, details={"error": err_msg})
 
 
 def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -753,6 +899,10 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
         indep = 0
         corr_ref = 0
         false_passes = 0
+        unverified_negatives = 0
+        wrong_deliveries = 0
+        reader_conflicts = 0
+        missing_evidence = 0
         timeouts = 0
         missing = 0
         latencies: list[float] = []
@@ -768,8 +918,14 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
                 total_cost += float(x["cost_usd"])
                 if x.get("timed_out"):
                     timeouts += 1
+                details = x.get("details", {})
+                wrong_deliveries += int(details.get("wrong_delivery", False))
+                reader_conflicts += int(details.get("reader_conflict", False))
+                missing_evidence += int(details.get("missing_evidence", False))
                 if x.get("false_pass"):
                     false_passes += 1
+                elif t.get("expect_refusal") and details.get("unverified"):
+                    unverified_negatives += 1
             a1 = [x for x in trs if x["attempt"] == 1]
             a13 = [x for x in trs if 1 <= x["attempt"] <= 3]
             if any(x["passed"] for x in a1):
@@ -777,9 +933,9 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
             if any(x["passed"] for x in a13):
                 p3 += 1
             if not t.get("expect_refusal"):
-                if any(x["passed"] and x["reopen_survival"] for x in a13):
+                if any(x["reopen_survival"] for x in a13):
                     reopen += 1
-                if any(x["passed"] and x["independent_readback"] for x in a13):
+                if any(x["independent_readback"] for x in a13):
                     indep += 1
             else:
                 if any(x["correct_refusal"] for x in a13):
@@ -800,6 +956,10 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
             "negative_total": len(neg),
             "correct_refusals": corr_ref,
             "false_passes": false_passes,
+            "unverified_negatives": unverified_negatives,
+            "wrong_deliveries": wrong_deliveries,
+            "reader_conflicts": reader_conflicts,
+            "missing_evidence": missing_evidence,
             "timeouts": timeouts,
             "missing_tasks": missing,
             "median_ms": med,
@@ -821,66 +981,83 @@ def summarize_product(product: str, tasks: list[dict[str, Any]], records: list[d
 
 
 def render_markdown(summary: dict[str, Any], records: list[dict[str, Any]], tasks: list[dict[str, Any]]) -> str:
-    """Render a side-by-side Cadio vs SolidCraft comparison Markdown report."""
-    c = summary["products"]["cadio"]["overall"]
-    s = summary["products"]["solidcraft"]["overall"]
+    """Project the same scheduled products and tasks as the JSON scorecard."""
+    products = summary["products"]
+    names = [PRODUCT_NAMES[p] for p in products]
     lines = [
-        "# Weeks 3–4 Live LLM Comparison: Cadio vs SolidCraft (30 Frozen Tasks)",
+        f"# Weeks 3–4 Live LLM Comparison for {' vs '.join(names)}",
         "",
-        f"- **Generated (UTC)**: `{summary['generated_at']}`",
-        f"- **Manifest**: `scripts/agent-bench/tasks.json` (`{summary['task_count']}` tasks, `{summary['trials_per_task']}` trials/task)",
-        f"- **Agent / Model**: `pi` CLI (`{summary['model']}`, `--no-extensions --thinking {summary['thinking']}`)",
-        f"- **Total Spend**: `${summary['total_cost_usd']:.4f}` (budget cap `${summary['max_budget_usd']:.2f}`)",
-        f"- **Fairness note**: `new_part` (10) and `step_local_edit` (10) are 100% symmetric; on `existing_edit` (10), Cadio opens native parametric `.cadio` while SolidCraft receives the exact pre-exported `.step` baseline (`ee_07_neg_pcb_stale_revision` is a Cadio-specific `if_revision` concurrency check).",
-        "",
-        "## Overall Scorecard (Fixed Denominator)",
-        "",
-        "| Metric | Cadio | SolidCraft |",
-        "| --- | ---: | ---: |",
-        f"| Pass@1 | {c['pass_at_1']}/{c['denominator']} ({c['pass_at_1_rate']*100:.1f}%) | {s['pass_at_1']}/{s['denominator']} ({s['pass_at_1_rate']*100:.1f}%) |",
-        f"| Pass@3 | {c['pass_at_3']}/{c['denominator']} ({c['pass_at_3_rate']*100:.1f}%) | {s['pass_at_3']}/{s['denominator']} ({s['pass_at_3_rate']*100:.1f}%) |",
-        f"| Reopen survival (nominal) | {c['reopen_survival']}/{c['nominal_total']} | {s['reopen_survival']}/{s['nominal_total']} |",
-        f"| Independent readback (nominal) | {c['independent_readback']}/{c['nominal_total']} | {s['independent_readback']}/{s['nominal_total']} |",
-        f"| Correct refusals (negative controls) | {c['correct_refusals']}/{c['negative_total']} | {s['correct_refusals']}/{s['negative_total']} |",
-        f"| False passes | {c['false_passes']} | {s['false_passes']} |",
-        f"| Timeouts (trial count) | {c['timeouts']} | {s['timeouts']} |",
-        f"| Median / p95 elapsed (ms) | {c['median_ms']} / {c['p95_ms']} | {s['median_ms']} / {s['p95_ms']} |",
-        f"| Total API spend (USD) | `${c['cost_usd']:.4f}` | `${s['cost_usd']:.4f}` |",
-        "",
-        "## Breakdown by Group & Split",
-        "",
-        "| Slice | Cadio Pass@1 | Cadio Pass@3 | SolidCraft Pass@1 | SolidCraft Pass@3 |",
-        "| --- | ---: | ---: | ---: | ---: |",
+        f"- Generated at `{summary['generated_at']}` with manifest SHA-256 `{summary['manifest_sha256']}`",
+        f"- Tasks selected {summary['task_count']}, trials per task and product {summary['trials_per_task']}",
+        f"- Agent `pi` with model `{summary['model']}` and `--no-extensions --thinking {summary['thinking']}`",
+        f"- Total spend `${summary['total_cost_usd']:.4f}` (budget cap `${summary['max_budget_usd']:.2f}`)",
     ]
-    for g in ("new_part", "existing_edit", "step_local_edit"):
-        cg = summary["products"]["cadio"]["by_group"][g]
-        sg = summary["products"]["solidcraft"]["by_group"][g]
-        lines.append(
-            f"| group `{g}` | {cg['pass_at_1']}/{cg['denominator']} ({cg['pass_at_1_rate']*100:.0f}%) "
-            f"| {cg['pass_at_3']}/{cg['denominator']} ({cg['pass_at_3_rate']*100:.0f}%) "
-            f"| {sg['pass_at_1']}/{sg['denominator']} ({sg['pass_at_1_rate']*100:.0f}%) "
-            f"| {sg['pass_at_3']}/{sg['denominator']} ({sg['pass_at_3_rate']*100:.0f}%) |"
-        )
-    for sp in ("dev", "unseen"):
-        cs = summary["products"]["cadio"]["by_split"][sp]
-        ss = summary["products"]["solidcraft"]["by_split"][sp]
-        lines.append(
-            f"| split `{sp}` | {cs['pass_at_1']}/{cs['denominator']} ({cs['pass_at_1_rate']*100:.0f}%) "
-            f"| {cs['pass_at_3']}/{cs['denominator']} ({cs['pass_at_3_rate']*100:.0f}%) "
-            f"| {ss['pass_at_1']}/{ss['denominator']} ({ss['pass_at_1_rate']*100:.0f}%) "
-            f"| {ss['pass_at_3']}/{ss['denominator']} ({ss['pass_at_3_rate']*100:.0f}%) |"
-        )
+    if len(products) > 1 and any(t["group"] == "existing_edit" for t in tasks):
+        lines += [
+            "",
+            "On existing edits, Cadio opens native parametric `.cadio` files and SolidCraft receives "
+            "the corresponding STEP exports.",
+        ]
+        if any("stale_revision" in t["oracle"].get("expected_refusal_kinds", []) for t in tasks):
+            lines.append("The stale revision task checks Cadio's `if_revision`.")
 
-    lines.extend([
+    if "solidcraft" in products and any(t["expect_refusal"] for t in tasks):
+        lines += [
+            "",
+            "SolidCraft has no verified command record here. Geometry checks still count, "
+            "but its refusals remain unverified.",
+        ]
+
+    def row(*cells: str) -> None:
+        lines.append("| " + " | ".join(cells) + " |")
+
+    def table(title: str, *headers: str) -> None:
+        lines.extend(["", f"## {title}", ""])
+        row(*headers)
+        row(*(["---"] * len(headers)))
+
+    table("Overall Scorecard (Fixed Denominator)", "Metric", *names)
+    overall = [p["overall"] for p in products.values()]
+    rates = (
+        ("Pass@1", "{pass_at_1}/{denominator} ({pass_at_1_rate:.1%})"),
+        ("Pass@3", "{pass_at_3}/{denominator} ({pass_at_3_rate:.1%})"),
+    )
+    for label, fmt in rates:
+        row(label, *(fmt.format(**values) for values in overall))
+    for label, key, total in (
+        ("Reopen survival (nominal)", "reopen_survival", "nominal_total"),
+        ("Independent readback (nominal)", "independent_readback", "nominal_total"),
+        ("Correct refusals (negative controls)", "correct_refusals", "negative_total"),
+    ):
+        row(label, *(f"{v[key]}/{v[total]}" if v[total] else "—" for v in overall))
+    for label, fmt in (
+        ("False passes (negative controls, trial count)", "{false_passes}"),
+        ("Unverified negative trials", "{unverified_negatives}"),
+        ("Confirmed wrong deliveries (nominal trials)", "{wrong_deliveries}"),
+        ("Reader conflicts (trials)", "{reader_conflicts}"),
+        ("Missing evidence (trials)", "{missing_evidence}"),
+        ("Missing tasks", "{missing_tasks}"),
+        ("Timeouts (trial count)", "{timeouts}"),
+        ("Median / p95 elapsed (ms)", "{median_ms} / {p95_ms}"),
+        ("Total API spend (USD)", "${cost_usd:.4f}"),
+    ):
+        row(label, *(fmt.format(**values) for values in overall))
+    lines += [
         "",
-        "## Per-Task Matrix (Pass@1 / Pass@3)",
-        "",
-        "| Task | Group | Split | Neg | Cadio (a1/a2/a3) | SolidCraft (a1/a2/a3) |",
-        "| --- | --- | --- | --- | --- | --- |",
-    ])
+        "Trial counts include all attempts and can overlap. Reopen and STEP readback are measured "
+        "independently. A pass requires both in the same nominal attempt.",
+    ]
+
+    table("Breakdown by Group & Split", "Slice", *(f"{name} {label}" for name in names for label, _ in rates))
+    for field in ("group", "split"):
+        for key in dict.fromkeys(t[field] for t in tasks):
+            slices = [p[f"by_{field}"][key] for p in products.values()]
+            row(f"{field} `{key}`", *(fmt.format(**values) for values in slices for _, fmt in rates))
+
+    table("Per-Task Matrix", "Task", "Group", "Split", "Neg", *(f"{name} attempts" for name in names))
     by_key = {(r["product"], r["task_id"], r["attempt"]): r for r in records}
     for t in tasks:
-        def fmt(prod: str) -> str:
+        def attempts(prod: str) -> str:
             syms = []
             for a in range(1, summary["trials_per_task"] + 1):
                 r = by_key.get((prod, t["id"], a))
@@ -895,10 +1072,9 @@ def render_markdown(summary: dict[str, Any], records: list[dict[str, Any]], task
                 else:
                     syms.append("✗")
             return " ".join(syms)
-        lines.append(
-            f"| `{t['id']}` | `{t['group']}` | `{t['split']}` | {'yes' if t['expect_refusal'] else 'no'} "
-            f"| {fmt('cadio')} | {fmt('solidcraft')} |"
-        )
+
+        row(f"`{t['id']}`", f"`{t['group']}`", f"`{t['split']}`", "yes" if t["expect_refusal"] else "no",
+            *(attempts(p) for p in products))
     return "\n".join(lines) + "\n"
 
 
@@ -908,14 +1084,14 @@ def main() -> int:
     ap.add_argument("--repo-root", default=str(SCRIPT_DIR.parent.parent))
     ap.add_argument("--cadio-bin", default=os.environ.get("CADIO_BIN", "target/release/cadio"))
     ap.add_argument("--occt-bin", default="")
-    ap.add_argument("--products", default="cadio,solidcraft")
+    ap.add_argument("--products", action="append", help="List cadio and/or solidcraft once each (repeatable CSV)")
     ap.add_argument("--split", choices=["dev", "unseen", "all"], default="all")
-    ap.add_argument("--task-ids", default="", help="Optional comma-separated subset of task IDs")
+    ap.add_argument("--task-ids", action="append", help="Unique task IDs in the selected split (repeatable CSV)")
     ap.add_argument("--trials", type=int, default=3)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--timeout-sec", type=int, default=180)
     ap.add_argument("--thinking", default="low")
-    ap.add_argument("--model", default="")
+    ap.add_argument("--model", default="", help="Defaults to the first observed pi model, including on resume")
     ap.add_argument("--i-accept-live-api-spend", action="store_true")
     ap.add_argument("--max-budget-usd", type=float, required=True)
     ap.add_argument(
@@ -932,139 +1108,268 @@ def main() -> int:
     if not args.i_accept_live_api_spend:
         print("Refusing to make live API calls without --i-accept-live-api-spend.", file=sys.stderr)
         return 2
-    if args.max_budget_usd <= 0:
-        print("--max-budget-usd must be positive.", file=sys.stderr)
-        return 2
+    for flag, amount in (("--max-budget-usd", args.max_budget_usd),
+                         ("--reserve-per-trial-usd", args.reserve_per_trial_usd)):
+        if not math.isfinite(amount) or amount <= 0:
+            ap.error(f"{flag} must be finite and positive")
+    # Charge and reserve in decimal so the final affordable attempt fits exactly.
+    budget = Decimal(str(args.max_budget_usd))
+    reserve_per_trial = max(Decimal("0.001"), Decimal(str(args.reserve_per_trial_usd)))
 
     repo_root = Path(args.repo_root).resolve()
-    cadio_bin = str((repo_root / args.cadio_bin).resolve()) if not Path(args.cadio_bin).is_absolute() else args.cadio_bin
+    cadio_bin = str((repo_root / args.cadio_bin).resolve())
     occt_bin = Path(args.occt_bin).resolve() if args.occt_bin else None
-    manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+    manifest, digest = scorer.load_manifest(Path(args.manifest))
+    if errors := scorer.validate_manifest(manifest, repo_root):
+        ap.error("\n".join(errors))
     tasks = manifest["tasks"]
     if args.split != "all":
         tasks = [t for t in tasks if t["split"] == args.split]
-    if args.task_ids:
-        want = set(x.strip() for x in args.task_ids.split(",") if x.strip())
-        tasks = [t for t in tasks if t["id"] in want]
-    products = [p.strip() for p in args.products.split(",") if p.strip()]
 
-    # Load existing checkpoint records for resume
+    def selection(flag: str, groups: list[str] | None, choices: list[str]) -> list[str]:
+        if groups is None:
+            return choices
+        values = [value.strip() for group in groups for value in group.split(",")]
+        unique = set(values)
+        if invalid := unique - set(choices):
+            ap.error(f"Invalid values for {flag}: {sorted(invalid)!r}")
+        if len(unique) != len(values):
+            ap.error(f"Duplicate values for {flag}")
+        return values
+
+    wanted = selection(f"--task-ids for --split {args.split}", args.task_ids, [t["id"] for t in tasks])
+    tasks = [t for t in tasks if t["id"] in wanted]
+    products = selection("--products", args.products, list(PRODUCT_NAMES))
+    if args.trials < 1 or args.workers < 1:
+        ap.error("--trials and --workers must be positive")
+
+    # A path can now point at a different build or design. Check before
+    # accepting any saved score or spending the next trial's budget.
+    commands = {"cadio": cadio_bin, "solidcraft": "solidcraft-cli", "pi": "pi"}
+    if occt_bin is not None:
+        commands["occt"] = str(occt_bin)
+
+    def program_snapshot() -> dict[str, dict[str, str]]:
+        snapshot = {}
+        for name, command in commands.items():
+            executable = shutil.which(command)
+            if not executable:
+                raise FileNotFoundError(f"Missing executable for {name}: {command}")
+            path = Path(executable).resolve()
+            snapshot[name] = {"path": str(path), "sha256": scorer.file_sha256(path)}
+        return snapshot
+
+    try:
+        programs = program_snapshot()
+        inputs = {t["fixture_path"] for t in tasks if t.get("fixture_path")}
+        fixtures = {rel: (repo_root / rel).read_bytes() for rel in sorted(inputs)}
+    except OSError as exc:
+        ap.error(f"Cannot read benchmark input: {exc}")
+    scoring = {
+        "version": SCORING_VERSION,
+        "manifest": digest,
+        "programs": programs,
+        "fixtures": {rel: hashlib.sha256(data).hexdigest() for rel, data in fixtures.items()},
+        "model": args.model, "thinking": args.thinking, "timeout": args.timeout_sec,
+        "trials": args.trials, "products": products, "split": args.split, "tasks": [t["id"] for t in tasks],
+    }
+
+    # Consume each scheduled key at most once, keeping the remaining work interleaved.
+    pending = {
+        (p, t["id"], attempt): (p, t, attempt)
+        for attempt in range(1, args.trials + 1) for t in tasks for p in products
+    }
+    stop_event = threading.Event()
+    model_seen = None
+
+    def check_model(record: dict[str, Any]) -> None:
+        nonlocal model_seen
+        model = record.get("model")
+        # A timeout or launch failure may have produced no assistant response.
+        if not record.get("conflicting_models"):
+            if model is None and not any(record.get(k) for k in (
+                "passed", "independent_readback", "reopen_survival", "correct_refusal"
+            )):
+                return
+            if isinstance(model, str) and model.strip() and model_seen in (None, model):
+                model_seen = model
+                return
+        stop_event.set()
+        ap.error("Comparison requires one observed pi model. Use a new checkpoint with a fixed --model.")
+
     ckpt_path = Path(args.checkpoint_jsonl)
+    json_out, md_out = Path(args.json_out), Path(args.md_out)
+    evidence_root = ckpt_path.with_name(ckpt_path.name + ".files")
+    if len({p.resolve() for p in (ckpt_path, json_out, md_out)}) != 3:
+        ap.error("Use distinct files for the checkpoint and both reports")
     ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Withdraw this checkpoint's previous scores before checking or extending it.
+    # A failed resume must not leave a partial result at the current output paths.
+    checkpoint_id = hashlib.sha256(os.fsencode(ckpt_path.resolve())).hexdigest()
+    header = f"<!-- agent-bench checkpoint {checkpoint_id} -->"
+    if json_out.is_file():
+        try:
+            prior = json.loads(json_out.read_bytes())
+        except ValueError:
+            prior = None
+        if isinstance(prior, dict) and prior.get("comparison_checkpoint") == checkpoint_id:
+            json_out.unlink()
+    if md_out.is_file():
+        with md_out.open("rb") as source:
+            owned = source.read(len(header)) == header.encode()
+        if owned:
+            md_out.unlink()
+
     records: list[dict[str, Any]] = []
-    done_keys: set[tuple[str, str, int]] = set()
-    spent_usd = 0.0
+    spent_usd = Decimal(0)
+
+    def require_evidence(record: dict[str, Any]) -> None:
+        try:
+            trial_files(evidence_root, record)
+        except (OSError, KeyError, ValueError) as exc:
+            ap.error(f"Cannot use comparison without the original trial evidence: {exc}")
+
     if ckpt_path.exists():
         for line in ckpt_path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
             r = json.loads(line)
+            if r.get("invalidated") or r.get("scoring") != scoring:
+                ap.error("Checkpoint uses different scoring rules. Choose a new --checkpoint-jsonl path.")
+            product, task_id, attempt = r.get("product"), r.get("task_id"), r.get("attempt")
+            key = (product, task_id, attempt)
+            if (not isinstance(product, str) or not isinstance(task_id, str) or type(attempt) is not int
+                    or key not in pending):
+                ap.error(f"Duplicate or unscheduled checkpoint trial: {key!r}")
+            del pending[key]
+            check_model(r)
+            require_evidence(r)
             records.append(r)
-            done_keys.add((r["product"], r["task_id"], int(r["attempt"])))
-            spent_usd += float(r.get("cost_usd", 0.0))
+            spent_usd += Decimal(str(r["cost_usd"]))
 
-    # Pre-export `.cadio` fixtures to `.step` once for SolidCraft fairness
-    baseline_dir = ckpt_path.parent / "_baseline_steps"
-    baseline_dir.mkdir(parents=True, exist_ok=True)
-    baseline_step_cache: dict[str, Path] = {}
-    if "solidcraft" in products:
-        for t in tasks:
-            rel = t.get("fixture_path")
-            if rel and rel.endswith(".cadio") and rel not in baseline_step_cache:
-                out_s = baseline_dir / (Path(rel).stem + ".step")
-                if not out_s.exists():
-                    export_cadio_fixture_to_step(cadio_bin, repo_root / rel, out_s)
-                baseline_step_cache[rel] = out_s
+    jobs = pending.values()
+    resumed = len(records)
 
-    # Schedule remaining jobs (interleave products/attempts for balanced progress)
-    jobs: list[tuple[str, dict[str, Any], int]] = []
-    for attempt in range(1, args.trials + 1):
-        for t in tasks:
-            for p in products:
-                if (p, t["id"], attempt) not in done_keys:
-                    jobs.append((p, t, attempt))
+    # Both products start from the exact bytes hashed above, even across a checkout.
+    step_inputs = fixtures.copy()
+    native_inputs = {t["fixture_path"] for product, t, _ in jobs
+                     if product == "solidcraft" and (t.get("fixture_path") or "").endswith(".cadio")}
+    for rel in sorted(native_inputs):
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / (Path(rel).stem + ".step")
+            if not export_cadio_fixture_to_step(cadio_bin, fixtures[rel], baseline):
+                ap.error(f"Cannot prepare the starting STEP for {rel}")
+            step_inputs[rel] = baseline.read_bytes()
 
-    print(f"Scheduled {len(jobs)} jobs ({len(done_keys)} resumed, spent=${spent_usd:.4f}, cap=${args.max_budget_usd:.2f})", flush=True)
+    print(f"Scheduled {len(jobs)} jobs ({resumed} resumed, spent=${spent_usd:.4f}, cap=${args.max_budget_usd:.2f})", flush=True)
     lock = threading.Lock()
-    reserved_usd = 0.0
-    reserve_per_trial = max(0.001, float(args.reserve_per_trial_usd))
-    stop_event = threading.Event()
-    if spent_usd >= args.max_budget_usd:
+    reserved_usd = Decimal(0)
+    queue = iter(jobs)
+    if spent_usd >= budget:
         stop_event.set()
         print(f"Budget already exhausted on resume (${spent_usd:.4f} >= ${args.max_budget_usd:.2f}); skipping launch.", flush=True)
 
-    def try_admit_trial() -> float | None:
-        nonlocal reserved_usd
-        with lock:
-            if stop_event.is_set() or spent_usd + reserved_usd + reserve_per_trial > args.max_budget_usd:
-                return None
-            reserved_usd += reserve_per_trial
-            return reserve_per_trial
-
-    def worker(job: tuple[str, dict[str, Any], int]) -> dict[str, Any] | None:
-        nonlocal spent_usd, reserved_usd
-        held = try_admit_trial()
-        if held is None:
-            return None
-        prod, t, att = job
+    def runtime_changed() -> bool:
         try:
+            return program_snapshot() != programs
+        except OSError:
+            return True
+
+    def worker() -> None:
+        nonlocal reserved_usd
+        while True:
+            # Take a job only when it can start. Workers finishing a cheaper
+            # trial can use the released reservation to pick up the next one.
+            with lock:
+                if stop_event.is_set() or spent_usd + reserved_usd + reserve_per_trial > budget:
+                    return
+                job = next(queue, None)
+                if job is None:
+                    return
+                reserved_usd += reserve_per_trial
+                model_arg = args.model or model_seen
+            run_trial(job, model_arg)
+
+    def run_trial(job: tuple[str, dict[str, Any], int], model_arg: str | None) -> None:
+        nonlocal spent_usd, reserved_usd
+        prod, t, att = job
+        if runtime_changed():
+            stop_event.set()
+            ap.error("Benchmark executable changed before launch. Start a new comparison.")
+        try:
+            inputs = fixtures if prod == "cadio" else step_inputs
             rec = run_single_pi_trial(
                 product=prod,
                 task=t,
                 attempt=att,
-                repo_root=repo_root,
+                fixture=inputs[t["fixture_path"]] if t.get("fixture_path") else None,
                 cadio_bin=cadio_bin,
                 occt_bin=occt_bin,
                 timeout_sec=args.timeout_sec,
                 thinking=args.thinking,
-                model_arg=args.model or None,
-                baseline_step_cache=baseline_step_cache,
+                model_arg=model_arg,
+                evidence_root=evidence_root,
             )
-        finally:
-            with lock:
-                reserved_usd = max(0.0, reserved_usd - held)
+        except Exception:
+            stop_event.set()
+            raise
+        # Keep consumed budget in the checkpoint even when a rebuild during
+        # the trial makes the verdict unusable. Never resume that comparison.
+        if runtime_changed():
+            stop_event.set()
+            rec.update(passed=False, invalidated="Benchmark executable changed during trial")
         with lock:
+            reserved_usd -= reserve_per_trial
+            rec["scoring"] = scoring
             records.append(rec)
-            spent_usd += float(rec["cost_usd"])
+            spent_usd += Decimal(str(rec["cost_usd"]))
             with ckpt_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec) + "\n")
+            if rec.get("invalidated"):
+                stop_event.set()
+                ap.error(rec["invalidated"] + ". Start a new comparison.")
+            # Keep the evidence and charge even if pi switched models.
+            check_model(rec)
             status = "PASS" if rec["passed"] else ("FP" if rec["false_pass"] else ("TO" if rec["timed_out"] else "FAIL"))
             print(
-                f"[{len(records)}/{len(done_keys)+len(jobs)}] {prod:10s} {t['id']:32s} a{att} -> {status:4s} "
+                f"[{len(records)}/{resumed+len(jobs)}] {prod:10s} {t['id']:32s} a{att} -> {status:4s} "
                 f"({rec['elapsed_ms']/1000:.1f}s, ${rec['cost_usd']:.4f}, total=${spent_usd:.4f})",
                 flush=True,
             )
-            if spent_usd >= args.max_budget_usd:
+            if spent_usd >= budget:
                 stop_event.set()
-        return rec
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futs = [pool.submit(worker, j) for j in jobs]
+        futs = [pool.submit(worker) for _ in range(min(args.workers, len(jobs)))]
         for f in concurrent.futures.as_completed(futs):
             f.result()
 
-    model_seen = next((r["model"] for r in records if r.get("model")), args.model or "pi-default")
+    # Earlier submissions may have changed while later attempts were running.
+    for record in records:
+        require_evidence(record)
+
     summary = {
-        "schema_version": "agent-bench-live-compare-v1",
+        "schema_version": SCORING_VERSION,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "manifest_sha256": digest,
+        "task_ids": scoring["tasks"],
         "task_count": len(tasks),
         "trials_per_task": args.trials,
-        "model": model_seen,
+        "model": model_seen or args.model or "pi-default",
         "thinking": args.thinking,
         "max_budget_usd": args.max_budget_usd,
-        "total_cost_usd": round(sum(float(r.get("cost_usd", 0.0)) for r in records), 4),
-        "products": {
-            p: summarize_product(p, tasks, records)
-            for p in ("cadio", "solidcraft")
-        },
+        "total_cost_usd": round(float(spent_usd), 4),
+        "products": {p: summarize_product(p, tasks, records) for p in products},
     }
-    Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.json_out).write_text(json.dumps({"summary": summary, "records": records}, indent=2) + "\n", encoding="utf-8")
+    report = {"comparison_checkpoint": checkpoint_id, "summary": summary, "records": records}
     md = render_markdown(summary, records, tasks)
-    Path(args.md_out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.md_out).write_text(md, encoding="utf-8")
+    json_out.parent.mkdir(parents=True, exist_ok=True)
+    md_out.parent.mkdir(parents=True, exist_ok=True)
+    json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    md_out.write_text(header + "\n" + md, encoding="utf-8")
     print(f"Done. Total spend=${summary['total_cost_usd']:.4f}. Wrote {args.md_out}", flush=True)
-    return 0
+    return int(any(r["false_pass"] for r in records))
 
 
 if __name__ == "__main__":

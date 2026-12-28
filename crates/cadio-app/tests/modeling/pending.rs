@@ -268,7 +268,8 @@ fn the_panel_is_the_transaction() {
     cx.frame();
 
     // Starting from the panel is the same command `doc.begin_body` is.
-    press(cx, &view, "panel:begin_body");
+    cx.call("doc.begin_body", json!({})).unwrap();
+    cx.frame();
     let pending = view.borrow().session().pending().cloned();
     assert!(pending.is_some(), "the panel starts a transaction");
 
@@ -301,7 +302,8 @@ fn dragging_a_parameter_row_previews_without_editing() {
     let cx = &mut Mounted::new(Workbench::new());
     let view = cx.state.clone();
     cx.frame();
-    press(cx, &view, "panel:begin_body");
+    cx.call("doc.begin_body", json!({})).unwrap();
+    cx.frame();
 
     let size = |_cx: &mut Mounted| {
         {
@@ -430,7 +432,8 @@ fn the_parameter_row_answers_the_arrow_keys() {
     let cx = &mut Mounted::new(Workbench::new());
     let view = cx.state.clone();
     cx.frame();
-    press(cx, &view, "panel:begin_body");
+    cx.call("doc.begin_body", json!({})).unwrap();
+    cx.frame();
 
     let size = |_cx: &mut Mounted| {
         {
@@ -495,7 +498,8 @@ fn a_dimension_can_be_typed_instead_of_dragged() {
     let cx = &mut Mounted::new(Workbench::new());
     let view = cx.state.clone();
     cx.frame();
-    press(cx, &view, "panel:begin_body");
+    cx.call("doc.begin_body", json!({})).unwrap();
+    cx.frame();
 
     let width = |_cx: &mut Mounted| {
         {
@@ -524,7 +528,8 @@ fn a_typed_value_outside_the_range_is_refused_in_words() {
     let cx = &mut Mounted::new(Workbench::new());
     let view = cx.state.clone();
     cx.frame();
-    press(cx, &view, "panel:begin_body");
+    cx.call("doc.begin_body", json!({})).unwrap();
+    cx.frame();
 
     // Clicking the row is what gives the panel the keyboard.
     cx.submit("param:width:input", "300");
@@ -706,7 +711,8 @@ fn typing_in_the_pane_and_running_it_builds_the_part() {
         cx.frame();
     };
 
-    press(cx, &view, "panel:add_body"); // a body exists, so the pane's Run has something to replace
+    cx.call("doc.create_body", json!({})).unwrap(); // a body exists, so the pane's Run has something to replace
+    cx.frame();
     {
         let shell = &mut *view.borrow_mut();
         shell.call("ui.toggle_text", json!({})).expect("open");
@@ -764,26 +770,6 @@ fn the_empty_panel_hint_names_the_keys_that_are_bound() {
             .shortcut
             .expect("published shortcut")
     };
-    let apple = cfg!(target_os = "macos");
-    let os = if apple {
-        nsh_core::platform::Os::MacOs
-    } else {
-        nsh_core::platform::Os::Linux
-    };
-    let hint = |id| {
-        let chord = key(id).replace("ctrl-", "mod-").replace('-', "+");
-        nsh_core::keymap::Keystroke::parse_with(&chord, apple)
-            .unwrap()
-            .pressed(!apple)
-            .label(os, apple)
-    };
-    assert!(
-        ui.text_count(&format!(
-            "{} · add body",
-            hint(cadio_model::commands::CREATE_BODY)
-        )) > 0
-    );
-    assert!(ui.text_count(&format!("{} · preview", hint("doc.begin_body"))) > 0);
     assert!(ui.keyboard_chord(key(cadio_model::commands::CREATE_BODY)));
     assert_eq!(ui.state.borrow().session().features().len(), 1);
     assert!(ui.keyboard_chord(key("doc.begin_body")));

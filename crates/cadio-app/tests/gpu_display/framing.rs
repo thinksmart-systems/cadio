@@ -124,13 +124,12 @@ fn a_pane_that_changes_size_is_framed_again() {
             "{l} {t} {r} {b} {vp:?}"
         );
     };
-    // Crossing the narrow-window breakpoint first releases the inspector's space.
-    assert!(!a.has("panel:properties"));
-    assert!(a.handle("viewport").width > before.width);
-    framed(&a);
-    a.click("workspace:side");
-    assert!(a.has("panel:properties"));
     assert!(a.handle("viewport").width < before.width);
+    framed(&a);
+    let narrowed = a.handle("viewport");
+    a.click("focus:code_trigger");
+    assert!(a.has("focus:dock:code"));
+    assert!(a.handle("viewport").width < narrowed.width);
     framed(&a);
 }
 #[test]

@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub(super) use workspace::Panels;
+pub(super) use workspace::{FocusHistoryTab, FocusParamsTab, FocusPartsTab, Panels};
 
 struct Tab {
     pending_inputs: std::collections::BTreeMap<String, crate::typed_tasks::FieldDraft>,
@@ -76,8 +76,12 @@ pub struct Workbench {
     pub(super) ribbon_menu: Option<crate::ribbon::RibbonMenu>,
     pub(super) share_open: bool,
     pub(super) focus_create: bool,
-    pub(super) focus_inspect_popover: bool,
     pub(super) focus_drawer: Option<super::focus_dock::FocusDrawer>,
+    pub(super) focus_parts_tab: FocusPartsTab,
+    pub(super) focus_history_tab: FocusHistoryTab,
+    pub(super) focus_params_tab: FocusParamsTab,
+    pub(super) focus_clash_result: Option<(u64, u64, usize, Value)>,
+    pub(super) focus_lint_result: Option<(u64, u64, usize, Value)>,
     pub(super) menu: Option<super::inspector::Menu>,
     pub(super) dock_split: bool,
     pub(super) metrics_collapsed: bool,
@@ -153,8 +157,12 @@ impl Workbench {
             ribbon_menu: None,
             share_open: false,
             focus_create: false,
-            focus_inspect_popover: false,
             focus_drawer: None,
+            focus_parts_tab: FocusPartsTab::Parts,
+            focus_history_tab: FocusHistoryTab::Timeline,
+            focus_params_tab: FocusParamsTab::Params,
+            focus_clash_result: None,
+            focus_lint_result: None,
             menu: None,
             dock_split: false,
             metrics_collapsed: false,
@@ -552,7 +560,6 @@ impl Workbench {
         self.ribbon_menu = None;
         self.share_open = false;
         self.focus_create = false;
-        self.focus_inspect_popover = false;
         if self.tabs.get(self.active).is_some() {
             self.cancel_gizmo();
         }
@@ -830,14 +837,12 @@ impl Workbench {
                     }
                     "ui.tree_menu" => {
                         self.focus_create = false;
-                        self.focus_inspect_popover = false;
                         self.menu = Some(super::inspector::Menu::Tree(
                             out.result["id"].as_str().unwrap_or_default().into(),
                         ))
                     }
                     "ui.viewport_menu" => {
                         self.focus_create = false;
-                        self.focus_inspect_popover = false;
                         self.menu = Some(super::inspector::Menu::Viewport {
                             x: params["x"].as_f64().unwrap_or(0.) as f32,
                             y: params["y"].as_f64().unwrap_or(0.) as f32,
@@ -1031,6 +1036,10 @@ impl Workbench {
                 if self.workspace.focus && self.typed.active().is_some() {
                     self.close_focus_popovers();
                     self.close_focus_drawer();
+                    if id == "ui.config_draft" {
+                        self.workspace.focus_parameters = true;
+                        self.focus_params_tab = FocusParamsTab::Configs;
+                    }
                 }
                 Ok(out)
             }
@@ -1214,14 +1223,23 @@ impl Workbench {
             }
             "system.press" => {
                 let p: builtin::PressParams = parsed(params)?;
+                if p.name == "workspace:focus_design" && self.workspace_action(&p.name) {
+                    return Ok(done(json!({"name":p.name,"command":"system.press"})));
+                }
                 if matches!(
                     p.name.as_str(),
-                    "workspace:focus_inspector"
-                        | "workspace:focus_design"
-                        | "workspace:focus_drawing_inspector"
-                ) && self.workspace_action(&p.name)
+                    "focus:sketch:constraint" | "sketch:auto_constrain"
+                ) && let Some(result) = self.sketch_ui_action(&p.name)
                 {
-                    return Ok(done(json!({"name":p.name,"command":"system.press"})));
+                    let out = result?;
+                    return Ok(done(
+                        json!({"name":p.name,"command":"system.press","result":out.result}),
+                    ));
+                }
+                if let Some(action) = self.sweep_action(&p.name) {
+                    return Ok(done(
+                        json!({"name":p.name,"command":"system.press","result":action?.result}),
+                    ));
                 }
                 let h = self
                     .handles
@@ -1378,7 +1396,22 @@ impl Workbench {
                 self.on_focus_design_opened();
             }
         }
-        if result.is_ok() {
+        if let Ok(ref out) = result {
+            if id == "observe.clash" {
+                self.focus_clash_result = Some((
+                    self.active_tab_id(),
+                    self.session().revision(),
+                    self.session().rollback(),
+                    out.result.clone(),
+                ));
+            } else if id == "observe.lint" {
+                self.focus_lint_result = Some((
+                    self.active_tab_id(),
+                    self.session().revision(),
+                    self.session().rollback(),
+                    out.result.clone(),
+                ));
+            }
             if let Some(key) = pending_key {
                 self.tabs[self.active].pending_inputs.remove(&key);
             }

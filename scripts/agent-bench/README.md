@@ -23,8 +23,16 @@ Each entry in `tasks.json` declares:
 - `fixture_path`: repository-relative `.cadio` or `.step` fixture (`null` for `new_part`)
 - `setup_actions` and `reference_actions`: deterministic offline replay commands (`$FIXTURE` resolves to `fixture_path`)
 - `oracle`:
-  - Nominal tasks: `expected_volume`, `volume_tolerance`, `expected_bodies`, `expected_extents` (`[dx, dy, dz]`), optional `expected_step_extents`, optional `expected_bores` (`diameter`, `center`, `axis`), `require_lint_clean`, `require_reopen_survival`, `require_step_readback`
-  - Negative controls: `expected_refusal_kinds`, `preserve_volume`, `volume_tolerance`, `expected_bodies`, `require_lint_clean`
+  - Nominal tasks: `expected_volume`, `volume_tolerance`, `expected_bodies`, `expected_extents` (`[dx, dy, dz]`), optional `expected_bores` (`diameter`, `center`, `axis`), `require_lint_clean`, `require_reopen_survival`, `require_step_readback`
+  - Negative controls: `expected_refusal_kinds`, `preserve_volume`, `volume_tolerance`, `expected_bodies`, `expected_extents` of the original stock including any tool already placed before refusal, `require_lint_clean`
+
+Every negative control requires an `assembly` oracle, including single-body stock and any positioned tools. It specifies each body's world bounds and the required fits as `[role, role, gap_mm]` pairs. An empty `fits` list requires placement checks alone. The tolerance in millimetres applies to each bound and gap. Both full STEP readers must match every placement uniquely in each supplied STEP and each fresh export of a reopened native file.
+
+For declared fits, Cadio checks actual contact distances against the frozen pairs in live and reopened documents. For each disposable STEP import only, it records raw lint, reapplies the frozen fits and measures the pairs again. Unrelated warnings, missing pairs and lower bounds cannot certify a fit. The source documents remain untouched.
+
+The optional `expected_walls` check fixes planar wall centroids in world millimetres and outward unit normals for a single body. The reader combines coplanar patches by area, so splitting a wall or reordering faces does not change its position. A through-slot and a boss have opposite outward normals. The comparison checks each STEP independently with Cadio and SolidCraft, including a fresh export after opening the native file.
+
+The local-edit position checks add acceptance criteria to the existing requests. Always compare runs with the same manifest digest and verifier version. The archived results predate these checks.
 
 ## Offline Verification vs Live Trials
 
@@ -57,8 +65,8 @@ Offline replay is kept strictly separate from live LLM trials:
 2. **Opt-in live-LLM driver (manual / non-CI)**:
    - `scripts/agent-bench/eval_live.py` requires **both** `--i-accept-live-api-spend` and a
      positive `--max-budget-usd` cap, plus `OPENAI_API_KEY`. It never runs in CI.
-   - Emits the exact same `agent-bench-scorecard-v1` JSON + Markdown scorecard as `scorer.py`,
-     separated by channel (`gui`, `typed`, `mixed`).
+   - Both `eval_live.py` and `scorer.py` use headless MCP for execution. They accept
+     only `typed` for these runs and emit `agent-bench-scorecard-v2` JSON and Markdown.
 
    ```bash
    CADIO_BIN=~/.cache/cadio-target/debug/cadio \
@@ -68,10 +76,111 @@ Offline replay is kept strictly separate from live LLM trials:
      --model gpt-5.4 --channel typed --split dev --trials 3
    ```
 
+## Resuming a comparison
+
+Omit `--task-ids` to run every task in the selected split. Repeated
+`--task-ids` and `--products` lists combine. Empty entries, duplicates,
+unknown names and tasks outside the split stop the run before launch.
+Resume with the same split, task set, product order and attempt count.
+Each product, task and attempt can appear only once in a checkpoint.
+JSON and Markdown scorecards cover only scheduled products and tasks.
+Unexecuted tasks stay in each selected product's denominator. Workers take
+the next attempt only when its reservation fits. Completing an attempt frees
+any unused reservation. The reservation limits dispatch. The provider can charge
+more than the reserved amount.
+
+Use one checkpoint per comparison and reuse the same JSON and Markdown
+destinations on resume. The runner withdraws its reports there before checking
+or extending that checkpoint. A failed resume leaves the checkpoint and files
+for inspection. Reports saved elsewhere are historical snapshots.
+
+At startup, `eval_pi_compare.py` records the
+SHA-256 of each selected input file and each executable entry point (Cadio,
+SolidCraft, pi and optional OCCT). The manifest, inputs for every attempt and
+STEP conversions use the same bytes captured at startup. Resuming after
+a file changes requires a new checkpoint. The runner resolves the Cadio
+path once and checks entry points before and after each trial. A change
+during a trial invalidates the result, retains its cost and stops new work.
+Keep the runtime environment fixed throughout a run. An entry point
+digest cannot identify a binary behind a launcher, a dynamically loaded library
+or a remote model.
+
+Without `--model`, the runner requests the first observed model for subsequent
+trials, including on resume. A different model or provider stops new work and
+blocks the comparison report. The checkpoint retains incurred costs and files,
+including for trials already in flight. After a conflict start a new comparison
+with a fixed `--model`.
+
+Keep the adjacent `<checkpoint>.files` directory with the JSONL file. Each
+trial retains its original input, declared outputs, refusal record and fresh
+STEP export when available. These files may contain private designs. Keep
+them local. Changed or missing files invalidate the checkpoint. Native
+documents can name STEP imports by absolute path. Keep those trials at their
+original location so a reopened document reads the issued STEP input.
+
+For a negative control the Cadio helper records document calls, rejection
+responses and fingerprints of the live revision, features, bodies, parameters
+and bindings. The verifier checks the request against the frozen task and
+replays the observed call on a fresh copy of the issued stock. The comparison
+applies the default hole center (0, 0) and shell opening (top). The original
+arguments are retained for replay. Both sessions
+must preserve the stock and return the same error. Supplied files still need
+independent readback. The journal is separate from shell output and
+`refusal.json`. It assumes a trusted local runner with an unmodified helper.
+
+SolidCraft has no equivalent call record in this runner. Missing request
+evidence leaves the refusal unverified and preserves geometry results.
+An observed acceptance or independently confirmed stock change counts as
+a false pass.
+
+To check a completed trial with the current verifier offline, run this from
+the repository root. The ordinal is the one-based JSONL line number. If the
+trial used OCCT, supply the reader as the fourth argument. Regrading uses
+the recorded task requirements even if the manifest has changed. It opens a
+copy, makes a new export and leaves the original score and files untouched.
+Timeouts keep their original outcome.
+
+```bash
+PYTHONPATH=scripts/agent-bench python3 - trials.jsonl 1 target/release/cadio <<'PYTHON'
+import json, sys
+from pathlib import Path
+import eval_pi_compare as compare
+
+checkpoint = Path(sys.argv[1])
+record = json.loads(checkpoint.read_text().splitlines()[int(sys.argv[2]) - 1])
+root = checkpoint.with_name(checkpoint.name + ".files")
+reader = Path(sys.argv[4]).resolve() if len(sys.argv) > 4 else None
+result = compare.regrade_trial(root, record, str(Path(sys.argv[3]).resolve()), reader)
+print(json.dumps(result, indent=2))
+PYTHON
+```
+
+## Recount a scorecard
+
+```bash
+python3 scripts/agent-bench/scorer.py --mode score-trials \
+  --trials-json /tmp/agent-bench-30.json --format json
+```
+
+Use the complete JSON scorecard and the original manifest. Recounting computes
+totals from individual attempts and their recorded checks without invoking CAD
+or a model. It preserves the original mode and returns exit 1 for a false pass
+or an incomplete offline result. An older format, different manifest, missing
+task row, conflicting trial identity or absent required check on a claimed pass
+is an input error (exit 2).
+
+GUI and mixed drivers can call `score_trials` with `mode="live_trial"` and
+the digest from `load_manifest`. Record the task ID, channel and attempt number
+for each trial. Recording adds the mode and manifest digest to each trial.
+
 ## Scorecard Invariants
 
 - **Fixed denominator**: Timeouts, refusals, unexecuted tasks, and missing checks are always
   retained in the 30-task denominator; a producer cannot inflate its score by dropping hard cases.
-- **Channel separation**: `gui`, `typed`, and `mixed` channels are scored separately in `by_channel`.
-- **Zero false passes**: An unrefused negative control or an accepted planted defect increments
-  `false_passes` and exits non-zero.
+- Each represented channel adds 30 scheduled tasks to the combined totals.
+  A typed success and a GUI failure on one task yield 1/60 if all other tasks
+  are missing. Markdown lists every recorded attempt.
+- **Preserved stock**: Direct MCP trials compare the document after setup with
+  its state before and after the requested operation and at scoring time.
+  An accepted negative control or a confirmed change counts as a false pass.
+  Missing evidence, including an unattempted request, cannot earn credit.

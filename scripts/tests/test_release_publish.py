@@ -58,7 +58,7 @@ class FakeGithub:
         live = self.releases[tag]
         assert live["isDraft"]
         if tag == "beta":
-            assert set(live["assets"]) == {"beta.json", "install.sh", "install.ps1"}
+            assert set(live["assets"]) == {"beta.json", "beta-v2.json", "install.sh", "install.ps1"}
         else:
             expected = {
                 frozenset(release.names(tag[1:], channel)),
@@ -84,11 +84,20 @@ class ReleaseTest(unittest.TestCase):
         self.server = FakeGithub()
         self.sha = "a"*40
 
-    def candidate(self, version, stamp="original", with_proofs=False, checksum_proofs=False):
+    def candidate(
+        self,
+        version,
+        stamp="original",
+        with_proofs=False,
+        checksum_proofs=False,
+        channel_neutral=None,
+    ):
         channel = "beta" if "-beta." in version else "stable"
         folder = self.root/(version+stamp)
         folder.mkdir()
         manifest = dict(schema_version=1, product="cadio", channel=channel, version=version, targets={})
+        if channel == "beta" and channel_neutral is not None:
+            manifest["channel_neutral"] = channel_neutral
         (folder/"install.sh").write_text("install "+version)
         (folder/"install.ps1").write_text("# install "+version)
         checks = {
@@ -161,7 +170,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertFalse(self.server.uploads,"an older run cannot roll a torn pointer back")
         self.publish(self.candidate(v2,"resigned"))
         self.assertEqual(current["assets"]["beta.json"],(original/"beta.json").read_bytes())
-        self.assertEqual([c[0] for c in self.server.uploads],["beta"])
+        self.assertEqual(current["assets"]["beta-v2.json"],(original/"beta.json").read_bytes())
+        self.assertEqual({c[0] for c in self.server.uploads},{"beta"})
 
     def test_corrupt_published_pair_or_mismatched_tag_are_never_overwritten(self):
         v = "1.0.0-beta.1"
@@ -225,10 +235,17 @@ class ReleaseTest(unittest.TestCase):
         self.publish(first)
         self.assertIn(release.SIGNING_PROOF, self.server.releases["v"+v1]["assets"])
         self.assertIn(release.NOTARY_JSON, self.server.releases["v"+v1]["assets"])
-        self.assertEqual(set(self.server.releases["beta"]["assets"]), {"beta.json", "install.sh", "install.ps1"})
+        self.assertEqual(
+            set(self.server.releases["beta"]["assets"]),
+            {"beta.json", "beta-v2.json", "install.sh", "install.ps1"},
+        )
         self.publish(second)
         self.assertEqual(
             json.loads(self.server.releases["beta"]["assets"]["beta.json"])["version"],
+            v2,
+        )
+        self.assertEqual(
+            json.loads(self.server.releases["beta"]["assets"]["beta-v2.json"])["version"],
             v2,
         )
         self.server.uploads.clear()
@@ -315,6 +332,12 @@ class ReleaseTest(unittest.TestCase):
                     notarized=True,
                     notary_status="Accepted",
                     team_id="TEAM123456",
+                    bundle_version="0.1.0",
+                    cf_bundle_version="20261214.42",
+                    commit="e1e932c",
+                    target_sha="e1e932c" + "0" * 33,
+                    notary_id="sub-42",
+                    archive_sha256="a" * 64,
                 )
                 content = proof_path.read_text()
                 self.assertIn("product=cadio\n", content)
@@ -322,6 +345,34 @@ class ReleaseTest(unittest.TestCase):
                 self.assertIn("notarized=true\n", content)
                 self.assertIn("notary_status=Accepted\n", content)
                 self.assertIn("team_id=TEAM123456\n", content)
+                self.assertIn("bundle_version=0.1.0\n", content)
+                self.assertIn("cf_bundle_version=20261214.42\n", content)
+                self.assertIn("notary_id=sub-42\n", content)
+
+                # Channel-neutral Info.plist omits CadioReleaseVersion and carries no -beta marker.
+                neutral_plist = mod.build_info_plist(
+                    "0.1.0-beta.20261214.42",
+                    build_number="20261214.42",
+                    commit="e1e932c",
+                    channel_neutral=True,
+                )
+                self.assertEqual(neutral_plist["CFBundleShortVersionString"], "0.1.0")
+                self.assertEqual(neutral_plist["CFBundleVersion"], "20261214.42")
+                self.assertEqual(neutral_plist["CadioBuildCommit"], "e1e932c")
+                self.assertNotIn("CadioReleaseVersion", neutral_plist)
+
+                # Transition beta Info.plist preserves CadioReleaseVersion for pre-cutover updaters.
+                transition_plist = mod.build_info_plist(
+                    "0.1.0-beta.20261214.42",
+                    build_number="20261214.42",
+                    commit="e1e932c",
+                    channel_neutral=False,
+                )
+                self.assertEqual(transition_plist["CFBundleShortVersionString"], "0.1.0")
+                self.assertEqual(transition_plist["CadioReleaseVersion"], "0.1.0-beta.20261214.42")
+
+                with self.assertRaises(ValueError):
+                    mod.build_info_plist("0.1.0", build_number="0.1.0-beta.1")
 
                 # Codesign order must sign Contents/Resources/bin/alan BEFORE Cadio.app.
                 fake_app = self.root / "Cadio.app"
@@ -340,6 +391,22 @@ class ReleaseTest(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(cmds[-1][:4], ["/usr/bin/codesign", "--verify", "--deep", "--strict"])
+            else:
+                neutral_meta = mod.build_release_metadata(
+                    "0.1.0-beta.20261214.42",
+                    "x86_64-unknown-linux-gnu" if mod_name == "pkg_linux" else "x86_64-pc-windows-msvc",
+                    commit="e1e932c",
+                    channel_neutral=True,
+                )
+                self.assertEqual(neutral_meta["version"], "0.1.0")
+                self.assertEqual(neutral_meta["commit"], "e1e932c")
+                transition_meta = mod.build_release_metadata(
+                    "0.1.0-beta.20261214.42",
+                    "x86_64-unknown-linux-gnu" if mod_name == "pkg_linux" else "x86_64-pc-windows-msvc",
+                    commit="e1e932c",
+                    channel_neutral=False,
+                )
+                self.assertEqual(transition_meta["version"], "0.1.0-beta.20261214.42")
 
     def test_stage_bundled_alan_supports_local_bin_and_verified_release_archive(self):
         scripts_dir = Path(__file__).resolve().parents[1]
@@ -470,6 +537,64 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different revision"):
             self.publish(self.candidate(v2))
         self.assertTrue(self.server.releases["v" + v2]["isDraft"])
+
+    def test_two_feed_beta_bridge_preserves_legacy_beta_json_and_fails_closed_without_transition(self):
+        v_old = "0.1.0-beta.20261225.239"
+        v_transition = "0.1.0-beta.20261226.240"
+        v_neutral_1 = "0.1.0-beta.20261226.241"
+        v_neutral_2 = "0.1.0-beta.20261226.242"
+
+        # 1. Channel-neutral beta MUST fail closed when no rolling beta exists yet.
+        with self.assertRaisesRegex(ValueError, "transition beta.json bridge"):
+            self.publish(self.candidate(v_neutral_1, stamp="nobridge", channel_neutral=True))
+        self.assertFalse(self.server.releases)
+
+        # 2. Pre-PR legacy beta (omits channel_neutral) does NOT satisfy the bridge precondition.
+        self.publish(self.candidate(v_old, stamp="prebridge", channel_neutral=None))
+        with self.assertRaisesRegex(ValueError, "channel_neutral=false"):
+            self.publish(self.candidate(v_neutral_1, stamp="prebridge-fail", channel_neutral=True))
+        self.assertNotIn("v" + v_neutral_1, self.server.releases)
+
+        # 3. Transition beta (channel_neutral=False) updates BOTH beta.json and beta-v2.json.
+        transition = self.candidate(v_transition, with_proofs=True, channel_neutral=False)
+        self.publish(transition)
+        rolling = self.server.releases["beta"]["assets"]
+        self.assertEqual(rolling["beta.json"], (transition / "beta.json").read_bytes())
+        self.assertEqual(rolling["beta-v2.json"], (transition / "beta.json").read_bytes())
+        preserved_bridge_bytes = rolling["beta.json"]
+
+        # 4. Channel-neutral beta (channel_neutral=True) updates ONLY beta-v2.json (+ installers)
+        #    while preserving rolling beta.json byte-for-byte for offline legacy clients.
+        neutral1 = self.candidate(v_neutral_1, with_proofs=True, channel_neutral=True)
+        self.server.uploads.clear()
+        self.publish(neutral1)
+        rolling = self.server.releases["beta"]["assets"]
+        self.assertEqual(rolling["beta.json"], preserved_bridge_bytes)
+        self.assertEqual(rolling["beta-v2.json"], (neutral1 / "beta.json").read_bytes())
+        beta_uploads = [name for tag, name, _, _ in self.server.uploads if tag == "beta"]
+        self.assertIn("beta-v2.json", beta_uploads)
+        self.assertNotIn("beta.json", beta_uploads)
+
+        # 5. Torn beta-v2.json upload does not touch beta.json and recovers cleanly on retry.
+        neutral2 = self.candidate(v_neutral_2, with_proofs=True, channel_neutral=True)
+        self.server.fail_upload = ("beta", "beta-v2.json")
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            self.publish(neutral2)
+        self.assertEqual(self.server.releases["beta"]["assets"]["beta.json"], preserved_bridge_bytes)
+        self.assertNotIn("beta-v2.json", self.server.releases["beta"]["assets"])
+        # Older neutral1 cannot roll back watermark.
+        self.server.uploads.clear()
+        self.publish(neutral1)
+        self.assertFalse(self.server.uploads)
+        # Retry of neutral2 finishes uploading beta-v2.json without touching beta.json.
+        self.publish(neutral2)
+        self.assertEqual(self.server.releases["beta"]["assets"]["beta.json"], preserved_bridge_bytes)
+        self.assertEqual(self.server.releases["beta"]["assets"]["beta-v2.json"], (neutral2 / "beta.json").read_bytes())
+
+        # 6. If the immutable transition release referenced by beta.json disappears, channel-neutral publish fails closed.
+        del self.server.releases["v" + v_transition]
+        with self.assertRaisesRegex(ValueError, "missing or draft"):
+            self.publish(self.candidate("0.1.0-beta.20261226.243", with_proofs=True, channel_neutral=True))
 
 
 if __name__ == "__main__":

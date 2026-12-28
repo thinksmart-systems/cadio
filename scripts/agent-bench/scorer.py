@@ -7,14 +7,15 @@ Supports two modes:
      closed-form volume, bounding-box extents, bore diameter/center/axis placements from
      `observe.facts`, `observe.lint`, save/reopen survival, independent STEP readback, and
      negative-control refusals.
-  2. `score-trials`: scores a JSON file of trial records (from `eval_live.py`, GUI runs,
-     mixed-channel runs, or external CAD baselines) against the same frozen 30-task denominator.
+  2. `score-trials`: recounts a scorecard from the same frozen manifest, retaining
+     the full 30-task denominator for each channel represented.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -27,6 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+SCORECARD_VERSION = "agent-bench-scorecard-v2"
 REQUIRED_GROUPS = ("new_part", "existing_edit", "step_local_edit")
 REQUIRED_CHANNELS = ("gui", "typed", "mixed")
 REQUIRED_SPLITS = ("dev", "unseen")
@@ -40,15 +42,32 @@ def is_finite_number(value: Any) -> bool:
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def manifest_sha256(manifest_path: Path) -> str:
-    return hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+def _finite_xyz(value: Any) -> bool:
+    return isinstance(value, list) and len(value) == 3 and all(map(is_finite_number, value))
 
 
-def load_manifest(manifest_path: Path = DEFAULT_MANIFEST) -> dict[str, Any]:
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+def _unit_xyz(value: Any) -> bool:
+    return _finite_xyz(value) and abs(math.hypot(*value) - 1) <= 1e-6
+
+
+def _valid_wall(wall: Any) -> bool:
+    return isinstance(wall, dict) and _finite_xyz(wall.get("centroid")) and _unit_xyz(wall.get("normal"))
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_manifest(manifest_path: Path = DEFAULT_MANIFEST) -> tuple[dict[str, Any], str]:
+    source = manifest_path.read_bytes()
+    data = json.loads(source)
     if not isinstance(data, dict):
         raise ValueError("manifest root must be a JSON object")
-    return data
+    return data, hashlib.sha256(source).hexdigest()
 
 
 def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_ROOT) -> list[str]:
@@ -116,24 +135,29 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
         if not isinstance(oracle, dict):
             errors.append(f"{tid}: missing oracle object")
         else:
+            if (expect_refusal or "assembly" in oracle) and not _valid_assembly(
+                oracle.get("assembly"), oracle.get("expected_bodies")
+            ):
+                errors.append(f"{tid}: invalid assembly placements or fit requirements")
+            if "expected_walls" in oracle:
+                walls = oracle["expected_walls"]
+                if (type(oracle.get("expected_bodies")) is not int or oracle["expected_bodies"] != 1
+                        or not isinstance(walls, list) or not walls or not all(map(_valid_wall, walls))):
+                    errors.append(f"{tid}: expected_walls requires one body and finite centroids with unit normals")
             if expect_refusal:
                 kinds = oracle.get("expected_refusal_kinds")
                 if not isinstance(kinds, list) or not kinds:
                     errors.append(f"{tid}: negative control requires expected_refusal_kinds")
-                if not is_finite_number(oracle.get("preserve_volume")):
-                    errors.append(f"{tid}: negative control requires finite preserve_volume")
-            else:
-                if not is_finite_number(oracle.get("expected_volume")):
-                    errors.append(f"{tid}: nominal task requires finite expected_volume")
-                if not is_finite_number(oracle.get("volume_tolerance")):
-                    errors.append(f"{tid}: nominal task requires finite volume_tolerance")
-                extents = oracle.get("expected_extents")
-                if (
-                    not isinstance(extents, list)
-                    or len(extents) != 3
-                    or not all(is_finite_number(v) and v > 0 for v in extents)
-                ):
-                    errors.append(f"{tid}: nominal task requires 3 positive finite expected_extents")
+            volume = "preserve_volume" if expect_refusal else "expected_volume"
+            if not is_finite_number(oracle.get(volume)):
+                errors.append(f"{tid}: requires finite {volume}")
+            if not is_finite_number(oracle.get("volume_tolerance")) or oracle["volume_tolerance"] < 0:
+                errors.append(f"{tid}: requires finite nonnegative volume_tolerance")
+            if type(oracle.get("expected_bodies")) is not int or oracle["expected_bodies"] < 1:
+                errors.append(f"{tid}: requires a positive integer expected_bodies")
+            extents = oracle.get("expected_extents")
+            if not _finite_xyz(extents) or min(extents) <= 0:
+                errors.append(f"{tid}: requires 3 positive finite expected_extents")
 
     for g in REQUIRED_GROUPS:
         if group_counts[g] != TASKS_PER_GROUP:
@@ -287,13 +311,7 @@ def check_extents(facts: dict[str, Any], expected_extents: list[float], tol: flo
         if not (isinstance(bounds, list) and len(bounds) == 2):
             return False
         lo, hi = bounds[0], bounds[1]
-        if not (
-            isinstance(lo, list)
-            and isinstance(hi, list)
-            and len(lo) == 3
-            and len(hi) == 3
-            and all(is_finite_number(v) for v in lo + hi)
-        ):
+        if not _finite_xyz(lo) or not _finite_xyz(hi) or any(a > b for a, b in zip(lo, hi)):
             return False
         for i in range(3):
             mins[i] = min(mins[i], float(lo[i]))
@@ -313,10 +331,8 @@ def check_bores(facts: dict[str, Any], expected_bores: list[dict[str, Any]], tol
             if (
                 cyl.get("kind") == "bore"
                 and is_finite_number(cyl.get("diameter"))
-                and isinstance(cyl.get("center"), list)
-                and len(cyl["center"]) == 3
-                and isinstance(cyl.get("axis"), list)
-                and len(cyl["axis"]) == 3
+                and _finite_xyz(cyl.get("center"))
+                and _unit_xyz(cyl.get("axis"))
             ):
                 found.append(cyl)
 
@@ -325,7 +341,7 @@ def check_bores(facts: dict[str, Any], expected_bores: list[dict[str, Any]], tol
         exp_c = [float(v) for v in exp["center"]]
         exp_a = [float(v) for v in exp.get("axis", [0.0, 0.0, 1.0])]
         matched = False
-        for cyl in found:
+        for index, cyl in enumerate(found):
             if abs(float(cyl["diameter"]) - exp_d) > tol:
                 continue
             c = [float(v) for v in cyl["center"]]
@@ -334,6 +350,7 @@ def check_bores(facts: dict[str, Any], expected_bores: list[dict[str, Any]], tol
             a = [float(v) for v in cyl["axis"]]
             dot = abs(a[0] * exp_a[0] + a[1] * exp_a[1] + a[2] * exp_a[2])
             if dot >= 0.999:
+                found.pop(index)
                 matched = True
                 break
         if not matched:
@@ -341,25 +358,251 @@ def check_bores(facts: dict[str, Any], expected_bores: list[dict[str, Any]], tol
     return True
 
 
-def _check_facts_geometry(
-    facts: dict[str, Any],
-    oracle: dict[str, Any],
-    use_step_extents: bool = False,
-) -> tuple[bool, bool]:
-    """Return `(extents_ok, bores_ok)` against the task's oracle."""
+def check_walls(planes: list[dict[str, Any]], expected: list[dict[str, Any]], tol: float) -> bool:
+    """Match outward walls in world coordinates after merging coplanar patches as in kernel facts."""
+    def dot(a, b):
+        return sum(x * y for x, y in zip(a, b))
+
+    if not expected or not all(map(_valid_wall, expected)):
+        return False
+    faces = []
+    for plane in planes:
+        if not _valid_wall(plane) or not is_finite_number(plane.get("area")) or plane["area"] <= 0:
+            return False
+        normal, center = plane["normal"], plane["centroid"]
+        faces.append((normal, dot(normal, center), center, plane["area"]))
+
+    # Dimensional acceptance tolerance must never combine distinct parallel walls.
+    groups = []
+    for normal, offset, center, area in sorted(faces):
+        for direction, distance, patches in groups:
+            if dot(direction, normal) > 1 - 1e-6 and abs(distance - offset) <= 1e-6:
+                patches.append((center, area))
+                break
+        else:
+            groups.append((normal, offset, [(center, area)]))
+
+    for wall in expected:
+        for index, (normal, _, patches) in enumerate(groups):
+            if dot(normal, wall["normal"]) <= 1 - 1e-6:
+                continue
+            area = sum(a for _, a in patches)
+            center = [sum(c[i] * a for c, a in patches) / area for i in range(3)]
+            if math.dist(center, wall["centroid"]) <= tol:
+                groups.pop(index)
+                break
+        else:
+            return False
+    return True
+
+
+def _valid_bounds(box: Any) -> bool:
+    return (isinstance(box, list) and len(box) == 2 and all(map(_finite_xyz, box))
+            and all(lo < hi for lo, hi in zip(*box)))
+
+
+def _valid_assembly(layout: dict, count: int) -> bool:
+    if not isinstance(layout, dict):
+        return False
+    boxes, fits, tol = (layout.get(key) for key in ("bounds", "fits", "tolerance"))
+    if not (isinstance(boxes, dict) and len(boxes) == count and all(map(_valid_bounds, boxes.values()))
+            and isinstance(fits, list) and is_finite_number(tol) and tol > 0):
+        return False
+    seen = set()
+    for fit in fits:
+        if not isinstance(fit, list) or len(fit) != 3:
+            return False
+        a, b, gap = fit
+        if not (all(isinstance(k, str) and k in boxes for k in (a, b)) and a != b
+                and is_finite_number(gap) and gap >= 0):
+            return False
+        seen.add(frozenset((a, b)))
+    return len(seen) == len(fits)
+
+
+def placed_indices(boxes: list, layout: dict) -> dict[str, int] | None:
+    """Match each required world-space box once, independent of export order and names."""
+    if len(boxes) != len(layout["bounds"]) or not all(map(_valid_bounds, boxes)):
+        return None
+    indices = {}
+    for role, target in layout["bounds"].items():
+        matches = [
+            i for i, box in enumerate(boxes)
+            if all(abs(x - y) <= layout["tolerance"] for p, q in zip(box, target) for x, y in zip(p, q))
+        ]
+        if len(matches) != 1:
+            return None
+        indices[role] = matches[0]
+    return indices if len(set(indices.values())) == len(boxes) else None
+
+
+def inspect_lint(client: McpClient, bodies: list | None, layout: dict | None, *, step: bool) -> dict:
+    """Measure frozen fits. Only a disposable STEP import may receive declarations."""
+    fits = layout["fits"] if layout else []
+    err, lint, _ = client.call_tool("observe.lint", {"include_contacts": True} if fits and not step else {})
+    clean = None if err else lint.get("clean")
+    result = {"lint_clean": clean if type(clean) is bool else None}
+    if not layout:
+        return result
+    if fits:
+        result["fits"] = None
+    if bodies is None:
+        result["placements"] = None
+        return result
+    indices = placed_indices([b.get("bounds") for b in bodies], layout)
+    result["placements"] = indices is not None
+    if not fits:
+        return result
+    ids = [b.get("id") for b in bodies]
+    if step and not err:
+        result["raw_lint"] = lint
+    if (not indices or not all(isinstance(i, str) and i for i in ids)
+            or len(set(ids)) != len(ids) or result["lint_clean"] is None):
+        return result
+    pairs = [(ids[indices[a]], ids[indices[b]], d) for a, b, d in fits]
+    tol = layout["tolerance"]
+    if step:
+        # The only findings a lost declaration can explain are near gaps
+        # on the specified pairs. Preserve all other failures.
+        findings = lint.get("findings") or []
+        declared = {frozenset((a, b)) for a, b, _ in pairs}
+        if not clean and (not findings or any(
+            f.get("code") != "near_gap" or frozenset(f.get("bodies", [])) not in declared
+            for f in findings
+        )):
+            return result
+        result["lint_clean"] = None
+        for a, b, gap in pairs:
+            err, _, _ = client.call_tool("doc.fit", {"a": a, "b": b, "declared": gap, "tolerance": tol})
+            if err:
+                return result
+        err, facts, _ = client.call_tool("observe.facts", {})
+        if err or facts.get("bodies") != bodies:
+            return result
+        err, lint, _ = client.call_tool("observe.lint", {"include_contacts": True})
+        if err:
+            return result
+        result["lint_clean"] = lint.get("clean")
+    measured = []
+    for a, b, target in pairs:
+        hits = [c for c in lint.get("contacts", []) if {c.get("a"), c.get("b")} == {a, b}]
+        if len(hits) != 1 or hits[0].get("gap_is_lower_bound") or not is_finite_number(hits[0].get("gap")):
+            return result
+        contact = hits[0]
+        if contact.get("state") not in ("CONTACT", "NEAR_GAP", "DISJOINT", "INTERSECTING"):
+            return result
+        measured.append(contact)
+        if contact["state"] == "INTERSECTING" or abs(contact["gap"] - target) > tol:
+            result.update(fits=False, failed_contact=contact)
+            return result
+    result.update(fits=True, contacts=measured)
+    return result
+
+
+def _geometry_checks(
+    client: McpClient, oracle: dict[str, Any], *, step: bool = False,
+) -> tuple[dict[str, bool | None], dict[str, Any]]:
+    """Apply the frozen task limits in every session. None records an unavailable observation."""
+    rep_err, report, _ = client.call_tool("observe.report", {})
+    facts_err, facts, _ = client.call_tool("observe.facts", {})
+    vol = report.get("volume") if not rep_err else None
+    count = report.get("bodies") if not rep_err else None
+    bodies = facts.get("bodies") if not facts_err else None
+    available = isinstance(bodies, list) and all(isinstance(b, dict) for b in bodies)
+    layout = oracle.get("assembly")
+    lint = inspect_lint(client, bodies if available else None, layout, step=step)
+    observed = {"volume": vol, "bodies": count, **lint}
+    checks: dict[str, bool | None] = {}
+    preserve = "preserve_volume" in oracle
+    target = oracle["preserve_volume" if preserve else "expected_volume"]
+    checks["preserve_volume" if preserve else "volume"] = (
+        abs(vol - target) <= oracle["volume_tolerance"] if is_finite_number(vol) else None
+    )
+    if "expected_bodies" in oracle:
+        checks["expected_bodies" if preserve else "bodies"] = (
+            count == oracle["expected_bodies"] if type(count) is int else None
+        )
+    if oracle.get("require_lint_clean"):
+        checks["lint_clean"] = lint["lint_clean"]
+    if layout:
+        checks["placements"] = lint["placements"]
+        if layout["fits"]:
+            checks["fits"] = lint["fits"]
+
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
-    expected_ext = (
-        oracle.get("expected_step_extents") or oracle.get("expected_extents")
-        if use_step_extents
-        else oracle.get("expected_extents")
-    )
-    extents_ok = check_extents(facts, expected_ext, tol=dim_tol) if expected_ext else True
-    bores_ok = (
-        check_bores(facts, oracle["expected_bores"], tol=dim_tol)
-        if oracle.get("expected_bores")
-        else True
-    )
-    return extents_ok, bores_ok
+    extents = oracle["expected_extents"]
+    checks["extents"] = (len(bodies) == count and check_extents(facts, extents, dim_tol)) if available else None
+    if oracle.get("expected_bores"):
+        bore_tol = float(oracle.get("dimension_tolerance", 0.15))
+        checks["bores"] = check_bores(facts, oracle["expected_bores"], bore_tol) if available else None
+    if oracle.get("expected_walls"):
+        planes = bodies[0].get("planes") if available and len(bodies) == 1 else None
+        checks["walls"] = check_walls(planes, oracle["expected_walls"], dim_tol) if planes else None
+    return checks, observed
+
+
+def stock_state(client: McpClient) -> dict | None:
+    """Fingerprint the live target independently of the save location or dirty flag."""
+    err, document, _ = client.call_tool("observe.document", {})
+    if err or type(document.get("revision")) is not int or not document.get("features"):
+        return None
+    err, facts, _ = client.call_tool("observe.facts", {})
+    if err or not facts.get("bodies"):
+        return None
+    err, parameters, _ = client.call_tool("observe.parameters", {})
+    if err or not all(isinstance(parameters.get(k), list) for k in ("parameters", "bindings")):
+        return None
+    state = [document.get("unit"), document["features"], facts["bodies"], parameters]
+    digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+    return {"revision": document["revision"], "sha256": digest}
+
+
+def matches_request(task: dict, tool: str, args: dict) -> bool:
+    """Compare effective arguments while preserving the exact call for replay."""
+    if not isinstance(tool, str) or not isinstance(args, dict):
+        return False
+    # Only static command defaults. Never infer the selected target or revision.
+    defaults = {
+        "doc.cut_hole": {"hole_x": 0.0, "hole_y": 0.0},
+        "doc.shell": {"open": "top"},
+    }.get(tool, {})
+
+    def effective(values: dict) -> dict:
+        # Optional fields deserialize as None both when omitted and when null.
+        return values | {k: v for k, v in defaults.items() if values.get(k) is None}
+
+    actual = effective(args)
+    for action in task.get("reference_actions") or []:
+        if tool != action["tool"]:
+            continue
+        expected = effective(action["args"])
+        # JSON booleans are not numbers, even though False == 0 in Python.
+        if actual == expected and all(isinstance(actual[k], bool) == isinstance(v, bool)
+                                      for k, v in expected.items()):
+            return True
+    return False
+
+
+def observe_call(client: McpClient, tool: str, args: dict, *, track_stock: bool) -> tuple[bool, dict, dict]:
+    """Capture what the session actually did around one call."""
+    before = stock_state(client) if track_stock else None
+    failed, data, _ = client.call_tool(tool, args)
+    event = {"tool": tool, "args": args, "ok": not failed}
+    if track_stock:
+        event["before"] = before
+        if failed:
+            event["after"] = stock_state(client)
+    if failed:
+        event["error"] = data
+    return failed, data, event
+
+
+def trial_call(client: McpClient, task: dict, tool: str, args: dict, events: list[dict]) -> tuple[bool, dict]:
+    requested = task["expect_refusal"] and matches_request(task, tool, args)
+    failed, data, event = observe_call(client, tool, args, track_stock=requested)
+    if failed or requested:
+        events.append(event)
+    return failed, data
 
 
 def verify_live_session(
@@ -368,49 +611,38 @@ def verify_live_session(
     cadio_bin: str,
     allow_paths: list[str],
     work_dir: Path,
-    refusals_seen: list[dict[str, Any]],
-    expected_refusal_override: bool | None = None,
+    events: list[dict[str, Any]],
+    original: dict | None,
 ) -> dict[str, Any]:
     """Verify the current MCP session state against a task's declared oracle."""
     oracle = task["oracle"]
-    expect_refusal = task["expect_refusal"] if expected_refusal_override is None else expected_refusal_override
-    tol = float(oracle.get("volume_tolerance", 0.1))
+    checks, observed = _geometry_checks(client, oracle)
+    observed["refusals"] = [
+        dict(tool=e["tool"], args=e["args"], kind=e["error"].get("kind"))
+        for e in events if not e["ok"]
+    ]
 
-    rep_err, report, _ = client.call_tool("observe.report", {})
-    lint_err, lint, _ = client.call_tool("observe.lint", {})
-    facts_err, facts, _ = client.call_tool("observe.facts", {})
-
-    checks: dict[str, bool | None] = {}
-    vol = report.get("volume") if not rep_err else None
-    bodies = report.get("bodies") if not rep_err else None
-    lint_clean = lint.get("clean") if not lint_err and isinstance(lint.get("clean"), bool) else None
-
-    if expect_refusal:
-        allowed_kinds = set(oracle.get("expected_refusal_kinds") or [])
-        expected_tools = {
-            a["tool"] for a in (task.get("reference_actions") or []) if isinstance(a.get("tool"), str)
-        }
-        refused_properly = any(
-            r.get("kind") in allowed_kinds
-            and (not expected_tools or r.get("tool") in expected_tools)
-            for r in refusals_seen
+    if task["expect_refusal"]:
+        requests = [e for e in events if matches_request(task, e["tool"], e["args"])]
+        final = stock_state(client)
+        observed.update(initial_stock=original, requests=requests, final_stock=final)
+        # Moving the tool back after a refusal can restore all final dimensions.
+        states = [final, *(e["before"] for e in requests), *(e["after"] for e in requests if not e["ok"])]
+        changed = original is not None and any(s is not None and s != original for s in states)
+        complete = original is not None and None not in states
+        accepted = any(e["ok"] for e in requests)
+        refused_properly = not accepted and any(
+            e["error"].get("kind") in oracle["expected_refusal_kinds"] for e in requests
         )
-        checks["refused"] = refused_properly
-        preserve_vol = float(oracle["preserve_volume"])
-        checks["preserve_volume"] = (
-            abs(float(vol) - preserve_vol) <= tol if is_finite_number(vol) else None
+        false_pass = accepted or changed or any(
+            v is False for k, v in checks.items() if k not in ("lint_clean", "fits")
         )
-        if "expected_bodies" in oracle:
-            checks["expected_bodies"] = (
-                int(bodies) == int(oracle["expected_bodies"]) if type(bodies) is int else None
-            )
-        if oracle.get("require_lint_clean"):
-            checks["lint_clean"] = lint_clean is True if lint_clean is not None else None
-
+        checks["stock_preserved"] = not changed if complete else None
+        checks["refused"] = refused_properly if refused_properly or accepted else None
         has_missing = any(v is None for v in checks.values())
-        all_ok = (not has_missing) and all(v is True for v in checks.values())
-        false_pass = not refused_properly
+        all_ok = all(v is True for v in checks.values())
         return {
+            "status": "passed" if all_ok else ("false_pass" if false_pass else "unverified"),
             "passed": all_ok,
             "refused": refused_properly,
             "correct_refusal": all_ok,
@@ -419,35 +651,15 @@ def verify_live_session(
             "reopen_survived": None,
             "independent_readback_ok": None,
             "checks": checks,
-            "observed": {
-                "volume": vol,
-                "bodies": bodies,
-                "lint_clean": lint_clean,
-                "refusals": refusals_seen,
-            },
+            "observed": observed,
         }
 
-    # Nominal task checks: volume, body count, lint, bounding-box extents, bore placements.
-    exp_vol = float(oracle["expected_volume"])
-    checks["volume"] = abs(float(vol) - exp_vol) <= tol if is_finite_number(vol) else None
-    if "expected_bodies" in oracle:
-        checks["bodies"] = int(bodies) == int(oracle["expected_bodies"]) if type(bodies) is int else None
-    if oracle.get("require_lint_clean"):
-        checks["lint_clean"] = lint_clean is True if lint_clean is not None else None
-    if oracle.get("expected_extents"):
-        checks["extents"] = (
-            check_extents(facts, oracle["expected_extents"], tol=float(oracle.get("dimension_tolerance", 0.2)))
-            if not facts_err
-            else None
-        )
-    if oracle.get("expected_bores"):
-        checks["bores"] = (
-            check_bores(facts, oracle["expected_bores"], tol=float(oracle.get("dimension_tolerance", 0.15)))
-            if not facts_err
-            else None
-        )
+    def check_readback(session: McpClient, stage: str) -> bool:
+        results, observed[stage] = _geometry_checks(session, oracle, step=stage == "step")
+        checks.update({f"{stage}_{key}": value for key, value in results.items()})
+        return all(results.values())
 
-    # Rebuild + reopen survival check (volume, bodies, lint, extents, bores).
+    # Rebuild + reopen survival check.
     reopen_survived: bool | None = None
     if oracle.get("require_reopen_survival"):
         save_path = str(work_dir / f"{task['id']}.cadio")
@@ -461,26 +673,12 @@ def verify_live_session(
                 if open_err:
                     reopen_survived = False
                 else:
-                    r_err, r_rep, _ = reopen_client.call_tool("observe.report", {})
-                    rl_err, r_lint, _ = reopen_client.call_tool("observe.lint", {})
-                    rf_err, r_facts, _ = reopen_client.call_tool("observe.facts", {})
-                    r_vol = r_rep.get("volume") if not r_err else None
-                    r_bodies = r_rep.get("bodies") if not r_err else None
-                    r_clean = r_lint.get("clean") if not rl_err else None
-                    vol_match = is_finite_number(r_vol) and abs(float(r_vol) - exp_vol) <= tol
-                    bodies_match = (
-                        type(r_bodies) is int and int(r_bodies) == int(oracle["expected_bodies"])
-                        if "expected_bodies" in oracle
-                        else True
-                    )
-                    lint_match = (r_clean is True) if oracle.get("require_lint_clean") else True
-                    r_ext_ok, r_bore_ok = _check_facts_geometry(r_facts, oracle) if not rf_err else (False, False)
-                    reopen_survived = bool(vol_match and bodies_match and lint_match and r_ext_ok and r_bore_ok)
+                    reopen_survived = check_readback(reopen_client, "reopened")
             finally:
                 reopen_client.close()
         checks["reopen_survival"] = reopen_survived
 
-    # Independent STEP export + fresh-session readback check (volume, extents, bores).
+    # Independent STEP export + fresh-session readback check.
     step_readback_ok: bool | None = None
     if oracle.get("require_step_readback"):
         step_path = str(work_dir / f"{task['id']}.step")
@@ -504,17 +702,7 @@ def verify_live_session(
                     if imp_err:
                         step_readback_ok = False
                     else:
-                        rb_err, rb_rep, _ = rb_client.call_tool("observe.report", {})
-                        rbf_err, rb_facts, _ = rb_client.call_tool("observe.facts", {})
-                        rb_vol = rb_rep.get("volume") if not rb_err else None
-                        rb_tol = max(tol, abs(exp_vol) * 0.005)
-                        rb_vol_ok = is_finite_number(rb_vol) and abs(float(rb_vol) - exp_vol) <= rb_tol
-                        rb_ext_ok, rb_bore_ok = (
-                            _check_facts_geometry(rb_facts, oracle, use_step_extents=True)
-                            if not rbf_err
-                            else (False, False)
-                        )
-                        step_readback_ok = bool(rb_vol_ok and rb_ext_ok and rb_bore_ok)
+                        step_readback_ok = check_readback(rb_client, "step")
                 finally:
                     rb_client.close()
         checks["independent_readback"] = step_readback_ok
@@ -522,20 +710,16 @@ def verify_live_session(
     has_missing = any(v is None for v in checks.values())
     all_ok = (not has_missing) and all(v is True for v in checks.values())
     return {
+        "status": "passed" if all_ok else "failed",
         "passed": all_ok,
-        "refused": bool(refusals_seen),
+        "refused": bool(observed["refusals"]),
         "correct_refusal": False,
         "false_pass": False,
         "missing_check": has_missing,
         "reopen_survived": reopen_survived,
         "independent_readback_ok": step_readback_ok,
         "checks": checks,
-        "observed": {
-            "volume": vol,
-            "bodies": bodies,
-            "lint_clean": lint_clean,
-            "refusals": refusals_seen,
-        },
+        "observed": observed,
     }
 
 
@@ -549,6 +733,8 @@ def run_offline_task(
     cmd_override: list[str] | None = None,
 ) -> dict[str, Any]:
     """Execute one task's deterministic offline reference actions and verify its oracle."""
+    if channel != "typed":
+        raise ValueError("Headless MCP replay only supports the typed channel")
     work_dir = Path(tempfile.mkdtemp(prefix=f"cadio-bench-{task['id']}-"))
     allow_paths = [str(repo_root), str(work_dir)]
     fixture_abs = str((repo_root / task["fixture_path"]).resolve()) if task.get("fixture_path") else None
@@ -581,14 +767,11 @@ def run_offline_task(
                     "error": sc,
                 }
 
-        refusals_seen: list[dict[str, Any]] = []
+        original = stock_state(client) if task["expect_refusal"] else None
+        events: list[dict[str, Any]] = []
         for action in task.get("reference_actions") or []:
             args = _substitute_args(action.get("args") or {}, fixture_abs)
-            is_err, sc, _ = client.call_tool(action["tool"], args)
-            if is_err:
-                refusals_seen.append(
-                    {"tool": action["tool"], "args": args, "kind": str(sc.get("kind", "error"))}
-                )
+            trial_call(client, task, action["tool"], args, events)
 
         verdict = verify_live_session(
             client=client,
@@ -596,14 +779,14 @@ def run_offline_task(
             cadio_bin=cadio_bin,
             allow_paths=allow_paths,
             work_dir=work_dir,
-            refusals_seen=refusals_seen,
+            events=events,
+            original=original,
         )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return {
             "task_id": task["id"],
             "channel": channel,
             "attempt": attempt,
-            "status": "passed" if verdict["passed"] else ("false_pass" if verdict["false_pass"] else "failed"),
             "timed_out": False,
             "human_interventions": 0,
             "elapsed_ms": round(elapsed_ms, 2),
@@ -669,15 +852,17 @@ def _percentile(values: list[float], pct: float) -> float | None:
     return round(ordered[lo] + frac * (ordered[hi] - ordered[lo]), 2)
 
 
-def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
-    """Compute scorecard metrics over a fixed scheduled denominator of `tasks`.
+def _aggregate_bucket(
+    tasks: list[dict[str, Any]], channels: list[dict[str, list[dict[str, Any]]]]
+) -> dict[str, Any]:
+    """Compute metrics over the scheduled task × channel pairs.
 
     Timeouts, refusals, and missing checks are ALWAYS retained in the denominator.
     Pass@1 strictly checks `attempt == 1`; Pass@3 strictly checks `attempt in (1, 2, 3)`.
     """
-    scheduled = len(tasks)
-    scheduled_nominal = sum(1 for t in tasks if not t["expect_refusal"])
-    scheduled_negative = sum(1 for t in tasks if t["expect_refusal"])
+    scheduled = len(tasks) * len(channels)
+    scheduled_nominal = sum(1 for t in tasks if not t["expect_refusal"]) * len(channels)
+    scheduled_negative = scheduled - scheduled_nominal
 
     pass_at_1 = 0
     pass_at_3 = 0
@@ -695,7 +880,7 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
     human_interventions = 0
     elapsed_values: list[float] = []
 
-    for task in tasks:
+    for trials_by_task, task in itertools.product(channels, tasks):
         tid = task["id"]
         is_neg = bool(task["expect_refusal"])
         oracle = task["oracle"]
@@ -706,7 +891,7 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
         if req_readback:
             readback_required += 1
 
-        trials = sorted(trials_by_task.get(tid, []), key=lambda r: int(r["attempt"]))
+        trials = trials_by_task.get(tid, [])
         if not trials:
             missing_checks += 1
             continue
@@ -723,18 +908,20 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
                 elapsed_values.append(float(tr["elapsed_ms"]))
 
         def trial_is_valid_pass(tr: dict[str, Any]) -> bool:
+            if tr.get("status") != "passed" or tr.get("passed") is not True:
+                return False
             if tr.get("timed_out") or tr.get("missing_check") or tr.get("false_pass"):
                 return False
             if is_neg:
-                return bool(tr.get("correct_refusal") and tr.get("passed"))
+                return tr.get("refused") is True and tr.get("correct_refusal") is True
             if req_reopen and tr.get("reopen_survived") is not True:
                 return False
             if req_readback and tr.get("independent_readback_ok") is not True:
                 return False
-            return bool(tr.get("passed"))
+            return True
 
-        attempt_1_trials = [tr for tr in trials if int(tr["attempt"]) == 1]
-        attempts_1_to_3 = [tr for tr in trials if 1 <= int(tr["attempt"]) <= 3]
+        attempt_1_trials = [tr for tr in trials if tr["attempt"] == 1]
+        attempts_1_to_3 = [tr for tr in trials if 1 <= tr["attempt"] <= 3]
 
         p1 = any(trial_is_valid_pass(tr) for tr in attempt_1_trials)
         p3 = any(trial_is_valid_pass(tr) for tr in attempts_1_to_3)
@@ -799,11 +986,18 @@ def _aggregate_bucket(tasks: list[dict[str, Any]], trials_by_task: dict[str, lis
 def score_trials(
     manifest: dict[str, Any],
     trial_records: list[dict[str, Any]],
-    mode: str = "offline_replay",
-    manifest_digest: str | None = None,
+    mode: str,
+    manifest_digest: str,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Score trial records against the frozen 30-task manifest, separated by channel."""
+    """Score fresh attempts against the manifest loaded by their driver."""
+    if mode not in ("offline_replay", "live_trial"):
+        raise ValueError(f"invalid trial mode: {mode!r}")
+    declared_channel = (metadata or {}).get("channel")
+    if declared_channel is not None and declared_channel not in REQUIRED_CHANNELS:
+        raise ValueError(f"invalid run channel: {declared_channel!r}")
+    if mode == "offline_replay" and declared_channel not in (None, "typed"):
+        raise ValueError("offline replay only supports the typed channel")
     tasks = manifest["tasks"]
     task_map = {t["id"]: t for t in tasks}
 
@@ -817,10 +1011,12 @@ def score_trials(
         tid = rec.get("task_id")
         if tid not in task_map:
             raise ValueError(f"unknown task_id in trial record: {tid!r}")
-        ch = rec.get("channel", "typed")
+        ch = rec.get("channel")
         if ch not in REQUIRED_CHANNELS:
             raise ValueError(f"invalid channel in trial record: {ch!r} (expected one of {REQUIRED_CHANNELS})")
-        attempt = rec.get("attempt", 1)
+        if (declared_channel and ch != declared_channel) or (mode == "offline_replay" and ch != "typed"):
+            raise ValueError(f"trial channel {ch!r} conflicts with run for {tid!r}")
+        attempt = rec.get("attempt")
         if type(attempt) is not int or attempt < 1:
             raise ValueError(f"invalid attempt in trial record for {tid!r}: {attempt!r} (must be int >= 1)")
         key = (tid, ch, attempt)
@@ -828,27 +1024,35 @@ def score_trials(
             raise ValueError(f"duplicate trial record for (task_id={tid!r}, channel={ch!r}, attempt={attempt})")
         seen_keys.add(key)
 
-        normalized = dict(rec, channel=ch, attempt=attempt)
+        if rec.get("mode", mode) != mode or rec.get("manifest_sha256", manifest_digest) != manifest_digest:
+            raise ValueError(f"trial source conflicts with run for {tid!r}")
+        if rec.get("passed") is True:
+            checks = rec.get("checks")
+            if (not isinstance(checks, dict) or not _required_checks(task_map[tid]).issubset(checks)
+                    or not all(value is True for value in checks.values())):
+                raise ValueError(f"missing or unsuccessful checks for claimed pass on {tid!r}")
+        normalized = dict(rec, mode=mode, manifest_sha256=manifest_digest)
         by_channel_records[ch].setdefault(tid, []).append(normalized)
         all_records_by_task.setdefault(tid, []).append(normalized)
 
+    active = [rows for rows in by_channel_records.values() if rows] or [{}]
     by_channel = {
-        ch: _aggregate_bucket(tasks, by_channel_records[ch])
+        ch: _aggregate_bucket(tasks, [by_channel_records[ch]])
         for ch in REQUIRED_CHANNELS
     }
     by_group = {
-        g: _aggregate_bucket([t for t in tasks if t["group"] == g], all_records_by_task)
+        g: _aggregate_bucket([t for t in tasks if t["group"] == g], active)
         for g in REQUIRED_GROUPS
     }
     by_split = {
-        s: _aggregate_bucket([t for t in tasks if t["split"] == s], all_records_by_task)
+        s: _aggregate_bucket([t for t in tasks if t["split"] == s], active)
         for s in REQUIRED_SPLITS
     }
 
     per_task = []
     for task in tasks:
         tid = task["id"]
-        trials = sorted(all_records_by_task.get(tid, []), key=lambda r: int(r["attempt"]))
+        trials = sorted(all_records_by_task.get(tid, []), key=lambda r: (r["channel"], r["attempt"]))
         per_task.append(
             {
                 "id": tid,
@@ -861,17 +1065,74 @@ def score_trials(
         )
 
     return {
-        "schema_version": "agent-bench-scorecard-v1",
+        "schema_version": SCORECARD_VERSION,
         "mode": mode,
         "manifest_schema_version": manifest.get("schema_version"),
         "manifest_sha256": manifest_digest,
         "metadata": metadata or {},
-        "overall": _aggregate_bucket(tasks, all_records_by_task),
+        "overall": _aggregate_bucket(tasks, active),
         "by_channel": by_channel,
         "by_group": by_group,
         "by_split": by_split,
         "tasks": per_task,
     }
+
+
+def _required_checks(task: dict[str, Any]) -> set[str]:
+    """A recorded success must include every check required by the frozen task."""
+    oracle = task["oracle"]
+    negative = task["expect_refusal"]
+    geometry = {"preserve_volume", "expected_bodies"} if negative else {"volume", "bodies"}
+    geometry.add("extents")
+    if oracle.get("require_lint_clean"):
+        geometry.add("lint_clean")
+    geometry.update(key for key in ("bores", "walls") if oracle.get("expected_" + key))
+    if layout := oracle.get("assembly"):
+        geometry.add("placements")
+        if layout["fits"]:
+            geometry.add("fits")
+
+    required = geometry.copy()
+    if negative:
+        required.update(("refused", "stock_preserved"))
+    if oracle.get("require_reopen_survival"):
+        required.add("reopen_survival")
+        required.update("reopened_" + key for key in geometry)
+    if oracle.get("require_step_readback"):
+        required.add("independent_readback")
+        required.update("step_" + key for key in geometry)
+    return required
+
+
+def recount_scorecard(manifest: dict[str, Any], digest: str, card: dict[str, Any]) -> dict[str, Any]:
+    """Recount recorded trials only. Ignore cached metrics and retain their original source."""
+    if not isinstance(card, dict) or card.get("schema_version") != SCORECARD_VERSION:
+        raise ValueError(f"expected scorecard format {SCORECARD_VERSION}")
+    if card.get("manifest_sha256") != digest or card.get("manifest_schema_version") != manifest["schema_version"]:
+        raise ValueError("scorecard and current manifest differ")
+    if not isinstance(card["metadata"], dict) or not isinstance(card["tasks"], list):
+        raise ValueError("invalid scorecard metadata or tasks")
+    remaining = {task["id"]: task for task in manifest["tasks"]}
+    records = []
+    for row in card["tasks"]:
+        tid = row["id"]
+        if tid not in remaining:
+            raise ValueError(f"unknown or repeated task: {tid!r}")
+        task = remaining.pop(tid)
+        if any(row[field] != task[field] for field in ("group", "split", "expect_refusal")):
+            raise ValueError(f"task metadata mismatch for {tid!r}")
+        if not isinstance(row["trials"], list) or row["trial_count"] != len(row["trials"]):
+            raise ValueError(f"inconsistent trial count for {tid!r}")
+        for trial in row["trials"]:
+            if trial["task_id"] != tid or trial["mode"] != card["mode"] or trial["manifest_sha256"] != digest:
+                raise ValueError(f"trial source mismatch for {tid!r}")
+            elapsed = trial.get("elapsed_ms")
+            if elapsed is not None and (not is_finite_number(elapsed) or elapsed < 0):
+                raise ValueError(f"invalid elapsed time for {tid!r}")
+            records.append(trial)
+    if remaining:
+        raise ValueError(f"missing scorecard tasks: {sorted(remaining)}")
+    return score_trials(manifest, records, card["mode"], digest, card["metadata"])
 
 
 def _fmt_pct(val: float | None) -> str:
@@ -890,7 +1151,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         f"- **Mode**: `{report['mode']}`",
         f"- **Manifest**: `{report.get('manifest_schema_version')}` (`sha256: {report.get('manifest_sha256') or 'uncomputed'}`)",
-        f"- **Scheduled denominator**: `{ov['scheduled']}` tasks (`{ov['scheduled_nominal']}` nominal + `{ov['scheduled_negative']}` negative controls)",
+        f"- **Scheduled denominator**: `{ov['scheduled']}` task/channel pairs (`{ov['scheduled_nominal']}` nominal + `{ov['scheduled_negative']}` negative controls)",
         "",
         "## Summary by Channel (`gui`, `typed`, `mixed`)",
         "",
@@ -933,20 +1194,20 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         "## Per-Task Outcomes",
         "",
-        "| Task ID | Group | Split | Type | Status | Reopen | Readback | Elapsed |",
-        "| --- | --- | --- | --- | --- | --- | --- | ---: |",
+        "| Task ID | Group | Split | Type | Channel | Attempt | Status | Reopen | Readback | Elapsed |",
+        "| --- | --- | --- | --- | --- | ---: | --- | --- | --- | ---: |",
     ])
     for t in report["tasks"]:
         kind = "negative" if t["expect_refusal"] else "nominal"
+        prefix = f"| `{t['id']}` | `{t['group']}` | `{t['split']}` | {kind} |"
         if not t["trials"]:
-            lines.append(f"| `{t['id']}` | `{t['group']}` | `{t['split']}` | {kind} | missing | n/a | n/a | n/a |")
-            continue
-        tr = t["trials"][0]
-        reopen = "n/a" if tr.get("reopen_survived") is None else ("pass" if tr["reopen_survived"] else "fail")
-        rb = "n/a" if tr.get("independent_readback_ok") is None else ("pass" if tr["independent_readback_ok"] else "fail")
-        lines.append(
-            f"| `{t['id']}` | `{t['group']}` | `{t['split']}` | {kind} | {tr.get('status')} | {reopen} | {rb} | {_fmt_ms(tr.get('elapsed_ms'))} |"
-        )
+            lines.append(f"{prefix} n/a | n/a | missing | n/a | n/a | n/a |")
+        for tr in t["trials"]:
+            reopen = "n/a" if tr.get("reopen_survived") is None else ("pass" if tr["reopen_survived"] else "fail")
+            rb = "n/a" if tr.get("independent_readback_ok") is None else ("pass" if tr["independent_readback_ok"] else "fail")
+            lines.append(
+                f"{prefix} {tr['channel']} | {tr['attempt']} | {tr.get('status')} | {reopen} | {rb} | {_fmt_ms(tr.get('elapsed_ms'))} |"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -960,15 +1221,15 @@ def main(argv: list[str] | None = None) -> int:
         default="offline-replay",
     )
     parser.add_argument("--cadio-bin", default=os.environ.get("CADIO_BIN", "cadio"))
-    parser.add_argument("--channel", choices=REQUIRED_CHANNELS, default="typed")
+    parser.add_argument("--channel", choices=REQUIRED_CHANNELS, help="Headless offline replay supports typed only.")
     parser.add_argument("--timeout-sec", type=float, default=120.0)
-    parser.add_argument("--trials-json", type=Path, default=None, help="Input trial records JSON for score-trials mode.")
+    parser.add_argument("--trials-json", type=Path, default=None, help="Scorecard JSON from this manifest for score-trials mode.")
     parser.add_argument("--json-out", type=Path, default=None)
     parser.add_argument("--md-out", type=Path, default=None)
     parser.add_argument("--format", choices=("json", "markdown"), default="markdown")
     args = parser.parse_args(argv)
 
-    manifest = load_manifest(args.manifest)
+    manifest, digest = load_manifest(args.manifest)
     errors = validate_manifest(manifest, args.repo_root)
     if errors:
         print("Manifest validation failed:", file=sys.stderr)
@@ -977,17 +1238,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.mode == "validate-manifest":
-        print(f"Manifest valid: {len(manifest['tasks'])} tasks, sha256={manifest_sha256(args.manifest)}")
+        print(f"Manifest valid: {len(manifest['tasks'])} tasks, sha256={digest}")
         return 0
 
-    digest = manifest_sha256(args.manifest)
     if args.mode == "offline-replay":
+        if args.channel not in (None, "typed"):
+            parser.error("headless MCP replay only supports --channel typed")
         records = [
             run_offline_task(
                 task,
                 args.cadio_bin,
                 args.repo_root,
-                channel=args.channel,
                 attempt=1,
                 timeout_sec=args.timeout_sec,
             )
@@ -998,21 +1259,18 @@ def main(argv: list[str] | None = None) -> int:
             records,
             mode="offline_replay",
             manifest_digest=digest,
-            metadata={"cadio_bin": args.cadio_bin, "channel": args.channel},
+            metadata={"cadio_bin": args.cadio_bin, "channel": "typed"},
         )
     else:
+        if args.channel is not None:
+            parser.error("score-trials uses the recorded channels, omit --channel")
         if not args.trials_json:
-            print("--trials-json is required in score-trials mode", file=sys.stderr)
-            return 2
-        payload = json.loads(args.trials_json.read_text(encoding="utf-8"))
-        records = payload["trials"] if isinstance(payload, dict) and "trials" in payload else payload
-        report = score_trials(
-            manifest,
-            records,
-            mode=payload.get("mode", "live_trial") if isinstance(payload, dict) else "live_trial",
-            manifest_digest=digest,
-            metadata=payload.get("metadata", {}) if isinstance(payload, dict) else {},
-        )
+            parser.error("--trials-json is required in score-trials mode")
+        try:
+            payload = json.loads(args.trials_json.read_text(encoding="utf-8"))
+            report = recount_scorecard(manifest, digest, payload)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+            parser.error(f"invalid scorecard: {exc}")
 
     json_text = json.dumps(report, indent=2, sort_keys=False) + "\n"
     md_text = render_markdown(report)
@@ -1031,7 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if report["overall"]["false_passes"] > 0:
         return 1
-    if args.mode == "offline-replay" and report["overall"]["pass_at_1_count"] != TOTAL_TASKS:
+    if report["mode"] == "offline_replay" and report["overall"]["pass_at_1_count"] != TOTAL_TASKS:
         return 1
     return 0
 

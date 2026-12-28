@@ -3,29 +3,80 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 
 const BASE: &str = "https://github.com/thinksmart-systems/cadio/releases";
-fn fetch(url: &str, dest: &Path, allow_file: bool, timeout_secs: u32) -> Result<()> {
+fn fetch_optional(url: &str, dest: &Path, allow_file: bool, timeout_secs: u32) -> Result<bool> {
     let parsed = Url::parse(url)?;
     if allow_file && parsed.scheme() == "file" {
-        fs::copy(
-            parsed.to_file_path().ok().context("invalid file URL")?,
-            dest,
-        )?;
-        return Ok(());
+        let src = parsed.to_file_path().ok().context("invalid file URL")?;
+        return match fs::copy(&src, dest) {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(err.into()),
+        };
     }
     ensure!(
         parsed.scheme() == "https",
         "release downloads require HTTPS"
     );
-    run(Command::new("curl")
-        .args(["-q", "-gfsSL", "--proto", "=https"])
+    let output = Command::new("curl")
+        .args(["-q", "-gsSL", "--proto", "=https"])
         .args(["--proto-redir", "=https"])
         .args(["--connect-timeout", "10", "--max-time"])
         .arg(timeout_secs.to_string())
         .args(["--speed-limit", "1024", "--speed-time", "60"])
-        .args(["--retry", "1", "-o"])
+        .args(["--retry", "1", "-w", "%{http_code}", "-o"])
         .arg(dest)
         .arg("--")
-        .arg(url))
+        .arg(url)
+        .output()
+        .context("failed to run \"curl\"")?;
+    let code = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if output.status.success() && code.starts_with('2') && code.len() == 3 {
+        return Ok(true);
+    }
+    let _ = fs::remove_file(dest);
+    if output.status.success() && code == "404" {
+        return Ok(false);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = stderr.trim();
+    if !detail.is_empty() {
+        anyhow::bail!("curl failed for {url} (HTTP {code}): {detail}");
+    }
+    anyhow::bail!(
+        "curl failed for {url} (status {}, HTTP {code})",
+        output.status
+    );
+}
+
+fn fetch(url: &str, dest: &Path, allow_file: bool, timeout_secs: u32) -> Result<()> {
+    let found = fetch_optional(url, dest, allow_file, timeout_secs)?;
+    ensure!(found, "release asset not found (HTTP 404): {url}");
+    Ok(())
+}
+
+fn fetch_manifest_with_fallback(
+    primary_url: &str,
+    fallback_url: Option<&str>,
+    dest: &Path,
+    allow_file: bool,
+) -> Result<()> {
+    if fetch_optional(primary_url, dest, allow_file, 180)? {
+        return Ok(());
+    }
+    if let Some(fallback) = fallback_url {
+        return fetch(fallback, dest, allow_file, 180);
+    }
+    anyhow::bail!("release manifest not found (HTTP 404): {primary_url}")
+}
+
+fn beta_feed_fallback(url: &str, channel: &str, pin: Option<&str>) -> Option<String> {
+    if channel == "beta"
+        && pin.is_none()
+        && let Some(prefix) = url.strip_suffix("/beta-v2.json")
+    {
+        return Some(format!("{prefix}/beta.json"));
+    }
+    None
 }
 
 fn report(args: &Args, result: &Value, target: &str) {
@@ -46,27 +97,29 @@ impl Install {
         args: &Args,
         scratch: &Path,
         home: &Path,
-    ) -> Result<Option<PathBuf>> {
+    ) -> Result<Option<(PathBuf, String)>> {
         let channel = &self.channel;
         let target = format!("{}-{}", env::consts::ARCH, platform::TRIPLE);
         let pin = args
             .version
             .as_ref()
             .map(|s| s.strip_prefix('v').unwrap_or(s));
-        let file = if channel == "beta" {
-            "beta.json"
-        } else {
-            "latest.json"
-        };
         let default = if let Some(pin) = pin {
             version(pin)?;
+            let file = if channel == "beta" {
+                "beta.json"
+            } else {
+                "latest.json"
+            };
             format!("{BASE}/download/v{pin}/{file}")
         } else if channel == "beta" {
-            format!("{BASE}/download/beta/{file}")
+            // Prefer the v2 channel-neutral beta feed; fall back to legacy beta.json on 404.
+            format!("{BASE}/download/beta/beta-v2.json")
         } else {
-            format!("{BASE}/latest/download/{file}")
+            format!("{BASE}/latest/download/latest.json")
         };
         let url = args.manifest_url.as_ref().unwrap_or(&default);
+        let fallback = beta_feed_fallback(url, channel, pin);
         let local = url.starts_with("file:");
         let cache = platform::cache(home)
             .join("updater")
@@ -98,7 +151,7 @@ impl Install {
         if let Some(manifest) = &args.bootstrap_manifest {
             fs::copy(manifest, &path)?;
         } else {
-            fetch(url, &path, local, 180)?;
+            fetch_manifest_with_fallback(url, fallback.as_deref(), &path, local)?;
         }
         let manifest = read(&path)?;
         let raw = manifest["version"].as_str().context("missing version")?;
@@ -179,10 +232,58 @@ impl Install {
             ensure!(regular(&helper), "release lacks native installer");
             platform::verify_pe_executable(&helper)?;
         }
-        ensure!(
-            inspect(&app)?.0 == raw,
-            "bundle version does not match manifest"
+        let (bundle_id, _) = inspect(&app)?;
+        bundle_matches_manifest(
+            &bundle_id,
+            raw,
+            channel,
+            manifest["commit"].as_str(),
+            manifest["target_sha"].as_str(),
+            manifest["channel_neutral"].as_bool(),
+        )?;
+        Ok(Some((app, raw.to_owned())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn beta_feed_prefers_v2_and_falls_back_to_legacy_beta_json_on_404() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical temp dir");
+        let v1_path = root.join("beta.json");
+        let v2_path = root.join("beta-v2.json");
+        let dest = root.join("fetched.json");
+
+        fs::write(&v1_path, r#"{"version":"0.1.0-beta.20261226.240"}"#).expect("write v1");
+        let primary_url = Url::from_file_path(&v2_path)
+            .expect("v2 file url")
+            .to_string();
+        let fallback_url = beta_feed_fallback(&primary_url, "beta", None);
+        assert_eq!(
+            fallback_url.as_deref(),
+            Some(Url::from_file_path(&v1_path).expect("v1 file url").as_str())
         );
-        Ok(Some(app))
+        assert!(beta_feed_fallback(&primary_url, "beta", Some("0.1.0-beta.1")).is_none());
+        assert!(beta_feed_fallback(&primary_url, "stable", None).is_none());
+
+        // 1. When beta-v2.json is absent (404), falls back cleanly to beta.json.
+        fetch_manifest_with_fallback(&primary_url, fallback_url.as_deref(), &dest, true)
+            .expect("fallback to beta.json");
+        assert_eq!(
+            fs::read_to_string(&dest).expect("read fetched"),
+            r#"{"version":"0.1.0-beta.20261226.240"}"#
+        );
+
+        // 2. Once beta-v2.json exists, prefers beta-v2.json over beta.json.
+        fs::write(&v2_path, r#"{"version":"0.1.0-beta.20261226.241"}"#).expect("write v2");
+        fetch_manifest_with_fallback(&primary_url, fallback_url.as_deref(), &dest, true)
+            .expect("prefer beta-v2.json");
+        assert_eq!(
+            fs::read_to_string(&dest).expect("read fetched"),
+            r#"{"version":"0.1.0-beta.20261226.241"}"#
+        );
     }
 }

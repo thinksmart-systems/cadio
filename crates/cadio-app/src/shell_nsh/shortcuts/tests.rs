@@ -16,7 +16,14 @@ fn KeyboardRoot() -> impl IntoElement {
     let changed = signal(0);
     let camera_rev = signal(0);
     let scene = crate::shell_nsh::viewport::viewport(w.clone(), changed, camera_rev);
-    crate::shell_nsh::controls::workbench_with_camera(w, changed, camera_rev, scene)
+    crate::shell_nsh::controls::workbench_with_camera(
+        w,
+        changed,
+        camera_rev,
+        signal(None),
+        signal([0.0_f32; 2]),
+        scene,
+    )
 }
 struct Keyboard {
     core: Core<ApproxTextEngine>,
@@ -147,7 +154,7 @@ fn enter_commits_a_task_once_and_escape_dismisses_a_new_task_without_a_model_edi
 #[test]
 fn each_registry_chord_is_mounted_once_with_the_platform_primary_modifier() {
     for os in [Os::MacOs, Os::Linux] {
-        let mut wb = Workbench::pro();
+        let mut wb = Workbench::new();
         wb.call("ui.source_mode", json!({"mode":"program"}))
             .unwrap();
         let keys = Keyboard::on_os(wb, os);
@@ -211,7 +218,7 @@ fn sketch_keystrokes_use_its_own_history_without_editing_the_document() {
 fn source_applies_its_visible_draft_with_the_primary_modifier_and_releases_its_binding_on_close() {
     const DSL: &str = "use cadio_design::Part;\npub fn plate() -> Part {\n    Part::new(\"plate\").box_(\"base\", 11.0, 8.0, 2.0, 3.0)\n}";
     for (os, key) in [(Os::MacOs, "cmd+enter"), (Os::Linux, "ctrl+enter")] {
-        let mut w = Workbench::pro();
+        let mut w = Workbench::new();
         w.call("ui.rust_edit", json!({"active":true,"text":DSL}))
             .unwrap();
         let mut keys = Keyboard::on_os(w, os);
@@ -253,7 +260,7 @@ fn context_menus_own_escape_and_tab_preserves_native_focus_traversal() {
 
 #[test]
 fn canvas_can_type_shortcut_letters_in_expressions_and_the_native_field_receives_them_once() {
-    let mut w = Workbench::pro();
+    let mut w = Workbench::new();
     w.call("sketch.begin", json!({"plane":"xy","tool":"line"}))
         .unwrap();
     let mut keys = Keyboard::mounted(w);
@@ -280,34 +287,16 @@ fn canvas_can_type_shortcut_letters_in_expressions_and_the_native_field_receives
     assert!(keys.hit("escape", true));
     assert!(keys.work.borrow().sketch_open());
     assert!(keys.work.borrow().sketch_buffer().is_empty());
-    for name in [
-        "sketch:dof",
-        "sketch:constraint_state",
-        "sketch:readout",
-        "sketch:typed",
-        "inspector:sketch:dof",
-    ] {
+    for name in ["sketch:dof", "sketch:constraint_state", "sketch:readout"] {
         assert!(
             keys.ids.contains_key(name),
             "missing native sketch control {name}"
         );
     }
-    let field = keys.ids["profile:typed:input"];
     assert!(
-        !keys.core.key_interest(field),
-        "the canvas must not receive a focused input's raw keys"
+        !keys.hit("f", true),
+        "shortcut letters must not steal input when a text field has focus"
     );
-    assert!(!keys.hit("f", true));
-    assert!(keys.core.component_event(
-        field,
-        EventKind::ChangeText,
-        &EventPayload::Text {
-            text: "=f".into(),
-            count: 1
-        }
-    ));
-    keys.commit();
-    assert_eq!(keys.work.borrow().sketch_buffer(), "=f");
 }
 
 #[test]

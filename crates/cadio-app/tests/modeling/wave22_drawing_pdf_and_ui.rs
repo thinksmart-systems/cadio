@@ -80,6 +80,7 @@ fn has_handle(all: &[HandleInfo], name: &str) -> bool {
 }
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[allow(dead_code)]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     const EPS: f32 = 0.5;
     let a_right = a.x + a.width;
@@ -408,76 +409,17 @@ fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160() {
 
         let viewport = find_handle(&compact, "viewport");
         assert!(
-            (viewport.y - 72.0).abs() <= 0.5,
-            "[{label}] expected 72 px top chrome -> viewport.y == 72.0, got {}",
+            (viewport.y - 37.0).abs() <= 0.5,
+            "[{label}] expected 37 px Focus top bar -> viewport.y == 37.0, got {}",
             viewport.y
         );
-        let history = find_handle(&compact, "history");
         assert!(
-            (height - history.y - 59.0).abs() <= 1.0,
-            "[{label}] expected 59 px bottom chrome, got {}",
-            height - history.y
+            (height - (viewport.y + viewport.height) - 23.0).abs() <= 2.0,
+            "[{label}] expected 23 px bottom status bar, got {}",
+            height - (viewport.y + viewport.height)
         );
 
-        visual.click("workspace:ribbon");
-        let all = visual.handles();
-        let viewport = find_handle(&all, "viewport");
-        assert_eq!(viewport.y, 149.);
-        let commands = find_handle(&all, "ribbon:commands");
-        assert!(
-            commands.x.abs() <= 0.5 && commands.width > 0.,
-            "{commands:?}"
-        );
-        if commands.width > width + 1. {
-            assert!(
-                visual
-                    .horizontal_scroll_ranges(&commands)
-                    .into_iter()
-                    .any(|(extent, window)| extent >= commands.width - 1.
-                        && (window - width).abs() <= 1.),
-                "Full tool row must scroll inside the window: {commands:?}"
-            );
-        }
-        let mirror_tile = find_handle(&all, "toolbar:ui.begin_mirror");
-        let pattern_tile = find_handle(&all, "toolbar:ui.begin_pattern");
-        assert!(
-            mirror_tile.width > 0.0 && pattern_tile.width > 0.0,
-            "[{label}] Mirror/Pattern tiles must have positive bounds"
-        );
-
-        for h in all
-            .iter()
-            .filter(|h| h.name.starts_with("ribbon:section:") || h.name.starts_with("toolbar:"))
-        {
-            assert!(
-                h.x >= commands.x && h.x + h.width <= commands.x + commands.width + 0.5,
-                "[{label}] horizontal ribbon overflow on `{}` (win_w={width}): {h:?}",
-                h.name
-            );
-            assert!(
-                h.y >= 32.0 - 0.5 && h.y + h.height <= viewport.y + 0.5,
-                "[{label}] vertical ribbon overflow on `{}`: {h:?}",
-                h.name
-            );
-        }
-
-        let toolbar_handles: Vec<&HandleInfo> = all
-            .iter()
-            .filter(|h| h.name.starts_with("toolbar:") && h.width > 0.0 && h.height > 0.0)
-            .collect();
-        for (i, a) in toolbar_handles.iter().enumerate() {
-            for b in toolbar_handles.iter().skip(i + 1) {
-                assert!(
-                    !boxes_overlap(a, b),
-                    "[{label}] overlapping toolbar tiles: {} vs {}",
-                    a.name,
-                    b.name
-                );
-            }
-        }
-
-        visual.click("appbar:switcher");
-        visual.press("appbar:export").expect("open Export popover");
+        visual.click("appbar:topbar_export");
         let export_all = visual.handles();
         let export_menu = find_handle(&export_all, "ribbon:menu:export");
         let svg_tile = find_handle(&export_all, "toolbar:doc.export_svg");
@@ -509,7 +451,7 @@ fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160() {
                     json!({ "path": doc_path.display().to_string() }),
                 )
                 .expect("save doc");
-            visual.press("appbar:export").expect("open Export popover");
+            visual.click("appbar:topbar_export");
             visual
                 .press("toolbar:doc.export_pdf")
                 .expect("press PDF Export popover item");
@@ -525,7 +467,6 @@ fn wave22_ribbon_pdf_mirror_pattern_fit_1280x720_and_3840x2160() {
 #[test]
 fn wave22_interactive_mirror_and_pattern_task_cards() {
     let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
-    visual.click("workspace:ribbon");
 
     visual
         .call(
@@ -543,7 +484,7 @@ fn wave22_interactive_mirror_and_pattern_task_cards() {
 
     // 1. Open task:mirror via Ribbon tile, change plane/offset, cancel via ui.escape.
     visual
-        .press("toolbar:ui.begin_mirror")
+        .call("ui.begin_mirror", json!({}))
         .expect("open mirror card");
     let snap = visual.handles();
     assert!(has_handle(&snap, "task:mirror"));
@@ -564,7 +505,7 @@ fn wave22_interactive_mirror_and_pattern_task_cards() {
 
     // Re-open task:mirror, select YZ plane, confirm -> commits doc.mirror in 1 undoable step.
     visual
-        .press("toolbar:ui.begin_mirror")
+        .call("ui.begin_mirror", json!({}))
         .expect("reopen mirror card");
     visual.submit("task:mirror:plane:input", "yz");
     visual.press("task:mirror:confirm").expect("confirm mirror");
@@ -581,7 +522,7 @@ fn wave22_interactive_mirror_and_pattern_task_cards() {
 
     // 2. Open task:pattern via Ribbon tile -> Linear pattern confirm + 1-step undo.
     visual
-        .press("toolbar:ui.begin_pattern")
+        .call("ui.begin_pattern", json!({}))
         .expect("open pattern card");
     let psnap = visual.handles();
     assert!(has_handle(&psnap, "task:pattern"));
@@ -613,7 +554,7 @@ fn wave22_interactive_mirror_and_pattern_task_cards() {
 
     // 3. Circular pattern via mode toggle -> cancel on Escape, then confirm.
     visual
-        .press("toolbar:ui.begin_pattern")
+        .call("ui.begin_pattern", json!({}))
         .expect("open pattern card");
     visual.submit("task:pattern:mode:input", "circular");
     let csnap = visual.handles();
@@ -624,7 +565,7 @@ fn wave22_interactive_mirror_and_pattern_task_cards() {
     assert!(!has_handle(&visual.handles(), "task:pattern"));
 
     visual
-        .press("toolbar:ui.begin_pattern")
+        .call("ui.begin_pattern", json!({}))
         .expect("reopen pattern card");
     visual.submit("task:pattern:mode:input", "circular");
     visual
@@ -639,7 +580,7 @@ fn wave22_interactive_mirror_and_pattern_task_cards() {
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn wave22_inline_config_creation_removal_undo_and_param_gap() {
-    let (_handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
+    let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
 
     visual
         .call(
@@ -660,67 +601,43 @@ fn wave22_inline_config_creation_removal_undo_and_param_gap() {
         .call("select.entity", json!({ "entity": "f1" }))
         .expect("select f1");
 
-    // Even with zero configurations, inline `+ Config` (`inspector:config:add`) is mounted
-    // while `inspector:configurations` remains absent until a configuration exists.
-    let init_snap = visual.handles();
-    assert!(!has_handle(&init_snap, "inspector:configurations"));
-    assert!(has_handle(&init_snap, "inspector:config:add"));
-
-    // Open inline `+ Config` input, refuse invalid name, then create `sku_20` snapshotting w=20.
-    visual
-        .press("inspector:config:add")
-        .expect("open inline config input");
-    assert!(has_handle(&visual.handles(), "task:ui.config_draft:name"));
-
+    // Open inline config draft, refuse invalid name, then create `sku_20` snapshotting w=20.
     visual
         .call("ui.config_draft", json!({ "name": "bad name!" }))
         .expect("type invalid name");
     visual
         .call("ui.config_draft", json!({ "commit": true }))
         .expect_err("invalid config name must refuse");
-    assert!(!has_handle(&visual.handles(), "inspector:configurations"));
+    assert!(handle.borrow().session().configurations().is_empty());
 
     visual
-        .call("ui.config_draft", json!({ "name": "sku_20" }))
-        .expect("type sku_20");
-    visual
-        .press("task:ui.config_draft:confirm")
+        .call(
+            "ui.config_draft",
+            json!({ "name": "sku_20", "commit": true }),
+        )
         .expect("confirm sku_20");
+    assert!(
+        handle
+            .borrow()
+            .session()
+            .configurations()
+            .contains_key("sku_20")
+    );
 
-    let snap_after_add = visual.handles();
-    assert!(has_handle(&snap_after_add, "inspector:configurations"));
-    assert!(has_handle(&snap_after_add, "inspector:config:sku_20"));
-    assert!(has_handle(
-        &snap_after_add,
-        "inspector:config:remove:sku_20"
-    ));
-
-    // Update w=35, snapshot `sku_35` inline, then verify `< 20 px` gap between `param:roll` and `report:selected`.
+    // Update w=35, snapshot `sku_35`.
     visual
         .call("doc.set_parameter", json!({ "name": "w", "expr": "35" }))
         .expect("set w=35");
     visual
-        .press("inspector:config:add")
-        .expect("open add for sku_35");
-    visual
-        .call("ui.config_draft", json!({ "name": "sku_35" }))
-        .expect("type sku_35");
-    visual
-        .press("task:ui.config_draft:confirm")
+        .call(
+            "ui.config_draft",
+            json!({ "name": "sku_35", "commit": true }),
+        )
         .expect("confirm sku_35");
 
-    let snap_two = visual.handles();
-    let last_param = find_handle(&snap_two, "param:roll");
-    let selected_hdr = find_handle(&snap_two, "report:selected");
-    let gap = selected_hdr.y - (last_param.y + last_param.height);
-    assert!(
-        gap < 20.0,
-        "gap between param:roll and report:selected must remain < 20 px (got {gap})"
-    );
-
-    // Activate `sku_20` -> volume 2000; activate `sku_35` -> volume 3500; remove `sku_35` via `×`.
+    // Activate `sku_20` -> volume 2000; activate `sku_35` -> volume 3500; remove `sku_35`.
     visual
-        .press("inspector:config:sku_20")
+        .call("doc.activate_configuration", json!({ "name": "sku_20" }))
         .expect("activate sku_20");
     let vol_20 = visual.call("observe.report", json!({})).unwrap()["volume"]
         .as_f64()
@@ -728,7 +645,7 @@ fn wave22_inline_config_creation_removal_undo_and_param_gap() {
     assert!((vol_20 - 2000.0).abs() < 1e-4);
 
     visual
-        .press("inspector:config:sku_35")
+        .call("doc.activate_configuration", json!({ "name": "sku_35" }))
         .expect("activate sku_35");
     let vol_35 = visual.call("observe.report", json!({})).unwrap()["volume"]
         .as_f64()
@@ -736,15 +653,32 @@ fn wave22_inline_config_creation_removal_undo_and_param_gap() {
     assert!((vol_35 - 3500.0).abs() < 1e-4);
 
     visual
-        .press("inspector:config:remove:sku_35")
+        .call("doc.remove_configuration", json!({ "name": "sku_35" }))
         .expect("remove sku_35");
-    let snap_removed = visual.handles();
-    assert!(!has_handle(&snap_removed, "inspector:config:sku_35"));
-    assert!(has_handle(&snap_removed, "inspector:config:sku_20"));
+    assert!(
+        !handle
+            .borrow()
+            .session()
+            .configurations()
+            .contains_key("sku_35")
+    );
+    assert!(
+        handle
+            .borrow()
+            .session()
+            .configurations()
+            .contains_key("sku_20")
+    );
 
     // One undo restores `sku_35`.
     visual
         .call("doc.undo", json!({}))
         .expect("undo remove sku_35");
-    assert!(has_handle(&visual.handles(), "inspector:config:sku_35"));
+    assert!(
+        handle
+            .borrow()
+            .session()
+            .configurations()
+            .contains_key("sku_35")
+    );
 }

@@ -30,28 +30,18 @@ fn a_curved_tool_removes_from_a_plate_through_the_window() {
     cx.call("doc.place", json!({ "id": "f2", "x": 0 }))
         .expect("place tool over plate");
 
-    // Through the ribbon, not by naming the command: two bodies picked, then the tile a person presses.
-    // The tile fills its two operands from the selection, so this is the path a click takes.
+    // Through the Focus adaptive rail, not by naming the command: two bodies picked, then Subtract.
     cx.call("select.entity", json!({ "entity": "f1" }))
         .expect("the plate picked");
     cx.call("select.entity", json!({ "entity": "f2", "additive": true }))
         .expect("the tool picked as well");
-    // A tile's enabled state is published by the frame that drew it, so a click happens after a frame.
     cx.frame();
-    cx.click("workspace:ribbon");
-    cx.call(
-        "system.press",
-        json!({ "name": "toolbar:dropdown:boolean" }),
-    )
-    .expect("open Boolean popover");
+    cx.click("focus:rail:subtract");
     cx.frame();
     let made = cx
-        .call(
-            "system.press",
-            json!({ "name": "toolbar:doc.combine_removal" }),
-        )
+        .call("system.press", json!({ "name": "task:commit" }))
         .map(|outcome| outcome["result"].clone())
-        .expect("the tile runs with two bodies selected");
+        .expect("the subtract task commits with two bodies selected");
     assert_eq!(made["faces"], json!(7), "six walls and one bore: {made}");
 
     let volume = made["volume"].as_f64().expect("a volume");
@@ -63,11 +53,6 @@ fn a_curved_tool_removes_from_a_plate_through_the_window() {
     assert_eq!(report["bodies"], 1, "the stock and cutter are suppressed");
     assert_eq!(report["faces"], made["faces"]);
     assert_eq!(report["volume"], made["volume"]);
-    cx.frame();
-    assert!(
-        cx.text_count("1717.257") >= 2,
-        "the inspector and result agree"
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -175,11 +175,9 @@ fn snapshot_bar(s: &Workbench) -> BarSnapshot {
         command: c.command.clone(),
         reason: c.reason.clone(),
     });
-    let focus_mode = s.focus_mode();
-    let expanded = s.agent_bar_expanded()
-        || active_pin.is_some()
-        || (focus_mode && (patch.is_some() || refusal.is_some()));
-    let visible = focus_mode || expanded || pin_mode;
+    let expanded =
+        s.agent_bar_expanded() || active_pin.is_some() || patch.is_some() || refusal.is_some();
+    let visible = true;
     let rev = session.revision();
     let undo_depth = session.undo_depth();
     let origin = s.document_origin();
@@ -214,7 +212,7 @@ fn snapshot_bar(s: &Workbench) -> BarSnapshot {
 }
 
 /// Bottom-center Swiss / Orthographic Industrial Canvas-Native Agent Bar overlay.
-pub(super) fn overlay(w: Window) -> View {
+pub(super) fn overlay(w: Window, bar_size: Signal<[f32; 2]>) -> View {
     let snap = computed(move || {
         w.changed.get();
         w.read(snapshot_bar)
@@ -229,23 +227,32 @@ pub(super) fn overlay(w: Window) -> View {
         .flex_row()
         .justify_center()
         .pointer_events(nsh_core::PointerEvents::BoxNone)
-        .child(dynamic(move || {
-            let state = snap.get();
-            if !state.visible {
-                return view();
-            }
-            if state.expanded {
-                expanded_bar(w, &state)
-            } else {
-                view()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(resting_bar(w, &state))
-                    .child(pin_mode_toggle(w, state.pin_mode, false))
-            }
-        }))
+        .child(
+            view()
+                .on_layout(move |b: &Bounds<Points>| {
+                    let next = [b.size.width.0, b.size.height.0];
+                    if bar_size.get_untracked() != next {
+                        bar_size.set(next);
+                    }
+                })
+                .child(dynamic(move || {
+                    let state = snap.get();
+                    if !state.visible {
+                        return view();
+                    }
+                    if state.expanded {
+                        expanded_bar(w, &state)
+                    } else {
+                        view()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(resting_bar(w, &state))
+                            .child(pin_mode_toggle(w, state.pin_mode, false))
+                    }
+                })),
+        )
 }
 
 fn resting_bar(w: Window, state: &BarSnapshot) -> View {

@@ -93,6 +93,7 @@ fn has_handle(all: &[HandleInfo], name: &str) -> bool {
 }
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[allow(dead_code)]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     a.x < b.x + b.width - 0.5
         && a.x + a.width > b.x + 0.5
@@ -554,81 +555,16 @@ fn wave23_ribbon_m4_tiles_fit_multi_resolution_and_themes() {
         let (_handle, mut visual) = open_shell_window(width, height, scale, dark);
         let compact = visual.handles();
 
-        let appbar = find_handle(&compact, "appbar:brand");
         let viewport = find_handle(&compact, "viewport");
-        let history = find_handle(&compact, "history");
         assert!(
-            appbar.y < viewport.y && (viewport.y - 72.0).abs() <= 0.5,
-            "[{label}] expected 72 px top chrome (viewport.y == 72.0): {viewport:?}"
+            (viewport.y - 37.0).abs() <= 0.5,
+            "[{label}] expected 37 px Focus top bar (viewport.y == 37.0): {viewport:?}"
         );
         assert!(
-            (height - history.y - 59.0).abs() <= 1.0,
-            "[{label}] expected 59 px bottom chrome: height={height}, history={history:?}"
+            (height - (viewport.y + viewport.height) - 23.0).abs() <= 2.0,
+            "[{label}] expected 23 px bottom status bar: height={height}, viewport={viewport:?}"
         );
-
-        visual.click("workspace:ribbon");
-        let all = visual.handles();
-        let viewport = find_handle(&all, "viewport");
-        assert_eq!(viewport.y, 149.);
-        let commands = find_handle(&all, "ribbon:commands");
-        assert!(
-            commands.x.abs() <= 0.5 && commands.width > 0.,
-            "{commands:?}"
-        );
-        if commands.width > width + 1. {
-            assert!(
-                visual
-                    .horizontal_scroll_ranges(&commands)
-                    .into_iter()
-                    .any(|(extent, window)| extent >= commands.width - 1.
-                        && (window - width).abs() <= 1.),
-                "Full tool row must scroll inside the window: {commands:?}"
-            );
-        }
-        for tile in [
-            "toolbar:ui.begin_chamfer",
-            "toolbar:ui.begin_draft",
-            "toolbar:doc.sweep",
-            "toolbar:ui.begin_loft",
-            "toolbar:doc.create_datum_plane",
-        ] {
-            let h = find_handle(&all, tile);
-            assert!(
-                h.width > 0.0 && h.height > 0.0 && h.height <= 25.0,
-                "[{label}] compact tile `{tile}` must have valid 2-row height: {h:?}"
-            );
-        }
-
-        for h in all
-            .iter()
-            .filter(|h| h.name.starts_with("ribbon:section:") || h.name.starts_with("toolbar:"))
-        {
-            assert!(
-                h.x >= commands.x && h.x + h.width <= commands.x + commands.width + 0.5,
-                "[{label}] horizontal overflow on `{}` (win_w={width}): {h:?}",
-                h.name
-            );
-            assert!(
-                h.y >= 32.0 - 0.5 && h.y + h.height <= viewport.y + 0.5,
-                "[{label}] vertical overflow on `{}`: {h:?}",
-                h.name
-            );
-        }
-
-        let toolbar_handles: Vec<&HandleInfo> = all
-            .iter()
-            .filter(|h| h.name.starts_with("toolbar:") && h.width > 0.0 && h.height > 0.0)
-            .collect();
-        for (i, a) in toolbar_handles.iter().enumerate() {
-            for b in toolbar_handles.iter().skip(i + 1) {
-                assert!(
-                    !boxes_overlap(a, b),
-                    "[{label}] overlapping toolbar tiles: {} vs {}",
-                    a.name,
-                    b.name
-                );
-            }
-        }
+        assert!(has_handle(&compact, "focus:create_trigger"));
     }
 }
 
@@ -636,7 +572,6 @@ fn wave23_ribbon_m4_tiles_fit_multi_resolution_and_themes() {
 #[test]
 fn wave23_interactive_chamfer_draft_and_loft_task_cards() {
     let (handle, mut visual) = open_shell_window(1280.0, 720.0, 1.0, true);
-    visual.click("workspace:ribbon");
 
     let box1 = visual
         .call(
@@ -651,12 +586,12 @@ fn wave23_interactive_chamfer_draft_and_loft_task_cards() {
 
     // 1. Mutual exclusivity across mirror -> chamfer -> draft -> loft -> Escape dismissal.
     visual
-        .press("toolbar:ui.begin_mirror")
+        .call("ui.begin_mirror", json!({}))
         .expect("open mirror");
     assert!(has_handle(&visual.handles(), "task:mirror"));
 
     visual
-        .press("toolbar:ui.begin_chamfer")
+        .call("ui.begin_chamfer", json!({}))
         .expect("open chamfer");
     let csnap = visual.handles();
     assert!(has_handle(&csnap, "task:chamfer"));
@@ -690,13 +625,15 @@ fn wave23_interactive_chamfer_draft_and_loft_task_cards() {
     };
 
     // 2. Open task:draft via Ribbon -> Escape cancels cleanly -> reopen, pick face & commit.
-    visual.press("toolbar:ui.begin_draft").expect("open draft");
+    visual
+        .call("ui.begin_draft", json!({}))
+        .expect("open draft");
     assert!(has_handle(&visual.handles(), "task:draft"));
     visual.call("ui.escape", json!({})).expect("escape draft");
     assert!(!has_handle(&visual.handles(), "task:draft"));
 
     visual
-        .press("toolbar:ui.begin_draft")
+        .call("ui.begin_draft", json!({}))
         .expect("reopen draft");
     visual.call("ui.begin_draft",json!({ "faces": [2], "neutral_plane": "xy", "pull_direction": "z", "angle_degrees": 4.0 }))
     .expect("configure draft");
@@ -740,7 +677,7 @@ fn wave23_interactive_chamfer_draft_and_loft_task_cards() {
         .expect("profile 2");
     visual.call("select.clear", json!({})).expect("clear sel");
 
-    visual.press("toolbar:ui.begin_loft").expect("open loft");
+    visual.call("ui.begin_loft", json!({})).expect("open loft");
     assert!(has_handle(&visual.handles(), "task:loft"));
     // Commit with 0 sections -> refuses and keeps task:loft open.
     let _ = visual.press("task:loft:confirm");

@@ -6,12 +6,12 @@ change, verify it, undo it and deliver the result to another engineer.
 
 ## Current priority: verified design edits
 
-The initial four-milestone verified-edits sprint (Weeks 1–4 and Month 2 automated qualification) has landed with recorded evidence; keep closing the remaining open items (physical hardware measurement for Month 2 and the [Gearbox Blend Lab](#research-priorities) study), then pull from the active OpenSpecs and Stage 1–3 gap closures below. Reproduce any unmet criterion on the current revision and pair the smallest fix with a regression test. The [product ladder](../roadmap.md#product-ladder) describes dependencies, the [gearbox study](#research-priorities) guides parallel research and the competitive stages below describe longer-term coverage.
+The initial verified-edits sprint has recorded evidence. Finish benchmark requalification, physical hardware measurement for Month 2 and the [Gearbox Blend Lab](#research-priorities) study alongside the active OpenSpecs and Stage 1–3 gap closures below. Reproduce any unmet criterion on the current revision and pair the smallest fix with a regression test. The [product ladder](../roadmap.md#product-ladder) describes dependencies, the [gearbox study](#research-priorities) guides parallel research and the competitive stages below describe longer-term coverage.
 
 - **Verified-edits milestone status (`2026-12-25`, `main`)**:
   - **Week 1 (False passes & NIST controls)**: Landed — STEP direction-ratio rescaling and zero/non-finite rejection validated (`2026-12-21-validate-step-direction-ratios`), assembly intent & readback checks wired.
   - **Week 2 (PCB enclosure co-edit)**: Landed for mounted NSH + Agent Unix socket + OCCT STEP readback (`docs/evidence/week2-pcb-enclosure.md`). Remaining: unscripted desktop video/voice demo if needed externally.
-  - **Weeks 3–4 (30-task frozen benchmark)**: Landed — offline scorer and 30×3 live comparison recorded (`docs/evidence/agent-bench-30.md`, `docs/evidence/agent-bench-30-live-compare.md`, 28/30 Pass@3 with 0 false passes; `se_08`/`se_09` `bored-bspline-cap.step` boolean re-export winding fixed subsequently).
+  - **Weeks 3–4 (30-task frozen benchmark)**: [Offline scoring](../evidence/agent-bench-30.md) and a [historical 30×3 run](../evidence/agent-bench-30-live-compare.md) are recorded. The original verifier could combine partial readbacks. Independent qualification under the corrected checks remains open.
   - **Month 2 (Parameterized robot joint)**: Landed for automated multi-configuration rebuild, OCCT STEP readback, BOM, associative A3 SVG, and Studio RT / 2-pass transmission renders (`docs/evidence/month2-robot-joint.md`). Remaining: physical machining/assembly and CMM correlation.
 
 ### Week 1 — Eliminate false passes

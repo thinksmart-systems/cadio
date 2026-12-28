@@ -33,10 +33,11 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     if matches!(first.as_deref(), Some("--version" | "-V")) {
-        println!(
-            "cadio {}",
-            option_env!("CADIO_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
-        );
+        let ver = option_env!("CADIO_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        match option_env!("CADIO_BUILD_COMMIT").filter(|c| !c.is_empty()) {
+            Some(commit) => println!("cadio {ver} ({commit})"),
+            None => println!("cadio {ver}"),
+        }
         return std::process::ExitCode::SUCCESS;
     }
     if first.as_deref() == Some("merge-driver") {

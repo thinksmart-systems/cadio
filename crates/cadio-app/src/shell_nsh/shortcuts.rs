@@ -116,7 +116,6 @@ fn bind(w: Window, key: &str, id: Option<&'static str>) {
                     && s.menu.is_none()
                     && s.ribbon_menu.is_none()
                     && !s.focus_create_open()
-                    && !s.focus_inspect_popover_open()
                     && !s.source_scrubbing()
                     && s.gizmo().inline.is_none()
                     && !(s.panels().source && s.source().editing)
@@ -152,7 +151,6 @@ pub(super) fn action(s: &Workbench, id: &'static str) -> Option<(&'static str, V
         || s.menu.is_some()
         || s.ribbon_menu.is_some()
         || (s.focus_create_open() && id != "sketch.begin")
-        || s.focus_inspect_popover_open()
     {
         return None;
     }

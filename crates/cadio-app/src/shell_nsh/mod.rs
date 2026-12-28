@@ -33,7 +33,11 @@ pub mod ely;
 mod focus;
 mod focus_create;
 mod focus_dock;
+mod focus_material_popover;
+mod focus_measure_detail;
 mod focus_panels;
+mod focus_panels_tabs;
+mod focus_param_tabs;
 mod focus_parts_actions;
 mod focus_sketch;
 mod gizmo;
@@ -42,7 +46,6 @@ mod hud;
 mod hud_display;
 mod input;
 mod inspector;
-mod journal;
 #[cfg(feature = "nsh")]
 mod lifecycle;
 #[cfg(all(feature = "nsh", target_os = "linux"))]
@@ -113,14 +116,27 @@ pub fn native_workbench(
     );
     alan_bar::mount(state.clone(), agent_core, changed);
     let camera_rev = signal(0_u64);
+    let focus_dock_width = signal(None::<f32>);
+    let command_bar_size = signal([0.0_f32; 2]);
     let viewport = viewport::viewport(state.clone(), changed, camera_rev);
-    let presence_overlay = presence::overlay(state.clone(), changed, presence);
+    let presence_overlay = presence::overlay(
+        state.clone(),
+        changed,
+        presence,
+        focus_dock_width,
+        command_bar_size,
+    );
     view()
         .relative()
         .w_full()
         .h_full()
         .child(controls::workbench_with_camera(
-            state, changed, camera_rev, viewport,
+            state,
+            changed,
+            camera_rev,
+            focus_dock_width,
+            command_bar_size,
+            viewport,
         ))
         .child(presence_overlay)
 }

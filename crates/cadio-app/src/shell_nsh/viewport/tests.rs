@@ -109,3 +109,25 @@ fn rt_scene_rev_tracks_unit_scale_changes_and_ignores_hover_or_selection_overlay
     assert_ne!(scaled.paint_revision, selected.paint_revision);
     assert_ne!(scaled.rt_scene_rev, selected.rt_scene_rev);
 }
+
+#[test]
+fn raster_viewport_never_enables_ground_shadow_and_gates_crevice_ao_on_opaque_faces() {
+    for style in [
+        DisplayStyle::ShadedEdges,
+        DisplayStyle::Shaded,
+        DisplayStyle::Wireframe,
+        DisplayStyle::SeeThrough,
+    ] {
+        let (ground_shadow, crevice_ao) = raster_viewport_shadow_and_ao(style, [0.0; 4]);
+        assert!(
+            !ground_shadow,
+            "normal raster modeling/2D sketch must never enable directional/ground shadows for {style:?}"
+        );
+        let expected_ao = style.paints_faces() && !style.see_through();
+        assert_eq!(crevice_ao, expected_ao, "crevice AO mismatch for {style:?}");
+
+        let (sec_shadow, sec_ao) = raster_viewport_shadow_and_ao(style, [0.0, 0.0, 1.0, 0.0]);
+        assert!(!sec_shadow);
+        assert!(!sec_ao, "section cut disables crevice AO");
+    }
+}

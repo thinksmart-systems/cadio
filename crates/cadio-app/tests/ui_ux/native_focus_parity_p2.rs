@@ -1,12 +1,13 @@
-//! Behavior-driven UI tests for Focus Full Pro Parity — P2:
+//! Behavior-driven UI tests for Focus Display, Status Bar, and Pure Creation surfaces:
 //! - Interactive Focus status bar controls (`cadio.status:projection`, `cadio.status:filter`,
-//!   and read-only `status:unit`);
-//! - Pure-viewport top-center `Display ▾` popover (`cadio.hud:display_trigger`,
-//!   `cadio.hud:display_popover`) covering Shading, Camera, and Selection with Escape &
-//!   outside-click dismissal;
-//! - Expandable `More features ▸` disclosure inside the mid-left `+` Create popover
-//!   (`cadio.focus:create:more_toggle`) with height clamping, Focus `task_card` dispatch,
-//!   and automatic collapse reset on reopen.
+//!   and read-only `status:unit`) as the Single Home for Projection and Selection Filter, including
+//!   clean narrow-window behavior;
+//! - Icon-only pure-viewport top-center `Display & View` trigger (`cadio.hud:display_trigger`) and
+//!   compact deduplicated `cadio.hud:display_popover` (Shading + View only; zero status-bar
+//!   duplication, Escape & outside-click dismissal);
+//! - Expandable `More shapes ▸` disclosure inside the mid-left `+` Create popover
+//!   (`cadio.focus:create:more_toggle`) exposing ONLY true creation entries (`Slot`, `Revolve`,
+//!   `Sweep`, `Loft`, `Extrude to limit`, `Datum Plane`, `Occurrence`) and zero Modify/Arrange ops.
 
 use crate::native_gestures::Mounted;
 use cadio_app::session::DisplayStyle;
@@ -108,6 +109,38 @@ fn focus_status_bar_projection_and_filter_toggle_via_sdk_act() {
         );
     }
 
+    // Narrow Focus windows keep interactive Projection & Filter accessible (Single Home):
+    // 720px keeps full label, 500px abbreviates Projection cleanly to Ortho/Persp without hiding it.
+    a.resize(720., 700.);
+    assert!(
+        a.handle("status:projection").width > 0.0 && a.handle("status:filter").width > 0.0,
+        "Focus status bar must keep Projection and Filter visible at 720px"
+    );
+    a.resize(500., 700.);
+    let compact_proj = a.handle("status:projection");
+    assert!(
+        compact_proj.width > 0.0,
+        "Focus status bar must keep compact Projection clickable at 500px: {compact_proj:?}"
+    );
+    let compact_toggle = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.status:projection", "action": "press"}]}),
+        )
+        .expect("compact Focus status:projection must remain clickable at 500px");
+    assert_eq!(compact_toggle["ok"], json!(true));
+    a.frame();
+    assert_ne!(
+        a.state.borrow().session().view().camera().projection(),
+        initial_proj
+    );
+    a.sdk_call(
+        "ui.sdk_act",
+        json!({"steps": [{"ref": "cadio.status:projection", "action": "press"}]}),
+    )
+    .unwrap();
+    a.frame();
+
     // View/filter interactions must never mutate document revision or unit.
     assert_eq!(a.state.borrow().session().revision(), rev_before);
     assert_eq!(a.state.borrow().session().unit().as_str(), "mm");
@@ -127,13 +160,24 @@ fn focus_hud_display_popover_controls_and_dismissal() {
         .to_owned();
     a.frame();
 
-    // Top-center bar keeps pure viewport order ending with `Display ▾`.
+    // Top-center bar keeps pure viewport order ending with an icon-only Display trigger
+    // matching RT / Section / Explode / Measure pixel-for-pixel (no "Display" text label).
     let meas = a.handle("focus:view:measure");
     let display_trigger = a.handle("hud:display_trigger");
     let views_bar = a.handle("viewport:views");
     assert!(
         meas.x < display_trigger.x,
         "Display trigger must sit to the right of Measure: meas={meas:?}, display={display_trigger:?}"
+    );
+    assert!(
+        (display_trigger.width - meas.width).abs() <= 0.5
+            && (display_trigger.height - meas.height).abs() <= 0.5,
+        "icon-only Display trigger must match Measure pixel-for-pixel: display={display_trigger:?}, meas={meas:?}"
+    );
+    assert_eq!(
+        a.text_count("Display"),
+        0,
+        "icon-only Display trigger must not render a visible `Display` text label"
     );
     assert!(
         (views_bar.height - 26.0).abs() <= 1.0,
@@ -167,6 +211,25 @@ fn focus_hud_display_popover_controls_and_dismissal() {
         ((pop.x + pop.width) - (display_trigger.x + display_trigger.width)).abs() <= 2.0,
         "Display popover right edge must align cleanly with Display trigger: pop={pop:?}, trigger={display_trigger:?}"
     );
+    assert!(
+        pop.width <= 200.0 && pop.height <= 245.0,
+        "deduplicated Display popover must stay compact (~196x230): {pop:?}"
+    );
+    // Single Home invariant: Projection and Selection Filter live ONLY in the bottom status bar,
+    // never duplicated inside the Display popover.
+    for duplicated in [
+        "hud:display:camera:projection",
+        "hud:display:filter:both",
+        "hud:display:filter:faces",
+        "hud:display:filter:edges",
+    ] {
+        assert!(
+            !a.has(duplicated),
+            "Display popover must not duplicate status-bar control `{duplicated}`"
+        );
+    }
+    assert!(a.has("status:projection"));
+    assert!(a.has("status:filter"));
 
     // Light/Dark theme toggle keeps Display popover open and right-aligned.
     a.call("ui.toggle_theme", json!({})).unwrap();
@@ -212,7 +275,7 @@ fn focus_hud_display_popover_controls_and_dismissal() {
         );
     }
 
-    // Camera: Grid toggle.
+    // View: Grid toggle.
     let grid_before = a.state.borrow().session().view().grid();
     let grid_out = a
         .sdk_call(
@@ -224,22 +287,7 @@ fn focus_hud_display_popover_controls_and_dismissal() {
     a.frame();
     assert_eq!(a.state.borrow().session().view().grid(), !grid_before);
 
-    // Camera: Projection toggle.
-    let proj_before = a.state.borrow().session().view().camera().projection();
-    let proj_out = a
-        .sdk_call(
-            "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.hud:display:camera:projection", "action": "press"}]}),
-        )
-        .unwrap();
-    assert_eq!(proj_out["ok"], json!(true), "proj_out: {proj_out}");
-    a.frame();
-    assert_ne!(
-        a.state.borrow().session().view().camera().projection(),
-        proj_before
-    );
-
-    // Camera: Right named view.
+    // View: Right named view.
     let right_out = a
         .sdk_call(
             "ui.sdk_act",
@@ -260,7 +308,7 @@ fn focus_hud_display_popover_controls_and_dismissal() {
         );
     }
 
-    // Camera: Normal To selected planar face.
+    // View: Normal To selected planar face.
     a.call("select.face", json!({"entity": body_id, "index": 0}))
         .unwrap();
     a.frame();
@@ -287,7 +335,7 @@ fn focus_hud_display_popover_controls_and_dismissal() {
         "Normal To must reorient camera onto the selected planar face"
     );
 
-    // Selection: Box Select toggle + Faces/Edges/Both filter buttons.
+    // View: Box Select toggle.
     let box_on = a
         .sdk_call(
             "ui.sdk_act",
@@ -322,24 +370,38 @@ fn focus_hud_display_popover_controls_and_dismissal() {
         .unwrap();
     a.frame();
 
-    for (filter_ref, expected_filter) in [
-        ("cadio.hud:display:filter:faces", PickFilter::Faces),
-        ("cadio.hud:display:filter:edges", PickFilter::Edges),
-        ("cadio.hud:display:filter:both", PickFilter::Both),
-    ] {
-        let out = a
-            .sdk_call(
-                "ui.sdk_act",
-                json!({"steps": [{"ref": filter_ref, "action": "press"}]}),
-            )
-            .unwrap();
-        assert_eq!(out["ok"], json!(true), "{filter_ref}: {out}");
-        a.frame();
-        assert_eq!(
-            a.state.borrow().session().view().selection().filter(),
-            expected_filter
-        );
-    }
+    // Status bar remains the Single Home for Projection & Selection Filter even while Display is open.
+    let proj_before = a.state.borrow().session().view().camera().projection();
+    let status_proj = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.status:projection", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(status_proj["ok"], json!(true), "status_proj: {status_proj}");
+    a.frame();
+    assert_ne!(
+        a.state.borrow().session().view().camera().projection(),
+        proj_before
+    );
+    let status_filter = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.status:filter", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(
+        status_filter["ok"],
+        json!(true),
+        "status_filter: {status_filter}"
+    );
+    a.frame();
+    assert_eq!(
+        a.state.borrow().session().view().selection().filter(),
+        PickFilter::Faces
+    );
+    a.call("select.filter", json!({"filter": "both"})).unwrap();
+    a.frame();
 
     // Dismiss via Escape key without clearing an active face selection; a second Escape clears it.
     a.call("select.face", json!({"entity": body_id, "index": 0}))
@@ -465,7 +527,15 @@ fn focus_hud_display_popover_controls_and_dismissal() {
     a.click("hud:display_backdrop");
     a.click("focus:section:close");
 
-    // Narrow & short viewports: top bar drops below compass (<640px) and Display popover clamps inside viewport.
+    // Narrow & short viewports: recalibrated compact threshold (580px) keeps top bar at top at 600px,
+    // drops below compass at 520px, and clamps Display popover inside viewport at 360x240.
+    a.resize(600., 360.);
+    let compass_600 = a.handle("viewport:compass");
+    let views_600 = a.handle("viewport:views");
+    assert!(
+        views_600.y < compass_600.y + compass_600.height,
+        "shorter icon-only Focus top bar must stay at top at 600px width: views={views_600:?}, compass={compass_600:?}"
+    );
     a.resize(520., 360.);
     let compass = a.handle("viewport:compass");
     let narrow_views = a.handle("viewport:views");
@@ -486,26 +556,11 @@ fn focus_hud_display_popover_controls_and_dismissal() {
     );
     a.click("hud:display_backdrop");
     a.resize(1440., 900.);
-
-    // Switching to Pro mode disables Display popover cleanly (no zombie open).
-    a.click("workspace:pro");
-    let denied = a
-        .sdk_call(
-            "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.hud:display_popover", "action": "open"}]}),
-        )
-        .unwrap();
-    assert_eq!(
-        denied["ok"],
-        json!(false),
-        "opening Focus Display popover in Pro mode must be denied: {denied}"
-    );
-    a.frame();
     assert!(!a.has("hud:display_popover"));
 }
 
 #[test]
-fn focus_create_more_features_expand_dispatch_and_reset_on_reopen() {
+fn focus_create_more_shapes_expand_dispatch_and_reset_on_reopen() {
     let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
     a.call(
         "doc.create_body",
@@ -514,7 +569,7 @@ fn focus_create_more_features_expand_dispatch_and_reset_on_reopen() {
     .unwrap();
     a.frame();
 
-    // Open mid-left `+` popover: stays 4 primary rows + `More features ▸` by default.
+    // Open mid-left `+` popover: stays 4 primary rows + `More shapes ▸` by default.
     let open = a
         .sdk_call(
             "ui.sdk_act",
@@ -524,6 +579,10 @@ fn focus_create_more_features_expand_dispatch_and_reset_on_reopen() {
     assert_eq!(open["ok"], json!(true), "open: {open}");
     a.frame();
     assert!(a.has("focus:create_popover"));
+    assert!(
+        a.text_count("More shapes") > 0 && a.text_count("More features") == 0,
+        "Create popover toggle must be named `More shapes`, not `More features`"
+    );
     for primary in [
         "focus:create:sketch",
         "focus:create:box",
@@ -536,27 +595,29 @@ fn focus_create_more_features_expand_dispatch_and_reset_on_reopen() {
             "default Create popover must show `{primary}`"
         );
     }
-    let extra_handles = [
+    let pure_creation_handles = [
         "focus:create:slot",
         "focus:create:revolve",
         "focus:create:sweep",
         "focus:create:loft",
         "focus:create:extrude_to_limit",
         "focus:create:datum_plane",
+        "focus:create:occurrence",
+    ];
+    let excluded_modify_handles = [
         "focus:create:cut_hole",
         "focus:create:draft",
         "focus:create:mirror",
         "focus:create:pattern",
-        "focus:create:occurrence",
     ];
-    for extra in extra_handles {
+    for extra in pure_creation_handles {
         assert!(
             !a.has(extra),
             "default Create popover must stay 4 primary rows; `{extra}` must stay collapsed"
         );
     }
 
-    // Expand `More features` in-place and confirm all 11 remaining Pro commands appear cleanly.
+    // Expand `More shapes` in-place: ONLY the 7 true creation entries appear; zero Modify/Arrange ops.
     let expand = a
         .sdk_call(
             "ui.sdk_act",
@@ -565,8 +626,14 @@ fn focus_create_more_features_expand_dispatch_and_reset_on_reopen() {
         .unwrap();
     assert_eq!(expand["ok"], json!(true), "expand: {expand}");
     a.frame();
-    for extra in extra_handles {
-        assert!(a.has(extra), "expanded More features must expose `{extra}`");
+    for extra in pure_creation_handles {
+        assert!(a.has(extra), "expanded More shapes must expose `{extra}`");
+    }
+    for excluded in excluded_modify_handles {
+        assert!(
+            !a.has(excluded),
+            "pure creation More shapes must NOT expose Modify/Arrange op `{excluded}`"
+        );
     }
     let pop = a.handle("focus:create_popover");
     let vp = a.handle("viewport");
@@ -574,14 +641,18 @@ fn focus_create_more_features_expand_dispatch_and_reset_on_reopen() {
         pop.y >= vp.y && pop.y + pop.height <= vp.y + vp.height + 1.0,
         "expanded Create popover must stay inside viewport bounds: pop={pop:?}, vp={vp:?}"
     );
+    assert!(
+        pop.height <= 370.0,
+        "purified Create popover must stay compact when expanded: {pop:?}"
+    );
 
-    // Invoke Revolve, Sweep, Pattern, Datum Plane, Cut Hole, and Occurrence into Focus `task_card`.
+    // Invoke pure creation commands into Focus `task_card` and verify auto-collapse on reopen.
     for (item_ref, expected_title, is_typed) in [
+        ("cadio.focus:create:slot", "Slot", false),
         ("cadio.focus:create:revolve", "Revolve", false),
         ("cadio.focus:create:sweep", "Sweep", false),
-        ("cadio.focus:create:pattern", "Pattern", true),
+        ("cadio.focus:create:loft", "Loft", true),
         ("cadio.focus:create:datum_plane", "Datum", false),
-        ("cadio.focus:create:cut_hole", "Hole", false),
         ("cadio.focus:create:occurrence", "Instance", false),
     ] {
         if !a.has("focus:create_popover") {
@@ -590,7 +661,7 @@ fn focus_create_more_features_expand_dispatch_and_reset_on_reopen() {
             // Reopening after close MUST be collapsed again!
             assert!(
                 !a.has("focus:create:revolve"),
-                "Create popover must collapse `More features` back to default on reopen"
+                "Create popover must collapse `More shapes` back to default on reopen"
             );
             let re_expand = a
                 .sdk_call(
@@ -654,8 +725,7 @@ fn focus_create_more_features_expand_dispatch_and_reset_on_reopen() {
         a.click("focus:create_backdrop");
     }
 
-    // Cut Hole seeding strictly targets a cuttable `doc.create_body` box (skipping cylinders / holed boxes)
-    // and disables cleanly when only non-box bodies exist.
+    // Occurrence remains enabled when valid solid bodies exist (even alongside cylinders).
     a.resize(1440., 900.);
     a.call(
         "doc.create_cylinder",
@@ -665,38 +735,6 @@ fn focus_create_more_features_expand_dispatch_and_reset_on_reopen() {
     a.frame();
     a.click("focus:create_trigger");
     a.click("focus:create:more_toggle");
-    let hole_from_mixed = a
-        .sdk_call(
-            "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.focus:create:cut_hole", "action": "press"}]}),
-        )
-        .unwrap();
-    assert_eq!(
-        hole_from_mixed["ok"],
-        json!(true),
-        "Cut Hole must target earlier box when latest feature is a cylinder: {hole_from_mixed}"
-    );
-    a.frame();
-    assert!(a.has("focus:task_card"));
-    // Committing the seeded Cut Hole must succeed (proving it targeted the box, not the cylinder).
-    a.call("ui.task_commit", json!({})).unwrap();
-    a.frame();
-
-    // Now the only box already has a hole and the other body is a cylinder: Cut Hole must disable cleanly.
-    a.click("focus:create_trigger");
-    a.click("focus:create:more_toggle");
-    let hole_disabled = a
-        .sdk_call(
-            "ui.sdk_act",
-            json!({"steps": [{"ref": "cadio.focus:create:cut_hole", "action": "press"}]}),
-        )
-        .unwrap();
-    assert_eq!(
-        hole_disabled["ok"],
-        json!(false),
-        "Cut Hole must disable when no un-holed box exists: {hole_disabled}"
-    );
-    // Occurrence remains enabled because valid solid bodies exist.
     let occ_ok = a
         .sdk_call(
             "ui.sdk_act",

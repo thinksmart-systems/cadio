@@ -563,25 +563,44 @@ fn rim_midpoints(body: &Body, face: &Face) -> Vec<Point3> {
 pub(crate) fn rim_points(body: &Body, face: &Face, steps: usize) -> Vec<Point3> {
     let mut found = Vec::new();
     for loop_ in &face.loops {
-        for coedge in &loop_.coedges {
-            let Some(edge) = body.edge(coedge.edge) else {
-                continue;
-            };
-            let Some(curve) = body.curve(edge.curve) else {
-                continue;
-            };
-            for step in 0..=steps {
-                let t = step as f64 / steps as f64;
-                let t = if coedge.sense == Sense::Reversed {
-                    1.0 - t
-                } else {
-                    t
-                };
-                found.push(curve.point_at(t));
-            }
-        }
+        sample_rim(body, loop_, steps, &mut found);
     }
     found
+}
+
+fn sample_rim(body: &Body, loop_: &cadio_model::Loop, steps: usize, found: &mut Vec<Point3>) {
+    for coedge in &loop_.coedges {
+        let Some(edge) = body.edge(coedge.edge) else {
+            continue;
+        };
+        let Some(curve) = body.curve(edge.curve) else {
+            continue;
+        };
+        for step in 0..=steps {
+            let t = step as f64 / steps as f64;
+            let t = if coedge.sense == Sense::Reversed {
+                1.0 - t
+            } else {
+                t
+            };
+            found.push(curve.point_at(t));
+        }
+    }
+}
+
+/// Compare separate rims on the same turn, even if their seam or traversal differs.
+fn include_interval(range: &mut (f64, f64), (lo, hi): (f64, f64), period: Option<f64>) {
+    let shift = match period {
+        Some(p) if range.0.is_finite() => ((range.0 + range.1 - lo - hi) / (2. * p)).round() * p,
+        _ => 0.,
+    };
+    range.0 = range.0.min(lo + shift);
+    range.1 = range.1.max(hi + shift);
+    if let Some(p) = period
+        && range.1 - range.0 >= p
+    {
+        *range = (0., p);
+    }
 }
 
 /// The parameters a face is probed over: the box it states, or — when it states none — the box its
@@ -598,19 +617,35 @@ pub(crate) fn parameter_box(
     if let Some(cap) = crate::classify::Cap::of(body, face) {
         return cap.range();
     }
-    let mut low = (f64::INFINITY, f64::INFINITY);
-    let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for point in rim_points(body, face, RIM_STEPS) {
-        let Some(at) = surface.closest_point(point, None, tolerance.linear()) else {
+    let (period_u, period_v) = crate::surface_eval::angular_periods(surface);
+    let empty = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut u, mut v) = (empty, empty);
+    let mut points = Vec::new();
+    let mut uv = Vec::new();
+    for rim in &face.loops {
+        points.clear();
+        sample_rim(body, rim, RIM_STEPS, &mut points);
+        uv.clear();
+        uv.extend(points.iter().filter_map(|&point| {
+            let at = surface.closest_point(point, None, tolerance.linear())?;
+            Some((at.u, at.v))
+        }));
+        if uv.is_empty() {
             continue;
-        };
-        low = (low.0.min(at.u), low.1.min(at.v));
-        high = (high.0.max(at.u), high.1.max(at.v));
+        }
+        // The last sample on a full turn projects back to the first angle.
+        // Lift in traversal order before taking extrema, just as trim classification does.
+        crate::classify::unwrap_rim(&mut uv, period_u, period_v);
+        let (mut ru, mut rv) = (empty, empty);
+        for &(x, y) in &uv {
+            ru = (ru.0.min(x), ru.1.max(x));
+            rv = (rv.0.min(y), rv.1.max(y));
+        }
+        include_interval(&mut u, ru, period_u);
+        include_interval(&mut v, rv, period_v);
     }
-    if low.0.is_finite() && high.0 > low.0 && high.1 > low.1 {
-        // `low` and `high` are points in the parameter plane, so their two coordinates are the two
-        // directions' bounds rather than one bound each.
-        return ((low.0, high.0), (low.1, high.1));
+    if u.1 > u.0 && v.1 > v.0 {
+        return (u, v);
     }
     let (period_u, period_v) = surface.period();
     (

@@ -135,6 +135,11 @@ pub(super) fn part_row_view(
         select_parts.bind_trigger(label_row),
     );
 
+    let row_hovered = signal(false);
+    let more_active_id = id.clone();
+    let more_open =
+        computed(move || active_menu_id.get().as_deref() == Some(more_active_id.as_str()));
+
     let vis_name = format!("focus:parts:vis:{id}");
     let vis_params = json!({"id": id, "hidden": !hidden});
     let vis_run_params = vis_params.clone();
@@ -169,7 +174,15 @@ pub(super) fn part_row_view(
                 .h(px(22.))
                 .flex_shrink_0()
                 .cursor(Cursor::Pointer)
-                .opacity(if hidden { 0.9_f32 } else { 0.55_f32 })
+                .opacity(move || {
+                    if hidden {
+                        0.92_f32
+                    } else if row_hovered.get() || more_open.get() {
+                        0.82_f32
+                    } else {
+                        0.0_f32
+                    }
+                })
                 .hover(|v| v.opacity(1.0_f32).bg(crate::theme::nsh::secondary))
                 .child(focus_icon(
                     vis_icon,
@@ -218,7 +231,15 @@ pub(super) fn part_row_view(
                         AdaptiveColor::TRANSPARENT
                     }
                 })
-                .opacity(if isolated { 1.0_f32 } else { 0.55_f32 })
+                .opacity(move || {
+                    if isolated {
+                        1.0_f32
+                    } else if row_hovered.get() || more_open.get() {
+                        0.82_f32
+                    } else {
+                        0.0_f32
+                    }
+                })
                 .hover(move |v| {
                     if isolated {
                         v.opacity(1.0_f32).bg(crate::theme::nsh::accent_soft)
@@ -236,9 +257,6 @@ pub(super) fn part_row_view(
 
     let more_name = format!("focus:parts:more:{id}");
     let more_id = id.clone();
-    let more_active_id = id.clone();
-    let more_open =
-        computed(move || active_menu_id.get().as_deref() == Some(more_active_id.as_str()));
     let more_parts = use_button_parts(ButtonPartsConfig::new(
         format!("cadio.{more_name}"),
         format!("Actions for {title}"),
@@ -274,7 +292,15 @@ pub(super) fn part_row_view(
                         AdaptiveColor::TRANSPARENT
                     }
                 })
-                .opacity(move || if more_open.get() { 1.0_f32 } else { 0.6_f32 })
+                .opacity(move || {
+                    if more_open.get() {
+                        1.0_f32
+                    } else if row_hovered.get() || suppressed {
+                        0.82_f32
+                    } else {
+                        0.0_f32
+                    }
+                })
                 .hover(move |v| {
                     v.opacity(1.0_f32).bg(move || {
                         if more_open.get() {
@@ -317,6 +343,8 @@ pub(super) fn part_row_view(
                 v.bg(crate::theme::nsh::secondary)
             }
         })
+        .on_mouse_enter(move |_: &MouseEvent| row_hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| row_hovered.set(false))
         .child(select_btn)
         .child(vis_btn)
         .child(iso_btn)

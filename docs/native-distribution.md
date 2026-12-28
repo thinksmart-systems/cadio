@@ -10,7 +10,7 @@ Each channel identifies the product, version and platform payload. JSON uses `sc
 | --- | --- | --- |
 | Alan | stable `latest.json`, rolling `beta.json`, optional `apps` targets | Native CLI or desktop updater |
 | M3 | `latest.json` on the stable release or beta tag | Native updater for the bundle and CLI |
-| Cadio | stable `latest.json` or `beta.json`, versioned archive URL | Same native installer for bootstrap and updates |
+| Cadio | stable `latest.json`, rolling `beta-v2.json` (with `beta.json` preserved as legacy transition bridge), versioned archive URL | Same native installer for bootstrap and updates |
 | Slowpage | `distribution.json` on the selected release | Manual signed DMG replacement only |
 
 Channel selection is explicit. Preserve existing feed names and legacy receipts for installed clients. A manual catalog cannot enable automatic updates or substitute for a signed updater feed. Historical versioned prereleases may carry a separate prerelease channel.

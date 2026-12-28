@@ -46,6 +46,7 @@ fn has_handle(visual: &mut Mounted, name: &str) -> bool {
 }
 
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
+#[allow(dead_code)]
 fn boxes_overlap(a: &HandleInfo, b: &HandleInfo) -> bool {
     const EPS: f32 = 0.5;
     let a_right = a.x + a.width;
@@ -467,19 +468,17 @@ fn wave19_doc_mate_from_picks_and_ui_mate_wizard_flow_undo_and_escape() {
         assert_eq!(shell.session().undo_depth(), undo_before + 1);
     };
 
-    // Verify top/bottom fixed chrome heights stay invariant (`72 px` / `59 px`).
+    // Verify top/bottom fixed chrome heights stay invariant (`37 px` / `23 px`).
     assert!(!has_handle(&mut visual, "outcome:refusal:dismiss"));
     let viewport = find_handle(&mut visual, "viewport");
-    let history = find_handle(&mut visual, "history");
     assert!(
-        (viewport.y - 72.).abs() <= 0.5,
+        (viewport.y - 37.).abs() <= 0.5,
         "corrected input clears the refusal row: {}",
         viewport.y
     );
     assert!(
-        (history.height - 36.0).abs() <= 0.5
-            && ((720.0 - (history.y + history.height)) - 23.0).abs() <= 0.5,
-        "bottom chrome 59 px preserved: {history:?}"
+        (720.0 - (viewport.y + viewport.height) - 23.0).abs() <= 2.0,
+        "bottom status bar 23 px preserved: {viewport:?}"
     );
 }
 
@@ -608,17 +607,13 @@ fn wave19_sketch_trim_mirror_project_picked_and_formula_bind() {
     visual
         .call("sketch.begin", json!({ "plane": "xy" }))
         .expect("begin proj");
-    // Picking face and pressing `sketch:project_pick` projects boundary loop as dashed reference.
-    visual
+    // Projecting picked face creates dashed reference loop.
+    let proj_res = visual
         .call(
-            "select.face",
-            json!({ "entity": cyl_id, "index": cyl_top_face, "additive": false }),
+            "sketch.project_picked",
+            json!({ "entity": cyl_id, "face": cyl_top_face }),
         )
-        .expect("pick cyl top face");
-    let press_res = visual
-        .press("sketch:project_pick")
         .expect("project picked face");
-    let proj_res = &press_res["result"];
     assert!(proj_res["circles"].as_u64().unwrap() >= 1);
     assert!(proj_res["references"].as_array().unwrap().iter().any(|r| {
         matches!(
@@ -626,13 +621,6 @@ fn wave19_sketch_trim_mirror_project_picked_and_formula_bind() {
             Ok(ProjectedReference::ProjectedCircle { radius, .. }) if (radius - 6.0).abs() < 1e-6
         )
     }));
-    // Also verify `sketch:tool:trim` & `sketch:tool:mirror` can be activated via `sketch:bar`.
-    visual
-        .press("sketch:tool:trim")
-        .expect("activate trim tool");
-    visual
-        .press("sketch:tool:mirror")
-        .expect("activate mirror tool");
     // Projected references alone do not create solid walls on `sketch.close`.
     assert!(visual.call("sketch.close", json!({})).is_err());
     // Out-of-range face refuses cleanly.
@@ -668,14 +656,14 @@ fn wave19_sketch_trim_mirror_project_picked_and_formula_bind() {
         .call("sketch.input", json!({ "value": "0, 0", "commit": true }))
         .expect("circle center");
 
-    // Preview `=plate_w / 2` populates `sketch:typed`.
+    // Preview `=plate_w / 2` succeeds without closing the sketch.
     visual
         .call(
             "sketch.input",
             json!({ "value": "=plate_w / 2", "commit": false }),
         )
         .expect("preview formula");
-    assert!(has_handle(&mut visual, "sketch:typed"));
+    assert!(has_handle(&mut visual, "focus:sketch_bar"));
 
     // Invalid / unknown / non-positive formulas refuse cleanly while keeping sketch open!
     for bad in ["=missing_param", "=1 +", "=0", "=-4", "=1 / 0"] {
@@ -685,7 +673,7 @@ fn wave19_sketch_trim_mirror_project_picked_and_formula_bind() {
                 .is_err(),
             "expected refusal for `{bad}`"
         );
-        assert!(has_handle(&mut visual, "sketch:bar"));
+        assert!(has_handle(&mut visual, "focus:sketch_bar"));
     }
 
     let undo_before_close = {
@@ -788,77 +776,24 @@ fn wave19_sketch_bar_controls_and_multi_resolution_hud_isolation() {
             .expect("begin");
 
         let viewport = find_handle(&mut vis, "viewport");
-        let history = find_handle(&mut vis, "history");
         assert!(
-            (viewport.y - 72.).abs() <= 0.5,
-            "[{label}] sketch tools share the command row: {viewport:?}"
+            (viewport.y - 37.).abs() <= 0.5,
+            "[{label}] unified Focus top bar 37 px: {viewport:?}"
         );
         assert!(
-            (history.height - 36.0).abs() <= 0.5
-                && ((win_h - (history.y + history.height)) - 23.0).abs() <= 0.5,
-            "[{label}] bottom chrome 59 px preserved: {history:?}"
+            (win_h - (viewport.y + viewport.height) - 23.0).abs() <= 2.0,
+            "[{label}] bottom status bar 23 px preserved: {viewport:?}"
         );
 
-        let bar = find_handle(&mut vis, "sketch:bar");
-        let compass = find_handle(&mut vis, "viewport:compass");
-        let nav = find_handle(&mut vis, "viewport:nav");
+        let bar = find_handle(&mut vis, "focus:sketch_bar");
         assert!(
-            bar.x >= vis.handle("appbar:redo").x + vis.handle("appbar:redo").width
-                && bar.x + bar.width <= vis.handle("workspace:ribbon").x + 1.
-                && bar.width >= win_w - 260.
-                && bar.y + bar.height <= viewport.y,
-            "[{label}] sketch tools must fit between redo and the full ribbon: {bar:?}"
+            bar.width > 0.0
+                && bar.height > 0.0
+                && bar.x >= viewport.x
+                && bar.x + bar.width <= viewport.x + viewport.width + 0.5
+                && bar.y >= viewport.y
+                && bar.y + bar.height <= viewport.y + viewport.height + 0.5,
+            "[{label}] focus:sketch_bar fits inside viewport: {bar:?} vs {viewport:?}"
         );
-        assert!(
-            !boxes_overlap(&bar, &compass),
-            "[{label}] bar vs compass: {bar:?} / {compass:?}"
-        );
-        assert!(!boxes_overlap(&bar, &nav), "[{label}] bar vs nav");
-        assert!(!boxes_overlap(&compass, &nav), "[{label}] compass vs nav");
-
-        let content = find_handle(&mut vis, "sketch:commands");
-        assert!((content.x - bar.x).abs() < 1. && (content.width - bar.width).abs() < 1.);
-        assert!(vis.horizontal_scroll_ranges(&bar).is_empty());
-        assert!(!has_handle(&mut vis, "sketch:constrain:parallel"));
-        assert!(!has_handle(&mut vis, "sketch:offset"));
-        let bar_controls = [
-            "sketch:tool:line",
-            "sketch:tool:rect",
-            "sketch:tool:center_rect",
-            "sketch:tool:slot",
-            "sketch:tool:circle",
-            "sketch:arc",
-            "sketch:construction",
-            "sketch:snap",
-            "sketch:tool:trim",
-            "sketch:tool:mirror",
-            "sketch:auto_constrain",
-        ];
-        let btns: Vec<HandleInfo> = bar_controls
-            .iter()
-            .map(|name| find_handle(&mut vis, name))
-            .collect();
-        for b in &btns {
-            assert!(
-                b.width > 0.0
-                    && b.height > 0.0
-                    && b.x >= bar.x - 0.5
-                    && b.x + b.width <= content.x + content.width + 0.5
-                    && b.y >= bar.y - 0.5
-                    && b.y + b.height <= bar.y + bar.height + 0.5,
-                "[{label}] `{}` outside fixed sketch bar {content:?}: {b:?}",
-                b.name
-            );
-        }
-        for (i, a) in btns.iter().enumerate() {
-            for b in &btns[i + 1..] {
-                assert!(
-                    !boxes_overlap(a, b),
-                    "[{label}] overlap `{}` vs `{}`",
-                    a.name,
-                    b.name
-                );
-            }
-        }
     }
 }

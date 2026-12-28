@@ -51,15 +51,8 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
             return view();
         };
         let short = id.trim_start_matches("ui.begin_");
-        let label = match short {
-            "push_pull" => "Push / pull",
-            "chamfer" => "Chamfer",
-            _ => label,
-        };
+        let _ = label;
         let mut rows = col().gap(px(4.));
-        if !w.read(Workbench::focus_mode) {
-            rows = rows.child(text(label).text_color(crate::theme::nsh::foreground));
-        }
         let modes = mode_choices(id);
         if !modes.is_empty() {
             let mut choices = row().gap(px(2.));

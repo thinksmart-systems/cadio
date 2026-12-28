@@ -248,9 +248,10 @@ function Invoke-Bootstrap {
         }
     }
 
+    $fallbackFeedName = ''
     switch ($channel) {
         'stable' { $feedName = 'latest.json'; $source = 'latest/download' }
-        'beta'   { $feedName = 'beta.json';   $source = 'download/beta' }
+        'beta'   { $feedName = 'beta-v2.json'; $fallbackFeedName = 'beta.json'; $source = 'download/beta' }
         default  { Fail 'expected stable or beta' }
     }
 
@@ -264,6 +265,10 @@ function Invoke-Bootstrap {
             Fail 'invalid version'
         }
         $source = "download/v$pin"
+        if ($channel -eq 'beta') {
+            $feedName = 'beta.json'
+            $fallbackFeedName = ''
+        }
     }
 
     $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("cadio-bootstrap-" + [System.Guid]::NewGuid().ToString('N'))
@@ -274,12 +279,25 @@ function Invoke-Bootstrap {
         $archivePath = Join-Path $tmp 'archive.zip'
         $installerPath = Join-Path $tmp 'cadio-installer.exe'
 
-        $feedUri = if (-not [string]::IsNullOrEmpty($manifestUrl)) {
-            $manifestUrl
+        if (-not [string]::IsNullOrEmpty($manifestUrl)) {
+            Fetch-Asset -Uri $manifestUrl -Destination $feedPath -TimeoutSec 180
+        } elseif (-not [string]::IsNullOrEmpty($fallbackFeedName)) {
+            try {
+                Fetch-Asset -Uri "$base/$source/$feedName" -Destination $feedPath -TimeoutSec 180
+            } catch {
+                $statusCode = $null
+                if ($null -ne $_.Exception -and $null -ne $_.Exception.Response) {
+                    try { $statusCode = [int]$_.Exception.Response.StatusCode } catch {}
+                }
+                if ($statusCode -eq 404) {
+                    Fetch-Asset -Uri "$base/$source/$fallbackFeedName" -Destination $feedPath -TimeoutSec 180
+                } else {
+                    throw
+                }
+            }
         } else {
-            "$base/$source/$feedName"
+            Fetch-Asset -Uri "$base/$source/$feedName" -Destination $feedPath -TimeoutSec 180
         }
-        Fetch-Asset -Uri $feedUri -Destination $feedPath -TimeoutSec 180
 
         $feedJson = Get-Content -LiteralPath $feedPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($feedJson.product -ne 'cadio' -or $feedJson.schema_version -ne 1 -or $feedJson.channel -ne $channel) {

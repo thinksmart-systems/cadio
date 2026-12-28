@@ -153,9 +153,8 @@ fn ui_state_syncs_after_agent_mutation_and_protects_dirty_buffer() {
     let mut ui = mounted(&tmp.0);
     let (socket, token) = listen(&mut ui, &tmp.0);
 
-    // Open Source pane and Agent pane in the desktop shell.
+    // Open Source pane in the desktop shell.
     ui.call("ui.toggle_text", json!({})).expect("open text");
-    ui.call("ui.toggle_agent", json!({})).expect("open agent");
 
     // Clean buffer: agent creates a body and cuts a hole -> window source buffer & scene sync!
     let sock_c = socket.clone();
@@ -206,7 +205,6 @@ fn ui_state_syncs_after_agent_mutation_and_protects_dirty_buffer() {
         let shell = ui.state.borrow();
         let ui = shell.snapshot();
         assert!(ui.text_open);
-        assert!(ui.agent_open);
         assert_eq!(ui.text_source, expected_program_text);
         assert_eq!(shell.session().revision(), 2);
         assert!(!shell.session().scene().is_empty());
@@ -218,6 +216,10 @@ fn ui_state_syncs_after_agent_mutation_and_protects_dirty_buffer() {
                 .any(|e| e.command == "doc.cut_hole" && e.ok && e.mutated)
         );
     }
+    // Switching to Agent pane works cleanly, then reopen Code for the dirty-buffer check.
+    ui.call("ui.toggle_agent", json!({})).expect("open agent");
+    assert!(ui.state.borrow().snapshot().agent_open);
+    ui.call("ui.toggle_text", json!({})).expect("reopen text");
 
     // Now simulate human unsaved edits in the text buffer (`text_dirty = true`).
     let unsaved_human_text = "# cadio-document 2\n# human editing in progress\n";
@@ -523,12 +525,6 @@ fn pcb_enclosure_week2_coedit_interrupt_checks_undo_and_replay() {
         assert_eq!(shell.session().active_configuration(), None);
         shell.session().revision()
     };
-    assert!(ui.has("inspector:param:H"));
-    assert!(ui.has("inspector:param:seat_gap"));
-    assert_eq!(ui.input_value("inspector:param:H:input"), "30");
-    assert_eq!(ui.text_count("\u{2022} H"), 1);
-    assert_eq!(ui.text_count("\u{2022} seat_gap"), 0);
-    assert_eq!(ui.text_count("Inputs \u{00b7} f26 \u{00b7} base"), 1);
 
     let doc = agent_call(
         &mut ui,
@@ -578,10 +574,6 @@ fn pcb_enclosure_week2_coedit_interrupt_checks_undo_and_replay() {
         assert_eq!(shell.session().selected_feature_id(), Some("f26"));
         shell.session().revision()
     };
-    assert!(ui.has("inspector:config:Standard"));
-    assert_eq!(ui.text_count("Inputs \u{00b7} f26 \u{00b7} Standard"), 1);
-    assert_eq!(ui.text_count("\u{2022} H"), 1);
-    assert_eq!(ui.text_count("\u{2022} seat_gap"), 0);
     let standard_doc = agent_call(
         &mut ui,
         &socket,

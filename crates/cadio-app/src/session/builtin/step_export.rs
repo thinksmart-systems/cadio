@@ -3,7 +3,7 @@ use super::{
     CallCtx, CommandError, ExportStepParams, JsonSchema, Serialize, export_body,
     resolve_export_path,
 };
-use crate::session::links::{document_parts, is_assembly_definition};
+use crate::session::links::document_parts;
 use cadio_exchange::step::{StepOccurrence, step_products};
 use std::path::Path;
 
@@ -27,16 +27,15 @@ pub(super) fn run(
     params: ExportStepParams,
 ) -> Result<ExportStepResult, CommandError> {
     let path = resolve_export_path(ctx, params.path, "step")?;
-    let write_part = |id: &str| {
-        let (id, body) = export_body(ctx, Some(id))?;
+    let write_part = |id: String, body: &cadio_model::Body| {
         let pmi = ctx.session.pmi_model_for_body(&id);
         if pmi.is_empty() {
-            cadio_exchange::write_step(Path::new(&path), &body, ctx.session.unit())
+            cadio_exchange::write_step(Path::new(&path), body, ctx.session.unit())
                 .map_err(|e| CommandError::Refused(e.to_string()))?;
         } else {
             cadio_exchange::write_step_with_semantic_pmi_for_body(
                 Path::new(&path),
-                &body,
+                body,
                 &id,
                 ctx.session.unit(),
                 cadio_model::Unit::Millimetre,
@@ -51,7 +50,8 @@ pub(super) fn run(
         })
     };
     if let Some(id) = params.id {
-        return write_part(&id);
+        let (id, body) = export_body(ctx, Some(&id))?;
+        return write_part(id, &body);
     }
 
     let model = document_parts(ctx.session, "").map_err(CommandError::Refused)?;
@@ -60,14 +60,16 @@ pub(super) fn run(
             "there is no body to write out".to_owned(),
         ));
     }
+    // Only a standalone member names its own definition. Consumed tool instances
+    // are history and cannot carry the finished part's placement.
     if let [part] = model.parts.as_slice()
-        && !ctx
-            .session
-            .computed_features()
-            .iter()
-            .any(|f| f.occurrence().is_some() || is_assembly_definition(f))
+        && part.member.as_slice() == std::slice::from_ref(&part.definition)
     {
-        return write_part(&part.definition);
+        let body = ctx
+            .session
+            .operand(&part.definition)
+            .map_err(CommandError::Refused)?;
+        return write_part(part.definition.clone(), &body);
     }
     if !ctx.session.pmi_model().is_empty() {
         return Err(CommandError::Refused(

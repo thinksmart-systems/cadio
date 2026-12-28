@@ -32,7 +32,6 @@ fn focus_agent_bar_resting_to_expanded_via_click_cmd_i_and_escape() {
     a.call("doc.create_body", json!({})).unwrap();
 
     // Enter Focus mode: resting single-line 32px Agent Bar is visible by default.
-    a.click("workspace:focus");
     assert!(a.state.borrow().focus_mode());
     assert!(!a.state.borrow().agent_bar_expanded());
     assert!(a.has("agent_bar:resting"));
@@ -82,7 +81,6 @@ pub fn bracket() -> Part {
     let mut a = Mounted::sized(Workbench::new(), 1440., 900.);
     a.call("doc.apply_rust_dsl", json!({"source": source}))
         .unwrap();
-    a.click("workspace:focus");
     a.click("agent_bar:resting");
 
     // Select a face on the first feature.
@@ -154,7 +152,6 @@ fn ghost_preview_accept_is_atomic_single_undo_and_reject_has_zero_side_effects()
             json!({"name": "base_plate", "width": 30., "height": 20., "above": 5., "below": 2.}),
         )
         .unwrap();
-        a.click("workspace:focus");
 
         // Build a proposed patch on a separate shadow Workbench: keep base_plate + add boss_rib.
         let base_text = save(a.state.borrow().session()).to_text();
@@ -221,7 +218,6 @@ fn refused_patch_surfaces_typed_refusal_strip_without_mutating_live_document() {
     let mut a = Mounted::sized(Workbench::new(), 1440., 900.);
     a.call("doc.create_body", json!({"name": "intact"}))
         .unwrap();
-    a.click("workspace:focus");
 
     let base_text = save(a.state.borrow().session()).to_text();
     let rev_before = a.state.borrow().session().revision();

@@ -21,6 +21,72 @@ const MIN_LABEL_WIDTH_PX: f32 = 48.0;
 const DEFAULT_WINDOW_WIDTH_PX: f32 = 1440.0;
 const DEFAULT_WINDOW_HEIGHT_PX: f32 = 900.0;
 
+const UNTARGETED_BOTTOM_INSET_PX: f32 = 12.0;
+const UNTARGETED_STACKED_BOTTOM_INSET_PX: f32 = 50.0;
+const UNTARGETED_RIGHT_INSET_PX: f32 = 52.0;
+const UNTARGETED_MAX_WIDTH_PX: f32 = 280.0;
+const UNTARGETED_MIN_RAIL_WIDTH_PX: f32 = 120.0;
+const UNTARGETED_HEIGHT_PX: f32 = 28.0;
+/// Bottom offset of `agent_bar::overlay` above the viewport bottom plus clearance gap.
+const COMMAND_BAR_BOTTOM_PX: f32 = 14.0;
+const COMMAND_BAR_GAP_PX: f32 = 8.0;
+/// Fallback half-width of the centered bottom Command Bar + Pin cluster plus gap.
+const COMMAND_BAR_HALF_EXTENT_PX: f32 = 258.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct UntargetedPillPlacement {
+    pub right_offset: f32,
+    pub bottom_offset: f32,
+    pub max_width: f32,
+}
+
+pub(super) fn place_untargeted_pill(
+    viewport_width: f32,
+    drawer_width: f32,
+    command_bar_size: [f32; 2],
+) -> UntargetedPillPlacement {
+    let win_w = if viewport_width.is_finite() && viewport_width > 0.0 {
+        viewport_width
+    } else {
+        DEFAULT_WINDOW_WIDTH_PX
+    };
+    let drawer = if drawer_width.is_finite() && drawer_width > 0.0 {
+        drawer_width
+    } else {
+        0.0
+    };
+    let bar_half_extent = if command_bar_size[0].is_finite() && command_bar_size[0] > 0.0 {
+        (command_bar_size[0] * 0.5 + COMMAND_BAR_GAP_PX).max(COMMAND_BAR_HALF_EXTENT_PX)
+    } else {
+        COMMAND_BAR_HALF_EXTENT_PX
+    };
+    let stacked_bottom = if command_bar_size[1].is_finite() && command_bar_size[1] > 0.0 {
+        (COMMAND_BAR_BOTTOM_PX + command_bar_size[1] + COMMAND_BAR_GAP_PX)
+            .max(UNTARGETED_STACKED_BOTTOM_INSET_PX)
+    } else {
+        UNTARGETED_STACKED_BOTTOM_INSET_PX
+    };
+    let canvas_w = (win_w - drawer).max(0.0);
+    let right_offset = UNTARGETED_RIGHT_INSET_PX + drawer;
+    let available = (canvas_w - UNTARGETED_RIGHT_INSET_PX - EDGE_MARGIN_PX * 2.0).max(0.0);
+    let rail_space = (canvas_w - UNTARGETED_RIGHT_INSET_PX) - (canvas_w * 0.5 + bar_half_extent);
+    if rail_space >= UNTARGETED_MIN_RAIL_WIDTH_PX {
+        UntargetedPillPlacement {
+            right_offset,
+            bottom_offset: UNTARGETED_BOTTOM_INSET_PX,
+            max_width: rail_space.min(available).min(UNTARGETED_MAX_WIDTH_PX),
+        }
+    } else {
+        UntargetedPillPlacement {
+            right_offset,
+            bottom_offset: stacked_bottom,
+            max_width: available
+                .min(UNTARGETED_MAX_WIDTH_PX)
+                .max(UNTARGETED_MIN_RAIL_WIDTH_PX.min(available)),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum HorizontalAnchor {
     Left(f32),
@@ -161,6 +227,7 @@ fn render_cursor(
     cursor: &AgentCursorState,
     viewport: [f32; 2],
     fallback_right_inset: f32,
+    command_bar_size: [f32; 2],
     text_size: f32,
 ) -> View {
     let opacity = match cursor.phase {
@@ -243,13 +310,7 @@ fn render_cursor(
             .child(badge);
     }
 
-    let win_w = if viewport[0].is_finite() && viewport[0] > 0.0 {
-        viewport[0]
-    } else {
-        DEFAULT_WINDOW_WIDTH_PX
-    };
-    let right_offset = 12.0 + fallback_right_inset;
-    let max_pill_w = (win_w - right_offset - EDGE_MARGIN_PX * 2.0).max(120.0);
+    let placed = place_untargeted_pill(viewport[0], fallback_right_inset, command_bar_size);
     view()
         .absolute()
         .inset_0()
@@ -259,30 +320,30 @@ fn render_cursor(
             view()
                 .test_id("agent:presence_pill")
                 .absolute()
-                .right(px(right_offset))
-                .bottom(px(crate::theme::NATIVE_STATUS_BAR + 120.0))
-                .max_w(px(max_pill_w))
+                .right(px(placed.right_offset))
+                .bottom(px(crate::theme::NATIVE_STATUS_BAR + placed.bottom_offset))
+                .h(px(UNTARGETED_HEIGHT_PX))
+                .max_w(px(placed.max_width))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .bg(crate::theme::nsh::accent)
+                .bg(crate::theme::nsh::card)
                 .border(ely_nsh_base::tokens::stroke::HAIRLINE)
-                .border_color(crate::theme::nsh::accent)
+                .border_color(crate::theme::nsh::border)
                 .rounded(ely_nsh_base::tokens::radius::NONE)
                 .px(px(8.0))
-                .py(px(4.0))
                 .opacity(opacity)
                 .pointer_events(nsh_core::PointerEvents::None)
                 .focusable(false)
-                .child(reticle_marker(crate::theme::nsh::accent_foreground))
+                .child(reticle_marker(crate::theme::nsh::accent))
                 .child(
                     text(caption)
                         .truncate()
                         .min_w_0()
                         .text_size(px(text_size))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(crate::theme::nsh::accent_foreground)
+                        .text_color(crate::theme::nsh::foreground)
                         .pointer_events(nsh_core::PointerEvents::None),
                 ),
         )
@@ -290,17 +351,30 @@ fn render_cursor(
 
 /// Mount the full-window click-through Agent Presence overlay with viewport-clamped
 /// `Agent · ...` callout badges and uniform Cadio Signal Vermilion contrast.
-pub(super) fn overlay(state: Shared, changed: Signal<u64>, presence: AgentPresenceStore) -> View {
+pub(super) fn overlay(
+    state: Shared,
+    changed: Signal<u64>,
+    presence: AgentPresenceStore,
+    focus_dock_width: Signal<Option<f32>>,
+    command_bar_size: Signal<[f32; 2]>,
+) -> View {
     let overlay_size = signal([0.0_f32; 2]);
     let presence_right_state = state.clone();
     let presence_right = computed(move || {
         changed.get();
+        let custom_width = focus_dock_width.get();
         let wb = presence_right_state.borrow();
-        if wb.focus_parameters_open() || wb.focus_parts_open() || wb.focus_history_open() {
-            super::focus_panels::PANEL_WIDTH + 24.0
+        let Some(drawer) = wb.active_focus_drawer() else {
+            return 0.0;
+        };
+        let win_w = if wb.window_width.is_finite() && wb.window_width > 0.0 {
+            wb.window_width
         } else {
-            0.0
-        }
+            DEFAULT_WINDOW_WIDTH_PX
+        };
+        custom_width
+            .map(|w| super::focus_dock::clamp_width(w, win_w))
+            .unwrap_or_else(|| super::focus_dock::default_width(drawer, win_w))
     });
     let fallback_state = state;
     view()
@@ -329,7 +403,13 @@ pub(super) fn overlay(state: Shared, changed: Signal<u64>, presence: AgentPresen
                         };
                         (vp, crate::theme::tokens(wb.dark).text_caption)
                     };
-                    render_cursor(cursor, viewport, presence_right.get(), text_size)
+                    render_cursor(
+                        cursor,
+                        viewport,
+                        presence_right.get(),
+                        command_bar_size.get(),
+                        text_size,
+                    )
                 }),
         )
 }
@@ -468,5 +548,52 @@ mod tests {
             740.0 + crate::theme::APP_BAR_HEIGHT + crate::theme::NATIVE_STATUS_BAR
         );
         assert_eq!(fallback_viewport(0.0, 0.0, 0.0), [1440.0, 900.0]);
+    }
+
+    #[test]
+    fn untargeted_pill_grounds_beside_zoom_stack_and_dodges_command_bar_and_drawer() {
+        let resting = [420.0, 28.0];
+        let wide = place_untargeted_pill(1440.0, 0.0, resting);
+        assert_eq!(wide.right_offset, UNTARGETED_RIGHT_INSET_PX);
+        assert_eq!(wide.bottom_offset, UNTARGETED_BOTTOM_INSET_PX);
+        assert_eq!(wide.max_width, UNTARGETED_MAX_WIDTH_PX);
+
+        // With a 480px Code drawer open on 1440px, canvas is 960px:
+        // pill stays grounded on bottom rail and clamps width strictly right of the command bar.
+        let with_code = place_untargeted_pill(1440.0, 480.0, resting);
+        assert_eq!(with_code.right_offset, UNTARGETED_RIGHT_INSET_PX + 480.0);
+        assert_eq!(with_code.bottom_offset, UNTARGETED_BOTTOM_INSET_PX);
+        let pill_left = 1440.0 - with_code.right_offset - with_code.max_width;
+        assert!(
+            pill_left >= 960.0 * 0.5 + COMMAND_BAR_HALF_EXTENT_PX - 0.01,
+            "grounded pill must not overlap centered command bar: {with_code:?}"
+        );
+
+        // On an 800px window with an expanded composer (500x124px), the pill lifts cleanly
+        // above the actual expanded command bar height rather than assuming 50px.
+        let expanded = [500.0, 124.0];
+        let narrow = place_untargeted_pill(800.0, 0.0, expanded);
+        assert_eq!(narrow.right_offset, UNTARGETED_RIGHT_INSET_PX);
+        assert!(
+            narrow.bottom_offset >= COMMAND_BAR_BOTTOM_PX + expanded[1] + COMMAND_BAR_GAP_PX - 0.01,
+            "stacked pill must clear expanded command bar height: {narrow:?}"
+        );
+        assert!(
+            narrow.right_offset + narrow.max_width + EDGE_MARGIN_PX <= 800.0 + 0.01,
+            "stacked pill must stay inside left viewport margin: {narrow:?}"
+        );
+
+        // When a user widens the Code drawer to 640px on a 1440px window, canvas is 800px:
+        // pill clears the widened drawer (right_offset = 692) and lifts above the command bar.
+        let widened_code = place_untargeted_pill(1440.0, 640.0, resting);
+        assert_eq!(widened_code.right_offset, UNTARGETED_RIGHT_INSET_PX + 640.0);
+        assert_eq!(
+            widened_code.bottom_offset,
+            UNTARGETED_STACKED_BOTTOM_INSET_PX
+        );
+        assert!(
+            1440.0 - widened_code.right_offset <= 1440.0 - 640.0 - UNTARGETED_RIGHT_INSET_PX + 0.01,
+            "pill right edge must stay left of the widened drawer + zoom stack: {widened_code:?}"
+        );
     }
 }

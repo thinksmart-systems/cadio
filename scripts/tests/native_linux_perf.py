@@ -66,7 +66,7 @@ def timings(display, wid, pid, call, log, legacy, period_ms, software):
         at=lambda a,b: image.getpixel((round(a),round(b)))
         hole=at(x+w/2,y+h/2); outside=at(x+w*.05,y+h*.12)
         cap=at(x+w/2+8*px_per_mm,y+h/2+2*px_per_mm)
-        return plate_pixels(hole,cap,outside,shadow=not (software or legacy))
+        return plate_pixels(hole,cap,outside,shadow=False)
     colours=wait(plate)
     sample_cost=[serial(lambda:thumbnail(box)) for _ in range(6)]
     trace_at=len(log.read_text())

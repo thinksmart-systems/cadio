@@ -431,3 +431,32 @@ ENDSEC;";
         other => panic!("expected StepError::Unknown(HYPERBOLA), got {other:?}"),
     }
 }
+
+#[test]
+fn cylindrical_wall_spans_survive_step_across_the_periodic_seam() {
+    use cadio_kernel::facts::compile_body_facts;
+    use cadio_kernel::revolve::revolve_angle;
+
+    for degrees in [360.0_f64, 315., -270., 90., -30.] {
+        let radians = degrees.to_radians();
+        let stock = revolve_angle(
+            &ring_profile(2., 5., 5., 6.),
+            plane_for(Axis::Z),
+            Axis::Z,
+            radians,
+            Tolerance::default(),
+        )
+        .expect("a cylindrical sector");
+        let (back, _) = round_trip(&stock, Unit::Millimetre, &format!("sector-{degrees}.step"));
+        for body in [&stock, &back] {
+            let facts = compile_body_facts(body, Tolerance::default());
+            assert_eq!(facts.cylinders.len(), 2);
+            for side in facts.cylinders {
+                assert!(
+                    (side.angular_span - radians.abs()).abs() < 1e-9,
+                    "{degrees} degrees: {side:?}"
+                );
+            }
+        }
+    }
+}

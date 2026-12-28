@@ -1,5 +1,5 @@
 //! The orientation cube uses the viewport camera basis and the same named-view commands as the ribbon.
-use super::controls::{Window, button, context as actions, metrics, named, pane, sketch};
+use super::controls::{Window, context as actions, named, pane};
 use cadio_viewer::{NamedView, Vec3};
 use nsh_core::prelude::*;
 use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
@@ -20,13 +20,9 @@ pub(super) fn compass(w: Window) -> View {
         w.changed.get();
         w.read(|s| s.session().view().camera().z_up())
     });
-    let focus_mode = computed(move || {
-        w.changed.get();
-        w.read(super::state::Workbench::focus_mode)
-    });
     let hide_compass = computed(move || {
         w.changed.get();
-        w.read(|s| s.focus_mode() && s.sketch_open())
+        w.read(super::state::Workbench::sketch_open)
     });
     let display_open = signal(false);
     let display_popover = super::hud_display::use_display_popover(w, display_open);
@@ -41,40 +37,13 @@ pub(super) fn compass(w: Window) -> View {
         .child(dynamic(move || {
             dark.get();
             z_up.get();
-            compass_body(
-                w,
-                focus_mode.get(),
-                hide_compass.get(),
-                display_open,
-                body_popover.clone(),
-            )
+            compass_body(w, hide_compass.get(), display_open, body_popover.clone())
         }))
-        .child(dynamic(move || {
-            if focus_mode.get() {
-                super::focus::sketch_toolbar(w)
-            } else {
-                view().pointer_events(nsh_core::PointerEvents::None)
-            }
-        }))
-}
-
-const HUD_RADIUS: f32 = 6.;
-const HUD_ITEM_RADIUS: f32 = 4.;
-
-fn hud_surface(t: crate::theme::Tokens) -> crate::theme::Rgba {
-    crate::theme::Rgba { a: 0.90, ..t.card }
-}
-
-fn hud_border(t: crate::theme::Tokens) -> crate::theme::Rgba {
-    crate::theme::Rgba {
-        a: 0.45,
-        ..t.card_border
-    }
+        .child(super::focus::sketch_toolbar(w))
 }
 
 fn compass_body(
     w: Window,
-    focus_mode: bool,
     hide_compass: bool,
     display_open: Signal<bool>,
     display_popover: nsh_ui_sdk::PopoverParts,
@@ -341,29 +310,17 @@ fn compass_body(
                 parts.bind_trigger(pill),
             ));
         }
-        if focus_mode {
-            view()
-                .absolute()
-                .left(px(12.))
-                .top(px(12.))
-                .w(px(88.))
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(cube)
-        } else {
-            view()
-                .absolute()
-                .right(px(12.))
-                .top(px(t.gap))
-                .w(px(88.))
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(cube)
-        }
+        view()
+            .absolute()
+            .left(px(12.))
+            .top(px(12.))
+            .w(px(88.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(cube)
     });
-    let strip = if focus_mode {
+    let strip = {
         let mut bar = view()
             .flex()
             .flex_row()
@@ -469,7 +426,7 @@ fn compass_body(
             );
             bar = bar.child(btn);
         }
-        // Compact 4-icon Viewport Inspection Micro-Bar separated by a 1px hairline.
+        // Compact 5-icon Viewport Inspection & Display Micro-Bar separated by a 1px hairline.
         let inspect = computed(move || {
             w.changed.get();
             w.read(|s| {
@@ -586,60 +543,12 @@ fn compass_body(
                 display_popover.clone(),
             ));
         bar
-    } else {
-        let mut bar = view()
-            .flex()
-            .flex_row()
-            .w(px(204.))
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(px(HUD_RADIUS))
-            .border(px(1.))
-            .border_color(hud_border(t))
-            .bg(hud_surface(t));
-        for (label, name, v) in [
-            ("Iso", "iso", NamedView::Iso),
-            ("Top", "top", NamedView::Top),
-            ("Front", "front", NamedView::Front),
-            ("Right", "right", NamedView::Right),
-        ] {
-            bar = bar.child(
-                button(
-                    w,
-                    format!("compass:{name}"),
-                    label,
-                    "view.named",
-                    json!({"name":name}),
-                )
-                .flex_1()
-                .px(px(0.))
-                .h(px(25.))
-                .rounded(px(HUD_ITEM_RADIUS))
-                .justify_center()
-                .bg(move || {
-                    let c = camera.get();
-                    let mut target = c;
-                    target.set_named_view(v);
-                    if (target.yaw() - c.yaw()).cos() > 0.9999
-                        && (target.pitch() - c.pitch()).abs() < 0.01
-                    {
-                        crate::theme::nsh::accent_soft()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                }),
-            );
-        }
-        bar
     };
     let compact = computed(move || {
         w.changed.get();
-        w.read(|s| {
-            let threshold = if s.focus_mode() { 640. } else { 430. };
-            (1.0..threshold).contains(&s.session().view().viewport().width)
-        })
+        w.read(|s| (1.0..580.).contains(&s.session().view().viewport().width))
     });
-    let zoom = if focus_mode {
+    let zoom = {
         let mut stack = view()
             .absolute()
             .right(px(12.))
@@ -704,35 +613,6 @@ fn compass_body(
             stack = stack.child(btn);
         }
         stack
-    } else {
-        let mut stack = view()
-            .absolute()
-            .right(px(10.))
-            .bottom(px(14.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .p(px(3.))
-            .rounded(px(HUD_RADIUS))
-            .bg(hud_surface(t))
-            .border(px(1.))
-            .border_color(hud_border(t));
-        for (name, label, id, params) in [
-            ("nav:zoom_in", "+", "view.zoom", json!({"factor":0.8})),
-            ("nav:zoom_out", "−", "view.zoom", json!({"factor":1.25})),
-            ("nav:fit", "Fit", "view.fit", json!({})),
-        ] {
-            stack = stack.child(
-                button(w, name, label, id, params)
-                    .w(px(29.))
-                    .h(px(25.))
-                    .px(px(0.))
-                    .rounded(px(HUD_ITEM_RADIUS))
-                    .justify_center()
-                    .bg(AdaptiveColor::TRANSPARENT),
-            );
-        }
-        stack
     };
     let mut overlay = view()
         .absolute()
@@ -750,17 +630,18 @@ fn compass_body(
         .flex_col()
         .pointer_events(nsh_core::PointerEvents::BoxNone)
         .child(pane(w, "viewport:views", strip))
-        .child(if focus_mode {
-            super::hud_display::popover_card(w, display_open, display_popover.clone(), compact)
-        } else {
-            view().pointer_events(nsh_core::PointerEvents::None)
-        });
+        .child(super::hud_display::popover_card(
+            w,
+            display_open,
+            display_popover.clone(),
+            compact,
+        ));
     overlay
-        .child(if focus_mode {
-            super::hud_display::backdrop_overlay(w, display_open, display_popover)
-        } else {
-            view().pointer_events(nsh_core::PointerEvents::None)
-        })
+        .child(super::hud_display::backdrop_overlay(
+            w,
+            display_open,
+            display_popover,
+        ))
         .child(
             view()
                 .absolute()
@@ -779,75 +660,12 @@ fn compass_body(
         .child(nav(w))
 }
 
-fn view_number(
-    w: Window,
-    name: &'static str,
-    command: &'static str,
-    key: &'static str,
-    value: f64,
-) -> impl IntoElement {
-    nsh_core::element::input()
-        .test_id(name)
-        .w(px(56.))
-        .h(px(23.))
-        .bg(crate::theme::nsh::secondary)
-        .text_color(crate::theme::nsh::foreground)
-        .value(move || format!("{value:.2}"))
-        .on_submit(move |v: &str| {
-            if let Ok(n) = v.parse::<f64>()
-                && n.is_finite()
-            {
-                let _ = w.run(command, json!({(key):n}));
-            }
-        })
-}
-
-/// The original navigation strip stays centered under the model. The wrapper is transparent to
-/// hit testing except at its controls, so it leaves the viewport available for CAD input.
+/// Rollback preview return banner. The wrapper is transparent to hit testing except at its
+/// controls, so it leaves the viewport available for CAD input.
 fn nav(w: Window) -> View {
-    let more = computed(move || {
+    let preview = computed(move || {
         w.changed.get();
-        w.read(|s| s.panels().navigation)
-    });
-    let suggestions = computed(move || {
-        w.changed.get();
-        w.read(actions::suggestions)
-    });
-    let context = computed(move || {
-        w.changed.get();
-        w.read(|s| {
-            let centres = if s.panels().measure && s.imported_workspace() {
-                metrics::centroid_distance(s)
-                    .map(|d| format!("Centre distance · {d:.2} {}", s.session().unit().as_str()))
-            } else {
-                None
-            };
-            (centres, s.session().view().viewport().width)
-        })
-    });
-    let states = computed(move || {
-        w.changed.get();
-        w.read(|s| {
-            let v = s.session().view();
-            (
-                v.camera().projection(),
-                v.render_mode(),
-                (v.section(), s.print_preview().enabled()),
-                s.panels().measure,
-                v.grid(),
-                s.panels().marquee,
-                s.gizmo().mode,
-                s.panels().explode,
-                v.explode(),
-                s.previewed_task(),
-                s.focus_mode(),
-                s.mode() == crate::workspace::Mode::Model
-                    && s.task.is_none()
-                    && s.typed.active().is_none()
-                    && s.bore_selected()
-                    && s.projected_gizmos().iter().any(|g| g.handle.is_bore()),
-            )
-        })
+        w.read(|s| s.previewed_task())
     });
     let t = w.colors();
     let wrapper = view()
@@ -860,361 +678,44 @@ fn nav(w: Window) -> View {
         .items_center()
         .pointer_events(nsh_core::PointerEvents::BoxNone);
     wrapper.child(dynamic(move || {
-        let (
-            projection,
-            render_mode,
-            (section, print_preview_enabled),
-            measure,
-            grid,
-            marquee,
-            gizmo,
-            explode,
-            factor,
-            preview,
-            focus_mode,
-            bore,
-        ) = states.get();
-        if preview.is_some() {
-            let back = actions::command(w, "context:return_current", "Current model")
-                .w_full()
-                .h(px(25.))
-                .items_center()
-                .bg(crate::theme::nsh::card)
-                .hover(move |v| v.bg(crate::theme::nsh::secondary));
-            return view()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(35.))
-                .pointer_events(nsh_core::PointerEvents::BoxNone)
-                .child(
-                    view()
-                        .h(px(29.))
-                        .px(px(11.))
-                        .justify_center()
-                        .bg(crate::theme::nsh::foreground)
-                        .child(
-                            text("Before · Read only")
-                                .text_size(px(t.text_caption))
-                                .text_color(crate::theme::nsh::card),
-                        ),
-                )
-                .child(pane(
-                    w,
-                    "viewport:nav",
-                    view()
-                        .w(px(118.))
-                        .h(px(31.))
-                        .p(px(2.))
-                        .border(px(1.))
-                        .border_color(crate::theme::nsh::border)
-                        .bg(crate::theme::nsh::card)
-                        .child(back),
-                ));
-        }
-        if focus_mode {
+        if preview.get().is_none() {
             return view().pointer_events(nsh_core::PointerEvents::None);
         }
-        let ortho = projection == cadio_viewer::Projection::Orthographic;
-        let rt_on = render_mode == cadio_viewer::RenderMode::StudioRt;
-        let active = |control: View, on| {
-            control.rounded(px(HUD_ITEM_RADIUS)).bg(move || {
-                if on {
-                    crate::theme::nsh::accent_soft()
-                } else {
-                    AdaptiveColor::TRANSPARENT
-                }
-            })
-        };
-        let mut column = view()
+        let back = actions::command(w, "context:return_current", "Current model")
+            .w_full()
+            .h(px(25.))
+            .items_center()
+            .bg(crate::theme::nsh::card)
+            .hover(move |v| v.bg(crate::theme::nsh::secondary));
+        view()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(4.))
-            .pointer_events(nsh_core::PointerEvents::BoxNone);
-        if section.enabled && !print_preview_enabled {
-            let mut tools = view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.))
-                .p(px(4.))
-                .rounded(px(HUD_RADIUS))
-                .border(px(1.))
-                .border_color(hud_border(t))
-                .bg(hud_surface(t));
-            for axis in ["x", "y", "z"] {
-                tools = tools.child(active(
-                    button(
-                        w,
-                        format!("section:axis:{axis}"),
-                        axis.to_uppercase(),
-                        "view.section",
-                        json!({"axis":axis}),
+            .gap(px(35.))
+            .pointer_events(nsh_core::PointerEvents::BoxNone)
+            .child(
+                view()
+                    .h(px(29.))
+                    .px(px(11.))
+                    .justify_center()
+                    .bg(crate::theme::nsh::foreground)
+                    .child(
+                        text("Before · Read only")
+                            .text_size(px(t.text_caption))
+                            .text_color(crate::theme::nsh::card),
                     ),
-                    section.axis.as_str() == axis,
-                ));
-            }
-            tools = tools
-                .child(button(
-                    w,
-                    "section:minus",
-                    "−",
-                    "view.section",
-                    json!({"offset":section.offset-1.}),
-                ))
-                .child(view_number(
-                    w,
-                    "section:offset",
-                    "view.section",
-                    "offset",
-                    f64::from(section.offset),
-                ))
-                .child(button(
-                    w,
-                    "section:plus",
-                    "+",
-                    "view.section",
-                    json!({"offset":section.offset+1.}),
-                ))
-                .child(button(
-                    w,
-                    "section:flip",
-                    "Flip",
-                    "view.section",
-                    json!({"flip":!section.flip}),
-                ))
-                .child(button(
-                    w,
-                    "section:close",
-                    "Done",
-                    "view.section",
-                    json!({"enabled":false}),
-                ));
-            column = column.child(pane(w, "viewport:section", tools));
-        }
-        if explode {
-            let steps = view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.))
-                .p(px(4.))
-                .rounded(px(HUD_RADIUS))
-                .border(px(1.))
-                .border_color(hud_border(t))
-                .bg(hud_surface(t))
-                .child(view_number(
-                    w,
-                    "explode:factor",
-                    "view.explode",
-                    "factor",
-                    f64::from(factor),
-                ))
-                .child(
-                    text("%")
-                        .text_size(px(t.text_caption))
-                        .text_color(crate::theme::nsh::foreground)
-                        .px(px(4.)),
-                )
-                .child(button(
-                    w,
-                    "explode:minus",
-                    "−",
-                    "view.explode",
-                    json!({"factor":(factor-5.).max(0.)}),
-                ))
-                .child(button(
-                    w,
-                    "explode:plus",
-                    "+",
-                    "view.explode",
-                    json!({"factor":(factor+5.).min(100.)}),
-                ))
-                .child(button(
-                    w,
-                    "explode:reset",
-                    "Reset",
-                    "view.explode",
-                    json!({"factor":0.}),
-                ))
-                .child(button(
-                    w,
-                    "explode:close",
-                    "Done",
-                    "view.explode",
-                    json!({"open":false}),
-                ));
-            column = column.child(pane(w, "viewport:explode", steps));
-        }
-        let mut strip = view()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.))
-            .p(px(4.))
-            .rounded(px(HUD_RADIUS))
-            .border(px(1.))
-            .border_color(hud_border(t))
-            .bg(hud_surface(t))
-            .child(active(
-                button(
-                    w,
-                    "nav:projection",
-                    if ortho { "Ortho" } else { "Persp" },
-                    "view.projection",
-                    json!({}),
-                )
-                .w(px(40.))
-                .px(px(6.))
-                .justify_center(),
-                ortho,
-            ))
-            .child(active(
-                button(
-                    w,
-                    "nav:render_mode",
-                    if rt_on { "Studio RT" } else { "RT" },
-                    "view.render_mode",
-                    json!({}),
-                )
-                .px(px(6.))
-                .justify_center()
-                .tooltip(super::controls::tooltip_text(
-                    t,
-                    if rt_on {
-                        "Studio RT progressive path tracer (click for 120fps Interactive)".into()
-                    } else {
-                        "Switch to Studio RT progressive path tracer".into()
-                    },
-                )),
-                rt_on,
-            ));
-        for (name, label, id, on) in [
-            ("normal_to", "Normal to", "view.normal_to", false),
-            ("section", "Section", "view.section", section.enabled),
-            ("measure", "Measure", "ui.toggle_measure", measure),
-            ("grid", "Grid", "view.toggle_grid", grid),
-            ("box_select", "Box select", "select.box_mode", marquee),
-            (
-                "gizmo",
-                "Gizmo",
-                "ui.gizmo_mode",
-                matches!(
-                    gizmo,
-                    crate::manipulator::GizmoMode::Move | crate::manipulator::GizmoMode::Rotate
-                ),
-            ),
-            ("explode", "Explode", "view.explode", explode || factor > 0.),
-        ] {
-            strip = strip.child(active(
-                button(w, format!("nav:{name}"), label, id, json!({})),
-                on,
-            ));
-        }
-        let (centres, width) = context.get();
-        if let Some(c) = w.sketch_context.get() {
-            if more.get() {
-                column = column.child(pane(w, "viewport:navigation", strip));
-            }
-            strip = sketch::context_bar(w, c, width);
-        } else if bore && !measure && !marquee && !section.enabled && !explode {
-            if more.get() {
-                column = column.child(pane(w, "viewport:navigation", strip));
-            }
-            strip = view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.))
-                .p(px(2.))
-                .w(px(if more.get() { 196. } else { 224. }))
-                .h(px(31.))
-                .justify_center()
-                .border(px(1.))
-                .border_color(crate::theme::nsh::border)
-                .bg(crate::theme::nsh::card)
-                .child(
-                    actions::command(w, "context:edit_bore", "Edit bore")
-                        .bg(crate::theme::nsh::card)
-                        .h(px(25.))
-                        .w(px(80.))
-                        .justify_center(),
-                )
-                .child(
-                    button(
-                        w,
-                        "context:source",
-                        "Source",
-                        "ui.source_mode",
-                        json!({"mode":"rust"}),
-                    )
-                    .w(px(72.))
-                    .h(px(25.))
+            )
+            .child(pane(
+                w,
+                "viewport:nav",
+                view()
+                    .w(px(118.))
+                    .h(px(31.))
+                    .p(px(2.))
+                    .border(px(1.))
+                    .border_color(crate::theme::nsh::border)
                     .bg(crate::theme::nsh::card)
-                    .justify_center(),
-                );
-            if !more.get() {
-                strip = strip.child(
-                    button(w, "nav:measure", "Measure", "ui.toggle_measure", json!({}))
-                        .h(px(25.))
-                        .w(px(26.))
-                        .bg(crate::theme::nsh::card),
-                );
-            }
-            strip = strip.child(actions::navigation(w));
-        } else if !bore
-            && !measure
-            && !marquee
-            && !section.enabled
-            && !explode
-            && let Some(model) = suggestions.get()
-        {
-            if more.get() {
-                column = column.child(pane(w, "viewport:navigation", strip));
-            }
-            strip = actions::bar(w, model, width);
-        } else if width >= 260.
-            && !marquee
-            && !section.enabled
-            && !explode
-            && let Some(label) = centres
-        {
-            if more.get() {
-                column = column.child(pane(w, "viewport:navigation", strip));
-            }
-            strip = view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .p(px(2.))
-                .h(px(31.))
-                .w(px(242.))
-                .border(px(1.))
-                .border_color(crate::theme::nsh::border)
-                .bg(crate::theme::nsh::card)
-                .child(
-                    text(label)
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .px(px(4.))
-                        .text_size(px(t.text_caption))
-                        .text_color(crate::theme::nsh::foreground),
-                )
-                .child(actions::navigation(w));
-            strip = strip.child(
-                button(
-                    w,
-                    "context:close_measure",
-                    "×",
-                    "ui.toggle_measure",
-                    json!({}),
-                )
-                .tooltip(super::controls::tooltip_text(t, "Close measurement".into()))
-                .bg(crate::theme::nsh::card),
-            );
-        }
-        column.child(pane(w, "viewport:nav", strip))
+                    .child(back),
+            ))
     }))
 }

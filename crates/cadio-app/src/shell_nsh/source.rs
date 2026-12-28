@@ -1,6 +1,6 @@
 //! Native text inputs own editing, including IME, selection and the clipboard.
 use super::{
-    controls::{Window, button, local_button, pane, ui},
+    controls::{Window, button, local_button, named, pane},
     state::Workbench,
 };
 use crate::{
@@ -8,6 +8,7 @@ use crate::{
     source::{authored_rust_line_items, parse_source_lines, rust_source_snapshot},
 };
 use nsh_core::{element::input, prelude::*};
+use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
 use serde_json::json;
 
 /// Maximum number of source lines rendered in a single window so large `.cadio`
@@ -288,6 +289,7 @@ fn literal(w: Window, id: String, tok: Literal) -> View {
             .flex_shrink_0()
             .px(px(4.))
             .rounded(px(t.radius_chip))
+            .cursor(Cursor::ColResize)
             .bg(crate::theme::nsh::secondary)
             .claim_touches(TouchClaim::on_start())
             .on_responder_grant(move |e: &ResponderEvent| {
@@ -340,7 +342,7 @@ fn literal(w: Window, id: String, tok: Literal) -> View {
     )
 }
 
-fn lines(w: Window, page_start: Signal<usize>) -> View {
+fn lines(w: Window, page_start: Signal<usize>, focus_compact: bool) -> View {
     let t = w.colors();
     let rust = w.read(|s| s.source().mode == SourceMode::Rust);
     let editor = element_ref();
@@ -356,18 +358,24 @@ fn lines(w: Window, page_start: Signal<usize>) -> View {
     for r in windowed.rows {
         let line = r.line;
         let prefix = if rust { "source:rust:" } else { "source:" };
+        let row_hovered = signal(false);
         let mut v = view()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(11.))
             .pl(px(4.))
+            .pr(px(8.))
             .border_l(px(3.))
             .border_color(crate::theme::nsh::card)
             .h(px(21.))
             .flex_shrink_0()
             .on_mouse_enter(move |_: &MouseEvent| {
+                row_hovered.set(true);
                 let _ = w.run("ui.source_hover", json!({"line":line}));
+            })
+            .on_mouse_leave(move |_: &MouseEvent| {
+                row_hovered.set(false);
             })
             .child(
                 text(format!("{line:>3}"))
@@ -381,8 +389,10 @@ fn lines(w: Window, page_start: Signal<usize>) -> View {
                 .border_color(crate::theme::nsh::accent);
         }
         // Keep number scrubbing reachable even for long statements and narrow docks.
-        // Program records lead with controls. Rust keeps its natural indentation.
+        // In Focus compact mode, never break Rust lines onto extra rows beneath the code;
+        // tuck scrubbers quietly at end-of-line and reveal them cleanly on row hover or active scrub.
         let has_tools = !r.literals.is_empty() || !r.locks.is_empty();
+        let scrub_lines: Vec<usize> = r.literals.iter().map(|tok| tok.line).collect();
         let mut tools = view()
             .flex()
             .flex_row()
@@ -424,6 +434,21 @@ fn lines(w: Window, page_start: Signal<usize>) -> View {
             .text_color(crate::theme::nsh::foreground);
         v = if !has_tools {
             v.child(label)
+        } else if rust && focus_compact {
+            let active_scrub = computed(move || {
+                w.changed.get();
+                w.read(|s| {
+                    s.scrub_target()
+                        .is_some_and(|(sl, _, _)| sl == line || scrub_lines.contains(&sl))
+                })
+            });
+            v.child(label).child(tools.ml(px(8.)).opacity(move || {
+                if row_hovered.get() || active_scrub.get() {
+                    1.0_f32
+                } else {
+                    0.0_f32
+                }
+            }))
         } else if rust {
             if jump.is_some_and(|n| n > line) {
                 preceding_tools += 1;
@@ -580,53 +605,307 @@ fn lines(w: Window, page_start: Signal<usize>) -> View {
     )
 }
 
-pub(super) fn modes(w: Window) -> View {
-    let mode = computed(move || {
-        w.changed.get();
-        w.read(|s| s.source().mode)
-    });
-    view().child(dynamic(move || {
-        let mode = mode.get();
-        let mut tabs = view()
-            .flex()
-            .flex_row()
-            .border(px(1.))
-            .border_color(crate::theme::nsh::border);
-        for (key, label, active) in [
-            ("rust", "Rust DSL", mode == SourceMode::Rust),
-            ("program", "Program", mode == SourceMode::Program),
-        ] {
-            tabs = tabs.child(
-                button(
-                    w,
-                    format!("source:mode:{key}"),
-                    label,
-                    "ui.source_mode",
-                    json!({"mode":key}),
-                )
-                .justify_center()
-                .h(px(25.))
-                .bg(move || {
-                    if active {
-                        crate::theme::nsh::foreground()
-                    } else {
-                        crate::theme::nsh::card()
-                    }
+fn focus_mode_tab(w: Window, key: &'static str, label: &'static str, active: bool) -> View {
+    let t = w.colors();
+    let name = format!("source:mode:{key}");
+    let params = json!({"mode": key});
+    let run_params = params.clone();
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        format!("cadio.{name}"),
+        label,
+        move || w.run("ui.source_mode", run_params.clone()),
+    ));
+    let tab = view()
+        .flex()
+        .flex_col()
+        .justify_between()
+        .h(px(34.))
+        .px(px(6.))
+        .flex_shrink_0()
+        .cursor(Cursor::Pointer)
+        .bg(AdaptiveColor::TRANSPARENT)
+        .hover(|v| v.bg(crate::theme::nsh::secondary))
+        .child(view().h(px(2.)))
+        .child(
+            text(label)
+                .text_size(px(t.text_caption))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
                 })
-                .hover(move |v| {
-                    v.bg(move || {
-                        if active {
-                            crate::theme::nsh::foreground()
-                        } else {
-                            crate::theme::nsh::secondary()
-                        }
-                    })
+                .text_color(move || {
+                    if active {
+                        crate::theme::nsh::accent_ink()
+                    } else {
+                        crate::theme::nsh::muted_foreground()
+                    }
                 }),
-            );
-        }
-        tabs
-    }))
+        )
+        .child(view().w_full().h(px(2.)).bg(move || {
+            if active {
+                crate::theme::nsh::accent()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        }));
+    named(
+        w,
+        name,
+        Some("ui.source_mode".into()),
+        Some(params),
+        parts.bind_trigger(tab),
+    )
 }
+
+fn focus_header_action(
+    w: Window,
+    name: &'static str,
+    label: &'static str,
+    command: Option<(&'static str, serde_json::Value)>,
+    accent: bool,
+    on_press: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+) -> View {
+    let t = w.colors();
+    let parts = use_button_parts(ButtonPartsConfig::new(
+        format!("cadio.{name}"),
+        label,
+        on_press,
+    ));
+    let body = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(22.))
+        .px(px(7.))
+        .flex_shrink_0()
+        .cursor(Cursor::Pointer)
+        .bg(move || {
+            if accent {
+                crate::theme::nsh::accent_soft()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(move |v| {
+            v.bg(move || {
+                if accent {
+                    crate::theme::nsh::accent_soft()
+                } else {
+                    crate::theme::nsh::secondary()
+                }
+            })
+        })
+        .child(
+            text(label)
+                .text_size(px(t.text_caption))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if accent {
+                        crate::theme::nsh::accent_ink()
+                    } else {
+                        crate::theme::nsh::dim()
+                    }
+                }),
+        );
+    let (cmd, params) = match command {
+        Some((c, p)) => (Some(c.to_owned()), Some(p)),
+        None => (None, None),
+    };
+    named(w, name.to_owned(), cmd, params, parts.bind_trigger(body))
+}
+
+fn focus_header(
+    w: Window,
+    layout: Memo<(SourceMode, bool, u64, bool)>,
+    content: Memo<String>,
+    scrub: Memo<bool>,
+) -> View {
+    let t = w.colors();
+    let vdiv = || view().w(px(1.)).h(px(14.)).bg(crate::theme::nsh::border);
+    let top_row = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .h(px(34.))
+        .px(px(12.))
+        .gap(px(8.))
+        .flex_shrink_0()
+        .bg(crate::theme::nsh::card)
+        .border_b(px(1.))
+        .border_color(crate::theme::nsh::border)
+        .child(
+            text(move || {
+                if layout.get().0 == SourceMode::Rust {
+                    "document.rs"
+                } else {
+                    "program.cadio"
+                }
+            })
+            .truncate()
+            .min_w_0()
+            .font_family("monospace")
+            .text_size(px(t.text_caption))
+            .text_color(crate::theme::nsh::muted_foreground),
+        )
+        .child(vdiv())
+        .child(dynamic(move || {
+            let mode = layout.get().0;
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .flex_shrink_0()
+                .child(focus_mode_tab(w, "rust", "Rust", mode == SourceMode::Rust))
+                .child(
+                    text("·")
+                        .text_size(px(t.text_micro))
+                        .text_color(crate::theme::nsh::muted_foreground),
+                )
+                .child(focus_mode_tab(
+                    w,
+                    "program",
+                    "Program",
+                    mode == SourceMode::Program,
+                ))
+        }))
+        .child(view().flex_1().min_w_0())
+        .child(dynamic(move || {
+            let (mode, edit, _, _) = layout.get();
+            let mut actions = view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .flex_shrink_0();
+            if mode == SourceMode::Program {
+                actions = actions.child(focus_header_action(
+                    w,
+                    "source:apply",
+                    "Apply",
+                    Some(("doc.load_text", json!({}))),
+                    true,
+                    move || w.run("doc.load_text", json!({})),
+                ));
+            } else if edit {
+                actions = actions
+                    .child(focus_header_action(
+                        w,
+                        "source:copy_rust",
+                        "Copy",
+                        None,
+                        false,
+                        move || {
+                            drop(nsh_core::element::set_clipboard_text(
+                                w.read(Workbench::source_display),
+                            ));
+                            Ok(())
+                        },
+                    ))
+                    .child(focus_header_action(
+                        w,
+                        "source:rust:cancel",
+                        "Done",
+                        Some(("ui.rust_edit", json!({"active": false}))),
+                        false,
+                        move || w.run("ui.rust_edit", json!({"active": false})),
+                    ))
+                    .child(focus_header_action(
+                        w,
+                        "source:rust:apply",
+                        "Apply",
+                        Some(("doc.apply_rust_dsl", json!({"source": content.get()}))),
+                        true,
+                        move || w.run("doc.apply_rust_dsl", json!({"source": content.get()})),
+                    ));
+            } else {
+                actions = actions
+                    .child(focus_header_action(
+                        w,
+                        "source:rust:edit",
+                        "Edit",
+                        Some(("ui.rust_edit", json!({"active": true}))),
+                        false,
+                        move || w.run("ui.rust_edit", json!({"active": true})),
+                    ))
+                    .child(focus_header_action(
+                        w,
+                        "source:copy_rust",
+                        "Copy",
+                        None,
+                        false,
+                        move || {
+                            drop(nsh_core::element::set_clipboard_text(
+                                w.read(Workbench::source_display),
+                            ));
+                            Ok(())
+                        },
+                    ));
+            }
+            actions
+        }))
+        .child(vdiv())
+        .child(super::focus_dock::close_button(w));
+
+    view()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .w_full()
+        .child(top_row)
+        .child(dynamic(move || {
+            if scrub.get() {
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(12.))
+                    .py(px(4.))
+                    .border_b(px(1.))
+                    .border_color(crate::theme::nsh::border)
+                    .bg(crate::theme::nsh::muted)
+                    .child(
+                        input()
+                            .w(px(76.))
+                            .text_color(crate::theme::nsh::foreground)
+                            .bg(crate::theme::nsh::card)
+                            .default_value(w.read(|s| {
+                                s.scrub_target()
+                                    .map(|(_, _, v)| v.to_string())
+                                    .unwrap_or_default()
+                            }))
+                            .on_change(move |s: &str| {
+                                if let Ok(v) = s.parse::<f64>()
+                                    && v.is_finite()
+                                {
+                                    let _ = w.run("ui.source_scrub", json!({"value":v}));
+                                }
+                            }),
+                    )
+                    .child(button(
+                        w,
+                        "source:scrub_apply",
+                        "Commit",
+                        "ui.source_scrub",
+                        json!({"commit":true}),
+                    ))
+                    .child(button(
+                        w,
+                        "source:scrub_cancel",
+                        "Cancel",
+                        "ui.source_scrub_cancel",
+                        json!({}),
+                    ))
+            } else {
+                view()
+            }
+        }))
+}
+
 pub(super) fn panel(w: Window) -> View {
     nsh_ui_sdk::provide_agent_scope(nsh_ui_sdk::AgentScope::section("source"));
     let t = w.colors();
@@ -677,179 +956,7 @@ pub(super) fn panel(w: Window) -> View {
         w.changed.get();
         w.read(Workbench::source_scrubbing)
     });
-    let header = view()
-        .flex()
-        .flex_col()
-        .flex_shrink_0()
-        .w_full()
-        .child(ui::panel_header(
-            w,
-            "Source",
-            None,
-            Some(
-                view()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        button(
-                            w,
-                            "dock:split",
-                            if w.read(|s| s.dock_split) {
-                                "Unsplit"
-                            } else {
-                                "Split"
-                            },
-                            "ui.right_dock_split",
-                            json!({}),
-                        )
-                        .tooltip(super::controls::tooltip_text(
-                            t,
-                            "Toggle split with Inspector".into(),
-                        )),
-                    )
-                    .child(button(
-                        w,
-                        "source:inspector",
-                        "Inspector",
-                        "ui.source_mode",
-                        json!({"mode":"inspector"}),
-                    )),
-            ),
-        ))
-        .child({
-            let in_bar = computed(move || {
-                w.changed.get();
-                w.read(|s| s.mode_tools(crate::workspace::Mode::Code))
-            });
-            dynamic(move || {
-                if in_bar.get() {
-                    view()
-                } else {
-                    modes(w).mx(px(8.)).my(px(5.))
-                }
-            })
-        })
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .flex_wrap()
-                .px(px(9.))
-                .py(px(4.))
-                .border_t(px(1.))
-                .border_color(crate::theme::nsh::border)
-                .child(
-                    text(move || {
-                        if layout.get().0 == SourceMode::Rust {
-                            "document.rs"
-                        } else {
-                            "Program"
-                        }
-                    })
-                    .font_family("monospace")
-                    .text_size(px(t.text_caption))
-                    .text_color(crate::theme::nsh::foreground),
-                )
-                .child(view().flex_1())
-                .child(dynamic(move || {
-                    let (mode, edit, _, _) = layout.get();
-                    if mode == SourceMode::Program {
-                        button(
-                            w,
-                            "source:apply",
-                            "Apply source",
-                            "doc.load_text",
-                            json!({}),
-                        )
-                    } else {
-                        let switch = if edit {
-                            button(
-                                w,
-                                "source:rust:cancel",
-                                "Exit editor",
-                                "ui.rust_edit",
-                                json!({"active":false}),
-                            )
-                        } else {
-                            button(
-                                w,
-                                "source:rust:edit",
-                                "Edit",
-                                "ui.rust_edit",
-                                json!({"active":true}),
-                            )
-                        };
-                        view()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .min_w(px(0.))
-                            .child(switch)
-                            .child(local_button(w, "source:copy_rust", "Copy", move || {
-                                drop(nsh_core::element::set_clipboard_text(
-                                    w.read(Workbench::source_display),
-                                ));
-                            }))
-                            .child(dynamic(move || {
-                                if !edit {
-                                    return view();
-                                }
-                                button(
-                                    w,
-                                    "source:rust:apply",
-                                    "Apply",
-                                    "doc.apply_rust_dsl",
-                                    json!({"source":content.get()}),
-                                )
-                            }))
-                    }
-                })),
-        )
-        .child(dynamic(move || {
-            if scrub.get() {
-                view()
-                    .flex()
-                    .flex_row()
-                    .gap(px(3.))
-                    .child(
-                        input()
-                            .w(px(76.))
-                            .text_color(crate::theme::nsh::foreground)
-                            .bg(crate::theme::nsh::card)
-                            .default_value(w.read(|s| {
-                                s.scrub_target()
-                                    .map(|(_, _, v)| v.to_string())
-                                    .unwrap_or_default()
-                            }))
-                            .on_change(move |s: &str| {
-                                if let Ok(v) = s.parse::<f64>()
-                                    && v.is_finite()
-                                {
-                                    let _ = w.run("ui.source_scrub", json!({"value":v}));
-                                }
-                            }),
-                    )
-                    .child(button(
-                        w,
-                        "source:scrub_apply",
-                        "Commit value",
-                        "ui.source_scrub",
-                        json!({"commit":true}),
-                    ))
-                    .child(button(
-                        w,
-                        "source:scrub_cancel",
-                        "Cancel",
-                        "ui.source_scrub_cancel",
-                        json!({}),
-                    ))
-            } else {
-                view()
-            }
-        }));
+    let header = focus_header(w, layout, content, scrub);
     let page_start = signal(0usize);
     let editors = dynamic(move || {
         let (mode, edit, _, _) = layout.get();
@@ -899,7 +1006,7 @@ pub(super) fn panel(w: Window) -> View {
         if !edit {
             r = r.child(dynamic(move || {
                 row_key.get();
-                lines(w, page_start)
+                lines(w, page_start, true)
             }));
         }
         r

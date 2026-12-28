@@ -545,9 +545,10 @@ impl ModelRenderer {
                 let byte = |x: f32| (255. * x).round() as u8;
                 renderer.set_edge_colour((byte(edge.r), byte(edge.g), byte(edge.b)));
                 renderer.set_section_plane(snapshot.view.plane);
-                renderer.set_ground_shadow(
-                    style.paints_faces() && !style.see_through() && snapshot.view.plane == [0.; 4],
-                );
+                let (ground_shadow, crevice_ao) =
+                    raster_viewport_shadow_and_ao(style, snapshot.view.plane);
+                renderer.set_ground_shadow(ground_shadow);
+                renderer.set_crevice_ao(Some(crevice_ao));
                 renderer.set_dark_theme(snapshot.dark);
                 renderer.set_studio_backdrop(snapshot.render_mode == RenderMode::StudioRt);
                 renderer.set_highlights(&snapshot.highlights);
@@ -601,6 +602,12 @@ impl ModelRenderer {
             frame.emit("pick", json!({"request":request,"hit":hit}));
         }
     }
+}
+
+fn raster_viewport_shadow_and_ao(style: DisplayStyle, section_plane: [f32; 4]) -> (bool, bool) {
+    let ground_shadow = false;
+    let crevice_ao = style.paints_faces() && !style.see_through() && section_plane == [0.; 4];
+    (ground_shadow, crevice_ao)
 }
 
 fn command(state: &Shared, changed: Signal<u64>, id: &str, params: Value) {

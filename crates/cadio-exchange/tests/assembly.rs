@@ -243,6 +243,13 @@ fn product_identity_comes_from_identifiers_and_survives_record_renumbering() {
     // Another source product has the same display name and shares the same geometry representation.
     let split = text.replace("'plate two','',#327,#323","'plate two','',#327,#403")
         .replace("ENDSEC;\nEND-ISO", "#401=PRODUCT('other part','plate','',(#321));\n#402=PRODUCT_DEFINITION_FORMATION('','',#401);\n#403=PRODUCT_DEFINITION('design','',#402,#324);\n#404=PRODUCT_DEFINITION_SHAPE('','',#403);\n#405=SHAPE_DEFINITION_REPRESENTATION(#404,#347);\nENDSEC;\nEND-ISO");
+    // Distinct leaves with identical identifiers are still ambiguous, even
+    // when they point to the same representation.
+    let ambiguous = split.replace("'other part','plate'", "'plate','plate'");
+    assert!(matches!(
+        cadio_exchange::step::parse_assembly(&ambiguous),
+        Err(StepError::Unsupported(reason)) if reason.contains("ambiguous source product")
+    ));
     std::fs::write(&path, split).unwrap();
     let pair = read_assembly(&path).unwrap().instances;
     assert!(pair[0].body == pair[1].body);
@@ -320,6 +327,44 @@ fn a_free_form_face_is_measured_over_its_trim_not_its_patch() {
         (area - 1000.0).abs() < 0.5,
         "the trimmed body measures {area}, and the box it is measures 1000"
     );
+}
+
+#[test]
+fn through_bore_bounds_follow_the_retained_wall_across_step_transfer() {
+    use cadio_kernel::{
+        Limit, capability::BooleanOperation::Removal, extrude, facts::compile_body_facts,
+        fuse::general_fuse,
+    };
+    use cadio_model::{Profile, Tolerance, Unit};
+
+    let tol = Tolerance::default();
+    let (stock, _) = cadio_exchange::read_step(&fixture("trimmed-bspline-window.step")).unwrap();
+    let tool = extrude(
+        &Profile::circle(2.),
+        Limit::offset(10.),
+        Limit::offset(10.),
+        tol,
+    )
+    .unwrap();
+    let cut = general_fuse(&stock, &tool, Removal, tol).unwrap().body;
+    let path = std::env::temp_dir().join(format!("cadio-window-cut-{}.step", std::process::id()));
+    cadio_exchange::write_step(&path, &cut, Unit::Millimetre).unwrap();
+    let (restored, _) = cadio_exchange::read_step(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    // The wall spans only z = -5..5 on a supporting patch that extends down to -15.
+    for (stage, body) in [("stock", &stock), ("cut", &cut), ("restored", &restored)] {
+        let facts = compile_body_facts(body, tol);
+        for (corner, sign) in facts.bounds.iter().zip([-1., 1.]) {
+            for (actual, half) in corner.iter().zip([10., 5., 5.]) {
+                assert!(
+                    (actual - sign * half).abs() < 1e-6,
+                    "{stage}: {:?}",
+                    facts.bounds
+                );
+            }
+        }
+    }
 }
 
 #[test]

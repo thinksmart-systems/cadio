@@ -130,6 +130,8 @@ def run_live_trial(
     usd_per_1k_out: float,
     remaining_budget_usd: float,
 ) -> tuple[dict[str, Any], float]:
+    if channel != "typed":
+        raise ValueError("Headless MCP trials only support the typed channel")
     work_dir = Path(tempfile.mkdtemp(prefix=f"cadio-live-{task['id']}-"))
     # Isolate writable fixtures inside `work_dir` and confine MCP allow-paths to `work_dir`
     # so a live model calling `doc.save({})` can never mutate frozen repository fixtures.
@@ -211,7 +213,8 @@ def run_live_trial(
             {"role": "user", "content": task["prompt"] + setup_note},
         ]
 
-        refusals_seen: list[dict[str, Any]] = []
+        original = scorer.stock_state(client) if task["expect_refusal"] else None
+        events: list[dict[str, Any]] = []
         total_tokens = 0
         turns = 0
         budget_stopped = False
@@ -296,11 +299,7 @@ def run_live_trial(
                         },
                         spent_usd,
                     )
-                is_err, sc, _ = client.call_tool(tool_name, args)
-                if is_err:
-                    refusals_seen.append(
-                        {"tool": tool_name, "args": args, "kind": str(sc.get("kind", "error"))}
-                    )
+                is_err, sc = scorer.trial_call(client, task, tool_name, args, events)
                 messages.append(
                     {
                         "role": "tool",
@@ -318,7 +317,8 @@ def run_live_trial(
             cadio_bin=cadio_bin,
             allow_paths=allow_paths,
             work_dir=work_dir,
-            refusals_seen=refusals_seen,
+            events=events,
+            original=original,
         )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return (
@@ -326,7 +326,6 @@ def run_live_trial(
                 "task_id": task["id"],
                 "channel": channel,
                 "attempt": attempt,
-                "status": "passed" if verdict["passed"] else ("false_pass" if verdict["false_pass"] else "failed"),
                 "timed_out": False,
                 "human_interventions": 0,
                 "turns": turns,
@@ -444,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
         print("OPENAI_API_KEY is not set; refusing to run live LLM evaluation.", file=sys.stderr)
         return 2
 
-    manifest = scorer.load_manifest(args.manifest)
+    manifest, digest = scorer.load_manifest(args.manifest)
     errors = scorer.validate_manifest(manifest, args.repo_root)
     if errors:
         print("Manifest validation failed:", errors, file=sys.stderr)
@@ -484,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest=manifest,
         trial_records=records,
         mode="live_trial",
-        manifest_digest=scorer.manifest_sha256(args.manifest),
+        manifest_digest=digest,
         metadata={
             "model": args.model,
             "channel": args.channel,

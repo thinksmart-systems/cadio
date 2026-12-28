@@ -500,7 +500,7 @@ impl Session {
                     continue;
                 };
                 let recipe = recipe.as_ref();
-                if solid_operation(recipe).is_some() {
+                if recipe.solid_operation().is_some() {
                     batch
                         .bodies
                         .extend(solid_inputs(recipe).ok()?.into_iter().map(placed));
@@ -563,7 +563,7 @@ impl Session {
             let Some(recipe) = &feature.recipe else {
                 continue;
             };
-            if let Some(operation) = solid_operation(recipe) {
+            if let Some(operation) = recipe.solid_operation() {
                 let inputs = solid_inputs(recipe)?;
                 if let Some(input) = inputs.iter().find(|id| ids.contains(id)) {
                     return Err(format!("{operation} `{}` uses `{input}`", feature.id));
@@ -753,7 +753,7 @@ impl Session {
     }
 
     pub(super) fn replace_recipe_body(&mut self, index: usize, recipe: Recipe, body: Arc<Body>) {
-        if solid_operation(&recipe).is_some() {
+        if recipe.solid_operation().is_some() {
             self.document.features[index].size = Self::body_extent(&body) as f32;
         }
         self.replace_feature_body(index, body, None);
@@ -810,7 +810,7 @@ impl DependencyEvaluation {
         if !self.visiting.insert(index) {
             return Err(format!("cyclic body dependency at `{}`", feature.id));
         }
-        if let Some(operation) = solid_operation(&recipe) {
+        if let Some(operation) = recipe.solid_operation() {
             let mut inputs_changed = false;
             for input in solid_inputs(&recipe)? {
                 inputs_changed |= self.evaluate(staged, self.source_index(&input)?)?;
@@ -892,16 +892,6 @@ fn mirror_source(recipe: &Recipe) -> Option<String> {
     }
 }
 
-fn solid_operation(recipe: &Recipe) -> Option<&'static str> {
-    if recipe.is_boolean() {
-        Some("boolean")
-    } else if recipe.command == cadio_model::commands::SHELL {
-        Some("shell")
-    } else {
-        None
-    }
-}
-
 /// Deletion and regeneration must follow the same solid operands.
 fn solid_inputs(recipe: &Recipe) -> Result<Vec<String>, String> {
     if recipe.is_boolean() {
@@ -916,7 +906,7 @@ fn solid_inputs(recipe: &Recipe) -> Result<Vec<String>, String> {
 }
 
 fn has_body_dependencies(recipe: &Recipe) -> bool {
-    solid_operation(recipe).is_some() || has_projections(recipe)
+    recipe.solid_operation().is_some() || has_projections(recipe)
 }
 
 pub(super) fn has_projections(recipe: &Recipe) -> bool {

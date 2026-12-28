@@ -157,6 +157,7 @@ pub(super) fn ruled(
     tolerance: Tolerance,
 ) -> Result<BlendResult, KernelError> {
     let model = model(body, index, plans, shape, tolerance)?;
+    clearance::require_retained_cavities(body, plans, tolerance.linear())?;
     let sink = Sink {
         builder: Builder::starting_at(first_free_id(body)).journalled(),
         tolerance,
@@ -316,7 +317,7 @@ pub(super) fn ruled(
         // A blend rebuilds the boundary, so the body it produces was not swept: saying it was
         // would be a fact about a profile that no longer describes it.
         sweep: None,
-        shells: occupants.into_iter().map(Shell::new).collect(),
+        shells: shells_after_clearance(body, occupants)?,
         edges: cutter.sink.edges,
         vertices: cutter.sink.vertices,
         surfaces: cutter.sink.surfaces,

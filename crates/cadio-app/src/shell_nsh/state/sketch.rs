@@ -73,23 +73,6 @@ impl Draft {
             .collect()
     }
 
-    pub(in crate::shell_nsh) fn ribbon(&self, grid_snap: bool) -> crate::ribbon::SketchRibbon {
-        crate::ribbon::SketchRibbon {
-            tool: self.tool.clone(),
-            armed: self.freeform.armed,
-            construction: self.freeform.construction,
-            grid_snap,
-            can_undo: !self.history.is_empty(),
-            projected_edges: !self.projected_edges.is_empty(),
-            projected_circles: !self.projected_circles.is_empty(),
-            offset_dist: self.offset_input(),
-            constraints: self
-                .constraint_actions()
-                .into_iter()
-                .map(|(_, p)| p)
-                .collect(),
-        }
-    }
     fn offset_input(&self) -> f64 {
         self.freeform
             .typed
@@ -107,6 +90,44 @@ impl Draft {
         } else {
             self.tool.clone()
         }
+    }
+    pub(in crate::shell_nsh) fn coincident_pair(&self) -> Option<[usize; 2]> {
+        if self.selected_segments.len() != 2 || self.freeform.editing.is_some() || self.conflict() {
+            return None;
+        }
+        let s0 = self.selected_segments[0];
+        let s1 = self.selected_segments[1];
+        if self.arcs.iter().any(|(n, _)| *n == s0 || *n == s1) {
+            return None;
+        }
+        let (a0, a1) = self.contour().segment_endpoints(s0)?;
+        let (b0, b1) = self.contour().segment_endpoints(s1)?;
+        // Adjacent contour edges already share a topological vertex.
+        if a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1 {
+            return None;
+        }
+        let candidates = [(a0, b0), (a0, b1), (a1, b0), (a1, b1)];
+        let (best_a, best_b) = candidates
+            .into_iter()
+            .filter(|&(p, q)| p != q && p < self.points.len() && q < self.points.len())
+            .min_by(|&(p0, q0), &(p1, q1)| {
+                let d0 = self.points[p0].distance(self.points[q0]);
+                let d1 = self.points[p1].distance(self.points[q1]);
+                d0.total_cmp(&d1).then_with(|| (p0, q0).cmp(&(p1, q1)))
+            })?;
+        let params = json!({"kind": "coincident", "points": [best_a, best_b]});
+        let candidate = crate::sketch_tools::constraints::parse(&self.contour(), &params).ok()?;
+        let already = self
+            .constraints
+            .iter()
+            .any(|c| crate::sketch_tools::constraints::same_constraint_target(c.kind, candidate));
+        (!already).then_some([best_a, best_b])
+    }
+    pub(in crate::shell_nsh) fn can_switch_plane_unhosted(&self) -> bool {
+        self.face.is_none()
+            && self.edit_id.is_none()
+            && self.points.is_empty()
+            && self.anchor.is_none()
     }
     pub(in crate::shell_nsh) fn plane_label(&self) -> String {
         self.plane_name.to_uppercase()
@@ -807,10 +828,15 @@ impl Workbench {
                 .as_ref()
                 .map(|h| (h.origin, h.normal))
                 .unwrap_or((plane.origin, plane.normal));
-            if tab.session.features().is_empty() && tab.sketch.is_none() {
+            if tab.sketch.is_none() {
+                let is_empty = tab.session.features().is_empty();
                 let c = tab.session.view_mut().camera_mut();
                 c.set_projection(cadio_viewer::Projection::Orthographic);
-                c.dolly(70. / (2. * (cadio_viewer::FIELD_OF_VIEW_Y * 0.5).tan()) / c.distance());
+                if is_empty {
+                    c.dolly(
+                        70. / (2. * (cadio_viewer::FIELD_OF_VIEW_Y * 0.5).tan()) / c.distance(),
+                    );
+                }
             }
             tab.session.view_mut().camera_mut().look_normal_to(
                 world(origin),

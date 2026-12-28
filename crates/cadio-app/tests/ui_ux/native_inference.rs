@@ -56,7 +56,7 @@ fn undoing_the_extension_and_closing_preserves_four_rectangle_constraints() {
 fn disabling_inference_before_close_leaves_the_last_edge_free() {
     use super::native_gestures::Mounted;
     let mut mounted = Mounted::new(open_outline());
-    mounted.press("sketch:auto_constrain").unwrap();
+    mounted.press("focus:sketch:constraint").unwrap();
     mounted.call("sketch.close", json!({})).unwrap();
     let w = mounted.state.borrow();
     assert_eq!(w.session().sketch_constraints("f1").len(), 3);

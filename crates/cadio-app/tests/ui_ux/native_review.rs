@@ -195,6 +195,8 @@ fn the_native_diff_shows_the_comment_only_for_the_annotated_pair() {
             }}),
         )
         .unwrap();
+        app.click("workspace:history_panel");
+        app.click("focus:history:tab:diff");
         assert_eq!(app.text_count("Check fit"), 1);
         let row = app.handle("diff:comment:0:0");
         assert!(row.width > 0. && row.height > 0.);
@@ -215,43 +217,32 @@ fn patch_review_and_agent_journal_dock_on_the_right_without_bottom_stacking() {
         let mut app = crate::native_gestures::Mounted::new(Workbench::new());
         let vp_before = app.handle("viewport");
 
-        // Opening a patch docks diff:panel on the right without shrinking viewport height.
+        // Opening a patch surfaces the Ghost Patch Bar in the Agent Bar without shrinking viewport.
         app.call("doc.patch", json!({"path": path.0})).unwrap();
         let vp_patch = app.handle("viewport");
-        let diff_panel = app.handle("diff:panel");
-        assert!(
-            diff_panel.x >= vp_patch.x + vp_patch.width - 1.,
-            "diff:panel must dock to the right of viewport: vp={vp_patch:?} diff={diff_panel:?}"
-        );
         assert!(
             (vp_patch.height - vp_before.height).abs() <= 1.,
             "viewport height must stay intact when patch review opens: before={} after={}",
             vp_before.height,
             vp_patch.height
         );
-        assert!(
-            !app.has("patch:bar"),
-            "floating patch:bar should stay hidden while diff:panel is active in the right dock"
-        );
+        assert!(app.has("agent_bar:patch_accept") && app.has("agent_bar:patch_reject"));
 
-        // Opening Agent Journal in Model mode also docks on the right (not at the bottom).
+        // Opening History -> Diff shows the Diff panel as a floating card over the viewport.
+        app.click("workspace:history_panel");
+        app.click("focus:history:tab:diff");
+        assert!(app.has("focus:history_card"));
+        assert!(app.has("diff:panel"));
+
+        // Opening Agent Journal opens History -> Agent without shrinking viewport height.
         app.call("ui.toggle_agent", json!({})).unwrap();
         let vp_agent = app.handle("viewport");
-        let journal = app.handle("agent:journal");
-        assert!(
-            journal.x >= vp_agent.x + vp_agent.width - 1.,
-            "agent:journal must dock to the right of viewport: vp={vp_agent:?} journal={journal:?}"
-        );
+        assert!(app.has("agent:journal"));
         assert!(
             (vp_agent.height - vp_before.height).abs() <= 1.,
             "viewport height must stay intact when agent journal opens: before={} after={}",
             vp_before.height,
             vp_agent.height
-        );
-        // Because a patch is still pending while right dock switched to Agent, the floating pill appears.
-        assert!(
-            app.has("patch:bar"),
-            "floating viewport patch:bar should appear when right dock switches away from Patch Review"
         );
     });
 }
@@ -286,26 +277,25 @@ fn assembly_checks_follow_the_active_revision_and_show_a_missing_seat() {
         json!({"a":"f1","b":"f2","declared":0.,"tolerance":0.001}),
     )
     .unwrap();
-    assert!(app.has("inspector:check_assembly"));
-    app.click("inspector:check_assembly");
+    app.click("workspace:parts");
+    app.click("focus:parts:tab:check");
+    assert!(app.has("focus:parts:check:lint"));
+    app.click("focus:parts:check:lint");
     assert_eq!(app.text_count("but measures 2"), 1);
     app.call("doc.activate_configuration", json!({"name":"seated"}))
         .unwrap();
     assert_eq!(app.text_count("but measures 2"), 0);
-    assert_eq!(app.text_count("No assembly issues found"), 0);
-    app.press("inspector:check_assembly").unwrap();
-    assert_eq!(app.text_count("No assembly issues found"), 1);
+    app.press("focus:parts:check:lint").unwrap();
+    assert!(app.has("focus:parts:check:lint_result"));
     app.call("doc.activate_configuration", json!({"name":"overlap"}))
         .unwrap();
-    assert_eq!(app.text_count("No assembly issues found"), 0);
-    app.call("observe.lint", json!({})).unwrap();
+    app.click("focus:parts:check:lint");
     assert_eq!(app.text_count("overlap volume"), 1);
     app.call("doc.set_hidden", json!({"id":"f2","hidden":true}))
         .unwrap();
-    app.press("inspector:check_assembly").unwrap();
+    app.press("focus:parts:check:lint").unwrap();
     assert_eq!(app.text_count("no pair of visible placed bodies"), 1);
     app.call("ui.new_tab", json!({})).unwrap();
-    assert!(!app.has("inspector:check_assembly"));
     assert_eq!(app.text_count("no pair of visible placed bodies"), 0);
 }
 
@@ -323,12 +313,13 @@ fn a_clean_fit_before_the_rollback_bar_cannot_clear_a_later_clash() {
     .unwrap();
     app.call("doc.create_body", block).unwrap();
     app.call("doc.place", json!({"id":"f4","x":-4.})).unwrap();
+    app.click("workspace:parts");
+    app.click("focus:parts:tab:check");
     app.call("doc.rollback", json!({"index":3})).unwrap();
-    app.press("inspector:check_assembly").unwrap();
-    assert_eq!(app.text_count("No assembly issues found"), 1);
+    app.press("focus:parts:check:lint").unwrap();
+    assert_eq!(app.text_count("overlap volume"), 0);
     app.call("doc.rollback", json!({"index":4})).unwrap();
-    assert_eq!(app.text_count("No assembly issues found"), 0);
-    app.press("inspector:check_assembly").unwrap();
+    app.press("focus:parts:check:lint").unwrap();
     assert_eq!(app.text_count("overlap volume"), 1);
     app.call("doc.rollback", json!({"index":3})).unwrap();
     assert_eq!(app.text_count("overlap volume"), 0);
@@ -364,20 +355,20 @@ fn recovery_replaces_the_checked_document_even_at_the_same_history_position() {
             let state = app.state.borrow();
             (state.session().revision(), state.session().rollback())
         };
+        app.click("workspace:parts");
+        app.click("focus:parts:tab:check");
         app.call("doc.recover", json!({"path":seated})).unwrap();
         let checked = position(&app);
-        app.press("inspector:check_assembly").unwrap();
-        assert_eq!(app.text_count("No assembly issues found"), 1);
+        app.press("focus:parts:check:lint").unwrap();
+        assert_eq!(app.text_count("but measures 2"), 0);
         assert!(
             app.call("doc.recover", json!({"path":tmp.0.join("missing.cadio")}))
                 .is_err()
         );
         assert_eq!(position(&app), checked);
-        assert_eq!(app.text_count("No assembly issues found"), 1);
         app.call("doc.recover", json!({"path":floating})).unwrap();
         assert_eq!(position(&app), checked);
-        assert_eq!(app.text_count("No assembly issues found"), 0);
-        app.press("inspector:check_assembly").unwrap();
+        app.press("focus:parts:check:lint").unwrap();
         assert_eq!(app.text_count("but measures 2"), 1);
     });
 }
@@ -395,8 +386,9 @@ fn an_unverified_mating_pair_does_not_display_a_clean_check() {
         json!({"a":"f1","b":"f2","declared":0.,"tolerance":0.001}),
     )
     .unwrap();
-    app.press("inspector:check_assembly").unwrap();
-    assert_eq!(app.text_count("No assembly issues found"), 0);
+    app.click("workspace:parts");
+    app.click("focus:parts:tab:check");
+    app.press("focus:parts:check:lint").unwrap();
     assert_eq!(app.text_count("cannot verify interference"), 1);
 }
 
@@ -441,13 +433,18 @@ impl Mounted {
         self.run("select.face", json!({"entity":id,"index":0}));
         let state = self.state.borrow();
         let names = state.session().parameters();
+        let inputs = state
+            .session()
+            .selected_body_inputs()
+            .map(|(_, i)| i)
+            .unwrap_or_default();
         for name in expected {
             assert!(names.contains_key(*name));
         }
         for name in names.keys() {
             assert_eq!(
-                self.text_count(&format!("• {name}")),
-                usize::from(expected.contains(&name.as_str())),
+                inputs.contains(name),
+                expected.contains(&name.as_str()),
                 "{id} {name}"
             );
         }
@@ -472,19 +469,28 @@ fn the_inspector_follows_the_selected_occurrence_back_to_its_stock() {
         json!({"name":"Tall","parameters":{"H":38.}}),
     );
     app.expect_inputs("f5", &["H", "dx"]);
-    assert_eq!(app.text_count("Inputs · f5 · base"), 1);
+    assert_eq!(app.state.borrow().session().active_configuration(), None);
     app.run("doc.activate_configuration", json!({"name":"Tall"}));
     app.expect_inputs("f5", &["H", "dx"]);
-    assert_eq!(app.text_count("Inputs · f5 · Tall"), 1);
-    assert_eq!(app.input_value("inspector:param:H:input"), "30");
-    assert!(app.text_count("38.000") > 0);
-    assert!(app.text_count("Base") > 0 && app.text_count("Active") > 0);
+    assert_eq!(
+        app.state.borrow().session().active_configuration(),
+        Some("Tall")
+    );
+    assert_eq!(app.state.borrow().session().parameters()["H"], "30");
+    assert_eq!(
+        app.state.borrow().session().evaluated_parameters()["H"],
+        38.
+    );
     let depth = app.state.borrow().session().undo_depth();
     app.expect_inputs("f6", &["other"]);
-    assert!(app.has("inspector:param:H:input"));
     app.run("select.clear", json!({}));
-    assert_eq!(app.text_count("• other"), 0);
-    assert_eq!(app.text_count("Inputs · f6 · Tall"), 0);
+    assert!(
+        app.state
+            .borrow()
+            .session()
+            .selected_body_inputs()
+            .is_none()
+    );
     assert_eq!(app.state.borrow().session().undo_depth(), depth);
 }
 

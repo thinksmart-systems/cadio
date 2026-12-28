@@ -1,5 +1,7 @@
 # Weeks 3–4 Evidence: 30-Task Frozen Agent Benchmark & Scorer
 
+> **Historical evidence.** The recorded manifest predates the wall-position checks. The old STEP replay could also accept an extra 0.5% volume error and omit body count and lint. Requalify against the current verifier before citing performance for a new build.
+
 This record documents the frozen 30-task agent benchmark manifest (`scripts/agent-bench/tasks.json`)
 and deterministic offline verification baseline implementing
 [Weeks 3–4 of the product roadmap](../product/roadmap.md#weeks-34--compare-repeatable-outcomes).
