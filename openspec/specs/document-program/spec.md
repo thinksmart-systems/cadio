@@ -1069,3 +1069,87 @@ The Document Program SHALL support `doc.create_sketch_3d`, `sketch3d.add_line`, 
 
 - **WHEN** healed dirty-STEP bodies and secondary-filleted `bored-bspline-cap.step` and `single_solid.step` solids are re-exported via `write_step` and checked by `scripts/check-step-transfer.sh` (Open CASCADE readback)
 - **THEN** Open CASCADE reads back every exported file as a valid closed solid whose volume matches Cadio's exact B-Rep volume within `1e-3` relative error with zero false passes
+
+### Requirement: Class-A fairing, surface matching, and Sub-D commands persist, replay deterministically, and observe continuity read-only
+
+The Document Program SHALL persist `doc.fair_curve`, `doc.fair_surface`, `doc.match_surface`, `doc.subd_to_nurbs`, and `doc.nurbs_to_subd` in `.cadio` with deterministic replay and atomic undo/redo. Read-only `observe.surface_continuity` SHALL report G0/G1/G2/G3 continuity metrics without mutating document revision or undo history.
+
+#### Scenario: Sub-D solid conversion, variational fairing, and G2/G3 surface match replay bit-identically and answer observe.surface_continuity read-only
+
+- **WHEN** a document constructs a solid via `doc.subd_to_nurbs`, fairs a NURBS face via `doc.fair_surface`, matches a boundary via `doc.match_surface`, saves to `.cadio`, reloads, and calls `observe.surface_continuity`
+- **THEN** the replayed document matches live volume, surface area, and entity IDs bit-for-bit, `observe.surface_continuity` returns exact G0/G1/G2/G3 error metrics without changing `session.revision()` or undo stack, and single-step undo restores pre-operation geometry atomically
+
+#### Scenario: Out-of-closure fairing, continuity match, or Sub-D commands refuse atomically without corrupting document state
+
+- **WHEN** a caller invokes `doc.fair_surface` with `delta_max <= 0`, `doc.match_surface` across non-adjacent faces, or `doc.subd_to_nurbs` with a non-manifold cage
+- **THEN** the command returns `CommandError::Refused` naming the offending parameter or topology defect while leaving document revision and prior valid bodies intact
+
+### Requirement: Mold and Castings commands and read-only draft observation persist and replay deterministically
+
+The Document Program SHALL persist `doc.mold_shrinkage` and `doc.mold_split` in `.cadio` with deterministic replay and atomic undo/redo, and SHALL expose read-only `observe.draft_analysis` returning per-face draft angles and undercut inventories without mutating document revision.
+
+#### Scenario: Shrinkage compensation and core/cavity mold split persist, replay bit-identically, and conserve volume
+
+- **WHEN** a document runs `observe.draft_analysis`, applies `doc.mold_shrinkage`, splits a mold block via `doc.mold_split`, saves to `.cadio`, and reloads
+- **THEN** `observe.draft_analysis` leaves `session.revision()` unchanged and reports per-face draft classifications, the replayed core and cavity solids match live volumes and topology bit-for-bit, and volume conservation holds against the mold block
+
+#### Scenario: Invalid mold pull direction or non-enclosing mold block refuses atomically
+
+- **WHEN** a caller invokes `doc.mold_split` with a zero pull direction, non-solid target, or undersized mold block that does not enclose the part
+- **THEN** the command returns `CommandError::Refused` explaining the geometric violation without modifying document revision
+
+### Requirement: Piping and Wire Routing commands persist over Sketch3D and answer read-only routing BOM and clash checks
+
+The Document Program SHALL persist `doc.create_pipe_route`, `doc.create_wire_harness`, and `doc.add_routing_fitting` referencing `Sketch3D` IDs in `.cadio` with deterministic replay and atomic undo/redo. Read-only `observe.routing_bom` SHALL return exact pipe-spool lengths, fitting counts, wire cut lists, bundle diameters, and clash/bend verification results without mutating document revision.
+
+#### Scenario: Sketch3D-driven pipe spool and wire harness replay bit-identically and answer observe.routing_bom read-only
+
+- **WHEN** a document defines a constrained `Sketch3D`, creates a pipe route via `doc.create_pipe_route`, places fittings via `doc.add_routing_fitting`, creates a multi-wire harness via `doc.create_wire_harness`, saves to `.cadio`, reloads, and calls `observe.routing_bom`
+- **THEN** replayed pipe, fitting, and harness solids match live geometry bit-for-bit, `observe.routing_bom` reports exact spool/wire cut lengths, fitting totals, bundle diameters, and zero clashes/bend violations, and `session.revision()` and undo history remain unchanged
+
+#### Scenario: Routing commands violating min_bend_radius or referencing an unknown Sketch3D refuse atomically
+
+- **WHEN** a caller invokes `doc.create_pipe_route` or `doc.create_wire_harness` against an unknown or disconnected `Sketch3D` or with a corner radius below `min_bend_radius_mm`
+- **THEN** the command returns `CommandError::Refused` naming the sketch or offending bend segment and leaves document state unchanged
+
+### Requirement: Semantic MBD/PMI persists in Document Programs, exports to 2D sheets, and round-trips losslessly through STEP AP242
+
+The Document Program SHALL persist `doc.add_datum_feature` and `doc.add_fcf` in `.cadio` with deterministic replay and atomic undo/redo, expose read-only `observe.pmi_validate` without mutating document revision, render projected semantic PMI in SVG/PDF/DXF drawing sheets, and round-trip all 8 geometric tolerance characteristics, `MMC`/`LMC` modifiers, and datum frames through STEP AP242 (`GEOMETRIC_TOLERANCE` subtypes and `DATUM_FEATURE`/`DATUM_SYSTEM`).
+
+#### Scenario: Semantic PMI round-trips through .cadio replay, 2D SVG/PDF/DXF sheets, and STEP AP242 without semantic loss
+
+- **WHEN** a document defines `DatumFeature`s and `SemanticFeatureControlFrame`s covering all 8 GD&T characteristics with `MMC`/`LMC` modifiers and datum frames, validates them via `observe.pmi_validate`, exports SVG/PDF/DXF drawing sheets and a STEP AP242 file, and reads the STEP AP242 file back
+- **THEN** `.cadio` replay reproduces identical PMI anchors and `observe.pmi_validate` verdicts without changing `session.revision()`, SVG/PDF/DXF sheets contain every projected datum and feature control frame, and STEP AP242 readback recovers all 8 tolerance kinds, tolerance values, modifiers, datum precedence, and target associations losslessly
+
+#### Scenario: Invalid PMI command payloads refuse atomically without altering document revision
+
+- **WHEN** a caller invokes `doc.add_fcf` with a non-positive tolerance, invalid datum letter, or unknown anchor ID
+- **THEN** the command returns `CommandError::Refused` naming the offending argument while keeping document revision and existing PMI intact
+
+### Requirement: 2D Drawing Import loads DXF R12/R2010 and SVG 1.1 sheets into DrawingSheet with explicit unmapped-entity provenance diagnostics
+
+`cadio-exchange::drawing_import` and `doc.import_drawing` SHALL import existing DXF R12 (`AC1009`), DXF R2010 (`AC1024`), and SVG 1.1 2D engineering drawings into a Cadio `DrawingSheet`, preserving layers, linetypes, 2D geometry, dimensions, callouts, and title-block metadata while emitting a deterministic `DrawingImportReport` recording preserved, approximated, and unmapped entities.
+
+#### Scenario: Existing DXF R12/R2010 and SVG 1.1 engineering drawings import into DrawingSheet with complete provenance counts
+
+- **WHEN** `cadio_exchange::drawing_import` (and `doc.import_drawing`) imports a multi-layer DXF R12/R2010 drawing and an SVG 1.1 drawing containing layers, dashed/center/continuous linetypes, geometry, dimensions, text/leader callouts, title-block metadata, plus one unsupported entity (`3DSOLID` in DXF or `<foreignObject>` in SVG)
+- **THEN** the resulting `DrawingSheet` preserves every layer, linetype, dimension, callout, and title-block field deterministically, and `DrawingImportReport` explicitly names the unmapped `3DSOLID` / `<foreignObject>` entity (type, layer, and location) with zero silent drops
+
+#### Scenario: Proprietary DWG or malformed 2D drawing files refuse explicitly by name
+
+- **WHEN** a caller attempts to import a `.dwg` file or a syntactically truncated/malformed DXF or SVG file
+- **THEN** `drawing_import` refuses upfront with a typed `DrawingImportError` (`UnsupportedFormat("DWG")` or syntax diagnostic) without mutating document state
+
+### Requirement: Multi-axis CAM toolpaths, deterministic RS-274 G-code export, and read-only modal CAE observations integrate cleanly into Document Programs
+
+The Document Program SHALL persist `doc.generate_toolpath` and support `doc.export_gcode` emitting deterministic ISO 6983 RS-274 G-code, alongside read-only `observe.cam_verify` and read-only `observe.modal_estimate` (always emitting `early_warning_only: true` and `EARLY_WARNING_DISCLAIMER` without mutating document revision).
+
+#### Scenario: Multi-axis CAM setup exports byte-identical RS-274 G-code and read-only observe.modal_estimate leaves revision unchanged
+
+- **WHEN** a document defines `Facing`, `Pocket25D`, `Contour25D`, `DrillCycle`, `BallEnd3Axis`, and `Indexed5Axis` toolpaths via `doc.generate_toolpath`, inspects them via `observe.cam_verify`, exports G-code via `doc.export_gcode`, and evaluates a cantilever beam via `observe.modal_estimate`
+- **THEN** two consecutive `doc.export_gcode` runs produce byte-identical pure-ASCII ISO 6983 RS-274 G-code containing exact unit/modal/spindle/cycle/indexed-rotary blocks, `observe.cam_verify` reports zero gouges and scallop compliance, and `observe.modal_estimate` returns cantilever frequencies (`<= 3%` error) with `early_warning_only: true` while leaving `session.revision()` and undo history unchanged
+
+#### Scenario: Gouging CAM setups or under-constrained modal requests refuse explicitly without mutating document state
+
+- **WHEN** `doc.generate_toolpath` encounters a gouging or inaccessible cutter, `doc.export_gcode` receives an empty/invalid toolpath, or `observe.modal_estimate` is called on a multi-body assembly without `body_id` or with non-positive density
+- **THEN** the command returns `CommandError::Refused` naming the violation while leaving document revision and geometry intact

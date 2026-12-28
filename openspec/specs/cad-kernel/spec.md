@@ -558,3 +558,115 @@ A cellular Boolean SHALL NOT weld coedges from one operand onto an already-close
 
 - **WHEN** `heal_body` processes a shell with a macroscopic missing face or gap exceeding the configured `sew_tolerance`
 - **THEN** `HealReport` reports the exact remaining `open_edges > 0`, leaves the shell explicitly classified as non-solid / failing closed-manifold validation, and does not fabricate synthetic geometry or drop intact faces
+
+### Requirement: Pure-Rust variational NURBS fairing minimizes bending and thin-plate energy under boundary and deviation constraints
+
+`cadio-kernel::fairing` SHALL minimize bending energy on `NurbsCurve`s and thin-plate energy on `NurbsSurface`s in pure safe Rust subject to declared `C0`/`G1`/`G2` boundary constraints and a positive finite maximum point-wise deviation bound `delta_max`. Faired outputs MUST strictly reduce energy on perturbed inputs, satisfy `max_deviation <= delta_max`, improve `CurvatureComb` smoothness, and remain K0 bit-identical across repeat runs.
+
+#### Scenario: Noisy NURBS curve and surface reduce fairing energy within delta_max while preserving boundary continuity and Curvature Comb smoothness
+
+- **WHEN** `cadio_kernel::fairing` fairs a perturbed cubic/quartic `NurbsCurve` and a perturbed bicubic/biquartic `NurbsSurface` with `FairingBoundaryConstraint::G1` or `G2` and `delta_max = 0.5 mm`
+- **THEN** the faired curve and surface satisfy `E_faired < E_initial`, maximum evaluated point-wise deviation from the input is `<= 0.5 mm`, boundary positions/tangents/curvatures remain invariant within `1e-9`, `curvature_comb` curvature total variation strictly decreases, and two consecutive runs produce bit-identical control nets
+
+#### Scenario: Invalid fairing bounds or insufficient control points refuse upfront with typed diagnostics
+
+- **WHEN** a caller passes `delta_max <= 0.0` or non-finite, a malformed rational spline, or a `G2` boundary lock on a curve/surface lacking free interior control points
+- **THEN** `cadio-kernel::fairing` refuses upfront with a typed `KernelError::Degenerate` naming the invalid parameter or insufficient control-point count rather than mutating locked boundaries
+
+### Requirement: Pure-Rust surface continuity matcher achieves quantitative G1, G2, and G3 continuity across analytic and NURBS boundaries
+
+`cadio-kernel::fairing::match_surface_continuity` SHALL adjust a target `NurbsSurface` boundary to match an analytic (`Plane`, `Cylinder`, `Cone`, `Sphere`, `Torus`) or `NurbsSurface` reference boundary up to `G1`, `G2`, or `G3` continuity and return a `SurfaceMatchReport` measuring gap, tangent angle, curvature error, and curvature-derivative error.
+
+#### Scenario: Surface match satisfies quantitative G1, G2, and G3 thresholds across analytic and NURBS joins
+
+- **WHEN** `match_surface_continuity` matches a NURBS transition patch to (a) a cylindrical/planar analytic boundary and (b) a curved bicubic/biquartic `NurbsSurface` boundary at orders `G1`, `G2`, and `G3`
+- **THEN** the matched surface achieves `C0` gap `<= 1e-6 mm`, `G1` normal angle deviation `<= 0.5 deg`, `G2` relative normal-curvature error `<= 1%` (or `<= 1e-4` absolute on flat references), and `G3` relative curvature-derivative error `<= 2%` (or `<= 1e-4` absolute on constant-curvature references) across all boundary sample stations
+
+#### Scenario: Disconnected or degenerate boundaries refuse surface matching explicitly
+
+- **WHEN** `match_surface_continuity` receives a target and reference boundary separated beyond `c0_tolerance` or a collapsed zero-length boundary edge
+- **THEN** the matcher refuses with a typed `KernelError` naming the boundary gap or degeneracy without silently warping interior control points
+
+### Requirement: Pure-Rust Catmull-Clark Sub-D converts bidirectionally with watertight validated NURBS solids
+
+`cadio-kernel::subd` SHALL convert valid quad `SubdCage` control meshes into exact bicubic B-spline patches on regular quads (all corners valence 4) and G1-verified (`<= 0.5 deg`) patches around extraordinary vertices (`valence != 4`), stitching all patches into a watertight `Body` passing `validate()`. `nurbs_to_subd_cage` SHALL extract a valid quad `SubdCage` from conforming NURBS patch solids and refuse unsupported topologies explicitly.
+
+#### Scenario: Regular torus cage and extraordinary-vertex cube/star cages convert to watertight validated B-Rep solids and round-trip through nurbs_to_subd_cage
+
+- **WHEN** `cadio_kernel::subd::subd_to_nurbs_body` converts (a) a regular all-valence-4 quad torus cage and (b) a closed cube/star cage containing extraordinary vertices (`valence = 3, 5, 6`), followed by `nurbs_to_subd_cage`
+- **THEN** regular quad patches match the exact bicubic Catmull-Clark limit surface within `1e-12`, extraordinary-vertex patch seams satisfy `G1 <= 0.5 deg`, every resulting closed `Body` passes `cadio_kernel::validate` with positive finite volume and zero open edges, and `nurbs_to_subd_cage` extracts a valid conforming quad `SubdCage` deterministically
+
+#### Scenario: Non-manifold, inconsistently wound, or degenerate Sub-D cages refuse upfront
+
+- **WHEN** a caller submits a `SubdCage` containing an edge shared by 3 faces, inconsistent adjacent quad winding, an out-of-range vertex index, or a zero-area collapsed quad
+- **THEN** `cadio-kernel::subd` refuses upfront with a typed error naming the offending edge, face, or vertex index rather than emitting a cracked shell
+
+### Requirement: Mold and Castings workbench analyzes draft and undercuts, constructs parting surfaces, applies shrinkage, and splits core/cavity blocks with volume conservation
+
+`cadio-kernel::mold` SHALL perform exact pull-direction draft-angle and undercut analysis (`analyze_draft_undercuts`), closed parting-line extraction, ruled/radiate parting surface construction, isotropic and anisotropic thermal shrinkage scaling, and watertight core/cavity mold-block splitting via `cadio_kernel::fuse::general_fuse` with closed-form volume conservation.
+
+#### Scenario: Drafted part with shrinkage splits cleanly into watertight core and cavity halves conserving exact mold-block volume
+
+- **WHEN** `cadio_kernel::mold` analyzes a closed drafted housing solid along pull direction `+Z` (`min_draft_angle_deg = 2.0`), applies isotropic (`1.5%`) or anisotropic (`(1.2%, 1.8%, 1.0%)`) shrinkage scaling, extracts its parting loop, builds the ruled/radiate parting surface, and splits an enclosing mold block via `general_fuse`
+- **THEN** `analyze_draft_undercuts` reports zero undercuts and accurate per-face min/max draft angles, shrinkage scaling satisfies `|V_scaled / V_part - s_x * s_y * s_z| <= 1e-6`, both `core_body` and `cavity_body` pass `cadio_kernel::validate` as closed manifold solids, and closed-form volume conservation holds within `|V_core + V_cavity + V_part_scaled - V_mold_block| <= 1e-5 * V_mold_block`
+
+#### Scenario: Undercut geometries, zero pull directions, non-enclosing mold blocks, or invalid shrinkage factors are diagnosed or refused explicitly
+
+- **WHEN** `analyze_draft_undercuts` evaluates a body with an overhanging internal lip blocking straight `+Z` pull, or `mold_split` receives a zero pull vector, a part protruding outside the mold block, or a shrinkage factor yielding non-positive scale
+- **THEN** `analyze_draft_undercuts` explicitly flags the exact undercut `FaceId`s with negative draft / ray-reentry status, and invalid split/shrinkage parameters refuse upfront with a typed `KernelError` naming the violated constraint
+
+### Requirement: Piping and Wire Routing builds on Sketch3D with minimum bend-radius enforcement, standard fittings, bundle sizing, and clash/bend verification
+
+`cadio-kernel::routing` SHALL consume solved `Sketch3D` centerlines (`sketch3d_wire`) to build 3D orthogonal/filleted pipe spools and multi-conductor wire harnesses, generate standard `Elbow`, `Tee`, and `Flange` fittings, compute deterministic harness bundle diameters, verify clash and bend-radius compliance, and produce exact pipe-spool and wire cut-list BOM metrics.
+
+#### Scenario: Multi-branch 3D Sketch pipe spool and wire harness build validated solids with exact cut-list lengths and bundle diameter
+
+- **WHEN** `cadio_kernel::routing` routes a `Sketch3D` orthogonal/filleted centerline with `Elbow`, `Tee`, and `Flange` fittings and a multi-conductor wire harness (`>= 4` wires of mixed outer diameters plus jacket thickness) whose bend radii all satisfy `R >= min_bend_radius_mm`
+- **THEN** all swept pipe segments, fitting bodies, and harness bundle envelopes pass `cadio_kernel::validate`, the computed bundle diameter satisfies exact packing bounds (`>= sqrt(sum(d_i^2)) + 2 * jacket`), the routing BOM matches closed-form straight plus arc developed lengths within `1e-6 mm` with exact fitting counts, and clash/bend verification passes deterministically
+
+#### Scenario: Bend radii below min_bend_radius, invalid pipe walls, or clashing runs are refused or reported explicitly
+
+- **WHEN** a pipe or harness route contains an `Arc3D` or `Spline3D` segment whose minimum radius of curvature is strictly smaller than `min_bend_radius_mm`, specifies `2 * wall_thickness >= outer_diameter`, or intersects a declared obstacle or sibling run
+- **THEN** bend-radius and wall-thickness violations refuse upfront with a typed `RoutingError` naming the route, offending segment, measured radius, and `min_bend_radius_mm`, and clash verification reports the exact interfering run/obstacle IDs with zero false passes
+
+### Requirement: Kernel validates semantic ISO/ASME/GB MBD/PMI against live B-Rep geometry and projects annotations to 2D drawing views
+
+`cadio-kernel::pmi` SHALL validate `DatumFeature`s and `SemanticFeatureControlFrame`s across all 8 geometric characteristics (`Flatness`, `Parallelism`, `Perpendicularity`, `Concentricity`, `Position`, `Cylindricity`, `Runout`, `ProfileOfSurface`), `MMC`/`LMC` modifiers, and ordered datum frames against live B-Rep faces and axes, measuring actual geometric conformance, flagging stale anchors, and projecting semantic PMI symbols deterministically into 2D orthographic views.
+
+#### Scenario: Valid semantic PMI across all 8 GD&T characteristics passes live B-Rep validation and projects cleanly
+
+- **WHEN** `cadio_kernel::pmi::validate_pmi` evaluates a solid body carrying persistent-anchor `DatumFeature`s (`A`, `B`, `C`) and `SemanticFeatureControlFrame`s covering `Flatness`, `Parallelism`, `Perpendicularity`, `Concentricity`, `Position` (with `diameter_zone` and `MMC`), `Cylindricity`, `Runout`, and `ProfileOfSurface`
+- **THEN** every conforming frame reports `Valid` with deterministic measured live deviation within tolerance, `project_pmi_to_view` places finite non-overlapping 2D datum flags and feature control frames in view coordinates, and repeat evaluations are K0 bit-identical
+
+#### Scenario: Semantically illegal GD&T definitions or stale anchors fail live validation with named violations
+
+- **WHEN** `validate_pmi` receives (a) a `Flatness` or `Cylindricity` frame with a datum reference, (b) an `MMC`/`LMC` modifier attached to a single non-feature-of-size plane, (c) a `Cylindricity` or `Runout` frame targeting a planar face, (d) an undeclared datum letter, or (e) a dangling `PmiAnchor` after an upstream face deletion
+- **THEN** validation returns explicit typed `PmiViolation` diagnostics naming the offending frame ID and violation kind rather than silently passing
+
+### Requirement: Kernel generates exact B-Rep gouge-checked multi-axis CAM toolpaths with closed-form scallop height bounds
+
+`cadio-kernel::cam` SHALL generate deterministic cutter-location toolpaths directly from B-Rep geometry for `Facing`, `Pocket25D`, `Contour25D`, `DrillCycle`, `BallEnd3Axis`, and `Indexed5Axis` (`3+2` tilted work-plane) operations. Every cutting move MUST pass exact B-Rep gouge verification (`max_gouge_mm <= gouge_tolerance_mm`), and `BallEnd3Axis` finishing MUST satisfy its closed-form scallop height bound.
+
+#### Scenario: All six CAM operation families generate zero-gouge toolpaths satisfying closed-form scallop bounds
+
+- **WHEN** `cadio_kernel::cam` generates toolpaths over exact B-Rep solid features for `Facing`, `Pocket25D`, `Contour25D`, `DrillCycle`, `BallEnd3Axis` (`target_scallop_mm = 0.02 mm`), and `Indexed5Axis` (`30 deg` tilted face)
+- **THEN** exact B-Rep gouge verification reports `gouge_count == 0` (`max_gouge_mm <= 0.005 mm`) for every operation, `BallEnd3Axis` satisfies `max_measured_scallop_mm <= 0.02 mm` from its closed-form stepover bound, `Indexed5Axis` emits exact rotary work-plane angles aligned to the tilted face normal, and repeat runs are K0 bit-identical
+
+#### Scenario: Oversized tools or gouging toolpaths refuse explicitly with typed diagnostics
+
+- **WHEN** a caller requests a `Pocket25D` or `DrillCycle` with a cutter diameter larger than the feature width/bore, non-positive feed/spindle parameters, or a path that penetrates a protected solid wall beyond `gouge_tolerance_mm`
+- **THEN** `cadio-kernel::cam` refuses upfront with `CamError::GougeDetected` or `CamError::InaccessibleFeature` naming the offending operation, face ID, and penetration depth
+
+### Requirement: Pure-Rust conceptual modal CAE solves generalized symmetric eigenproblems within 3% of Euler-Bernoulli cantilever theory with mandatory early-warning disclaimer
+
+`cadio-kernel::fea::modal` SHALL solve the generalized symmetric eigenproblem `K * phi = omega^2 * M * phi` in pure safe Rust (zero external BLAS, `wasm32`-clean) over a closed manifold solid `Body`, returning sorted natural frequencies (Hz), mass-normalized mode shapes (`|phi_i^T M phi_j - delta_ij| <= 1e-6`), and unconditional `early_warning_only: true` plus `EARLY_WARNING_DISCLAIMER`.
+
+#### Scenario: Fixed-free rectangular cantilever beam 1st bending frequency matches Euler-Bernoulli closed form within 3%
+
+- **WHEN** `cadio_kernel::fea::modal::solve_modal_analysis` solves the first `>= 3` natural modes of a fixed-free rectangular 6061-T6 aluminum cantilever beam (`240 x 20 x 6 mm`, `E = 68,900 MPa`, `nu = 0.33`, `density = 2,700 kg/m^3`)
+- **THEN** the computed 1st bending natural frequency agrees with the closed-form Euler-Bernoulli value `f_1 = (1.87510407^2 / (2 * pi * L^2)) * sqrt(E * I / (rho * A))` within `<= 3%` relative error, mode shapes satisfy `|phi_i^T M phi_j - delta_ij| <= 1e-6`, `result.early_warning_only == true` with `EARLY_WARNING_DISCLAIMER`, and two consecutive solves are K0 bit-identical
+
+#### Scenario: Invalid material density, under-constrained faces, zero requested modes, or non-solid bodies refuse upfront
+
+- **WHEN** `solve_modal_analysis` receives `density_kg_m3 <= 0.0` or non-finite, `num_modes == 0`, an open sheet body, an unknown fixed `FaceId`, or zero fixed boundary faces
+- **THEN** the solver refuses upfront with a typed `FeaError` naming the violated constraint without returning unverified eigenvalues

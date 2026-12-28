@@ -923,45 +923,42 @@ the same rule, and a part moved onto another is a `hit`. The gap is surface to s
 bodies' triangles, and it is zero where they overlap, because sharing material is interference's
 question rather than a negative gap.
 
-What it deliberately does not do yet (aligned with [product/roadmap.md](product/roadmap.md) and [kernel-roadmap.md](kernel-roadmap.md) at `2026-12-25`):
+What it deliberately does not do yet (aligned with [product/roadmap.md](product/roadmap.md) and [kernel-roadmap.md](kernel-roadmap.md) at `2026-12-28`):
 
-- **long-tail singular free-form contacts & self-intersecting 3D offsets**: unified single-pipeline `fuse` Booleans (`#143` retired in `#406`), simultaneous N-body cellular partitioning (`fuse/nbody/`) and regular watertight NURBS–NURBS boolean trimming (`#410`), periodic curved-face chained Booleans, blind cut pockets, seam-aligned tangent unions, hybrid cellular partition (`doc.partition` with `BodyKind::NonManifold`), G1/G2 fillets (`doc.fillet`, `doc.fillet_variable`, `doc.fillet_chordal`, conic continuity), general rolling-ball face-to-face blends (`doc.fillet_face_to_face`), mixed-valence `N >= 3` vertex setbacks (`doc.fillet_vertex_setback`), continuous 3D RMF sweep twist/scale laws (`doc.sweep`, `#411`), and curved imported-STEP secondary edge fillets (`blend/imported_fillet.rs` closing `bored-bspline-cap.step` holed trims and `single_solid.step` verified via live Open CASCADE 7.9 readback, `#420`, `2026-12-26-deliver-wave3-step-corpus-and-windows`) all ship (`2026-12-25-deliver-wave2-unified-boolean-and-blends`), **while** singular tangent-surface overlap Booleans, self-intersecting 3D shell offset recovery, G3 Class-A fairing, and bore-invading or macroscopically open dirty-STEP edits remain explicitly refused;
+- **long-tail singular free-form contacts & self-intersecting 3D offsets**: unified single-pipeline `fuse` Booleans (`#143` retired in `#406`), simultaneous N-body cellular partitioning (`fuse/nbody/`) and regular watertight NURBS–NURBS boolean trimming (`#410`), periodic curved-face chained Booleans, blind cut pockets, seam-aligned tangent unions, hybrid cellular partition (`doc.partition` with `BodyKind::NonManifold`), G1/G2 fillets (`doc.fillet`, `doc.fillet_variable`, `doc.fillet_chordal`, conic continuity), general rolling-ball face-to-face blends (`doc.fillet_face_to_face`), mixed-valence `N >= 3` vertex setbacks (`doc.fillet_vertex_setback`), continuous 3D RMF sweep twist/scale laws (`doc.sweep`, `#411`), curved imported-STEP secondary edge fillets (`blend/imported_fillet.rs` closing `bored-bspline-cap.step` holed trims and `single_solid.step` verified via live Open CASCADE 7.9 readback, `#420`), and **Class-A G2/G3 variational NURBS fairing, surface continuity matching, and Catmull-Clark Sub-D ↔ NURBS watertight solids** (`#423`, `9ab47af3`, `2026-12-28-deliver-wave4-class-a-surfacing-and-verticals`) all ship, **while** singular tangent-surface overlap Booleans, self-intersecting 3D shell offset recovery, multi-patch global G3 fairing networks, and bore-invading or macroscopically open dirty-STEP edits remain explicitly refused;
 - **industrial STEP edge-case completeness & dirty-STEP corpus**: STEP import/export carries analytic surfaces
   (including `TOROIDAL_SURFACE` and `SURFACE_OF_REVOLUTION`), polynomial and rational NURBS patches
   (`RATIONAL_B_SPLINE_SURFACE`), `PCurve`s, `TRIMMED_CURVE`/`COMPOSITE_CURVE`/`SURFACE_CURVE`/`OFFSET_CURVE_3D`
   basis curves, `CONVERSION_BASED_UNIT` scaling, bored B-spline boolean & curved-fillet re-export winding, modular
-  Check → Clean `PCURVE` repair (`HealOptions::industrial()`, `heal/pcurve_repair.rs`), and a clean-provenance
+  Check → Clean `PCURVE` repair (`HealOptions::industrial()`, `heal/pcurve_repair.rs`), a clean-provenance
   **110-case dirty-STEP regression corpus** across 10 defect/entity categories (`0` panics, `27/27` live OCCT 7.9
-  readback, `#420`, `2026-12-26-deliver-wave3-step-corpus-and-windows`), **while** full AP242 semantic GD&T/PMI
-  round-tripping, out-of-closure conics (such as `HYPERBOLA`), and scaling beyond 110 cases toward 1,000s of
-  third-party fixtures remain open;
+  readback, `#420`), and **lossless STEP AP242 semantic PMI round-tripping** across all 8 GD&T characteristics,
+  `MMC`/`LMC` modifiers, and datum frames (`#422`, `2d8c1b43`,
+  `2026-12-28-deliver-wave4-mbd-pmi-and-large-scale-interfaces`), **while** out-of-closure conics (such as
+  `HYPERBOLA`), native DWG/RVT/IFC formats, and scaling beyond 110 cases toward 1,000s of third-party fixtures
+  remain open or explicitly out of scope;
 - **co-editing loop, simulation, scale & platform reach**: `cadio lsp`, `Focus | Pro` modes, on-canvas push/pull & edge
   gizmos, direct viewport joint dragging, `#[param(range)]` sliders, Canvas-Native Agent Bar + 3D Ghost Preview,
   occurrence-level GPU ID picking + viewport Pin-to-Agent annotations (`#395`), `observe.review_sheet` (`#394`),
-  early-warning single-part static FEA + viewport stress heatmap (`#397`), `wasm32-unknown-unknown` core
-  preview (`#396`), the verified **500–2,000+ mid-scale assembly tier** (shared `DefinitionId` GPU instancing, LOD,
-  virtualized assembly tree, incremental dirty-dependency rebuild cache, and quantified TNP survival gate, `#414`),
-  coupled multi-loop `Gear`/`RackAndPinion`/`CamFollower`/`LimitDistance`/`LimitAngle` assembly mates with
-  `flexible: true` sub-assemblies & Jacobian SVD `OverConstraintReport` (`#415`), and **Windows native desktop +
-  v1 distribution** (`nsh-platform-windows = "=0.10.1"`, pure-safe-Rust `127.0.0.1` loopback IPC, `package-windows.py`
-  + zero-interpreter `install.ps1` verified under 9 traps with rollback, `windows-latest` 12/12 CI, `#417`) all ship
-  (`2026-12-25-deliver-interactive-coediting-loop`, `2026-12-25-deliver-simulation-and-web-preview`,
-  `2026-12-26-deliver-wave3-scale-constraints-and-3d-sketch`,
-  `2026-12-26-deliver-wave3-step-corpus-and-windows`), **while** Stage 3 **10k–100k+ out-of-core assembly streaming**,
-  dynamic rigid-body physics/friction simulation, Authenticode release signing, and Windows embedded `alan-app-sdk`
-  support remain open;
-- **advanced sheet metal, molds/piping, surface-curve 3D sketching & full GD&T/PMI**: 2D constrained sketches
-  (`SketchSystem2`), constrained **3D sketches** (`SketchSystem3` + `sketch3d_wire` sweep/tube/weldment spines +
-  `cadio-design::sketch3d` + 6 typed commands + 3D viewport overlay, `#416`,
-  `2026-12-26-deliver-wave3-scale-constraints-and-3d-sketch`), DFM linting, Z-sweep print preview, initial structural
-  weldments, built-in standard parts (`cadio-design::standard` ISO fasteners, exact `cadio_kernel::thread` helical
-  threads, `cadio_kernel::gear` involute spur/helical gears, bearings, extrusions, `#407`), Sheet Metal MVP (flanges,
-  K-factor / bend deduction, corner reliefs, layered flat-pattern DXF R12, `#403`), real-time `wgpu` Zebra stripes &
-  `SurfaceEval` Curvature Comb diagnostics (`#405`), and associative production drawing sheets (including AWS A2.4 /
-  ISO 2553 weld symbols, associative BOM balloons, and orthographic break views, `#408`) ship
-  (`2026-12-25-deliver-wave2-engineering-workbenches`), **while** 3D curves constrained onto arbitrary trimmed NURBS
-  surfaces, advanced Sheet Metal (hems, jogs, lofted bends, forming tools), Molds/Piping, full ISO/ASME/GB
-  GD&T/MBD/PMI, and importing existing drawings remain open (DWG remains out of scope in favor of DXF);
+  early-warning single-part static FEA + viewport stress heatmap (`#397`), **pure-Rust TET4/TET10 conceptual modal
+  CAE** (`observe.modal_estimate`, `early_warning_only: true`, `#425`), `wasm32-unknown-unknown` core preview
+  (`#396`), the verified **500–2,000+ mid-scale assembly tier** (`#414`), **10,000+ out-of-core assembly streaming**
+  with pure-safe-Rust disk caching, bounded LRU resident RAM (`<= 25%` eager expansion), and `StreamingBvh`
+  frustum/LOD culling (`#425`, `b8e0c21c`), coupled multi-loop `Gear`/`RackAndPinion`/`CamFollower`/`LimitDistance`/
+  `LimitAngle` assembly mates with `flexible: true` sub-assemblies & Jacobian SVD `OverConstraintReport` (`#415`),
+  and **Windows native desktop + v1 distribution** (`#417`) all ship, **while** **100k+ distributed assembly
+  streaming**, full multi-physics CFD/thermal/nonlinear & multi-part FEA, dynamic rigid-body physics/friction
+  simulation, Authenticode release signing, and Windows embedded `alan-app-sdk` support remain open;
+- **advanced sheet metal, continuous 5-axis CAM & surface-curve 3D sketching**: 2D constrained sketches
+  (`SketchSystem2`), constrained **3D sketches** (`SketchSystem3` + `sketch3d_wire`, `#416`), DFM linting, Z-sweep
+  print preview, initial structural weldments, built-in standard parts (`#407`), Sheet Metal MVP (`#403`), real-time
+  `wgpu` Zebra stripes & `SurfaceEval` Curvature Comb diagnostics (`#405`), associative production drawing sheets
+  (`#408`), **Mold & Castings** core/cavity splitting + **`Sketch3D`-based Piping / Wire Routing** (`#421`,
+  `839c5884`), **semantic ISO/ASME/GB MBD/PMI** + **DXF R12/R2010 & SVG 1.1 2D drawing import** (`#422`, `2d8c1b43`),
+  and **2.5D / 3-axis ball-end / indexed `3+2` 5-axis CAM** toolpaths with exact B-Rep gouge/scallop verification +
+  ISO 6983 RS-274 G-code export (`#425`, `b8e0c21c`) all ship, **while** 3D curves constrained onto arbitrary trimmed
+  NURBS surfaces, advanced Sheet Metal (hems, jogs, lofted bends, forming tools), simultaneous continuous 5-axis
+  gouge-free CAM & machine-specific post-processors, and native DWG/RVT/IFC remain open or explicitly out of scope;
 - **choosing a document by clicking through folders**: the pane lists what has already been
   opened, filtered by typing, and offers a typed path for anything else (ADR 0012);
 - **boolean verification**: numerical correctness is gated by closed forms, closure,
