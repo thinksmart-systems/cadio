@@ -25,9 +25,9 @@ use crate::dxf::mm_per;
 use super::dxf_helpers::{
     aci_to_rgb, collect_mtext_string, decode_dxf_text_escapes, detect_unsupported_mtext_formatting,
     dxf_has_non_pos_z_ocs, dxf_pre_dispatch_unmapped_reason, dxf_skip_compound_children,
-    mtext_first_line_down_offset, normalize_dxf_sheet_origin, parse_dxf_insunits,
-    parse_dxf_mtext_layout, parse_dxf_pairs, parse_dxf_text_layout, sanitize_mtext,
-    split_dxf_mtext_paragraphs,
+    intersect_lines_2d, mtext_first_line_down_offset, normalize_dxf_sheet_origin,
+    parse_dxf_insunits, parse_dxf_mtext_layout, parse_dxf_pairs, parse_dxf_text_layout,
+    sanitize_mtext, split_dxf_mtext_paragraphs,
 };
 use super::{classify_linetype, validate_chord_tol};
 
@@ -1245,6 +1245,20 @@ fn parse_dxf_dimension(
         default_val_str
     };
 
+    if kind == "linear"
+        && let Some(rot_deg) = rot_linear_deg
+        && let (Some(a), Some(b)) = (p13, p14)
+    {
+        let (sin_r, cos_r) = rot_deg.to_radians().sin_cos();
+        let d_perp = -(b[0] - a[0]) * sin_r + (b[1] - a[1]) * cos_r;
+        if d_perp.abs() > 1e-6 {
+            return Err(format!(
+                "DXF type-0 rotated linear DIMENSION witness origins are offset {:.4} mm perpendicular to group-50 axis ({rot_deg} deg); skipped without relocating witness origins",
+                d_perp.abs()
+            ));
+        }
+    }
+
     let dim = ImportedDimension {
         layer: layer.to_owned(),
         kind,
@@ -1330,23 +1344,6 @@ fn resolve_dxf_angular_geometry(
     })
 }
 
-fn intersect_lines_2d(a1: [f64; 2], a2: [f64; 2], b1: [f64; 2], b2: [f64; 2]) -> Option<[f64; 2]> {
-    let da = [a2[0] - a1[0], a2[1] - a1[1]];
-    let db = [b2[0] - b1[0], b2[1] - b1[1]];
-    let denom = da[0] * db[1] - da[1] * db[0];
-    if denom.abs() <= 1e-9 {
-        return None;
-    }
-    let diff = [b1[0] - a1[0], b1[1] - a1[1]];
-    let t = (diff[0] * db[1] - diff[1] * db[0]) / denom;
-    let p = [a1[0] + t * da[0], a1[1] + t * da[1]];
-    if p[0].is_finite() && p[1].is_finite() {
-        Some(p)
-    } else {
-        None
-    }
-}
-
 fn dimension_to_annotation(
     dim: &ImportedDimension,
     p13: Option<[f64; 2]>,
@@ -1362,18 +1359,19 @@ fn dimension_to_annotation(
             _ => return None,
         };
         let (s, e, fallback_val, offset) = if let Some(rot_deg) = rot_linear_deg {
-            // DXF type-0 rotated linear dimension: project witness delta onto group-50 axis.
+            // DXF type-0 rotated linear dimension: require collinear witness origins so extension
+            // lines stay anchored at their true (13/23, 14/24) coordinates.
             let (sin_r, cos_r) = rot_deg.to_radians().sin_cos();
             let d_along = (raw_e[0] - raw_s[0]) * cos_r + (raw_e[1] - raw_s[1]) * sin_r;
-            if d_along.abs() <= 1e-6 {
+            let d_perp = -(raw_e[0] - raw_s[0]) * sin_r + (raw_e[1] - raw_s[1]) * cos_r;
+            if d_along.abs() <= 1e-6 || d_perp.abs() > 1e-6 {
                 return None;
             }
-            let proj_e = [raw_s[0] + cos_r * d_along, raw_s[1] + sin_r * d_along];
             let off = p10.unwrap_or([
-                0.5 * (raw_s[0] + proj_e[0]) - sin_r * 8.0,
-                0.5 * (raw_s[1] + proj_e[1]) + cos_r * 8.0,
+                0.5 * (raw_s[0] + raw_e[0]) - sin_r * 8.0,
+                0.5 * (raw_s[1] + raw_e[1]) + cos_r * 8.0,
             ]);
-            (raw_s, proj_e, d_along.abs(), off)
+            (raw_s, raw_e, d_along.abs(), off)
         } else {
             let off = p10
                 .or_else(|| dim.def_points_mm.get(2).copied())

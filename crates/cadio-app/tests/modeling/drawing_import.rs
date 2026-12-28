@@ -1329,18 +1329,22 @@ fn dxf_type0_rotated_linear_dim_projects_along_axis_and_svg_font_size_uses_viewb
     let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
     let ui = UiSnapshot::default();
 
-    // 1. DXF type-0 horizontal rotated dimension (50=0) between (0,0) and (10,10) with no group 42:
-    //    must project to horizontal span 10.0 mm (NOT diagonal 14.14 mm), and vertical (50=90) -> 10.0 mm.
+    // 1. DXF type-0 rotated linear dimensions: aligned witness origins (50=0 on (0,0)-(10,0) and
+    //    50=90 on (0,0)-(0,10)) preserve cleanly with exact 10.0 mm span and origins, while
+    //    staggered off-axis origins ((0,0)-(10,10) with 50=0 / 50=90) report unmapped without
+    //    relocating the second witness origin.
     let dxf_in = concat!(
         "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
         "0\nSECTION\n2\nENTITIES\n",
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n0.0\n23\n0.0\n14\n10.0\n24\n0.0\n10\n10.0\n20\n15.0\n50\n0.0\n",
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n0.0\n23\n0.0\n14\n0.0\n24\n10.0\n10\n15.0\n20\n10.0\n50\n90.0\n",
         "0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n0.0\n23\n0.0\n14\n10.0\n24\n10.0\n10\n10.0\n20\n15.0\n50\n0.0\n",
         "0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n0.0\n23\n0.0\n14\n10.0\n24\n10.0\n10\n15.0\n20\n10.0\n50\n90.0\n",
         "0\nENDSEC\n0\nEOF\n",
     );
     let dxf_path = tmp.path("rot_lin.dxf");
     std::fs::write(&dxf_path, dxf_in).unwrap();
-    registry
+    let dxf_out = registry
         .call(
             "doc.import_drawing",
             json!({ "path": dxf_path.display().to_string(), "sheet_name": "rot_lin" }),
@@ -1348,6 +1352,19 @@ fn dxf_type0_rotated_linear_dim_projects_along_axis_and_svg_font_size_uses_viewb
             &ui,
         )
         .expect("import rotated linear DXF dims");
+    let unmapped = dxf_out.result["report"]["unmapped_entities"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        unmapped.len(),
+        2,
+        "staggered off-axis type-0 dims must report unmapped"
+    );
+    assert!(
+        unmapped
+            .iter()
+            .all(|u| u["reason"].as_str().unwrap().contains("witness origins"))
+    );
     let sheet = session.drawing_sheet("rot_lin").expect("rot_lin");
     let anns: Vec<_> = sheet.annotations.values().flatten().collect();
     assert_eq!(anns.len(), 2);
@@ -1358,14 +1375,7 @@ fn dxf_type0_rotated_linear_dim_projects_along_axis_and_svg_font_size_uses_viewb
             value_mm,
             ..
         } => {
-            assert!(
-                (start_mm[1] - end_mm[1]).abs() < 1e-6,
-                "50=0 rotated dim must be horizontal, got {start_mm:?} -> {end_mm:?}"
-            );
-            assert!(
-                (*value_mm - 10.0).abs() < 1e-6,
-                "50=0 rotated dim between (0,0)-(10,10) must measure 10.0 mm, got {value_mm}"
-            );
+            assert!((start_mm[1] - end_mm[1]).abs() < 1e-6 && (*value_mm - 10.0).abs() < 1e-6);
         }
         other => panic!("expected Linear annotation, got {other:?}"),
     }
@@ -1376,11 +1386,7 @@ fn dxf_type0_rotated_linear_dim_projects_along_axis_and_svg_font_size_uses_viewb
             value_mm,
             ..
         } => {
-            assert!(
-                (start_mm[0] - end_mm[0]).abs() < 1e-6,
-                "50=90 rotated dim must be vertical, got {start_mm:?} -> {end_mm:?}"
-            );
-            assert!((*value_mm - 10.0).abs() < 1e-6);
+            assert!((start_mm[0] - end_mm[0]).abs() < 1e-6 && (*value_mm - 10.0).abs() < 1e-6);
         }
         other => panic!("expected Linear annotation, got {other:?}"),
     }

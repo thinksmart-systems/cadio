@@ -697,6 +697,28 @@ pub(crate) fn dxf_pre_dispatch_unmapped_reason(
     None
 }
 
+pub(crate) fn intersect_lines_2d(
+    a1: [f64; 2],
+    a2: [f64; 2],
+    b1: [f64; 2],
+    b2: [f64; 2],
+) -> Option<[f64; 2]> {
+    let da = [a2[0] - a1[0], a2[1] - a1[1]];
+    let db = [b2[0] - b1[0], b2[1] - b1[1]];
+    let denom = da[0] * db[1] - da[1] * db[0];
+    if denom.abs() <= 1e-9 {
+        return None;
+    }
+    let diff = [b1[0] - a1[0], b1[1] - a1[1]];
+    let t = (diff[0] * db[1] - diff[1] * db[0]) / denom;
+    let p = [a1[0] + t * da[0], a1[1] + t * da[1]];
+    if p[0].is_finite() && p[1].is_finite() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
 /// Return an explicit diagnostic reason when a DXF entity belongs to paper space (group `67 != 0`
 /// or invalid) or a non-`Model` layout tab (group `410` present and not `"Model"`), preventing
 /// paper-space layouts from being silently superimposed onto model-space coordinates.
