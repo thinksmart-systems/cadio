@@ -13,6 +13,31 @@
 #include <string>
 #include <vector>
 
+constexpr double integrationPrecision = 1e-10;
+
+// OCCT estimates the relative integration error. On multi-span spline walls the
+// adaptive Gauss rule can stop above the requested precision. Re-integrate
+// volume, centroid and inertia together, independently of the expected values.
+bool volumeProperties(const TopoDS_Shape& shape, GProp_GProps& props) {
+    const double error = BRepGProp::VolumeProperties(shape, props, integrationPrecision);
+    if (!std::isfinite(error) || error < 0) return false;
+    if (error <= integrationPrecision) return true;
+    // Ask Gauss-Kronrod for a guard digit. The requested precision is an
+    // integration target. The caller still checks the measured geometry.
+    GProp_GProps refined;
+    const double estimate = BRepGProp::VolumePropertiesGK(
+        shape, refined, integrationPrecision * 0.1,
+        /*OnlyClosed=*/false, /*IsUseSpan=*/false, /*CGFlag=*/true, /*IFlag=*/true);
+    if (!std::isfinite(estimate) || estimate < 0 || estimate >= error) {
+        std::cerr << "Volume integration did not converge: " << error << ", " << estimate << '\n';
+        return false;
+    }
+    if (estimate > integrationPrecision)
+        std::cerr << "Relative volume error estimate after refinement: " << estimate << '\n';
+    props = refined;
+    return true;
+}
+
 int main(int argc, char** argv) {
     // --measure-solids distinguishes a completed transfer that cannot
     // certify a solid from a reader that could not run or load the file.
@@ -36,9 +61,6 @@ int main(int argc, char** argv) {
         std::cerr << argv[1] << " offered " << roots << " roots and transferred " << transferred << '\n';
         return 1;
     }
-    // Fixed quadrature can miss the ends of small blends on long planar trims.
-    // Use adaptive integration for both centroid and total volume.
-    constexpr double integrationPrecision = 1e-10;
     std::vector<gp_Pnt> centers;
     for (int i = 4; i < argc; i += 3)
         centers.emplace_back(std::stod(argv[i]), std::stod(argv[i + 1]), std::stod(argv[i + 2]));
@@ -48,7 +70,7 @@ int main(int argc, char** argv) {
         ++solids;
         if (argc == 4) continue;
         GProp_GProps solid;
-        BRepGProp::VolumeProperties(it.Current(), solid, integrationPrecision);
+        if (!volumeProperties(it.Current(), solid)) return 1;
         const auto p = solid.CentreOfMass();
         if (measure) {
             const auto& body = it.Current();
@@ -99,7 +121,7 @@ int main(int argc, char** argv) {
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) ++faces;
     const bool valid = BRepCheck_Analyzer(shape).IsValid();
     GProp_GProps mass;
-    BRepGProp::VolumeProperties(shape, mass, integrationPrecision);
+    if (!volumeProperties(shape, mass)) return 1;
     const double volume = mass.Mass();
     std::cout << std::setprecision(15) << argv[1] << " roots=" << roots << " transferred=" << transferred
               << " solids=" << solids << " faces=" << faces << " valid=" << valid
