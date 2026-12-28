@@ -26,11 +26,13 @@ jobs:
         if: runner.os == 'macOS'
         run: echo 'MACOSX_DEPLOYMENT_TARGET=14.0' >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+      # This reusable workflow is called on PRs (not push/main) by ci.yml, so
+      # always allow saving the shared cache to avoid cold Windows/macOS builds.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           env-vars: MACOSX_DEPLOYMENT_TARGET
           shared-key: native-contracts
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true
       - name: Install GTK and GPU test runtime
         if: runner.os == 'Linux'
         run: |

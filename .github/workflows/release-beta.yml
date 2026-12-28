@@ -8,8 +8,11 @@ on:
       - "docs/**"
       - "openspec/**"
       - "website/**"
+      - "scripts/agent-bench/**"
+      - "scripts/tests/test_agent_bench.py"
       - "**.md"
       - ".github/release-drafter.yml"
+      - ".github/workflows/ci.yml"
       - ".github/workflows/release-drafter.yml"
       - ".github/workflows/website.yml"
   workflow_dispatch:
