@@ -28,6 +28,7 @@ jobs:
     outputs:
       scope: ${{ steps.filter.outputs.scope }}
       website: ${{ steps.filter.outputs.website }}
+      step: ${{ steps.filter.outputs.step }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,23 +45,30 @@ jobs:
           elif [[ -n "$BASE" ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             range="$BASE..$HEAD_SHA"
           else
-            printf 'scope=full\nwebsite=true\n' >> "$GITHUB_OUTPUT"
+            printf 'scope=full\nwebsite=true\nstep=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git diff --name-only --no-renames -z "$range" > "$RUNNER_TEMP/paths"
           scope=none
           website=false
+          step=false
           while IFS= read -r -d '' path; do
             case "$path" in
               website/*) website=true ;;
-              .github/workflows/ci.yml) website=true; scope=full ;;
-              formal/*|openspec/*|fuzz/*|ast-grep/*|deny.toml) if [[ "$scope" == none ]]; then scope=quality; fi ;;
-              docs/agent-workflow.md|docs/architecture.md|docs/roadmap.md|docs/decisions/just-ui-default.md|docs/evidence/*) scope=full ;;
+              .github/workflows/ci.yml) website=true; scope=full; step=true ;;
+              scripts/agent-bench/tasks.json)
+                scope=full ;;
+              formal/*|openspec/*|fuzz/*|ast-grep/*|deny.toml|scripts/agent-bench/*|scripts/tests/test_agent_bench.py)
+                if [[ "$scope" == none ]]; then scope=quality; fi ;;
+              docs/agent-workflow.md|docs/architecture.md|docs/roadmap.md|docs/decisions/just-ui-default.md|docs/evidence/*)
+                scope=full ;;
               docs/*|README.md|.github/workflows/kani-weekly.yml|.github/workflows/mutation-weekly.yml|.github/workflows/eval-weekly.yml) ;;
+              Cargo.toml|Cargo.lock|rust-toolchain.toml|crates/cadio-model/*|crates/cadio-kernel/*|crates/cadio-exchange/*|crates/cadio-design/*|crates/cadio-app/*|examples/*|scripts/check-step-transfer.sh|scripts/step-transfer/*|fixtures/*)
+                scope=full; step=true ;;
               *) scope=full ;;
             esac
           done < "$RUNNER_TEMP/paths"
-          printf 'scope=%s\nwebsite=%s\n' "$scope" "$website" >> "$GITHUB_OUTPUT"
+          printf 'scope=%s\nwebsite=%s\nstep=%s\n' "$scope" "$website" "$step" >> "$GITHUB_OUTPUT"
 
   website:
     needs: [changes]
@@ -224,7 +232,7 @@ jobs:
     name: Independent Open CASCADE STEP transfer
     # Keep the independent reader on the same LTS baseline as Linux packaging.
     needs: [changes]
-    if: needs.changes.outputs.scope == 'full'
+    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.step == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -245,13 +253,16 @@ jobs:
         run: |
           jq -e --arg event "$GITHUB_EVENT_NAME" '
             .changes.outputs.scope as $scope |
+            .changes.outputs.step as $step |
             .changes.result == "success" and
             ($scope == "full" or $scope == "quality" or $scope == "none") and
+            ($step == "true" or $step == "false") and
             ((.changes.outputs.website == "true" and .website.result == "success") or
              (.changes.outputs.website == "false" and .website.result == "skipped")) and
             all(to_entries[] | select(.key != "changes" and .key != "website");
               .value.result == (
                 if $scope == "none" or ($scope == "quality" and .key != "fast-gate") then "skipped"
+                elif .key == "step-transfer" and $step != "true" then "skipped"
                 elif .key == "native-desktop" and $event == "push" then "skipped"
                 elif .key == "macos-check" and $event == "pull_request" then "skipped"
                 else "success" end))
