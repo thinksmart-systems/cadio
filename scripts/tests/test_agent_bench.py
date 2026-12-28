@@ -434,7 +434,7 @@ class ProductReadbackTests(unittest.TestCase):
             if tool == "observe.facts" and reopened is not None:
                 return False, {"bodies": [{"bounds": box} for box in reopened["bounds"]]}, None
             if tool == "observe.lint" and reopened is not None:
-                return False, {"clean": reopened["lint_clean"]}, None
+                return False, {"clean": reopened.get("native_clean", reopened["lint_clean"])}, None
             return False, {}, None
 
         def run(args, **kwargs):
@@ -501,6 +501,25 @@ class ProductReadbackTests(unittest.TestCase):
                 for a, b in ((moved, good), (good, moved), (moved, moved), (good, dict(good, facts={}))):
                     result = self.verify(product, dict(a, lint_clean=clean), b, reopened=good, task=task)
                     self.assertFalse(result["passed"] or result["details"]["draft_edit"])
+
+    def test_clean_steps_cannot_clear_an_unverified_fit_on_a_reopened_single_part(self):
+        # Union can consume both members of a fit. Neither STEP carries the declaration.
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "np_05_stepped_cylinder_union")
+        observed = _passing_record(task)["observed"]
+        good = dict(self.good, volume=observed["volume"], extents=[20, 20, 20],
+                    bounds=[[[-10, -10, -6], [10, 10, 14]]], facts={"bodies": observed["members"]})
+        for clean in (True, False, None):
+            with self.subTest(clean=clean):
+                result = self.verify("cadio", good, good, reopened=dict(good, native_clean=clean), task=task)
+                self.assertTrue(result["independent_readback"])
+                self.assertEqual(result["passed"], clean is True)
+                self.assertEqual(result["reopen_survival"], clean is True)
+                details = result["details"]
+                self.assertEqual(details["missing_evidence"], clean is None)
+                self.assertFalse(details["draft_edit"])
+                if clean is not True:
+                    category = "unavailable" if clean is None else "failures"
+                    self.assertIn("native: lint_clean", details["reopened"][category])
 
     def test_a_draft_edit_is_distinct_from_a_verified_delivery_for_both_products(self):
         task = {"oracle": dict(self.oracle, require_lint_clean=False)}

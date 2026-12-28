@@ -45,6 +45,11 @@ Every stage still needs a lint result. A dirty stage excludes the trial from
 Pass@1 and Pass@3. A missing result or an incorrect edit earns neither outcome.
 The same rules apply to original sessions, reopened files and submitted STEP.
 
+The comparison checks `observe.lint` on every reopened Cadio document before
+export, including single parts. A union can consume the two bodies of a
+declared fit. The exported STEP can be valid while the native document still
+reports an unverified fit. A missing native lint result earns no reopen credit.
+
 The flange and bracket layouts have known overlaps. Editing both correctly
 can leave two draft edits in the 30-task denominator. In this case the
 offline verifier exits with status 1 and retains the scorecard. A successful
