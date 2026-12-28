@@ -131,3 +131,71 @@ fn raster_viewport_never_enables_ground_shadow_and_gates_crevice_ao_on_opaque_fa
         assert!(!sec_ao, "section cut disables crevice AO");
     }
 }
+
+#[test]
+fn gpu_fallback_distinguishes_missing_device_from_active_compile_and_ready_supersedes() {
+    assert!(GPU_READY_SAFETY_TIMEOUT >= Duration::from_secs(15));
+    // GPU-less host (`device_opened == false`) falls back once open timeout elapses.
+    assert!(!should_activate_software_fallback(
+        false,
+        false,
+        Duration::from_secs(1)
+    ));
+    assert!(should_activate_software_fallback(
+        false,
+        false,
+        GPU_DEVICE_OPEN_TIMEOUT
+    ));
+    // Active GPU host (`device_opened == true`) does NOT fall back at the open timeout;
+    // it waits until the generous hung-host safety net.
+    assert!(!should_activate_software_fallback(
+        false,
+        true,
+        GPU_DEVICE_OPEN_TIMEOUT
+    ));
+    assert!(!should_activate_software_fallback(
+        false,
+        true,
+        Duration::from_secs(10)
+    ));
+    assert!(should_activate_software_fallback(
+        false,
+        true,
+        GPU_READY_SAFETY_TIMEOUT
+    ));
+    // Ready GPU never activates software fallback regardless of elapsed time.
+    assert!(!should_activate_software_fallback(
+        true,
+        true,
+        Duration::from_secs(60)
+    ));
+    assert!(!should_activate_software_fallback(
+        true,
+        false,
+        Duration::from_secs(60)
+    ));
+
+    // Starting state before GPU ready or fallback timeout.
+    assert_eq!(
+        viewport_status_caption(false, false, String::new(), false, None),
+        "Starting graphics…"
+    );
+    // Software fallback omits stray leading separator when base caption is empty.
+    assert_eq!(
+        viewport_status_caption(false, true, String::new(), false, None),
+        "Software"
+    );
+    assert_eq!(
+        viewport_status_caption(false, true, "1 body".into(), false, None),
+        "1 body · Software"
+    );
+    // GPU ready always supersedes fallback even if fallback had previously fired.
+    assert_eq!(
+        viewport_status_caption(true, true, "1 body".into(), false, None),
+        "1 body"
+    );
+    assert_eq!(
+        viewport_status_caption(true, true, String::new(), true, Some((16, 64))),
+        "Studio RT · 16/64 spp"
+    );
+}

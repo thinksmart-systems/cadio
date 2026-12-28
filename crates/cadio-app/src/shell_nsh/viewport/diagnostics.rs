@@ -220,6 +220,180 @@ fn check_names_entity(query: &str, id: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy)]
+struct ScreenBounds {
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+impl ScreenBounds {
+    fn of_polygon(points: &[cadio_viewer::Point2]) -> Option<Self> {
+        let first = points.first()?;
+        let mut bounds = Self {
+            min_x: first.x,
+            max_x: first.x,
+            min_y: first.y,
+            max_y: first.y,
+        };
+        for p in &points[1..] {
+            bounds.min_x = bounds.min_x.min(p.x);
+            bounds.max_x = bounds.max_x.max(p.x);
+            bounds.min_y = bounds.min_y.min(p.y);
+            bounds.max_y = bounds.max_y.max(p.y);
+        }
+        Some(bounds)
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            min_x: self.min_x.min(other.min_x),
+            max_x: self.max_x.max(other.max_x),
+            min_y: self.min_y.min(other.min_y),
+            max_y: self.max_y.max(other.max_y),
+        }
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        const EPS: f32 = 1.0e-3;
+        self.max_x > other.min_x + EPS
+            && other.max_x > self.min_x + EPS
+            && self.max_y > other.min_y + EPS
+            && other.max_y > self.min_y + EPS
+    }
+}
+
+/// Separating-axis test for strict 2D interior overlap between two convex screen polygons.
+/// Polygons that only touch along a shared edge or vertex return `false`.
+fn polygons_overlap_interior(a: &[cadio_viewer::Point2], b: &[cadio_viewer::Point2]) -> bool {
+    const EPS: f32 = 1.0e-3;
+    if a.len() < 3 || b.len() < 3 {
+        return false;
+    }
+    let separated_by_edges = |poly: &[cadio_viewer::Point2]| {
+        for i in 0..poly.len() {
+            let p0 = poly[i];
+            let p1 = poly[(i + 1) % poly.len()];
+            let nx = -(p1.y - p0.y);
+            let ny = p1.x - p0.x;
+            let len = nx.hypot(ny);
+            if len <= EPS {
+                continue;
+            }
+            let (nx, ny) = (nx / len, ny / len);
+            let mut min_a = f32::INFINITY;
+            let mut max_a = f32::NEG_INFINITY;
+            for p in a {
+                let d = p.x * nx + p.y * ny;
+                min_a = min_a.min(d);
+                max_a = max_a.max(d);
+            }
+            let mut min_b = f32::INFINITY;
+            let mut max_b = f32::NEG_INFINITY;
+            for p in b {
+                let d = p.x * nx + p.y * ny;
+                min_b = min_b.min(d);
+                max_b = max_b.max(d);
+            }
+            if max_a <= min_b + EPS || max_b <= min_a + EPS {
+                return true;
+            }
+        }
+        false
+    };
+    !separated_by_edges(a) && !separated_by_edges(b)
+}
+
+/// Coalesced set of projected polygons sharing a model face and quantized shade.
+///
+/// Built from back-to-front depth-sorted polygons by only merging polygons across
+/// intervening batches that have zero 2D screen-space interior overlap, guaranteeing
+/// exact per-polygon occlusion order while eliminating internal seams on planar faces.
+pub(super) struct SoftwareFaceBatch {
+    pub(super) face_index: usize,
+    pub(super) shade_key: i32,
+    pub(super) shade: f32,
+    pub(super) faces: Vec<cadio_viewer::FaceOutline>,
+    bounds: ScreenBounds,
+}
+
+impl SoftwareFaceBatch {
+    fn overlaps_polygon(&self, points: &[cadio_viewer::Point2], bounds: ScreenBounds) -> bool {
+        if !self.bounds.overlaps(bounds) {
+            return false;
+        }
+        self.faces
+            .iter()
+            .any(|f| polygons_overlap_interior(&f.points, points))
+    }
+
+    fn overlaps_batch(&self, other: &Self) -> bool {
+        if !self.bounds.overlaps(other.bounds) {
+            return false;
+        }
+        self.faces.iter().any(|a| {
+            other
+                .faces
+                .iter()
+                .any(|b| polygons_overlap_interior(&a.points, &b.points))
+        })
+    }
+}
+
+pub(super) fn batch_software_faces(
+    mut faces: Vec<cadio_viewer::FaceOutline>,
+) -> Vec<SoftwareFaceBatch> {
+    faces.sort_by(|a, b| {
+        b.depth
+            .total_cmp(&a.depth)
+            .then_with(|| a.face_index.cmp(&b.face_index))
+    });
+    let mut batches: Vec<SoftwareFaceBatch> = Vec::new();
+    for face in faces {
+        let Some(bounds) = ScreenBounds::of_polygon(&face.points) else {
+            continue;
+        };
+        let shade_key = (face.shade * 255.0).round() as i32;
+        if let Some(pos) = batches
+            .iter()
+            .rposition(|b| b.face_index == face.face_index && b.shade_key == shade_key)
+        {
+            let intervening = &batches[pos + 1..];
+            // Safe to move `face` back into `batches[pos]` if it does not overlap any intervening batch.
+            if !intervening
+                .iter()
+                .any(|other| other.overlaps_polygon(&face.points, bounds))
+            {
+                let batch = &mut batches[pos];
+                batch.bounds = batch.bounds.union(bounds);
+                batch.faces.push(face);
+                continue;
+            }
+            // Otherwise, safe to slide `batches[pos]` forward to the end if it does not overlap
+            // any intervening batch (e.g. a far top-cap triangle sliding past a bore wall).
+            if !intervening
+                .iter()
+                .any(|other| other.overlaps_batch(&batches[pos]))
+            {
+                let mut batch = batches.remove(pos);
+                batch.bounds = batch.bounds.union(bounds);
+                batch.faces.push(face);
+                batches.push(batch);
+                continue;
+            }
+        }
+        batches.push(SoftwareFaceBatch {
+            face_index: face.face_index,
+            shade_key,
+            shade: face.shade,
+            faces: vec![face],
+            bounds,
+        });
+    }
+    batches
+}
+
 pub(super) fn software_model(
     mut paint: Painter,
     wb: &Workbench,
@@ -246,7 +420,7 @@ pub(super) fn software_model(
         return paint;
     };
     let t = crate::theme::tokens(dark);
-    for mut item in frame.items {
+    for item in frame.items {
         let id = item.entity.to_string();
         let diff = source_tint(wb, &id, &t)
             .or_else(|| patch.and_then(|p| patch_tint(p, &id, &t)))
@@ -275,24 +449,19 @@ pub(super) fn software_model(
             }
         };
         if style.paints_faces() {
-            item.faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-            // A planar model face can contain hundreds of adjacent polygons. A
-            // separate antialiased fill on each leaves dark internal seams. Fill
-            // consecutive pieces of the same face and shade as one compound path;
-            // boundaries of holes remain boundaries and painter order is preserved.
-            for group in item.faces.chunk_by(|a, b| {
-                a.face_index == b.face_index && (a.shade * 255.).round() == (b.shade * 255.).round()
-            }) {
-                let first = &group[0];
-                let base = tint(PickKind::Face, first.face_index).unwrap_or(color!(t, body_face));
+            // Coalesce polygons of the same model face and quantized shade across
+            // non-overlapping intervening batches so planar faces paint in one compound
+            // path while preserving exact per-polygon occlusion when faces overlap.
+            for batch in batch_software_faces(item.faces) {
+                let base = tint(PickKind::Face, batch.face_index).unwrap_or(color!(t, body_face));
                 let color = nsh_core::Rgba {
-                    r: base.r * first.shade,
-                    g: base.g * first.shade,
-                    b: base.b * first.shade,
+                    r: base.r * batch.shade,
+                    g: base.g * batch.shade,
+                    b: base.b * batch.shade,
                     a: if style.see_through() { 0.36 } else { base.a },
                 };
                 paint = paint.begin_path().fill_color(color);
-                for face in group {
+                for face in &batch.faces {
                     if let Some((a, rest)) = face.points.split_first() {
                         paint = paint.move_to(a.x, a.y);
                         for p in rest {
@@ -301,7 +470,13 @@ pub(super) fn software_model(
                         paint = paint.close_path();
                     }
                 }
-                paint = paint.fill();
+                if style.see_through() {
+                    paint = paint.fill();
+                } else {
+                    // Seal subpixel AA seams between adjacent curved strips or neighboring
+                    // faces with a hairline same-color stroke before sharp edges paint on top.
+                    paint = paint.stroke_color(color).line_width(0.6).fill().stroke();
+                }
             }
         }
         if style.paints_edges() {
@@ -312,7 +487,7 @@ pub(super) fn software_model(
                     } else {
                         color!(t, ink)
                     });
-                paint = paint.begin_path().stroke_color(ink);
+                paint = paint.begin_path().stroke_color(ink).line_width(1.0);
                 if let Some((a, rest)) = edge.points.split_first() {
                     paint = paint.move_to(a.x, a.y);
                     for p in rest {
@@ -343,6 +518,66 @@ impl MeshLodKey {
             viewport_height_bucket: vp.height.round() as u32 / 64,
             ortho: camera.projection() == cadio_viewer::Projection::Orthographic,
         }
+    }
+}
+
+/// Fast fallback window when `nsh-engine` never opens a GPU adapter/device (`prepare` not called).
+pub(super) const GPU_DEVICE_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Generous safety net if a host opens a GPU device (`prepare` called) yet never delivers frame 1.
+pub(super) const GPU_READY_SAFETY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Decide whether the 2D software canvas presenter should activate at `elapsed` since viewport mount.
+///
+/// Hosts with no GPU adapter never call `GpuRenderer::prepare()`, so `!device_opened` falls back
+/// quickly at [`GPU_DEVICE_OPEN_TIMEOUT`]. Hosts that opened a GPU device wait up to
+/// [`GPU_READY_SAFETY_TIMEOUT`] instead of racing shader compilation.
+pub(super) fn should_activate_software_fallback(
+    ready: bool,
+    device_opened: bool,
+    elapsed: Duration,
+) -> bool {
+    if ready {
+        return false;
+    }
+    if device_opened {
+        elapsed >= GPU_READY_SAFETY_TIMEOUT
+    } else {
+        elapsed >= GPU_DEVICE_OPEN_TIMEOUT
+    }
+}
+
+pub(super) fn viewport_status_caption(
+    ready: bool,
+    fallback: bool,
+    base: String,
+    rt_on: bool,
+    rt_spp: Option<(u32, u32)>,
+) -> String {
+    if ready {
+        if rt_on {
+            let rt_label = match rt_spp {
+                Some((0, _)) => "Studio RT · Live SVGF".into(),
+                Some((spp, target)) if spp >= target => format!("Studio RT · {spp} spp"),
+                Some((spp, target)) => format!("Studio RT · {spp}/{target} spp"),
+                None => "Studio RT".into(),
+            };
+            if base.is_empty() {
+                rt_label
+            } else {
+                format!("{base} · {rt_label}")
+            }
+        } else {
+            base
+        }
+    } else if fallback {
+        if base.is_empty() {
+            "Software".into()
+        } else {
+            format!("{base} · Software")
+        }
+    } else {
+        "Starting graphics…".into()
     }
 }
 
@@ -561,5 +796,120 @@ mod tests {
         let summary = latest.expect("second window emits summary");
         assert_eq!(summary.cpu_encode_over_budget_count, 0);
         assert!((summary.cpu_encode_p99_ms - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn software_face_batching_preserves_occlusion_for_overlapping_intervening_faces() {
+        let tri = |face_index, shade, depth, x0: f32, y0: f32| cadio_viewer::FaceOutline {
+            face_index,
+            points: vec![
+                cadio_viewer::Point2::new(x0, y0),
+                cadio_viewer::Point2::new(x0 + 10.0, y0),
+                cadio_viewer::Point2::new(x0, y0 + 10.0),
+            ],
+            depth,
+            anchor: cadio_viewer::Vec3::ZERO,
+            normal: cadio_viewer::Vec3::new(0.0, 0.0, 1.0),
+            shade,
+        };
+
+        // Case 1: Face 0 has far (depth 30, overlapping Face 1 at [0..10]) and near (depth 10,
+        // disjoint at [50..60]). Moving the near piece back into Face 0 keeps Face 1 painted
+        // OVER the overlapped depth-30 piece (Face 0 batch before Face 1).
+        let batches = batch_software_faces(vec![
+            tri(0, 0.85, 30.0, 0.0, 0.0),
+            tri(1, 0.65, 22.0, 1.0, 1.0),
+            tri(0, 0.85, 10.0, 50.0, 50.0),
+        ]);
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].face_index, 0);
+        assert_eq!(batches[0].faces.len(), 2);
+        assert_eq!(batches[1].face_index, 1);
+
+        // Case 2: Face 1 (depth 22) overlaps BOTH the depth-30 and depth-10 triangles of Face 0.
+        // Neither piece may cross Face 1, so painter order [Face 0 far, Face 1, Face 0 near] holds.
+        let split = batch_software_faces(vec![
+            tri(0, 0.85, 30.0, 0.0, 0.0),
+            tri(1, 0.65, 22.0, 1.0, 1.0),
+            tri(0, 0.85, 10.0, 0.5, 0.5),
+        ]);
+        assert_eq!(split.len(), 3);
+        assert_eq!(
+            split.iter().map(|b| b.face_index).collect::<Vec<_>>(),
+            vec![0, 1, 0]
+        );
+    }
+
+    #[test]
+    fn software_face_batching_coalesces_motor_plate_cap_without_reversing_occlusion() {
+        let mut wb = Workbench::new();
+        let plate = include_str!("../../../../../examples/gallery/motor_plate.cadio");
+        wb.call("doc.load_text", json!({ "text": plate })).unwrap();
+        wb.resize_viewport(1440.0, 827.0);
+        wb.call("view.named", json!({ "name": "iso" })).unwrap();
+        wb.call("view.fit", json!({})).unwrap();
+        let scene = displayed_scene(&wb);
+        let frame = cadio_viewer::Frame::build(
+            &scene,
+            wb.session().view().camera(),
+            Viewport::new(1440.0, 827.0),
+        )
+        .expect("motor plate frame builds");
+        assert_eq!(frame.items.len(), 1);
+        let raw_faces = frame.items.into_iter().next().unwrap().faces;
+        let raw_count = raw_faces.len();
+        assert!(
+            raw_count > 10,
+            "holed motor plate should triangulate into many pieces, got {raw_count}"
+        );
+        // Count naive post-sort chunk_by batches for comparison.
+        let mut naive = raw_faces.clone();
+        naive.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+        let naive_top_chunks = naive
+            .chunk_by(|a, b| {
+                a.face_index == b.face_index
+                    && (a.shade * 255.0).round() == (b.shade * 255.0).round()
+            })
+            .filter(|g| g.first().is_some_and(|f| f.face_index == 5))
+            .count();
+
+        let batches = batch_software_faces(raw_faces);
+        let top_batches: Vec<_> = batches.iter().filter(|b| b.face_index == 5).collect();
+        assert!(
+            top_batches.len() <= 2 && top_batches.len() < naive_top_chunks,
+            "holed top cap should coalesce cleanly (got {} batches vs {} naive chunks)",
+            top_batches.len(),
+            naive_top_chunks
+        );
+        assert!(
+            top_batches.iter().any(|b| b.faces.len() >= 10),
+            "triangulated planar cap should coalesce into multi-triangle batches"
+        );
+        // Invariant: for every pair of overlapping polygons from distinct faces in distinct
+        // batches (i < j), the earlier batch's polygon must be at least as far as the later one.
+        for (i, earlier) in batches.iter().enumerate() {
+            for later in &batches[i + 1..] {
+                if earlier.face_index == later.face_index {
+                    continue;
+                }
+                if !earlier.bounds.overlaps(later.bounds) {
+                    continue;
+                }
+                for a in &earlier.faces {
+                    for b in &later.faces {
+                        if polygons_overlap_interior(&a.points, &b.points) {
+                            assert!(
+                                a.depth >= b.depth,
+                                "occlusion reversal between face {} (depth {}) and face {} (depth {})",
+                                earlier.face_index,
+                                a.depth,
+                                later.face_index,
+                                b.depth
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

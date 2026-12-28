@@ -133,7 +133,7 @@ impl Renderer {
         if heatmap.vertex_count > 0
             && let Some(ref buffer) = heatmap.vertex_buffer
         {
-            pass.set_pipeline(&self.stress_heatmap);
+            pass.set_pipeline(self.stress_heatmap_pipeline());
             pass.set_bind_group(0, bg, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..heatmap.vertex_count, 0..1);

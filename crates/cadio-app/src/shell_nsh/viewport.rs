@@ -37,8 +37,9 @@ mod surface_diagnostics;
 pub(in crate::shell_nsh) mod tag_input;
 use diagnostics::displayed_scene_with_rt;
 use diagnostics::{
-    Diagnostics, FrameBudgetRecorder, MeshLodKey, geometry_caption, patch_tint, software_model,
-    source_tint,
+    Diagnostics, FrameBudgetRecorder, GPU_DEVICE_OPEN_TIMEOUT, GPU_READY_SAFETY_TIMEOUT,
+    MeshLodKey, geometry_caption, patch_tint, should_activate_software_fallback, software_model,
+    source_tint, viewport_status_caption,
 };
 pub(super) use diagnostics::{displayed_scene, displayed_scene_shared};
 
@@ -366,6 +367,7 @@ struct CachedMesh {
 
 struct ModelRenderer {
     shared: SharedFrame,
+    device_opened: Arc<std::sync::atomic::AtomicBool>,
     renderer: Option<gpu::Renderer>,
     studio_rt: studio_rt::StudioRtViewport,
     mesh: Option<CachedMesh>,
@@ -377,6 +379,10 @@ struct ModelRenderer {
 
 impl GpuRenderer for ModelRenderer {
     fn prepare(&mut self, cx: &nsh_gpu::GpuContext<'_>) {
+        // Signal that the host opened a real GPU device so the viewport never prematurely
+        // drops into 2D software fallback while the first frame compiles/uploads.
+        self.device_opened
+            .store(true, std::sync::atomic::Ordering::Release);
         // Drop any swapchain-device-bound pipelines, buffers, or cached meshes before
         // binding to a newly opened GPU device (NSH 0.11 multi-window / device recreation).
         self.renderer = None;
@@ -411,7 +417,18 @@ impl ModelRenderer {
         };
         let (width, height) = (frame.width(), frame.height());
         let renderer = self.renderer.get_or_insert_with(|| {
-            gpu::Renderer::on_device(frame.device(), frame.queue(), width, height)
+            let started = std::time::Instant::now();
+            let r = gpu::Renderer::on_device(frame.device(), frame.queue(), width, height);
+            if std::env::var_os("CADIO_TRACE_VIEW").is_some() {
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!(
+                        "CADIO_VIEWPORT on_device {}ms\n",
+                        started.elapsed().as_millis()
+                    ),
+                );
+            }
+            r
         });
         if renderer.size() != (width, height) {
             renderer.resize(width, height);
@@ -624,6 +641,7 @@ struct Interaction {
     changed: Signal<u64>,
     wake: Signal<u64>,
     ready: Signal<bool>,
+    fallback: Signal<bool>,
     rt_spp: Signal<Option<(u32, u32)>>,
 }
 
@@ -689,7 +707,10 @@ impl Interaction {
                     format_args!("CADIO_VIEWPORT native-gpu {}\n", event.data),
                 );
             }
-            self.ready.set(true);
+            batch(|| {
+                self.ready.set(true);
+                self.fallback.set(false);
+            });
             return;
         }
         if event.name.as_ref() == "rt_progress" {
@@ -744,12 +765,32 @@ pub(super) fn viewport(
     let ready = signal(false);
     let software = std::env::var("CADIO_SOFTWARE_RENDERING").as_deref() == Ok("1");
     let fallback = signal(software);
+    let device_opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let traced_software = std::cell::Cell::new(false);
-    nsh_core::element::set_timeout(Duration::from_secs(3), move || {
-        if !ready.get_untracked() {
-            fallback.set(true);
-        }
-    });
+    if !software {
+        let opened_fast = device_opened.clone();
+        nsh_core::element::set_timeout(GPU_DEVICE_OPEN_TIMEOUT, move || {
+            let opened = opened_fast.load(std::sync::atomic::Ordering::Acquire);
+            if should_activate_software_fallback(
+                ready.get_untracked(),
+                opened,
+                GPU_DEVICE_OPEN_TIMEOUT,
+            ) {
+                fallback.set(true);
+            }
+        });
+        let opened_safety = device_opened.clone();
+        nsh_core::element::set_timeout(GPU_READY_SAFETY_TIMEOUT, move || {
+            let opened = opened_safety.load(std::sync::atomic::Ordering::Acquire);
+            if should_activate_software_fallback(
+                ready.get_untracked(),
+                opened,
+                GPU_READY_SAFETY_TIMEOUT,
+            ) {
+                fallback.set(true);
+            }
+        });
+    }
     let wake = signal(0_u64);
     let rt_spp = signal(None::<(u32, u32)>);
     let wheel_settle_gen = Rc::new(std::cell::Cell::new(0_u64));
@@ -767,8 +808,10 @@ pub(super) fn viewport(
     }));
     let source = renderer_source({
         let frame = frame.clone();
+        let device_opened = device_opened.clone();
         move || ModelRenderer {
             shared: frame.clone(),
+            device_opened: device_opened.clone(),
             renderer: None,
             studio_rt: studio_rt::StudioRtViewport::new(),
             mesh: None,
@@ -784,6 +827,7 @@ pub(super) fn viewport(
         changed,
         wake,
         ready,
+        fallback,
         rt_spp,
     };
     let theme_state = state.clone();
@@ -1390,34 +1434,21 @@ pub(super) fn viewport(
                 .pointer_events(PointerEvents::None)
                 .child(
                     text(move || {
-                        if ready.get() {
+                        let is_ready = ready.get();
+                        let is_fallback = fallback.get();
+                        if is_ready {
                             changed.get();
-                            let base = caption.get();
                             let rt_on = rt_caption_state.borrow().session().view().render_mode()
                                 == RenderMode::StudioRt;
-                            if rt_on {
-                                let rt_label = match rt_spp.get() {
-                                    Some((0, _)) => "Studio RT · Live SVGF".into(),
-                                    Some((spp, target)) if spp >= target => {
-                                        format!("Studio RT · {spp} spp")
-                                    }
-                                    Some((spp, target)) => {
-                                        format!("Studio RT · {spp}/{target} spp")
-                                    }
-                                    None => "Studio RT".into(),
-                                };
-                                if base.is_empty() {
-                                    rt_label
-                                } else {
-                                    format!("{base} · {rt_label}")
-                                }
-                            } else {
-                                base
-                            }
-                        } else if fallback.get() {
-                            format!("{} · Software", caption.get())
+                            viewport_status_caption(
+                                true,
+                                is_fallback,
+                                caption.get(),
+                                rt_on,
+                                rt_spp.get(),
+                            )
                         } else {
-                            "Starting graphics…".into()
+                            viewport_status_caption(false, is_fallback, caption.get(), false, None)
                         }
                     })
                     .text_size(px(colors().text_micro))

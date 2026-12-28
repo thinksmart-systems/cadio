@@ -1,4 +1,6 @@
-//! GPU renderer construction, pipeline creation, and swapchain/target resizing.
+//! GPU renderer construction, lazy pipeline compilation, and swapchain/target resizing.
+
+use std::cell::OnceCell;
 
 use super::*;
 
@@ -71,16 +73,18 @@ pub(super) const GIZMO_VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> =
 
 pub(super) const SAMPLES: u32 = 4;
 
+const SURFACE_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState {
+    constant: 5,
+    slope_scale: 2.5,
+    clamp: 0.0,
+};
+
 impl Renderer {
     /// Open a renderer for a frame of this size, or `None` when the machine has no adapter.
     ///
     /// A renderer that cannot open is not an error: the caller keeps its CPU path, and a test
     /// machine without a GPU still runs.
     pub fn new(width: u32, height: u32) -> Option<Self> {
-        // Faces are closed solids with a stated material side, so the side away from the person is
-        // not drawn at all: no two-sided shading of a body's inside, no fill rate spent on it, and the
-        // depth buffer holds only surfaces that can be seen. `new_culling` is the same renderer, kept
-        // as an explicit name so a probe can say what it is measuring.
         let (device, queue) = shared_device()?;
         Some(Self::on_device(device, queue, width, height))
     }
@@ -92,219 +96,33 @@ impl Renderer {
         Self::new(width, height)
     }
 
-    /// Build this viewport's resources on its host's device. Meshes stay valid across resizes.
+    /// Build this viewport's core resources on its host's device. Meshes stay valid across resizes.
+    ///
+    /// Only `surface` and `edges` (the two pipelines needed for the initial shaded-edges frame)
+    /// compile eagerly; all optional passes compile on first use to keep cold start sub-second.
     pub fn on_device(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32) -> Self {
-        let cull = Some(wgpu::Face::Back);
         let (width, height) = Self::target_size(device, width, height);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cadio surface"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let bind_group_layout = environment::layout(device);
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cadio"),
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
-        let surface = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio surface"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_surface"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_surface"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: cull,
-                // The view basis is (right, up, forward) with `right x up == -forward`, so the
-                // projection mirrors handedness: a triangle wound counter-clockwise seen from the
-                // material's outside arrives on screen clockwise. Stating that here is what lets a
-                // back-face cull keep the side a person can see; with the default it kept the other.
-                // Measured, not assumed: with `Ccw` a box in this scene draws the three faces the eye
-                // can see (0 of 15,246 painted samples name a face pointing away); with `Cw` it
-                // draws the three it cannot.
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                // The tie between an edge and the face it bounds is broken here rather than by a
-                // nudge on the edge: a polygon offset moves a face a few depth-buffer units away
-                // from the eye, which is the granularity of the buffer itself. The edge then wins
-                // its own tie with no bias at all, and an edge *behind* another face still loses —
-                // a constant nudge on the edges could not promise the second half, and did not.
-                bias: wgpu::DepthBiasState {
-                    constant: 5,
-                    slope_scale: 2.5,
-                    clamp: 0.0,
-                },
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let surface_section = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio surface section"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_surface"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_surface_section"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 5,
-                    slope_scale: 2.5,
-                    clamp: 0.0,
-                },
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let transmission = transmission::TransmissionPipeline::new(device);
-        let transmissive_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cadio transmissive"),
-            bind_group_layouts: &[Some(&bind_group_layout), Some(transmission.sample_layout())],
-            immediate_size: 0,
-        });
-        let surface_transmissive = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio surface transmissive"),
-            layout: Some(&transmissive_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_surface"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_transmissive"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: cull,
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 5,
-                    slope_scale: 2.5,
-                    clamp: 0.0,
-                },
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let surface_transmissive_section =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("cadio surface transmissive section"),
-                layout: Some(&transmissive_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_surface"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(VERTEX_LAYOUT)],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_transmissive_section"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: SCENE_FORMAT,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    cull_mode: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: wgpu::DepthBiasState {
-                        constant: 5,
-                        slope_scale: 2.5,
-                        clamp: 0.0,
-                    },
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: SAMPLES,
-                    ..Default::default()
-                },
-                multiview_mask: None,
-                cache: None,
-            });
-        // The edge pass: the body's own lines, drawn into the same colour and depth as the
-        // faces. An edge behind a wall is hidden by the same test that hides one wall behind
-        // another, so nothing has to decide *which* face a line belongs to — which is what the
-        // CPU culling got wrong. The bias brings a line forward by a depth unit or two so an
-        // edge lying exactly on a face it bounds wins the tie instead of disappearing into it.
+        let surface = Self::create_surface_pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            "cadio surface",
+            "fs_surface",
+            Some(wgpu::Face::Back),
+        );
         let edges = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cadio edges"),
-            layout: Some(&layout),
+            layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_edge"),
@@ -324,13 +142,6 @@ impl Renderer {
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 cull_mode: None,
-                // The view basis is (right, up, forward) with `right x up == -forward`, so the
-                // projection mirrors handedness: a triangle wound counter-clockwise seen from the
-                // material's outside arrives on screen clockwise. Stating that here is what lets a
-                // back-face cull keep the side a person can see; with the default it kept the other.
-                // Measured, not assumed: with `Ccw` a box in this scene draws the three faces the eye
-                // can see (0 of 15,246 painted samples name a face pointing away); with `Cw` it
-                // draws the three it cannot.
                 front_face: wgpu::FrontFace::Ccw,
                 ..Default::default()
             },
@@ -345,606 +156,6 @@ impl Renderer {
                 count: SAMPLES,
                 ..Default::default()
             },
-            multiview_mask: None,
-            cache: None,
-        });
-        // See-through is a second pair of pipelines rather than a flag: a pipeline cannot change
-        // its depth test, and this one must draw what is behind. Blending is order-dependent, so
-        // this is a drawing convention, not transparency — see the ADR.
-        let ghost_surface = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio ghost faces"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_surface"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_ghost"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: cull,
-                // The view basis is (right, up, forward) with `right x up == -forward`, so the
-                // projection mirrors handedness: a triangle wound counter-clockwise seen from the
-                // material's outside arrives on screen clockwise. Stating that here is what lets a
-                // back-face cull keep the side a person can see; with the default it kept the other.
-                // Measured, not assumed: with `Ccw` a box in this scene draws the three faces the eye
-                // can see (0 of 15,246 painted samples name a face pointing away); with `Cw` it
-                // draws the three it cannot.
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                // Translucent, and still occluded: the nearest surface writes depth, so nothing
-                // behind it is blended over it. Without this the far side of a body was painted
-                // on top of the near side, which read as inverted perspective.
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                // The tie between an edge and the face it bounds is broken here rather than by a
-                // nudge on the edge: a polygon offset moves a face a few depth-buffer units away
-                // from the eye, which is the granularity of the buffer itself. The edge then wins
-                // its own tie with no bias at all, and an edge *behind* another face still loses —
-                // a constant nudge on the edges could not promise the second half, and did not.
-                bias: wgpu::DepthBiasState {
-                    constant: 5,
-                    slope_scale: 2.5,
-                    clamp: 0.0,
-                },
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let ghost_edges = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio ghost edges"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_edge"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_edge"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                // The view basis is (right, up, forward) with `right x up == -forward`, so the
-                // projection mirrors handedness: a triangle wound counter-clockwise seen from the
-                // material's outside arrives on screen clockwise. Stating that here is what lets a
-                // back-face cull keep the side a person can see; with the default it kept the other.
-                // Measured, not assumed: with `Ccw` a box in this scene draws the three faces the eye
-                // can see (0 of 15,246 painted samples name a face pointing away); with `Cw` it
-                // draws the three it cannot.
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                // An edge is drawn where the depth buffer says nothing nearer covers it — the same
-                // rule as the shaded modes, so a rim behind a cap stays hidden.
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        // The selection is drawn by the same pass, from the same geometry, through the same
-        // depth: a highlighted face behind the body is hidden like anything else. What is
-        // selected is an identity, and the shader discards a fragment that is not it.
-        let highlight_faces = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio highlight faces"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_face_identity"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_highlight_face"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: cull,
-                // The view basis is (right, up, forward) with `right x up == -forward`, so the
-                // projection mirrors handedness: a triangle wound counter-clockwise seen from the
-                // material's outside arrives on screen clockwise. Stating that here is what lets a
-                // back-face cull keep the side a person can see; with the default it kept the other.
-                // Measured, not assumed: with `Ccw` a box in this scene draws the three faces the eye
-                // can see (0 of 15,246 painted samples name a face pointing away); with `Cw` it
-                // draws the three it cannot.
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let highlight_lines = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio highlight lines"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_highlight_edge"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_highlight_line"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                // The view basis is (right, up, forward) with `right x up == -forward`, so the
-                // projection mirrors handedness: a triangle wound counter-clockwise seen from the
-                // material's outside arrives on screen clockwise. Stating that here is what lets a
-                // back-face cull keep the side a person can see; with the default it kept the other.
-                // Measured, not assumed: with `Ccw` a box in this scene draws the three faces the eye
-                // can see (0 of 15,246 painted samples name a face pointing away); with `Cw` it
-                // draws the three it cannot.
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let section_stencil = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio section stencil"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_surface"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_section_stencil"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::empty(),
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState {
-                    front: wgpu::StencilFaceState {
-                        compare: wgpu::CompareFunction::Always,
-                        fail_op: wgpu::StencilOperation::Keep,
-                        depth_fail_op: wgpu::StencilOperation::Keep,
-                        pass_op: wgpu::StencilOperation::DecrementWrap,
-                    },
-                    back: wgpu::StencilFaceState {
-                        compare: wgpu::CompareFunction::Always,
-                        fail_op: wgpu::StencilOperation::Keep,
-                        depth_fail_op: wgpu::StencilOperation::Keep,
-                        pass_op: wgpu::StencilOperation::IncrementWrap,
-                    },
-                    read_mask: 0xff,
-                    write_mask: 0xff,
-                },
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let section_cap = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio section cap"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_section_cap"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_section_cap"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState {
-                    front: wgpu::StencilFaceState {
-                        compare: wgpu::CompareFunction::NotEqual,
-                        fail_op: wgpu::StencilOperation::Keep,
-                        depth_fail_op: wgpu::StencilOperation::Zero,
-                        pass_op: wgpu::StencilOperation::Zero,
-                    },
-                    back: wgpu::StencilFaceState {
-                        compare: wgpu::CompareFunction::NotEqual,
-                        fail_op: wgpu::StencilOperation::Keep,
-                        depth_fail_op: wgpu::StencilOperation::Zero,
-                        pass_op: wgpu::StencilOperation::Zero,
-                    },
-                    read_mask: 0xff,
-                    write_mask: 0xff,
-                },
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let studio_backdrop = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio studio backdrop"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_backdrop"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_studio_backdrop"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let ground_shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio ground shadow"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_ground_shadow"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: cull,
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let gizmo_xray = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio gizmo xray"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_gizmo"),
-                compilation_options: Default::default(),
-                buffers: &[Some(GIZMO_VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_gizmo_xray"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let gizmo_solid = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio gizmo solid"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_gizmo"),
-                compilation_options: Default::default(),
-                buffers: &[Some(GIZMO_VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_gizmo_solid"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let gizmo_sweep = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio gizmo sweep"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_gizmo"),
-                compilation_options: Default::default(),
-                buffers: &[Some(GIZMO_VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_gizmo_sweep"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        // The identity pass: no antialiasing, no colour, one integer per pixel. A pointer asks
-        // for exactly one of them, which is why this is cheaper than any screen-space search.
-        let picking = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio ids"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_id"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_id"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::R32Uint,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: cull,
-                // The view basis is (right, up, forward) with `right x up == -forward`, so the
-                // projection mirrors handedness: a triangle wound counter-clockwise seen from the
-                // material's outside arrives on screen clockwise. Stating that here is what lets a
-                // back-face cull keep the side a person can see; with the default it kept the other.
-                // Measured, not assumed: with `Ccw` a box in this scene draws the three faces the eye
-                // can see (0 of 15,246 painted samples name a face pointing away); with `Cw` it
-                // draws the three it cannot.
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: PICK_DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                // The tie between an edge and the face it bounds is broken here rather than by a
-                // nudge on the edge: a polygon offset moves a face a few depth-buffer units away
-                // from the eye, which is the granularity of the buffer itself. The edge then wins
-                // its own tie with no bias at all, and an edge *behind* another face still loses —
-                // a constant nudge on the edges could not promise the second half, and did not.
-                bias: wgpu::DepthBiasState {
-                    constant: 5,
-                    slope_scale: 2.5,
-                    clamp: 0.0,
-                },
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let picking_section = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio ids section"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_id"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_id"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::R32Uint,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: PICK_DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 5,
-                    slope_scale: 2.5,
-                    clamp: 0.0,
-                },
-            }),
-            multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
@@ -987,37 +198,6 @@ impl Renderer {
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let shadow_map = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cadio shadow map"),
-            layout: Some(&shadow_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_shadow_depth"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VERTEX_LAYOUT)],
-            },
-            fragment: None,
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: PICK_DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 2.0,
-                    clamp: 0.0,
-                },
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
 
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cadio uniforms"),
@@ -1049,39 +229,37 @@ impl Renderer {
             &shadow_depth,
             &studio,
         );
-        let ghost_preview = ghost_preview::create_pipeline(device, &layout, &shader);
-        let stress_heatmap = stress_heatmap::create_pipeline(device, &layout, &shader);
-        let curvature_comb = curvature_comb::create_pipeline(device, &layout);
-        let sketch3d_overlay = sketch3d_overlay::create_pipeline(device, &layout);
-        let zebra = zebra::ZebraPass::new(device, &bind_group_layout);
         let targets = Targets::new(device, width, height);
         Self {
             device: device.clone(),
             queue: queue.clone(),
+            shader,
+            pipeline_layout,
+            shadow_pipeline_layout,
             surface,
-            surface_section,
-            surface_transmissive,
-            surface_transmissive_section,
-            section_stencil,
-            section_cap,
-            studio_backdrop,
-            ground_shadow,
-            ghost_surface,
-            ghost_edges,
-            ghost_preview,
-            stress_heatmap,
-            curvature_comb,
-            sketch3d_overlay,
-            zebra,
             edges,
-            highlight_faces,
-            highlight_lines,
-            gizmo_xray,
-            gizmo_solid,
-            gizmo_sweep,
-            picking,
-            picking_section,
-            shadow_map,
+            surface_section: OnceCell::new(),
+            surface_transmissive: OnceCell::new(),
+            surface_transmissive_section: OnceCell::new(),
+            section_stencil: OnceCell::new(),
+            section_cap: OnceCell::new(),
+            studio_backdrop: OnceCell::new(),
+            ground_shadow: OnceCell::new(),
+            ghost_surface: OnceCell::new(),
+            ghost_edges: OnceCell::new(),
+            ghost_preview: OnceCell::new(),
+            stress_heatmap: OnceCell::new(),
+            curvature_comb: OnceCell::new(),
+            sketch3d_overlay: OnceCell::new(),
+            zebra: zebra::ZebraPass::new(),
+            highlight_faces: OnceCell::new(),
+            highlight_lines: OnceCell::new(),
+            gizmo_xray: OnceCell::new(),
+            gizmo_solid: OnceCell::new(),
+            gizmo_sweep: OnceCell::new(),
+            picking: OnceCell::new(),
+            picking_section: OnceCell::new(),
+            shadow_map: OnceCell::new(),
             shadow_depth,
             shadow_bind_group,
             shadow_map_key: std::cell::Cell::new(None),
@@ -1117,10 +295,11 @@ impl Renderer {
             frame_readback: std::cell::RefCell::new(None),
             presentation: Presentation::new(device, &targets, &uniforms),
             targets,
-            transmission,
+            transmission: OnceCell::new(),
+            transmissive_layout: OnceCell::new(),
             transmission_targets: std::cell::RefCell::new(None),
             transmission_passes: std::cell::Cell::new(0),
-            capture_target: std::cell::OnceCell::new(),
+            capture_target: OnceCell::new(),
             pick_passes: std::cell::Cell::new(0),
             uniforms,
             pbr: std::cell::RefCell::new(pbr),
@@ -1130,6 +309,702 @@ impl Renderer {
             width,
             height,
         }
+    }
+
+    fn create_surface_pipeline(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        label: &'static str,
+        fragment_entry: &'static str,
+        cull_mode: Option<wgpu::Face>,
+    ) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_surface"),
+                compilation_options: Default::default(),
+                buffers: &[Some(VERTEX_LAYOUT)],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(fragment_entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: SCENE_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode,
+                front_face: wgpu::FrontFace::Ccw,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: SURFACE_BIAS,
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    pub(super) fn transmission_pipeline(&self) -> &transmission::TransmissionPipeline {
+        self.transmission
+            .get_or_init(|| transmission::TransmissionPipeline::new(&self.device))
+    }
+
+    fn transmissive_pipeline_layout(&self) -> &wgpu::PipelineLayout {
+        self.transmissive_layout.get_or_init(|| {
+            let transmission = self.transmission_pipeline();
+            self.device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("cadio transmissive"),
+                    bind_group_layouts: &[
+                        Some(&self.bind_group_layout),
+                        Some(transmission.sample_layout()),
+                    ],
+                    immediate_size: 0,
+                })
+        })
+    }
+
+    pub(super) fn surface_section_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.surface_section.get_or_init(|| {
+            Self::create_surface_pipeline(
+                &self.device,
+                &self.pipeline_layout,
+                &self.shader,
+                "cadio surface section",
+                "fs_surface_section",
+                None,
+            )
+        })
+    }
+
+    pub(super) fn surface_transmissive_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.surface_transmissive.get_or_init(|| {
+            Self::create_surface_pipeline(
+                &self.device,
+                self.transmissive_pipeline_layout(),
+                &self.shader,
+                "cadio surface transmissive",
+                "fs_transmissive",
+                Some(wgpu::Face::Back),
+            )
+        })
+    }
+
+    pub(super) fn surface_transmissive_section_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.surface_transmissive_section.get_or_init(|| {
+            Self::create_surface_pipeline(
+                &self.device,
+                self.transmissive_pipeline_layout(),
+                &self.shader,
+                "cadio surface transmissive section",
+                "fs_transmissive_section",
+                None,
+            )
+        })
+    }
+
+    pub(super) fn ghost_surface_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.ghost_surface.get_or_init(|| {
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("cadio ghost faces"),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader,
+                        entry_point: Some("vs_surface"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(VERTEX_LAYOUT)],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.shader,
+                        entry_point: Some("fs_ghost"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: SCENE_FORMAT,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: Some(wgpu::Face::Back),
+                        front_face: wgpu::FrontFace::Ccw,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        stencil: Default::default(),
+                        bias: SURFACE_BIAS,
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLES,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+        })
+    }
+
+    pub(super) fn ghost_edges_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.ghost_edges.get_or_init(|| {
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("cadio ghost edges"),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader,
+                        entry_point: Some("vs_edge"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(VERTEX_LAYOUT)],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.shader,
+                        entry_point: Some("fs_edge"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: SCENE_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: None,
+                        front_face: wgpu::FrontFace::Ccw,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLES,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+        })
+    }
+
+    pub(super) fn highlight_faces_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.highlight_faces.get_or_init(|| {
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("cadio highlight faces"),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader,
+                        entry_point: Some("vs_face_identity"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(VERTEX_LAYOUT)],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.shader,
+                        entry_point: Some("fs_highlight_face"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: SCENE_FORMAT,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: Some(wgpu::Face::Back),
+                        front_face: wgpu::FrontFace::Ccw,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLES,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+        })
+    }
+
+    pub(super) fn highlight_lines_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.highlight_lines.get_or_init(|| {
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("cadio highlight lines"),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader,
+                        entry_point: Some("vs_highlight_edge"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(VERTEX_LAYOUT)],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.shader,
+                        entry_point: Some("fs_highlight_line"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: SCENE_FORMAT,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: None,
+                        front_face: wgpu::FrontFace::Ccw,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLES,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+        })
+    }
+
+    pub(super) fn section_stencil_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.section_stencil.get_or_init(|| {
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("cadio section stencil"),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader,
+                        entry_point: Some("vs_surface"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(VERTEX_LAYOUT)],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.shader,
+                        entry_point: Some("fs_section_stencil"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: SCENE_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::empty(),
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: None,
+                        front_face: wgpu::FrontFace::Ccw,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
+                        stencil: wgpu::StencilState {
+                            front: wgpu::StencilFaceState {
+                                compare: wgpu::CompareFunction::Always,
+                                fail_op: wgpu::StencilOperation::Keep,
+                                depth_fail_op: wgpu::StencilOperation::Keep,
+                                pass_op: wgpu::StencilOperation::DecrementWrap,
+                            },
+                            back: wgpu::StencilFaceState {
+                                compare: wgpu::CompareFunction::Always,
+                                fail_op: wgpu::StencilOperation::Keep,
+                                depth_fail_op: wgpu::StencilOperation::Keep,
+                                pass_op: wgpu::StencilOperation::IncrementWrap,
+                            },
+                            read_mask: 0xff,
+                            write_mask: 0xff,
+                        },
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLES,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+        })
+    }
+
+    pub(super) fn section_cap_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.section_cap.get_or_init(|| {
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("cadio section cap"),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader,
+                        entry_point: Some("vs_section_cap"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(VERTEX_LAYOUT)],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.shader,
+                        entry_point: Some("fs_section_cap"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: SCENE_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: None,
+                        front_face: wgpu::FrontFace::Ccw,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        stencil: wgpu::StencilState {
+                            front: wgpu::StencilFaceState {
+                                compare: wgpu::CompareFunction::NotEqual,
+                                fail_op: wgpu::StencilOperation::Keep,
+                                depth_fail_op: wgpu::StencilOperation::Zero,
+                                pass_op: wgpu::StencilOperation::Zero,
+                            },
+                            back: wgpu::StencilFaceState {
+                                compare: wgpu::CompareFunction::NotEqual,
+                                fail_op: wgpu::StencilOperation::Keep,
+                                depth_fail_op: wgpu::StencilOperation::Zero,
+                                pass_op: wgpu::StencilOperation::Zero,
+                            },
+                            read_mask: 0xff,
+                            write_mask: 0xff,
+                        },
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLES,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+        })
+    }
+
+    pub(super) fn studio_backdrop_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.studio_backdrop.get_or_init(|| {
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("cadio studio backdrop"),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader,
+                        entry_point: Some("vs_backdrop"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.shader,
+                        entry_point: Some("fs_studio_backdrop"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: SCENE_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLES,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+        })
+    }
+
+    pub(super) fn ground_shadow_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.ground_shadow.get_or_init(|| {
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("cadio ground shadow"),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader,
+                        entry_point: Some("vs_shadow"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(VERTEX_LAYOUT)],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.shader,
+                        entry_point: Some("fs_ground_shadow"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: SCENE_FORMAT,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: Some(wgpu::Face::Back),
+                        front_face: wgpu::FrontFace::Ccw,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLES,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+        })
+    }
+
+    fn create_gizmo_pipeline(
+        &self,
+        label: &'static str,
+        fragment_entry: &'static str,
+        cull_mode: Option<wgpu::Face>,
+        depth_write_enabled: bool,
+        depth_compare: wgpu::CompareFunction,
+    ) -> wgpu::RenderPipeline {
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some("vs_gizmo"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(GIZMO_VERTEX_LAYOUT)],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some(fragment_entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: SCENE_FORMAT,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode,
+                    front_face: wgpu::FrontFace::Ccw,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(depth_write_enabled),
+                    depth_compare: Some(depth_compare),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
+    pub(super) fn gizmo_xray_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.gizmo_xray.get_or_init(|| {
+            self.create_gizmo_pipeline(
+                "cadio gizmo xray",
+                "fs_gizmo_xray",
+                Some(wgpu::Face::Back),
+                false,
+                wgpu::CompareFunction::Greater,
+            )
+        })
+    }
+
+    pub(super) fn gizmo_solid_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.gizmo_solid.get_or_init(|| {
+            self.create_gizmo_pipeline(
+                "cadio gizmo solid",
+                "fs_gizmo_solid",
+                Some(wgpu::Face::Back),
+                true,
+                wgpu::CompareFunction::LessEqual,
+            )
+        })
+    }
+
+    pub(super) fn gizmo_sweep_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.gizmo_sweep.get_or_init(|| {
+            self.create_gizmo_pipeline(
+                "cadio gizmo sweep",
+                "fs_gizmo_sweep",
+                None,
+                false,
+                wgpu::CompareFunction::LessEqual,
+            )
+        })
+    }
+
+    fn create_picking_pipeline(
+        &self,
+        label: &'static str,
+        cull_mode: Option<wgpu::Face>,
+    ) -> wgpu::RenderPipeline {
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some("vs_id"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(VERTEX_LAYOUT)],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some("fs_id"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::R32Uint,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode,
+                    front_face: wgpu::FrontFace::Ccw,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: PICK_DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: SURFACE_BIAS,
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
+    pub(super) fn picking_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.picking
+            .get_or_init(|| self.create_picking_pipeline("cadio ids", Some(wgpu::Face::Back)))
+    }
+
+    pub(super) fn picking_section_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.picking_section
+            .get_or_init(|| self.create_picking_pipeline("cadio ids section", None))
+    }
+
+    pub(super) fn shadow_map_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.shadow_map.get_or_init(|| {
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("cadio shadow map"),
+                    layout: Some(&self.shadow_pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader,
+                        entry_point: Some("vs_shadow_depth"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(VERTEX_LAYOUT)],
+                    },
+                    fragment: None,
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: Some(wgpu::Face::Back),
+                        front_face: wgpu::FrontFace::Ccw,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: PICK_DEPTH,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        stencil: Default::default(),
+                        bias: wgpu::DepthBiasState {
+                            constant: 2,
+                            slope_scale: 2.0,
+                            clamp: 0.0,
+                        },
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+        })
+    }
+
+    pub(super) fn ghost_preview_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.ghost_preview.get_or_init(|| {
+            ghost_preview::create_pipeline(&self.device, &self.pipeline_layout, &self.shader)
+        })
+    }
+
+    pub(super) fn stress_heatmap_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.stress_heatmap.get_or_init(|| {
+            stress_heatmap::create_pipeline(&self.device, &self.pipeline_layout, &self.shader)
+        })
+    }
+
+    pub(super) fn curvature_comb_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.curvature_comb
+            .get_or_init(|| curvature_comb::create_pipeline(&self.device, &self.pipeline_layout))
+    }
+
+    pub(super) fn sketch3d_overlay_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.sketch3d_overlay
+            .get_or_init(|| sketch3d_overlay::create_pipeline(&self.device, &self.pipeline_layout))
     }
 
     fn target_size(device: &wgpu::Device, width: u32, height: u32) -> (u32, u32) {
@@ -1158,5 +1033,47 @@ impl Renderer {
         self.frame_readback.get_mut().take();
         self.pick_readback.get_mut().take();
         self.pick_cache.get_mut().take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_device_defers_all_optional_pipelines_until_first_use() {
+        let Some(renderer) = Renderer::new(64, 64) else {
+            return;
+        };
+        assert!(renderer.surface_section.get().is_none());
+        assert!(renderer.surface_transmissive.get().is_none());
+        assert!(renderer.surface_transmissive_section.get().is_none());
+        assert!(renderer.section_stencil.get().is_none());
+        assert!(renderer.section_cap.get().is_none());
+        assert!(renderer.studio_backdrop.get().is_none());
+        assert!(renderer.ground_shadow.get().is_none());
+        assert!(renderer.ghost_surface.get().is_none());
+        assert!(renderer.ghost_edges.get().is_none());
+        assert!(renderer.ghost_preview.get().is_none());
+        assert!(renderer.stress_heatmap.get().is_none());
+        assert!(renderer.curvature_comb.get().is_none());
+        assert!(renderer.sketch3d_overlay.get().is_none());
+        assert!(!renderer.zebra.is_initialized());
+        assert!(renderer.highlight_faces.get().is_none());
+        assert!(renderer.highlight_lines.get().is_none());
+        assert!(renderer.gizmo_xray.get().is_none());
+        assert!(renderer.gizmo_solid.get().is_none());
+        assert!(renderer.gizmo_sweep.get().is_none());
+        assert!(renderer.picking.get().is_none());
+        assert!(renderer.picking_section.get().is_none());
+        assert!(renderer.shadow_map.get().is_none());
+        assert!(renderer.transmission.get().is_none());
+
+        // Compiling one optional pipeline initializes only that pipeline.
+        let _ = renderer.picking_pipeline();
+        assert!(renderer.picking.get().is_some());
+        assert!(renderer.picking_section.get().is_none());
+        assert!(renderer.surface_section.get().is_none());
+        assert!(renderer.transmission.get().is_none());
     }
 }

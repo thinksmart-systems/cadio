@@ -168,7 +168,7 @@ impl Renderer {
         if ghost_preview.vertex_count > 0
             && let Some(ref preview_buffer) = ghost_preview.vertex_buffer
         {
-            pass.set_pipeline(&self.ghost_preview);
+            pass.set_pipeline(self.ghost_preview_pipeline());
             pass.set_bind_group(0, bg, &[]);
             pass.set_vertex_buffer(0, preview_buffer.slice(..));
             pass.draw(0..ghost_preview.vertex_count, 0..1);
