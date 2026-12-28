@@ -25,8 +25,8 @@ use crate::dxf::mm_per;
 use super::{
     aci_to_rgb, classify_linetype, collect_mtext_string, compute_dxf_sheet_size,
     decode_dxf_text_escapes, dxf_has_non_pos_z_ocs, dxf_skip_polyline_children,
-    mtext_first_line_down_offset, parse_dxf_mtext_layout, sanitize_mtext, sheet_size_from_extents,
-    split_dxf_mtext_paragraphs, validate_chord_tol,
+    mtext_first_line_down_offset, parse_dxf_insunits, parse_dxf_mtext_layout, sanitize_mtext,
+    sheet_size_from_extents, split_dxf_mtext_paragraphs, validate_chord_tol,
 };
 
 /// Parse an ASCII DXF R12 (`AC1009`) or DXF R2010 (`AC1024`) drawing string into a neutral
@@ -596,15 +596,7 @@ fn parse_header(
         match (v, *code) {
             ("$ACADVER", 1) => *acad_version = val.clone(),
             ("$INSUNITS", 70) => {
-                if let Ok(num) = val.parse::<i32>() {
-                    *unit = match num {
-                        1 => Some(Unit::Inch),
-                        4 => Some(Unit::Millimetre),
-                        5 => Some(Unit::Centimetre),
-                        6 => Some(Unit::Metre),
-                        _ => None,
-                    };
-                }
+                *unit = parse_dxf_insunits(val, *line)?;
             }
             ("$LIMMIN" | "$LIMMAX" | "$EXTMIN" | "$EXTMAX", 10) => {
                 if let Ok(n) = val.parse::<f64>()

@@ -307,6 +307,35 @@ pub(super) fn mtext_first_line_down_offset(
     }
 }
 
+/// Parse DXF HEADER `$INSUNITS` (group `70`): `0` is unitless (`None`), `{1, 4, 5, 6}` map to
+/// exact Cadio [`Unit`] values, and any other nonzero or non-integer value is refused upfront
+/// rather than silently misinterpreting coordinates in `target_unit`.
+pub(super) fn parse_dxf_insunits(
+    raw: &str,
+    line: usize,
+) -> Result<Option<Unit>, DrawingImportError> {
+    let num = raw
+        .trim()
+        .parse::<i32>()
+        .map_err(|_| DrawingImportError::Malformed {
+            line,
+            what: format!("invalid DXF $INSUNITS value `{raw}`"),
+        })?;
+    match num {
+        0 => Ok(None),
+        1 => Ok(Some(Unit::Inch)),
+        4 => Ok(Some(Unit::Millimetre)),
+        5 => Ok(Some(Unit::Centimetre)),
+        6 => Ok(Some(Unit::Metre)),
+        other => Err(DrawingImportError::Malformed {
+            line,
+            what: format!(
+                "unsupported DXF $INSUNITS code `{other}` (supported: 0=unitless, 1=in, 4=mm, 5=cm, 6=m)"
+            ),
+        }),
+    }
+}
+
 /// Decode DXF `MTEXT` orientation in degrees per the DXF specification: group `50` carries radians,
 /// groups `11/21/31` carry the WCS X-axis direction vector, and whichever is supplied last takes
 /// precedence. Out-of-plane 3D or degenerate direction vectors return an explicit diagnostic error.
@@ -1178,5 +1207,39 @@ mod tests {
         assert!(report.unmapped_entities[0].reason.contains("nonuniform"));
         assert!(report.unmapped_entities[1].reason.contains("sheared"));
         assert!(report.unmapped_entities[2].reason.contains("reflected"));
+    }
+
+    #[test]
+    fn dxf_insunits_refuses_unsupported_nonzero_and_non_integer_codes_while_accepting_zero() {
+        use super::import_dxf_drawing_str;
+
+        let make_dxf = |insunits: &str| {
+            format!(
+                "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n{insunits}\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0.0\n20\n0.0\n11\n10.0\n21\n0.0\n0\nENDSEC\n0\nEOF\n"
+            )
+        };
+
+        // $INSUNITS=0 (unitless) succeeds cleanly and adopts target_unit.
+        let (_sheet, report) = import_dxf_drawing_str(&make_dxf("0"), Unit::Millimetre, None)
+            .expect("unitless DXF ($INSUNITS=0) must succeed");
+        assert_eq!(report.source_unit, None);
+
+        // $INSUNITS=2 (feet) is explicitly refused instead of silently scaling 1 ft as 1 mm.
+        let err_feet = import_dxf_drawing_str(&make_dxf("2"), Unit::Millimetre, None)
+            .expect_err("unsupported $INSUNITS=2 must be refused");
+        assert!(
+            matches!(err_feet, cadio_model::DrawingImportError::Malformed { ref what, .. } if what.contains("$INSUNITS") && what.contains('2')),
+            "expected explicit $INSUNITS=2 refusal, got {err_feet:?}"
+        );
+
+        // Non-integer $INSUNITS is also explicitly refused.
+        let err_bad = import_dxf_drawing_str(&make_dxf("feet"), Unit::Millimetre, None)
+            .expect_err("non-integer $INSUNITS must be refused");
+        assert!(
+            matches!(err_bad, cadio_model::DrawingImportError::Malformed { ref what, .. } if what.contains("$INSUNITS")),
+            "expected explicit invalid $INSUNITS refusal, got {err_bad:?}"
+        );
     }
 }
