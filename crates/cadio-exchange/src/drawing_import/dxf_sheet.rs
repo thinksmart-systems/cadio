@@ -156,7 +156,7 @@ pub fn import_dxf_drawing_str(
         }
         let ent_ltype = field_str(fields, 6);
         let semantic = resolve_entity_linetype(&content.layers, &ltype_dashes, &layer, ent_ltype);
-        ensure_layer(&mut content.layers, &layer, ent_ltype, semantic);
+        ensure_layer(&mut content.layers, &layer);
         let ent_visible = field_i32(fields, 60).unwrap_or(0) == 0;
         if dxf_has_non_pos_z_ocs(etype.as_str(), fields) {
             dxf_skip_compound_children(etype, fields, &raw_entities, &mut idx_ent);
@@ -626,14 +626,14 @@ fn parse_tables(
     let mut table: Option<String> = None;
     let mut rec_kind: Option<String> = None;
     let mut name = String::new();
-    let mut ltype = String::from("CONTINUOUS");
+    let mut ltype: Option<String> = None;
     let mut color = 7_i32;
     let mut flags = 0_i32;
     let mut dashes: Vec<f64> = Vec::new();
 
     let flush = |kind: Option<String>,
                  name: &mut String,
-                 ltype: &mut String,
+                 ltype: &mut Option<String>,
                  color: &mut i32,
                  flags: &mut i32,
                  dashes: &mut Vec<f64>,
@@ -650,17 +650,19 @@ fn parse_tables(
                     ltype_dashes.insert(name.to_ascii_uppercase(), pattern);
                 }
                 "LAYER" if !name.is_empty() => {
-                    let dash_ref = ltype_dashes
-                        .get(&ltype.to_ascii_uppercase())
+                    let lt_str = ltype.as_deref().unwrap_or("");
+                    let dash_ref = ltype
+                        .as_deref()
+                        .and_then(|lt| ltype_dashes.get(&lt.to_ascii_uppercase()))
                         .map(String::as_str);
-                    let semantic = classify_linetype(name, ltype, dash_ref);
+                    let semantic = classify_linetype(name, lt_str, dash_ref);
                     layers.insert(
                         name.clone(),
                         ImportedLayer {
                             name: name.clone(),
                             color_rgb: Some(aci_to_rgb(color.abs())),
                             aci_color: Some(*color),
-                            linetype_name: ltype.clone(),
+                            linetype_name: ltype.clone().unwrap_or_else(|| "CONTINUOUS".to_owned()),
                             semantic,
                             visible: *color >= 0,
                             frozen: (*flags & 1) != 0,
@@ -671,7 +673,7 @@ fn parse_tables(
             }
         }
         name.clear();
-        *ltype = String::from("CONTINUOUS");
+        *ltype = None;
         *color = 7;
         *flags = 0;
         dashes.clear();
@@ -720,7 +722,7 @@ fn parse_tables(
         if rec_kind.is_some() {
             match *code {
                 2 => name = val.clone(),
-                6 => ltype = val.clone(),
+                6 if !val.trim().is_empty() => ltype = Some(val.trim().to_owned()),
                 62 => {
                     if let Ok(c) = val.parse::<i32>() {
                         color = c;
@@ -844,7 +846,8 @@ fn resolve_entity_linetype(
     layer: &str,
     entity_ltype: Option<&str>,
 ) -> LinetypeSemantic {
-    if let Some(lt) = entity_ltype
+    if let Some(lt) = entity_ltype.map(str::trim)
+        && !lt.is_empty()
         && !lt.eq_ignore_ascii_case("BYLAYER")
     {
         let dash = ltype_dashes
@@ -855,23 +858,18 @@ fn resolve_entity_linetype(
     if let Some(ly) = layers.get(layer) {
         return ly.semantic;
     }
-    classify_linetype(layer, "CONTINUOUS", None)
+    classify_linetype(layer, "", None)
 }
 
-fn ensure_layer(
-    layers: &mut BTreeMap<String, ImportedLayer>,
-    name: &str,
-    ltype: Option<&str>,
-    semantic: LinetypeSemantic,
-) {
+fn ensure_layer(layers: &mut BTreeMap<String, ImportedLayer>, name: &str) {
     layers
         .entry(name.to_owned())
         .or_insert_with(|| ImportedLayer {
             name: name.to_owned(),
             color_rgb: Some([0, 0, 0]),
             aci_color: Some(7),
-            linetype_name: ltype.unwrap_or("CONTINUOUS").to_owned(),
-            semantic,
+            linetype_name: "CONTINUOUS".to_owned(),
+            semantic: classify_linetype(name, "", None),
             visible: true,
             frozen: false,
         });

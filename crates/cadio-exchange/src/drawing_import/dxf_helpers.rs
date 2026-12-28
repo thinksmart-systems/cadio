@@ -1094,4 +1094,79 @@ mod tests {
         assert!(report.unmapped_entities[1].reason.contains("70=160"));
         assert!(report.unmapped_entities[2].reason.contains("group 53"));
     }
+
+    #[test]
+    fn dxf_explicit_entity_and_layer_linetypes_override_layer_name_heuristics() {
+        // Part 1: Undeclared HIDDEN/CENTER layers (no TABLES): explicit group 6 overrides
+        // layer-name heuristics without poisoning the auto-created layer default for subsequent
+        // BYLAYER / omitted group-6 entities.
+        let dxf_undeclared = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n",
+            "0\nLINE\n8\nHIDDEN\n6\nCONTINUOUS\n10\n0.0\n20\n0.0\n11\n10.0\n21\n0.0\n",
+            "0\nLINE\n8\nCENTER\n6\nCONTINUOUS\n10\n0.0\n20\n5.0\n11\n10.0\n21\n5.0\n",
+            "0\nLINE\n8\nCENTER\n6\nHIDDEN\n10\n0.0\n20\n10.0\n11\n10.0\n21\n10.0\n",
+            "0\nLINE\n8\nHIDDEN\n10\n0.0\n20\n15.0\n11\n10.0\n21\n15.0\n",
+            "0\nLINE\n8\nHIDDEN\n6\nBYLAYER\n10\n0.0\n20\n20.0\n11\n10.0\n21\n20.0\n",
+            "0\nLINE\n8\nCENTER\n10\n0.0\n20\n25.0\n11\n10.0\n21\n25.0\n",
+            "0\nLINE\n8\nHIDDEN\n6\nBYBLOCK\n10\n0.0\n20\n30.0\n11\n10.0\n21\n30.0\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+
+        let (sheet_u, _) = import_dxf_drawing_str(dxf_undeclared, Unit::Millimetre, None)
+            .expect("DXF without TABLES");
+        let imp_u = sheet_u.imported.as_ref().expect("imported DXF");
+        let lts_u: Vec<cadio_model::drawing::LinetypeSemantic> =
+            imp_u.entities.iter().map(|e| e.linetype).collect();
+        assert_eq!(
+            lts_u,
+            vec![
+                cadio_model::drawing::LinetypeSemantic::VisibleThick, // HIDDEN + 6=CONTINUOUS
+                cadio_model::drawing::LinetypeSemantic::VisibleThick, // CENTER + 6=CONTINUOUS
+                cadio_model::drawing::LinetypeSemantic::HiddenDashed, // CENTER + 6=HIDDEN
+                cadio_model::drawing::LinetypeSemantic::HiddenDashed, // HIDDEN + omitted 6
+                cadio_model::drawing::LinetypeSemantic::HiddenDashed, // HIDDEN + 6=BYLAYER
+                cadio_model::drawing::LinetypeSemantic::Centerline,   // CENTER + omitted 6
+                cadio_model::drawing::LinetypeSemantic::VisibleThick, // HIDDEN + 6=BYBLOCK
+            ]
+        );
+
+        // Part 2: Declared TABLES LAYER records: explicit `6=CONTINUOUS` / solid LTYPE override
+        // layer-name heuristics, while omitted group 6 on a LAYER retains the layer heuristic.
+        let dxf_tables = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+            "0\nSECTION\n2\nTABLES\n",
+            "0\nTABLE\n2\nLTYPE\n",
+            "0\nLTYPE\n2\nISO01W100\n73\n0\n",
+            "0\nLTYPE\n2\nISO02W100\n73\n2\n49\n12.0\n49\n-3.0\n",
+            "0\nENDTAB\n",
+            "0\nTABLE\n2\nLAYER\n",
+            "0\nLAYER\n2\nHIDDEN_SOLID\n62\n7\n6\nCONTINUOUS\n",
+            "0\nLAYER\n2\nCENTER_SOLID\n62\n1\n6\nISO01W100\n",
+            "0\nLAYER\n2\nHIDDEN_OMITTED\n62\n8\n",
+            "0\nENDTAB\n",
+            "0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n",
+            "0\nLINE\n8\nHIDDEN_SOLID\n10\n0.0\n20\n0.0\n11\n10.0\n21\n0.0\n",
+            "0\nLINE\n8\nCENTER_SOLID\n10\n0.0\n20\n5.0\n11\n10.0\n21\n5.0\n",
+            "0\nLINE\n8\nCENTER_SOLID\n6\nISO02W100\n10\n0.0\n20\n10.0\n11\n10.0\n21\n10.0\n",
+            "0\nLINE\n8\nHIDDEN_OMITTED\n10\n0.0\n20\n15.0\n11\n10.0\n21\n15.0\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+
+        let (sheet_t, _) =
+            import_dxf_drawing_str(dxf_tables, Unit::Millimetre, None).expect("DXF with TABLES");
+        let imp_t = sheet_t.imported.as_ref().expect("imported DXF");
+        let lts_t: Vec<cadio_model::drawing::LinetypeSemantic> =
+            imp_t.entities.iter().map(|e| e.linetype).collect();
+        assert_eq!(
+            lts_t,
+            vec![
+                cadio_model::drawing::LinetypeSemantic::VisibleThick, // LAYER HIDDEN_SOLID 6=CONTINUOUS
+                cadio_model::drawing::LinetypeSemantic::VisibleThick, // LAYER CENTER_SOLID 6=ISO01W100 (0 dashes)
+                cadio_model::drawing::LinetypeSemantic::HiddenDashed, // entity 6=ISO02W100 (2 dashes)
+                cadio_model::drawing::LinetypeSemantic::HiddenDashed, // LAYER HIDDEN_OMITTED (no group 6)
+            ]
+        );
+    }
 }

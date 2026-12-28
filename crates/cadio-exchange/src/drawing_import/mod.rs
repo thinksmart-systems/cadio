@@ -137,11 +137,10 @@ pub(crate) fn classify_linetype(
         || lt.contains("CENTRE")
         || lt.contains("DASHDOT")
         || lt.contains("PHANTOM")
-        || ly.contains("CENTER")
     {
         return LinetypeSemantic::Centerline;
     }
-    if lt.contains("HIDDEN") || lt.contains("DASH") || ly.contains("HIDDEN") {
+    if lt.contains("HIDDEN") || lt.contains("DASH") {
         return LinetypeSemantic::HiddenDashed;
     }
     if let Some(dash) = dash_pattern {
@@ -156,6 +155,16 @@ pub(crate) fn classify_linetype(
         if nums.len() >= 2 {
             return LinetypeSemantic::HiddenDashed;
         }
+        return LinetypeSemantic::VisibleThick;
+    }
+    if lt == "CONTINUOUS" || lt == "SOLID" || lt == "BYBLOCK" {
+        return LinetypeSemantic::VisibleThick;
+    }
+    if ly.contains("CENTER") {
+        return LinetypeSemantic::Centerline;
+    }
+    if ly.contains("HIDDEN") {
+        return LinetypeSemantic::HiddenDashed;
     }
     LinetypeSemantic::VisibleThick
 }
