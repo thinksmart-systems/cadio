@@ -158,6 +158,82 @@ pub(crate) fn classify_linetype(
     LinetypeSemantic::VisibleThick
 }
 
+pub(super) fn collect_mtext_string(fields: &[(i32, String, usize)]) -> String {
+    let mut out = String::new();
+    for (code, val, _) in fields {
+        if *code == 3 || *code == 1 {
+            out.push_str(val);
+        }
+    }
+    out
+}
+
+pub(super) fn sanitize_mtext(raw: &str) -> String {
+    raw.replace("\\P", " ")
+        .replace("%%c", "\u{00D8}")
+        .replace("%%C", "\u{00D8}")
+        .replace("%%p", "\u{00B1}")
+        .replace("%%d", "\u{00B0}")
+        .trim()
+        .to_owned()
+}
+
+/// Decode DXF `MTEXT` orientation in degrees per the DXF specification: group `50` carries radians,
+/// groups `11/21/31` carry the WCS X-axis direction vector, and whichever is supplied last takes
+/// precedence. Out-of-plane 3D or degenerate direction vectors return an explicit diagnostic error.
+pub(super) fn parse_dxf_mtext_rotation_deg(fields: &[(i32, String, usize)]) -> Result<f64, String> {
+    #[derive(Clone, Copy)]
+    enum Orient {
+        Radians(f64),
+        Direction,
+    }
+    let mut dir = [0.0_f64; 3];
+    let mut last: Option<Orient> = None;
+    for (code, val, _) in fields {
+        let Ok(num) = val.trim().parse::<f64>() else {
+            continue;
+        };
+        if !num.is_finite() {
+            continue;
+        }
+        match *code {
+            50 => last = Some(Orient::Radians(num)),
+            11 => {
+                dir[0] = num;
+                last = Some(Orient::Direction);
+            }
+            21 => {
+                dir[1] = num;
+                last = Some(Orient::Direction);
+            }
+            31 => {
+                dir[2] = num;
+                last = Some(Orient::Direction);
+            }
+            _ => {}
+        }
+    }
+    match last {
+        None => Ok(0.0),
+        Some(Orient::Radians(rad)) => Ok(rad.to_degrees()),
+        Some(Orient::Direction) => {
+            if dir[2].abs() > 1e-6 {
+                return Err(format!(
+                    "DXF MTEXT 3D non-planar direction vector ({:.4}, {:.4}, {:.4}) is unsupported in 2D sheet import",
+                    dir[0], dir[1], dir[2]
+                ));
+            }
+            if dir[0].hypot(dir[1]) <= 1e-12 {
+                return Err(
+                    "DXF MTEXT degenerate zero XY direction vector (11/21) cannot determine text orientation"
+                        .to_owned(),
+                );
+            }
+            Ok(dir[1].atan2(dir[0]).to_degrees())
+        }
+    }
+}
+
 /// Choose a standard [`cadio_model::SheetSize`] matching `[w, h]` in mm (or `Custom`).
 pub(crate) fn sheet_size_from_extents(width_mm: f64, height_mm: f64) -> cadio_model::SheetSize {
     let w = width_mm.max(10.0);
@@ -842,21 +918,28 @@ mod tests {
 
     #[test]
     fn dxf_mtext_splits_paragraph_breaks_along_rotated_baseline_normal() {
+        use std::f64::consts::FRAC_PI_2;
+
         use super::import_dxf_drawing_str;
 
-        let dxf = "\
+        let dxf = format!(
+            "\
 0\nSECTION\n2\nENTITIES\n\
 0\nMTEXT\n8\nNOTES\n10\n20.0\n20\n50.0\n40\n3.0\n44\n1.0\n50\n0.0\n1\nDRILL\\P%%c10 THRU\n\
-0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n10.0\n40\n3.0\n50\n90.0\n1\nLINE1\\PLINE2\n\
-0\nENDSEC\n0\nEOF\n";
+0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n10.0\n40\n3.0\n50\n{FRAC_PI_2}\n1\nRAD1\\PRAD2\n\
+0\nMTEXT\n8\nNOTES\n10\n30.0\n20\n10.0\n40\n3.0\n50\n0.0\n11\n0.0\n21\n1.0\n31\n0.0\n1\nDIR1\\PDIR2\n\
+0\nMTEXT\n8\nNOTES\n10\n50.0\n20\n10.0\n40\n3.0\n11\n0.0\n21\n1.0\n31\n0.0\n50\n0.0\n1\nOVERRIDE\n\
+0\nMTEXT\n8\nNOTES\n10\n70.0\n20\n10.0\n40\n3.0\n11\n0.0\n21\n0.0\n31\n1.0\n1\nOUT_OF_PLANE\n\
+0\nENDSEC\n0\nEOF\n"
+        );
 
-        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
-            .expect("DXF with horizontal and rotated multi-paragraph MTEXT");
+        let (sheet, report) = import_dxf_drawing_str(&dxf, Unit::Millimetre, None)
+            .expect("DXF with radian/direction/precedence/3D MTEXT orientations");
         let imported = sheet.imported.as_ref().expect("imported content");
-        assert_eq!(report.preserved_counts.get("MTEXT"), Some(&2));
-        assert_eq!(imported.texts.len(), 4);
+        assert_eq!(report.preserved_counts.get("MTEXT"), Some(&4));
+        assert_eq!(imported.texts.len(), 7);
 
-        // Horizontal MTEXT (rot=0): line pitch = 3.0 * (5/3) = 5.0 mm downward (-Y).
+        // 1. Horizontal MTEXT (rot=0): line pitch = 3.0 * (5/3) = 5.0 mm downward (-Y).
         assert_eq!(imported.texts[0].text, "DRILL");
         assert!((imported.texts[0].position_mm[0] - 20.0).abs() < 1e-6);
         assert!((imported.texts[0].position_mm[1] - 50.0).abs() < 1e-6);
@@ -864,13 +947,28 @@ mod tests {
         assert!((imported.texts[1].position_mm[0] - 20.0).abs() < 1e-6);
         assert!((imported.texts[1].position_mm[1] - 45.0).abs() < 1e-6);
 
-        // 90 deg CCW rotated MTEXT: baseline normal points along +X (+5.0 mm).
-        assert_eq!(imported.texts[2].text, "LINE1");
-        assert!((imported.texts[2].position_mm[0] - 10.0).abs() < 1e-6);
-        assert!((imported.texts[2].position_mm[1] - 10.0).abs() < 1e-6);
-        assert_eq!(imported.texts[3].text, "LINE2");
+        // 2. Group 50 = pi/2 radians => 90 deg CCW: baseline normal shifts +5.0 mm in +X.
+        assert_eq!(imported.texts[2].text, "RAD1");
+        assert!((imported.texts[2].rotation_deg - 90.0).abs() < 1e-6);
+        assert_eq!(imported.texts[3].text, "RAD2");
         assert!((imported.texts[3].position_mm[0] - 15.0).abs() < 1e-6);
         assert!((imported.texts[3].position_mm[1] - 10.0).abs() < 1e-6);
+
+        // 3. WCS direction (0, 1, 0) supplied AFTER group 50 = 0 overrides to 90 deg CCW.
+        assert_eq!(imported.texts[4].text, "DIR1");
+        assert!((imported.texts[4].rotation_deg - 90.0).abs() < 1e-6);
+        assert_eq!(imported.texts[5].text, "DIR2");
+        assert!((imported.texts[5].position_mm[0] - 35.0).abs() < 1e-6);
+        assert!((imported.texts[5].position_mm[1] - 10.0).abs() < 1e-6);
+
+        // 4. Group 50 = 0 supplied AFTER direction (0, 1, 0) overrides back to 0 deg.
+        assert_eq!(imported.texts[6].text, "OVERRIDE");
+        assert!(imported.texts[6].rotation_deg.abs() < 1e-6);
+
+        // 5. Out-of-plane 3D direction (0, 0, 1) is reported unmapped without emitting broken 2D text.
+        assert_eq!(report.unmapped_entities.len(), 1);
+        assert_eq!(report.unmapped_entities[0].entity_type, "MTEXT");
+        assert!(report.unmapped_entities[0].reason.contains("non-planar"));
     }
 
     #[test]

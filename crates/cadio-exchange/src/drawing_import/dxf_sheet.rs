@@ -23,8 +23,9 @@ use crate::contour2d::segments_from_bulge;
 use crate::dxf::mm_per;
 
 use super::{
-    aci_to_rgb, classify_linetype, compute_dxf_sheet_size, dxf_has_non_pos_z_ocs,
-    dxf_skip_polyline_children, sheet_size_from_extents, validate_chord_tol,
+    aci_to_rgb, classify_linetype, collect_mtext_string, compute_dxf_sheet_size,
+    dxf_has_non_pos_z_ocs, dxf_skip_polyline_children, parse_dxf_mtext_rotation_deg,
+    sanitize_mtext, sheet_size_from_extents, validate_chord_tol,
 };
 
 /// Parse an ASCII DXF R12 (`AC1009`) or DXF R2010 (`AC1024`) drawing string into a neutral
@@ -360,38 +361,53 @@ pub fn import_dxf_drawing_str(
                     None
                 };
                 let h = (field_opt_f64(fields, 40).unwrap_or(3.0) * to_mm).max(0.5);
-                let rot = field_opt_f64(fields, 50).unwrap_or(0.0);
-                let raw_text = collect_mtext_string(fields);
-                let lines: Vec<&str> = if etype == "MTEXT" {
-                    raw_text.split("\\P").collect()
+                let rot_res = if etype == "MTEXT" {
+                    parse_dxf_mtext_rotation_deg(fields)
                 } else {
-                    vec![raw_text.as_str()]
+                    Ok(field_opt_f64(fields, 50).unwrap_or(0.0))
                 };
-                let spacing = field_opt_f64(fields, 44)
-                    .filter(|v| *v > 0.0)
-                    .unwrap_or(1.0);
-                let line_step = h * (5.0 / 3.0) * spacing;
-                let (sin_r, cos_r) = rot.to_radians().sin_cos();
-                let mut emitted = false;
-                for (line_idx, seg) in lines.into_iter().enumerate() {
-                    let cleaned = sanitize_mtext(seg);
-                    if !cleaned.is_empty() {
-                        let off = line_idx as f64 * line_step;
-                        maybe_extract_title_block_text(&layer, &cleaned, &mut content.title_block);
-                        content.texts.push(ImportedTextNote {
-                            layer: layer.clone(),
-                            position_mm: [x + sin_r * off, y - cos_r * off],
-                            height_mm: h,
-                            rotation_deg: rot,
-                            text_anchor: text_anchor.clone(),
-                            text: cleaned,
-                            visible: ent_visible,
-                        });
-                        emitted = true;
+                match rot_res {
+                    Err(reason) => {
+                        report.record_unmapped(etype, &layer, format!("line {start_line}"), reason);
                     }
-                }
-                if emitted {
-                    report.record_preserved(etype);
+                    Ok(rot) => {
+                        let raw_text = collect_mtext_string(fields);
+                        let lines: Vec<&str> = if etype == "MTEXT" {
+                            raw_text.split("\\P").collect()
+                        } else {
+                            vec![raw_text.as_str()]
+                        };
+                        let spacing = field_opt_f64(fields, 44)
+                            .filter(|v| *v > 0.0)
+                            .unwrap_or(1.0);
+                        let line_step = h * (5.0 / 3.0) * spacing;
+                        let (sin_r, cos_r) = rot.to_radians().sin_cos();
+                        let mut emitted = false;
+                        for (line_idx, seg) in lines.into_iter().enumerate() {
+                            let cleaned = sanitize_mtext(seg);
+                            if !cleaned.is_empty() {
+                                let off = line_idx as f64 * line_step;
+                                maybe_extract_title_block_text(
+                                    &layer,
+                                    &cleaned,
+                                    &mut content.title_block,
+                                );
+                                content.texts.push(ImportedTextNote {
+                                    layer: layer.clone(),
+                                    position_mm: [x + sin_r * off, y - cos_r * off],
+                                    height_mm: h,
+                                    rotation_deg: rot,
+                                    text_anchor: text_anchor.clone(),
+                                    text: cleaned,
+                                    visible: ent_visible,
+                                });
+                                emitted = true;
+                            }
+                        }
+                        if emitted {
+                            report.record_preserved(etype);
+                        }
+                    }
                 }
             }
             "DIMENSION" => {
@@ -1145,26 +1161,6 @@ fn sample_dxf_spline(
         line: start_line,
         what: "SPLINE contains fewer than 2 control or fit points".to_owned(),
     })
-}
-
-fn collect_mtext_string(fields: &[(i32, String, usize)]) -> String {
-    let mut out = String::new();
-    for (code, val, _) in fields {
-        if *code == 3 || *code == 1 {
-            out.push_str(val);
-        }
-    }
-    out
-}
-
-fn sanitize_mtext(raw: &str) -> String {
-    raw.replace("\\P", " ")
-        .replace("%%c", "\u{00D8}")
-        .replace("%%C", "\u{00D8}")
-        .replace("%%p", "\u{00B1}")
-        .replace("%%d", "\u{00B0}")
-        .trim()
-        .to_owned()
 }
 
 fn parse_dxf_dimension(

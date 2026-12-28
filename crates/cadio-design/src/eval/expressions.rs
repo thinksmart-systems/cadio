@@ -18,15 +18,7 @@ impl EvalCtx<'_> {
             syn::Expr::Binary(b) => self.eval_binary(b),
             syn::Expr::Cast(c) => self.eval_cast(c),
             syn::Expr::Path(p) => self.eval_path(p),
-            syn::Expr::Call(c) => {
-                if let Some(val) = self.try_eval_pmi_call(c)? {
-                    Ok(val)
-                } else if let Some(val) = self.try_eval_advanced_assembly_call(c)? {
-                    Ok(val)
-                } else {
-                    self.eval_call(c)
-                }
-            }
+            syn::Expr::Call(c) => self.eval_call_dispatch(c),
             syn::Expr::MethodCall(m) => self.eval_method_call(m),
             syn::Expr::Field(f) => self.eval_field_access(f),
             syn::Expr::Struct(s) => self.eval_struct(s),
@@ -78,6 +70,18 @@ impl EvalCtx<'_> {
         }
     }
 
+    #[inline(never)]
+    fn eval_call_dispatch(&mut self, c: &syn::ExprCall) -> Result<Value, DslEvalError> {
+        if let Some(val) = self.try_eval_pmi_call(c)? {
+            Ok(val)
+        } else if let Some(val) = self.try_eval_advanced_assembly_call(c)? {
+            Ok(val)
+        } else {
+            self.eval_call(c)
+        }
+    }
+
+    #[inline(never)]
     fn eval_lit(&self, lit: &syn::Lit, span: Span) -> Result<Value, DslEvalError> {
         match lit {
             syn::Lit::Float(f) => {
@@ -136,6 +140,7 @@ impl EvalCtx<'_> {
         }
     }
 
+    #[inline(never)]
     fn eval_unary(&mut self, u: &syn::ExprUnary) -> Result<Value, DslEvalError> {
         match u.op {
             syn::UnOp::Neg(_) => {

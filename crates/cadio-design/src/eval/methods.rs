@@ -1,6 +1,7 @@
 use super::*;
 
 impl EvalCtx<'_> {
+    #[inline(never)]
     pub(super) fn eval_method_call(
         &mut self,
         m: &syn::ExprMethodCall,
@@ -20,6 +21,7 @@ impl EvalCtx<'_> {
         self.apply_method(receiver, m)
     }
 
+    #[inline(never)]
     fn apply_method(
         &mut self,
         receiver: Value,
@@ -155,8 +157,8 @@ impl EvalCtx<'_> {
             }
             Value::Sketch(sk) => self.eval_sketch_method(sk, &method, &args, &m.args, line, span),
             Value::Sketch3D(sk) => self.eval_sketch3d_method(*sk, &method, &args, &m.args, span),
-            Value::PmiDatum(d) => self.eval_pmi_datum_method(*d, &method, &args, &m.args, span),
-            Value::PmiFcf(tf) => self.eval_pmi_fcf_method(*tf, &method, &args, &m.args, span),
+            Value::PmiDatum(d) => self.eval_pmi_datum_method(d, &method, &args, &m.args, span),
+            Value::PmiFcf(tf) => self.eval_pmi_fcf_method(tf, &method, &args, &m.args, span),
             Value::ToolSpec(t) => self.eval_tool_spec_method(*t, &method, &args, &m.args, span),
             Value::CamSetup(s) => self.eval_cam_setup_method(*s, &method, &args, &m.args, span),
             Value::Sketch3DRef(r) => match method.as_str() {
@@ -380,9 +382,10 @@ impl EvalCtx<'_> {
         }
     }
 
+    #[inline(never)]
     fn eval_placement_method(
         &self,
-        mut p: TrackedPlacement,
+        mut p: Box<TrackedPlacement>,
         method: &str,
         args: &[Value],
         arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,

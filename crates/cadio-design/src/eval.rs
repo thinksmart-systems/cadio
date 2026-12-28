@@ -748,7 +748,7 @@ enum Value {
     ReplaceSurface(Box<TrackedReplaceSurface>),
     Point3([TrackedScalar; 3]),
     Vector3([TrackedScalar; 3]),
-    Placement(TrackedPlacement),
+    Placement(Box<TrackedPlacement>),
     TopologyAnchor(Box<TrackedTopologyAnchor>),
     MateKind(TrackedMateKind),
     CamProfile(Box<cadio_model::CamProfile>),

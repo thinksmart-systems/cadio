@@ -116,6 +116,7 @@ impl EvalCtx<'_> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn try_eval_pmi_call(
         &mut self,
         c: &syn::ExprCall,
@@ -209,9 +210,10 @@ impl EvalCtx<'_> {
         Ok(Some(val))
     }
 
+    #[inline(never)]
     pub(super) fn eval_pmi_datum_method(
         &self,
-        mut datum: Datum,
+        mut datum: Box<Datum>,
         method: &str,
         args: &[Value],
         arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
@@ -222,22 +224,22 @@ impl EvalCtx<'_> {
                 check_arity(method, args, 2, span, self.source)?;
                 let body = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let face_id = expect_u64(&args[1], arg_exprs[1].span(), self.source)?;
-                datum = datum.on_face(body, face_id);
-                Ok(Value::PmiDatum(Box::new(datum)))
+                *datum = (*datum).on_face(body, face_id);
+                Ok(Value::PmiDatum(datum))
             }
             "on_anchor" => {
                 check_arity(method, args, 2, span, self.source)?;
                 let body = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let anchor_id = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
-                datum = datum.on_anchor(body, anchor_id);
-                Ok(Value::PmiDatum(Box::new(datum)))
+                *datum = (*datum).on_anchor(body, anchor_id);
+                Ok(Value::PmiDatum(datum))
             }
             "on_faces" | "on_selector" => {
                 check_arity(method, args, 2, span, self.source)?;
                 let body = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let query = expect_tracked_face_query(&args[1], arg_exprs[1].span(), self.source)?;
-                datum = datum.on_faces(body, query.query);
-                Ok(Value::PmiDatum(Box::new(datum)))
+                *datum = (*datum).on_faces(body, query.query);
+                Ok(Value::PmiDatum(datum))
             }
             _ => Err(self
                 .source
@@ -245,9 +247,10 @@ impl EvalCtx<'_> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn eval_pmi_fcf_method(
         &self,
-        mut tf: TrackedFcf,
+        mut tf: Box<TrackedFcf>,
         method: &str,
         args: &[Value],
         arg_exprs: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
@@ -258,97 +261,97 @@ impl EvalCtx<'_> {
                 check_arity(method, args, 1, span, self.source)?;
                 let std = expect_pmi_standard(&args[0], arg_exprs[0].span(), self.source)?;
                 tf.fcf = tf.fcf.standard(std);
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "diameter_zone" => {
                 check_arity(method, args, 0, span, self.source)?;
                 tf.fcf = tf.fcf.diameter_zone();
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "planar_zone" => {
                 check_arity(method, args, 0, span, self.source)?;
                 tf.fcf = tf.fcf.planar_zone();
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "mmc" => {
                 check_arity(method, args, 0, span, self.source)?;
                 tf.fcf = tf.fcf.mmc();
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "lmc" => {
                 check_arity(method, args, 0, span, self.source)?;
                 tf.fcf = tf.fcf.lmc();
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "rfs" => {
                 check_arity(method, args, 0, span, self.source)?;
                 tf.fcf = tf.fcf.rfs();
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "material_condition" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let mc = expect_material_condition(&args[0], arg_exprs[0].span(), self.source)?;
                 tf.fcf = tf.fcf.material_condition(mc);
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "unequal_outer" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let outer = expect_into_mm(&args[0], arg_exprs[0].span(), self.source)?;
                 tf.fcf = tf.fcf.unequal_outer(outer.value);
                 tf.unequal_outer = Some(outer);
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "bilateral" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let b = expect_bool(&args[0], arg_exprs[0].span(), self.source)?;
                 tf.fcf = tf.fcf.bilateral(b);
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "datum" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let lbl = expect_datum_char(&args[0], arg_exprs[0].span(), self.source)?;
                 tf.fcf = tf.fcf.datum(lbl);
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "datum_mmc" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let lbl = expect_datum_char(&args[0], arg_exprs[0].span(), self.source)?;
                 tf.fcf = tf.fcf.datum_mmc(lbl);
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "datum_lmc" => {
                 check_arity(method, args, 1, span, self.source)?;
                 let lbl = expect_datum_char(&args[0], arg_exprs[0].span(), self.source)?;
                 tf.fcf = tf.fcf.datum_lmc(lbl);
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "datum_ref" => {
                 check_arity(method, args, 2, span, self.source)?;
                 let lbl = expect_datum_char(&args[0], arg_exprs[0].span(), self.source)?;
                 let mc = expect_material_condition(&args[1], arg_exprs[1].span(), self.source)?;
                 tf.fcf = tf.fcf.datum_ref(lbl, mc);
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "on_face" => {
                 check_arity(method, args, 2, span, self.source)?;
                 let body = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let face_id = expect_u64(&args[1], arg_exprs[1].span(), self.source)?;
                 tf.fcf = tf.fcf.on_face(body, face_id);
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "on_anchor" => {
                 check_arity(method, args, 2, span, self.source)?;
                 let body = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let anchor_id = expect_str(&args[1], arg_exprs[1].span(), self.source)?;
                 tf.fcf = tf.fcf.on_anchor(body, anchor_id);
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             "on_faces" | "on_selector" => {
                 check_arity(method, args, 2, span, self.source)?;
                 let body = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
                 let query = expect_tracked_face_query(&args[1], arg_exprs[1].span(), self.source)?;
                 tf.fcf = tf.fcf.on_faces(body, query.query);
-                Ok(Value::PmiFcf(Box::new(tf)))
+                Ok(Value::PmiFcf(tf))
             }
             _ => Err(self
                 .source
@@ -356,6 +359,7 @@ impl EvalCtx<'_> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn eval_part_pmi_method(
         &self,
         mut tp: TrackedPart,
