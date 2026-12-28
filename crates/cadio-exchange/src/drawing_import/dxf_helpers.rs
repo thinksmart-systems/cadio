@@ -8,6 +8,40 @@ use super::sheet_size_from_extents;
 
 pub(crate) type RawDxfEntity = (String, usize, Vec<(i32, String, usize)>);
 
+/// Tokenize an ASCII DXF stream into `(group_code, value, code_line)` pairs.
+///
+/// Preserves raw payload whitespace (stripping only trailing `\r`) on text-payload group codes
+/// (`1`, `3`, `304`) so multi-chunk `MTEXT` continuation strings (`3` + `1`) retain significant
+/// boundary spaces before concatenation.
+pub(super) fn parse_dxf_pairs(text: &str) -> Result<Vec<(i32, String, usize)>, DrawingImportError> {
+    let lines: Vec<&str> = text.lines().collect();
+    if !lines.len().is_multiple_of(2) {
+        return Err(DrawingImportError::Malformed {
+            line: lines.len(),
+            what: "DXF has an odd number of lines (unpaired group code)".to_owned(),
+        });
+    }
+    let mut pairs = Vec::with_capacity(lines.len() / 2);
+    for (pair_idx, chunk) in lines.as_chunks::<2>().0.iter().enumerate() {
+        let code_line = pair_idx * 2 + 1;
+        let code: i32 = chunk[0]
+            .trim()
+            .parse()
+            .map_err(|_| DrawingImportError::Malformed {
+                line: code_line,
+                what: format!("invalid DXF group code `{}`", chunk[0].trim()),
+            })?;
+        let raw_val = chunk[1].trim_end_matches('\r');
+        let value = if matches!(code, 1 | 3 | 304) {
+            raw_val.to_owned()
+        } else {
+            raw_val.trim().to_owned()
+        };
+        pairs.push((code, value, code_line));
+    }
+    Ok(pairs)
+}
+
 pub(super) fn collect_mtext_string(fields: &[(i32, String, usize)]) -> String {
     let mut out = String::new();
     for (code, val, _) in fields {

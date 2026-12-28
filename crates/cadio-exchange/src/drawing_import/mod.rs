@@ -1270,4 +1270,38 @@ mod tests {
             "opacity=0 ancestor must stay non-overridably hidden"
         );
     }
+
+    #[test]
+    fn dxf_mtext_preserves_boundary_whitespace_across_group_3_and_1_chunks() {
+        use super::import_dxf_drawing_str;
+
+        let dxf = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\n  AC1024  \n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n",
+            // Trailing space on group-3 chunk + group-1 chunk
+            "0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n20.0\n40\n3.0\n",
+            "3\nDRILL \n1\nTHRU\n",
+            // Leading space on group-1 chunk after group-3 chunk
+            "0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n30.0\n40\n3.0\n",
+            "3\nREAM\n1\n H7\n",
+            // Multi-chunk with whitespace-only middle chunk and paragraph break
+            "0\nMTEXT\n8\nNOTES\n10\n10.0\n20\n40.0\n40\n3.0\n",
+            "3\nTAP\n3\n \n3\nM6\\P\n3\nDEPTH \n1\n12MM\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+
+        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
+            .expect("DXF with multi-chunk MTEXT whitespace boundaries");
+        assert_eq!(report.source_version, "AC1024");
+        assert!(report.unmapped_entities.is_empty());
+        let texts: Vec<&str> = sheet
+            .imported
+            .as_ref()
+            .expect("imported DXF")
+            .texts
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["DRILL THRU", "REAM H7", "TAP M6", "DEPTH 12MM"]);
+    }
 }

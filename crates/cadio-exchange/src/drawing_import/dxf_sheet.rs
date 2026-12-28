@@ -25,7 +25,8 @@ use crate::dxf::mm_per;
 use super::dxf_helpers::{
     aci_to_rgb, collect_mtext_string, decode_dxf_text_escapes, dxf_has_non_pos_z_ocs,
     dxf_skip_polyline_children, mtext_first_line_down_offset, normalize_dxf_sheet_origin,
-    parse_dxf_insunits, parse_dxf_mtext_layout, sanitize_mtext, split_dxf_mtext_paragraphs,
+    parse_dxf_insunits, parse_dxf_mtext_layout, parse_dxf_pairs, sanitize_mtext,
+    split_dxf_mtext_paragraphs,
 };
 use super::{classify_linetype, validate_chord_tol};
 
@@ -43,7 +44,7 @@ pub fn import_dxf_drawing_str(
             what: "DXF drawing is empty".to_owned(),
         });
     }
-    let pairs = parse_pairs(text)?;
+    let pairs = parse_dxf_pairs(text)?;
     let mut acad_version = String::from("AC1009");
     let mut source_unit: Option<Unit> = None;
     let mut lim_min: Option<[f64; 2]> = None;
@@ -469,7 +470,7 @@ pub fn import_dxf_drawing_str(
                             if let (Some(tag), Some(val)) =
                                 (field_str(afields, 2), field_str(afields, 1))
                             {
-                                content.title_block.insert_tag(tag, val.to_owned());
+                                content.title_block.insert_tag(tag, val.trim().to_owned());
                                 preserved_attribs += 1;
                             }
                         } else if next_type == "SEQEND" {
@@ -547,33 +548,6 @@ pub fn import_dxf_drawing_str(
     Ok((sheet, report))
 }
 
-fn parse_pairs(text: &str) -> Result<Vec<(i32, String, usize)>, DrawingImportError> {
-    let lines: Vec<&str> = text.lines().collect();
-    if !lines.len().is_multiple_of(2) {
-        return Err(DrawingImportError::Malformed {
-            line: lines.len(),
-            what: "DXF has an odd number of lines (unpaired group code)".to_owned(),
-        });
-    }
-    let mut pairs = Vec::with_capacity(lines.len() / 2);
-    for (pair_idx, chunk) in lines.as_chunks::<2>().0.iter().enumerate() {
-        let code_line = pair_idx * 2 + 1;
-        let code: i32 = chunk[0]
-            .trim()
-            .parse()
-            .map_err(|_| DrawingImportError::Malformed {
-                line: code_line,
-                what: format!("invalid DXF group code `{}`", chunk[0].trim()),
-            })?;
-        pairs.push((
-            code,
-            chunk[1].trim_end_matches('\r').trim().to_owned(),
-            code_line,
-        ));
-    }
-    Ok(pairs)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn parse_header(
     pairs: &[(i32, String, usize)],
@@ -603,7 +577,7 @@ fn parse_header(
             continue;
         };
         match (v, *code) {
-            ("$ACADVER", 1) => *acad_version = val.clone(),
+            ("$ACADVER", 1) => *acad_version = val.trim().to_owned(),
             ("$INSUNITS", 70) => {
                 *unit = parse_dxf_insunits(val, *line)?;
             }
