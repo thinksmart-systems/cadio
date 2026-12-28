@@ -709,12 +709,13 @@ pub fn product()->Result<Assembly,String> {
 #[test]
 fn lint_reports_the_measured_quantity_and_keeps_estimates_explicit() {
     let registry = Registry::new(builtin());
-    // Coaxial rings have an exact common solid. A lateral shift makes
-    // the two spines cross and exercises the measured grid estimate.
+    // A lateral shift of 1 mm crosses both periodic seams. At 4 mm the
+    // tubes meet tangentially on the centre line and require a grid estimate.
     for (major, x, approximate) in [
         (None, 9., false),
         (Some(23.99), 0., false),
-        (Some(20.), 1., true),
+        (Some(20.), 1., false),
+        (Some(20.), 4., true),
     ] {
         let mut doc = Session::new();
         for radius in [major.map(|_| 20.), major] {
@@ -753,6 +754,13 @@ fn lint_reports_the_measured_quantity_and_keeps_estimates_explicit() {
             assert_eq!(edge["overlap_approximate"], true);
             assert!(edge["overlap_depth"].is_null());
             assert!(edge["overlap_resolution"].as_f64().unwrap() > 0.);
+        } else if major.is_some() && x > 0. {
+            // Integrating the intersection of the two annuli at each z,
+            // with radii 20 ± sqrt(4 - z²), gives this independent volume.
+            let volume = finding["value"].as_f64().unwrap();
+            assert!((volume - 1_261.409_061).abs() < 2e-5, "{edge}");
+            assert!((edge["overlap_depth"].as_f64().unwrap() - 4.).abs() < 1e-6);
+            assert!(edge["overlap_resolution"].is_null());
         } else if let Some(radius) = major {
             // Revolve the lens at the midpoint of the two minor circles.
             let d: f64 = radius - 20.;
