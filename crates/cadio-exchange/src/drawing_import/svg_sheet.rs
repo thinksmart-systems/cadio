@@ -21,15 +21,16 @@ use cadio_model::{
 };
 
 use super::svg_style::{
-    SvgDashState, SvgPaintState, SvgTextLayoutState, resolve_svg_linetype, svg_unmapped_text_attr,
+    SvgDashState, SvgPaintState, SvgTextLayoutState, SvgVisState, resolve_svg_linetype,
+    svg_unmapped_text_attr,
 };
 use super::svg_transform::{
     Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, ensure_svg_layer, extract_numeric_mm,
     extract_titleblock_attrs, find_tag_end, local_tag_name, parse_coord, parse_css_len_mm,
     parse_hex_color, parse_points, parse_preserve_aspect_ratio, parse_single_tspan_coord,
     parse_svg_path_curves, parse_svg_transform, parse_view_box, resolve_svg_font_size,
-    resolve_svg_text_anchor, resolve_svg_text_placement, resolve_svg_visibility_attrs,
-    rounded_rect_path_d, svg_unmapped_clip_or_mask, unescape_xml,
+    resolve_svg_text_anchor, resolve_svg_text_placement, rounded_rect_path_d,
+    svg_unmapped_clip_or_mask, unescape_xml,
 };
 use super::{classify_linetype, sheet_size_from_extents, validate_chord_tol};
 
@@ -53,8 +54,7 @@ enum XmlNode {
 struct GroupContext {
     layer: String,
     dash: SvgDashState,
-    display_none: bool,
-    visible: bool,
+    vis: SvgVisState,
     in_title_block: bool,
     in_metadata: bool,
     transform: Affine2D,
@@ -62,10 +62,6 @@ struct GroupContext {
     text_anchor: Option<String>,
     paint: SvgPaintState,
     text_layout: SvgTextLayoutState,
-}
-
-fn resolve_svg_visibility(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> (bool, bool) {
-    resolve_svg_visibility_attrs(ctx.display_none, ctx.visible, attrs)
 }
 
 #[derive(Clone, Debug)]
@@ -93,8 +89,8 @@ struct ActiveTextState {
     cursor_user: [f64; 2],
     runs: Vec<SvgTextRun>,
     tspan_is_positioned: Vec<bool>,
-    /// Scoped `(display_none, visible)` stack across `<text>` and nested `<tspan>` elements.
-    visibility_stack: Vec<(bool, bool)>,
+    /// Scoped visibility stack across `<text>` and nested `<tspan>` elements.
+    visibility_stack: Vec<SvgVisState>,
     paint_stack: Vec<SvgPaintState>,
     text_layout_stack: Vec<SvgTextLayoutState>,
 }
@@ -205,8 +201,7 @@ pub fn import_svg_drawing_str(
     let mut group_stack: Vec<GroupContext> = vec![GroupContext {
         layer: "0".to_owned(),
         dash: SvgDashState::Unset,
-        display_none: false,
-        visible: true,
+        vis: SvgVisState::default(),
         in_title_block: false,
         in_metadata: false,
         transform: Affine2D::identity(),
@@ -271,8 +266,7 @@ pub fn import_svg_drawing_str(
                 let cur_ctx = group_stack.last().cloned().unwrap_or(GroupContext {
                     layer: "0".to_owned(),
                     dash: SvgDashState::Unset,
-                    display_none: false,
-                    visible: true,
+                    vis: SvgVisState::default(),
                     in_title_block: false,
                     in_metadata: false,
                     transform: Affine2D::identity(),
@@ -281,10 +275,10 @@ pub fn import_svg_drawing_str(
                     paint: SvgPaintState::default(),
                     text_layout: SvgTextLayoutState::default(),
                 });
-                let (elem_display_none, elem_vis) = resolve_svg_visibility(&cur_ctx, &attrs);
+                let elem_vis_state = cur_ctx.vis.resolve(&attrs);
                 let elem_paint = cur_ctx.paint.resolve(&attrs);
                 let elem_painted = elem_paint.is_element_painted(local);
-                let elem_effective_visible = !elem_display_none && elem_vis && elem_painted;
+                let elem_effective_visible = elem_vis_state.is_visible() && elem_painted;
                 let elem_xform = match attrs.get("transform") {
                     Some(raw) => cur_ctx.transform.then(parse_svg_transform(raw, line)?),
                     None => cur_ctx.transform,
@@ -363,8 +357,7 @@ pub fn import_svg_drawing_str(
                         };
                         viewport = SvgViewport::from_svg_attrs(w, h, vb, par, MM_PER_PX, line)?;
                         if let Some(root) = group_stack.first_mut() {
-                            root.display_none = elem_display_none;
-                            root.visible = elem_vis;
+                            root.vis = elem_vis_state;
                             root.transform = elem_xform;
                             root.font_size_user = resolve_svg_font_size(&attrs, &Ok(None), line);
                             root.text_anchor = resolve_svg_text_anchor(&attrs, None);
@@ -435,8 +428,7 @@ pub fn import_svg_drawing_str(
                             group_stack.push(GroupContext {
                                 layer,
                                 dash,
-                                display_none: elem_display_none,
-                                visible: elem_vis,
+                                vis: elem_vis_state,
                                 in_title_block: in_tb,
                                 in_metadata: cur_ctx.in_metadata,
                                 transform: elem_xform,
@@ -854,7 +846,7 @@ pub fn import_svg_drawing_str(
                                     buf: String::new(),
                                 }],
                                 tspan_is_positioned: Vec::new(),
-                                visibility_stack: vec![(elem_display_none, elem_vis)],
+                                visibility_stack: vec![elem_vis_state],
                                 paint_stack: vec![elem_paint],
                                 text_layout_stack: vec![elem_text_layout],
                             });
@@ -874,13 +866,12 @@ pub fn import_svg_drawing_str(
                             }
                             continue;
                         };
-                        let (parent_disp_none, parent_vis) = state
+                        let parent_vis = state
                             .visibility_stack
                             .last()
                             .copied()
-                            .unwrap_or((cur_ctx.display_none, cur_ctx.visible));
-                        let (span_disp_none, span_vis) =
-                            resolve_svg_visibility_attrs(parent_disp_none, parent_vis, &attrs);
+                            .unwrap_or(cur_ctx.vis);
+                        let span_vis_state = parent_vis.resolve(&attrs);
                         let span_text_layout = state
                             .text_layout_stack
                             .last()
@@ -915,7 +906,7 @@ pub fn import_svg_drawing_str(
                             state.paint_stack.last().copied().unwrap_or(cur_ctx.paint);
                         let span_paint = parent_paint.resolve(&attrs);
                         let span_effective_visible =
-                            !span_disp_none && span_vis && span_paint.is_element_painted("tspan");
+                            span_vis_state.is_visible() && span_paint.is_element_painted("tspan");
                         let font_user = match resolve_svg_font_size(
                             &attrs,
                             &Ok(Some(parent_run.font_user)),
@@ -969,7 +960,8 @@ pub fn import_svg_drawing_str(
                             }
                             if !self_closing {
                                 let push_styled_run = (style_or_vis_differs
-                                    || ((font_changed || anchor_changed) && !span_disp_none))
+                                    || ((font_changed || anchor_changed)
+                                        && !span_vis_state.non_overridably_hidden()))
                                     && !parent_run.has_non_ws_text
                                     && !parent_run.after_positioned_tspan;
                                 if push_styled_run {
@@ -996,7 +988,7 @@ pub fn import_svg_drawing_str(
                                 } else {
                                     state.tspan_is_positioned.push(false);
                                 }
-                                state.visibility_stack.push((span_disp_none, span_vis));
+                                state.visibility_stack.push(span_vis_state);
                                 state.paint_stack.push(span_paint);
                                 state.text_layout_stack.push(span_text_layout);
                             }
@@ -1099,7 +1091,7 @@ pub fn import_svg_drawing_str(
                                     buf: String::new(),
                                 });
                                 state.tspan_is_positioned.push(true);
-                                state.visibility_stack.push((span_disp_none, span_vis));
+                                state.visibility_stack.push(span_vis_state);
                                 state.paint_stack.push(span_paint);
                                 state.text_layout_stack.push(span_text_layout);
                             }
@@ -1189,40 +1181,39 @@ pub fn import_svg_drawing_str(
                     XmlNode::Open { .. } | XmlNode::Close { .. } => continue,
                 };
                 if let Some(ref mut state) = active_text {
-                    let (cur_disp_none, cur_vis) = state
-                        .visibility_stack
-                        .last()
-                        .copied()
-                        .unwrap_or((false, true));
+                    let cur_vis = state.visibility_stack.last().copied().unwrap_or_default();
                     let cur_painted = state
                         .paint_stack
                         .last()
                         .copied()
                         .is_none_or(|p| p.is_element_painted("tspan"));
-                    let cur_eff_vis = !cur_disp_none && cur_vis && cur_painted;
+                    let cur_eff_vis = cur_vis.is_visible() && cur_painted;
                     let in_span = state.visibility_stack.len() > 1;
                     if let Some(cur_run) = state.runs.last_mut() {
-                        let suppressed_hidden_span =
-                            in_span && (cur_disp_none || (!cur_eff_vis && cur_run.visible));
-                        if !suppressed_hidden_span {
-                            if cur_run.after_positioned_tspan {
-                                if cur_run.visible
-                                    && !decoded.trim().is_empty()
-                                    && !cur_run.reported_trailing_after_tspan
-                                {
-                                    cur_run.reported_trailing_after_tspan = true;
-                                    report.record_unmapped(
-                                        "<text>",
-                                        cur_run.layer.clone(),
-                                        format!("line:{}", cur_run.line),
-                                        "trailing text after positioned <tspan> depends on font glyph advance metrics; skipped without merging into preceding run",
-                                    );
-                                }
-                            } else {
-                                cur_run.buf.push_str(&decoded);
-                                if !decoded.trim().is_empty() {
-                                    cur_run.has_non_ws_text = true;
-                                }
+                        let suppressed_hidden_span = in_span
+                            && (cur_vis.non_overridably_hidden()
+                                || (!cur_eff_vis && cur_run.visible));
+                        if suppressed_hidden_span {
+                            if !cur_vis.display_none && !decoded.trim().is_empty() {
+                                cur_run.after_positioned_tspan = true;
+                            }
+                        } else if cur_run.after_positioned_tspan {
+                            if cur_run.visible
+                                && !decoded.trim().is_empty()
+                                && !cur_run.reported_trailing_after_tspan
+                            {
+                                cur_run.reported_trailing_after_tspan = true;
+                                report.record_unmapped(
+                                    "<text>",
+                                    cur_run.layer.clone(),
+                                    format!("line:{}", cur_run.line),
+                                    "trailing text after positioned <tspan> or space-occupying invisible span depends on font glyph advance metrics; skipped without merging into preceding run",
+                                );
+                            }
+                        } else {
+                            cur_run.buf.push_str(&decoded);
+                            if !decoded.trim().is_empty() {
+                                cur_run.has_non_ws_text = true;
                             }
                         }
                     }

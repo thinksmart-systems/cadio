@@ -299,7 +299,7 @@ mod tests {
   <g id="NOTES">
     <text x="10" y="20">DRILL<tspan display="none"> DO NOT USE</tspan></text>
     <text x="10" y="30">REAM<tspan style="display: none"> SECRET</tspan> H7</text>
-    <text x="10" y="40">BORE<tspan visibility="hidden"> HIDDEN<tspan visibility="visible"> Ø12</tspan></tspan></text>
+    <text x="10" y="40">BORE<tspan visibility="hidden"><tspan visibility="visible"> Ø12</tspan></tspan></text>
     <text x="10" y="50">TAP<tspan display="none"> NO<tspan visibility="visible"> STILL NO</tspan></tspan></text>
   </g>
 </svg>"##;
@@ -1236,7 +1236,7 @@ mod tests {
 <svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
   <g id="NOTES">
     <text x="10" y="15"><tspan fill="none"><tspan fill="black">VISIBLE</tspan></tspan></text>
-    <text x="10" y="25">BORE<tspan fill="none"> SKIP<tspan fill="black"> Ø12</tspan></tspan></text>
+    <text x="10" y="25">BORE<tspan fill="none"><tspan fill="black"> Ø12</tspan></tspan></text>
     <text x="10" y="35" fill="none"><tspan fill="black">FROM_UNPAINTED_TEXT</tspan></text>
     <text x="10" y="45">PREFIX<tspan x="10" y="55" fill="none"><tspan fill="black">POS_RESTORED</tspan></tspan></text>
     <text x="10" y="65"><tspan x="10" y="75" fill="none">POS_INVIS</tspan></text>

@@ -1125,7 +1125,7 @@ pub(super) fn resolve_imported_drawing_sheet(
     }
 
     let mut annotations = Vec::new();
-    let mut emitted_note_keys: BTreeSet<(String, i64, i64)> = BTreeSet::new();
+    let mut sheet_ann_note_counts: BTreeMap<(String, i64, i64), usize> = BTreeMap::new();
     let quant_pos = |p: [f64; 2]| ((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64);
     for ann in sheet.annotations.values().flatten() {
         match &ann.geometry {
@@ -1134,7 +1134,9 @@ pub(super) fn resolve_imported_drawing_sheet(
             } => {
                 grow(*anchor_mm);
                 let (qx, qy) = quant_pos(*anchor_mm);
-                emitted_note_keys.insert((text.trim().to_owned(), qx, qy));
+                *sheet_ann_note_counts
+                    .entry((text.trim().to_owned(), qx, qy))
+                    .or_insert(0) += 1;
             }
             AnnotationGeometry::Linear {
                 start_mm,
@@ -1206,7 +1208,10 @@ pub(super) fn resolve_imported_drawing_sheet(
             continue;
         }
         let (qx, qy) = quant_pos(note.position_mm);
-        if !emitted_note_keys.insert((trimmed.to_owned(), qx, qy)) {
+        if let Some(rem) = sheet_ann_note_counts.get_mut(&(trimmed.to_owned(), qx, qy))
+            && *rem > 0
+        {
+            *rem -= 1;
             continue;
         }
         grow(note.position_mm);
@@ -1263,5 +1268,93 @@ pub(super) fn resolve_imported_drawing_sheet(
         curves: curve_count,
         annotations: annotation_count,
         callouts: callout_count,
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit tests fail fast"
+)]
+mod tests {
+    use super::{TitleBlock, resolve_imported_drawing_sheet};
+    use cadio_model::drawing::{AnnotationGeometry, DrawingAnnotation, DrawingSheet, SheetSize};
+    use cadio_model::{ImportedDrawingContent, ImportedDrawingFormat, ImportedTextNote};
+
+    #[test]
+    fn resolve_imported_sheet_preserves_distinct_notes_at_same_insertion_point() {
+        let imported = ImportedDrawingContent {
+            format: ImportedDrawingFormat::Svg11,
+            source_version: "1.1".to_owned(),
+            texts: vec![
+                // Two distinct notes with identical text and coordinates but different rotation/height.
+                ImportedTextNote {
+                    layer: "0".to_owned(),
+                    position_mm: [10.0, 20.0],
+                    height_mm: 3.5,
+                    rotation_deg: 0.0,
+                    text: "A".to_owned(),
+                    visible: true,
+                    text_anchor: None,
+                },
+                ImportedTextNote {
+                    layer: "0".to_owned(),
+                    position_mm: [10.0, 20.0],
+                    height_mm: 5.0,
+                    rotation_deg: 90.0,
+                    text: "A".to_owned(),
+                    visible: true,
+                    text_anchor: Some("middle".to_owned()),
+                },
+                // Duplicate of an explicit sheet LeaderNote + one extra rotated note at same spot.
+                ImportedTextNote {
+                    layer: "0".to_owned(),
+                    position_mm: [30.0, 40.0],
+                    height_mm: 3.0,
+                    rotation_deg: 0.0,
+                    text: "DUP".to_owned(),
+                    visible: true,
+                    text_anchor: None,
+                },
+                ImportedTextNote {
+                    layer: "0".to_owned(),
+                    position_mm: [30.0, 40.0],
+                    height_mm: 3.0,
+                    rotation_deg: 90.0,
+                    text: "DUP".to_owned(),
+                    visible: true,
+                    text_anchor: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut sheet = DrawingSheet::new(SheetSize::A4).with_annotations(
+            "imported",
+            vec![DrawingAnnotation::new(AnnotationGeometry::LeaderNote {
+                anchor_mm: [30.0, 40.0],
+                knee_mm: [30.0, 40.0],
+                text: "DUP".to_owned(),
+            })],
+        );
+        sheet.imported = Some(imported.clone());
+
+        let out = resolve_imported_drawing_sheet(&sheet, &imported, TitleBlock::default());
+        let anns = &out.sheet.views[0].annotations;
+        // 1 sheet LeaderNote ("DUP") + 2 distinct "A" notes + 1 non-duplicate rotated "DUP" = 4.
+        assert_eq!(anns.len(), 4);
+        let a_notes: Vec<_> = anns
+            .iter()
+            .filter(|a| {
+                matches!(
+                    &a.geometry,
+                    AnnotationGeometry::LeaderNote { text, .. } if text == "A"
+                )
+            })
+            .collect();
+        assert_eq!(a_notes.len(), 2);
+        assert_eq!(a_notes[0].text_rotation_deg, None);
+        assert_eq!(a_notes[1].text_rotation_deg, Some(90.0));
+        assert_eq!(a_notes[1].text_anchor.as_deref(), Some("middle"));
     }
 }

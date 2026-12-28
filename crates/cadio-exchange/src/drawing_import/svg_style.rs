@@ -11,6 +11,69 @@ use cadio_model::drawing::LinetypeSemantic;
 use super::classify_linetype;
 use super::svg_transform::{inline_css_prop, parse_css_len_mm};
 
+/// Inherited SVG 1.1 visibility state separating layout-removing `display: none` from
+/// space-occupying `opacity: 0` and overridable `visibility: hidden`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SvgVisState {
+    pub(super) display_none: bool,
+    pub(super) opacity_zero: bool,
+    pub(super) visible: bool,
+}
+
+impl Default for SvgVisState {
+    fn default() -> Self {
+        Self {
+            display_none: false,
+            opacity_zero: false,
+            visible: true,
+        }
+    }
+}
+
+impl SvgVisState {
+    pub(super) fn resolve(self, attrs: &BTreeMap<String, String>) -> Self {
+        let style = attrs.get("style").map(String::as_str);
+        let prop = |name: &str| {
+            style
+                .and_then(|s| inline_css_prop(s, name))
+                .or_else(|| attrs.get(name).map(String::as_str))
+                .map(str::trim)
+        };
+        let display_none =
+            self.display_none || prop("display").is_some_and(|v| v.eq_ignore_ascii_case("none"));
+        let opacity_zero = self.opacity_zero
+            || prop("opacity")
+                .and_then(|raw| {
+                    raw.strip_suffix('%')
+                        .unwrap_or(raw)
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                })
+                .is_some_and(|v| v.is_finite() && v <= 0.0);
+        let visible = match prop("visibility") {
+            Some(v) if v.eq_ignore_ascii_case("hidden") || v.eq_ignore_ascii_case("collapse") => {
+                false
+            }
+            Some(v) if v.eq_ignore_ascii_case("visible") => true,
+            _ => self.visible,
+        };
+        Self {
+            display_none,
+            opacity_zero,
+            visible,
+        }
+    }
+
+    pub(super) const fn non_overridably_hidden(self) -> bool {
+        self.display_none || self.opacity_zero
+    }
+
+    pub(super) const fn is_visible(self) -> bool {
+        !self.display_none && !self.opacity_zero && self.visible
+    }
+}
+
 /// Inherited SVG 1.1 stroke/fill paint suppression state honoring inline CSS `style` precedence
 /// (including `!important`) over presentation attributes.
 #[derive(Clone, Copy, Debug, Default)]
@@ -439,5 +502,37 @@ mod tests {
                 .contains("dominant-baseline")
         );
         assert!(report.unmapped_entities[2].reason.contains("direction"));
+    }
+
+    #[test]
+    fn svg_visibility_hidden_and_unpainted_spans_do_not_concatenate_following_text() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="NOTES">
+    <text x="10" y="15">A<tspan display="none">BBB</tspan>C</text>
+    <text x="10" y="25">A<tspan visibility="hidden">BBB</tspan>C</text>
+    <text x="10" y="35"><tspan visibility="hidden">BBB</tspan>C</text>
+    <text x="10" y="45">D<tspan opacity="0">BBB</tspan>E</text>
+    <text x="10" y="55">F<tspan fill="none">BBB</tspan>G</text>
+    <text x="10" y="65">KEEP<tspan visibility="hidden"> DROP</tspan></text>
+    <text x="10" y="75"><tspan visibility="hidden">BBB</tspan><tspan x="10" y="85">EXPLICIT_X</tspan></text>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG contrasting display=none vs space-occupying hidden spans");
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+        let labels: Vec<&str> = imp.texts.iter().map(|t| t.text.as_str()).collect();
+        // `display="none"` collapses cleanly to "AC"; space-occupying invisible/unpainted spans
+        // retain preceding text ("A", "D", "F", "KEEP") without shifting/merging subsequent text,
+        // and explicit-x spans after hidden spans still emit cleanly.
+        assert_eq!(labels, vec!["AC", "A", "D", "F", "KEEP", "EXPLICIT_X"]);
+        assert_eq!(report.unmapped_entities.len(), 4);
+        assert!(
+            report
+                .unmapped_entities
+                .iter()
+                .all(|u| u.entity_type == "<text>" && u.reason.contains("glyph advance"))
+        );
     }
 }

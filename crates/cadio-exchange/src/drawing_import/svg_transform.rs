@@ -492,45 +492,6 @@ pub(super) fn inline_css_prop<'a>(style: &'a str, target_prop: &str) -> Option<&
     important.or(normal)
 }
 
-/// Resolve effective `(display_none, visible)` flags for an SVG element, giving inline CSS
-/// `style` declarations precedence over presentation attributes and preserving `display:none`
-/// subtree inheritance.
-pub(super) fn resolve_svg_visibility_attrs(
-    parent_display_none: bool,
-    parent_visible: bool,
-    attrs: &std::collections::BTreeMap<String, String>,
-) -> (bool, bool) {
-    let style = attrs.get("style").map(String::as_str);
-    let display = style
-        .and_then(|s| inline_css_prop(s, "display"))
-        .or_else(|| attrs.get("display").map(String::as_str));
-    let opacity_zero = style
-        .and_then(|s| inline_css_prop(s, "opacity"))
-        .or_else(|| attrs.get("opacity").map(String::as_str))
-        .map(str::trim)
-        .and_then(|raw| {
-            raw.strip_suffix('%')
-                .unwrap_or(raw)
-                .trim()
-                .parse::<f64>()
-                .ok()
-        })
-        .is_some_and(|v| v.is_finite() && v <= 0.0);
-    let display_none = parent_display_none
-        || display.is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
-        || opacity_zero;
-
-    let visibility = style
-        .and_then(|s| inline_css_prop(s, "visibility"))
-        .or_else(|| attrs.get("visibility").map(String::as_str));
-    let visible = match visibility.map(str::trim) {
-        Some(v) if v.eq_ignore_ascii_case("hidden") || v.eq_ignore_ascii_case("collapse") => false,
-        Some(v) if v.eq_ignore_ascii_case("visible") => true,
-        _ => parent_visible,
-    };
-    (display_none, visible)
-}
-
 /// Build the W3C SVG 1.1 Section 9.2 path `d` string for a rounded `<rect>`.
 pub(super) fn rounded_rect_path_d(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64) -> String {
     let mut d = format!("M {:.12} {:.12}", x + rx, y);
