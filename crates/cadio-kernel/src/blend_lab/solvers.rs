@@ -21,8 +21,9 @@ use crate::blend_lab::measure::{
     canonical_body_digest, extract_topology_events, measure_blend_continuity, measure_blend_radii,
 };
 use crate::blend_lab::{
-    AttemptRecord, BlendContract, BlendStrategy, ContinuityEvidence, ContinuityTarget, EvalBudget,
-    EvalTolerances, PermittedAdjustment, ReplayEvidence, TopologyEventEvidence,
+    AttemptExecOutcome, AttemptRecord, AttemptWorkerRequest, AttemptWorkerResponse, BlendContract,
+    BlendStrategy, CandidateRecipe, ContinuityEvidence, ContinuityTarget, EvalBudget,
+    EvalTolerances, PermittedAdjustment, RecipeOp, ReplayEvidence, TopologyEventEvidence,
 };
 use crate::error::KernelError;
 use crate::mass;
@@ -50,6 +51,39 @@ pub struct StrategyRun {
     pub trim_overlap_pairs: Option<usize>,
 }
 
+impl StrategyRun {
+    #[allow(clippy::too_many_arguments)]
+    fn failed(
+        strategy: BlendStrategy,
+        selector_status: &str,
+        failure_kind: String,
+        failure_reason: String,
+        attempts: Vec<AttemptRecord>,
+        budget_exhausted: bool,
+        trim_cluster_count: Option<usize>,
+        trim_overlap_pairs: Option<usize>,
+    ) -> Self {
+        Self {
+            strategy,
+            built: false,
+            failure_kind: Some(failure_kind),
+            failure_reason: Some(failure_reason),
+            selector_status: selector_status.to_string(),
+            body: None,
+            journal: TopologyJournal::default(),
+            winning_recipe_id: None,
+            attempts,
+            budget_exhausted,
+            permitted_adjustment: None,
+            replay: None,
+            continuity: None,
+            topology_events: None,
+            trim_cluster_count,
+            trim_overlap_pairs,
+        }
+    }
+}
+
 /// Optional narrow-face keep-edge selector for overflow cases.
 #[derive(Clone, Debug)]
 pub struct SolveInput<'a> {
@@ -63,25 +97,43 @@ pub struct SolveInput<'a> {
     pub body_tol: Tolerance,
 }
 
-#[derive(Clone, Debug)]
-enum RecipeOp {
-    /// Simultaneous `fillet_edges` on all selected edges at `radius`.
-    Together { radius: f64 },
-    /// Sequential `fillet_edges` one selector at a time in the given index permutation.
-    Sequential { order: Vec<usize>, radius: f64 },
-    /// Grouped by curve kind (`curved_first = true` blends circles/arcs before straight lines).
-    ByCurveKind { curved_first: bool, radius: f64 },
-    /// Overflow rollover keeping `keep_selectors`.
-    OverflowRollover { radius: f64 },
-    /// Joint cluster solve: each cluster is solved simultaneously in topological order.
-    JointClusters { clusters: Vec<(Vec<usize>, f64)> },
+/// Execute a serialized single-attempt worker request cleanly (used by isolated worker processes).
+pub fn execute_worker_request(req: &AttemptWorkerRequest) -> AttemptWorkerResponse {
+    match execute_recipe_parts(
+        &req.stock,
+        &req.selectors,
+        &req.keep_selectors,
+        req.body_tol,
+        &req.recipe,
+    ) {
+        Ok(res) => AttemptWorkerResponse::Ok {
+            body: Box::new(res.body),
+            journal: res.journal,
+        },
+        Err((kind, reason)) => AttemptWorkerResponse::Err {
+            kind: kind.to_string(),
+            reason,
+        },
+    }
 }
 
-#[derive(Clone, Debug)]
-struct CandidateRecipe {
-    id: String,
-    op: RecipeOp,
-    adjustment: Option<PermittedAdjustment>,
+/// Execute one candidate recipe directly in-process.
+pub fn execute_recipe_in_process(
+    input: &SolveInput<'_>,
+    recipe: &CandidateRecipe,
+) -> AttemptExecOutcome {
+    match execute_recipe(input, recipe) {
+        Ok(result) => AttemptExecOutcome::Built {
+            result: Box::new(result),
+            duration_us: 0,
+        },
+        Err((kind, reason)) => AttemptExecOutcome::Failed {
+            kind: kind.to_string(),
+            reason,
+            duration_us: 0,
+            exit_code: Some(0),
+        },
+    }
 }
 
 fn compose_journal(dst: &mut TopologyJournal, src: &TopologyJournal) {
@@ -138,17 +190,33 @@ fn execute_recipe(
     input: &SolveInput<'_>,
     recipe: &CandidateRecipe,
 ) -> Result<BlendResult, (&'static str, String)> {
+    execute_recipe_parts(
+        input.stock,
+        input.selectors,
+        input.keep_selectors,
+        input.body_tol,
+        recipe,
+    )
+}
+
+fn execute_recipe_parts(
+    stock: &Body,
+    selectors: &[SemanticEdgeSelector],
+    keep_selectors: &[SemanticEdgeSelector],
+    body_tol: Tolerance,
+    recipe: &CandidateRecipe,
+) -> Result<BlendResult, (&'static str, String)> {
     match &recipe.op {
         RecipeOp::Together { radius } => {
-            let ids = resolve_all_selectors(input.stock, input.selectors)?;
-            fillet_edges(input.stock, &ids, *radius, input.body_tol)
+            let ids = resolve_all_selectors(stock, selectors)?;
+            fillet_edges(stock, &ids, *radius, body_tol)
                 .map_err(|e| (classify_kernel_error(&e), e.to_string()))
         }
         RecipeOp::Sequential { order, radius } => {
-            let mut current = input.stock.clone();
+            let mut current = stock.clone();
             let mut total_journal = TopologyJournal::default();
             for &idx in order {
-                let sel = &input.selectors[idx];
+                let sel = &selectors[idx];
                 let eids = match resolve_selector(&current, sel) {
                     SelectionOutcome::Unique(id) => vec![id],
                     SelectionOutcome::Ring(ids) => ids,
@@ -172,7 +240,7 @@ fn execute_recipe(
                         ));
                     }
                 };
-                let step = fillet_edges(&current, &eids, *radius, input.body_tol)
+                let step = fillet_edges(&current, &eids, *radius, body_tol)
                     .map_err(|e| (classify_kernel_error(&e), e.to_string()))?;
                 compose_journal(&mut total_journal, &step.journal);
                 current = step.body;
@@ -188,7 +256,7 @@ fn execute_recipe(
         } => {
             let mut curved_indices = Vec::new();
             let mut straight_indices = Vec::new();
-            for (idx, sel) in input.selectors.iter().enumerate() {
+            for (idx, sel) in selectors.iter().enumerate() {
                 if matches!(sel, SemanticEdgeSelector::CircleTrack { .. }) {
                     curved_indices.push(idx);
                 } else {
@@ -200,16 +268,16 @@ fn execute_recipe(
             } else {
                 [straight_indices, curved_indices]
             };
-            let mut current = input.stock.clone();
+            let mut current = stock.clone();
             let mut total_journal = TopologyJournal::default();
             for group in groups {
                 if group.is_empty() {
                     continue;
                 }
                 let group_sels: Vec<SemanticEdgeSelector> =
-                    group.iter().map(|&i| input.selectors[i].clone()).collect();
+                    group.iter().map(|&i| selectors[i].clone()).collect();
                 let ids = resolve_all_selectors(&current, &group_sels)?;
-                let step = fillet_edges(&current, &ids, *radius, input.body_tol)
+                let step = fillet_edges(&current, &ids, *radius, body_tol)
                     .map_err(|e| (classify_kernel_error(&e), e.to_string()))?;
                 compose_journal(&mut total_journal, &step.journal);
                 current = step.body;
@@ -220,20 +288,20 @@ fn execute_recipe(
             })
         }
         RecipeOp::OverflowRollover { radius } => {
-            let ids = resolve_all_selectors(input.stock, input.selectors)?;
-            let keep_ids = resolve_all_selectors(input.stock, input.keep_selectors)?;
+            let ids = resolve_all_selectors(stock, selectors)?;
+            let keep_ids = resolve_all_selectors(stock, keep_selectors)?;
             fillet_edges_with_overflow(
-                input.stock,
+                stock,
                 &ids,
                 &keep_ids,
                 *radius,
                 OverflowMode::RollOverKeepEdge,
-                input.body_tol,
+                body_tol,
             )
             .map_err(|e| (classify_kernel_error(&e), e.to_string()))
         }
         RecipeOp::JointClusters { clusters } => {
-            let mut current = input.stock.clone();
+            let mut current = stock.clone();
             let mut total_journal = TopologyJournal::default();
             for (indices, radius) in clusters {
                 if indices.is_empty() {
@@ -243,10 +311,10 @@ fn execute_recipe(
                 let group_sels: Vec<SemanticEdgeSelector> = indices
                     .iter()
                     .filter(|&&i| seen.insert(i))
-                    .map(|&i| input.selectors[i].clone())
+                    .map(|&i| selectors[i].clone())
                     .collect();
                 let ids = resolve_all_selectors(&current, &group_sels)?;
-                let step = fillet_edges(&current, &ids, *radius, input.body_tol)
+                let step = fillet_edges(&current, &ids, *radius, body_tol)
                     .map_err(|e| (classify_kernel_error(&e), e.to_string()))?;
                 compose_journal(&mut total_journal, &step.journal);
                 current = step.body;
@@ -381,17 +449,23 @@ fn evaluate_candidate_hard_checks(
 }
 
 /// Replay `recipe` deterministically without search and verify bit-for-bit geometry + identity equality.
-fn verify_replay(
+fn verify_replay<F>(
     input: &SolveInput<'_>,
     recipe: &CandidateRecipe,
     original: &Body,
-) -> ReplayEvidence {
+    exec: &mut F,
+) -> ReplayEvidence
+where
+    F: FnMut(&SolveInput<'_>, &CandidateRecipe) -> AttemptExecOutcome,
+{
     let canonical_digest = canonical_body_digest(original, true);
     let geom_digest = canonical_body_digest(original, false);
     let orig_vol = mass::try_volume(original).unwrap_or(f64::NAN);
 
-    match execute_recipe(input, recipe) {
-        Ok(replayed) => {
+    match exec(input, recipe) {
+        AttemptExecOutcome::Built {
+            result: replayed, ..
+        } => {
             let replay_digest = canonical_body_digest(&replayed.body, true);
             let replay_geom = canonical_body_digest(&replayed.body, false);
             let replay_vol = mass::try_volume(&replayed.body).unwrap_or(f64::NAN);
@@ -410,7 +484,9 @@ fn verify_replay(
                 volume_delta_mm3: vol_delta,
             }
         }
-        Err(_) => ReplayEvidence {
+        AttemptExecOutcome::Failed { .. }
+        | AttemptExecOutcome::TimedOut { .. }
+        | AttemptExecOutcome::Crashed { .. } => ReplayEvidence {
             replayed_without_search: true,
             recipe_id: recipe.id.clone(),
             geometry_equal: false,
@@ -653,6 +729,19 @@ pub fn cluster_overlapping_trim_regions(
 
 /// Run one strategy (`OneShot`, `BoundedSearch`, or `JointOverlap`) under identical [`EvalBudget`].
 pub fn run_strategy(input: &SolveInput<'_>, strategy: BlendStrategy) -> StrategyRun {
+    run_strategy_with_executor(input, strategy, execute_recipe_in_process)
+}
+
+/// Run one strategy using a caller-supplied attempt executor (e.g., an isolated subprocess runner
+/// enforcing `input.budget.timeout_ms_per_attempt` and crash capture per attempt).
+pub fn run_strategy_with_executor<F>(
+    input: &SolveInput<'_>,
+    strategy: BlendStrategy,
+    mut exec: F,
+) -> StrategyRun
+where
+    F: FnMut(&SolveInput<'_>, &CandidateRecipe) -> AttemptExecOutcome,
+{
     // First validate semantic edge selection on the stock, mapping each resolved edge back
     // to its originating selector index (so a multi-arc CircleRing maps cleanly back to its selector).
     let mut stock_ids = Vec::new();
@@ -670,63 +759,49 @@ pub fn run_strategy(input: &SolveInput<'_>, strategy: BlendStrategy) -> Strategy
                 }
             }
             SelectionOutcome::Ambiguous(cands) => {
-                return StrategyRun {
+                return StrategyRun::failed(
                     strategy,
-                    built: false,
-                    failure_kind: Some("selection_ambiguous".to_string()),
-                    failure_reason: Some(format!(
+                    "ambiguous",
+                    "selection_ambiguous".to_string(),
+                    format!(
                         "selector `{}` matched {} edges unambiguously required 1",
                         sel.label(),
                         cands.len()
-                    )),
-                    selector_status: "ambiguous".to_string(),
-                    body: None,
-                    journal: TopologyJournal::default(),
-                    winning_recipe_id: None,
-                    attempts: Vec::new(),
-                    budget_exhausted: false,
-                    permitted_adjustment: None,
-                    replay: None,
-                    continuity: None,
-                    topology_events: None,
-                    trim_cluster_count: None,
-                    trim_overlap_pairs: None,
-                };
+                    ),
+                    Vec::new(),
+                    false,
+                    None,
+                    None,
+                );
             }
             SelectionOutcome::Missing => {
-                return StrategyRun {
+                return StrategyRun::failed(
                     strategy,
-                    built: false,
-                    failure_kind: Some("selection_missing".to_string()),
-                    failure_reason: Some(format!(
-                        "selector `{}` matched no edge on current body",
-                        sel.label()
-                    )),
-                    selector_status: "missing".to_string(),
-                    body: None,
-                    journal: TopologyJournal::default(),
-                    winning_recipe_id: None,
-                    attempts: Vec::new(),
-                    budget_exhausted: false,
-                    permitted_adjustment: None,
-                    replay: None,
-                    continuity: None,
-                    topology_events: None,
-                    trim_cluster_count: None,
-                    trim_overlap_pairs: None,
-                };
+                    "missing",
+                    "selection_missing".to_string(),
+                    format!("selector `{}` matched no edge on current body", sel.label()),
+                    Vec::new(),
+                    false,
+                    None,
+                    None,
+                );
             }
         }
     }
 
     match strategy {
-        BlendStrategy::OneShot => run_one_shot(input),
-        BlendStrategy::BoundedSearch => run_bounded_search(input),
-        BlendStrategy::JointOverlap => run_joint_overlap(input, &stock_ids, &edge_to_selector_idx),
+        BlendStrategy::OneShot => run_one_shot(input, &mut exec),
+        BlendStrategy::BoundedSearch => run_bounded_search(input, &mut exec),
+        BlendStrategy::JointOverlap => {
+            run_joint_overlap(input, &stock_ids, &edge_to_selector_idx, &mut exec)
+        }
     }
 }
 
-fn run_one_shot(input: &SolveInput<'_>) -> StrategyRun {
+fn run_one_shot<F>(input: &SolveInput<'_>, exec: &mut F) -> StrategyRun
+where
+    F: FnMut(&SolveInput<'_>, &CandidateRecipe) -> AttemptExecOutcome,
+{
     let r = input.contract.requested_mm();
     let recipe = if !input.keep_selectors.is_empty() {
         CandidateRecipe {
@@ -741,10 +816,13 @@ fn run_one_shot(input: &SolveInput<'_>) -> StrategyRun {
             adjustment: None,
         }
     };
-    run_single_recipe(input, BlendStrategy::OneShot, recipe, None, None)
+    run_single_recipe(input, BlendStrategy::OneShot, recipe, None, None, exec)
 }
 
-fn run_bounded_search(input: &SolveInput<'_>) -> StrategyRun {
+fn run_bounded_search<F>(input: &SolveInput<'_>, exec: &mut F) -> StrategyRun
+where
+    F: FnMut(&SolveInput<'_>, &CandidateRecipe) -> AttemptExecOutcome,
+{
     let r = input.contract.requested_mm();
     let n = input.selectors.len();
     let mut recipes: Vec<CandidateRecipe> = Vec::new();
@@ -873,10 +951,23 @@ fn run_bounded_search(input: &SolveInput<'_>) -> StrategyRun {
     }
     let mut best: Option<Best> = None;
     let mut last_err: Option<(String, String)> = None;
+    let mut stopped_early = false;
+    let mut wall_budget_exceeded = false;
+    let mut any_timeout = false;
+    let mut elapsed_us_total: u64 = 0;
+    let max_wall_us = input.budget.max_total_ms().saturating_mul(1_000);
 
     for (idx, recipe) in recipes.into_iter().enumerate() {
-        match execute_recipe(input, &recipe) {
-            Ok(res) => {
+        if idx > 0 && max_wall_us > 0 && elapsed_us_total >= max_wall_us {
+            wall_budget_exceeded = true;
+            break;
+        }
+        match exec(input, &recipe) {
+            AttemptExecOutcome::Built {
+                result: res,
+                duration_us,
+            } => {
+                elapsed_us_total = elapsed_us_total.saturating_add(duration_us);
                 let (all_met, rad_dev, g1_deg, continuity, topo) =
                     evaluate_candidate_hard_checks(input, &res);
                 attempts.push(AttemptRecord {
@@ -887,7 +978,7 @@ fn run_bounded_search(input: &SolveInput<'_>) -> StrategyRun {
                     } else {
                         "mismatch".to_string()
                     },
-                    duration_us: 0,
+                    duration_us,
                     exit_code: Some(0),
                     reason: if all_met {
                         None
@@ -912,32 +1003,75 @@ fn run_bounded_search(input: &SolveInput<'_>) -> StrategyRun {
                     best = Some(Best {
                         rank,
                         recipe,
-                        result: res,
+                        result: *res,
                         continuity,
                         topo,
                     });
                 }
                 // Stop immediately on an unadjusted all-hard-met exact hit to avoid wasting budget.
                 if all_met && unadjusted {
+                    stopped_early = true;
                     break;
                 }
             }
-            Err((kind, reason)) => {
+            AttemptExecOutcome::Failed {
+                kind,
+                reason,
+                duration_us,
+                exit_code,
+            } => {
+                elapsed_us_total = elapsed_us_total.saturating_add(duration_us);
                 attempts.push(AttemptRecord {
                     attempt_index: idx + 1,
                     recipe_id: recipe.id.clone(),
-                    status: kind.to_string(),
-                    duration_us: 0,
-                    exit_code: Some(0),
+                    status: kind.clone(),
+                    duration_us,
+                    exit_code,
                     reason: Some(reason.clone()),
                 });
-                last_err = Some((kind.to_string(), reason));
+                last_err = Some((kind, reason));
+            }
+            AttemptExecOutcome::TimedOut {
+                duration_us,
+                reason,
+            } => {
+                elapsed_us_total = elapsed_us_total.saturating_add(duration_us);
+                any_timeout = true;
+                attempts.push(AttemptRecord {
+                    attempt_index: idx + 1,
+                    recipe_id: recipe.id.clone(),
+                    status: "timeout".to_string(),
+                    duration_us,
+                    exit_code: None,
+                    reason: Some(reason.clone()),
+                });
+                last_err = Some(("timeout".to_string(), reason));
+            }
+            AttemptExecOutcome::Crashed {
+                duration_us,
+                exit_code,
+                reason,
+            } => {
+                elapsed_us_total = elapsed_us_total.saturating_add(duration_us);
+                attempts.push(AttemptRecord {
+                    attempt_index: idx + 1,
+                    recipe_id: recipe.id.clone(),
+                    status: "crash".to_string(),
+                    duration_us,
+                    exit_code,
+                    reason: Some(reason.clone()),
+                });
+                last_err = Some(("crash".to_string(), reason));
             }
         }
     }
 
+    // Track whether the configured attempt cap or wall-clock budget actually prevented
+    // further search, independently of whether the best candidate met hard checks.
+    let cap_prevented_more = !stopped_early && truncated;
+
     if let Some(win) = best {
-        let replay = verify_replay(input, &win.recipe, &win.result.body);
+        let replay = verify_replay(input, &win.recipe, &win.result.body, exec);
         let mut adjustment = win.recipe.adjustment.clone();
         if let (Some(adj), Some(rm)) = (
             adjustment.as_mut(),
@@ -948,7 +1082,6 @@ fn run_bounded_search(input: &SolveInput<'_>) -> StrategyRun {
             adj.contact_displacement_mm = adj.radius_delta_mm.abs();
             adj.face_consumed = win.topo.flat_consumed;
         }
-        let budget_exhausted = !win.rank.0 && (truncated || attempts.len() >= cap);
         StrategyRun {
             strategy: BlendStrategy::BoundedSearch,
             built: true,
@@ -959,7 +1092,7 @@ fn run_bounded_search(input: &SolveInput<'_>) -> StrategyRun {
             journal: win.result.journal,
             winning_recipe_id: Some(win.recipe.id),
             attempts,
-            budget_exhausted,
+            budget_exhausted: wall_budget_exceeded || cap_prevented_more,
             permitted_adjustment: adjustment,
             replay: Some(replay),
             continuity: win.continuity,
@@ -968,38 +1101,44 @@ fn run_bounded_search(input: &SolveInput<'_>) -> StrategyRun {
             trim_overlap_pairs: None,
         }
     } else {
-        let (fk, fr) = last_err.unwrap_or_else(|| {
+        let (fk, fr) = if wall_budget_exceeded {
             (
-                "refused".to_string(),
-                "all search attempts refused".to_string(),
+                "timeout".to_string(),
+                format!(
+                    "bounded search exceeded {} ms cumulative attempt budget",
+                    input.budget.max_total_ms()
+                ),
             )
-        });
-        StrategyRun {
-            strategy: BlendStrategy::BoundedSearch,
-            built: false,
-            failure_kind: Some(fk),
-            failure_reason: Some(fr),
-            selector_status: "resolved".to_string(),
-            body: None,
-            journal: TopologyJournal::default(),
-            winning_recipe_id: None,
-            budget_exhausted: truncated || attempts.len() >= cap,
+        } else {
+            last_err.unwrap_or_else(|| {
+                (
+                    "refused".to_string(),
+                    "all search attempts refused".to_string(),
+                )
+            })
+        };
+        StrategyRun::failed(
+            BlendStrategy::BoundedSearch,
+            "resolved",
+            fk,
+            fr,
             attempts,
-            permitted_adjustment: None,
-            replay: None,
-            continuity: None,
-            topology_events: None,
-            trim_cluster_count: None,
-            trim_overlap_pairs: None,
-        }
+            wall_budget_exceeded || cap_prevented_more || any_timeout,
+            None,
+            None,
+        )
     }
 }
 
-fn run_joint_overlap(
+fn run_joint_overlap<F>(
     input: &SolveInput<'_>,
     stock_ids: &[EntityId],
     edge_to_selector_idx: &[usize],
-) -> StrategyRun {
+    exec: &mut F,
+) -> StrategyRun
+where
+    F: FnMut(&SolveInput<'_>, &CandidateRecipe) -> AttemptExecOutcome,
+{
     let r = input.contract.requested_mm();
     let analysis = cluster_overlapping_trim_regions(input.stock, stock_ids, r, input.body_tol);
     let cluster_count = analysis.clusters.len();
@@ -1012,19 +1151,15 @@ fn run_joint_overlap(
         if overflows {
             match input.contract {
                 BlendContract::StrictFillet { .. } => {
-                    return StrategyRun {
-                        strategy: BlendStrategy::JointOverlap,
-                        built: false,
-                        failure_kind: Some("refused".to_string()),
-                        failure_reason: Some(format!(
+                    return StrategyRun::failed(
+                        BlendStrategy::JointOverlap,
+                        "resolved",
+                        "refused".to_string(),
+                        format!(
                             "strict fillet radius {r:.3} mm overflows narrow support span {:.3} mm",
                             narrow_span.unwrap_or(0.0)
-                        )),
-                        selector_status: "resolved".to_string(),
-                        body: None,
-                        journal: TopologyJournal::default(),
-                        winning_recipe_id: None,
-                        attempts: vec![AttemptRecord {
+                        ),
+                        vec![AttemptRecord {
                             attempt_index: 1,
                             recipe_id: "joint:strict_overflow_guard".to_string(),
                             status: "refused".to_string(),
@@ -1034,14 +1169,10 @@ fn run_joint_overlap(
                                 "strict contract forbids rollover radius change".to_string(),
                             ),
                         }],
-                        budget_exhausted: false,
-                        permitted_adjustment: None,
-                        replay: None,
-                        continuity: None,
-                        topology_events: None,
-                        trim_cluster_count: Some(cluster_count),
-                        trim_overlap_pairs: Some(overlap_pairs),
-                    };
+                        false,
+                        Some(cluster_count),
+                        Some(overlap_pairs),
+                    );
                 }
                 BlendContract::DesignBlend {
                     target_mm,
@@ -1075,6 +1206,7 @@ fn run_joint_overlap(
                             recipe,
                             Some(cluster_count),
                             Some(overlap_pairs),
+                            exec,
                         );
                     }
                 }
@@ -1091,6 +1223,7 @@ fn run_joint_overlap(
             recipe,
             Some(cluster_count),
             Some(overlap_pairs),
+            exec,
         );
     }
 
@@ -1105,19 +1238,15 @@ fn run_joint_overlap(
             if signed_land < -input.body_tol.linear() * 16.0 {
                 match input.contract {
                     BlendContract::StrictFillet { .. } => {
-                        return StrategyRun {
-                            strategy: BlendStrategy::JointOverlap,
-                            built: false,
-                            failure_kind: Some("refused".to_string()),
-                            failure_reason: Some(format!(
+                        return StrategyRun::failed(
+                            BlendStrategy::JointOverlap,
+                            "resolved",
+                            "refused".to_string(),
+                            format!(
                                 "joint trim-region analysis refused opposing contact crossing: gap={gap:.4} mm < 2*r={:.4} mm (signed_land={signed_land:.4} mm)",
                                 2.0 * r
-                            )),
-                            selector_status: "resolved".to_string(),
-                            body: None,
-                            journal: TopologyJournal::default(),
-                            winning_recipe_id: None,
-                            attempts: vec![AttemptRecord {
+                            ),
+                            vec![AttemptRecord {
                                 attempt_index: 1,
                                 recipe_id: "joint:strict_contact_guard".to_string(),
                                 status: "refused".to_string(),
@@ -1127,14 +1256,10 @@ fn run_joint_overlap(
                                     "opposing trim regions cross under strict contract".to_string(),
                                 ),
                             }],
-                            budget_exhausted: false,
-                            permitted_adjustment: None,
-                            replay: None,
-                            continuity: None,
-                            topology_events: None,
-                            trim_cluster_count: Some(cluster_count),
-                            trim_overlap_pairs: Some(overlap_pairs),
-                        };
+                            false,
+                            Some(cluster_count),
+                            Some(overlap_pairs),
+                        );
                     }
                     BlendContract::DesignBlend {
                         target_mm,
@@ -1153,19 +1278,15 @@ fn run_joint_overlap(
                         if r_joint < allowed_radius_mm[0] - input.tolerances.design_linear_mm
                             || r_joint > allowed_radius_mm[1] + input.tolerances.design_linear_mm
                         {
-                            return StrategyRun {
-                                strategy: BlendStrategy::JointOverlap,
-                                built: false,
-                                failure_kind: Some("refused".to_string()),
-                                failure_reason: Some(format!(
+                            return StrategyRun::failed(
+                                BlendStrategy::JointOverlap,
+                                "resolved",
+                                "refused".to_string(),
+                                format!(
                                     "joint tangent radius {r_joint:.4} mm lies outside allowed interval [{:.4}, {:.4}] mm",
                                     allowed_radius_mm[0], allowed_radius_mm[1]
-                                )),
-                                selector_status: "resolved".to_string(),
-                                body: None,
-                                journal: TopologyJournal::default(),
-                                winning_recipe_id: None,
-                                attempts: vec![AttemptRecord {
+                                ),
+                                vec![AttemptRecord {
                                     attempt_index: 1,
                                     recipe_id: "joint:design_interval_guard".to_string(),
                                     status: "refused".to_string(),
@@ -1176,14 +1297,10 @@ fn run_joint_overlap(
                                             .to_string(),
                                     ),
                                 }],
-                                budget_exhausted: false,
-                                permitted_adjustment: None,
-                                replay: None,
-                                continuity: None,
-                                topology_events: None,
-                                trim_cluster_count: Some(cluster_count),
-                                trim_overlap_pairs: Some(overlap_pairs),
-                            };
+                                false,
+                                Some(cluster_count),
+                                Some(overlap_pairs),
+                            );
                         }
                         cluster_r = r_joint;
                         joint_adjustment = Some(PermittedAdjustment {
@@ -1243,21 +1360,29 @@ fn run_joint_overlap(
         recipe,
         Some(cluster_count),
         Some(overlap_pairs),
+        exec,
     )
 }
 
-fn run_single_recipe(
+fn run_single_recipe<F>(
     input: &SolveInput<'_>,
     strategy: BlendStrategy,
     recipe: CandidateRecipe,
     trim_cluster_count: Option<usize>,
     trim_overlap_pairs: Option<usize>,
-) -> StrategyRun {
-    match execute_recipe(input, &recipe) {
-        Ok(res) => {
+    exec: &mut F,
+) -> StrategyRun
+where
+    F: FnMut(&SolveInput<'_>, &CandidateRecipe) -> AttemptExecOutcome,
+{
+    match exec(input, &recipe) {
+        AttemptExecOutcome::Built {
+            result: res,
+            duration_us,
+        } => {
             let (all_met, _rad_dev, _g1_deg, continuity, topo) =
                 evaluate_candidate_hard_checks(input, &res);
-            let replay = verify_replay(input, &recipe, &res.body);
+            let replay = verify_replay(input, &recipe, &res.body, exec);
             let mut adjustment = recipe.adjustment.clone();
             if let (Some(adj), Some(rm)) = (
                 adjustment.as_mut(),
@@ -1285,7 +1410,7 @@ fn run_single_recipe(
                     } else {
                         "mismatch".to_string()
                     },
-                    duration_us: 0,
+                    duration_us,
                     exit_code: Some(0),
                     reason: if all_met {
                         None
@@ -1302,30 +1427,68 @@ fn run_single_recipe(
                 trim_overlap_pairs,
             }
         }
-        Err((kind, reason)) => StrategyRun {
+        AttemptExecOutcome::Failed {
+            kind,
+            reason,
+            duration_us,
+            exit_code,
+        } => StrategyRun::failed(
             strategy,
-            built: false,
-            failure_kind: Some(kind.to_string()),
-            failure_reason: Some(reason.clone()),
-            selector_status: "resolved".to_string(),
-            body: None,
-            journal: TopologyJournal::default(),
-            winning_recipe_id: None,
-            attempts: vec![AttemptRecord {
+            "resolved",
+            kind.clone(),
+            reason.clone(),
+            vec![AttemptRecord {
                 attempt_index: 1,
                 recipe_id: recipe.id,
-                status: kind.to_string(),
-                duration_us: 0,
-                exit_code: Some(0),
+                status: kind,
+                duration_us,
+                exit_code,
                 reason: Some(reason),
             }],
-            budget_exhausted: false,
-            permitted_adjustment: None,
-            replay: None,
-            continuity: None,
-            topology_events: None,
+            false,
             trim_cluster_count,
             trim_overlap_pairs,
-        },
+        ),
+        AttemptExecOutcome::TimedOut {
+            duration_us,
+            reason,
+        } => StrategyRun::failed(
+            strategy,
+            "resolved",
+            "timeout".to_string(),
+            reason.clone(),
+            vec![AttemptRecord {
+                attempt_index: 1,
+                recipe_id: recipe.id,
+                status: "timeout".to_string(),
+                duration_us,
+                exit_code: None,
+                reason: Some(reason),
+            }],
+            true,
+            trim_cluster_count,
+            trim_overlap_pairs,
+        ),
+        AttemptExecOutcome::Crashed {
+            duration_us,
+            exit_code,
+            reason,
+        } => StrategyRun::failed(
+            strategy,
+            "resolved",
+            "crash".to_string(),
+            reason.clone(),
+            vec![AttemptRecord {
+                attempt_index: 1,
+                recipe_id: recipe.id,
+                status: "crash".to_string(),
+                duration_us,
+                exit_code,
+                reason: Some(reason),
+            }],
+            false,
+            trim_cluster_count,
+            trim_overlap_pairs,
+        ),
     }
 }

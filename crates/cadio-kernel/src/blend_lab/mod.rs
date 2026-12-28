@@ -12,7 +12,11 @@ pub mod suite;
 
 use std::collections::BTreeMap;
 
+use cadio_model::{Body, Tolerance, TopologyJournal};
 use serde::{Deserialize, Serialize};
+
+use crate::blend::BlendResult;
+use crate::blend_lab::housing::SemanticEdgeSelector;
 
 /// Evaluation contract separating strict rolling-ball fillets from design blends with declared
 /// freedoms (`openspec/changes/evaluate-blend-intent/specs/cad-kernel/spec.md`).
@@ -150,6 +154,13 @@ pub struct EvalBudget {
     pub seed: u64,
 }
 
+impl EvalBudget {
+    /// Cumulative attempt deadline (`max_attempts * timeout_ms_per_attempt`, in ms).
+    pub const fn max_total_ms(self) -> u64 {
+        (self.max_attempts as u64).saturating_mul(self.timeout_ms_per_attempt)
+    }
+}
+
 impl Default for EvalBudget {
     fn default() -> Self {
         Self {
@@ -267,6 +278,76 @@ pub struct ShapeReviewSummary {
     pub section_curvature_max: Option<f64>,
     pub highlight_angle_max_deg: Option<f64>,
     pub section_station_samples: BTreeMap<String, Vec<[f64; 3]>>,
+}
+
+/// Declarative construction operation for a single candidate attempt.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum RecipeOp {
+    /// Simultaneous `fillet_edges` on all selected edges at `radius`.
+    Together { radius: f64 },
+    /// Sequential `fillet_edges` one selector at a time in the given index permutation.
+    Sequential { order: Vec<usize>, radius: f64 },
+    /// Grouped by curve kind (`curved_first = true` blends circles/arcs before straight lines).
+    ByCurveKind { curved_first: bool, radius: f64 },
+    /// Overflow rollover keeping `keep_selectors`.
+    OverflowRollover { radius: f64 },
+    /// Joint cluster solve: each cluster is solved simultaneously in topological order.
+    JointClusters { clusters: Vec<(Vec<usize>, f64)> },
+}
+
+/// One scheduled candidate construction recipe.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CandidateRecipe {
+    pub id: String,
+    pub op: RecipeOp,
+    pub adjustment: Option<PermittedAdjustment>,
+}
+
+/// Outcome returned by an in-process or isolated-subprocess attempt executor.
+#[derive(Clone, Debug)]
+pub enum AttemptExecOutcome {
+    Built {
+        result: Box<BlendResult>,
+        duration_us: u64,
+    },
+    Failed {
+        kind: String,
+        reason: String,
+        duration_us: u64,
+        exit_code: Option<i32>,
+    },
+    TimedOut {
+        duration_us: u64,
+        reason: String,
+    },
+    Crashed {
+        duration_us: u64,
+        exit_code: Option<i32>,
+        reason: String,
+    },
+}
+
+/// Wire request passed to an isolated attempt worker subprocess (stdin JSON).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttemptWorkerRequest {
+    pub stock: Body,
+    pub selectors: Vec<SemanticEdgeSelector>,
+    pub keep_selectors: Vec<SemanticEdgeSelector>,
+    pub recipe: CandidateRecipe,
+    pub body_tol: Tolerance,
+}
+
+/// Wire response emitted by an isolated attempt worker subprocess (stdout JSON).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum AttemptWorkerResponse {
+    Ok {
+        body: Box<Body>,
+        journal: TopologyJournal,
+    },
+    Err {
+        kind: String,
+        reason: String,
+    },
 }
 
 /// Pure safe-Rust FIPS 180-4 SHA-256 digest (lowercase hex), matching Python `hashlib.sha256`

@@ -9,8 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::{
-    Body, BodyKind, CurveDef, EntityId, Face, Point3, Sense, SurfaceDef, Tolerance, TopologyChange,
-    TopologyJournal, Vector3,
+    Body, BodyKind, CurveDef, EntityId, Face, PCurve, Point2, Point3, Sense, SolidBoundary,
+    SurfaceDef, Tolerance, TopologyChange, TopologyJournal, Vector2, Vector3,
 };
 
 use crate::blend_lab::housing::{ProtectedInterfaces, check_protected_interfaces};
@@ -439,14 +439,30 @@ pub fn build_shape_review(
 }
 
 fn push_f64(buf: &mut Vec<u8>, v: f64) {
-    // Quantize to 1e-11 mm (sub-picometre) and normalize -0.0 -> +0.0 for cross-run stability.
-    let q = if v.is_finite() {
-        let rounded = (v * 1e11).round();
-        if rounded == 0.0 { 0i64 } else { rounded as i64 }
+    // Normalize -0.0 -> +0.0 and NaN to a single canonical bit pattern while preserving
+    // exact IEEE-754 bit-for-bit equality for all finite numbers and infinities.
+    let bits = if v == 0.0 {
+        0.0_f64.to_bits()
+    } else if v.is_nan() {
+        f64::NAN.to_bits()
     } else {
-        i64::MIN
+        v.to_bits()
     };
-    buf.extend_from_slice(&q.to_le_bytes());
+    buf.extend_from_slice(&bits.to_le_bytes());
+}
+
+fn push_u64(buf: &mut Vec<u8>, v: u64) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn push_pt2(buf: &mut Vec<u8>, p: Point2) {
+    push_f64(buf, p.x);
+    push_f64(buf, p.y);
+}
+
+fn push_vec2(buf: &mut Vec<u8>, v: Vector2) {
+    push_f64(buf, v.x);
+    push_f64(buf, v.y);
 }
 
 fn push_pt3(buf: &mut Vec<u8>, p: Point3) {
@@ -461,9 +477,247 @@ fn push_vec3(buf: &mut Vec<u8>, v: Vector3) {
     push_f64(buf, v.z);
 }
 
-/// Deterministic K0 SHA-256 digest of a [`Body`], optionally including `EntityId`s.
+fn push_tolerance(buf: &mut Vec<u8>, tol: Tolerance) {
+    push_f64(buf, tol.linear());
+    push_f64(buf, tol.angular());
+    push_f64(buf, tol.resolution());
+}
+
+fn push_curve(buf: &mut Vec<u8>, curve: &CurveDef) {
+    match curve {
+        CurveDef::Line {
+            origin,
+            direction,
+            length,
+        } => {
+            buf.push(1);
+            push_pt3(buf, *origin);
+            push_vec3(buf, *direction);
+            push_f64(buf, *length);
+        }
+        CurveDef::Circle {
+            centre,
+            normal,
+            radius,
+            start,
+            span,
+        } => {
+            buf.push(2);
+            push_pt3(buf, *centre);
+            push_vec3(buf, *normal);
+            push_f64(buf, *radius);
+            push_f64(buf, *start);
+            push_f64(buf, *span);
+        }
+        CurveDef::Nurbs(nc) => {
+            buf.push(3);
+            push_u64(buf, nc.degree as u64);
+            push_u64(buf, nc.control.len() as u64);
+            for pt in &nc.control {
+                push_pt3(buf, *pt);
+            }
+            push_u64(buf, nc.weights.len() as u64);
+            for w in &nc.weights {
+                push_f64(buf, *w);
+            }
+            push_u64(buf, nc.knots.len() as u64);
+            for k in &nc.knots {
+                push_f64(buf, *k);
+            }
+        }
+        CurveDef::CylinderSeam {
+            first_origin,
+            first_axis,
+            second_origin,
+            second_axis,
+            radius,
+            branch,
+            start,
+            span,
+        } => {
+            buf.push(4);
+            push_pt3(buf, *first_origin);
+            push_vec3(buf, *first_axis);
+            push_pt3(buf, *second_origin);
+            push_vec3(buf, *second_axis);
+            push_f64(buf, *radius);
+            buf.push(u8::from(*branch));
+            push_f64(buf, *start);
+            push_f64(buf, *span);
+        }
+        CurveDef::Ellipse {
+            centre,
+            normal,
+            x_axis,
+            major,
+            minor,
+            start,
+            span,
+        } => {
+            buf.push(5);
+            push_pt3(buf, *centre);
+            push_vec3(buf, *normal);
+            push_vec3(buf, *x_axis);
+            push_f64(buf, *major);
+            push_f64(buf, *minor);
+            push_f64(buf, *start);
+            push_f64(buf, *span);
+        }
+    }
+}
+
+fn push_pcurve(buf: &mut Vec<u8>, pcurve: &PCurve) {
+    match pcurve {
+        PCurve::Line2 { from, to } => {
+            buf.push(1);
+            push_pt2(buf, *from);
+            push_pt2(buf, *to);
+        }
+        PCurve::Circle2 {
+            centre,
+            radius,
+            start,
+            span,
+        } => {
+            buf.push(2);
+            push_pt2(buf, *centre);
+            push_f64(buf, *radius);
+            push_f64(buf, *start);
+            push_f64(buf, *span);
+        }
+        PCurve::Ellipse2 {
+            centre,
+            x_axis,
+            major,
+            minor,
+            start,
+            span,
+        } => {
+            buf.push(3);
+            push_pt2(buf, *centre);
+            push_vec2(buf, *x_axis);
+            push_f64(buf, *major);
+            push_f64(buf, *minor);
+            push_f64(buf, *start);
+            push_f64(buf, *span);
+        }
+        PCurve::Nurbs2(nc) => {
+            buf.push(4);
+            push_u64(buf, nc.degree as u64);
+            push_u64(buf, nc.control.len() as u64);
+            for pt in &nc.control {
+                push_pt2(buf, *pt);
+            }
+            push_u64(buf, nc.weights.len() as u64);
+            for w in &nc.weights {
+                push_f64(buf, *w);
+            }
+            push_u64(buf, nc.knots.len() as u64);
+            for k in &nc.knots {
+                push_f64(buf, *k);
+            }
+        }
+    }
+}
+
+fn push_surface(buf: &mut Vec<u8>, surf: &SurfaceDef) {
+    match surf {
+        SurfaceDef::Plane { origin, normal } => {
+            buf.push(1);
+            push_pt3(buf, *origin);
+            push_vec3(buf, *normal);
+        }
+        SurfaceDef::Cylinder {
+            origin,
+            axis,
+            radius,
+        } => {
+            buf.push(2);
+            push_pt3(buf, *origin);
+            push_vec3(buf, *axis);
+            push_f64(buf, *radius);
+        }
+        SurfaceDef::Cone { apex, axis, slope } => {
+            buf.push(3);
+            push_pt3(buf, *apex);
+            push_vec3(buf, *axis);
+            push_f64(buf, *slope);
+        }
+        SurfaceDef::Sphere { centre, radius } => {
+            buf.push(4);
+            push_pt3(buf, *centre);
+            push_f64(buf, *radius);
+        }
+        SurfaceDef::Extrusion {
+            generator,
+            direction,
+        } => {
+            buf.push(5);
+            push_curve(buf, generator);
+            push_vec3(buf, *direction);
+        }
+        SurfaceDef::Torus {
+            centre,
+            axis,
+            major_radius,
+            minor_radius,
+        } => {
+            buf.push(6);
+            push_pt3(buf, *centre);
+            push_vec3(buf, *axis);
+            push_f64(buf, *major_radius);
+            push_f64(buf, *minor_radius);
+        }
+        SurfaceDef::Revolution {
+            axis_origin,
+            axis_dir,
+            generator,
+        } => {
+            buf.push(7);
+            push_pt3(buf, *axis_origin);
+            push_vec3(buf, *axis_dir);
+            push_curve(buf, generator);
+        }
+        SurfaceDef::Nurbs(ns) => {
+            buf.push(8);
+            push_u64(buf, ns.degree_u as u64);
+            push_u64(buf, ns.degree_v as u64);
+            push_u64(buf, ns.control.len() as u64);
+            for row in &ns.control {
+                push_u64(buf, row.len() as u64);
+                for pt in row {
+                    push_pt3(buf, *pt);
+                }
+            }
+            push_u64(buf, ns.weights.len() as u64);
+            for row in &ns.weights {
+                push_u64(buf, row.len() as u64);
+                for w in row {
+                    push_f64(buf, *w);
+                }
+            }
+            push_u64(buf, ns.knots_u.len() as u64);
+            for k in &ns.knots_u {
+                push_f64(buf, *k);
+            }
+            push_u64(buf, ns.knots_v.len() as u64);
+            for k in &ns.knots_v {
+                push_f64(buf, *k);
+            }
+        }
+        SurfaceDef::Offset { base, distance } => {
+            buf.push(9);
+            push_surface(buf, base);
+            push_f64(buf, *distance);
+        }
+    }
+}
+
+/// Deterministic K0 SHA-256 digest of a [`Body`], serializing complete geometry,
+/// knot vectors, face domains, loop metadata, coedge pcurves, and tolerances
+/// (optionally including raw `EntityId`s).
 pub fn canonical_body_digest(body: &Body, include_identities: bool) -> String {
-    let mut buf = Vec::with_capacity(4096);
+    let mut buf = Vec::with_capacity(8192);
     let kind_byte: u8 = match body.kind {
         BodyKind::Solid => 1,
         BodyKind::Sheet => 2,
@@ -471,102 +725,132 @@ pub fn canonical_body_digest(body: &Body, include_identities: bool) -> String {
         BodyKind::NonManifold => 4,
     };
     buf.push(kind_byte);
+    push_tolerance(&mut buf, body.tolerance);
     if include_identities {
-        buf.extend_from_slice(&body.id.value().to_le_bytes());
+        push_u64(&mut buf, body.id.value());
+    }
+    match &body.sweep {
+        None => buf.push(0),
+        Some(sw) => {
+            buf.push(1);
+            push_pt3(&mut buf, sw.plane.origin);
+            push_vec3(&mut buf, sw.plane.normal);
+            push_vec3(&mut buf, sw.plane.x_axis);
+            push_f64(&mut buf, sw.below);
+            push_f64(&mut buf, sw.above);
+        }
     }
 
-    buf.extend_from_slice(&(body.vertices.len() as u64).to_le_bytes());
-    for v in &body.vertices {
+    let mut vertex_pos: BTreeMap<EntityId, u64> = BTreeMap::new();
+    push_u64(&mut buf, body.vertices.len() as u64);
+    for (idx, v) in body.vertices.iter().enumerate() {
+        vertex_pos.insert(v.id, idx as u64);
         if include_identities {
-            buf.extend_from_slice(&v.id.value().to_le_bytes());
+            push_u64(&mut buf, v.id.value());
         }
         push_pt3(&mut buf, v.point);
+        push_tolerance(&mut buf, v.tolerance);
     }
 
-    buf.extend_from_slice(&(body.edges.len() as u64).to_le_bytes());
-    for e in &body.edges {
+    let mut edge_pos: BTreeMap<EntityId, u64> = BTreeMap::new();
+    push_u64(&mut buf, body.edges.len() as u64);
+    for (idx, e) in body.edges.iter().enumerate() {
+        edge_pos.insert(e.id, idx as u64);
         if include_identities {
-            buf.extend_from_slice(&e.id.value().to_le_bytes());
-            buf.extend_from_slice(&e.vertices[0].value().to_le_bytes());
-            buf.extend_from_slice(&e.vertices[1].value().to_le_bytes());
+            push_u64(&mut buf, e.id.value());
+            push_u64(&mut buf, e.vertices[0].value());
+            push_u64(&mut buf, e.vertices[1].value());
         }
-        if let Some(c) = body.curve(e.curve) {
-            push_pt3(&mut buf, c.point_at(0.0));
-            push_pt3(&mut buf, c.point_at(0.5));
-            push_pt3(&mut buf, c.point_at(1.0));
+        for vid in e.vertices {
+            match vertex_pos.get(&vid) {
+                Some(&pos) => {
+                    buf.push(1);
+                    push_u64(&mut buf, pos);
+                }
+                None => buf.push(0),
+            }
+        }
+        push_tolerance(&mut buf, e.tolerance);
+        match body.curve(e.curve) {
+            Some(c) => {
+                buf.push(1);
+                push_curve(&mut buf, c);
+            }
+            None => buf.push(0),
         }
     }
 
-    buf.extend_from_slice(&(body.shells.len() as u64).to_le_bytes());
+    push_u64(&mut buf, body.shells.len() as u64);
     for s in &body.shells {
-        buf.extend_from_slice(&(s.faces.len() as u64).to_le_bytes());
-        for f in &s.faces {
-            if include_identities {
-                buf.extend_from_slice(&f.id.value().to_le_bytes());
-            }
-            buf.push(u8::from(f.sense == Sense::Forward));
-            if let Some(surf) = body.surface(f.surface) {
-                match surf {
-                    SurfaceDef::Plane { origin, normal } => {
-                        buf.push(1);
-                        push_pt3(&mut buf, *origin);
-                        push_vec3(&mut buf, *normal);
-                    }
-                    SurfaceDef::Cylinder {
-                        origin,
-                        axis,
-                        radius,
-                    } => {
-                        buf.push(2);
-                        push_pt3(&mut buf, *origin);
-                        push_vec3(&mut buf, *axis);
-                        push_f64(&mut buf, *radius);
-                    }
-                    SurfaceDef::Torus {
-                        centre,
-                        axis,
-                        major_radius,
-                        minor_radius,
-                    } => {
-                        buf.push(3);
-                        push_pt3(&mut buf, *centre);
-                        push_vec3(&mut buf, *axis);
-                        push_f64(&mut buf, *major_radius);
-                        push_f64(&mut buf, *minor_radius);
-                    }
-                    SurfaceDef::Sphere { centre, radius } => {
-                        buf.push(4);
-                        push_pt3(&mut buf, *centre);
-                        push_f64(&mut buf, *radius);
-                    }
-                    SurfaceDef::Nurbs(ns) => {
-                        buf.push(5);
-                        buf.extend_from_slice(&(ns.degree_u as u32).to_le_bytes());
-                        buf.extend_from_slice(&(ns.degree_v as u32).to_le_bytes());
-                        for row in &ns.control {
-                            for pt in row {
-                                push_pt3(&mut buf, *pt);
-                            }
-                        }
-                        for row in &ns.weights {
-                            for w in row {
-                                push_f64(&mut buf, *w);
-                            }
-                        }
-                    }
-                    _ => {
-                        buf.push(9);
-                    }
+        match s.boundary {
+            None => buf.push(0),
+            Some(SolidBoundary::Outer(id)) => {
+                buf.push(1);
+                if include_identities {
+                    push_u64(&mut buf, id.value());
                 }
             }
-            buf.extend_from_slice(&(f.loops.len() as u64).to_le_bytes());
+            Some(SolidBoundary::Void(id)) => {
+                buf.push(2);
+                if include_identities {
+                    push_u64(&mut buf, id.value());
+                }
+            }
+        }
+        push_u64(&mut buf, s.faces.len() as u64);
+        for f in &s.faces {
+            if include_identities {
+                push_u64(&mut buf, f.id.value());
+            }
+            buf.push(u8::from(f.sense == Sense::Forward));
+            push_tolerance(&mut buf, f.tolerance);
+            match f.domain {
+                None => buf.push(0),
+                Some(dom) => {
+                    buf.push(1);
+                    push_f64(&mut buf, dom.u0);
+                    push_f64(&mut buf, dom.u1);
+                    push_f64(&mut buf, dom.v0);
+                    push_f64(&mut buf, dom.v1);
+                }
+            }
+            match body.surface(f.surface) {
+                Some(surf) => {
+                    buf.push(1);
+                    push_surface(&mut buf, surf);
+                }
+                None => buf.push(0),
+            }
+            push_u64(&mut buf, f.loops.len() as u64);
             for l in &f.loops {
-                buf.extend_from_slice(&(l.coedges.len() as u64).to_le_bytes());
+                buf.push(u8::from(l.internal));
+                match l.split {
+                    None => buf.push(0),
+                    Some(split_idx) => {
+                        buf.push(1);
+                        push_u64(&mut buf, split_idx as u64);
+                    }
+                }
+                push_u64(&mut buf, l.coedges.len() as u64);
                 for c in &l.coedges {
                     if include_identities {
-                        buf.extend_from_slice(&c.edge.value().to_le_bytes());
+                        push_u64(&mut buf, c.edge.value());
+                    }
+                    match edge_pos.get(&c.edge) {
+                        Some(&pos) => {
+                            buf.push(1);
+                            push_u64(&mut buf, pos);
+                        }
+                        None => buf.push(0),
                     }
                     buf.push(u8::from(c.sense == Sense::Forward));
+                    match &c.pcurve {
+                        None => buf.push(0),
+                        Some(pc) => {
+                            buf.push(1);
+                            push_pcurve(&mut buf, pc);
+                        }
+                    }
                 }
             }
         }

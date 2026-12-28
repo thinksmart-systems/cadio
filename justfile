@@ -91,11 +91,14 @@ wasm-check:
         -p cadio-model -p cadio-kernel -p cadio-design --no-default-features
     {{cargo}} test --offline --locked --profile ci -p cadio-design --no-default-features --test wasm_core_preview
 
-# Score the offline Blend Lab sections and emit one JSON report.
+# Score the offline Blend Lab sections with per-attempt subprocess isolation and emit one JSON report.
 kernel-eval:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{cargo}} run --quiet --offline --locked --profile ci -p cadio-kernel --example blend_lab | python3 scripts/kernel_eval.py
+    {{cargo}} build --quiet --offline --locked --profile ci -p cadio-kernel --example blend_lab
+    bin="${CARGO_TARGET_DIR}/ci/examples/blend_lab"
+    if [[ -x "${bin}.exe" ]]; then bin="${bin}.exe"; fi
+    python3 scripts/kernel_eval.py --manifest fixtures/kernel/blend-lab-manifest.json --run "$bin"
 
 # Report Cadio's build footprint; `just disk prune` drops stale ones.
 disk action="report":

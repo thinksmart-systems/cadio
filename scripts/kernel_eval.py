@@ -10,9 +10,11 @@ Supports both:
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -554,9 +556,91 @@ def run_isolated_attempt(cmd, case_id, strategy, requested_mm, timeout_ms=5000, 
         }
 
     line = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
-    row = json.loads(line)
+    try:
+        row = json.loads(line)
+    except json.JSONDecodeError as err:
+        return {
+            "schema": "blend-lab-v2",
+            "case": case_id,
+            "strategy": strategy,
+            "requested_mm": requested_mm,
+            "built": False,
+            "failure": "crash",
+            "reason": f"isolated attempt emitted invalid JSON: {err}",
+            "attempt_count": 1,
+            "budget_exhausted": False,
+            "attempts": [
+                {
+                    "attempt_index": attempt_index,
+                    "recipe_id": "isolated_subprocess",
+                    "status": "crash",
+                    "duration_us": elapsed_us,
+                    "exit_code": proc.returncode,
+                    "reason": f"invalid JSON output: {err}",
+                }
+            ],
+        }
     row["isolated_duration_us"] = elapsed_us
     return row
+
+
+def run_isolated_suite(binary, manifest, jobs=None):
+    """Run every scheduled `(case, strategy)` in `manifest` via `run_isolated_attempt`.
+
+    Each case+strategy executes in its own isolated subprocess bounded by `max_wall_ms`,
+    and forwards `--isolate-attempts`, `--max-attempts`, `--timeout-ms`, and `--max-wall-ms`
+    so every individual construction attempt is also isolated under `timeout_ms_per_attempt`.
+    """
+    budget = manifest.get("budget", {})
+    max_attempts = int(budget.get("max_attempts", 6))
+    timeout_ms_per_attempt = int(budget.get("timeout_ms_per_attempt", 5000))
+    explicit_wall_ms = budget.get("max_wall_ms")
+    strategies = manifest["strategies"]
+
+    schedule = [
+        (case_spec["case"], strat, case_spec["requested_mm"])
+        for case_spec in manifest["cases"]
+        for strat in case_spec.get("strategies", strategies)
+    ]
+
+    cmd_prefix = list(binary) if isinstance(binary, (list, tuple)) else [str(binary)]
+
+    def _exec_one(item):
+        case_id, strat, requested_mm = item
+        outer_timeout_ms = (
+            int(explicit_wall_ms)
+            if explicit_wall_ms is not None
+            else (
+                max_attempts * timeout_ms_per_attempt + 5000
+                if strat == "bounded_search"
+                else timeout_ms_per_attempt + 5000
+            )
+        )
+        cmd = [
+            *cmd_prefix,
+            "--case",
+            case_id,
+            "--strategy",
+            strat,
+            "--isolate-attempts",
+            "--max-attempts",
+            str(max_attempts),
+            "--timeout-ms",
+            str(timeout_ms_per_attempt),
+        ]
+        return run_isolated_attempt(
+            cmd,
+            case_id=case_id,
+            strategy=strat,
+            requested_mm=requested_mm,
+            timeout_ms=outer_timeout_ms,
+        )
+
+    worker_count = jobs if jobs is not None else min(4, max(1, os.cpu_count() or 1))
+    if worker_count <= 1:
+        return [_exec_one(item) for item in schedule]
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        return list(pool.map(_exec_one, schedule))
 
 
 def main(argv=None):
@@ -567,10 +651,26 @@ def main(argv=None):
         default=None,
         help="Path to frozen blend-lab-v2 manifest JSON (auto-loaded when schema == blend-lab-v2).",
     )
+    parser.add_argument(
+        "--run",
+        type=str,
+        default=None,
+        help="Producer executable to invoke per scheduled `(case, strategy)` in isolated subprocesses.",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="Parallel isolated worker count for `--run` (default: min(4, cpu_count)).",
+    )
     args = parser.parse_args(argv)
     try:
-        manifest = load_manifest(args.manifest) if args.manifest else None
-        raw_rows = [json.loads(line) for line in sys.stdin if line.strip()]
+        if args.run:
+            manifest = load_manifest(args.manifest)
+            raw_rows = run_isolated_suite(args.run, manifest, jobs=args.jobs)
+        else:
+            manifest = load_manifest(args.manifest) if args.manifest else None
+            raw_rows = [json.loads(line) for line in sys.stdin if line.strip()]
         result = score(raw_rows, manifest=manifest)
         print(json.dumps(result, allow_nan=False, sort_keys=True, indent=2))
     except (KeyError, TypeError, ValueError, OverflowError, OSError) as error:

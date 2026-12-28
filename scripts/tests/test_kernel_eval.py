@@ -343,6 +343,93 @@ class KernelEval(unittest.TestCase):
         self.assertEqual(crash_obs["attempts"][0]["exit_code"], 134)
         self.assertEqual(lab.assess_v2(crash_obs, v2_case_spec(), {})[0], "crash")
 
+    def test_isolated_suite_enforces_budget_and_preserves_subsequent_cases(self):
+        # Regression test: a hanging or crashing attempt in `run_isolated_suite` must be
+        # bounded by the manifest deadline and must NOT prevent subsequent cases from completing.
+        worker_code = """
+import json, sys, time
+args = sys.argv[1:]
+case_id = args[args.index("--case") + 1]
+strategy = args[args.index("--strategy") + 1]
+if case_id == "case_hang":
+    time.sleep(5.0)
+if case_id == "case_crash":
+    sys.stderr.write("simulated panic\\n")
+    sys.exit(101)
+if case_id == "case_bad_json":
+    print("not valid json")
+    sys.exit(0)
+digest = "b" * 64
+print(json.dumps({
+    "schema": "blend-lab-v2",
+    "case": case_id,
+    "family": "gearbox_housing",
+    "split": "dev",
+    "contract": "strict_fillet",
+    "negative": False,
+    "strategy": strategy,
+    "requested_mm": 2.5,
+    "built": True,
+    "import_ok": True,
+    "selector_status": "resolved",
+    "valid": True,
+    "mesh_closed": True,
+    "curved_faces": 2,
+    "radius_mm": [2.5, 2.5],
+    "radius_sampled": False,
+    "land_mm": 1.0,
+    "attempt_count": 1,
+    "budget_exhausted": False,
+    "attempts": [{"attempt_index": 1, "recipe_id": "ok", "status": "met", "duration_us": 42}],
+    "continuity": {
+        "seam_count": 4, "sample_count": 36, "g0_max_gap_mm": 0.0,
+        "g1_max_angle_deg": 0.01, "g2_max_rel_curvature_jump": 0.5, "achieved": "g1",
+    },
+    "topology_events": {
+        "faces_before": 26, "faces_after": 28, "edges_before": 72, "edges_after": 78,
+        "vertices_before": 48, "vertices_after": 52, "created_entities": 14,
+        "deleted_entities": 2, "split_events": 0, "merged_events": 0,
+        "flat_consumed": False, "shared_seam_created": False,
+        "protected_mounting_dev_mm": 0.0, "protected_mounting_area_err_mm2": 0.0,
+        "protected_bore_dev_mm": 0.0, "protected_bore_span_ok": True, "min_wall_mm": 4.0,
+    },
+    "replay": {
+        "replayed_without_search": True, "recipe_id": "ok", "geometry_equal": True,
+        "identities_equal": True, "canonical_digest": digest, "replay_digest": digest,
+        "volume_delta_mm3": 0.0,
+    },
+    "shape_review": {"human_review_required": True, "curved_face_count": 2},
+}))
+"""
+        manifest = {
+            "suite": "blend-lab-v2-isolated-regression",
+            "strategies": ["one_shot"],
+            "tolerances": {},
+            "budget": {
+                "max_attempts": 4,
+                "timeout_ms_per_attempt": 150,
+                "max_wall_ms": 200,
+                "seed": 0,
+            },
+            "cases": [
+                v2_case_spec(case="case_hang"),
+                v2_case_spec(case="case_crash"),
+                v2_case_spec(case="case_bad_json"),
+                v2_case_spec(case="case_after_faults"),
+            ],
+        }
+        rows = lab.run_isolated_suite([sys.executable, "-c", worker_code], manifest, jobs=1)
+        report = lab.score_v2(rows, manifest=manifest)
+        outcomes = {r["case"]: r["outcome"] for r in report["results"]}
+        self.assertEqual(outcomes["case_hang"], "timeout")
+        self.assertEqual(outcomes["case_crash"], "crash")
+        self.assertEqual(outcomes["case_bad_json"], "crash")
+        self.assertEqual(outcomes["case_after_faults"], "met")
+        self.assertEqual(
+            report["strategy_comparison"]["dev/strict_fillet/nominal/one_shot"]["budget_exhausted"],
+            1,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

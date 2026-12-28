@@ -12,13 +12,24 @@ use cadio_kernel::blend_lab::housing::{
     build_unseen_manifold_block, build_unseen_stepped_pocket, check_protected_interfaces,
     resolve_selector,
 };
-use cadio_kernel::blend_lab::solvers::cluster_overlapping_trim_regions;
-use cadio_kernel::blend_lab::suite::{build_frozen_v2_cases, evaluate_case};
-use cadio_kernel::blend_lab::{BlendStrategy, EvalBudget, EvalTolerances, sha256_hex};
+use cadio_kernel::blend_lab::measure::canonical_body_digest;
+use cadio_kernel::blend_lab::solvers::{
+    SolveInput, cluster_overlapping_trim_regions, execute_recipe_in_process,
+    run_strategy_with_executor,
+};
+use cadio_kernel::blend_lab::suite::{
+    build_frozen_v2_cases, build_frozen_v2_cases_filtered, evaluate_case,
+};
+use cadio_kernel::blend_lab::{
+    AttemptExecOutcome, BlendStrategy, EvalBudget, EvalTolerances, sha256_hex,
+};
 use cadio_kernel::mass;
 use cadio_kernel::tessellate::{is_closed, tessellate};
 use cadio_kernel::validate::validate;
-use cadio_model::Tolerance;
+use cadio_model::{
+    CurveDef, Domain, NurbsCurve, NurbsCurve2, NurbsSurface, PCurve, Point2, Point3, SurfaceDef,
+    Tolerance,
+};
 
 #[test]
 fn sha256_matches_nist_fips_180_4_vectors() {
@@ -208,4 +219,309 @@ fn comparative_strategies_preserve_contracts_and_replay_identically() {
     assert_eq!(amb_obs["built"], false);
     assert_eq!(amb_obs["selector_status"], "ambiguous");
     assert_eq!(amb_obs["failure"], "selection_ambiguous");
+}
+
+#[test]
+fn canonical_body_digest_detects_nurbs_knots_face_domains_and_coedge_pcurves() {
+    // Regression test: canonical_body_digest must cover complete geometry and trimming data
+    // (NURBS surface knots_u/knots_v, NURBS curve knots, face domains, loop metadata, coedge pcurves).
+    let tol = Tolerance::default();
+    let cases = build_frozen_v2_cases_filtered(Some("rib_roots_strict_r2_99"))
+        .expect("build filtered case");
+    assert_eq!(cases.len(), 1);
+    let mut base = cases[0].stock.clone();
+
+    // Attach a valid rational NURBS surface, NURBS 3D curve, face domain, and NURBS 2D pcurve.
+    let ns = NurbsSurface {
+        degree_u: 1,
+        degree_v: 1,
+        control: vec![
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)],
+            vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+        ],
+        weights: vec![vec![1.0, 1.0], vec![1.0, 1.0]],
+        knots_u: vec![0.0, 0.0, 1.0, 1.0],
+        knots_v: vec![0.0, 0.0, 1.0, 1.0],
+    };
+    let ns_idx = base.surfaces.len();
+    base.surfaces.push(SurfaceDef::nurbs(ns));
+    base.shells[0].faces[0].surface = cadio_model::SurfaceRef(ns_idx);
+    base.shells[0].faces[0].domain = Some(Domain::new(0.0, 1.0, 0.0, 1.0));
+
+    let nc = NurbsCurve {
+        degree: 2,
+        control: vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.5, 0.25, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.5, 0.0, 0.0),
+        ],
+        weights: vec![1.0, 1.0, 1.0, 1.0],
+        knots: vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+    };
+    let nc_idx = base.curves.len();
+    base.curves.push(CurveDef::Nurbs(nc));
+    base.edges[0].curve = cadio_model::CurveRef(nc_idx);
+
+    let pc = PCurve::Nurbs2(NurbsCurve2 {
+        degree: 2,
+        control: vec![
+            Point2::new(0.0, 0.0),
+            Point2::new(0.5, 0.1),
+            Point2::new(1.0, 0.0),
+            Point2::new(1.5, 0.0),
+        ],
+        weights: vec![1.0, 1.0, 1.0, 1.0],
+        knots: vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+    });
+    base.shells[0].faces[0].loops[0].coedges[0].pcurve = Some(pc);
+
+    let orig_geom = canonical_body_digest(&base, false);
+    let orig_id = canonical_body_digest(&base, true);
+    assert_eq!(orig_geom.len(), 64);
+    assert_eq!(orig_id.len(), 64);
+
+    // 1. Mutating NURBS surface knots_u must change both digests.
+    let mut m_ku = base.clone();
+    if let SurfaceDef::Nurbs(ref mut surf) = m_ku.surfaces[ns_idx] {
+        surf.knots_u[2] = 2.0;
+        surf.knots_u[3] = 2.0;
+    }
+    assert_ne!(canonical_body_digest(&m_ku, false), orig_geom);
+    assert_ne!(canonical_body_digest(&m_ku, true), orig_id);
+
+    // 2. Mutating NURBS surface knots_v must change both digests.
+    let mut m_kv = base.clone();
+    if let SurfaceDef::Nurbs(ref mut surf) = m_kv.surfaces[ns_idx] {
+        surf.knots_v[2] = 3.0;
+        surf.knots_v[3] = 3.0;
+    }
+    assert_ne!(canonical_body_digest(&m_kv, false), orig_geom);
+    assert_ne!(canonical_body_digest(&m_kv, true), orig_id);
+
+    // 3. Mutating face.domain must change both digests.
+    let mut m_dom = base.clone();
+    m_dom.shells[0].faces[0].domain = Some(Domain::new(0.0, 0.9, 0.0, 1.0));
+    assert_ne!(canonical_body_digest(&m_dom, false), orig_geom);
+    assert_ne!(canonical_body_digest(&m_dom, true), orig_id);
+
+    // 4. Mutating coedge.pcurve knots (and removing pcurve) must change both digests.
+    let mut m_pc = base.clone();
+    if let Some(PCurve::Nurbs2(ref mut p)) = m_pc.shells[0].faces[0].loops[0].coedges[0].pcurve {
+        p.knots[3] = 0.6;
+    }
+    assert_ne!(canonical_body_digest(&m_pc, false), orig_geom);
+    assert_ne!(canonical_body_digest(&m_pc, true), orig_id);
+
+    let mut m_no_pc = base.clone();
+    m_no_pc.shells[0].faces[0].loops[0].coedges[0].pcurve = None;
+    assert_ne!(canonical_body_digest(&m_no_pc, false), orig_geom);
+
+    // 5. Mutating 3D CurveDef::Nurbs interior knot must change both digests.
+    let mut m_ck = base.clone();
+    if let CurveDef::Nurbs(ref mut c) = m_ck.curves[nc_idx] {
+        c.knots[3] = 0.65;
+    }
+    assert_ne!(canonical_body_digest(&m_ck, false), orig_geom);
+    assert_ne!(canonical_body_digest(&m_ck, true), orig_id);
+
+    // 6. Signed zero (-0.0 vs +0.0) normalizes identically, while 1-ULP difference is detected.
+    let mut neg_zero = base.clone();
+    neg_zero.vertices[0].point.x = if neg_zero.vertices[0].point.x == 0.0 {
+        -0.0
+    } else {
+        neg_zero.vertices[0].point.x
+    };
+    assert_eq!(canonical_body_digest(&neg_zero, false), orig_geom);
+
+    let mut one_ulp = base;
+    one_ulp.vertices[0].point.x = f64::from_bits(one_ulp.vertices[0].point.x.to_bits() + 1);
+    assert_ne!(canonical_body_digest(&one_ulp, false), orig_geom);
+    let _ = tol;
+}
+
+#[test]
+fn bounded_search_budget_exhaustion_tracks_cap_independently_of_candidate_success() {
+    // Regression test for budget_exhausted polarity and early-stop semantics.
+    let tol = Tolerance::default();
+    let tols = EvalTolerances::default();
+
+    // Case A: Truncated recipe list (cap=1 out of 3 recipes), attempt 1 is unadjusted hard-met ->
+    // stops early, so cap did NOT prevent further search -> budget_exhausted MUST be false!
+    let nominal =
+        &build_frozen_v2_cases_filtered(Some("rib_roots_strict_r2_99")).expect("build nominal")[0];
+    let input_nom = SolveInput {
+        stock: &nominal.stock,
+        selectors: &nominal.selectors,
+        keep_selectors: &nominal.keep_selectors,
+        contract: &nominal.contract,
+        protected: nominal.protected.as_ref(),
+        budget: EvalBudget {
+            max_attempts: 1,
+            timeout_ms_per_attempt: 5_000,
+            seed: 0,
+        },
+        tolerances: tols,
+        body_tol: tol,
+    };
+    let run_early = run_strategy_with_executor(
+        &input_nom,
+        BlendStrategy::BoundedSearch,
+        execute_recipe_in_process,
+    );
+    assert!(run_early.built);
+    assert_eq!(run_early.attempts.len(), 1);
+    assert!(
+        !run_early.budget_exhausted,
+        "unadjusted first-attempt hit stopped early; must not report budget_exhausted=true"
+    );
+
+    // Case B: Built candidate fails hard checks (`narrow_face_strict_r2_00` or `rib_roots_strict_r3_50`
+    // where attempt 1 builds a mismatch under strict contract), and cap truncates remaining candidates ->
+    // MUST report budget_exhausted=true!
+    let mismatch_case = &build_frozen_v2_cases_filtered(Some("rib_roots_strict_r3_50"))
+        .expect("build mismatch case")[0];
+    let input_mis = SolveInput {
+        stock: &mismatch_case.stock,
+        selectors: &mismatch_case.selectors,
+        keep_selectors: &mismatch_case.keep_selectors,
+        contract: &mismatch_case.contract,
+        protected: mismatch_case.protected.as_ref(),
+        budget: EvalBudget {
+            max_attempts: 2, // 3 recipes exist (together, seq_forward, seq_reverse) -> truncated!
+            timeout_ms_per_attempt: 5_000,
+            seed: 0,
+        },
+        tolerances: tols,
+        body_tol: tol,
+    };
+    let run_cap_mis = run_strategy_with_executor(
+        &input_mis,
+        BlendStrategy::BoundedSearch,
+        execute_recipe_in_process,
+    );
+    assert_eq!(run_cap_mis.attempts.len(), 2);
+    assert!(
+        run_cap_mis.budget_exhausted,
+        "truncated search that did not stop early must report budget_exhausted=true even if a mismatch built"
+    );
+
+    // Case C: Same case with cap=8 (all 3 recipes fit, nothing truncated) -> budget_exhausted MUST be false!
+    let input_full = SolveInput {
+        budget: EvalBudget::default(),
+        ..input_mis.clone()
+    };
+    let run_full = run_strategy_with_executor(
+        &input_full,
+        BlendStrategy::BoundedSearch,
+        execute_recipe_in_process,
+    );
+    assert!(
+        !run_full.budget_exhausted,
+        "exhausting all 3 generated recipes under cap=8 must not claim budget_exhausted=true"
+    );
+
+    // Case D: Truncated design_blend where an adjusted hit does NOT early-stop and cap cuts off
+    // later candidates -> budget_exhausted MUST be true!
+    let design_case = &build_frozen_v2_cases_filtered(Some("rib_roots_design_overlap_r3_50"))
+        .expect("build design case")[0];
+    let input_des = SolveInput {
+        stock: &design_case.stock,
+        selectors: &design_case.selectors,
+        keep_selectors: &design_case.keep_selectors,
+        contract: &design_case.contract,
+        protected: design_case.protected.as_ref(),
+        budget: EvalBudget {
+            max_attempts: 4, // 5 recipes exist -> truncates design_min_r!
+            timeout_ms_per_attempt: 5_000,
+            seed: 0,
+        },
+        tolerances: tols,
+        body_tol: tol,
+    };
+    let run_des = run_strategy_with_executor(
+        &input_des,
+        BlendStrategy::BoundedSearch,
+        execute_recipe_in_process,
+    );
+    assert!(run_des.built);
+    assert_eq!(run_des.attempts.len(), 4);
+    assert!(
+        run_des.budget_exhausted,
+        "adjusted hit did not stop early and cap=4 truncated candidate 5; must report budget_exhausted=true"
+    );
+}
+
+#[test]
+fn isolated_attempt_executor_recovers_after_timeout_and_crash_and_enforces_wall_budget() {
+    let tol = Tolerance::default();
+    let tols = EvalTolerances::default();
+    let nominal =
+        &build_frozen_v2_cases_filtered(Some("rib_roots_strict_r2_99")).expect("build nominal")[0];
+    let input = SolveInput {
+        stock: &nominal.stock,
+        selectors: &nominal.selectors,
+        keep_selectors: &nominal.keep_selectors,
+        contract: &nominal.contract,
+        protected: nominal.protected.as_ref(),
+        budget: EvalBudget {
+            max_attempts: 6,
+            timeout_ms_per_attempt: 5_000,
+            seed: 0,
+        },
+        tolerances: tols,
+        body_tol: tol,
+    };
+
+    // 1. Attempt 1 times out, Attempt 2 crashes, Attempt 3 succeeds cleanly (and replay succeeds).
+    let mut call_idx = 0usize;
+    let run = run_strategy_with_executor(&input, BlendStrategy::BoundedSearch, |inp, recipe| {
+        call_idx += 1;
+        match call_idx {
+            1 => AttemptExecOutcome::TimedOut {
+                duration_us: 5_000_000,
+                reason: "simulated attempt timeout".to_string(),
+            },
+            2 => AttemptExecOutcome::Crashed {
+                duration_us: 12_000,
+                exit_code: Some(101),
+                reason: "simulated attempt panic".to_string(),
+            },
+            _ => execute_recipe_in_process(inp, recipe),
+        }
+    });
+    assert!(run.built, "attempt 3 must recover after timeout + crash");
+    assert_eq!(run.attempts.len(), 3);
+    assert_eq!(run.attempts[0].status, "timeout");
+    assert_eq!(run.attempts[0].exit_code, None);
+    assert_eq!(run.attempts[1].status, "crash");
+    assert_eq!(run.attempts[1].exit_code, Some(101));
+    assert_eq!(run.attempts[2].status, "met");
+    assert!(run.replay.as_ref().is_some_and(|r| r.identities_equal));
+
+    // 2. Cumulative attempt budget (`max_attempts * timeout_ms_per_attempt = 120 ms`) stops search
+    //    before attempting remaining recipes.
+    let tight_wall = SolveInput {
+        budget: EvalBudget {
+            max_attempts: 6,
+            timeout_ms_per_attempt: 20, // total cumulative budget = 120 ms
+            seed: 0,
+        },
+        ..input
+    };
+    let mut wall_calls = 0usize;
+    let run_wall =
+        run_strategy_with_executor(&tight_wall, BlendStrategy::BoundedSearch, |_inp, _rec| {
+            wall_calls += 1;
+            AttemptExecOutcome::Failed {
+                kind: "refused".to_string(),
+                reason: "slow refusal".to_string(),
+                duration_us: 150_000, // 150 ms > 100 ms wall budget
+                exit_code: Some(0),
+            }
+        });
+    assert_eq!(wall_calls, 1, "wall budget must stop before attempt 2");
+    assert!(!run_wall.built);
+    assert!(run_wall.budget_exhausted);
+    assert_eq!(run_wall.failure_kind.as_deref(), Some("timeout"));
 }
