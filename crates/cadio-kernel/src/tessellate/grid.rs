@@ -73,10 +73,10 @@ impl ChordalPatchSampler {
         } else {
             (v0, v1, u0, u1)
         };
-        let (knots, degree) = if along_u {
-            (&surface.knots_u, surface.degree_u)
+        let (knots, degree, across) = if along_u {
+            (&surface.knots_u, surface.degree_u, &surface.knots_v)
         } else {
-            (&surface.knots_v, surface.degree_v)
+            (&surface.knots_v, surface.degree_v, &surface.knots_u)
         };
         let closed = crate::nurbs_intersect::closes_along(surface, along_u);
         let mut breaks = vec![t0];
@@ -145,13 +145,21 @@ impl ChordalPatchSampler {
                         .any(|&(t, _)| point_to_segment_distance(point(t), a, b) > self.linear_tol)
                 })
             {
-                positions = if steps <= MAX_SPAN_STEPS {
+                // A long strip can afford a midpoint in every span when
+                // the other direction fits the ordinary patch budget.
+                // Two dense directions still share the same grid bound.
+                let limit = if across.len() <= MAX_PATCH_STEPS {
+                    2 * MAX_SPAN_STEPS
+                } else {
+                    MAX_SPAN_STEPS
+                };
+                positions = if steps <= limit {
                     spans
                         .iter()
                         .flat_map(|&(a, b)| [a, (a + b) * 0.5])
                         .collect()
                 } else {
-                    uniform_positions([t0, t1], MAX_SPAN_STEPS)
+                    uniform_positions([t0, t1], limit)
                 };
             }
         }

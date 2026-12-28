@@ -1209,8 +1209,17 @@ fn spring(n: usize) -> CurveDef {
 fn a_round_sweep_follows_every_turn_of_a_spatial_spline() {
     // At twelve turns, a sampler taking twelve uniform steps sees
     // only one azimuth. Even a closed mesh can then miss the entire coil.
-    let spine = spring(12);
-    let tolerance = Tolerance::for_scale(72.);
+    check_round_sweep(12);
+}
+
+#[test]
+fn a_long_coil_keeps_its_volume_in_the_mesh_at_the_section_limit() {
+    check_round_sweep(32);
+}
+
+fn check_round_sweep(turns: usize) {
+    let spine = spring(turns);
+    let tolerance = Tolerance::for_scale(6. * turns as f64);
     let body = sweep_along_curve(
         &Profile::circle(1.),
         &spine,
