@@ -22,12 +22,12 @@ use cadio_model::{
 use crate::contour2d::segments_from_bulge;
 use crate::dxf::mm_per;
 
-use super::{
-    aci_to_rgb, classify_linetype, collect_mtext_string, compute_dxf_sheet_size,
-    decode_dxf_text_escapes, dxf_has_non_pos_z_ocs, dxf_skip_polyline_children,
-    mtext_first_line_down_offset, parse_dxf_insunits, parse_dxf_mtext_layout, sanitize_mtext,
-    sheet_size_from_extents, split_dxf_mtext_paragraphs, validate_chord_tol,
+use super::dxf_helpers::{
+    aci_to_rgb, collect_mtext_string, decode_dxf_text_escapes, dxf_has_non_pos_z_ocs,
+    dxf_skip_polyline_children, mtext_first_line_down_offset, normalize_dxf_sheet_origin,
+    parse_dxf_insunits, parse_dxf_mtext_layout, sanitize_mtext, split_dxf_mtext_paragraphs,
 };
+use super::{classify_linetype, validate_chord_tol};
 
 /// Parse an ASCII DXF R12 (`AC1009`) or DXF R2010 (`AC1024`) drawing string into a neutral
 /// Cadio [`DrawingSheet`] and explicit provenance [`DrawingImportReport`].
@@ -522,9 +522,16 @@ pub fn import_dxf_drawing_str(
     }
 
     report.layer_count = content.layers.len();
-    let (width_mm, height_mm) =
-        compute_dxf_sheet_size(&content, lim_min, lim_max, ext_min, ext_max, to_mm);
-    let mut sheet = DrawingSheet::new(sheet_size_from_extents(width_mm, height_mm));
+    let sheet_size = normalize_dxf_sheet_origin(
+        &mut content,
+        &mut annotations,
+        lim_min,
+        lim_max,
+        ext_min,
+        ext_max,
+        to_mm,
+    );
+    let mut sheet = DrawingSheet::new(sheet_size);
     sheet = sheet.with_view(
         "imported",
         DrawingViewSpec::orthographic(StandardView::Front, Placement::default()),

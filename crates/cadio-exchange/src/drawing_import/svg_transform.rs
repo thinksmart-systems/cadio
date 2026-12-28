@@ -1283,3 +1283,143 @@ pub(super) fn resolve_svg_text_anchor(
         _ => parent_anchor.map(str::to_owned),
     }
 }
+
+/// Inherited SVG 1.1 stroke/fill paint suppression state honoring inline CSS `style` precedence
+/// (including `!important`) over presentation attributes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SvgPaintState {
+    pub(super) stroke_explicit: bool,
+    pub(super) stroke_suppressed: bool,
+    pub(super) stroke_opacity_zero: bool,
+    pub(super) stroke_width_zero: bool,
+    pub(super) fill_suppressed: bool,
+    pub(super) fill_opacity_zero: bool,
+}
+
+impl SvgPaintState {
+    pub(super) fn resolve(self, attrs: &std::collections::BTreeMap<String, String>) -> Self {
+        let mut next = self;
+        let style = attrs.get("style").map(String::as_str);
+        let prop = |name: &str| {
+            style
+                .and_then(|s| inline_css_prop(s, name))
+                .or_else(|| attrs.get(name).map(String::as_str))
+                .map(str::trim)
+        };
+        let is_none_paint =
+            |v: &str| v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("transparent");
+        let parse_opacity = |v: &str| -> Option<f64> {
+            v.strip_suffix('%')
+                .unwrap_or(v)
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+        };
+
+        if let Some(v) = prop("stroke")
+            && !v.is_empty()
+            && !v.eq_ignore_ascii_case("inherit")
+        {
+            let none = is_none_paint(v);
+            next.stroke_suppressed = none;
+            next.stroke_explicit = !none;
+        }
+        if let Some(v) = prop("stroke-opacity")
+            && !v.is_empty()
+            && !v.eq_ignore_ascii_case("inherit")
+            && let Some(op) = parse_opacity(v)
+        {
+            next.stroke_opacity_zero = op <= 0.0;
+        }
+        if let Some(v) = prop("stroke-width")
+            && !v.is_empty()
+            && !v.eq_ignore_ascii_case("inherit")
+            && let Ok(w) = parse_css_len_mm(v, 1)
+        {
+            next.stroke_width_zero = w <= 0.0;
+        }
+        if let Some(v) = prop("fill")
+            && !v.is_empty()
+            && !v.eq_ignore_ascii_case("inherit")
+        {
+            next.fill_suppressed = is_none_paint(v);
+        }
+        if let Some(v) = prop("fill-opacity")
+            && !v.is_empty()
+            && !v.eq_ignore_ascii_case("inherit")
+            && let Some(op) = parse_opacity(v)
+        {
+            next.fill_opacity_zero = op <= 0.0;
+        }
+        next
+    }
+
+    /// Return `true` when `local_tag` produces visible paint under this effective paint state.
+    pub(super) fn is_element_painted(self, local_tag: &str) -> bool {
+        let no_stroke =
+            self.stroke_suppressed || self.stroke_opacity_zero || self.stroke_width_zero;
+        let no_fill = self.fill_suppressed || self.fill_opacity_zero;
+        match local_tag {
+            "line" => !no_stroke,
+            "rect" | "circle" | "ellipse" | "polyline" | "polygon" | "path" | "text" | "tspan" => {
+                !no_fill || (self.stroke_explicit && !no_stroke)
+            }
+            _ => true,
+        }
+    }
+}
+
+pub(super) fn extract_titleblock_attrs(
+    attrs: &std::collections::BTreeMap<String, String>,
+    tb: &mut cadio_model::ImportedTitleBlock,
+) {
+    for (k, v) in attrs {
+        if let Some(rest) = k.strip_prefix("data-")
+            && rest != "layer"
+            && rest != "titleblock"
+        {
+            tb.insert_tag(rest, v.clone());
+        }
+    }
+}
+
+pub(super) fn ensure_svg_layer(
+    layers: &mut std::collections::BTreeMap<String, cadio_model::ImportedLayer>,
+    layer: &str,
+    semantic: cadio_model::drawing::LinetypeSemantic,
+    visible: bool,
+) {
+    layers
+        .entry(layer.to_owned())
+        .and_modify(|existing| {
+            existing.visible = existing.visible || visible;
+        })
+        .or_insert_with(|| cadio_model::ImportedLayer {
+            name: layer.to_owned(),
+            color_rgb: Some([0, 0, 0]),
+            aci_color: None,
+            linetype_name: "CONTINUOUS".to_owned(),
+            semantic,
+            visible,
+            frozen: false,
+        });
+}
+
+pub(super) fn find_tag_end(slice: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (idx, b) in slice.bytes().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(idx),
+            None => {}
+        }
+    }
+    None
+}
+
+pub(super) fn local_tag_name(name: &str) -> &str {
+    name.rsplit_once(':').map_or(name, |(_, local)| local)
+}

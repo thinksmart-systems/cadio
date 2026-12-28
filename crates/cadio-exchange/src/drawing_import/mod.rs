@@ -5,6 +5,7 @@
 //! emitting a deterministic [`DrawingImportReport`] accounting for every preserved,
 //! approximated, and unmapped entity. Proprietary `.dwg` files are refused upfront by name.
 
+mod dxf_helpers;
 pub mod dxf_sheet;
 pub mod svg_sheet;
 mod svg_transform;
@@ -158,308 +159,6 @@ pub(crate) fn classify_linetype(
     LinetypeSemantic::VisibleThick
 }
 
-pub(super) fn collect_mtext_string(fields: &[(i32, String, usize)]) -> String {
-    let mut out = String::new();
-    for (code, val, _) in fields {
-        if *code == 3 || *code == 1 {
-            out.push_str(val);
-        }
-    }
-    out
-}
-
-pub(super) fn sanitize_mtext(raw: &str) -> String {
-    decode_dxf_text_escapes(raw, true)
-}
-
-/// Split DXF `MTEXT` content on unescaped `\P` paragraph breaks while leaving escaped `\\`,
-/// `\{`, `\}`, and `\~` sequences intact for [`decode_dxf_text_escapes`].
-pub(super) fn split_dxf_mtext_paragraphs(raw: &str) -> Vec<&str> {
-    let bytes = raw.as_bytes();
-    let mut parts = Vec::new();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                b'\\' | b'{' | b'}' | b'~' => {
-                    i += 2;
-                    continue;
-                }
-                b'P' => {
-                    parts.push(&raw[start..i]);
-                    i += 2;
-                    start = i;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    parts.push(&raw[start..]);
-    parts
-}
-
-/// Detect unsupported DXF `MTEXT` inline formatting controls (stacked fractions `\S...;`, height
-/// overrides `\H...;`, font/color/alignment/overline/underline/oblique/tracking/width/paragraph
-/// controls, or unescaped `{`/`}` formatting groups) so they are reported unmapped rather than
-/// leaking raw control syntax as preserved text.
-pub(super) fn detect_unsupported_mtext_formatting(raw: &str) -> Option<String> {
-    let bytes = raw.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'{' | b'}' => {
-                return Some(
-                    "DXF MTEXT inline formatting group `{...}` is unsupported in plain 2D text import"
-                        .to_owned(),
-                );
-            }
-            b'\\' if i + 1 < bytes.len() => {
-                let next = bytes[i + 1];
-                if matches!(next, b'\\' | b'{' | b'}' | b'~' | b'P') {
-                    i += 2;
-                    continue;
-                }
-                if (next == b'U' || next == b'u')
-                    && i + 7 <= bytes.len()
-                    && bytes[i + 2] == b'+'
-                    && bytes[i + 3..i + 7].iter().all(u8::is_ascii_hexdigit)
-                {
-                    i += 7;
-                    continue;
-                }
-                if next.is_ascii_alphabetic() {
-                    return Some(format!(
-                        "DXF MTEXT inline formatting control `\\{}` is unsupported in plain 2D text import",
-                        next as char
-                    ));
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    None
-}
-
-/// Decode DXF text escape sequences (`\\`, `\{`, `\}`, `\~`, `\U+XXXX` Unicode escapes,
-/// `%%c`/`%%d`/`%%p`/`%%%`, and optionally `\P` -> space) in a single non-recursive pass.
-pub(super) fn decode_dxf_text_escapes(raw: &str, replace_para_with_space: bool) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = String::with_capacity(raw.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                b'\\' => {
-                    out.push('\\');
-                    i += 2;
-                    continue;
-                }
-                b'{' => {
-                    out.push('{');
-                    i += 2;
-                    continue;
-                }
-                b'}' => {
-                    out.push('}');
-                    i += 2;
-                    continue;
-                }
-                b'~' => {
-                    out.push(' ');
-                    i += 2;
-                    continue;
-                }
-                b'P' if replace_para_with_space => {
-                    out.push(' ');
-                    i += 2;
-                    continue;
-                }
-                _ => {}
-            }
-            if (bytes[i + 1] == b'U' || bytes[i + 1] == b'u')
-                && i + 7 <= bytes.len()
-                && bytes[i + 2] == b'+'
-                && let Ok(hex) = std::str::from_utf8(&bytes[i + 3..i + 7])
-                && hex.bytes().all(|b| b.is_ascii_hexdigit())
-                && let Ok(code) = u32::from_str_radix(hex, 16)
-                && code != 0
-                && let Some(ch) = char::from_u32(code)
-            {
-                out.push(ch);
-                i += 7;
-                continue;
-            }
-        } else if bytes[i] == b'%' && i + 2 < bytes.len() && bytes[i + 1] == b'%' {
-            match bytes[i + 2] {
-                b'c' | b'C' => {
-                    out.push('\u{00D8}');
-                    i += 3;
-                    continue;
-                }
-                b'p' | b'P' => {
-                    out.push('\u{00B1}');
-                    i += 3;
-                    continue;
-                }
-                b'd' | b'D' => {
-                    out.push('\u{00B0}');
-                    i += 3;
-                    continue;
-                }
-                b'%' => {
-                    out.push('%');
-                    i += 3;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        if let Some(ch) = raw[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    out.trim().to_owned()
-}
-
-/// Decode DXF `MTEXT` rotation (degrees), horizontal `text_anchor` (`1/4/7` start, `2/5/8` middle,
-/// `3/6/9` end), and vertical attachment row (`0` top, `1` middle, `2` bottom) from groups
-/// `50`, `11/21/31`, and `71`.
-pub(super) fn parse_dxf_mtext_layout(
-    fields: &[(i32, String, usize)],
-    raw_text: &str,
-) -> Result<(f64, Option<String>, u8), String> {
-    if let Some(reason) = detect_unsupported_mtext_formatting(raw_text) {
-        return Err(reason);
-    }
-    let rot_deg = parse_dxf_mtext_rotation_deg(fields)?;
-    let attach = fields
-        .iter()
-        .find(|(c, _, _)| *c == 71)
-        .and_then(|(_, v, _)| v.trim().parse::<i32>().ok())
-        .unwrap_or(1);
-    if !(1..=9).contains(&attach) {
-        return Err(format!(
-            "DXF MTEXT attachment point group 71 `{attach}` is outside valid 1..=9 range"
-        ));
-    }
-    let anchor = match (attach - 1) % 3 {
-        1 => Some("middle".to_owned()),
-        2 => Some("end".to_owned()),
-        _ => None,
-    };
-    let vert_row = ((attach - 1) / 3) as u8;
-    Ok((rot_deg, anchor, vert_row))
-}
-
-/// Offset (in mm along the downward baseline normal) from the DXF `MTEXT` insertion point to
-/// the first line's baseline for `vert_row` (`0` = Top `1..=3`, `1` = Middle `4..=6`,
-/// `2` = Bottom `7..=9`).
-pub(super) fn mtext_first_line_down_offset(
-    vert_row: u8,
-    line_count: usize,
-    height_mm: f64,
-    line_step: f64,
-) -> f64 {
-    let extra_lines = line_count.saturating_sub(1) as f64;
-    match vert_row {
-        0 => height_mm,
-        1 => 0.5 * height_mm - 0.5 * extra_lines * line_step,
-        _ => -extra_lines * line_step,
-    }
-}
-
-/// Parse DXF HEADER `$INSUNITS` (group `70`): `0` is unitless (`None`), `{1, 4, 5, 6}` map to
-/// exact Cadio [`Unit`] values, and any other nonzero or non-integer value is refused upfront
-/// rather than silently misinterpreting coordinates in `target_unit`.
-pub(super) fn parse_dxf_insunits(
-    raw: &str,
-    line: usize,
-) -> Result<Option<Unit>, DrawingImportError> {
-    let num = raw
-        .trim()
-        .parse::<i32>()
-        .map_err(|_| DrawingImportError::Malformed {
-            line,
-            what: format!("invalid DXF $INSUNITS value `{raw}`"),
-        })?;
-    match num {
-        0 => Ok(None),
-        1 => Ok(Some(Unit::Inch)),
-        4 => Ok(Some(Unit::Millimetre)),
-        5 => Ok(Some(Unit::Centimetre)),
-        6 => Ok(Some(Unit::Metre)),
-        other => Err(DrawingImportError::Malformed {
-            line,
-            what: format!(
-                "unsupported DXF $INSUNITS code `{other}` (supported: 0=unitless, 1=in, 4=mm, 5=cm, 6=m)"
-            ),
-        }),
-    }
-}
-
-/// Decode DXF `MTEXT` orientation in degrees per the DXF specification: group `50` carries radians,
-/// groups `11/21/31` carry the WCS X-axis direction vector, and whichever is supplied last takes
-/// precedence. Out-of-plane 3D or degenerate direction vectors return an explicit diagnostic error.
-pub(super) fn parse_dxf_mtext_rotation_deg(fields: &[(i32, String, usize)]) -> Result<f64, String> {
-    #[derive(Clone, Copy)]
-    enum Orient {
-        Radians(f64),
-        Direction,
-    }
-    let mut dir = [0.0_f64; 3];
-    let mut last: Option<Orient> = None;
-    for (code, val, _) in fields {
-        let Ok(num) = val.trim().parse::<f64>() else {
-            continue;
-        };
-        if !num.is_finite() {
-            continue;
-        }
-        match *code {
-            50 => last = Some(Orient::Radians(num)),
-            11 => {
-                dir[0] = num;
-                last = Some(Orient::Direction);
-            }
-            21 => {
-                dir[1] = num;
-                last = Some(Orient::Direction);
-            }
-            31 => {
-                dir[2] = num;
-                last = Some(Orient::Direction);
-            }
-            _ => {}
-        }
-    }
-    match last {
-        None => Ok(0.0),
-        Some(Orient::Radians(rad)) => Ok(rad.to_degrees()),
-        Some(Orient::Direction) => {
-            if dir[2].abs() > 1e-6 {
-                return Err(format!(
-                    "DXF MTEXT 3D non-planar direction vector ({:.4}, {:.4}, {:.4}) is unsupported in 2D sheet import",
-                    dir[0], dir[1], dir[2]
-                ));
-            }
-            if dir[0].hypot(dir[1]) <= 1e-12 {
-                return Err(
-                    "DXF MTEXT degenerate zero XY direction vector (11/21) cannot determine text orientation"
-                        .to_owned(),
-                );
-            }
-            Ok(dir[1].atan2(dir[0]).to_degrees())
-        }
-    }
-}
-
 /// Choose a standard [`cadio_model::SheetSize`] matching `[w, h]` in mm (or `Custom`).
 pub(crate) fn sheet_size_from_extents(width_mm: f64, height_mm: f64) -> cadio_model::SheetSize {
     let w = width_mm.max(10.0);
@@ -476,128 +175,6 @@ pub(crate) fn sheet_size_from_extents(width_mm: f64, height_mm: f64) -> cadio_mo
     cadio_model::SheetSize::Custom {
         width_mm: w,
         height_mm: h,
-    }
-}
-
-/// Return `true` when DXF extrusion-direction group codes `210`/`220`/`230` specify a non-`+Z`
-/// OCS normal (such as `(0, 0, -1)` mirrored circles/arcs or tilted 3D planes).
-pub(crate) fn dxf_has_non_pos_z_ocs(etype: &str, fields: &[(i32, String, usize)]) -> bool {
-    if !matches!(
-        etype,
-        "CIRCLE"
-            | "ARC"
-            | "LWPOLYLINE"
-            | "POLYLINE"
-            | "ELLIPSE"
-            | "SPLINE"
-            | "TEXT"
-            | "MTEXT"
-            | "DIMENSION"
-            | "LEADER"
-            | "MLEADER"
-    ) {
-        return false;
-    }
-    let (mut ex, mut ey, mut ez) = (None, None, None);
-    for (code, val, _) in fields {
-        match *code {
-            210 => ex = val.trim().parse::<f64>().ok(),
-            220 => ey = val.trim().parse::<f64>().ok(),
-            230 => ez = val.trim().parse::<f64>().ok(),
-            _ => {}
-        }
-    }
-    if ex.is_none() && ey.is_none() && ez.is_none() {
-        return false;
-    }
-    let (x, y, z) = (ex.unwrap_or(0.0), ey.unwrap_or(0.0), ez.unwrap_or(1.0));
-    !(x.is_finite() && y.is_finite() && z.is_finite())
-        || x.abs() > 1e-6
-        || y.abs() > 1e-6
-        || z <= 1e-6
-}
-
-pub(crate) type RawDxfEntity = (String, usize, Vec<(i32, String, usize)>);
-
-/// Advance `idx_ent` past trailing `VERTEX`/`SEQEND` sub-entities belonging to a skipped `POLYLINE`.
-pub(crate) fn dxf_skip_polyline_children(raw_entities: &[RawDxfEntity], idx_ent: &mut usize) {
-    while *idx_ent + 1 < raw_entities.len() {
-        match raw_entities[*idx_ent + 1].0.as_str() {
-            "VERTEX" => *idx_ent += 1,
-            "SEQEND" => {
-                *idx_ent += 1;
-                break;
-            }
-            _ => break,
-        }
-    }
-}
-
-pub(crate) fn compute_dxf_sheet_size(
-    content: &cadio_model::ImportedDrawingContent,
-    lim_min: Option<[f64; 2]>,
-    lim_max: Option<[f64; 2]>,
-    ext_min: Option<[f64; 2]>,
-    ext_max: Option<[f64; 2]>,
-    to_mm: f64,
-) -> (f64, f64) {
-    if let (Some(lo), Some(hi)) = (lim_min, lim_max) {
-        let w = (hi[0] - lo[0]) * to_mm;
-        let h = (hi[1] - lo[1]) * to_mm;
-        if w > 10.0 && h > 10.0 {
-            return (w, h);
-        }
-    }
-    if let (Some(lo), Some(hi)) = (ext_min, ext_max) {
-        let w = (hi[0] - lo[0]) * to_mm;
-        let h = (hi[1] - lo[1]) * to_mm;
-        if w > 10.0 && h > 10.0 {
-            return (w, h);
-        }
-    }
-    let mut lo = [f64::INFINITY; 2];
-    let mut hi = [f64::NEG_INFINITY; 2];
-    let mut include = |p: [f64; 2]| {
-        lo[0] = lo[0].min(p[0]);
-        lo[1] = lo[1].min(p[1]);
-        hi[0] = hi[0].max(p[0]);
-        hi[1] = hi[1].max(p[1]);
-    };
-    for ent in &content.entities {
-        match &ent.curve {
-            cadio_model::ImportedCurve2D::Line { start, end } => {
-                include(*start);
-                include(*end);
-            }
-            cadio_model::ImportedCurve2D::Circle { center, radius }
-            | cadio_model::ImportedCurve2D::Arc { center, radius, .. } => {
-                include([center[0] - radius, center[1] - radius]);
-                include([center[0] + radius, center[1] + radius]);
-            }
-            cadio_model::ImportedCurve2D::Polyline { points, .. } => {
-                for p in points {
-                    include(*p);
-                }
-            }
-        }
-    }
-    if lo[0].is_finite() && hi[0].is_finite() {
-        ((hi[0] - lo[0]).max(20.0), (hi[1] - lo[1]).max(20.0))
-    } else {
-        (297.0, 210.0)
-    }
-}
-
-pub(crate) fn aci_to_rgb(aci: i32) -> [u8; 3] {
-    match aci {
-        1 => [255, 0, 0],
-        2 => [255, 255, 0],
-        3 => [0, 255, 0],
-        4 => [0, 255, 255],
-        5 => [0, 0, 255],
-        6 => [255, 0, 255],
-        8 | 9 => [128, 128, 128],
-        _ => [0, 0, 0],
     }
 }
 
@@ -1458,5 +1035,148 @@ mod tests {
                 .iter()
                 .all(|u| u.entity_type == "<text>" && u.reason.contains("font-size"))
         );
+    }
+
+    #[test]
+    fn dxf_nonzero_origin_translates_entities_texts_callouts_and_dimensions_onto_sheet() {
+        use super::import_dxf_drawing_str;
+        use cadio_model::ImportedCurve2D;
+        use cadio_model::drawing::AnnotationGeometry;
+
+        // 1. Explicit $LIMMIN/$LIMMAX window at (1000, 1000)-(1100, 1100).
+        let dxf_lim = "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n\
+9\n$LIMMIN\n10\n1000.0\n20\n1000.0\n9\n$LIMMAX\n10\n1100.0\n20\n1100.0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nLINE\n8\nOUTLINE\n10\n1010.0\n20\n1010.0\n11\n1090.0\n21\n1010.0\n\
+0\nCIRCLE\n8\nOUTLINE\n10\n1050.0\n20\n1050.0\n40\n10.0\n\
+0\nTEXT\n8\nNOTES\n10\n1020.0\n20\n1080.0\n40\n3.0\n1\nOFFSET_NOTE\n\
+0\nLEADER\n8\nCALLOUT\n10\n1030.0\n20\n1030.0\n10\n1060.0\n20\n1060.0\n\
+0\nDIMENSION\n8\nDIMENSIONS\n70\n0\n13\n1010.0\n23\n1010.0\n14\n1090.0\n24\n1010.0\n10\n1050.0\n20\n1025.0\n42\n80.0\n\
+0\nENDSEC\n0\nEOF\n";
+
+        let (sheet, _report) = import_dxf_drawing_str(dxf_lim, Unit::Millimetre, None)
+            .expect("DXF with nonzero $LIMMIN/$LIMMAX origin");
+        assert_eq!(sheet.size.dimensions_mm(), [100.0, 100.0]);
+        let imp = sheet.imported.as_ref().expect("imported DXF");
+        assert!(matches!(
+            imp.entities[0].curve,
+            ImportedCurve2D::Line { start, end }
+                if (start[0] - 10.0).abs() < 1e-6 && (start[1] - 10.0).abs() < 1e-6
+                    && (end[0] - 90.0).abs() < 1e-6 && (end[1] - 10.0).abs() < 1e-6
+        ));
+        assert!(matches!(
+            imp.entities[1].curve,
+            ImportedCurve2D::Circle { center, radius }
+                if (center[0] - 50.0).abs() < 1e-6 && (center[1] - 50.0).abs() < 1e-6 && (radius - 10.0).abs() < 1e-6
+        ));
+        assert!((imp.texts[0].position_mm[0] - 20.0).abs() < 1e-6);
+        assert!((imp.texts[0].position_mm[1] - 80.0).abs() < 1e-6);
+        assert!((imp.callouts[0].vertices_mm[0][0] - 30.0).abs() < 1e-6);
+        assert!((imp.callouts[0].vertices_mm[1][0] - 60.0).abs() < 1e-6);
+        let ann = sheet
+            .annotations
+            .values()
+            .flatten()
+            .next()
+            .expect("translated linear dimension annotation");
+        assert!(matches!(
+            ann.geometry,
+            AnnotationGeometry::Linear { start_mm, end_mm, offset_mm, .. }
+                if (start_mm[0] - 10.0).abs() < 1e-6 && (end_mm[0] - 90.0).abs() < 1e-6 && (offset_mm[1] - 25.0).abs() < 1e-6
+        ));
+
+        // 2. Far-from-origin DXF without $LIMMIN/$EXTMIN and negative-coordinate DXF both land on-sheet.
+        let dxf_far = "\
+0\nSECTION\n2\nENTITIES\n\
+0\nLINE\n8\n0\n10\n1000.0\n20\n1000.0\n11\n1100.0\n21\n1100.0\n\
+0\nENDSEC\n0\nEOF\n";
+        let (far_sheet, _) =
+            import_dxf_drawing_str(dxf_far, Unit::Millimetre, None).expect("far-from-origin DXF");
+        assert_eq!(far_sheet.size.dimensions_mm(), [100.0, 100.0]);
+        assert!(matches!(
+            far_sheet.imported.as_ref().unwrap().entities[0].curve,
+            ImportedCurve2D::Line { start, end }
+                if start[0].abs() < 1e-6 && start[1].abs() < 1e-6
+                    && (end[0] - 100.0).abs() < 1e-6 && (end[1] - 100.0).abs() < 1e-6
+        ));
+
+        let dxf_neg = "\
+0\nSECTION\n2\nENTITIES\n\
+0\nLINE\n8\n0\n10\n-50.0\n20\n-30.0\n11\n50.0\n21\n40.0\n\
+0\nENDSEC\n0\nEOF\n";
+        let (neg_sheet, _) =
+            import_dxf_drawing_str(dxf_neg, Unit::Millimetre, None).expect("negative-origin DXF");
+        assert_eq!(neg_sheet.size.dimensions_mm(), [100.0, 70.0]);
+        assert!(matches!(
+            neg_sheet.imported.as_ref().unwrap().entities[0].curve,
+            ImportedCurve2D::Line { start, end }
+                if start[0].abs() < 1e-6 && start[1].abs() < 1e-6
+                    && (end[0] - 100.0).abs() < 1e-6 && (end[1] - 70.0).abs() < 1e-6
+        ));
+    }
+
+    #[test]
+    fn svg_paint_suppression_honors_direct_and_inherited_stroke_none_and_empty_fill_stroke() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+  <g id="DIRECT">
+    <line x1="0" y1="0" x2="20" y2="0" stroke="none"/>
+    <line x1="0" y1="5" x2="20" y2="5" stroke="#000" style="stroke: none !important"/>
+    <line x1="0" y1="10" x2="20" y2="10" stroke="#000" stroke-opacity="0"/>
+    <line x1="0" y1="15" x2="20" y2="15" stroke="#000" stroke-width="0"/>
+    <line x1="0" y1="20" x2="20" y2="20" stroke="#000"/>
+    <rect x="0" y="30" width="10" height="10" fill="none" stroke="none"/>
+    <rect x="20" y="30" width="10" height="10" fill="none" stroke="#000"/>
+    <text x="10" y="60" fill="none">INVIS_TEXT</text>
+    <text x="10" y="70" fill="none" stroke="#000">OUTLINE_TEXT</text>
+  </g>
+  <g id="INHERITED_STROKE_NONE" stroke="none">
+    <line x1="0" y1="25" x2="20" y2="25"/>
+    <line x1="30" y1="25" x2="50" y2="25" stroke="#000"/>
+  </g>
+  <g id="INHERITED_UNPAINTED" fill="none" stroke="none">
+    <circle cx="50" cy="50" r="10"/>
+    <circle cx="70" cy="50" r="10" stroke="#000" stroke-opacity="0"/>
+  </g>
+</svg>"##;
+
+        let (sheet, report) = import_svg_drawing_str(svg, Unit::Millimetre, None)
+            .expect("SVG with direct and inherited paint suppression");
+        let imp = sheet.imported.as_ref().expect("imported SVG");
+
+        let visible_lines = imp
+            .entities
+            .iter()
+            .filter(|e| e.visible && matches!(e.curve, cadio_model::ImportedCurve2D::Line { .. }))
+            .count();
+        assert_eq!(
+            visible_lines, 2,
+            "only the explicit stroke=#000 line and child override line should be visible"
+        );
+        let visible_rects = imp
+            .entities
+            .iter()
+            .filter(|e| {
+                e.visible && matches!(e.curve, cadio_model::ImportedCurve2D::Polyline { .. })
+            })
+            .count();
+        assert_eq!(visible_rects, 1);
+        let visible_circles = imp
+            .entities
+            .iter()
+            .filter(|e| e.visible && matches!(e.curve, cadio_model::ImportedCurve2D::Circle { .. }))
+            .count();
+        assert_eq!(visible_circles, 0);
+
+        // Paint-suppressed geometry must not inflate preserved_counts.
+        assert_eq!(report.preserved_counts.get("line").copied(), Some(2));
+        assert_eq!(report.preserved_counts.get("rect").copied(), Some(1));
+        assert!(!report.preserved_counts.contains_key("circle"));
+
+        let invis_txt = imp.texts.iter().find(|t| t.text == "INVIS_TEXT").unwrap();
+        assert!(!invis_txt.visible);
+        let outline_txt = imp.texts.iter().find(|t| t.text == "OUTLINE_TEXT").unwrap();
+        assert!(outline_txt.visible);
     }
 }

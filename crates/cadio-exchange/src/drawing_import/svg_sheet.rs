@@ -21,7 +21,8 @@ use cadio_model::{
 };
 
 use super::svg_transform::{
-    Affine2D, MM_PER_PX, PreserveAspectRatio, SvgViewport, extract_numeric_mm, parse_coord,
+    Affine2D, MM_PER_PX, PreserveAspectRatio, SvgPaintState, SvgViewport, ensure_svg_layer,
+    extract_numeric_mm, extract_titleblock_attrs, find_tag_end, local_tag_name, parse_coord,
     parse_css_len_mm, parse_hex_color, parse_points, parse_preserve_aspect_ratio,
     parse_single_tspan_coord, parse_svg_path_curves, parse_svg_transform, parse_view_box,
     resolve_svg_font_size, resolve_svg_text_anchor, resolve_svg_text_placement,
@@ -57,6 +58,7 @@ struct GroupContext {
     transform: Affine2D,
     font_size_user: Result<Option<f64>, String>,
     text_anchor: Option<String>,
+    paint: SvgPaintState,
 }
 
 fn resolve_svg_visibility(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> (bool, bool) {
@@ -91,6 +93,7 @@ struct ActiveTextState {
     tspan_is_positioned: Vec<bool>,
     /// Scoped `(display_none, visible)` stack across `<text>` and nested `<tspan>` elements.
     visibility_stack: Vec<(bool, bool)>,
+    paint_stack: Vec<SvgPaintState>,
 }
 
 fn emit_svg_text_run(
@@ -207,6 +210,7 @@ pub fn import_svg_drawing_str(
         transform: Affine2D::identity(),
         font_size_user: Ok(None),
         text_anchor: None,
+        paint: SvgPaintState::default(),
     }];
     let mut skip_unmapped_depth = 0usize;
     let mut skip_is_defs = false;
@@ -272,9 +276,12 @@ pub fn import_svg_drawing_str(
                     transform: Affine2D::identity(),
                     font_size_user: Ok(None),
                     text_anchor: None,
+                    paint: SvgPaintState::default(),
                 });
                 let (elem_display_none, elem_vis) = resolve_svg_visibility(&cur_ctx, &attrs);
-                let elem_effective_visible = !elem_display_none && elem_vis;
+                let elem_paint = cur_ctx.paint.resolve(&attrs);
+                let elem_painted = elem_paint.is_element_painted(local);
+                let elem_effective_visible = !elem_display_none && elem_vis && elem_painted;
                 let elem_xform = match attrs.get("transform") {
                     Some(raw) => cur_ctx.transform.then(parse_svg_transform(raw, line)?),
                     None => cur_ctx.transform,
@@ -358,6 +365,7 @@ pub fn import_svg_drawing_str(
                             root.transform = elem_xform;
                             root.font_size_user = resolve_svg_font_size(&attrs, &Ok(None), line);
                             root.text_anchor = resolve_svg_text_anchor(&attrs, None);
+                            root.paint = elem_paint;
                             if let Some(dash) = attrs
                                 .get("stroke-dasharray")
                                 .filter(|d| !d.eq_ignore_ascii_case("none"))
@@ -441,6 +449,7 @@ pub fn import_svg_drawing_str(
                                 transform: elem_xform,
                                 font_size_user,
                                 text_anchor,
+                                paint: elem_paint,
                             });
                         }
                     }
@@ -494,7 +503,9 @@ pub fn import_svg_drawing_str(
                             curve: ImportedCurve2D::Line { start, end },
                             visible: elem_effective_visible,
                         });
-                        report.record_preserved("line");
+                        if elem_painted {
+                            report.record_preserved("line");
+                        }
                     }
                     "rect" => {
                         let x = parse_coord(attrs.get("x"), viewport.sx, 0.0, line)?;
@@ -551,20 +562,22 @@ pub fn import_svg_drawing_str(
                                     visible: elem_effective_visible,
                                 });
                             }
-                            if let Some(err_mm) = approx_err {
-                                report.record_approximated("rect", err_mm.max(chord_tol));
-                                if err_mm > chord_tol + 1e-6 {
-                                    report.record_unmapped(
-                                        "<rect>",
-                                        cur_ctx.layer.clone(),
-                                        format!("line:{line}"),
-                                        format!(
-                                            "achieved chord deviation {err_mm:.4} mm exceeded requested {chord_tol:.4} mm"
-                                        ),
-                                    );
+                            if elem_painted {
+                                if let Some(err_mm) = approx_err {
+                                    report.record_approximated("rect", err_mm.max(chord_tol));
+                                    if err_mm > chord_tol + 1e-6 {
+                                        report.record_unmapped(
+                                            "<rect>",
+                                            cur_ctx.layer.clone(),
+                                            format!("line:{line}"),
+                                            format!(
+                                                "achieved chord deviation {err_mm:.4} mm exceeded requested {chord_tol:.4} mm"
+                                            ),
+                                        );
+                                    }
+                                } else {
+                                    report.record_preserved("rect");
                                 }
-                            } else {
-                                report.record_preserved("rect");
                             }
                         } else {
                             let p0 = viewport.map_user_point(elem_xform, [x, y]);
@@ -580,7 +593,9 @@ pub fn import_svg_drawing_str(
                                 },
                                 visible: elem_effective_visible,
                             });
-                            report.record_preserved("rect");
+                            if elem_painted {
+                                report.record_preserved("rect");
+                            }
                         }
                     }
                     "circle" => {
@@ -612,7 +627,9 @@ pub fn import_svg_drawing_str(
                                 },
                                 visible: elem_effective_visible,
                             });
-                            report.record_preserved("circle");
+                            if elem_painted {
+                                report.record_preserved("circle");
+                            }
                         } else {
                             let tol_user = (chord_tol / total.max_linear_scale()).max(1e-9);
                             let flat = sample_ellipse_arc_2d(
@@ -642,16 +659,18 @@ pub fn import_svg_drawing_str(
                                 },
                                 visible: elem_effective_visible,
                             });
-                            report.record_approximated("circle", achieved_mm.max(chord_tol));
-                            if achieved_mm > chord_tol + 1e-6 {
-                                report.record_unmapped(
-                                    "<circle>",
-                                    cur_ctx.layer.clone(),
-                                    format!("line:{line}"),
-                                    format!(
-                                        "achieved chord deviation {achieved_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
-                                    ),
-                                );
+                            if elem_painted {
+                                report.record_approximated("circle", achieved_mm.max(chord_tol));
+                                if achieved_mm > chord_tol + 1e-6 {
+                                    report.record_unmapped(
+                                        "<circle>",
+                                        cur_ctx.layer.clone(),
+                                        format!("line:{line}"),
+                                        format!(
+                                            "achieved chord deviation {achieved_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
+                                        ),
+                                    );
+                                }
                             }
                         }
                     }
@@ -702,16 +721,18 @@ pub fn import_svg_drawing_str(
                             },
                             visible: elem_effective_visible,
                         });
-                        report.record_approximated("ellipse", achieved_mm.max(chord_tol));
-                        if achieved_mm > chord_tol + 1e-6 {
-                            report.record_unmapped(
-                                "<ellipse>",
-                                cur_ctx.layer.clone(),
-                                format!("line:{line}"),
-                                format!(
-                                    "achieved chord deviation {achieved_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
-                                ),
-                            );
+                        if elem_painted {
+                            report.record_approximated("ellipse", achieved_mm.max(chord_tol));
+                            if achieved_mm > chord_tol + 1e-6 {
+                                report.record_unmapped(
+                                    "<ellipse>",
+                                    cur_ctx.layer.clone(),
+                                    format!("line:{line}"),
+                                    format!(
+                                        "achieved chord deviation {achieved_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
+                                    ),
+                                );
+                            }
                         }
                     }
                     "polyline" | "polygon" => {
@@ -743,7 +764,9 @@ pub fn import_svg_drawing_str(
                                 },
                                 visible: elem_effective_visible,
                             });
-                            report.record_preserved(local);
+                            if elem_painted {
+                                report.record_preserved(local);
+                            }
                         }
                     }
                     "path" => {
@@ -770,20 +793,22 @@ pub fn import_svg_drawing_str(
                                 visible: elem_effective_visible,
                             });
                         }
-                        if let Some(err_mm) = achieved_mm {
-                            report.record_approximated("path_curve", err_mm.max(chord_tol));
-                            if err_mm > chord_tol + 1e-6 {
-                                report.record_unmapped(
-                                    "<path>",
-                                    cur_ctx.layer.clone(),
-                                    format!("line:{line}"),
-                                    format!(
-                                        "achieved chord deviation {err_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
-                                    ),
-                                );
+                        if elem_painted {
+                            if let Some(err_mm) = achieved_mm {
+                                report.record_approximated("path_curve", err_mm.max(chord_tol));
+                                if err_mm > chord_tol + 1e-6 {
+                                    report.record_unmapped(
+                                        "<path>",
+                                        cur_ctx.layer.clone(),
+                                        format!("line:{line}"),
+                                        format!(
+                                            "achieved chord deviation {err_mm:.4} mm exceeded requested {chord_tol:.4} mm at subdivision cap"
+                                        ),
+                                    );
+                                }
+                            } else {
+                                report.record_preserved("path");
                             }
-                        } else {
-                            report.record_preserved("path");
                         }
                     }
                     "text" => {
@@ -835,6 +860,7 @@ pub fn import_svg_drawing_str(
                                 }],
                                 tspan_is_positioned: Vec::new(),
                                 visibility_stack: vec![(elem_display_none, elem_vis)],
+                                paint_stack: vec![elem_paint],
                             });
                         }
                     }
@@ -868,7 +894,11 @@ pub fn import_svg_drawing_str(
                         let Some(parent_run) = state.runs.last().cloned() else {
                             continue;
                         };
-                        let span_effective_visible = !span_disp_none && span_vis;
+                        let parent_paint =
+                            state.paint_stack.last().copied().unwrap_or(cur_ctx.paint);
+                        let span_paint = parent_paint.resolve(&attrs);
+                        let span_effective_visible =
+                            !span_disp_none && span_vis && span_paint.is_element_painted("tspan");
                         let font_user = match resolve_svg_font_size(
                             &attrs,
                             &Ok(Some(parent_run.font_user)),
@@ -949,7 +979,11 @@ pub fn import_svg_drawing_str(
                                 } else {
                                     state.tspan_is_positioned.push(false);
                                 }
-                                state.visibility_stack.push((span_disp_none, span_vis));
+                                state.visibility_stack.push((
+                                    span_disp_none,
+                                    span_vis && span_paint.is_element_painted("tspan"),
+                                ));
+                                state.paint_stack.push(span_paint);
                             }
                         } else {
                             let parsed_x =
@@ -1058,7 +1092,11 @@ pub fn import_svg_drawing_str(
                                     buf: String::new(),
                                 });
                                 state.tspan_is_positioned.push(true);
-                                state.visibility_stack.push((span_disp_none, span_vis));
+                                state.visibility_stack.push((
+                                    span_disp_none,
+                                    span_vis && span_paint.is_element_painted("tspan"),
+                                ));
+                                state.paint_stack.push(span_paint);
                             }
                         }
                     }
@@ -1212,6 +1250,9 @@ pub fn import_svg_drawing_str(
                 {
                     if state.visibility_stack.len() > 1 {
                         state.visibility_stack.pop();
+                    }
+                    if state.paint_stack.len() > 1 {
+                        state.paint_stack.pop();
                     }
                     if state.tspan_is_positioned.pop().unwrap_or(false)
                         && state.runs.len() > 1
@@ -1369,20 +1410,6 @@ fn tokenize_svg_nodes(text: &str) -> Result<Vec<XmlNode>, DrawingImportError> {
     Ok(out)
 }
 
-fn find_tag_end(slice: &str) -> Option<usize> {
-    let mut quote: Option<u8> = None;
-    for (idx, b) in slice.bytes().enumerate() {
-        match quote {
-            Some(q) if b == q => quote = None,
-            Some(_) => {}
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'>' => return Some(idx),
-            None => {}
-        }
-    }
-    None
-}
-
 fn parse_tag_header(
     body: &str,
     line: usize,
@@ -1447,24 +1474,6 @@ fn parse_tag_header(
     Ok((name, attrs))
 }
 
-fn local_tag_name(name: &str) -> &str {
-    name.rsplit_once(':').map_or(name, |(_, local)| local)
-}
-
-fn extract_titleblock_attrs(
-    attrs: &BTreeMap<String, String>,
-    tb: &mut cadio_model::ImportedTitleBlock,
-) {
-    for (k, v) in attrs {
-        if let Some(rest) = k.strip_prefix("data-")
-            && rest != "layer"
-            && rest != "titleblock"
-        {
-            tb.insert_tag(rest, v.clone());
-        }
-    }
-}
-
 fn entity_semantic(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> LinetypeSemantic {
     if let Some(dash) = attrs
         .get("stroke-dasharray")
@@ -1473,26 +1482,4 @@ fn entity_semantic(ctx: &GroupContext, attrs: &BTreeMap<String, String>) -> Line
         return classify_linetype(&ctx.layer, "", Some(dash));
     }
     ctx.semantic
-}
-
-fn ensure_svg_layer(
-    layers: &mut BTreeMap<String, ImportedLayer>,
-    layer: &str,
-    semantic: LinetypeSemantic,
-    visible: bool,
-) {
-    layers
-        .entry(layer.to_owned())
-        .and_modify(|existing| {
-            existing.visible = existing.visible || visible;
-        })
-        .or_insert_with(|| ImportedLayer {
-            name: layer.to_owned(),
-            color_rgb: Some([0, 0, 0]),
-            aci_color: None,
-            linetype_name: "CONTINUOUS".to_owned(),
-            semantic,
-            visible,
-            frozen: false,
-        });
 }

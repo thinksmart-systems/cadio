@@ -1020,8 +1020,8 @@ fn dxf_diameter_uses_midpoint_center_and_exports_explicit_text_overrides() {
     let dxf = concat!(
         "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
         "0\nSECTION\n2\nENTITIES\n",
-        // Diameter (70=3): opposite endpoints (0,0) and (20,0) -> center (10,0), radius 10.
-        "0\nDIMENSION\n8\nDIMENSIONS\n70\n3\n10\n0.0\n20\n0.0\n15\n20.0\n25\n0.0\n42\n20.0\n1\n4X %%c20 THRU\n",
+        // Diameter (70=3): opposite endpoints (0,12) and (20,12) -> center (10,12), radius 10.
+        "0\nDIMENSION\n8\nDIMENSIONS\n70\n3\n10\n0.0\n20\n12.0\n15\n20.0\n25\n12.0\n42\n20.0\n1\n4X %%c20 THRU\n",
         // Radius (70=4): center (40,10), rim (46,10) -> center (40,10), radius 6.
         "0\nDIMENSION\n8\nDIMENSIONS\n70\n4\n10\n40.0\n20\n10.0\n15\n46.0\n25\n10.0\n42\n6.0\n1\n2X R6 FILLET\n",
         // Linear (70=0) with `<>` substitution inside explicit override text.
@@ -1057,8 +1057,8 @@ fn dxf_diameter_uses_midpoint_center_and_exports_explicit_text_overrides() {
             ..
         } => {
             assert!(
-                (center_mm[0] - 10.0).abs() < 1e-6 && center_mm[1].abs() < 1e-6,
-                "diameter center must be midpoint (10, 0) of (0,0)-(20,0), got {center_mm:?}"
+                (center_mm[0] - 10.0).abs() < 1e-6 && (center_mm[1] - 12.0).abs() < 1e-6,
+                "diameter center must be midpoint (10, 12) of (0,12)-(20,12), got {center_mm:?}"
             );
             assert!(
                 (*radius_mm - 10.0).abs() < 1e-6,
