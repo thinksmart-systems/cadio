@@ -574,9 +574,110 @@ pub(crate) fn dxf_unsupported_dimension_reason(fields: &[(i32, String, usize)]) 
     None
 }
 
+/// Return an explicit diagnostic reason when a DXF `LEADER` or `MLEADER` carries arrowheads,
+/// spline paths, hooklines, block content, multiple leader branches, or unsupported inline
+/// MTEXT formatting that cannot be preserved faithfully as a plain straight polyline callout.
+pub(crate) fn dxf_unsupported_leader_reason(
+    etype: &str,
+    fields: &[(i32, String, usize)],
+) -> Option<String> {
+    if etype == "LEADER" {
+        if let Some((_, raw, _)) = fields.iter().find(|(c, _, _)| *c == 71) {
+            match raw.trim().parse::<i32>() {
+                Ok(0) => {}
+                _ => {
+                    return Some(format!(
+                        "DXF LEADER arrowhead flag (group 71=`{raw}`) is unsupported on 2D sheet import; skipped without dropping arrowheads"
+                    ));
+                }
+            }
+        }
+        if let Some((_, raw, _)) = fields.iter().find(|(c, _, _)| *c == 72) {
+            match raw.trim().parse::<i32>() {
+                Ok(0) => {}
+                _ => {
+                    return Some(format!(
+                        "DXF LEADER spline path (group 72=`{raw}`) is unsupported on 2D sheet import; skipped without flattening spline to straight segments"
+                    ));
+                }
+            }
+        }
+        if let Some((_, raw, _)) = fields.iter().find(|(c, _, _)| *c == 75) {
+            match raw.trim().parse::<i32>() {
+                Ok(0) => {}
+                _ => {
+                    return Some(format!(
+                        "DXF LEADER hookline flag (group 75=`{raw}`) is unsupported on 2D sheet import; skipped without dropping hookline"
+                    ));
+                }
+            }
+        }
+    } else if etype == "MLEADER" {
+        if let Some((_, raw, _)) = fields.iter().find(|(c, _, _)| *c == 170) {
+            match raw.trim().parse::<i32>() {
+                Ok(1) => {}
+                _ => {
+                    return Some(format!(
+                        "DXF MLEADER non-straight leader type (group 170=`{raw}`) is unsupported on 2D sheet import; skipped"
+                    ));
+                }
+            }
+        }
+        if let Some((_, raw, _)) = fields.iter().find(|(c, _, _)| *c == 172) {
+            match raw.trim().parse::<i32>() {
+                Ok(0 | 2) => {}
+                _ => {
+                    return Some(format!(
+                        "DXF MLEADER non-MTEXT content type (group 172=`{raw}`) is unsupported on 2D sheet import; skipped"
+                    ));
+                }
+            }
+        }
+        for code in [42, 140] {
+            if let Some((_, raw, _)) = fields.iter().find(|(c, _, _)| *c == code) {
+                match raw.trim().parse::<f64>() {
+                    Ok(sz) if sz.is_finite() && sz <= 0.0 => {}
+                    _ => {
+                        return Some(format!(
+                            "DXF MLEADER arrowhead size (group {code}=`{raw}`) is unsupported on 2D sheet import; skipped without dropping arrowheads"
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some((_, raw, _)) = fields.iter().find(|(c, _, _)| *c == 342) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && trimmed != "0" {
+                return Some(format!(
+                    "DXF MLEADER arrowhead block reference (group 342=`{trimmed}`) is unsupported on 2D sheet import; skipped without dropping arrowheads"
+                ));
+            }
+        }
+        let branch_count = fields
+            .iter()
+            .filter(|(c, v, _)| *c == 302 && v.trim().eq_ignore_ascii_case("LEADER_LINE{"))
+            .count();
+        if branch_count > 1 {
+            return Some(format!(
+                "DXF MLEADER with {branch_count} leader branches is unsupported on 2D sheet import; skipped without bridging branches"
+            ));
+        }
+    }
+    if let Some((_, raw, _)) = fields
+        .iter()
+        .find(|(c, _, _)| *c == 304)
+        .or_else(|| fields.iter().find(|(c, _, _)| *c == 1))
+        && let Some(reason) = detect_unsupported_mtext_formatting(raw)
+    {
+        return Some(format!("DXF {etype} text: {reason}"));
+    }
+    None
+}
+
 /// Combined pre-dispatch guard for DXF entities that must be skipped before layer registration:
-/// paper-space / non-`Model` layout entities (`67`/`410`), mesh / 3D `POLYLINE` entities, and
-/// user-positioned or explicitly rotated `DIMENSION` text.
+/// paper-space / non-`Model` layout entities (`67`/`410`), mesh / 3D `POLYLINE` entities,
+/// user-positioned or explicitly rotated `DIMENSION` text, and `LEADER`/`MLEADER` entities with
+/// arrowheads, spline paths, hooklines, or unsupported formatting.
 pub(crate) fn dxf_pre_dispatch_unmapped_reason(
     etype: &str,
     fields: &[(i32, String, usize)],
@@ -589,6 +690,9 @@ pub(crate) fn dxf_pre_dispatch_unmapped_reason(
     }
     if etype == "DIMENSION" {
         return dxf_unsupported_dimension_reason(fields);
+    }
+    if matches!(etype, "LEADER" | "MLEADER") {
+        return dxf_unsupported_leader_reason(etype, fields);
     }
     None
 }
@@ -1168,5 +1272,51 @@ mod tests {
                 cadio_model::drawing::LinetypeSemantic::HiddenDashed, // LAYER HIDDEN_OMITTED (no group 6)
             ]
         );
+    }
+
+    #[test]
+    fn dxf_leader_and_mleader_arrowheads_splines_and_hooklines_diagnose_unmapped() {
+        let dxf = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n",
+            // Preserved: LEADER with omitted 71, LEADER with explicit 71=0, plain straight MLEADER.
+            "0\nLEADER\n8\nKEPT_CALLOUT\n10\n0.0\n20\n0.0\n10\n20.0\n20\n15.0\n",
+            "0\nLEADER\n8\nKEPT_CALLOUT\n71\n0\n72\n0\n75\n0\n10\n0.0\n20\n20.0\n10\n20.0\n20\n35.0\n",
+            "0\nMLEADER\n8\nKEPT_CALLOUT\n170\n1\n42\n0.0\n10\n30.0\n20\n0.0\n10\n45.0\n20\n15.0\n304\nCHAMFER 1X45\n",
+            // Unmapped: LEADER with enabled arrowhead (71=1), spline (72=1), hookline (75=1).
+            "0\nLEADER\n8\nARROW_LAYER\n71\n1\n10\n0.0\n20\n40.0\n10\n20.0\n20\n55.0\n",
+            "0\nLEADER\n8\nSPLINE_LAYER\n71\n0\n72\n1\n10\n0.0\n20\n60.0\n10\n20.0\n20\n75.0\n",
+            "0\nLEADER\n8\nHOOK_LAYER\n71\n0\n75\n1\n10\n0.0\n20\n80.0\n10\n20.0\n20\n95.0\n",
+            // Unmapped: MLEADER with arrowhead size (42=2.5), spline type (170=2), inline formatting.
+            "0\nMLEADER\n8\nMARROW_LAYER\n170\n1\n42\n2.5\n10\n30.0\n20\n40.0\n10\n45.0\n20\n55.0\n304\nARROWED\n",
+            "0\nMLEADER\n8\nMSPLINE_LAYER\n170\n2\n10\n30.0\n20\n60.0\n10\n45.0\n20\n75.0\n304\nSPLINED\n",
+            "0\nMLEADER\n8\nMFMT_LAYER\n170\n1\n10\n30.0\n20\n80.0\n10\n45.0\n20\n95.0\n304\n{\\H2x;BOLD}\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+
+        let (sheet, report) = import_dxf_drawing_str(dxf, Unit::Millimetre, None)
+            .expect("DXF contrasting plain vs arrowed/splined/hooked LEADER and MLEADER");
+        let imp = sheet.imported.as_ref().expect("imported DXF");
+        assert_eq!(imp.callouts.len(), 3);
+        assert_eq!(report.preserved_counts.get("LEADER"), Some(&2));
+        assert_eq!(report.preserved_counts.get("MLEADER"), Some(&1));
+        for skipped_layer in [
+            "ARROW_LAYER",
+            "SPLINE_LAYER",
+            "HOOK_LAYER",
+            "MARROW_LAYER",
+            "MSPLINE_LAYER",
+            "MFMT_LAYER",
+        ] {
+            assert!(!imp.layers.contains_key(skipped_layer));
+        }
+
+        assert_eq!(report.unmapped_entities.len(), 6);
+        assert!(report.unmapped_entities[0].reason.contains("group 71"));
+        assert!(report.unmapped_entities[1].reason.contains("group 72"));
+        assert!(report.unmapped_entities[2].reason.contains("group 75"));
+        assert!(report.unmapped_entities[3].reason.contains("group 42"));
+        assert!(report.unmapped_entities[4].reason.contains("group 170"));
+        assert!(report.unmapped_entities[5].reason.contains("formatting"));
     }
 }
