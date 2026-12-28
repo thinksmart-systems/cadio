@@ -3,7 +3,7 @@
 use cadio_model::{Body, CurveDef, Domain, Face, PCurve, Point3, Sense, SurfaceDef, Tolerance};
 
 use crate::spatial::Aabb3;
-use crate::surface_eval::SurfaceEval;
+use crate::surface_eval::{SurfaceEval, wrapped_near};
 
 use super::cap::Cap;
 use super::point::analytic_curve_closest;
@@ -92,6 +92,20 @@ impl Chart {
         false
     }
 
+    /// Translate a whole rim or segment together. Moving its endpoints
+    /// separately could draw a chord across either periodic seam.
+    pub(super) fn shift_near(&self, centre: (f64, f64), query: (f64, f64)) -> (f64, f64) {
+        let shift = |delta: f64, period: Option<f64>| {
+            period
+                .filter(|p| *p > 0.)
+                .map_or(0., |p| (delta / p).round() * p)
+        };
+        (
+            shift(query.0 - centre.0, self.period_u),
+            shift(query.1 - centre.1, self.period_v),
+        )
+    }
+
     /// How far `uv` stands from the trim in the chart's own parameters, which is the clearance an
     /// interior point is chosen by.
     pub(super) fn clearance(&self, uv: (f64, f64)) -> f64 {
@@ -111,11 +125,10 @@ impl Chart {
                 let point = rim.uv[index];
                 let next = rim.uv[(index + 1) % rim.uv.len()];
                 best = best.min(segment_distance(point, next, (0., 0.), uv));
-                if let Some(period) = self.period_u.filter(|p| *p > 0.) {
-                    let shift = ((uv.0 - point.0) / period).round() * period;
-                    if shift != 0. {
-                        best = best.min(segment_distance(point, next, (shift, 0.), uv));
-                    }
+                let middle = (0.5 * (point.0 + next.0), 0.5 * (point.1 + next.1));
+                let shift = self.shift_near(middle, uv);
+                if shift != (0., 0.) {
+                    best = best.min(segment_distance(point, next, shift, uv));
                 }
             }
         }
@@ -299,8 +312,8 @@ pub(super) fn covers_uv(chart: &Chart, uv: (f64, f64)) -> bool {
     }
     if let Some(domain) = chart.domain {
         let (u, v) = (
-            into_range(uv.0, domain.u0, domain.u1, chart.period_u),
-            into_range(uv.1, domain.v0, domain.v1, chart.period_v),
+            wrapped_near(uv.0, domain.u0, domain.u1, chart.period_u),
+            wrapped_near(uv.1, domain.v0, domain.v1, chart.period_v),
         );
         let slack_u = (domain.u1 - domain.u0).abs() * 1e-9;
         let slack_v = (domain.v1 - domain.v0).abs() * 1e-9;
@@ -358,20 +371,15 @@ fn crossing_parity(chart: &Chart, query: (f64, f64)) -> bool {
         if rim_wraps(rim, chart) {
             continue;
         }
-        let shifts: Vec<f64> = match (closed, chart.period_u) {
-            // A rim that wraps the surface is not closed in the chart: its own copies, one period
-            // apart, are what closes it, and the ray meets exactly one of them.
-            (false, Some(period)) if period > 0.0 => {
-                vec![-2.0 * period, -period, 0.0, period, 2.0 * period]
-            }
-            (false, _) => vec![0.0],
-            // A rim closed in the chart is one loop wherever it was drawn: the copy nearest the
-            // query is the one that answers, and the others are the same loop seen elsewhere.
-            (true, Some(period)) if period > 0.0 => {
-                let mean = rim.uv.iter().map(|point| point.0).sum::<f64>() / rim.uv.len() as f64;
-                vec![((query.0 - mean) / period).round() * period]
-            }
-            (true, _) => vec![0.0],
+        let shifts = if closed && (chart.period_u.is_some() || chart.period_v.is_some()) {
+            // One closed loop has just one vote, even in a doubly periodic chart.
+            let (low, high) = rim_bounds(&rim.uv);
+            vec![chart.shift_near((0.5 * (low.0 + high.0), 0.5 * (low.1 + high.1)), query)]
+        } else if !closed && let Some(p) = chart.period_u.filter(|p| *p > 0.) {
+            // A winding boundary continues into the neighbouring copies.
+            vec![(-2. * p, 0.), (-p, 0.), (0., 0.), (p, 0.), (2. * p, 0.)]
+        } else {
+            vec![(0., 0.)]
         };
         let segments = if closed {
             rim.uv.len()
@@ -381,10 +389,10 @@ fn crossing_parity(chart: &Chart, query: (f64, f64)) -> bool {
         let count = rim.uv.len();
         for shift in shifts {
             for index in 0..segments {
-                let from = (rim.uv[index].0 + shift, rim.uv[index].1);
+                let from = (rim.uv[index].0 + shift.0, rim.uv[index].1 + shift.1);
                 let to = (
-                    rim.uv[(index + 1) % count].0 + shift,
-                    rim.uv[(index + 1) % count].1,
+                    rim.uv[(index + 1) % count].0 + shift.0,
+                    rim.uv[(index + 1) % count].1 + shift.1,
                 );
                 if crosses_ray(from, to, query) {
                     odd = !odd;
@@ -410,13 +418,18 @@ pub(super) fn crosses_ray(from: (f64, f64), to: (f64, f64), query: (f64, f64)) -
     along_ray > 0.0
 }
 
-/// Whether a loop's chart reading has no width in one of the chart's own directions.
-fn collapsed(uv: &[(f64, f64)], reference: (f64, f64)) -> bool {
+fn rim_bounds(uv: &[(f64, f64)]) -> ((f64, f64), (f64, f64)) {
     let (mut low, mut high) = (uv[0], uv[0]);
     for point in uv {
         low = (low.0.min(point.0), low.1.min(point.1));
         high = (high.0.max(point.0), high.1.max(point.1));
     }
+    (low, high)
+}
+
+/// Whether a loop's chart reading has no width in one of the chart's own directions.
+fn collapsed(uv: &[(f64, f64)], reference: (f64, f64)) -> bool {
+    let (low, high) = rim_bounds(uv);
     let slack = 1e-6;
     (high.0 - low.0).abs() <= reference.0.abs().max(1.0) * slack
         || (high.1 - low.1).abs() <= reference.1.abs().max(1.0) * slack
@@ -516,31 +529,6 @@ pub(crate) fn unwrap_rim(uv: &mut [(f64, f64)], period_u: Option<f64>, period_v:
     };
     unwrap(uv, period_u, 0);
     unwrap(uv, period_v, 1);
-}
-
-/// `t` moved by whole periods to stand as near `[low, high]` as it can.
-fn into_range(t: f64, low: f64, high: f64, period: Option<f64>) -> f64 {
-    let Some(period) = period.filter(|period| *period > 0.0) else {
-        return t;
-    };
-    if high <= low {
-        return t;
-    }
-    let wrapped = low + (t - low).rem_euclid(period);
-    let outside = |value: f64| {
-        if value < low {
-            low - value
-        } else if value > high {
-            value - high
-        } else {
-            0.0
-        }
-    };
-    if outside(wrapped - period) < outside(wrapped) {
-        wrapped - period
-    } else {
-        wrapped
-    }
 }
 
 /// How many chords a rim's own curve is sampled in.

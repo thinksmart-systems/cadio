@@ -276,6 +276,49 @@ fn a_drafted_cut_keeps_the_side_trims_and_the_seam_in_either_order() {
     }
 }
 
+#[test]
+fn both_periods_preserve_the_same_trimmed_patch_and_its_boundary() {
+    use cadio_kernel::classify::point_in_face_uv;
+    let ring = torus(Point3::default(), 6., 2.);
+    for face in &ring.shells[0].faces {
+        let d = face.domain.unwrap();
+        let u = (d.u0 + d.u1) * 0.5;
+        let v = (d.v0 + d.v1) * 0.5;
+        for (du, dv) in [(0., 0.), (0., -TAU), (TAU, TAU), (-2. * TAU, 3. * TAU)] {
+            let inside = |x, y| point_in_face_uv(&ring, face, (x + du, y + dv), ring.tolerance);
+            assert!(inside(u, v), "interior {d:?} offset {du} {dv}");
+            assert!(inside(u, d.v0), "shared rim {d:?} offset {du} {dv}");
+            assert!(!inside(u, v + PI), "opposite half");
+            assert!(!inside(u + PI, v), "opposite quadrant");
+        }
+    }
+}
+
+#[test]
+fn each_inverted_tube_crown_belongs_to_one_torus_patch() {
+    use cadio_kernel::classify::point_in_face_uv;
+    let centre = Point3::new(14., -23., -5.);
+    let ring = torus(centre, 13.25, 1.125);
+    let surface = &ring.surfaces[0];
+    // These points are halfway between the meridians and the two equators.
+    // The inverse may return a different turn from the one stored on the face.
+    let d = 13.25 / SQRT_2;
+    for x in [-d, d] {
+        for y in [-d, d] {
+            for z in [-1.125, 1.125] {
+                let point = centre + vector(x, y, z);
+                let uv = surface.invert(point, None, 1e-8).expect("on the torus");
+                let matches = ring.shells[0]
+                    .faces
+                    .iter()
+                    .filter(|face| point_in_face_uv(&ring, face, uv, ring.tolerance))
+                    .count();
+                assert_eq!(matches, 1, "{point:?} mapped to {uv:?}");
+            }
+        }
+    }
+}
+
 /// The two rims of the bore each comprise four separately clipped arcs.
 /// Rounding their chord counts can give the rims different lengths.
 #[test]

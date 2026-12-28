@@ -1147,7 +1147,7 @@ fn into_range(t: f64, low: f64, high: f64, period: Option<f64>) -> f64 {
 /// A caller that has to know whether clamping happened — the torus, whose bounded piece puts the
 /// closest point on a boundary meridian rather than at a clamped angle — asks this, and a caller
 /// that just wants a parameter inside the box asks [`into_range`].
-fn wrapped_near(t: f64, low: f64, high: f64, period: Option<f64>) -> f64 {
+pub(crate) fn wrapped_near(t: f64, low: f64, high: f64, period: Option<f64>) -> f64 {
     let mut t = t;
     if let Some(period) = period
         && period > 0.0
