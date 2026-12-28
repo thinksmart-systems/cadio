@@ -9,6 +9,8 @@ mod dxf_helpers;
 pub mod dxf_sheet;
 pub mod svg_sheet;
 mod svg_style;
+#[cfg(test)]
+mod svg_tests;
 mod svg_transform;
 
 use std::path::Path;

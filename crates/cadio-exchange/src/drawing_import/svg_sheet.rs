@@ -98,6 +98,8 @@ struct SvgTextRun {
     has_non_ws_text: bool,
     after_positioned_tspan: bool,
     reported_trailing_after_tspan: bool,
+    has_significant_preserved_ws: bool,
+    ends_with_preserved_ws: bool,
     buf: String,
 }
 
@@ -121,6 +123,17 @@ fn emit_svg_text_run(
 ) {
     let trimmed = run.buf.trim().to_owned();
     if trimmed.is_empty() {
+        return;
+    }
+    if run.has_significant_preserved_ws || run.ends_with_preserved_ws {
+        if run.visible {
+            report.record_unmapped(
+                "<text>",
+                run.layer,
+                format!("line:{}", run.line),
+                "SVG text with `xml:space=\"preserve\"` / `white-space: pre*` contains significant leading, trailing, repeated, or control whitespace that shifts glyph placement; skipped without trimming",
+            );
+        }
         return;
     }
     ensure_svg_layer(
@@ -869,6 +882,8 @@ pub fn import_svg_drawing_str(
                                     has_non_ws_text: false,
                                     after_positioned_tspan: false,
                                     reported_trailing_after_tspan: false,
+                                    has_significant_preserved_ws: false,
+                                    ends_with_preserved_ws: false,
                                     buf: String::new(),
                                 }],
                                 tspan_is_positioned: Vec::new(),
@@ -1015,6 +1030,8 @@ pub fn import_svg_drawing_str(
                                         has_non_ws_text: false,
                                         after_positioned_tspan: false,
                                         reported_trailing_after_tspan: false,
+                                        has_significant_preserved_ws: false,
+                                        ends_with_preserved_ws: false,
                                         buf: String::new(),
                                     });
                                     state.tspan_is_positioned.push(true);
@@ -1090,6 +1107,8 @@ pub fn import_svg_drawing_str(
                                     let mut flushed = cur.clone();
                                     flushed.buf = std::mem::take(&mut cur.buf);
                                     cur.has_non_ws_text = false;
+                                    cur.has_significant_preserved_ws = false;
+                                    cur.ends_with_preserved_ws = false;
                                     emit_svg_text_run(flushed, &mut content, &mut report);
                                 }
                             }
@@ -1121,6 +1140,8 @@ pub fn import_svg_drawing_str(
                                     has_non_ws_text: false,
                                     after_positioned_tspan: false,
                                     reported_trailing_after_tspan: false,
+                                    has_significant_preserved_ws: false,
+                                    ends_with_preserved_ws: false,
                                     buf: String::new(),
                                 });
                                 state.tspan_is_positioned.push(true);
@@ -1244,6 +1265,26 @@ pub fn import_svg_drawing_str(
                                 );
                             }
                         } else {
+                            let cur_preserve = state
+                                .text_layout_stack
+                                .last()
+                                .is_some_and(|l| l.preserve_space);
+                            if cur_preserve && !decoded.is_empty() {
+                                let starts_ws = decoded.starts_with(char::is_whitespace);
+                                let ends_ws = decoded.ends_with(char::is_whitespace);
+                                if (!cur_run.has_non_ws_text && starts_ws)
+                                    || (cur_run.ends_with_preserved_ws && starts_ws)
+                                    || decoded.contains("  ")
+                                    || decoded.contains('\t')
+                                    || decoded.contains('\n')
+                                    || decoded.contains('\r')
+                                {
+                                    cur_run.has_significant_preserved_ws = true;
+                                }
+                                cur_run.ends_with_preserved_ws = ends_ws;
+                            } else if !decoded.trim().is_empty() {
+                                cur_run.ends_with_preserved_ws = false;
+                            }
                             cur_run.buf.push_str(&decoded);
                             if !decoded.trim().is_empty() {
                                 cur_run.has_non_ws_text = true;
