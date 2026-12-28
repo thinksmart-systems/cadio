@@ -672,8 +672,10 @@ pub fn check_protected_interfaces(
             continue;
         };
         if nu.z < -0.999 {
-            // Check vertex deviations from expected mounting_z.
-            let mut face_max_dev = (origin.z - spec.mounting_z).abs();
+            // Check plane origin, vertex heights, and plane-normal tilt across the mounting face.
+            let mut face_max_dev = (origin.z - spec.mounting_z)
+                .abs()
+                .max(nu.x.hypot(nu.y) * spec.mounting_area_mm2.sqrt());
             for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
                 if let Some(edge) = body.edge(coedge.edge) {
                     for vid in edge.vertices {
@@ -702,6 +704,7 @@ pub fn check_protected_interfaces(
         let mut z_lo = f64::INFINITY;
         let mut z_hi = f64::NEG_INFINITY;
         let mut found = false;
+        let z_mid = 0.5 * (bore.z_min + bore.z_max);
         for face in body.shells.iter().flat_map(|s| &s.faces) {
             let Some(SurfaceDef::Cylinder {
                 origin,
@@ -718,14 +721,22 @@ pub fn check_protected_interfaces(
             let Some(au) = axis.normalized() else {
                 continue;
             };
-            if au.z.abs() < 0.999 {
+            if au.z.abs() < 0.99 {
                 continue;
             }
-            let axis_off = ((origin.x - bore.centre_x).hypot(origin.y - bore.centre_y))
-                .max((*radius - bore.radius).abs());
-            if axis_off <= 0.5 {
+            // Evaluate the cylinder centerline across the full protected Z interval [z_min, z_max]
+            // so even a slight bore-axis tilt (e.g., 0.01 rad over 20 mm) is captured accurately.
+            let centerline_off_at = |z: f64| {
+                let s = (z - origin.z) / au.z;
+                let cx = origin.x + au.x * s;
+                let cy = origin.y + au.y * s;
+                (cx - bore.centre_x).hypot(cy - bore.centre_y)
+            };
+            let mid_off = centerline_off_at(z_mid).max((*radius - bore.radius).abs());
+            if mid_off <= 0.5 {
+                let end_off = centerline_off_at(bore.z_min).max(centerline_off_at(bore.z_max));
+                let mut face_dev = end_off + (*radius - bore.radius).abs();
                 found = true;
-                max_dev = Some(max_dev.map_or(axis_off, |m| m.max(axis_off)));
                 for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
                     if let Some(edge) = body.edge(coedge.edge)
                         && let Some(curve) = body.curve(edge.curve)
@@ -734,9 +745,14 @@ pub fn check_protected_interfaces(
                             let pt = curve.point_at(t);
                             z_lo = z_lo.min(pt.z);
                             z_hi = z_hi.max(pt.z);
+                            let radial_err = ((pt.x - bore.centre_x).hypot(pt.y - bore.centre_y)
+                                - bore.radius)
+                                .abs();
+                            face_dev = face_dev.max(radial_err);
                         }
                     }
                 }
+                max_dev = Some(max_dev.map_or(face_dev, |m| m.max(face_dev)));
             }
         }
         if found {

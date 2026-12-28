@@ -786,3 +786,77 @@ fn nurbs_continuity_measures_defective_contact_rail_with_large_g1_kink() {
         "failed contact-seam measurement must return incomplete continuity evidence (`None`)"
     );
 }
+
+#[test]
+fn protected_interface_check_detects_bore_axis_and_mounting_plane_tilt() {
+    // Regression test: tilting the protected bore axis by 0.01 rad (while keeping origin,
+    // radius, and boundary Z-span unchanged) or tilting the mounting plane normal MUST report
+    // the full geometric displacement across the protected extent rather than 0.0 mm.
+    let tol = Tolerance::default();
+    let spec = GearboxHousingSpec::default();
+    let base = spec.build(tol).expect("build default housing");
+    let prot_spec = spec.protected_interfaces();
+
+    let clean = check_protected_interfaces(&base, &prot_spec, tol);
+    assert!(clean.bore_dev_mm.is_some_and(|d| d <= 1e-6));
+    assert!(clean.mounting_dev_mm.is_some_and(|d| d <= 1e-6));
+
+    // 1. Tilt the inward bore cylinder axis by 0.01 rad around Y (keeps origin & radius exact!).
+    let mut tilted_bore = base.clone();
+    let bore_spec = prot_spec.bore.expect("default housing has bore");
+    let mut bore_surface_mutated = false;
+    for face in tilted_bore.shells.iter().flat_map(|s| &s.faces) {
+        if face.sense != Sense::Reversed {
+            continue;
+        }
+        if let Some(SurfaceDef::Cylinder {
+            origin,
+            axis,
+            radius,
+        }) = tilted_bore.surfaces.get_mut(face.surface.0)
+            && (*radius - bore_spec.radius).abs() < 1e-3
+            && (origin.x - bore_spec.centre_x).hypot(origin.y - bore_spec.centre_y) < 1e-3
+        {
+            let tilt = 0.01_f64;
+            *axis = Vector3::new(tilt.sin(), 0.0, tilt.cos());
+            bore_surface_mutated = true;
+        }
+    }
+    assert!(bore_surface_mutated, "must find bore cylinder surface");
+
+    let tilted_bore_res = check_protected_interfaces(&tilted_bore, &prot_spec, tol);
+    let bore_dev = tilted_bore_res
+        .bore_dev_mm
+        .expect("tilted bore must still be detected and scored");
+    assert!(
+        bore_dev >= 0.09,
+        "0.01 rad bore tilt over 20 mm height must report >= 0.09 mm displacement, got {bore_dev}"
+    );
+
+    // 2. Tilt the protected mounting plane normal by 0.01 rad while keeping origin.z == 0.0.
+    let mut tilted_mount = base;
+    let mut mount_mutated = false;
+    for face in tilted_mount.shells.iter().flat_map(|s| &s.faces) {
+        if let Some(SurfaceDef::Plane { origin, normal }) =
+            tilted_mount.surfaces.get_mut(face.surface.0)
+        {
+            let sign = if face.sense == Sense::Forward {
+                1.0
+            } else {
+                -1.0
+            };
+            if origin.z.abs() < 1e-3 && normal.z * sign < -0.999 {
+                let tilt = 0.01_f64;
+                *normal = Vector3::new(tilt.sin() * sign, 0.0, -tilt.cos() * sign);
+                mount_mutated = true;
+            }
+        }
+    }
+    assert!(mount_mutated, "must find mounting plane surface");
+
+    let tilted_mount_res = check_protected_interfaces(&tilted_mount, &prot_spec, tol);
+    assert!(
+        tilted_mount_res.mounting_dev_mm.is_none_or(|d| d > 0.1),
+        "0.01 rad mounting plane tilt must fail 1e-6 mm tolerance: {tilted_mount_res:?}"
+    );
+}
