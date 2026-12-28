@@ -226,20 +226,24 @@ impl Session {
         &self,
         mut imported: cadio_exchange::ImportedStepPmi,
     ) -> Result<cadio_exchange::ImportedStepPmi, String> {
-        let mut used_datum_ids: BTreeSet<String> = self
+        let existing_datum_ids: BTreeSet<String> = self
             .document
             .pmi
             .datums
             .iter()
             .map(|d| d.id.clone())
             .collect();
-        let mut used_frame_ids: BTreeSet<String> = self
+        let existing_frame_ids: BTreeSet<String> = self
             .document
             .pmi
             .frames
             .iter()
             .map(|f| f.id.clone())
             .collect();
+        let mut reserved_datum_ids = existing_datum_ids.clone();
+        reserved_datum_ids.extend(imported.pmi.datums.iter().map(|d| d.id.clone()));
+        let mut reserved_frame_ids = existing_frame_ids.clone();
+        reserved_frame_ids.extend(imported.pmi.frames.iter().map(|f| f.id.clone()));
         let existing_labels: BTreeSet<char> =
             self.document.pmi.datums.iter().map(|d| d.label).collect();
 
@@ -265,6 +269,8 @@ impl Session {
             .chain(['I', 'O', 'Q']);
 
         let mut label_remap: BTreeMap<char, char> = BTreeMap::new();
+        let mut seen_datum_ids = existing_datum_ids;
+        let mut new_external_datum_ids = BTreeSet::new();
         for datum in &mut imported.pmi.datums {
             if existing_labels.contains(&datum.label) {
                 let Some(next_label) = candidate_letters
@@ -281,45 +287,53 @@ impl Session {
                 label_remap.insert(datum.label, next_label);
                 datum.label = next_label;
             }
-            if !used_datum_ids.insert(datum.id.clone()) {
-                let old_id = datum.id.clone();
+            let old_id = datum.id.clone();
+            let was_external = imported.external_datum_ids.contains(&old_id);
+            if !seen_datum_ids.insert(old_id.clone()) {
                 let mut n = 2usize;
                 loop {
                     let candidate = format!("{old_id}_{n}");
-                    if used_datum_ids.insert(candidate.clone()) {
-                        if imported.external_datum_ids.remove(&old_id) {
-                            imported.external_datum_ids.insert(candidate.clone());
-                        }
+                    if reserved_datum_ids.insert(candidate.clone()) {
+                        seen_datum_ids.insert(candidate.clone());
                         datum.id = candidate;
                         break;
                     }
                     n += 1;
                 }
             }
+            if was_external {
+                new_external_datum_ids.insert(datum.id.clone());
+            }
         }
+        imported.external_datum_ids = new_external_datum_ids;
 
+        let mut seen_frame_ids = existing_frame_ids;
+        let mut new_external_frame_ids = BTreeSet::new();
         for frame in &mut imported.pmi.frames {
             for entry in &mut frame.datum_frame {
                 if let Some(&mapped) = label_remap.get(&entry.label) {
                     entry.label = mapped;
                 }
             }
-            if !used_frame_ids.insert(frame.id.clone()) {
-                let old_id = frame.id.clone();
+            let old_id = frame.id.clone();
+            let was_external = imported.external_frame_ids.contains(&old_id);
+            if !seen_frame_ids.insert(old_id.clone()) {
                 let mut n = 2usize;
                 loop {
                     let candidate = format!("{old_id}_{n}");
-                    if used_frame_ids.insert(candidate.clone()) {
-                        if imported.external_frame_ids.remove(&old_id) {
-                            imported.external_frame_ids.insert(candidate.clone());
-                        }
+                    if reserved_frame_ids.insert(candidate.clone()) {
+                        seen_frame_ids.insert(candidate.clone());
                         frame.id = candidate;
                         break;
                     }
                     n += 1;
                 }
             }
+            if was_external {
+                new_external_frame_ids.insert(frame.id.clone());
+            }
         }
+        imported.external_frame_ids = new_external_frame_ids;
 
         Ok(imported)
     }
@@ -1380,5 +1394,71 @@ mod tests {
         assert_eq!(a_notes[0].text_rotation_deg, None);
         assert_eq!(a_notes[1].text_rotation_deg, Some(90.0));
         assert_eq!(a_notes[1].text_anchor.as_deref(), Some("middle"));
+    }
+
+    #[test]
+    fn prepare_imported_step_pmi_reserves_incoming_ids_and_preserves_external_provenance() {
+        use std::collections::BTreeSet;
+
+        use cadio_model::{
+            DatumFeature, DatumGeometryKind, MaterialCondition, PmiAnchor, PmiModel, PmiStandard,
+            SemanticFeatureControlFrame, SemanticGdtKind,
+        };
+
+        let mk_datum = |id: &str, label: char, body_id: &str| DatumFeature {
+            id: id.to_owned(),
+            label,
+            anchor: PmiAnchor::face(body_id, 1),
+            datum_kind: DatumGeometryKind::Plane,
+        };
+        let mk_frame = |id: &str, body_id: &str| SemanticFeatureControlFrame {
+            id: id.to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Flatness,
+            tolerance_mm: 0.05,
+            diameter_zone: false,
+            material_condition: MaterialCondition::Rfs,
+            target: PmiAnchor::face(body_id, 1),
+            datum_frame: Vec::new(),
+        };
+
+        let mut session = super::Session::new();
+        session.document.pmi.datums.push(mk_datum("d", 'A', "base"));
+        session.document.pmi.frames.push(mk_frame("f", "base"));
+
+        let imported = cadio_exchange::ImportedStepPmi {
+            pmi: PmiModel {
+                datums: vec![
+                    mk_datum("d", 'A', "ext_body"),
+                    mk_datum("d_2", 'B', "src_local"),
+                ],
+                frames: vec![mk_frame("f", "ext_body"), mk_frame("f_2", "src_local")],
+            },
+            external_datum_ids: BTreeSet::from(["d".to_owned()]),
+            external_frame_ids: BTreeSet::from(["f".to_owned()]),
+        };
+
+        let mut prepared = session
+            .prepare_imported_step_pmi(imported)
+            .expect("prepare imported step pmi");
+        prepared.rebind_local_body("new_local");
+
+        assert_eq!(prepared.pmi.datums[0].id, "d_3");
+        assert_eq!(prepared.pmi.datums[0].anchor.body_id, "ext_body");
+        assert_eq!(prepared.pmi.datums[1].id, "d_2");
+        assert_eq!(prepared.pmi.datums[1].anchor.body_id, "new_local");
+        assert_eq!(
+            prepared.external_datum_ids,
+            BTreeSet::from(["d_3".to_owned()])
+        );
+
+        assert_eq!(prepared.pmi.frames[0].id, "f_3");
+        assert_eq!(prepared.pmi.frames[0].target.body_id, "ext_body");
+        assert_eq!(prepared.pmi.frames[1].id, "f_2");
+        assert_eq!(prepared.pmi.frames[1].target.body_id, "new_local");
+        assert_eq!(
+            prepared.external_frame_ids,
+            BTreeSet::from(["f_3".to_owned()])
+        );
     }
 }
