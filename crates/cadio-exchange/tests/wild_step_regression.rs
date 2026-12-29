@@ -9,7 +9,8 @@
 //! 4. Root Cause #2b (`W30` hollow extruded elliptical duct with NURBS inner rims): conforming
 //!    `edge_cache` tessellation (`is_closed == true`), volume parity, HLR, and STEP re-export.
 //! 5. Documented refusal preservation (`W05` hex flange nut): `StepError::Unknown("HYPERBOLA")`.
-//! 6. When `CADIO_STEP_READER` is set, independent Open CASCADE 7.9 readback certifies re-exports.
+//! 6. W20 swept spline handle retains its volume, area and watertight mesh on reimport.
+//! 7. When `CADIO_STEP_READER` is set, independent Open CASCADE 7.9 readback certifies re-exports.
 
 #![allow(clippy::expect_used, reason = "integration test assertions")]
 
@@ -184,6 +185,32 @@ fn wild_step_50_manifest_sha256_digests_match() {
         let actual = sha256_hex(&dir.join(file));
         assert_eq!(actual, expected, "SHA-256 mismatch for {file}");
     }
+}
+
+#[test]
+fn wild_step_w20_spline_handle_preserves_mass_and_closed_mesh_on_roundtrip() {
+    // Independent integration over the rational control net and planar caps.
+    // OCCT and SolidCraft agree. The closed triangle mesh undercounts by 1.94 mm³.
+    const VOLUME: f64 = 1_863.046_376_45;
+    const AREA: f64 = 1_228.743_903_66;
+    let read_handle = |path: &Path| {
+        let (body, report) = read_step_with_report_as(path, Unit::Millimetre).expect("import W20");
+        assert_eq!(body.kind, BodyKind::Solid);
+        assert!(report.diagnostic.closed);
+        validate(&body).expect("W20 validates");
+        let mesh = tessellate(&body, body.tolerance).expect("tessellate W20");
+        assert!(is_closed(&mesh), "W20 mesh must be watertight");
+        let volume = mass::try_volume(&body).expect("W20 volume");
+        let area = mass::try_area(&body).expect("W20 area");
+        assert!((volume - VOLUME).abs() < 1e-6, "W20 volume {volume}");
+        assert!((area - AREA).abs() < 1e-6, "W20 area {area}");
+        body
+    };
+    let body = read_handle(&wild_step_dir().join("20_spline_swept_handle.step"));
+    let out = TempStep::new("w20");
+    write_step(&out.0, &body, Unit::Millimetre).expect("re-export W20");
+    read_handle(&out.0);
+    verify_occt_if_available(&out.0, VOLUME);
 }
 
 #[test]
