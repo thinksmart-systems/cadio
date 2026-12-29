@@ -284,11 +284,31 @@ fn products_sharing_one_representation_keep_distinct_siblings() {
 #407=SHAPE_REPRESENTATION_RELATIONSHIP('','',#406,#3001);",
         )
         .replace("'2','',#334,#347", "'2','',#334,#406");
-    for source in [shared_root, shared_detail] {
+    // The plate carries its private block itself. The other product binds
+    // the shared plate detail directly, so it must not inherit that block.
+    let bound_detail = text
+        .replace("#404,#347", "#404,#3001")
+        .replace("'2','',#334,#347", "'2','',#334,#3001")
+        .replace("(#153),#349", "(#153,#312),#349")
+        .replace("(#312),#349", "(#312,#3000),#349");
+    // With two directly bound B-Reps the association alone makes neither
+    // product the other's detail.
+    let peers = bound_detail.replace("#347=SHAPE_", "#347=ADVANCED_BREP_SHAPE_");
+    for (source, plate_volume) in [
+        (shared_root, 2006.),
+        (shared_detail, 2006.),
+        (bound_detail.replace("#347,#3001", "#3001,#347"), 2006.),
+        (bound_detail, 2006.),
+        (peers, 6.),
+    ] {
         let assembly = cadio_exchange::step::parse_assembly(&source).expect("two products");
         assert_eq!(assembly.instances.len(), 2);
         for part in assembly.instances {
-            let expected = if part.name == "other" { 2000. } else { 2006. };
+            let expected = if part.name == "other" {
+                2000.
+            } else {
+                plate_volume
+            };
             assert!(
                 (mass::volume(&part.body) - expected).abs() < 1e-8,
                 "{}",

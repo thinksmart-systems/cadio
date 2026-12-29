@@ -35,25 +35,34 @@ impl Part21 {
                 _ => {}
             }
         }
-        // A relationship associates a detail with the bound representation.
-        // It does not transfer the siblings of another product sharing that detail.
-        let mut owners = RepresentationOwners::new();
+        // Resolve direct bindings before expanding any links. When both ends
+        // are bound, a shape can use a more specific detail, but the detail
+        // does not acquire its user's geometry. Peer bindings stay separate.
+        let is_generic = |id: u64| {
+            self.records
+                .get(&id)
+                .is_some_and(|(kind, _)| kind == "SHAPE_REPRESENTATION")
+        };
+        let bound: BTreeSet<_> = bindings.iter().map(|&(id, _)| id).collect();
+        let mut pending = Vec::new();
         for (rep, pd) in bindings {
-            owners.entry(rep).or_default().insert(pd);
+            pending.push((rep, pd));
             for &detail in neighbors.get(&rep).into_iter().flatten() {
-                owners.entry(detail).or_default().insert(pd);
+                if !bound.contains(&detail) || (is_generic(rep) && !is_generic(detail)) {
+                    pending.push((detail, pd));
+                }
             }
         }
 
-        // A longer chain may lead to a solid with no declared owner. Refuse
-        // that ambiguous transfer to avoid losing a solid or inventing a use.
-        let mut pending: Vec<_> = owners.keys().copied().collect();
-        while let Some(id) = pending.pop() {
-            let Some(links) = neighbors.remove(&id) else {
+        // Walk longer sheet and wire paths without crossing another product's
+        // binding or taking a sibling solid through a shared representation.
+        let anchored: BTreeSet<_> = pending.iter().map(|&(id, _)| id).collect();
+        let mut owners = RepresentationOwners::new();
+        while let Some((id, pd)) = pending.pop() {
+            if !owners.entry(id).or_default().insert(pd) {
                 continue;
-            };
-            pending.extend(links);
-            if !owners.contains_key(&id)
+            }
+            if !anchored.contains(&id)
                 && let Some((kind, items)) = self.shape_items(id)?
                 && items
                     .iter()
@@ -62,6 +71,11 @@ impl Part21 {
                 return Err(StepError::Unsupported(format!(
                     "linked {kind} #{id} has solids without a product definition"
                 )));
+            }
+            for &next in neighbors.get(&id).into_iter().flatten() {
+                if !anchored.contains(&next) {
+                    pending.push((next, pd));
+                }
             }
         }
         Ok(owners)
