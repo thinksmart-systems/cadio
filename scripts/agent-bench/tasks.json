@@ -731,19 +731,20 @@
           41.0
         ],
         "expected_bores": [
-          {
-            "diameter": 3.2,
-            "center": [
-              40.0,
-              22.5,
-              -9.5
-            ],
-            "axis": [
-              0.0,
-              0.0,
-              1.0
-            ]
-          }
+          {"role": "post_ne", "center": [40, 22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "board", "center": [40, 22.5, -5.7], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_nw", "center": [-40, 22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "board", "center": [-40, 22.5, -5.7], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_sw", "center": [-40, -22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "board", "center": [-40, -22.5, -5.7], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_se", "center": [40, -22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "board", "center": [40, -22.5, -5.7], "diameter": 3.2, "axis": [0, 0, 1]}
+        ],
+        "expected_walls": [
+          {"role": "shell", "centroid": [0, -31.25, -5.4], "normal": [0, 0, 1], "area": 32.5},
+          {"role": "shell", "centroid": [0, -31.25, 0.6], "normal": [0, 0, -1], "area": 32.5},
+          {"role": "shell", "centroid": [-6.5, -31.25, -2.4], "normal": [1, 0, 0], "area": 15},
+          {"role": "shell", "centroid": [6.5, -31.25, -2.4], "normal": [-1, 0, 0], "area": 15}
         ]
       }
     },
@@ -803,19 +804,10 @@
           33.0
         ],
         "expected_bores": [
-          {
-            "diameter": 3.2,
-            "center": [
-              40.0,
-              22.5,
-              -8.5
-            ],
-            "axis": [
-              0.0,
-              0.0,
-              1.0
-            ]
-          }
+          {"role": "post_ne", "center": [40, 22.5, -8.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_nw", "center": [-40, 22.5, -8.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_sw", "center": [-40, -22.5, -8.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_se", "center": [40, -22.5, -8.5], "diameter": 3.2, "axis": [0, 0, 1]}
         ]
       }
     },
@@ -995,6 +987,7 @@
         ],
         "expected_bores": [
           {
+            "role": "collar",
             "diameter": 20.0,
             "center": [
               0.0,
@@ -1063,6 +1056,7 @@
         ],
         "expected_bores": [
           {
+            "role": "ring",
             "diameter": 36.0,
             "center": [
               0.0,
@@ -1076,6 +1070,7 @@
             ]
           },
           {
+            "role": "neck",
             "diameter": 36.0,
             "center": [
               0,
@@ -1169,7 +1164,23 @@
         "expected_bodies": 12,
         "require_lint_clean": true,
         "require_reopen_survival": false,
-        "require_step_readback": false
+        "require_step_readback": false,
+        "expected_bores": [
+          {"role": "post_ne", "center": [40, 22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "board", "center": [40, 22.5, -5.7], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_nw", "center": [-40, 22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "board", "center": [-40, 22.5, -5.7], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_sw", "center": [-40, -22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "board", "center": [-40, -22.5, -5.7], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_se", "center": [40, -22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "board", "center": [40, -22.5, -5.7], "diameter": 3.2, "axis": [0, 0, 1]}
+        ],
+        "expected_walls": [
+          {"role": "shell", "centroid": [0, -31.25, -5.4], "normal": [0, 0, 1], "area": 32.5},
+          {"role": "shell", "centroid": [0, -31.25, 0.6], "normal": [0, 0, -1], "area": 32.5},
+          {"role": "shell", "centroid": [-6.5, -31.25, -2.4], "normal": [1, 0, 0], "area": 15},
+          {"role": "shell", "centroid": [6.5, -31.25, -2.4], "normal": [-1, 0, 0], "area": 15}
+        ]
       }
     },
     {
@@ -1274,11 +1285,11 @@
         "require_reopen_survival": true,
         "require_step_readback": true,
         "expected_bosses": [
-          {"diameter": 4, "center": [2, 48, 0], "axis": [0, 0, 1]},
-          {"diameter": 4, "center": [4, 48, 0], "axis": [0, 0, 1]},
-          {"diameter": 4, "center": [48, 2, 0], "axis": [0, 0, 1]},
-          {"diameter": 4, "center": [48, 4, 0], "axis": [0, 0, 1]},
-          {"diameter": 4, "center": [2, 2, 0], "axis": [0, 0, 1]}
+          {"role": "frame", "diameter": 4, "center": [2, 48, 0], "axis": [0, 0, 1]},
+          {"role": "frame", "diameter": 4, "center": [4, 48, 0], "axis": [0, 0, 1]},
+          {"role": "frame", "diameter": 4, "center": [48, 2, 0], "axis": [0, 0, 1]},
+          {"role": "frame", "diameter": 4, "center": [48, 4, 0], "axis": [0, 0, 1]},
+          {"role": "frame", "diameter": 4, "center": [2, 2, 0], "axis": [0, 0, 1]}
         ],
         "expected_extents": [
           50.0,
@@ -1287,6 +1298,7 @@
         ],
         "expected_bores": [
           {
+            "role": "pad",
             "diameter": 9.0,
             "center": [
               30.0,
@@ -1360,7 +1372,13 @@
         "expected_bodies": 6,
         "require_lint_clean": true,
         "require_reopen_survival": false,
-        "require_step_readback": false
+        "require_step_readback": false,
+        "expected_bores": [
+          {"role": "post_ne", "center": [40, 22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_nw", "center": [-40, 22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_sw", "center": [-40, -22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
+          {"role": "post_se", "center": [40, -22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]}
+        ]
       }
     },
     {
