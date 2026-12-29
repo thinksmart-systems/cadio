@@ -406,23 +406,268 @@ fn serialize_lossless_rust_source(
     }
 }
 
-/// Serialize the active session in memory into a browser [`DownloadPayload`].
-pub fn export_session_download(
-    session: &Session,
-    format: WebExportFormat,
-) -> Result<DownloadPayload, String> {
-    let stem = sanitize_filename_stem(session.name());
-    let unit = session.unit();
-    let tol = cadio_model::Tolerance::default();
+/// Optional command parameters honored by in-memory browser exports (`doc.export_*` and
+/// `cadio.export` host events).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebExportOptions {
+    /// Target body or occurrence ID; absent exports all visible built bodies and occurrences.
+    pub id: Option<String>,
+    /// Binary vs text toggle (`doc.export_stl`: `binary: true` emits binary STL; `doc.export_gltf`:
+    /// `binary: Some(false)` emits JSON `.gltf`).
+    pub binary: Option<bool>,
+    /// Emit a 4-view orthographic sheet for `doc.export_dxf` / `doc.export_svg`.
+    pub sheet: Option<bool>,
+    /// Named projection view (`front`, `top`, `right`, `back`, `bottom`, `left`, `iso`) for
+    /// `doc.export_dxf` / `doc.export_svg`.
+    pub view: Option<String>,
+    /// Include an XZ section view in engineering drawings (`doc.export_pdf` / full drawing).
+    pub include_section: bool,
+    /// Optional title block overrides for engineering drawing / PDF exports.
+    pub title: Option<String>,
+    pub part_number: Option<String>,
+    pub author: Option<String>,
+    pub revision: Option<String>,
+}
 
-    // Resolve leaf bodies and composed world placements across arbitrary nested occurrence chains
-    // (matching `Session::drawing_scene` / `Session::viewport_bodies`).
-    let visible_bodies: Vec<crate::session::links::PlacedBody<'_>> = session
+impl WebExportOptions {
+    /// Parse and validate export parameters from a UI command or host event JSON object.
+    pub fn from_params(params: &Value) -> Result<Self, String> {
+        let parse_non_empty = |key: &str| -> Result<Option<String>, String> {
+            let Some(raw) = params.get(key) else {
+                return Ok(None);
+            };
+            if raw.is_null() {
+                return Ok(None);
+            }
+            let text = raw
+                .as_str()
+                .ok_or_else(|| format!("export parameter `{key}` must be a string"))?;
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Err(format!("title block `{key}` cannot be empty"));
+            }
+            Ok(Some(trimmed.to_owned()))
+        };
+        let id = match params.get("id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            Some(_) => return Err("export parameter `id` must be a non-empty string".to_owned()),
+        };
+        let binary = match params.get("binary") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => return Err("export parameter `binary` must be a boolean".to_owned()),
+        };
+        let sheet = match params.get("sheet") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => return Err("export parameter `sheet` must be a boolean".to_owned()),
+        };
+        let view = match params.get("view") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let normalized = s.trim().to_ascii_lowercase();
+                parse_projection_view(&normalized)?;
+                Some(normalized)
+            }
+            Some(_) => return Err("export parameter `view` must be a string".to_owned()),
+        };
+        let include_section = match params.get("include_section") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                return Err("export parameter `include_section` must be a boolean".to_owned());
+            }
+        };
+        Ok(Self {
+            id,
+            binary,
+            sheet,
+            view,
+            include_section,
+            title: parse_non_empty("title")?,
+            part_number: parse_non_empty("part_number")?,
+            author: parse_non_empty("author")?,
+            revision: parse_non_empty("revision")?,
+        })
+    }
+}
+
+fn parse_projection_view(raw: &str) -> Result<cadio_kernel::hlr::ProjectionView, String> {
+    match raw {
+        "front" => Ok(cadio_kernel::hlr::ProjectionView::Front),
+        "top" => Ok(cadio_kernel::hlr::ProjectionView::Top),
+        "right" => Ok(cadio_kernel::hlr::ProjectionView::Right),
+        "back" => Ok(cadio_kernel::hlr::ProjectionView::Back),
+        "bottom" => Ok(cadio_kernel::hlr::ProjectionView::Bottom),
+        "left" => Ok(cadio_kernel::hlr::ProjectionView::Left),
+        "iso" => Ok(cadio_kernel::hlr::ProjectionView::Iso),
+        other => Err(format!(
+            "unknown projection view `{other}` (expected front, top, right, back, bottom, left, or iso)"
+        )),
+    }
+}
+
+fn resolve_web_export_bodies<'a>(
+    session: &'a Session,
+    named: Option<&str>,
+    format_label: &str,
+) -> Result<Vec<crate::session::links::PlacedBody<'a>>, String> {
+    if let Some(id) = named {
+        let feature = session
+            .features()
+            .iter()
+            .find(|feature| feature.id == id)
+            .ok_or_else(|| format!("no body `{id}`"))?;
+        if !session.computed_features().iter().any(|f| f.id == id) {
+            return Err(format!("`{id}` is rolled back"));
+        }
+        if feature.suppressed {
+            return Err(format!("`{id}` is suppressed"));
+        }
+        let placed = crate::session::links::placed_body(session, feature, |f| f.placement)
+            .ok_or_else(|| format!("`{id}` has no body"))?;
+        return Ok(vec![placed]);
+    }
+    let targets: Vec<crate::session::links::PlacedBody<'a>> = session
         .computed_features()
         .iter()
         .filter(|feature| !feature.suppressed && !feature.hidden)
         .filter_map(|feature| crate::session::links::placed_body(session, feature, |f| f.placement))
         .collect();
+    if targets.is_empty() {
+        return Err(format!(
+            "there is no visible body to export as {format_label}"
+        ));
+    }
+    Ok(targets)
+}
+
+fn encode_binary_stl(triangles: &[cadio_kernel::Triangle], unit: &str) -> Result<Vec<u8>, String> {
+    const BINARY_UNIT: &str = "Cadio binary STL unit: ";
+    let mut header = [b' '; 80];
+    let label = format!("{BINARY_UNIT}{unit}");
+    if label.len() > header.len() {
+        return Err(format!(
+            "the unit name `{unit}` does not fit the 80-byte header"
+        ));
+    }
+    header[..label.len()].copy_from_slice(label.as_bytes());
+    let count = u32::try_from(triangles.len())
+        .map_err(|_| "a binary STL holds at most 4294967295 triangles".to_owned())?;
+    let mut bytes = Vec::with_capacity(84 + 50 * triangles.len());
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(&count.to_le_bytes());
+    for tri in triangles {
+        let ab = (tri.b.x - tri.a.x, tri.b.y - tri.a.y, tri.b.z - tri.a.z);
+        let ac = (tri.c.x - tri.a.x, tri.c.y - tri.a.y, tri.c.z - tri.a.z);
+        let cx = ab.1 * ac.2 - ab.2 * ac.1;
+        let cy = ab.2 * ac.0 - ab.0 * ac.2;
+        let cz = ab.0 * ac.1 - ab.1 * ac.0;
+        let len = (cx * cx + cy * cy + cz * cz).sqrt();
+        let (nx, ny, nz) = if len > 1e-12 {
+            (cx / len, cy / len, cz / len)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        for value in [nx, ny, nz] {
+            bytes.extend_from_slice(&(value as f32).to_le_bytes());
+        }
+        for point in [tri.a, tri.b, tri.c] {
+            for value in [point.x, point.y, point.z] {
+                bytes.extend_from_slice(&(value as f32).to_le_bytes());
+            }
+        }
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+    }
+    Ok(bytes)
+}
+
+fn build_web_engineering_drawing(
+    session: &Session,
+    targets: &[crate::session::links::PlacedBody<'_>],
+    options: &WebExportOptions,
+) -> (
+    cadio_kernel::hlr::EngineeringDrawing,
+    cadio_exchange::pdf::DrawingGdtOverlay,
+) {
+    let placed: Vec<(String, std::borrow::Cow<'_, cadio_model::Body>)> = targets
+        .iter()
+        .map(|target| {
+            (
+                target.feature.id.clone(),
+                target.placement.apply_body(target.body.as_ref()),
+            )
+        })
+        .collect();
+    let refs: Vec<(&str, &cadio_model::Body)> = placed
+        .iter()
+        .map(|(id, body)| (id.as_str(), body.as_ref()))
+        .collect();
+
+    let mut tb = session.title_block();
+    if let Some(title) = &options.title {
+        tb.title = title.clone();
+    }
+    if let Some(part_number) = &options.part_number {
+        tb.part_number = part_number.clone();
+    }
+    if let Some(author) = &options.author {
+        tb.author = author.clone();
+    }
+    if let Some(revision) = &options.revision {
+        tb.revision = revision.clone();
+    }
+
+    let section = if options.include_section {
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for (_, body) in &refs {
+            for v in &body.vertices {
+                min_y = min_y.min(v.point.y);
+                max_y = max_y.max(v.point.y);
+            }
+        }
+        let center_y = if min_y.is_finite() && max_y.is_finite() {
+            0.5 * (min_y + max_y)
+        } else {
+            0.0
+        };
+        Some((
+            cadio_kernel::hlr::SectionPlane::xz(center_y),
+            cadio_kernel::hlr::ProjectionView::Front,
+        ))
+    } else {
+        None
+    };
+
+    let tol = cadio_model::Tolerance::default();
+    let drawing = cadio_kernel::hlr::build_engineering_drawing(&refs, tb, section, tol);
+    let mut overlay = cadio_exchange::pdf::DrawingGdtOverlay::default();
+    overlay.front.weld_symbols =
+        session.placed_weld_symbols_for_projection(&drawing.sheet.front, options.id.as_deref());
+    (drawing, overlay)
+}
+
+/// Serialize the active session in memory into a browser [`DownloadPayload`] using default options.
+pub fn export_session_download(
+    session: &Session,
+    format: WebExportFormat,
+) -> Result<DownloadPayload, String> {
+    export_session_download_with_options(session, format, &WebExportOptions::default())
+}
+
+/// Serialize the active session in memory into a browser [`DownloadPayload`], honoring explicit
+/// export parameters (`id`, `binary`, `sheet`, `view`, `include_section`, title block overrides)
+/// and preserving weld callout annotations in SVG, DXF, and PDF drawings.
+pub fn export_session_download_with_options(
+    session: &Session,
+    format: WebExportFormat,
+    options: &WebExportOptions,
+) -> Result<DownloadPayload, String> {
+    let stem = sanitize_filename_stem(session.name());
+    let unit = session.unit();
+    let tol = cadio_model::Tolerance::default();
 
     match format {
         WebExportFormat::Source => {
@@ -475,12 +720,11 @@ pub fn export_session_download(
             })
         }
         WebExportFormat::Step => {
-            if visible_bodies.is_empty() {
-                return Err("there is no visible body to export as STEP".to_owned());
-            }
+            let visible_bodies = resolve_web_export_bodies(session, options.id.as_deref(), "STEP")?;
             let step_text = if visible_bodies.len() == 1
-                && visible_bodies[0].placement == crate::session::Placement::default()
-                && visible_bodies[0].feature.occurrence().is_none()
+                && (options.id.is_some()
+                    || (visible_bodies[0].placement == crate::session::Placement::default()
+                        && visible_bodies[0].feature.occurrence().is_none()))
             {
                 cadio_exchange::step_text(visible_bodies[0].body.as_ref(), unit)
                     .map_err(|err| err.to_string())?
@@ -511,15 +755,24 @@ pub fn export_session_download(
             })
         }
         WebExportFormat::Stl => {
-            if visible_bodies.is_empty() {
-                return Err("there is no visible body to export as STL".to_owned());
-            }
+            let visible_bodies = resolve_web_export_bodies(session, options.id.as_deref(), "STL")?;
             let mut triangles = Vec::new();
             for placed in &visible_bodies {
                 let placed_body = placed.placement.apply_body(placed.body.as_ref());
                 let mut mesh = cadio_kernel::tessellate(placed_body.as_ref(), tol)
                     .map_err(|err| err.to_string())?;
                 triangles.append(&mut mesh);
+            }
+            if options.binary == Some(true) {
+                let bytes = encode_binary_stl(&triangles, unit.as_str())?;
+                let byte_len = bytes.len();
+                return Ok(DownloadPayload {
+                    filename: format!("{stem}.{}", format.extension()),
+                    mime: format.mime().to_owned(),
+                    encoding: "base64",
+                    data: encode_base64(&bytes),
+                    byte_len,
+                });
             }
             let stl_text = cadio_exchange::stl::write_triangles(&triangles, unit.as_str());
             let byte_len = stl_text.len();
@@ -532,9 +785,7 @@ pub fn export_session_download(
             })
         }
         WebExportFormat::ThreeMf => {
-            if visible_bodies.is_empty() {
-                return Err("there is no visible body to export as 3MF".to_owned());
-            }
+            let visible_bodies = resolve_web_export_bodies(session, options.id.as_deref(), "3MF")?;
             let mut meshes = Vec::with_capacity(visible_bodies.len());
             for placed in &visible_bodies {
                 let mesh = cadio_kernel::tessellate(placed.body.as_ref(), tol)
@@ -571,9 +822,7 @@ pub fn export_session_download(
             })
         }
         WebExportFormat::Glb => {
-            if visible_bodies.is_empty() {
-                return Err("there is no visible body to export as GLB".to_owned());
-            }
+            let visible_bodies = resolve_web_export_bodies(session, options.id.as_deref(), "GLB")?;
             let mut mesh_objects = Vec::with_capacity(visible_bodies.len());
             let mut nodes = Vec::with_capacity(visible_bodies.len());
             for (index, placed) in visible_bodies.iter().enumerate() {
@@ -591,6 +840,19 @@ pub fn export_session_download(
                 });
             }
             let materials = [cadio_exchange::GltfMaterial::default()];
+            if options.binary == Some(false) {
+                let text =
+                    cadio_exchange::gltf::write_gltf_json(&mesh_objects, &nodes, &materials, unit)
+                        .map_err(|err| err.to_string())?;
+                let byte_len = text.len();
+                return Ok(DownloadPayload {
+                    filename: format!("{stem}.gltf"),
+                    mime: "model/gltf+json;charset=utf-8".to_owned(),
+                    encoding: "utf8",
+                    data: text,
+                    byte_len,
+                });
+            }
             let bytes = cadio_exchange::write_glb_bytes(&mesh_objects, &nodes, &materials, unit)
                 .map_err(|err| err.to_string())?;
             let byte_len = bytes.len();
@@ -603,12 +865,50 @@ pub fn export_session_download(
             })
         }
         WebExportFormat::Dxf => {
-            if visible_bodies.is_empty() {
-                return Err("there is no visible body to export as DXF".to_owned());
-            }
-            let mut drawing_view = crate::drawing::DrawingViewState::new();
-            let drawing = drawing_view.drawing_for_session(session);
-            let dxf = cadio_exchange::dxf::dxf_engineering_drawing_text(drawing, unit);
+            let targets = resolve_web_export_bodies(session, options.id.as_deref(), "DXF")?;
+            let dxf = if options.sheet == Some(true) {
+                let placed: Vec<(String, std::borrow::Cow<'_, cadio_model::Body>)> = targets
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.feature.id.clone(),
+                            t.placement.apply_body(t.body.as_ref()),
+                        )
+                    })
+                    .collect();
+                let refs: Vec<(&str, &cadio_model::Body)> = placed
+                    .iter()
+                    .map(|(id, body)| (id.as_str(), body.as_ref()))
+                    .collect();
+                let sheet_hlr = cadio_kernel::hlr::orthographic_sheet(&refs, tol);
+                cadio_exchange::dxf::dxf_sheet_text(&sheet_hlr, unit)
+            } else if let Some(view_name) = options.view.as_deref() {
+                let view = parse_projection_view(view_name)?;
+                let placed: Vec<(String, std::borrow::Cow<'_, cadio_model::Body>)> = targets
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.feature.id.clone(),
+                            t.placement.apply_body(t.body.as_ref()),
+                        )
+                    })
+                    .collect();
+                let refs: Vec<(&str, &cadio_model::Body)> = placed
+                    .iter()
+                    .map(|(id, body)| (id.as_str(), body.as_ref()))
+                    .collect();
+                let proj = if refs.len() == 1 && options.id.is_some() {
+                    cadio_kernel::hlr::project_body(refs[0].1, refs[0].0, view, tol)
+                } else {
+                    cadio_kernel::hlr::project_scene(&refs, view, tol)
+                };
+                cadio_exchange::dxf::dxf_projection_text(&proj, unit)
+            } else {
+                let (drawing, overlay) = build_web_engineering_drawing(session, &targets, options);
+                cadio_exchange::dxf::dxf_engineering_drawing_annotated_text(
+                    &drawing, &overlay, unit,
+                )
+            };
             let byte_len = dxf.len();
             Ok(DownloadPayload {
                 filename: format!("{stem}.{}", format.extension()),
@@ -619,12 +919,38 @@ pub fn export_session_download(
             })
         }
         WebExportFormat::Svg => {
-            if visible_bodies.is_empty() {
-                return Err("there is no visible body to export as SVG".to_owned());
-            }
-            let mut drawing_view = crate::drawing::DrawingViewState::new();
-            let drawing = drawing_view.drawing_for_session(session);
-            let svg = cadio_exchange::svg_engineering_drawing(drawing, unit);
+            let targets = resolve_web_export_bodies(session, options.id.as_deref(), "SVG")?;
+            let placed: Vec<(String, std::borrow::Cow<'_, cadio_model::Body>)> = targets
+                .iter()
+                .map(|t| {
+                    (
+                        t.feature.id.clone(),
+                        t.placement.apply_body(t.body.as_ref()),
+                    )
+                })
+                .collect();
+            let refs: Vec<(&str, &cadio_model::Body)> = placed
+                .iter()
+                .map(|(id, body)| (id.as_str(), body.as_ref()))
+                .collect();
+            let svg = if let Some(view_name) = options.view.as_deref()
+                && options.sheet != Some(true)
+            {
+                let view = parse_projection_view(view_name)?;
+                let proj = if refs.len() == 1 && options.id.is_some() {
+                    cadio_kernel::hlr::project_body(refs[0].1, refs[0].0, view, tol)
+                } else {
+                    cadio_kernel::hlr::project_scene(&refs, view, tol)
+                };
+                let welds =
+                    session.placed_weld_symbols_for_projection(&proj, options.id.as_deref());
+                cadio_exchange::svg_projection_with_welds(&proj, &welds, unit)
+            } else {
+                let sheet_hlr = cadio_kernel::hlr::orthographic_sheet(&refs, tol);
+                let welds = session
+                    .placed_weld_symbols_for_projection(&sheet_hlr.front, options.id.as_deref());
+                cadio_exchange::svg_sheet_with_welds(&sheet_hlr, session.name(), &welds, unit)
+            };
             let byte_len = svg.len();
             Ok(DownloadPayload {
                 filename: format!("{stem}.{}", format.extension()),
@@ -635,13 +961,10 @@ pub fn export_session_download(
             })
         }
         WebExportFormat::Pdf => {
-            if visible_bodies.is_empty() {
-                return Err("there is no visible body to export as PDF".to_owned());
-            }
-            let mut drawing_view = crate::drawing::DrawingViewState::new();
-            let drawing = drawing_view.drawing_for_session(session);
-            let bytes =
-                cadio_exchange::pdf_drawing_bytes(drawing, unit).map_err(|err| err.to_string())?;
+            let targets = resolve_web_export_bodies(session, options.id.as_deref(), "PDF")?;
+            let (drawing, overlay) = build_web_engineering_drawing(session, &targets, options);
+            let bytes = cadio_exchange::pdf_drawing_annotated_bytes(&drawing, &overlay, unit)
+                .map_err(|err| err.to_string())?;
             let byte_len = bytes.len();
             Ok(DownloadPayload {
                 filename: format!("{stem}.{}", format.extension()),
@@ -662,10 +985,17 @@ pub fn export_session_download(
 pub fn try_web_export_command(
     workbench: &mut state::Workbench,
     command_id: &str,
-    _params: &Value,
+    params: &Value,
 ) -> Option<Result<DownloadPayload, crate::session::CommandError>> {
     let format = WebExportFormat::from_command(command_id)?;
-    match export_session_download(workbench.session(), format) {
+    let options = match WebExportOptions::from_params(params) {
+        Ok(options) => options,
+        Err(message) => {
+            workbench.status = message.clone();
+            return Some(Err(crate::session::CommandError::Refused(message)));
+        }
+    };
+    match export_session_download_with_options(workbench.session(), format, &options) {
         Ok(payload) => {
             workbench.status = format!("Exported {} ({} B)", payload.filename, payload.byte_len);
             Some(Ok(payload))
@@ -711,7 +1041,9 @@ pub fn handle_web_host_event(
                 .unwrap_or("cadio");
             let format = WebExportFormat::parse(raw)
                 .ok_or_else(|| format!("unsupported web export format `{raw}`"))?;
-            let download = export_session_download(workbench.session(), format)?;
+            let options = WebExportOptions::from_params(payload)?;
+            let download =
+                export_session_download_with_options(workbench.session(), format, &options)?;
             workbench.status = format!("Exported {} ({} B)", download.filename, download.byte_len);
             Ok(Some(download))
         }
@@ -798,394 +1130,5 @@ pub fn register_web_app() {
 nsh_platform_web::rust_app!(vec![nsh_base::registry()], web_root());
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::shell_nsh::state::Workbench;
-
-    #[test]
-    fn embedded_examples_load_motor_plate_and_two_plates_without_disk() {
-        let mut wb = Workbench::at_start();
-        let title = open_embedded_example(&mut wb, "motor_plate").expect("load motor_plate");
-        assert_eq!(title, "Motor plate");
-        assert!(!wb.start);
-        assert_eq!(wb.session().features().len(), 1);
-        assert!(
-            wb.session()
-                .computed_features()
-                .iter()
-                .any(|f| f.body.is_some()),
-            "embedded motor_plate must materialize its drilled plate body"
-        );
-        assert_eq!(wb.session().evaluated_parameters().get("bore"), Some(&21.0));
-
-        let mut step_wb = Workbench::at_start();
-        let step_title =
-            open_embedded_example(&mut step_wb, "two_plates").expect("load two_plates");
-        assert_eq!(step_title, "Two plates");
-        assert!(!step_wb.start);
-        assert!(
-            step_wb
-                .session()
-                .computed_features()
-                .iter()
-                .any(|f| f.body.is_some()),
-            "embedded STEP assembly must materialize visible bodies"
-        );
-    }
-
-    #[test]
-    fn in_memory_exports_serialize_cadio_step_stl_3mf_glb_and_svg() {
-        let mut wb = Workbench::at_start();
-        open_embedded_example(&mut wb, "motor_plate").expect("load motor_plate");
-
-        let cadio = export_session_download(wb.session(), WebExportFormat::Cadio).expect("cadio");
-        assert_eq!(cadio.encoding, "utf8");
-        assert!(cadio.filename.ends_with(".cadio"));
-        assert!(cadio.data.contains("# cadio-document"));
-
-        let step = export_session_download(wb.session(), WebExportFormat::Step).expect("step");
-        assert_eq!(step.encoding, "utf8");
-        assert!(step.filename.ends_with(".step"));
-        assert!(step.data.contains("ISO-10303-21;"));
-
-        let stl = export_session_download(wb.session(), WebExportFormat::Stl).expect("stl");
-        assert_eq!(stl.encoding, "utf8");
-        assert!(stl.filename.ends_with(".stl"));
-        assert!(stl.data.contains("facet normal"));
-
-        let threemf = export_session_download(wb.session(), WebExportFormat::ThreeMf).expect("3mf");
-        assert_eq!(threemf.encoding, "base64");
-        assert!(threemf.filename.ends_with(".3mf"));
-        let decoded_3mf = crate::agent::decode_base64(&threemf.data).expect("valid 3mf base64");
-        assert_eq!(decoded_3mf.len(), threemf.byte_len);
-        assert!(decoded_3mf.starts_with(b"PK\x03\x04"));
-
-        let glb = export_session_download(wb.session(), WebExportFormat::Glb).expect("glb");
-        assert_eq!(glb.encoding, "base64");
-        assert!(glb.filename.ends_with(".glb"));
-        let decoded_glb = crate::agent::decode_base64(&glb.data).expect("valid glb base64");
-        assert_eq!(decoded_glb.len(), glb.byte_len);
-        assert!(decoded_glb.starts_with(b"glTF"));
-
-        let svg = export_session_download(wb.session(), WebExportFormat::Svg).expect("svg");
-        assert_eq!(svg.encoding, "utf8");
-        assert!(svg.filename.ends_with(".svg"));
-        assert!(svg.data.contains("<svg"));
-
-        let dxf = export_session_download(wb.session(), WebExportFormat::Dxf).expect("dxf");
-        assert_eq!(dxf.encoding, "utf8");
-        assert!(dxf.filename.ends_with(".dxf"));
-        assert!(dxf.data.contains("SECTION"));
-
-        let pdf = export_session_download(wb.session(), WebExportFormat::Pdf).expect("pdf");
-        assert_eq!(pdf.encoding, "base64");
-        assert!(pdf.filename.ends_with(".pdf"));
-        let decoded_pdf = crate::agent::decode_base64(&pdf.data).expect("valid pdf base64");
-        assert_eq!(decoded_pdf.len(), pdf.byte_len);
-        assert!(decoded_pdf.starts_with(b"%PDF-"));
-    }
-
-    #[test]
-    fn in_memory_step_part_and_assembly_imports_survive_cadio_download_replay_and_edits() {
-        // 1. Standalone STEP solid: import in memory, add a follow-up edit, download `.cadio`,
-        //    and replay into a brand-new workbench with zero filesystem access.
-        let mut seed = Workbench::at_start();
-        open_embedded_example(&mut seed, "motor_plate").expect("seed motor_plate");
-        let single_step =
-            export_session_download(seed.session(), WebExportFormat::Step).expect("export step");
-
-        let mut wb = Workbench::at_start();
-        open_in_memory_text(&mut wb, "uploaded_part.step", &single_step.data)
-            .expect("open standalone STEP from memory");
-        assert_eq!(wb.session().features().len(), 1);
-        let imported_id = wb.session().features()[0].id.clone();
-        wb.call("doc.place", json!({ "id": imported_id, "x": 12.0 }))
-            .expect("place imported STEP feature");
-
-        let downloaded_cadio =
-            export_session_download(wb.session(), WebExportFormat::Cadio).expect("save .cadio");
-        assert!(
-            downloaded_cadio.data.contains("doc.import_step"),
-            "downloaded .cadio must record the in-memory STEP import"
-        );
-        assert!(
-            downloaded_cadio.data.contains("doc.place"),
-            "downloaded .cadio must retain subsequent edits referencing the imported feature"
-        );
-
-        let mut replayed = Workbench::at_start();
-        open_in_memory_text(&mut replayed, "uploaded_part.cadio", &downloaded_cadio.data)
-            .expect("replay .cadio containing in-memory STEP part without disk");
-        assert_eq!(replayed.session().features().len(), 1);
-        let replayed_feat = &replayed.session().computed_features()[0];
-        assert!(
-            replayed_feat.body.is_some(),
-            "replayed in-memory STEP part must materialize geometry"
-        );
-        assert!(
-            (replayed_feat.placement.x - 12.0).abs() < 1e-4,
-            "follow-up edit on imported STEP part must replay cleanly"
-        );
-
-        // 2. Multi-part STEP assembly (`two_plates`): download `.cadio` and replay without disk.
-        let mut asm_wb = Workbench::at_start();
-        open_embedded_example(&mut asm_wb, "two_plates").expect("open two_plates assembly");
-        let asm_visible_before = asm_wb
-            .session()
-            .computed_features()
-            .iter()
-            .filter(|f| !f.hidden && !f.suppressed && f.body.is_some())
-            .count();
-        assert!(asm_visible_before >= 2);
-        let asm_cadio = export_session_download(asm_wb.session(), WebExportFormat::Cadio)
-            .expect("save assembly .cadio");
-        assert!(asm_cadio.data.contains("doc.import_assembly"));
-
-        let mut asm_replayed = Workbench::at_start();
-        open_in_memory_text(&mut asm_replayed, "two_plates.cadio", &asm_cadio.data)
-            .expect("replay .cadio containing in-memory STEP assembly without disk");
-        let asm_visible_after = asm_replayed
-            .session()
-            .computed_features()
-            .iter()
-            .filter(|f| !f.hidden && !f.suppressed && f.body.is_some())
-            .count();
-        assert_eq!(asm_visible_after, asm_visible_before);
-    }
-
-    #[test]
-    fn opening_browser_step_or_example_preserves_edited_active_tab_and_undo_history() {
-        let mut wb = Workbench::new();
-        wb.call(
-            "doc.create_body",
-            json!({ "width": 30.0, "height": 20.0, "above": 5.0, "below": 5.0, "name": "KeepMe" }),
-        )
-        .expect("create edited body");
-        wb.call("doc.place", json!({ "id": "f1", "x": 5.0 }))
-            .expect("add undoable edit");
-        let original_tab_count = wb.tabs().tabs.len();
-        let original_undo = wb.session().undo_depth();
-        assert_eq!(original_tab_count, 1);
-        assert!(original_undo >= 2);
-
-        // Opening an invalid STEP payload must refuse cleanly without touching the active tab or
-        // leaking a blank tab.
-        assert!(open_in_memory_text(&mut wb, "broken.step", "not valid step").is_err());
-        assert_eq!(wb.tabs().tabs.len(), 1);
-        assert_eq!(wb.session().features()[0].name, "KeepMe");
-        assert_eq!(wb.session().undo_depth(), original_undo);
-
-        // Opening a valid browser STEP assembly opens a new tab and keeps tab 0 + its undo intact.
-        open_embedded_example(&mut wb, "two_plates").expect("open two_plates in new tab");
-        assert_eq!(wb.tabs().tabs.len(), 2);
-        assert_eq!(wb.tabs().active, 1);
-
-        // Opening a `.cadio` example also opens a new tab instead of clobbering the active tab.
-        open_embedded_example(&mut wb, "motor_plate").expect("open motor_plate in new tab");
-        assert_eq!(wb.tabs().tabs.len(), 3);
-        assert_eq!(wb.tabs().active, 2);
-
-        // Switching back to tab 0 proves the edited document and its undo history survived intact.
-        wb.call("ui.switch_tab", json!({ "index": 0 }))
-            .expect("switch back to tab 0");
-        assert_eq!(wb.session().features().len(), 1);
-        assert_eq!(wb.session().features()[0].name, "KeepMe");
-        assert_eq!(wb.session().undo_depth(), original_undo);
-    }
-
-    #[test]
-    fn visible_export_menu_items_route_to_in_memory_browser_downloads() {
-        let mut wb = Workbench::at_start();
-        open_embedded_example(&mut wb, "motor_plate").expect("load motor_plate");
-
-        // Every visible Export menu item in the Focus top bar + glTF must map to an in-memory
-        // browser download payload with valid format signatures.
-        for &cmd in crate::ribbon::EXPORT_MENU_ITEMS
-            .iter()
-            .chain(std::iter::once(&"doc.export_gltf"))
-        {
-            let payload = try_web_export_command(&mut wb, cmd, &json!({}))
-                .unwrap_or_else(|| panic!("expected web download route for {cmd}"))
-                .unwrap_or_else(|err| panic!("web export failed for {cmd}: {err}"));
-            assert!(payload.byte_len > 0, "{cmd} emitted empty payload");
-            assert!(
-                wb.status.contains(&payload.filename),
-                "status should report exported filename for {cmd}"
-            );
-        }
-
-        // Non-export commands must not be intercepted.
-        assert!(try_web_export_command(&mut wb, "doc.create_body", &json!({})).is_none());
-
-        // Empty documents refuse export cleanly and populate workbench.status.
-        let mut empty = Workbench::new();
-        let err = try_web_export_command(&mut empty, "doc.export_step", &json!({}))
-            .expect("intercept doc.export_step")
-            .expect_err("empty document cannot export STEP");
-        assert!(err.to_string().contains("no visible body"));
-        assert!(empty.status.contains("no visible body"));
-    }
-
-    #[test]
-    fn host_events_dispatch_examples_in_memory_rust_dsl_exports_and_theme() {
-        let mut wb = Workbench::at_start();
-
-        assert!(
-            handle_web_host_event(&mut wb, "cadio.open_example", &json!({ "id": "l_bracket" }))
-                .expect("open l_bracket")
-                .is_none()
-        );
-        assert!(!wb.start);
-
-        let dl = handle_web_host_event(&mut wb, "cadio.export", &json!({ "format": "step" }))
-            .expect("export step")
-            .expect("download payload");
-        assert!(dl.filename.ends_with(".step"));
-        assert!(dl.data.contains("ISO-10303-21;"));
-
-        let rust_dsl = "\
-use cadio_design::prelude::*;
-
-pub fn bracket() -> Part {
-    Part::new(\"bracket\")
-        .box_(\"body\", 20.0.mm(), 10.0.mm(), 5.0.mm(), 5.0.mm())
-}
-";
-        handle_web_host_event(
-            &mut wb,
-            "cadio.open_text",
-            &json!({ "filename": "bracket.rs", "text": rust_dsl }),
-        )
-        .expect("open rust dsl");
-        let saved_rs =
-            handle_web_host_event(&mut wb, "cadio.export", &json!({ "format": "source" }))
-                .expect("export unmodified rust source")
-                .expect("download payload");
-        assert!(saved_rs.filename.ends_with(".rs"));
-        assert!(saved_rs.data.contains("Part::new(\"bracket\")"));
-
-        let saved_cadio =
-            handle_web_host_event(&mut wb, "cadio.export", &json!({ "format": "cadio" }))
-                .expect("explicit cadio export always emits .cadio")
-                .expect("download payload");
-        assert!(saved_cadio.filename.ends_with(".cadio"));
-        assert!(saved_cadio.data.contains("# cadio-document"));
-
-        handle_web_host_event(&mut wb, "cadio.theme", &json!({ "dark": false }))
-            .expect("switch to light theme");
-        assert!(!wb.dark);
-        assert!(!wb.follow_system);
-    }
-
-    #[test]
-    fn rust_backed_session_download_preserves_ui_material_edits_and_refuses_lossy_rs() {
-        let rust_dsl = "\
-use cadio_design::prelude::*;
-
-pub fn bracket() -> Part {
-    Part::new(\"bracket\")
-        .box_(\"body\", 20.0.mm(), 10.0.mm(), 5.0.mm(), 5.0.mm())
-}
-";
-        let mut wb = Workbench::at_start();
-        open_in_memory_text(&mut wb, "bracket.rs", rust_dsl).expect("open rust dsl");
-        let body_id = wb.session().features()[0].id.clone();
-
-        // Assign a per-body material through the UI command (`view.material`), which keeps
-        // `authored_rust_source` populated even though the source no longer reflects the edit.
-        wb.call(
-            "view.material",
-            json!({ "entity": body_id, "material": "Copper" }),
-        )
-        .expect("assign Copper material to body");
-        assert!(wb.session().authored_rust_source().is_some());
-
-        // Explicit `.rs` export must refuse the lossy save (matching native `doc.save`).
-        let rs_err = export_session_download(wb.session(), WebExportFormat::Rust)
-            .expect_err("lossy .rs export must be refused after UI material edit");
-        assert!(rs_err.contains("material edits"));
-
-        // Auto-save (`Source`) and explicit `Cadio` must both fall back to / emit the complete
-        // `.cadio` document preserving the material assignment across reload.
-        for format in [WebExportFormat::Source, WebExportFormat::Cadio] {
-            let dl = export_session_download(wb.session(), format).expect("lossless .cadio");
-            assert!(dl.filename.ends_with(".cadio"));
-            assert!(dl.data.contains("# cadio-document"));
-            let mut reloaded = Workbench::at_start();
-            open_in_memory_text(&mut reloaded, &dl.filename, &dl.data)
-                .expect("reload saved .cadio");
-            assert_eq!(
-                reloaded
-                    .session()
-                    .entity_materials()
-                    .get(&body_id)
-                    .map(String::as_str),
-                Some("copper")
-            );
-        }
-    }
-
-    #[test]
-    fn nested_occurrence_exports_resolve_leaf_geometry_and_composed_placement() {
-        let mut wb = Workbench::new();
-        wb.call(
-            "doc.create_body",
-            json!({ "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0, "name": "Leaf" }),
-        )
-        .expect("create leaf body");
-        let leaf_id = wb.session().features()[0].id.clone();
-
-        // Place first-level occurrence `occ1` of `leaf` at x=30 (which hides `leaf`).
-        wb.call(
-            "doc.occurrence",
-            json!({ "definition": leaf_id, "x": 30.0 }),
-        )
-        .expect("create first occurrence");
-        let occ1_id = wb.session().features()[1].id.clone();
-
-        // Place nested occurrence `occ2` referencing `occ1` at x=40 (which hides `occ1`),
-        // leaving ONLY the nested occurrence visible with `body == None` and composed x=70.
-        wb.call(
-            "doc.occurrence",
-            json!({ "definition": occ1_id, "x": 40.0 }),
-        )
-        .expect("create nested occurrence");
-        let occ2 = &wb.session().computed_features()[2];
-        assert!(!occ2.hidden);
-        assert!(
-            occ2.body.is_none(),
-            "nested occurrence must have body == None to exercise occurrence resolution"
-        );
-
-        for format in [
-            WebExportFormat::Step,
-            WebExportFormat::Stl,
-            WebExportFormat::ThreeMf,
-            WebExportFormat::Glb,
-            WebExportFormat::Dxf,
-            WebExportFormat::Svg,
-            WebExportFormat::Pdf,
-        ] {
-            let dl = export_session_download(wb.session(), format).unwrap_or_else(|err| {
-                panic!("nested occurrence export failed for {format:?}: {err}")
-            });
-            assert!(dl.byte_len > 0);
-            if format == WebExportFormat::Stl {
-                // Leaf box spans x in [-10, 10]; composed translation (30 + 40 = 70) shifts vertices
-                // into [60, 80].
-                let max_x = dl
-                    .data
-                    .lines()
-                    .filter_map(|line| {
-                        let rest = line.trim().strip_prefix("vertex ")?;
-                        rest.split_whitespace().next()?.parse::<f64>().ok()
-                    })
-                    .fold(f64::NEG_INFINITY, f64::max);
-                assert!(
-                    (max_x - 80.0).abs() < 1e-3,
-                    "expected composed world max_x ~ 80.0 for nested occurrence, got {max_x}"
-                );
-            }
-        }
-    }
-}
+#[path = "web_tests.rs"]
+mod tests;

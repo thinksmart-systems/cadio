@@ -1,0 +1,547 @@
+use super::*;
+use crate::shell_nsh::state::Workbench;
+
+#[test]
+fn embedded_examples_load_motor_plate_and_two_plates_without_disk() {
+    let mut wb = Workbench::at_start();
+    let title = open_embedded_example(&mut wb, "motor_plate").expect("load motor_plate");
+    assert_eq!(title, "Motor plate");
+    assert!(!wb.start);
+    assert_eq!(wb.session().features().len(), 1);
+    assert!(
+        wb.session()
+            .computed_features()
+            .iter()
+            .any(|f| f.body.is_some()),
+        "embedded motor_plate must materialize its drilled plate body"
+    );
+    assert_eq!(wb.session().evaluated_parameters().get("bore"), Some(&21.0));
+
+    let mut step_wb = Workbench::at_start();
+    let step_title = open_embedded_example(&mut step_wb, "two_plates").expect("load two_plates");
+    assert_eq!(step_title, "Two plates");
+    assert!(!step_wb.start);
+    assert!(
+        step_wb
+            .session()
+            .computed_features()
+            .iter()
+            .any(|f| f.body.is_some()),
+        "embedded STEP assembly must materialize visible bodies"
+    );
+}
+
+#[test]
+fn in_memory_exports_serialize_cadio_step_stl_3mf_glb_and_svg() {
+    let mut wb = Workbench::at_start();
+    open_embedded_example(&mut wb, "motor_plate").expect("load motor_plate");
+
+    let cadio = export_session_download(wb.session(), WebExportFormat::Cadio).expect("cadio");
+    assert_eq!(cadio.encoding, "utf8");
+    assert!(cadio.filename.ends_with(".cadio"));
+    assert!(cadio.data.contains("# cadio-document"));
+
+    let step = export_session_download(wb.session(), WebExportFormat::Step).expect("step");
+    assert_eq!(step.encoding, "utf8");
+    assert!(step.filename.ends_with(".step"));
+    assert!(step.data.contains("ISO-10303-21;"));
+
+    let stl = export_session_download(wb.session(), WebExportFormat::Stl).expect("stl");
+    assert_eq!(stl.encoding, "utf8");
+    assert!(stl.filename.ends_with(".stl"));
+    assert!(stl.data.contains("facet normal"));
+
+    let threemf = export_session_download(wb.session(), WebExportFormat::ThreeMf).expect("3mf");
+    assert_eq!(threemf.encoding, "base64");
+    assert!(threemf.filename.ends_with(".3mf"));
+    let decoded_3mf = crate::agent::decode_base64(&threemf.data).expect("valid 3mf base64");
+    assert_eq!(decoded_3mf.len(), threemf.byte_len);
+    assert!(decoded_3mf.starts_with(b"PK\x03\x04"));
+
+    let glb = export_session_download(wb.session(), WebExportFormat::Glb).expect("glb");
+    assert_eq!(glb.encoding, "base64");
+    assert!(glb.filename.ends_with(".glb"));
+    let decoded_glb = crate::agent::decode_base64(&glb.data).expect("valid glb base64");
+    assert_eq!(decoded_glb.len(), glb.byte_len);
+    assert!(decoded_glb.starts_with(b"glTF"));
+
+    let svg = export_session_download(wb.session(), WebExportFormat::Svg).expect("svg");
+    assert_eq!(svg.encoding, "utf8");
+    assert!(svg.filename.ends_with(".svg"));
+    assert!(svg.data.contains("<svg"));
+
+    let dxf = export_session_download(wb.session(), WebExportFormat::Dxf).expect("dxf");
+    assert_eq!(dxf.encoding, "utf8");
+    assert!(dxf.filename.ends_with(".dxf"));
+    assert!(dxf.data.contains("SECTION"));
+
+    let pdf = export_session_download(wb.session(), WebExportFormat::Pdf).expect("pdf");
+    assert_eq!(pdf.encoding, "base64");
+    assert!(pdf.filename.ends_with(".pdf"));
+    let decoded_pdf = crate::agent::decode_base64(&pdf.data).expect("valid pdf base64");
+    assert_eq!(decoded_pdf.len(), pdf.byte_len);
+    assert!(decoded_pdf.starts_with(b"%PDF-"));
+}
+
+#[test]
+fn in_memory_step_part_and_assembly_imports_survive_cadio_download_replay_and_edits() {
+    // 1. Standalone STEP solid: import in memory, add a follow-up edit, download `.cadio`,
+    //    and replay into a brand-new workbench with zero filesystem access.
+    let mut seed = Workbench::at_start();
+    open_embedded_example(&mut seed, "motor_plate").expect("seed motor_plate");
+    let single_step =
+        export_session_download(seed.session(), WebExportFormat::Step).expect("export step");
+
+    let mut wb = Workbench::at_start();
+    open_in_memory_text(&mut wb, "uploaded_part.step", &single_step.data)
+        .expect("open standalone STEP from memory");
+    assert_eq!(wb.session().features().len(), 1);
+    let imported_id = wb.session().features()[0].id.clone();
+    wb.call("doc.place", json!({ "id": imported_id, "x": 12.0 }))
+        .expect("place imported STEP feature");
+
+    let downloaded_cadio =
+        export_session_download(wb.session(), WebExportFormat::Cadio).expect("save .cadio");
+    assert!(
+        downloaded_cadio.data.contains("doc.import_step"),
+        "downloaded .cadio must record the in-memory STEP import"
+    );
+    assert!(
+        downloaded_cadio.data.contains("doc.place"),
+        "downloaded .cadio must retain subsequent edits referencing the imported feature"
+    );
+
+    let mut replayed = Workbench::at_start();
+    open_in_memory_text(&mut replayed, "uploaded_part.cadio", &downloaded_cadio.data)
+        .expect("replay .cadio containing in-memory STEP part without disk");
+    assert_eq!(replayed.session().features().len(), 1);
+    let replayed_feat = &replayed.session().computed_features()[0];
+    assert!(
+        replayed_feat.body.is_some(),
+        "replayed in-memory STEP part must materialize geometry"
+    );
+    assert!(
+        (replayed_feat.placement.x - 12.0).abs() < 1e-4,
+        "follow-up edit on imported STEP part must replay cleanly"
+    );
+
+    // 2. Multi-part STEP assembly (`two_plates`): download `.cadio` and replay without disk.
+    let mut asm_wb = Workbench::at_start();
+    open_embedded_example(&mut asm_wb, "two_plates").expect("open two_plates assembly");
+    let asm_visible_before = asm_wb
+        .session()
+        .computed_features()
+        .iter()
+        .filter(|f| !f.hidden && !f.suppressed && f.body.is_some())
+        .count();
+    assert!(asm_visible_before >= 2);
+    let asm_cadio = export_session_download(asm_wb.session(), WebExportFormat::Cadio)
+        .expect("save assembly .cadio");
+    assert!(asm_cadio.data.contains("doc.import_assembly"));
+
+    let mut asm_replayed = Workbench::at_start();
+    open_in_memory_text(&mut asm_replayed, "two_plates.cadio", &asm_cadio.data)
+        .expect("replay .cadio containing in-memory STEP assembly without disk");
+    let asm_visible_after = asm_replayed
+        .session()
+        .computed_features()
+        .iter()
+        .filter(|f| !f.hidden && !f.suppressed && f.body.is_some())
+        .count();
+    assert_eq!(asm_visible_after, asm_visible_before);
+}
+
+#[test]
+fn opening_browser_step_or_example_preserves_edited_active_tab_and_undo_history() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 30.0, "height": 20.0, "above": 5.0, "below": 5.0, "name": "KeepMe" }),
+    )
+    .expect("create edited body");
+    wb.call("doc.place", json!({ "id": "f1", "x": 5.0 }))
+        .expect("add undoable edit");
+    let original_tab_count = wb.tabs().tabs.len();
+    let original_undo = wb.session().undo_depth();
+    assert_eq!(original_tab_count, 1);
+    assert!(original_undo >= 2);
+
+    // Opening an invalid STEP payload must refuse cleanly without touching the active tab or
+    // leaking a blank tab.
+    assert!(open_in_memory_text(&mut wb, "broken.step", "not valid step").is_err());
+    assert_eq!(wb.tabs().tabs.len(), 1);
+    assert_eq!(wb.session().features()[0].name, "KeepMe");
+    assert_eq!(wb.session().undo_depth(), original_undo);
+
+    // Opening a valid browser STEP assembly opens a new tab and keeps tab 0 + its undo intact.
+    open_embedded_example(&mut wb, "two_plates").expect("open two_plates in new tab");
+    assert_eq!(wb.tabs().tabs.len(), 2);
+    assert_eq!(wb.tabs().active, 1);
+
+    // Opening a `.cadio` example also opens a new tab instead of clobbering the active tab.
+    open_embedded_example(&mut wb, "motor_plate").expect("open motor_plate in new tab");
+    assert_eq!(wb.tabs().tabs.len(), 3);
+    assert_eq!(wb.tabs().active, 2);
+
+    // Switching back to tab 0 proves the edited document and its undo history survived intact.
+    wb.call("ui.switch_tab", json!({ "index": 0 }))
+        .expect("switch back to tab 0");
+    assert_eq!(wb.session().features().len(), 1);
+    assert_eq!(wb.session().features()[0].name, "KeepMe");
+    assert_eq!(wb.session().undo_depth(), original_undo);
+}
+
+#[test]
+fn visible_export_menu_items_route_to_in_memory_browser_downloads() {
+    let mut wb = Workbench::at_start();
+    open_embedded_example(&mut wb, "motor_plate").expect("load motor_plate");
+
+    // Every visible Export menu item in the Focus top bar + glTF must map to an in-memory
+    // browser download payload with valid format signatures.
+    for &cmd in crate::ribbon::EXPORT_MENU_ITEMS
+        .iter()
+        .chain(std::iter::once(&"doc.export_gltf"))
+    {
+        let payload = try_web_export_command(&mut wb, cmd, &json!({}))
+            .unwrap_or_else(|| panic!("expected web download route for {cmd}"))
+            .unwrap_or_else(|err| panic!("web export failed for {cmd}: {err}"));
+        assert!(payload.byte_len > 0, "{cmd} emitted empty payload");
+        assert!(
+            wb.status.contains(&payload.filename),
+            "status should report exported filename for {cmd}"
+        );
+    }
+
+    // Non-export commands must not be intercepted.
+    assert!(try_web_export_command(&mut wb, "doc.create_body", &json!({})).is_none());
+
+    // Empty documents refuse export cleanly and populate workbench.status.
+    let mut empty = Workbench::new();
+    let err = try_web_export_command(&mut empty, "doc.export_step", &json!({}))
+        .expect("intercept doc.export_step")
+        .expect_err("empty document cannot export STEP");
+    assert!(err.to_string().contains("no visible body"));
+    assert!(empty.status.contains("no visible body"));
+}
+
+#[test]
+fn host_events_dispatch_examples_in_memory_rust_dsl_exports_and_theme() {
+    let mut wb = Workbench::at_start();
+
+    assert!(
+        handle_web_host_event(&mut wb, "cadio.open_example", &json!({ "id": "l_bracket" }))
+            .expect("open l_bracket")
+            .is_none()
+    );
+    assert!(!wb.start);
+
+    let dl = handle_web_host_event(&mut wb, "cadio.export", &json!({ "format": "step" }))
+        .expect("export step")
+        .expect("download payload");
+    assert!(dl.filename.ends_with(".step"));
+    assert!(dl.data.contains("ISO-10303-21;"));
+
+    let rust_dsl = "\
+use cadio_design::prelude::*;
+
+pub fn bracket() -> Part {
+    Part::new(\"bracket\")
+        .box_(\"body\", 20.0.mm(), 10.0.mm(), 5.0.mm(), 5.0.mm())
+}
+";
+    handle_web_host_event(
+        &mut wb,
+        "cadio.open_text",
+        &json!({ "filename": "bracket.rs", "text": rust_dsl }),
+    )
+    .expect("open rust dsl");
+    let saved_rs = handle_web_host_event(&mut wb, "cadio.export", &json!({ "format": "source" }))
+        .expect("export unmodified rust source")
+        .expect("download payload");
+    assert!(saved_rs.filename.ends_with(".rs"));
+    assert!(saved_rs.data.contains("Part::new(\"bracket\")"));
+
+    let saved_cadio = handle_web_host_event(&mut wb, "cadio.export", &json!({ "format": "cadio" }))
+        .expect("explicit cadio export always emits .cadio")
+        .expect("download payload");
+    assert!(saved_cadio.filename.ends_with(".cadio"));
+    assert!(saved_cadio.data.contains("# cadio-document"));
+
+    handle_web_host_event(&mut wb, "cadio.theme", &json!({ "dark": false }))
+        .expect("switch to light theme");
+    assert!(!wb.dark);
+    assert!(!wb.follow_system);
+}
+
+#[test]
+fn rust_backed_session_download_preserves_ui_material_edits_and_refuses_lossy_rs() {
+    let rust_dsl = "\
+use cadio_design::prelude::*;
+
+pub fn bracket() -> Part {
+    Part::new(\"bracket\")
+        .box_(\"body\", 20.0.mm(), 10.0.mm(), 5.0.mm(), 5.0.mm())
+}
+";
+    let mut wb = Workbench::at_start();
+    open_in_memory_text(&mut wb, "bracket.rs", rust_dsl).expect("open rust dsl");
+    let body_id = wb.session().features()[0].id.clone();
+
+    // Assign a per-body material through the UI command (`view.material`), which keeps
+    // `authored_rust_source` populated even though the source no longer reflects the edit.
+    wb.call(
+        "view.material",
+        json!({ "entity": body_id, "material": "Copper" }),
+    )
+    .expect("assign Copper material to body");
+    assert!(wb.session().authored_rust_source().is_some());
+
+    // Explicit `.rs` export must refuse the lossy save (matching native `doc.save`).
+    let rs_err = export_session_download(wb.session(), WebExportFormat::Rust)
+        .expect_err("lossy .rs export must be refused after UI material edit");
+    assert!(rs_err.contains("material edits"));
+
+    // Auto-save (`Source`) and explicit `Cadio` must both fall back to / emit the complete
+    // `.cadio` document preserving the material assignment across reload.
+    for format in [WebExportFormat::Source, WebExportFormat::Cadio] {
+        let dl = export_session_download(wb.session(), format).expect("lossless .cadio");
+        assert!(dl.filename.ends_with(".cadio"));
+        assert!(dl.data.contains("# cadio-document"));
+        let mut reloaded = Workbench::at_start();
+        open_in_memory_text(&mut reloaded, &dl.filename, &dl.data).expect("reload saved .cadio");
+        assert_eq!(
+            reloaded
+                .session()
+                .entity_materials()
+                .get(&body_id)
+                .map(String::as_str),
+            Some("copper")
+        );
+    }
+}
+
+#[test]
+fn nested_occurrence_exports_resolve_leaf_geometry_and_composed_placement() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0, "name": "Leaf" }),
+    )
+    .expect("create leaf body");
+    let leaf_id = wb.session().features()[0].id.clone();
+
+    // Place first-level occurrence `occ1` of `leaf` at x=30 (which hides `leaf`).
+    wb.call(
+        "doc.occurrence",
+        json!({ "definition": leaf_id, "x": 30.0 }),
+    )
+    .expect("create first occurrence");
+    let occ1_id = wb.session().features()[1].id.clone();
+
+    // Place nested occurrence `occ2` referencing `occ1` at x=40 (which hides `occ1`),
+    // leaving ONLY the nested occurrence visible with `body == None` and composed x=70.
+    wb.call(
+        "doc.occurrence",
+        json!({ "definition": occ1_id, "x": 40.0 }),
+    )
+    .expect("create nested occurrence");
+    let occ2 = &wb.session().computed_features()[2];
+    assert!(!occ2.hidden);
+    assert!(
+        occ2.body.is_none(),
+        "nested occurrence must have body == None to exercise occurrence resolution"
+    );
+
+    for format in [
+        WebExportFormat::Step,
+        WebExportFormat::Stl,
+        WebExportFormat::ThreeMf,
+        WebExportFormat::Glb,
+        WebExportFormat::Dxf,
+        WebExportFormat::Svg,
+        WebExportFormat::Pdf,
+    ] {
+        let dl = export_session_download(wb.session(), format)
+            .unwrap_or_else(|err| panic!("nested occurrence export failed for {format:?}: {err}"));
+        assert!(dl.byte_len > 0);
+        if format == WebExportFormat::Stl {
+            // Leaf box spans x in [-10, 10]; composed translation (30 + 40 = 70) shifts vertices
+            // into [60, 80].
+            let max_x = dl
+                .data
+                .lines()
+                .filter_map(|line| {
+                    let rest = line.trim().strip_prefix("vertex ")?;
+                    rest.split_whitespace().next()?.parse::<f64>().ok()
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                (max_x - 80.0).abs() < 1e-3,
+                "expected composed world max_x ~ 80.0 for nested occurrence, got {max_x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn browser_export_honors_section_view_target_id_and_binary_params() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 40.0, "height": 20.0, "above": 5.0, "below": 5.0, "name": "BodyA" }),
+    )
+    .expect("create BodyA");
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 10.0, "height": 10.0, "above": 3.0, "below": 3.0, "name": "BodyB" }),
+    )
+    .expect("create BodyB");
+    let body_a = wb.session().features()[0].id.clone();
+    let body_b = wb.session().features()[1].id.clone();
+
+    // 1. PDF export honors `include_section: true` and title block overrides (matching drawing bar).
+    let pdf_plain = try_web_export_command(&mut wb, "doc.export_pdf", &json!({}))
+        .expect("route pdf")
+        .expect("plain pdf");
+    let pdf_section = try_web_export_command(
+        &mut wb,
+        "doc.export_pdf",
+        &json!({ "include_section": true, "title": "CUSTOM-REV-B" }),
+    )
+    .expect("route section pdf")
+    .expect("section pdf");
+    let plain_bytes = crate::agent::decode_base64(&pdf_plain.data).expect("decode plain pdf");
+    let section_bytes = crate::agent::decode_base64(&pdf_section.data).expect("decode section pdf");
+    assert_ne!(
+        plain_bytes, section_bytes,
+        "include_section and title override must alter exported PDF drawing"
+    );
+    let plain_str = String::from_utf8_lossy(&plain_bytes);
+    let section_str = String::from_utf8_lossy(&section_bytes);
+    assert!(
+        !plain_str.contains("(SECTION) Tj"),
+        "plain PDF without include_section must omit the SECTION view"
+    );
+    assert!(
+        section_str.contains("(SECTION) Tj"),
+        "PDF with include_section=true must emit the SECTION view"
+    );
+    assert!(
+        section_str.contains("CUSTOM-REV-B"),
+        "PDF must honor title block override"
+    );
+
+    // 2. SVG / DXF honor `view` and `sheet` parameters.
+    let svg_top = try_web_export_command(&mut wb, "doc.export_svg", &json!({ "view": "top" }))
+        .expect("route svg top")
+        .expect("svg top");
+    let svg_sheet = try_web_export_command(&mut wb, "doc.export_svg", &json!({ "sheet": true }))
+        .expect("route svg sheet")
+        .expect("svg sheet");
+    assert_ne!(svg_top.data, svg_sheet.data);
+    assert!(svg_top.data.contains("<svg"));
+    assert!(svg_sheet.data.contains("<svg"));
+
+    // Invalid view parameter must refuse explicitly.
+    let bad_view = try_web_export_command(&mut wb, "doc.export_svg", &json!({ "view": "skewed" }))
+        .expect("route svg bad view")
+        .expect_err("unknown projection view must refuse");
+    assert!(bad_view.to_string().contains("skewed"));
+
+    // 3. Target `id` exports only the named body (and missing id refuses).
+    let stl_a = try_web_export_command(&mut wb, "doc.export_stl", &json!({ "id": body_a }))
+        .expect("route stl body_a")
+        .expect("stl body_a");
+    let stl_b = try_web_export_command(&mut wb, "doc.export_stl", &json!({ "id": body_b }))
+        .expect("route stl body_b")
+        .expect("stl body_b");
+    assert_ne!(stl_a.data, stl_b.data);
+    assert!(
+        try_web_export_command(&mut wb, "doc.export_step", &json!({ "id": "missing_body" }))
+            .expect("route step missing")
+            .is_err()
+    );
+
+    // 4. `binary: true` emits valid binary STL (84 + 50*N bytes); `binary: false` on glTF emits JSON `.gltf`.
+    let bin_stl = try_web_export_command(&mut wb, "doc.export_stl", &json!({ "binary": true }))
+        .expect("route binary stl")
+        .expect("binary stl");
+    assert_eq!(bin_stl.encoding, "base64");
+    let bin_bytes = crate::agent::decode_base64(&bin_stl.data).expect("decode binary stl");
+    assert!(bin_bytes.starts_with(b"Cadio binary STL unit: mm"));
+    assert!(bin_bytes.len() > 84 && (bin_bytes.len() - 84).is_multiple_of(50));
+
+    let gltf_json = try_web_export_command(&mut wb, "doc.export_gltf", &json!({ "binary": false }))
+        .expect("route json gltf")
+        .expect("json gltf");
+    assert_eq!(gltf_json.encoding, "utf8");
+    assert!(gltf_json.filename.ends_with(".gltf"));
+    assert!(gltf_json.data.contains("\"asset\""));
+}
+
+#[test]
+fn browser_svg_dxf_and_pdf_exports_preserve_weld_annotations() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 50.0, "height": 30.0, "above": 5.0, "below": 5.0, "name": "Plate" }),
+    )
+    .expect("create Plate");
+    let body_id = wb.session().features()[0].id.clone();
+
+    let svg_before = export_session_download(wb.session(), WebExportFormat::Svg).expect("svg");
+    let pdf_before = export_session_download(wb.session(), WebExportFormat::Pdf).expect("pdf");
+
+    wb.call(
+        "doc.weld_callout",
+        json!({
+            "standard": "aws_a24",
+            "kind": "fillet",
+            "size_mm": 6.0,
+            "target_bodies": [body_id],
+            "anchor_edge": "plate_weld"
+        }),
+    )
+    .expect("attach weld callout");
+
+    // Default SVG sheet + explicit `sheet: true` + single-view SVG must include `<g id="weld-symbols"`
+    // and the AWS A2.4 weld callout label + leg size.
+    let svg_after = export_session_download(wb.session(), WebExportFormat::Svg).expect("svg");
+    assert_ne!(svg_after.data, svg_before.data);
+    assert!(
+        svg_after.data.contains("<g id=\"weld-symbols\"")
+            && svg_after.data.contains("AWS A2.4 (plate_weld)")
+            && svg_after.data.contains(">6</text>"),
+        "browser SVG drawing must preserve weld callout annotations"
+    );
+
+    let svg_sheet = try_web_export_command(&mut wb, "doc.export_svg", &json!({ "sheet": true }))
+        .expect("route svg sheet")
+        .expect("svg sheet with welds");
+    assert!(
+        svg_sheet.data.contains("<g id=\"weld-symbols\"")
+            && svg_sheet.data.contains("AWS A2.4 (plate_weld)")
+            && svg_sheet.data.contains(">6</text>"),
+        "browser SVG sheet export must preserve weld callout annotations"
+    );
+
+    let svg_front = try_web_export_command(&mut wb, "doc.export_svg", &json!({ "view": "front" }))
+        .expect("route svg front")
+        .expect("svg front with welds");
+    assert!(
+        svg_front.data.contains("<g id=\"weld-symbols\"")
+            && svg_front.data.contains("AWS A2.4 (plate_weld)")
+            && svg_front.data.contains(">6</text>"),
+        "browser single-view SVG export must preserve weld callout annotations"
+    );
+
+    // Annotated PDF drawing must include the weld symbol annotation.
+    let pdf_after = export_session_download(wb.session(), WebExportFormat::Pdf).expect("pdf");
+    assert_ne!(pdf_after.data, pdf_before.data);
+    let pdf_bytes = crate::agent::decode_base64(&pdf_after.data).expect("decode pdf");
+    let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+    assert!(
+        pdf_text.contains("(AWS A2.4 \\(plate_weld\\)) Tj") && pdf_text.contains("(6) Tj"),
+        "annotated browser PDF drawing must preserve weld callout annotations"
+    );
+}
