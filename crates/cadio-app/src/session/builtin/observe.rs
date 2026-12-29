@@ -666,6 +666,8 @@ pub struct CylinderFactInfo {
     pub center: [f64; 3],
     pub height: f64,
     pub angular_span: f64,
+    /// Trimmed area of this connected cylindrical wall in square millimetres.
+    pub area: Option<f64>,
     pub face_count: usize,
 }
 
@@ -868,6 +870,7 @@ fn compile_session_facts(session: &Session, id: Option<&str>) -> Result<FactsRes
                     center: c.center,
                     height: c.height,
                     angular_span: c.angular_span,
+                    area: c.area,
                     face_count: c.face_count,
                 })
                 .collect(),

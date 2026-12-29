@@ -415,7 +415,7 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
 
         def bore(diameter, x, z, height):
             return {"kind": "bore", "diameter": diameter, "center": [x, 0, z], "axis": [0, 0, 1],
-                    "height": height, "angular_span": math.tau}
+                    "height": height, "angular_span": math.tau, "area": math.pi * diameter * height}
 
         def rings(x=0, radius=32, neck_bore=True):
             bodies = [
@@ -668,12 +668,27 @@ class ProductReadbackTests(unittest.TestCase):
                     self.assertIs(trial["checks"][stage + "volume"], True)
                     self.assertIs(trial["checks"][stage + "bores"], through)
 
+    @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise a trimmed bore")
+    def test_notch_at_bore_mouth_preserves_span_but_removes_wall_area(self):
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "np_08_counterbored_block")
+        task["reference_actions"].extend([
+            {"tool": "doc.create_body", "args": {"width": 0.5, "height": 0.6, "above": 10, "below": 10}},
+            {"tool": "doc.place", "args": {"id": "f4", "x": 5, "y": 0, "z": 15.5}},
+            {"tool": "doc.cut", "args": {"target": "f3", "tool": "f4"}},
+        ])
+        trial = scorer.run_offline_task(task, os.environ["CADIO_BIN"], REPO_ROOT)
+        for stage in ("", "reopened_", "step_"):
+            self.assertIs(trial["checks"][stage + "volume"], True)
+            self.assertIs(trial["checks"][stage + "bores"], False)
+        self.assertFalse(trial["passed"])
+
     def test_equal_volume_blind_or_partial_holes_cannot_pass_as_through_bores(self):
         manifest, digest = scorer.load_manifest()
         task = next(t for t in manifest["tasks"] if t["id"] == "np_08_counterbored_block")
         for stage in ("live", "reopened", "step"):
             for change in ({"height": 11.9, "diameter": 10 * math.sqrt(12 / 11.9), "center": [0, 0, 0.05]},
-                           {"height": 11.999}, {"height": None}, {"angular_span": math.pi}, {"angular_span": None}):
+                           {"height": 11.999}, {"height": None}, {"angular_span": math.pi}, {"angular_span": None},
+                           {"area": math.pi * 120 - 0.3}, {"area": None}):
                 with self.subTest(stage=stage, change=change):
                     record = _passing_record(task)
                     obs = record["observed"]

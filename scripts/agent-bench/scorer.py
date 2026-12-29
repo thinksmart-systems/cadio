@@ -345,20 +345,19 @@ def check_extents(facts: dict[str, Any], expected_extents: list[float], tol: flo
 
 def _full_wall(cyl: dict, target: dict, dot: float, tol: float, *, classified: bool) -> bool | None:
     """Verify the full turn, length and both rim centers of a straight cylindrical wall."""
+    # Bounds alone survive a notch. Both readers measure the trimmed wall area.
+    area = cyl.get("area")
+    if not is_finite_number(area):
+        return None
+    length = area / (math.pi * cyl["diameter"])
+    if abs(length - target["height"]) > 1e-6:
+        return False
     if classified:
         length, angle = cyl.get("height"), cyl.get("angular_span")
         if not is_finite_number(length) or not is_finite_number(angle):
             return None
-        if abs(angle - math.tau) > 1e-6:
+        if abs(angle - math.tau) > 1e-6 or abs(length - target["height"]) > 1e-6:
             return False
-    else:
-        # SolidCraft measures the connected patches independently by surface area.
-        area = cyl.get("area")
-        if not is_finite_number(area):
-            return None
-        length = area / (math.pi * cyl["diameter"])
-    if abs(length - target["height"]) > 1e-6:
-        return False
 
     def rim(wall, offset):
         return [c + offset * a for c, a in zip(wall["center"], wall["axis"], strict=True)]
