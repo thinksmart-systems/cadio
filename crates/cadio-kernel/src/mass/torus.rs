@@ -284,7 +284,7 @@ fn quadrature(sign: f64, panels: u32) -> impl Iterator<Item = (f64, f64)> {
 
 /// Integrate the spatial differential in wire order, including when a
 /// coedge runs against its curve. Stateful angle lifts need this order.
-fn spatial_steps(
+pub(super) fn spatial_steps(
     body: &Body,
     coedge: &cadio_model::Coedge,
     mut add: impl FnMut(Point3, Vector3) -> Option<()>,

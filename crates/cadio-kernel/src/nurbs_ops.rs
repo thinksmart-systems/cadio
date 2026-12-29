@@ -729,16 +729,25 @@ pub fn fit_cubic_curve(
     if max_spans == 0 {
         return Err(refused("a fitting budget of no spans"));
     }
-    let estimate = |t: f64| derivative_estimate(&eval, t);
+    // Cache per-knot `(point, tangent)` and per-span `(segment, error)` so each bisection
+    // evaluates only the single new midpoint knot and its two child spans — O(M) instead of O(M²).
+    let sample_knot = |t: f64| (eval(t), derivative_estimate(&eval, t));
+    let build_span = |low: f64,
+                      high: f64,
+                      (p0, d0): (Point3, Vector3),
+                      (p1, d1): (Point3, Vector3)|
+     -> ([Point3; 4], f64) {
+        let width = high - low;
+        let segment = [p0, p0 + d0 * (width / 3.0), p1 + d1 * (-width / 3.0), p1];
+        let error = segment_error(&segment, low, high, &eval);
+        (segment, error)
+    };
     let mut bounds = vec![0.0, 1.0];
-    let segments = loop {
-        let segments: Vec<[Point3; 4]> = bounds
-            .windows(2)
-            .map(|pair| hermite_segment(&eval, &estimate, pair[0], pair[1]))
-            .collect();
-        let mut worst = (0, 0.0);
-        for (index, segment) in segments.iter().enumerate() {
-            let error = segment_error(segment, bounds[index], bounds[index + 1], &eval);
+    let mut knots_data = vec![sample_knot(0.0), sample_knot(1.0)];
+    let mut span_data = vec![build_span(0.0, 1.0, knots_data[0], knots_data[1])];
+    loop {
+        let mut worst = (0usize, 0.0_f64);
+        for (index, &(_, error)) in span_data.iter().enumerate() {
             if !error.is_finite() {
                 return Err(refused(
                     "a curve that is not finite over its parameter range",
@@ -749,19 +758,29 @@ pub fn fit_cubic_curve(
             }
         }
         if worst.1 <= tolerance * FIT_SAFETY {
-            break segments;
+            break;
         }
         if bounds.len() > max_spans {
             return Err(refused(
                 "a tolerance the cubic fit cannot reach within its span budget",
             ));
         }
-        let middle = 0.5 * (bounds[worst.0] + bounds[worst.0 + 1]);
-        if !(middle > bounds[worst.0] && middle < bounds[worst.0 + 1]) {
+        let idx = worst.0;
+        let low = bounds[idx];
+        let high = bounds[idx + 1];
+        let middle = 0.5 * (low + high);
+        if !(middle > low && middle < high) {
             return Err(refused("a span too narrow to split any further"));
         }
-        bounds.insert(worst.0 + 1, middle);
-    };
+        let mid_data = sample_knot(middle);
+        let left = build_span(low, middle, knots_data[idx], mid_data);
+        let right = build_span(middle, high, mid_data, knots_data[idx + 1]);
+        bounds.insert(idx + 1, middle);
+        knots_data.insert(idx + 1, mid_data);
+        span_data[idx] = left;
+        span_data.insert(idx + 1, right);
+    }
+    let segments: Vec<[Point3; 4]> = span_data.into_iter().map(|(s, _)| s).collect();
 
     // Two interior knot repeats keep the chain `C^1`; a `C^1` piecewise cubic chain lies exactly in
     // that spline space, so the sample solve returns the chain itself.
@@ -791,24 +810,6 @@ pub fn fit_cubic_curve(
         .collect();
     NurbsCurve::new(3, control, vec![1.0; net.len()], knots)
         .map_err(|_| refused("a fitted curve that is not a well-formed B-spline curve"))
-}
-
-/// One Hermite segment over `[low, high]`, as the four Bézier control points of a cubic.
-fn hermite_segment(
-    eval: &impl Fn(f64) -> Point3,
-    estimate: &impl Fn(f64) -> Vector3,
-    low: f64,
-    high: f64,
-) -> [Point3; 4] {
-    let width = high - low;
-    let start = eval(low);
-    let end = eval(high);
-    [
-        start,
-        start + estimate(low) * (width / 3.0),
-        end + estimate(high) * (-width / 3.0),
-        end,
-    ]
 }
 
 /// The point a cubic Bézier segment states at `t` in its own `[0, 1]`.
@@ -886,4 +887,44 @@ fn derivative_estimate(eval: &impl Fn(f64) -> Point3, t: f64) -> Vector3 {
         + Vector3::from(eval(t + step)) * 8.0
         + Vector3::from(eval(t + 2.0 * step)) * -1.0)
         * (1.0 / (12.0 * step))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn fit_cubic_curve_uses_linear_evaluations_across_adaptive_splits() {
+        let calls = Cell::new(0usize);
+        let target = |t: f64| -> Point3 {
+            calls.set(calls.get() + 1);
+            let angle = 2.0 * std::f64::consts::PI * t;
+            Point3::new(10.0 * t, 2.0 * angle.sin(), 1.5 * (2.0 * angle).cos())
+        };
+        let tol = 1e-4;
+        let fitted = fit_cubic_curve(target, tol, 64).expect("cubic fit succeeds");
+        let eval_count = calls.get();
+        // Quadratic O(M²) fitting previously took tens of thousands of evaluations across
+        // repeated full-chain recomputations; cached O(M) bisection stays strictly linear.
+        assert!(
+            eval_count < 2_500,
+            "expected O(M) evaluation count (< 2500), got {eval_count}"
+        );
+        for step in 0..=200 {
+            let t = step as f64 / 200.0;
+            let exact = Point3::new(
+                10.0 * t,
+                2.0 * (2.0 * std::f64::consts::PI * t).sin(),
+                1.5 * (4.0 * std::f64::consts::PI * t).cos(),
+            );
+            let approx = fitted.point_at(t);
+            assert!(
+                approx.distance(exact) <= tol * 1.5,
+                "fitted curve error {} > tol at t={t}",
+                approx.distance(exact)
+            );
+        }
+    }
 }

@@ -35,8 +35,9 @@ use refine::{
     warm_start_nurbs_uv,
 };
 use rings::{
-    band, band_rings, circle_points, domain_extent, ellipse_points, has_spline_trim,
-    parameter_grid, ring_of_loop_cached, rings_of_cached, simplify_chords, snap_corners, steps_for,
+    band, band_rings, circle_points, domain_extent, ellipse_points, extrusion_band,
+    has_spline_trim, parameter_grid, ring_of_loop_cached, rings_of_cached, simplify_chords,
+    snap_corners, steps_for,
 };
 pub(crate) use rings::{offset_mesh, ring_of_loop, rings_of, stated_domain};
 pub(crate) use sphere::sphere_cap;
@@ -278,6 +279,13 @@ fn face_triangles(
                     crate::capability::Capability::Sweep,
                     "a swept face's vertices do not span the sweep, so the face is not a wall",
                 ));
+            }
+            if generator.is_closed()
+                && let Some(strip) =
+                    extrusion_band(body, face, surface, unit, edge_cache, tolerance)
+            {
+                triangles.extend(strip);
+                return Ok(triangles);
             }
             // The cap's own sampler, so both sides of the shared edge carry the same points.
             let ring = match **generator {

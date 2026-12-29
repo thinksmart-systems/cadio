@@ -575,13 +575,39 @@ pub(crate) fn reconstruct_pcurve(
     let (period_u, period_v) = surface.period();
     let mut samples: Vec<Point2> = Vec::with_capacity(N);
 
+    // Helper: warm-start NURBS surface projection from a nearby `(ref_u, ref_v)` hint before
+    // falling back to a full coarse grid search.
+    let project_hinted = |pt: Point3, hint: Option<(f64, f64)>| -> Option<(f64, f64)> {
+        if let (SurfaceDef::Nurbs(ns), Some((hu, hv))) = (surface, hint) {
+            let ([ku0, ku1], [kv0, kv1]) = ns.domain();
+            let (u_range, v_range) = match domain {
+                Some(d) if d.u1 > d.u0 && d.v1 > d.v0 => ((d.u0, d.u1), (d.v0, d.v1)),
+                _ => ((ku0, ku1), (kv0, kv1)),
+            };
+            let seed = (
+                hu.clamp(u_range.0, u_range.1),
+                hv.clamp(v_range.0, v_range.1),
+            );
+            let target = Vector3::from(pt);
+            let accept_tol = (edge_tol * 0.05).max(1e-10 * (1.0 + target.length()));
+            if let Some((dist, u, v)) =
+                crate::surface_eval::refine_spline(ns, target, seed, u_range, v_range)
+                && dist <= accept_tol
+            {
+                return Some((u, v));
+            }
+        }
+        domain
+            .and_then(|dom| SurfaceEval::closest_point(surface, pt, Some(dom), proj_tol))
+            .or_else(|| SurfaceEval::closest_point(surface, pt, None, proj_tol))
+            .map(|pr| (pr.u, pr.v))
+    };
+
     for step in 0..N {
         let t = step as f64 / (N - 1) as f64;
         let pt = curve.point_at(t);
-        let proj = domain
-            .and_then(|dom| SurfaceEval::closest_point(surface, pt, Some(dom), proj_tol))
-            .or_else(|| SurfaceEval::closest_point(surface, pt, None, proj_tol))?;
-        let (mut u, mut v) = (proj.u, proj.v);
+        let hint = samples.last().map(|p| (p.x, p.y));
+        let (mut u, mut v) = project_hinted(pt, hint)?;
         if let Some(prev) = samples.last() {
             u = unwrap_near(prev.x, u, period_u);
             v = unwrap_near(prev.y, v, period_v);
@@ -625,12 +651,9 @@ pub(crate) fn reconstruct_pcurve(
         let frac = idx_f - idx0 as f64;
         let ref_u = samples[idx0].x * (1.0 - frac) + samples[idx1].x * frac;
         let ref_v = samples[idx0].y * (1.0 - frac) + samples[idx1].y * frac;
-        let proj = domain
-            .and_then(|dom| SurfaceEval::closest_point(surface, pt, Some(dom), proj_tol))
-            .or_else(|| SurfaceEval::closest_point(surface, pt, None, proj_tol));
-        if let Some(pr) = proj {
-            let u = unwrap_near(ref_u, pr.u, period_u);
-            let v = unwrap_near(ref_v, pr.v, period_v);
+        if let Some((raw_u, raw_v)) = project_hinted(pt, Some((ref_u, ref_v))) {
+            let u = unwrap_near(ref_u, raw_u, period_u);
+            let v = unwrap_near(ref_v, raw_v, period_v);
             Point3::new(u, v, 0.0)
         } else {
             Point3::new(anchor.x, anchor.y, 0.0)
@@ -680,14 +703,11 @@ pub(crate) fn reconstruct_pcurve(
         for step in 0..count {
             let t = step as f64 / (count - 1) as f64;
             let pt = curve.point_at(t);
-            let Some(proj) = domain
-                .and_then(|dom| SurfaceEval::closest_point(surface, pt, Some(dom), proj_tol))
-                .or_else(|| SurfaceEval::closest_point(surface, pt, None, proj_tol))
-            else {
+            let hint = ctrl.last().map(|p| (p.x, p.y));
+            let Some((mut u, mut v)) = project_hinted(pt, hint) else {
                 ok = false;
                 break;
             };
-            let (mut u, mut v) = (proj.u, proj.v);
             if let Some(prev) = ctrl.last() {
                 u = unwrap_near(prev.x, u, period_u);
                 v = unwrap_near(prev.y, v, period_v);

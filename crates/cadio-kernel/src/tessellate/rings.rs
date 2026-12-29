@@ -604,3 +604,159 @@ pub(super) fn band(
     }
     triangles
 }
+
+/// Conforming closed band tessellation for a `SurfaceDef::Extrusion` face bounded by two
+/// constant-elevation closed rim loops (including NURBS intersection curves produced by booleans).
+///
+/// Consumes the exact shared Stage 1 `edge_cache` polylines via `ring_of_chain_cached` so the
+/// extruded wall shares vertices bit-for-bit with its adjacent planar end caps, and orients the
+/// strip directly against the surface's analytic normal.
+pub(super) fn extrusion_band(
+    body: &Body,
+    face: &cadio_model::Face,
+    surface: &SurfaceDef,
+    unit: Vector3,
+    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    tolerance: Tolerance,
+) -> Option<Vec<Triangle>> {
+    use crate::surface_eval::SurfaceEval;
+
+    // Skip seam edges used twice on the same face; keep only rim coedges.
+    let mut edge_uses: BTreeMap<EntityId, usize> = BTreeMap::new();
+    for loop_ in &face.loops {
+        for coedge in &loop_.coedges {
+            *edge_uses.entry(coedge.edge).or_insert(0) += 1;
+        }
+    }
+
+    let plane_tol = (tolerance.linear() * 16.0).max(1e-6);
+    let mut buckets: Vec<(f64, Vec<&cadio_model::Coedge>)> = Vec::new();
+    for loop_ in &face.loops {
+        for coedge in &loop_.coedges {
+            if edge_uses.get(&coedge.edge).copied().unwrap_or(0) > 1 {
+                continue;
+            }
+            let pts: Vec<Point3> = if let Some(cached) = edge_cache.get(&coedge.edge) {
+                cached.clone()
+            } else {
+                let edge = body.edge(coedge.edge)?;
+                discretize_edge(body, edge, tolerance)?
+            };
+            if pts.is_empty() {
+                return None;
+            }
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for p in &pts {
+                let along = Vector3::from(*p).dot(unit);
+                lo = lo.min(along);
+                hi = hi.max(along);
+            }
+            if !lo.is_finite() || !hi.is_finite() || hi - lo > plane_tol {
+                return None;
+            }
+            let mid_along = 0.5 * (lo + hi);
+            if let Some((_, list)) = buckets
+                .iter_mut()
+                .find(|(h, _)| (*h - mid_along).abs() <= plane_tol)
+            {
+                list.push(coedge);
+            } else {
+                buckets.push((mid_along, vec![coedge]));
+            }
+        }
+    }
+
+    if buckets.len() != 2 {
+        return None;
+    }
+    buckets.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if (buckets[1].0 - buckets[0].0).abs() <= plane_tol {
+        return None;
+    }
+
+    let is_closed_chain = |coedges: &[&cadio_model::Coedge]| -> bool {
+        if coedges.is_empty() {
+            return false;
+        }
+        let mut first_start = None;
+        let mut prev_end = None;
+        for c in coedges {
+            let Some(e) = body.edge(c.edge) else {
+                return false;
+            };
+            let (s, end) = match c.sense {
+                Sense::Forward => (e.vertices[0], e.vertices[1]),
+                Sense::Reversed => (e.vertices[1], e.vertices[0]),
+            };
+            if first_start.is_none() {
+                first_start = Some(s);
+            }
+            if let Some(pe) = prev_end
+                && pe != s
+            {
+                return false;
+            }
+            prev_end = Some(end);
+        }
+        first_start.is_some() && first_start == prev_end
+    };
+    if !is_closed_chain(&buckets[0].1) || !is_closed_chain(&buckets[1].1) {
+        return None;
+    }
+
+    let mut low = ring_of_chain_cached(body, buckets[0].1.iter().copied(), edge_cache, tolerance);
+    let mut high = ring_of_chain_cached(body, buckets[1].1.iter().copied(), edge_cache, tolerance);
+    if low.len() < 3 || high.len() < 3 {
+        return None;
+    }
+
+    orient_ring(&mut low, unit);
+    orient_ring(&mut high, unit);
+    if let Some(start) = low.first().copied()
+        && let Some((offset, _)) = high.iter().enumerate().min_by(|(_, one), (_, other)| {
+            let across = |p: Point3| unit.cross(p - start).length();
+            across(**one).total_cmp(&across(**other))
+        })
+    {
+        high.rotate_left(offset);
+    }
+
+    let n = low.len();
+    let m = high.len();
+    let (mut i, mut j) = (0usize, 0usize);
+    let mut triangles = Vec::with_capacity(n + m);
+    while i < n || j < m {
+        let a = low[i % n];
+        let c = high[j % m];
+        let b = if (i + 1) * m < (j + 1) * n {
+            i += 1;
+            low[i % n]
+        } else {
+            j += 1;
+            high[j % m]
+        };
+        triangles.push(Triangle { a, b, c });
+    }
+
+    // Orient the whole strip once against the exact analytic surface normal times `face.sense`.
+    let step = (triangles.len() / 8).max(1);
+    let mut agreement = 0.0_f64;
+    for t in triangles.iter().step_by(step) {
+        let mid = Point3::new(
+            (t.a.x + t.b.x + t.c.x) / 3.0,
+            (t.a.y + t.b.y + t.c.y) / 3.0,
+            (t.a.z + t.b.z + t.c.z) / 3.0,
+        );
+        if let Some(pr) = surface.closest_point(mid, None, tolerance.linear()) {
+            let expected = surface.eval(pr.u, pr.v).normal * face.sense.sign();
+            agreement += t.area_vector().dot(expected);
+        }
+    }
+    if agreement < 0.0 {
+        for t in &mut triangles {
+            std::mem::swap(&mut t.b, &mut t.c);
+        }
+    }
+    Some(triangles)
+}
