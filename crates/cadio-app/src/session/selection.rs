@@ -84,6 +84,9 @@ impl Session {
     /// The world box the viewport has to show: every visible body, plus the feature
     /// being built, which is on screen and therefore has to be framed too.
     pub fn scene_bounds(&self) -> Option<cadio_viewer::Bounds> {
+        if self.large_assembly_streaming_active() {
+            return self.streaming_world_bounds();
+        }
         let mut bounds: Option<cadio_viewer::Bounds> = None;
         for entity in self.scene().into_iter().filter(|entity| entity.visible) {
             if let Some(entity_bounds) = entity.bounds() {
@@ -98,6 +101,9 @@ impl Session {
 
     /// Axis-aligned world bounds of one visible scene entity by feature ID.
     pub fn entity_bounds(&self, id: &str) -> Option<cadio_viewer::Bounds> {
+        if self.large_assembly_streaming_active() {
+            return self.streaming_entity_bounds(id);
+        }
         self.scene()
             .into_iter()
             .find(|entity| entity.visible && entity.id.to_string() == id)
@@ -115,6 +121,9 @@ impl Session {
 
     /// Preselection and keyboard cycling address visible bodies.
     pub fn pick_entity(&self, id: &str) -> Option<cadio_viewer::Pick> {
+        if self.large_assembly_streaming_active() {
+            return self.streaming_pick_entity(id);
+        }
         self.scene()
             .into_iter()
             .find(|entity| {
@@ -133,6 +142,9 @@ impl Session {
     /// pointer position means the same thing to a click and to an agent asking
     /// what is under it.
     pub fn pick_at(&self, x: f32, y: f32) -> Option<Pick> {
+        if self.large_assembly_streaming_active() {
+            return self.streaming_pick_at(x, y, PICK_TOLERANCE);
+        }
         let scene = self.scene();
         Pick::resolve(
             &scene,

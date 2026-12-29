@@ -417,6 +417,7 @@ impl Workbench {
                 agent
             },
             capture: Some(crate::gpu::capture),
+            capture_instanced: Some(crate::gpu::capture_instanced),
             agent_open: self.agent_open,
             diff_open: self.review().open,
             text_open: self.panels().source,

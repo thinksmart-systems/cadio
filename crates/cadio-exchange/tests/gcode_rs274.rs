@@ -580,3 +580,105 @@ fn rs274_restores_rotary_axes_after_g69_before_subsequent_non_indexed_operations
         "B/C rotary reset must precede subsequent non-indexed drill op:\n{text}"
     );
 }
+
+#[test]
+fn rs274_deduplicates_consecutive_identical_g00_rapids_and_preserves_retracts() {
+    let flat = ToolSpec::flat_end_mill(1, 6.0, 20.0, 8000.0, 600.0, 180.0);
+    let tp1 = sample_toolpath(
+        "face_op1",
+        vec![
+            ToolpathMove::Rapid {
+                to: [0.0, 0.0, 25.0],
+            },
+            // Exact duplicate at op start (e.g. initial approach + first pass rapid)
+            ToolpathMove::Rapid {
+                to: [0.0, 0.0, 25.0],
+            },
+            // Sub-ULP duplicate that formats identically
+            ToolpathMove::Rapid {
+                to: [0.00001, -0.00001, 25.0],
+            },
+            ToolpathMove::Linear {
+                to: [0.0, 0.0, 10.0],
+                feed_mm_min: 180.0,
+            },
+            ToolpathMove::Linear {
+                to: [20.0, 0.0, 10.0],
+                feed_mm_min: 600.0,
+            },
+            // Safe clearance retract back to the same XY/Z after cutting MUST be preserved
+            ToolpathMove::Rapid {
+                to: [0.0, 0.0, 25.0],
+            },
+            // Distinct rapid traverse MUST be preserved
+            ToolpathMove::Rapid {
+                to: [10.0, 0.0, 25.0],
+            },
+            // Redundant duplicate of the traverse MUST be dropped
+            ToolpathMove::Rapid {
+                to: [10.0, 0.0, 25.0],
+            },
+        ],
+        CamOperation::Facing {
+            stock_z_top_mm: 12.0,
+            target_z_mm: 10.0,
+            stepover_mm: 4.0,
+            axial_depth_mm: 2.0,
+        },
+        flat.clone(),
+    );
+    let tp2 = sample_toolpath(
+        "face_op2",
+        vec![
+            // New op starting at same coordinate as end of op1 MUST still emit its opening rapid
+            ToolpathMove::Rapid {
+                to: [10.0, 0.0, 25.0],
+            },
+            ToolpathMove::Linear {
+                to: [10.0, 0.0, 9.0],
+                feed_mm_min: 180.0,
+            },
+            ToolpathMove::Rapid {
+                to: [10.0, 0.0, 25.0],
+            },
+        ],
+        CamOperation::Facing {
+            stock_z_top_mm: 10.0,
+            target_z_mm: 9.0,
+            stepover_mm: 4.0,
+            axial_depth_mm: 1.0,
+        },
+        flat,
+    );
+
+    let text1 = rs274_text(&[&tp1, &tp2], GcodeOptions::default()).expect("rs274");
+    let text2 = rs274_text(&[&tp1, &tp2], GcodeOptions::default()).expect("rs274 repeat");
+    assert_eq!(text1, text2, "deduplicated RS-274 must be byte-identical");
+
+    let lines: Vec<&str> = text1.lines().collect();
+    for pair in lines.windows(2) {
+        assert!(
+            !(pair[0].starts_with("G00 ") && pair[0] == pair[1]),
+            "duplicate consecutive G00 rapid line found: `{}`\n{text1}",
+            pair[0]
+        );
+    }
+    // Op1 opening rapid + post-cut retract both exist (2 occurrences of X0 Y0 Z25).
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|&&l| l == "G00 X0.000 Y0.000 Z25.000")
+            .count(),
+        2,
+        "opening rapid and post-cut safe retract must both be preserved:\n{text1}"
+    );
+    // Op1 traverse + Op2 opening rapid + Op2 final retract = 3 occurrences of X10 Y0 Z25.
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|&&l| l == "G00 X10.000 Y0.000 Z25.000")
+            .count(),
+        3,
+        "distinct traverse and subsequent operation opening/retract rapids must be preserved:\n{text1}"
+    );
+}

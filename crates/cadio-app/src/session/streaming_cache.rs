@@ -27,6 +27,37 @@ use super::{Feature, Placement, Session, display, links};
 /// Default total resident mesh memory budget (32 MiB across cache + active frame bank).
 pub const DEFAULT_STREAMING_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 
+/// Active occurrence count at or above which live [`Session`] bounds, picking, and capture
+/// automatically route through [`StreamingSessionCache`] instead of eager `SceneEntity` expansion.
+pub const LARGE_ASSEMBLY_STREAMING_THRESHOLD: usize = 1_000;
+
+static NEXT_LIVE_CACHE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Live session-owned streaming cache state (automatically cleans up its temp cache directory).
+pub(super) struct SessionStreamingState {
+    pub(super) cache: StreamingSessionCache,
+    owned_temp_dir: Option<PathBuf>,
+}
+
+impl Drop for SessionStreamingState {
+    fn drop(&mut self) {
+        if let Some(dir) = self.owned_temp_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Telemetry snapshot of a live [`Session`]'s active [`StreamingSessionCache`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveStreamingSnapshot {
+    pub max_resident_bytes: usize,
+    pub resident_bytes: usize,
+    pub peak_total_retained_bytes: usize,
+    pub eager_expansion_bytes: usize,
+    pub total_occurrences: usize,
+    pub world_bounds: Option<Bounds>,
+}
+
 struct LocalDefinitionTemplate {
     /// Lightweight feature ID in `Session` used to materialize local display geometry transiently
     /// on demand during a RAM+disk cache miss (zero `SceneEntity` triangle vectors retained!).
@@ -80,6 +111,7 @@ pub struct StreamingSessionCache {
     frame_budget_bytes: usize,
     peak_total_retained_bytes: usize,
     indexed_revision: Option<u64>,
+    indexed_rollback: usize,
     indexed_isolated: Option<String>,
     bvh: StreamingBvh,
     templates: BTreeMap<DefinitionId, LocalDefinitionTemplate>,
@@ -110,6 +142,7 @@ impl StreamingSessionCache {
             frame_budget_bytes,
             peak_total_retained_bytes: 0,
             indexed_revision: None,
+            indexed_rollback: 0,
             indexed_isolated: None,
             bvh: StreamingBvh::default(),
             templates: BTreeMap::new(),
@@ -143,6 +176,16 @@ impl StreamingSessionCache {
         self.eager_expansion_bytes
     }
 
+    /// Peak combined resident bytes (LRU disk cache + active frame bank) observed so far.
+    pub fn peak_total_retained_bytes(&self) -> usize {
+        self.peak_total_retained_bytes
+    }
+
+    /// Mark indexed BVH & template metadata stale while preserving content-addressed disk entries.
+    pub fn invalidate(&mut self) {
+        self.indexed_revision = None;
+    }
+
     /// Active content digest for `(definition_id, lod)` if indexed (incorporating the most recent
     /// resolution bucket for projection-driven [`LodTier::Fine`] meshes).
     pub fn digest_for(&self, definition_id: &DefinitionId, lod: LodTier) -> Option<ContentDigest> {
@@ -166,7 +209,8 @@ impl StreamingSessionCache {
             .isolated()
             .filter(|id| session.document_feature(id).is_some())
             .map(str::to_owned);
-        let rev_changed = self.indexed_revision != Some(rev);
+        let rev_changed =
+            self.indexed_revision != Some(rev) || self.indexed_rollback != session.rollback();
         let iso_changed = self.indexed_isolated != current_isolated;
 
         if rev_changed || iso_changed {
@@ -267,6 +311,7 @@ impl StreamingSessionCache {
             self.bvh = StreamingBvh::build(occurrences);
             self.eager_expansion_bytes = eager_total;
             self.indexed_revision = Some(rev);
+            self.indexed_rollback = session.rollback();
             self.indexed_isolated = current_isolated;
         }
 
@@ -670,4 +715,276 @@ fn bounding_box_proxy_mesh(
         local_bounds: bounds,
         closed,
     }
+}
+
+impl Session {
+    /// Count active visible body/occurrence features in the currently evaluated document.
+    pub fn active_occurrence_count(&self) -> usize {
+        self.computed_features()
+            .iter()
+            .filter(|f| {
+                !f.suppressed && !f.hidden && (f.occurrence().is_some() || f.body.is_some())
+            })
+            .count()
+    }
+
+    /// Whether this live session exceeds [`LARGE_ASSEMBLY_STREAMING_THRESHOLD`] and should route
+    /// world bounds, picking, and capture through [`StreamingSessionCache`].
+    pub fn large_assembly_streaming_active(&self) -> bool {
+        self.view.explode == 0.0
+            && self.pending.is_none()
+            && self.active_occurrence_count() >= LARGE_ASSEMBLY_STREAMING_THRESHOLD
+    }
+
+    /// Whether the session's lazy [`StreamingSessionCache`] has been initialized.
+    pub fn streaming_cache_active(&self) -> bool {
+        self.streaming_cache.borrow().is_some()
+    }
+
+    /// Configure an explicit cache directory and combined resident byte budget for this live
+    /// session's [`StreamingSessionCache`].
+    pub fn configure_streaming_cache(
+        &self,
+        cache_dir: impl Into<PathBuf>,
+        max_resident_bytes: usize,
+    ) -> Result<(), CacheError> {
+        let cache = StreamingSessionCache::new(cache_dir, max_resident_bytes)?;
+        *self.streaming_cache.borrow_mut() = Some(SessionStreamingState {
+            cache,
+            owned_temp_dir: None,
+        });
+        Ok(())
+    }
+
+    /// Read live streaming cache telemetry if [`StreamingSessionCache`] has been initialized.
+    pub fn streaming_cache_snapshot(&self) -> Option<LiveStreamingSnapshot> {
+        let guard = self.streaming_cache.borrow();
+        let state = guard.as_ref()?;
+        let stats = state.cache.disk_cache().stats();
+        Some(LiveStreamingSnapshot {
+            max_resident_bytes: state.cache.max_resident_bytes(),
+            resident_bytes: stats.resident_bytes,
+            peak_total_retained_bytes: state.cache.peak_total_retained_bytes(),
+            eager_expansion_bytes: state.cache.eager_expansion_bytes(),
+            total_occurrences: state.cache.bvh().occurrences().len(),
+            world_bounds: state.cache.bvh().world_bounds(),
+        })
+    }
+
+    pub(super) fn invalidate_streaming_cache(&self) {
+        if let Some(state) = self.streaming_cache.borrow_mut().as_mut() {
+            state.cache.invalidate();
+        }
+    }
+
+    fn with_streaming_cache<R>(
+        &self,
+        f: impl FnOnce(&mut StreamingSessionCache) -> R,
+    ) -> Result<R, CacheError> {
+        let mut guard = self.streaming_cache.borrow_mut();
+        if guard.is_none() {
+            let seq = NEXT_LIVE_CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("cadio-live-stream-{}-{seq}", std::process::id()));
+            let cache = StreamingSessionCache::new(&dir, DEFAULT_STREAMING_BUDGET_BYTES)?;
+            *guard = Some(SessionStreamingState {
+                cache,
+                owned_temp_dir: Some(dir),
+            });
+        }
+        let state = guard.as_mut().expect("streaming state initialized");
+        Ok(f(&mut state.cache))
+    }
+
+    fn streaming_sync_viewport(&self) -> Viewport {
+        let vp = self.view.viewport;
+        if vp.width > 1.0 && vp.height > 1.0 {
+            vp
+        } else {
+            Viewport::new(1280.0, 720.0)
+        }
+    }
+
+    /// Stream one frustum-culled, LRU-bounded viewport frame directly from this live [`Session`].
+    pub fn stream_frame(
+        &self,
+        camera: &CameraState,
+        viewport: Viewport,
+        lod_policy: LodPolicy,
+    ) -> Result<StreamedFrame, CacheError> {
+        self.with_streaming_cache(|cache| cache.stream_frame(self, camera, viewport, lod_policy))?
+    }
+
+    pub(super) fn streaming_world_bounds(&self) -> Option<Bounds> {
+        let cam = self.view.camera;
+        let vp = self.streaming_sync_viewport();
+        self.with_streaming_cache(|cache| {
+            cache.sync_session(self, &cam, vp);
+            cache.bvh().world_bounds()
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub(super) fn streaming_entity_bounds(&self, id: &str) -> Option<Bounds> {
+        let cam = self.view.camera;
+        let vp = self.streaming_sync_viewport();
+        self.with_streaming_cache(|cache| {
+            cache.sync_session(self, &cam, vp);
+            cache
+                .bvh()
+                .occurrences()
+                .iter()
+                .find(|occ| occ.entity_id.as_str() == id)
+                .map(|occ| occ.world_bounds)
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub(super) fn streaming_has_entity(&self, id: &str) -> bool {
+        let cam = self.view.camera;
+        let vp = self.streaming_sync_viewport();
+        self.with_streaming_cache(|cache| {
+            cache.sync_session(self, &cam, vp);
+            cache
+                .bvh()
+                .occurrences()
+                .iter()
+                .any(|occ| occ.entity_id.as_str() == id)
+        })
+        .unwrap_or(false)
+    }
+
+    pub(super) fn streaming_pick_entity(&self, id: &str) -> Option<cadio_viewer::Pick> {
+        let cam = self.view.camera;
+        let vp = self.streaming_sync_viewport();
+        self.with_streaming_cache(|cache| {
+            cache.sync_session(self, &cam, vp);
+            cache
+                .bvh()
+                .occurrences()
+                .iter()
+                .find(|occ| occ.entity_id.as_str() == id)
+                .map(|occ| cadio_viewer::Pick::entity(occ.entity_id.clone()))
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub(super) fn streaming_pick_at(
+        &self,
+        x: f32,
+        y: f32,
+        tolerance: f32,
+    ) -> Option<cadio_viewer::Pick> {
+        let cam = self.view.camera;
+        let vp = self.view.viewport;
+        if vp.width <= 1.0 || vp.height <= 1.0 {
+            return None;
+        }
+        let candidate_ids: Vec<String> = self
+            .with_streaming_cache(|cache| {
+                cache.sync_session(self, &cam, vp);
+                let occs = cache.bvh().occurrences();
+                let indices: Vec<usize> = match FrustumPlanes::from_camera(&cam, vp) {
+                    Some(frustum) => cache
+                        .bvh()
+                        .visible_occurrences(&frustum, &cam, vp, LodPolicy::default())
+                        .visible
+                        .into_iter()
+                        .map(|v| v.occurrence_index)
+                        .collect(),
+                    None => (0..occs.len()).collect(),
+                };
+                let mut ids = Vec::new();
+                for idx in indices {
+                    let occ = &occs[idx];
+                    if bounds_hit_screen_point(occ.world_bounds, &cam, vp, x, y, tolerance) {
+                        ids.push(occ.entity_id.as_str().to_owned());
+                    }
+                }
+                ids
+            })
+            .ok()?;
+        if candidate_ids.is_empty() {
+            return None;
+        }
+        let wanted: BTreeSet<&str> = candidate_ids.iter().map(String::as_str).collect();
+        let features = self.computed_features();
+        let instance_ids: BTreeSet<&str> = features
+            .iter()
+            .filter(|f| f.occurrence_definition().is_some())
+            .map(|f| f.id.as_str())
+            .collect();
+        let mut candidates = Vec::with_capacity(wanted.len());
+        for feature in features {
+            if !wanted.contains(feature.id.as_str()) {
+                continue;
+            }
+            if feature
+                .occurrence_definition()
+                .is_some_and(|id| instance_ids.contains(id))
+            {
+                if let Some(placed) = links::placed_body(self, feature, |f| f.placement) {
+                    candidates.push(display::entity(
+                        placed.body,
+                        &feature.id,
+                        true,
+                        placed.placement,
+                    ));
+                }
+            } else if let Some(body) = feature.body.as_ref() {
+                candidates.push(display::entity(body, &feature.id, true, feature.placement));
+            }
+        }
+        cadio_viewer::Pick::resolve(
+            &candidates,
+            &cam,
+            vp,
+            cadio_viewer::Point2::new(x, y),
+            self.view.selection.filter(),
+            tolerance,
+        )
+    }
+}
+
+fn bounds_hit_screen_point(
+    bounds: Bounds,
+    camera: &CameraState,
+    viewport: Viewport,
+    x: f32,
+    y: f32,
+    tolerance: f32,
+) -> bool {
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut any_in_front = false;
+    for cx in [bounds.min.x, bounds.max.x] {
+        for cy in [bounds.min.y, bounds.max.y] {
+            for cz in [bounds.min.z, bounds.max.z] {
+                match camera.project(Vec3::new(cx, cy, cz), viewport) {
+                    Some(proj) if proj.depth > 0.0 => {
+                        any_in_front = true;
+                        min_x = min_x.min(proj.screen.x);
+                        max_x = max_x.max(proj.screen.x);
+                        min_y = min_y.min(proj.screen.y);
+                        max_y = max_y.max(proj.screen.y);
+                    }
+                    _ => {
+                        // A corner sits on or behind the camera plane: conservatively include so
+                        // near-plane straddling occurrences never suffer a false-negative pick.
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    any_in_front
+        && x >= min_x - tolerance
+        && x <= max_x + tolerance
+        && y >= min_y - tolerance
+        && y <= max_y + tolerance
 }

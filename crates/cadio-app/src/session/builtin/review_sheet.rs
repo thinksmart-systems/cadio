@@ -176,6 +176,60 @@ pub(super) fn build_capture_style(
     }
 }
 
+/// Render a single viewport frame for `ctx.session`, routing large assemblies (`>= 1,000`
+/// occurrences) through [`crate::session::streaming_cache::StreamingSessionCache`] + instanced
+/// GPU capture without eagerly expanding per-occurrence [`SceneEntity`] buffers.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_session_capture_frame(
+    ctx: &CallCtx<'_>,
+    camera: &CameraState,
+    width: u32,
+    height: u32,
+    background: [u8; 3],
+    requested_view: CaptureView,
+    style: crate::session::CaptureStyle,
+    backend: CaptureBackend,
+) -> Result<(crate::session::Capture, &'static str), CommandError> {
+    if ctx.session.large_assembly_streaming_active()
+        && requested_view != CaptureView::Quad
+        && style.render_mode == cadio_viewer::RenderMode::Interactive
+        && backend != CaptureBackend::Software
+        && let Some(render_instanced) = ctx.ui.capture_instanced
+    {
+        let viewport = Viewport::new(width as f32, height as f32);
+        let streamed = ctx
+            .session
+            .stream_frame(
+                camera,
+                viewport,
+                cadio_viewer::streaming::LodPolicy::default(),
+            )
+            .map_err(|err| CommandError::Refused(format!("streaming cache failed: {err}")))?;
+        if let Some(gpu_cap) = crate::session::with_capture_style(style.clone(), || {
+            render_instanced(&streamed.scene, camera, width, height, background)
+        }) {
+            return Ok((gpu_cap, "gpu"));
+        }
+        if backend == CaptureBackend::Gpu {
+            return Err(CommandError::Refused(format!(
+                "no GPU adapter here can render {width} by {height}; try `backend: \"software\"`"
+            )));
+        }
+    }
+    let scene = ctx.session.scene();
+    render_capture_frame(
+        &scene,
+        camera,
+        width,
+        height,
+        background,
+        requested_view,
+        style,
+        backend,
+        ctx.ui.capture,
+    )
+}
+
 /// Render a single viewport frame through the shared offscreen GPU or deterministic software path.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_capture_frame(
@@ -469,7 +523,7 @@ fn divider_pixel(bg: [u8; 3]) -> image::Rgba<u8> {
 
 fn render_contact_sheet(
     ctx: &CallCtx<'_>,
-    scene: &[SceneEntity],
+    scene: Option<&[SceneEntity]>,
     spec: &SheetRenderSpec,
 ) -> Result<(Vec<u8>, CaptureBackend, &'static str), CommandError> {
     let width = spec.width;
@@ -529,17 +583,30 @@ fn render_contact_sheet(
         let tile_w = tw.min(width.saturating_sub(ox));
         let tile_h = th.min(height.saturating_sub(oy));
         let camera = fitted_named_camera(base_camera, named, projection, bounds, tile_w, tile_h);
-        let (capture, label) = render_capture_frame(
-            scene,
-            &camera,
-            tile_w,
-            tile_h,
-            background,
-            CaptureView::Current,
-            style.clone(),
-            active_backend,
-            ctx.ui.capture,
-        )?;
+        let (capture, label) = if let Some(scene) = scene {
+            render_capture_frame(
+                scene,
+                &camera,
+                tile_w,
+                tile_h,
+                background,
+                CaptureView::Current,
+                style.clone(),
+                active_backend,
+                ctx.ui.capture,
+            )?
+        } else {
+            render_session_capture_frame(
+                ctx,
+                &camera,
+                tile_w,
+                tile_h,
+                background,
+                CaptureView::Current,
+                style.clone(),
+                active_backend,
+            )?
+        };
         if index == 0 {
             used_label = label;
             active_backend = if label == "gpu" {
@@ -755,7 +822,10 @@ fn run_review_sheet(
     let background = params.background.unwrap_or(DEFAULT_BACKGROUND);
     let requested_backend = params.backend.unwrap_or(CaptureBackend::Auto);
 
-    let scene = ctx.session.scene();
+    let streaming_gpu = ctx.session.large_assembly_streaming_active()
+        && requested_backend != CaptureBackend::Software
+        && ctx.ui.capture_instanced.is_some();
+    let eager_scene = (!streaming_gpu).then(|| ctx.session.scene());
     let bounds = ctx.session.scene_bounds();
     let mut base_camera = CameraState::default();
     base_camera.set_z_up(ctx.session.view().camera().z_up());
@@ -770,7 +840,7 @@ fn run_review_sheet(
         requested_backend,
     };
     let (sheet_png, locked_backend, backend_label) =
-        render_contact_sheet(ctx, &scene, &render_spec)?;
+        render_contact_sheet(ctx, eager_scene.as_deref(), &render_spec)?;
 
     // 3. Render optional section cutaway using the same backend and scene snapshot.
     let section_rendered = if let Some(sec) = validated_section {
@@ -799,17 +869,30 @@ fn run_review_sheet(
             width,
             height,
         );
-        let (capture, _) = render_capture_frame(
-            &scene,
-            &section_camera,
-            width,
-            height,
-            background,
-            CaptureView::Current,
-            section_style,
-            locked_backend,
-            ctx.ui.capture,
-        )?;
+        let (capture, _) = if let Some(scene) = eager_scene.as_deref() {
+            render_capture_frame(
+                scene,
+                &section_camera,
+                width,
+                height,
+                background,
+                CaptureView::Current,
+                section_style,
+                locked_backend,
+                ctx.ui.capture,
+            )?
+        } else {
+            render_session_capture_frame(
+                ctx,
+                &section_camera,
+                width,
+                height,
+                background,
+                CaptureView::Current,
+                section_style,
+                locked_backend,
+            )?
+        };
         Some((sec.axis, offset, sec.flip, capture))
     } else {
         None

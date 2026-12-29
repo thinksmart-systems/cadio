@@ -372,6 +372,7 @@ impl Host {
         UiSnapshot {
             agent,
             capture: Some(crate::gpu::capture),
+            capture_instanced: Some(crate::gpu::capture_instanced),
             grid: self.session.view().grid(),
             display: self.session.view().display(),
             ..UiSnapshot::default()

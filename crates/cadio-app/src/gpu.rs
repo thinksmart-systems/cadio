@@ -424,6 +424,60 @@ pub fn capture_styled(
             scene, camera, width, height, background, &style, style.spp,
         );
     }
+    let renderer = configure_capture_renderer(width, height, background, &style, camera)?;
+    renderer.apply_entity_materials(scene, &style.entity_materials);
+    let viewport = cadio_viewer::Viewport::new(width as f32, height as f32);
+    let matrix = camera.view_projection(viewport)?;
+    let mesh = renderer.upload(scene, camera, viewport);
+    let pixels = renderer.render(&mesh, matrix);
+    let (w, h) = renderer.size();
+    encode_capture_bgra_png(pixels, w, h, background)
+}
+
+/// Render a shared-definition, frustum-culled [`cadio_viewer::InstancedScene`] as a PNG without
+/// eagerly expanding per-occurrence [`cadio_viewer::SceneEntity`] buffers.
+pub fn capture_instanced(
+    scene: &cadio_viewer::InstancedScene,
+    camera: &cadio_viewer::CameraState,
+    width: u32,
+    height: u32,
+    background: [u8; 3],
+) -> Option<Capture> {
+    capture_instanced_styled(
+        scene,
+        camera,
+        width,
+        height,
+        background,
+        crate::session::active_capture_style().unwrap_or_default(),
+    )
+}
+
+/// Render a styled headless viewport capture from a shared-definition [`cadio_viewer::InstancedScene`].
+pub fn capture_instanced_styled(
+    scene: &cadio_viewer::InstancedScene,
+    camera: &cadio_viewer::CameraState,
+    width: u32,
+    height: u32,
+    background: [u8; 3],
+    style: crate::session::CaptureStyle,
+) -> Option<Capture> {
+    let renderer = configure_capture_renderer(width, height, background, &style, camera)?;
+    let viewport = cadio_viewer::Viewport::new(width as f32, height as f32);
+    let matrix = camera.view_projection(viewport)?;
+    let mesh = renderer.upload_instanced(scene, camera);
+    let pixels = renderer.render_instanced(&mesh, matrix);
+    let (w, h) = renderer.size();
+    encode_capture_bgra_png(pixels, w, h, background)
+}
+
+fn configure_capture_renderer(
+    width: u32,
+    height: u32,
+    background: [u8; 3],
+    style: &crate::session::CaptureStyle,
+    camera: &cadio_viewer::CameraState,
+) -> Option<Renderer> {
     let renderer = Renderer::new_culling(width, height)?;
     let material = MaterialPreset::parse(style.material.label()).unwrap_or_default();
     renderer.sync_pbr_packs(&style.pbr_packs, style.unit_scale_mm);
@@ -444,16 +498,19 @@ pub fn capture_styled(
     if let Some(ref custom_global) = style.material_override {
         renderer.set_material_by_name(custom_global);
     }
-    renderer.apply_entity_materials(scene, &style.entity_materials);
     renderer.set_camera(camera);
     renderer.set_section_plane(style.section_plane);
     renderer.set_ground_shadow(style.ground_shadow);
     renderer.set_dark_theme(dark_theme);
-    let viewport = cadio_viewer::Viewport::new(width as f32, height as f32);
-    let matrix = camera.view_projection(viewport)?;
-    let mesh = renderer.upload(scene, camera, viewport);
-    let pixels = renderer.render(&mesh, matrix);
-    let (w, h) = renderer.size();
+    Some(renderer)
+}
+
+fn encode_capture_bgra_png(
+    pixels: Vec<u8>,
+    w: u32,
+    h: u32,
+    background: [u8; 3],
+) -> Option<Capture> {
     let mut image = image::RgbaImage::from_raw(w, h, pixels)?;
     let bg_lin = [
         srgb_byte_to_linear(background[0]),

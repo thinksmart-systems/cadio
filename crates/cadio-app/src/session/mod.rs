@@ -873,6 +873,8 @@ pub struct Session {
     agent_requested: Option<bool>,
     /// The drawn scene, kept until what it depends on changes. `None` until the first frame.
     scene_cache: std::cell::RefCell<Option<scene::CachedScene>>,
+    /// Lazily-initialized out-of-core streaming cache for large assemblies (`>= 1,000` occurrences).
+    streaming_cache: std::cell::RefCell<Option<streaming_cache::SessionStreamingState>>,
     /// Cached body-local mass properties keyed by `Arc<Body>` identity.
     mass_cache: mass::BodyMassCache,
     /// Cached interfering entity IDs keyed by scene + clash highlight state.

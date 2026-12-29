@@ -80,6 +80,7 @@ fn snapshot(core: &AgentCore, session: &Session) -> UiSnapshot {
             .map(|state| state.clone())
             .unwrap_or_default(),
         capture: Some(crate::gpu::capture),
+        capture_instanced: Some(crate::gpu::capture_instanced),
         grid: session.view().grid(),
         display: session.view().display(),
         ..UiSnapshot::default()
