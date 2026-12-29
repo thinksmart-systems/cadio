@@ -77,6 +77,8 @@ pub struct CylinderFact {
     pub height: f64,
     /// Total angular sweep in radians (clamped to `<= 2*pi`).
     pub angular_span: f64,
+    /// Total trimmed wall area, unavailable if any patch could not be measured.
+    pub area: Option<f64>,
     /// Number of B-Rep faces merged into this cylinder fact.
     pub face_count: usize,
 }
@@ -343,6 +345,7 @@ struct CylinderAccum {
     z_min: f64,
     z_max: f64,
     angles: (f64, f64),
+    area: Option<f64>,
     face_count: usize,
 }
 
@@ -409,6 +412,9 @@ fn compile_cylinders(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Vec<
             z_min,
             z_max,
             angles,
+            area: try_face_area(body, face, surface)
+                .ok()
+                .filter(|a| a.is_finite() && *a > 0.0),
             face_count: 1,
         }));
     }
@@ -442,6 +448,7 @@ fn compile_cylinders(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Vec<
                 // Axial splits cover the same arc. Circumferential splits
                 // extend it, including when they meet at the periodic seam.
                 include_interval(&mut group.angles, patch.angles, Some(TAU));
+                group.area = group.area.zip(patch.area).map(|(a, b)| a + b);
                 group.face_count += 1;
                 pending.push(next);
             }
@@ -456,6 +463,7 @@ fn compile_cylinders(body: &Body, faces: &[&Face], tolerance: Tolerance) -> Vec<
             center: clean_vec(center),
             height: clean_scalar((group.z_max - group.z_min).max(0.0)),
             angular_span: clean_scalar((group.angles.1 - group.angles.0).min(TAU)),
+            area: group.area.filter(|a| a.is_finite()).map(clean_scalar),
             face_count: group.face_count,
         });
     }
@@ -873,6 +881,7 @@ mod tests {
         assert!((bore.diameter - 6.0).abs() < 1e-9);
         assert_eq!(bore.axis, [0.0, 0.0, 1.0]);
         assert!((bore.height - 4.0).abs() < 1e-9);
+        assert!((bore.area.expect("bore area") - TAU * 3.0 * 4.0).abs() < 1e-9);
         let sym = facts.symmetry.expect("symmetry facts");
         assert!(sym.x && sym.y && sym.z);
         let wall = facts.wall_thickness.expect("wall thickness summary");

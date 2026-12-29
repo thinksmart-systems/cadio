@@ -161,6 +161,11 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
                 valid = _valid_wall if key == "expected_walls" else _valid_cylinder
                 if not isinstance(targets, list) or not targets or not all(map(valid, targets)):
                     errors.append(f"{tid}: {key} requires valid feature measurements")
+                elif key in ("expected_bores", "expected_bosses") and any(
+                    not is_finite_number(t.get("height")) or t["height"] <= 0
+                    for t in targets if key == "expected_bores" or "height" in t
+                ):
+                    errors.append(f"{tid}: {key} requires positive wall heights")
                 elif oracle.get("expected_bodies") == 1:
                     if any("role" in t for t in targets):
                         errors.append(f"{tid}: {key} needs a single body or named assembly members")
@@ -344,34 +349,57 @@ def check_extents(facts: dict[str, Any], expected_extents: list[float], tol: flo
     return all(abs(measured[i] - float(expected_extents[i])) <= tol for i in range(3))
 
 
+def _full_wall(cyl: dict, target: dict, dot: float, tol: float, *, classified: bool) -> bool | None:
+    """Verify the full turn, length and both rim centers of a straight cylindrical wall."""
+    # Bounds alone survive a notch. Both readers measure the trimmed wall area.
+    area = cyl.get("area")
+    if not is_finite_number(area):
+        return None
+    length = area / (math.pi * cyl["diameter"])
+    if abs(length - target["height"]) > 1e-6:
+        return False
+    if classified:
+        length, angle = cyl.get("height"), cyl.get("angular_span")
+        if not is_finite_number(length) or not is_finite_number(angle):
+            return None
+        if abs(angle - math.tau) > 1e-6 or abs(length - target["height"]) > 1e-6:
+            return False
+
+    def rim(wall, offset):
+        return [c + offset * a for c, a in zip(wall["center"], wall["axis"], strict=True)]
+
+    # A reversed axis exchanges the two ends of the same cylinder.
+    half = math.copysign(length / 2, dot)
+    return all(math.dist(rim(cyl, sign * half), rim(target, sign * target["height"] / 2)) <= tol
+               for sign in (-1, 1))
+
+
 def check_cylinders(
     facts: dict, expected: list[dict], *, kind: str | None, tol: float = 0.15,
-) -> bool:
-    """Match distinct cylinders. SolidCraft reports the axes without classifying the material side."""
+) -> bool | None:
+    """Match distinct cylinders. SolidCraft reports axes without classifying the material side."""
     bodies = facts.get("bodies")
     if not isinstance(bodies, list) or not expected or not all(map(_valid_cylinder, expected)):
         return False
     found = [cyl for body in bodies for cyl in body.get("cylinders") or []
              if _valid_cylinder(cyl) and (kind is None or cyl.get("kind") == kind)]
-    for exp in expected:
-        exp_d = float(exp["diameter"])
-        exp_c = [float(v) for v in exp["center"]]
-        exp_a = [float(v) for v in exp["axis"]]
-        matched = False
+    for target in expected:
+        missing = False
         for index, cyl in enumerate(found):
-            if abs(float(cyl["diameter"]) - exp_d) > tol:
+            if abs(cyl["diameter"] - target["diameter"]) > tol or math.dist(cyl["center"], target["center"]) > tol:
                 continue
-            c = [float(v) for v in cyl["center"]]
-            if any(abs(c[i] - exp_c[i]) > tol for i in range(3)):
+            dot = sum(a * b for a, b in zip(cyl["axis"], target["axis"], strict=True))
+            if abs(dot) < 0.999:
                 continue
-            a = [float(v) for v in cyl["axis"]]
-            dot = abs(a[0] * exp_a[0] + a[1] * exp_a[1] + a[2] * exp_a[2])
-            if dot >= 0.999:
-                found.pop(index)
-                matched = True
-                break
-        if not matched:
-            return False
+            if "height" in target:
+                complete = _full_wall(cyl, target, dot, tol, classified=kind is not None)
+                if not complete:
+                    missing |= complete is None
+                    continue
+            found.pop(index)
+            break
+        else:
+            return None if missing else False
     return True
 
 

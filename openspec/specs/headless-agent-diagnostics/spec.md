@@ -157,6 +157,12 @@ Where the manifest specifies wall orientation, face area or exterior cylinder lo
 - **WHEN** a shell opens on the wrong side, a taper reverses, a boss shifts, a chamfer replaces a fillet, or a frame turns within its original bounds
 - **THEN** unchanged volume and bounds cannot earn credit for the affected stage or the edit, including draft credit
 
+#### Scenario: A centered cylinder has incorrect ends
+
+- **WHEN** a full cylindrical wall ends short, has incomplete coverage or moves a rim center outside the position tolerance
+- **THEN** the affected edit, reopen or STEP readback cannot earn credit even if the volume, diameter and midpoint match
+- **AND** reversing the direction of an unchanged cylinder preserves the result
+
 #### Scenario: Verify a feature on its intended assembly member
 
 - **WHEN** the task specifies holes, cylinders or walls on placed assembly members
