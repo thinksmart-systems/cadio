@@ -1179,8 +1179,29 @@ fn a_periodic_wall_with_a_seam_shares_its_cap_edges() {
         sense: Sense::Reversed,
         pcurve: None,
     });
-    validate(&body).expect("closed cylinder");
-    let mesh = tessellate(&body, tol).expect("cylinder mesh");
-    assert!(is_closed(&mesh));
-    assert!((mass::volume(&body) - PI * 25. * 8.).abs() < 1e-6);
+    let expected = PI * 25. * 8.;
+    for transpose in [false, true] {
+        if transpose {
+            let SurfaceDef::Nurbs(s) = &mut body.surfaces[2] else {
+                unreachable!()
+            };
+            let n = s.control[0].len();
+            s.control = (0..n)
+                .map(|j| s.control.iter().map(|r| r[j]).collect())
+                .collect();
+            s.weights = (0..n)
+                .map(|j| s.weights.iter().map(|r| r[j]).collect())
+                .collect();
+            std::mem::swap(&mut s.knots_u, &mut s.knots_v);
+            body.shells[0].faces[2].sense = Sense::Reversed;
+        }
+        for start in 0..4 {
+            validate(&body).expect("closed cylinder");
+            let mesh = tessellate(&body, tol).expect("cylinder mesh");
+            assert!(is_closed(&mesh), "transposed {transpose}, start {start}");
+            assert!((mesh_volume(&mesh) - expected).abs() < 0.002 * expected);
+            assert!((mass::volume(&body) - expected).abs() < 1e-6);
+            body.shells[0].faces[2].loops[0].coedges.rotate_left(1);
+        }
+    }
 }
