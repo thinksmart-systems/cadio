@@ -249,6 +249,35 @@ class AgentBenchFitTests(unittest.TestCase):
 
 
 class AgentBenchGeometryChecksTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise the housing edit")
+    def test_equal_volume_housing_requires_a_centered_cavity(self):
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "ee_04_heatsink_housing_wall_4")
+
+        def action(tool, **args):
+            return {"tool": "doc." + tool, "args": args}
+
+        # Cut the same 82 x 52 x 20 pocket twice. Only the second cut leaves 5 and 3 mm walls.
+        for offset in (0, 1):
+            actions = [
+                action("create_body", width=90, height=60, above=12, below=12),
+                action("create_body", width=82, height=52, above=14, below=8),
+                action("place", id="f2", x=offset),
+                action("combine_removal", a="f1", b="f2"),
+                action("create_body", width=84, height=2, above=4, below=4),
+                action("place", id="f4", x=0),
+                action("set_hidden", id="f4", hidden=True),
+                action("pattern_linear", definition="f4", count=7, direction=[0, 1, 0], offset=[0, -24, -16], spacing=8),
+                *(action("fit", a="f3", b=f"f{i}", declared=0, tolerance=0.001) for i in range(5, 12)),
+            ]
+            with self.subTest(offset=offset):
+                trial = dict(task, setup_actions=actions, reference_actions=[])
+                result = scorer.run_offline_task(trial, os.environ["CADIO_BIN"], REPO_ROOT)
+                self.assertIs(result["passed"], offset == 0)
+                for stage in ("", "reopened_", "step_"):
+                    for metric in ("volume", "extents", "placements", "fits", "lint_clean", "bodies"):
+                        self.assertIs(result["checks"][stage + metric], True)
+                    self.assertIs(result["checks"][stage + "walls (housing)"], offset == 0)
+
     @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise the enclosure edit")
     def test_board_hole_can_move_within_screw_clearance_without_moving_the_post(self):
         task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "ee_01_pcb_enclosure_height_38")
@@ -546,6 +575,8 @@ class ProductReadbackTests(unittest.TestCase):
             ("ee_01", "board", "cylinders", 0.05), ("ee_02", "post_sw", "cylinders", 0.10),
             ("ee_07", "board", "cylinders", 0.05), ("ee_10", "post_ne", "cylinders", 0.10),
             ("ee_01", "shell", "planes", 0.10), ("ee_07", "shell", "planes", 0.10),
+            ("ee_02", "shell", "planes", 0.10), ("ee_10", "shell", "planes", 0.10),
+            ("ee_04", "housing", "planes", 1.0),
         ):
             task = tasks[name]
             oracle = task["oracle"]
@@ -574,7 +605,8 @@ class ProductReadbackTests(unittest.TestCase):
                     if defect == "missing":
                         del bodies[role][field]
                     elif defect == "other body":
-                        bodies["lid"][field].append(features.pop())
+                        other = next(body for name, body in bodies.items() if name != role)
+                        other[field].append(features.pop())
                     else:
                         features[-1]["center" if field == "cylinders" else "centroid"][0] += shift
                     for a, b in ((bad, good), (good, bad)):

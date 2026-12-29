@@ -32,6 +32,8 @@ For a single part, check placement and features separately. Moving only the stoc
 
 For multiple parts, each target in `expected_bores`, `expected_bosses` or `expected_walls` names its owning `role`. Each reader matches roles by world bounds before checking a member's features. The tighter of the feature and assembly tolerances applies to linear measurements. The enclosure checks cover all four post bores and, where present, all four PCB holes and the four walls of the USB opening. Contact or clearance alone cannot establish hole alignment.
 
+The enclosure and heatsink tasks check the cavity floor and all four inner walls on the shell, including preserved stock for refusal tasks. Their positions follow from the outer bounds and wall thickness. For the PCB shell, subtract the 13 × 6 mm USB opening from the front wall area and first moment before computing its centroid. Moving the cavity changes wall thickness even when the total volume, mounting contacts and outer dimensions stay fixed.
+
 The SolidCraft reader joins exact cylindrical patches that share an edge and lie on the same cylinder within one body. It projects the area-weighted centroid onto the axis. An axial split of a through hole preserves its reported centre. Separate holes on the same axis retain separate measurements.
 
 For declared fits, Cadio checks actual contact distances against the frozen pairs in live and reopened documents. For each disposable STEP import only, it records raw lint, reapplies the frozen fits and measures the pairs again. Unrelated warnings, missing pairs and lower bounds cannot certify a fit. The source documents remain untouched.
