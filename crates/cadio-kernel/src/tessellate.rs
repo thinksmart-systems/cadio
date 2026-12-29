@@ -490,7 +490,11 @@ fn face_triangles(
                 triangles.extend(polar::mesh(surface, face.sense, tolerance, &rings[0], rim));
                 return Ok(triangles);
             }
-            if !rings.is_empty() && (matches!(region, Region::Trimmed) || folded) {
+            if !rings.is_empty()
+                && (matches!(region, Region::Trimmed)
+                    || folded
+                    || (conforming && grid::wraps(surface)))
+            {
                 triangles.extend(trimmed_patch_cached(
                     body, face, surface, face.sense, edge_cache, tolerance,
                 )?);

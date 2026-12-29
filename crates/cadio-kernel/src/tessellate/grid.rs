@@ -393,7 +393,7 @@ pub(super) fn nurbs_region(
     rings: &[Vec<Point3>],
     tolerance: Tolerance,
 ) -> Region {
-    let region = crate::nurbs::region(
+    crate::nurbs::region(
         face,
         surface,
         rings,
@@ -401,17 +401,7 @@ pub(super) fn nurbs_region(
             .linear()
             .max(face.tolerance.linear())
             .max(body.tolerance.linear()),
-    );
-    // A grid wrapped in one direction cannot conform its end rows to
-    // adjacent faces. Use their shared edge samples even when the rim
-    // covers the full parameter domain.
-    if !rings.is_empty() && matches!(region, Region::Full) {
-        let (u, v) = crate::surface_eval::spline_periods(surface);
-        if u.is_some() != v.is_some() {
-            return Region::Trimmed;
-        }
-    }
-    region
+    )
 }
 
 /// A complete patch next to a trimmed face conforms its perimeter to the
@@ -458,13 +448,17 @@ pub(super) fn conforming_faces(
     let mut conforming = BTreeSet::new();
     let mut perimeter = BTreeSet::new();
     for &(face, patch) in &grids {
-        // Wrapped grids and fans keep their own boundary rows. They
-        // supply those samples to their neighbours, never the reverse.
-        if crate::nurbs_intersect::closes_along(patch.as_ref(), true)
-            || crate::nurbs_intersect::closes_along(patch.as_ref(), false)
-            || has_pole(patch)
-        {
+        if has_pole(patch) {
             continue;
+        }
+        // Wrapped walls share rows with grid caps. Only a single-period
+        // wall next to a cached boundary needs to follow its rim samples.
+        let wrapped = wraps(patch);
+        if wrapped {
+            let (u, v) = crate::surface_eval::spline_periods(patch);
+            if u.is_some() == v.is_some() {
+                continue;
+            }
         }
         let edges = &face.loops[0].coedges;
         // A grid whose support misses a topological corner must follow
@@ -489,7 +483,8 @@ pub(super) fn conforming_faces(
                     })
                 })
         };
-        if edges.iter().any(|c| cached.contains(&c.edge)) || edges.iter().any(shifted) {
+        if edges.iter().any(|c| cached.contains(&c.edge)) || (!wrapped && edges.iter().any(shifted))
+        {
             conforming.insert(face.id);
             perimeter.extend(edges.iter().map(|c| c.edge));
         }
@@ -543,6 +538,11 @@ pub(super) fn conforming_faces(
         }
     }
     conforming
+}
+
+pub(super) fn wraps(patch: &cadio_model::NurbsSurface) -> bool {
+    crate::nurbs_intersect::closes_along(patch, true)
+        || crate::nurbs_intersect::closes_along(patch, false)
 }
 
 fn has_pole(surface: &cadio_model::NurbsSurface) -> bool {
