@@ -1,6 +1,6 @@
 # Weeks 3–4 Live LLM Comparison: Cadio vs SolidCraft (30 Frozen Tasks)
 
-> **Historical run with the v1 verifier.** It could combine body count and dimensions from different readers, relax task tolerances and accept a same-volume change after reopening. The false-pass count covers negative controls only. Keep these results separate from v2 trials. Regrading requires the original native and STEP files.
+> **Historical run with the v1 verifier.** It could combine body count and dimensions from different readers, relax task tolerances and accept a same-volume change after reopening. The false-pass count covers negative controls only. Keep these results separate from v2/v4 trials. Regrading requires the original native and STEP files. See [agent-bench-30-live-compare-v4.md](agent-bench-30-live-compare-v4.md) for the subsequent `2026-12-29` `agent-bench-scorecard-v4` run on `f521f6f8` with independent OCCT readback.
 
 - **Generated (UTC)**: `2026-12-22T05:52:39Z`
 - **Manifest**: `scripts/agent-bench/tasks.json` (`30` tasks, `3` trials/task)
