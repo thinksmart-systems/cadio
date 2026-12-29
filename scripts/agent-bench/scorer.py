@@ -142,15 +142,16 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
         if not isinstance(oracle, dict):
             errors.append(f"{tid}: missing oracle object")
         else:
+            layout = oracle.get("assembly")
+            valid_layout = _valid_assembly(layout, oracle.get("expected_bodies"))
             if group == "existing_edit" and not expect_refusal:
-                if not _valid_edit(oracle.get("parameter_edit")) or oracle.get("require_reopen_survival") is not True:
+                if (not valid_layout or not _valid_edit(oracle.get("parameter_edit"), layout)
+                        or oracle.get("require_reopen_survival") is not True):
                     errors.append(f"{tid}: require a reversible parameter edit and reopen")
             elif "parameter_edit" in oracle:
                 errors.append(f"{tid}: parameter edits require a nominal native edit")
             if type(oracle.get("require_lint_clean")) is not bool or (expect_refusal and not oracle["require_lint_clean"]):
                 errors.append(f"{tid}: declare the lint requirement and require clean stock for refusals")
-            layout = oracle.get("assembly")
-            valid_layout = _valid_assembly(layout, oracle.get("expected_bodies"))
             if not valid_layout:
                 errors.append(f"{tid}: invalid assembly placements or fit requirements")
             for key in ("expected_bores", "expected_bosses", "expected_walls"):
@@ -559,12 +560,15 @@ def feature_checks(
     return checks
 
 
-def _valid_edit(edit: dict) -> bool:
+def _valid_edit(edit: dict, layout: dict) -> bool:
     if not isinstance(edit, dict) or not isinstance(edit.get("name"), str) or not edit["name"]:
         return False
     bindings = edit.get("bindings")
+    bounds = edit.get("original_bounds")
     return (all(is_finite_number(edit.get(k)) for k in ("value", "original", "original_volume"))
             and edit["value"] != edit["original"] and edit["original_volume"] > 0
+            and isinstance(bounds, dict) and bounds.keys() <= layout["bounds"].keys()
+            and all(map(_valid_bounds, bounds.values()))
             and isinstance(bindings, dict) and bool(bindings)
             and all(key and isinstance(pair, list) and len(pair) == 2 and all(map(is_finite_number, pair))
                     and pair[0] != pair[1] for key, pair in bindings.items()))
@@ -584,6 +588,9 @@ def measure_edit(client: McpClient, edit: dict, evidence: dict, *, reopened: boo
         else:
             evidence["restored"] = read("observe.parameters", {})
             evidence["restored_volume"] = (read("observe.report", {}) or {}).get("volume")
+            bodies = (read("observe.facts", {}) or {}).get("bodies")
+            if isinstance(bodies, list) and all(isinstance(b, dict) for b in bodies):
+                evidence["restored_bounds"] = [b.get("bounds") for b in bodies]
 
 
 def edit_checks(oracle: dict, observed: dict, *, reopened: bool) -> dict[str, bool | None]:
@@ -618,6 +625,12 @@ def edit_checks(oracle: dict, observed: dict, *, reopened: bool) -> dict[str, bo
         elif restored is True:
             restored = (abs(volume - edit["original_volume"]) <= oracle["volume_tolerance"]
                         if is_finite_number(volume) else None)
+        if restored is True:
+            # Later placements can supersede a binding without changing its value or the volume.
+            boxes, layout = observed.get("restored_bounds"), oracle["assembly"]
+            original = dict(layout, bounds=layout["bounds"] | edit["original_bounds"])
+            restored = (placed_indices(boxes, original) is not None
+                        if isinstance(boxes, list) and all(map(_valid_bounds, boxes)) else None)
         checks["restore"] = restored
     return checks
 

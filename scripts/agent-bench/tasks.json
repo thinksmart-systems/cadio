@@ -686,15 +686,13 @@
           "value": 38.0,
           "original": 30.0,
           "original_volume": 67653.29183341766,
+          "original_bounds": {
+            "lid": [[-50, -32.5, 15], [50, 32.5, 18]],
+            "shell": [[-50, -32.5, -15], [50, 32.5, 15]]
+          },
           "bindings": {
-            "h1.above": [
-              23.0,
-              15.0
-            ],
-            "h51.kind.offset": [
-              24.5,
-              16.5
-            ]
+            "h1.above": [23.0, 15.0],
+            "h51.kind.offset": [24.5, 16.5]
           }
         },
         "assembly": {
@@ -800,27 +798,18 @@
           "value": 3.5,
           "original": 2.5,
           "original_volume": 59051.776994735774,
+          "original_bounds": {
+            "post_ne": [[36, 18.5, -12.5], [44, 26.5, -6.5]],
+            "post_nw": [[-44, 18.5, -12.5], [-36, 26.5, -6.5]],
+            "post_sw": [[-44, -26.5, -12.5], [-36, -18.5, -6.5]],
+            "post_se": [[36, -26.5, -12.5], [44, -18.5, -6.5]]
+          },
           "bindings": {
-            "h13.z": [
-              -8.5,
-              -9.5
-            ],
-            "h14.z": [
-              -8.5,
-              -9.5
-            ],
-            "h15.z": [
-              -8.5,
-              -9.5
-            ],
-            "h16.z": [
-              -8.5,
-              -9.5
-            ],
-            "h3.wall": [
-              3.5,
-              2.5
-            ]
+            "h13.z": [-8.5, -9.5],
+            "h14.z": [-8.5, -9.5],
+            "h15.z": [-8.5, -9.5],
+            "h16.z": [-8.5, -9.5],
+            "h3.wall": [3.5, 2.5]
           }
         },
         "assembly": {
@@ -905,11 +894,9 @@
           "value": 24.0,
           "original": 21.0,
           "original_volume": 10617.83645965035,
+          "original_bounds": {},
           "bindings": {
-            "h2.radius": [
-              12.0,
-              10.5
-            ]
+            "h2.radius": [12.0, 10.5]
           }
         },
         "expected_volume": 9981.663947298419,
@@ -971,11 +958,9 @@
           "value": 4.0,
           "original": 3.0,
           "original_volume": 43752.0,
+          "original_bounds": {},
           "bindings": {
-            "h2.wall": [
-              4.0,
-              3.0
-            ]
+            "h2.wall": [4.0, 3.0]
           }
         },
         "assembly": {
@@ -1051,11 +1036,11 @@
           "value": 18.0,
           "original": 16.0,
           "original_volume": 102579.28332501392,
+          "original_bounds": {
+            "journal": [[-16, -16, -30], [16, 16, 30]]
+          },
           "bindings": {
-            "h1.radius": [
-              18.0,
-              16.0
-            ]
+            "h1.radius": [18.0, 16.0]
           }
         },
         "assembly": {
@@ -1133,15 +1118,10 @@
           "value": 18.0,
           "original": 15.0,
           "original_volume": 75165.74582978935,
+          "original_bounds": {},
           "bindings": {
-            "h1.inner": [
-              18.0,
-              15.0
-            ],
-            "h2.inner": [
-              18.0,
-              15.0
-            ]
+            "h1.inner": [18.0, 15.0],
+            "h2.inner": [18.0, 15.0]
           }
         },
         "assembly": {
@@ -1341,15 +1321,12 @@
           "value": 8.0,
           "original": 6.0,
           "original_volume": 10617.83645965035,
+          "original_bounds": {
+            "part": [[-23, -23, -3], [23, 23, 3]]
+          },
           "bindings": {
-            "h1.above": [
-              4.0,
-              3.0
-            ],
-            "h1.below": [
-              4.0,
-              3.0
-            ]
+            "h1.above": [4.0, 3.0],
+            "h1.below": [4.0, 3.0]
           }
         },
         "expected_volume": 14157.115279533802,
@@ -1411,15 +1388,12 @@
           "value": 40.0,
           "original": 32.0,
           "original_volume": 22136.95131716389,
+          "original_bounds": {
+            "frame": [[0, 0, -16], [50, 50, 16]]
+          },
           "bindings": {
-            "h1.above": [
-              20.0,
-              16.0
-            ],
-            "h1.below": [
-              20.0,
-              16.0
-            ]
+            "h1.above": [20.0, 16.0],
+            "h1.below": [20.0, 16.0]
           }
         },
         "assembly": {

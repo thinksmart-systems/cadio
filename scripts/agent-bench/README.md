@@ -153,7 +153,10 @@ reopened STEP. It then sets the original parameter value in the disposable
 session without saving. Each `parameter_edit.bindings` entry names a
 target in the issued document and gives its edited and original values,
 in that order. The verifier compares evaluated values within 1e-6 and
-uses the task's volume tolerance for the restored solid or assembly.
+checks the restored volume and every member's world bounds with the task
+tolerances. `original_bounds` overrides the edited bounds for members that
+move or change size. A later manual placement can leave the binding intact
+while preventing the member from moving back.
 Equivalent expressions are allowed. A disconnected target loses native
 edit and reopen credit even if both STEP files pass. The STEP-only input
 track has no native Cadio parameter identities and cannot demonstrate

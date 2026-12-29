@@ -64,7 +64,9 @@ def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapse
                         "bindings": [{"target": t, "value": pair[i]} for t, pair in edit["bindings"].items()]}
             for row in (observed, observed["reopened"]):
                 row["edit"] = values("value", 0)
-            observed["reopened"].update(restored=values("original", 1), restored_volume=edit["original_volume"])
+            original = layout["bounds"] | edit["original_bounds"]
+            observed["reopened"].update(restored=values("original", 1), restored_volume=edit["original_volume"],
+                                        restored_bounds=list(original.values()))
             checks.update(parameter_edit=True, reopened_parameter_edit=True, reopened_restore=True)
         geometry = list(scorer._observed_checks(stage, oracle, step=True))
         checks.update({prefix + key: True for prefix in ("reopened_", "step_") for key in geometry})
@@ -347,6 +349,24 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         self.assertFalse(result["reopen_survived"])
         self.assertFalse(result["passed"])
 
+    @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise native parameter replay")
+    def test_a_later_placement_can_override_a_binding_without_changing_volume(self):
+        tasks = {t["id"][:5]: t for t in scorer.load_manifest()[0]["tasks"]}
+        for name, tool, args in (
+            ("ee_01", "doc.set_mate_value", dict(id="cover_slide", value=24.5)),
+            ("ee_02", "doc.place", dict(id="f6", x=40, y=22.5, z=-8.5)),
+        ):
+            with self.subTest(task=name):
+                task = tasks[name]
+                task["reference_actions"].append(dict(tool=tool, args=args))
+                result = scorer.run_offline_task(task, os.environ["CADIO_BIN"], REPO_ROOT)
+                self.assertTrue(result["checks"]["reopened_parameter_edit"])
+                self.assertTrue(result["independent_readback_ok"])
+                self.assertAlmostEqual(result["observed"]["reopened"]["restored_volume"],
+                                       task["oracle"]["parameter_edit"]["original_volume"])
+                self.assertFalse(result["checks"]["reopened_restore"])
+                self.assertFalse(result["reopen_survived"] or result["passed"])
+
     def test_native_parameter_drives_the_reopened_model(self):
         manifest, digest = scorer.load_manifest()
         task = next(t for t in manifest["tasks"] if t["id"].startswith("ee_03"))
@@ -354,6 +374,8 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
             ("live", "edit", None),
             ("reopened", "edit", {"parameters": [{"name": "bore", "value": 24}], "bindings": []}),
             ("reopened", "restored", None),
+            ("reopened", "restored_bounds", None),
+            ("reopened", "restored_bounds", [[[-23, -23, -2], [23, 23, 4]]]),
             ("reopened", "restored_volume", task["oracle"]["expected_volume"]),
         ]:
             with self.subTest(stage=stage, key=key):
@@ -380,7 +402,8 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         task = next(t for t in manifest["tasks"] if t["id"].startswith("ee_03"))
         oracle = task["oracle"]
         for change in ({"bindings": {}}, {"bindings": {"h2.radius": [12, 12]}},
-                       {"original": 24}, {"original_volume": float("nan")}):
+                       {"original": 24}, {"original_volume": float("nan")},
+                       {"original_bounds": {"part": None}}, {"original_bounds": {"ghost": [[0]*3, [1]*3]}}):
             with self.subTest(change=change), mock.patch.dict(oracle["parameter_edit"], change):
                 self.assertTrue(any(task["id"] in err for err in scorer.validate_manifest(manifest)))
 
@@ -576,7 +599,8 @@ class ProductReadbackTests(unittest.TestCase):
             if tool == "doc.export_step" and export:
                 Path(args["path"]).touch()
             if tool == "observe.facts" and reopened is not None:
-                return False, {"bodies": [{"bounds": box} for box in reopened["bounds"]]}, None
+                boxes = reopened["restored_bounds" if restored else "bounds"]
+                return False, {"bodies": [{"bounds": box} for box in boxes]}, None
             if tool == "observe.lint" and reopened is not None:
                 return False, {"clean": reopened.get("native_clean", reopened["lint_clean"])}, None
             return False, {}, None
@@ -714,7 +738,7 @@ class ProductReadbackTests(unittest.TestCase):
         good = dict(self.good, volume=oracle["expected_volume"], bodies=2, extents=oracle["expected_extents"],
                     bounds=[b["bounds"] for b in members], facts={"bodies": members})
         edit = _passing_record(task)["observed"]["reopened"]
-        native = {**good, **{k: edit[k] for k in ("edit", "restored", "restored_volume")}}
+        native = {**good, **{k: edit[k] for k in ("edit", "restored", "restored_volume", "restored_bounds")}}
         return task, good, native
 
     def test_both_readers_must_find_the_exterior_axis_even_for_a_draft(self):

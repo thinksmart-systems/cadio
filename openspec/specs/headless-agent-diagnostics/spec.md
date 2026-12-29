@@ -166,11 +166,11 @@ Where the manifest specifies wall orientation, face area or exterior cylinder lo
 
 ### Requirement: Retain the edited parameter and its dependencies
 
-For an existing-design task with a declared native parameter edit, the scorer SHALL check the named value and each required binding in the live document and on native reopen. After measuring the submitted state, it SHALL set the original value on the disposable reopened document and check the resulting binding values and original volume. Recounts SHALL require the same observations for every credited native stage.
+For an existing-design task with a declared native parameter edit, the scorer SHALL check the named value and each required binding in the live document and on native reopen. After measuring the submitted state, it SHALL set the original value on the disposable reopened document and check the resulting binding values, original volume and original world bounds of every member. Recounts SHALL require the same observations for every credited native stage.
 
 #### Scenario: Correct geometry with disconnected design intent
 
-- **WHEN** the delivered and reopened STEP solids match but a required native binding is absent or stays constant on the reverse edit
+- **WHEN** the delivered and reopened STEP solids match but a binding is disconnected or a later placement prevents a member from returning on the reverse edit
 - **THEN** the native edit receives no pass, draft or reopen credit
 - **AND** the independent STEP result remains available separately
 
