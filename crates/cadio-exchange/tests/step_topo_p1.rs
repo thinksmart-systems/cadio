@@ -219,6 +219,92 @@ fn two_solids_in_one_product_survive_standalone_and_assembly_transfer() {
     check(&read_assembly_with_report(&path).unwrap().0.instances[0].body);
 }
 
+fn plate_with_sibling_solids() -> String {
+    // The part is placed twice. One solid is a 2000 mm³ plate and one a 6 mm³ block.
+    let (shell, block) = box_shell_entities(1000, [14., 0., 0.], [15., 2., 3.]);
+    include_str!("../../../fixtures/exchange/assembly-two-plates.step").replace(
+        "#347=ADVANCED_BREP_SHAPE_REPRESENTATION('plate',(#153,#312),#349);",
+        &format!(
+            "{block}#3000=MANIFOLD_SOLID_BREP('',#{shell});
+#347=SHAPE_REPRESENTATION('plate',(#312),#349);
+#3001=ADVANCED_BREP_SHAPE_REPRESENTATION('a',(#153),#349);
+#3002=ADVANCED_BREP_SHAPE_REPRESENTATION('b',(#3000),#349);
+#3003=SHAPE_REPRESENTATION_RELATIONSHIP('','',#347,#3001);
+#3004=SHAPE_REPRESENTATION_RELATIONSHIP('','',#3002,#347);"
+        ),
+    )
+}
+
+#[test]
+fn all_sibling_solids_belong_to_each_occurrence_independent_of_link_order() {
+    let text = plate_with_sibling_solids();
+    for source in [
+        text.replace("#3003=", "#3005="),
+        text.replace("(#3000),#349", "(#153,#3000),#349"),
+        text.replace(
+            "SHAPE_REPRESENTATION_RELATIONSHIP('','',#3002,#347)",
+            "SHAPE_DEFINITION_REPRESENTATION(#346,#3002)",
+        ),
+        text,
+    ] {
+        let assembly = cadio_exchange::step::parse_assembly(&source).expect("two solids");
+        assert_eq!(assembly.instances.len(), 2);
+        for instance in assembly.instances {
+            assert_eq!(instance.body.shells.len(), 2);
+            assert_eq!(instance.body.face_count(), 12);
+            assert!((mass::volume(&instance.body) - 2006.).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn products_sharing_one_representation_keep_distinct_siblings() {
+    // Only the first product also binds the block directly.
+    let text = plate_with_sibling_solids()
+        .replace(
+            "SHAPE_REPRESENTATION_RELATIONSHIP('','',#3002,#347)",
+            "SHAPE_DEFINITION_REPRESENTATION(#346,#3002)",
+        )
+        .replace("'plate two','',#327,#323", "'plate two','',#327,#403")
+        .replace(
+            "#348=SHAPE_DEFINITION_REPRESENTATION",
+            "#401=PRODUCT('other','other','',(#321));
+#402=PRODUCT_DEFINITION_FORMATION('','',#401);
+#403=PRODUCT_DEFINITION('design','',#402,#324);
+#404=PRODUCT_DEFINITION_SHAPE('','',#403);
+#405=SHAPE_DEFINITION_REPRESENTATION(#404,#347);
+#348=SHAPE_DEFINITION_REPRESENTATION",
+        );
+    let assembly = cadio_exchange::step::parse_assembly(&text).expect("two products");
+    assert_eq!(assembly.instances.len(), 2);
+    for part in assembly.instances {
+        let expected = if part.name == "other" { 2000. } else { 2006. };
+        assert!((mass::volume(&part.body) - expected).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn missing_or_incompatible_siblings_cannot_leave_a_partial_assembly() {
+    let text = plate_with_sibling_solids();
+    for source in [
+        text.replace("(#3000),#349", "(#9999),#349"),
+        text.replace("#3002,#347", "#9999,#347"),
+        // The two solids still exist, but this leaf no longer references them.
+        text.lines()
+            .filter(|line| !line.contains("=SHAPE_REPRESENTATION_RELATIONSHIP("))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        text.replace(
+            "(#3000),#349);",
+            "(#3000),#3005);
+#3005=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#3006,#351,#352))REPRESENTATION_CONTEXT('',''));
+#3006=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));",
+        ),
+    ] {
+        assert!(cadio_exchange::step::parse_assembly_with_report(&source).is_err());
+    }
+}
+
 #[test]
 fn unsupported_faceted_solid_must_not_disappear_beside_an_advanced_solid() {
     let (shell, block) = box_shell_entities(1000, [0., 0., 0.], [2., 3., 4.]);
