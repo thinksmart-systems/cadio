@@ -167,7 +167,13 @@ impl<'a> PreparedFaceTrim<'a> {
     /// parameter sub-intervals `[(t0, t1), ...]` whose interiors lie inside the trimmed face.
     pub(crate) fn clip_segment_uv(&self, a: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
         let mut ts = vec![0.0_f64, 1.0_f64];
+        let middle = (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
         let mut push_intersections = |p0: (f64, f64), p1: (f64, f64)| {
+            let shift = self
+                .chart
+                .shift_near((0.5 * (p0.0 + p1.0), 0.5 * (p0.1 + p1.1)), middle);
+            let p0 = (p0.0 + shift.0, p0.1 + shift.1);
+            let p1 = (p1.0 + shift.0, p1.1 + shift.1);
             if let Some(t) = uv_segment_intersection_param(a, b, p0, p1)
                 && t > 1e-6
                 && t < 1.0 - 1e-6
@@ -175,31 +181,13 @@ impl<'a> PreparedFaceTrim<'a> {
                 ts.push(t);
             }
         };
-        let period_u = self.chart.period_u;
-        let seg_u_mid = 0.5 * (a.0 + b.0);
         for rim in &self.chart.rims {
-            let len = rim.uv.len();
-            if len < 2 {
-                continue;
-            }
             for edge in rim.uv.windows(2) {
-                let mut p0 = edge[0];
-                let mut p1 = edge[1];
-                if let Some(period) = period_u {
-                    let shift = ((seg_u_mid - 0.5 * (p0.0 + p1.0)) / period).round() * period;
-                    p0.0 += shift;
-                    p1.0 += shift;
-                }
-                push_intersections(p0, p1);
+                push_intersections(edge[0], edge[1]);
             }
             if super::rim_closed(&rim.uv) {
-                let mut p0 = rim.uv[len - 1];
-                let mut p1 = rim.uv[0];
-                if let Some(period) = period_u {
-                    let shift = ((seg_u_mid - 0.5 * (p0.0 + p1.0)) / period).round() * period;
-                    p0.0 += shift;
-                    p1.0 += shift;
-                }
+                let p0 = rim.uv[rim.uv.len() - 1];
+                let p1 = rim.uv[0];
                 if (p0.0 - p1.0).abs() > 1e-12 || (p0.1 - p1.1).abs() > 1e-12 {
                     push_intersections(p0, p1);
                 }
@@ -366,4 +354,53 @@ pub(crate) fn usable_domain(face: &Face) -> Option<Domain> {
         .iter()
         .all(|value| value.is_finite());
     (finite && domain.u1 > domain.u0 && domain.v1 > domain.v0).then_some(domain)
+}
+
+#[test]
+fn both_periods_preserve_the_clipped_interval_and_rim_clearance() {
+    use cadio_model::Vector3;
+    use std::f64::consts::TAU;
+
+    // A rectangle centred on the intersection of the two seams. The
+    // asymmetric cut detects a swapped entry and exit when walking back.
+    let surface = SurfaceDef::torus(Point3::default(), Vector3::new(0., 0., 1.), 6., 2.);
+    let trim = PreparedFaceTrim {
+        surface: &surface,
+        chart: Chart {
+            cap: None,
+            rims: vec![super::Rim {
+                uv: vec![
+                    (-0.3, -0.2),
+                    (0.3, -0.2),
+                    (0.3, 0.2),
+                    (-0.3, 0.2),
+                    (-0.3, -0.2),
+                ],
+                space: vec![],
+                arcs: vec![],
+                internal: false,
+            }],
+            period_u: Some(TAU),
+            period_v: Some(TAU),
+            domain: Some(Domain::new(-0.3, 0.3, -0.2, 0.2)),
+            range: ((-0.3, 0.3), (-0.2, 0.2)),
+        },
+        bound: 1e-7,
+    };
+    for (u, v) in [(0., 0.), (0., TAU), (-2. * TAU, 3. * TAU), (TAU, -TAU)] {
+        let (a, b) = ((u, v - 0.3), (u, v + 0.5));
+        for (from, to, entry, exit) in [(a, b, 0.125, 0.625), (b, a, 0.375, 0.875)] {
+            let spans = trim.clip_segment_uv(from, to);
+            assert_eq!(spans.len(), 1, "{from:?} to {to:?}");
+            assert!(
+                (spans[0].0 - entry).abs() < 1e-12 && (spans[0].1 - exit).abs() < 1e-12,
+                "{spans:?}"
+            );
+        }
+        assert!((trim.chart.clearance((u, v)) - 0.2).abs() < 1e-12);
+        assert!(
+            trim.clip_segment_uv((u + 0.4, a.1), (u + 0.4, b.1))
+                .is_empty()
+        );
+    }
 }
