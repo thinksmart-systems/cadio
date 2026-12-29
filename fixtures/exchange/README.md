@@ -70,3 +70,11 @@ a collapsing cylinder on offset during shelling. FTC 08 fails writing a
 plane direction. For FTC 06, 07 and 10, investigate trims, shared edge
 sampling and triangle incidence before attributing the open meshes to
 either the importer or the mesher.
+
+## Wild STEP 50-case industrial benchmark
+
+[`wild-step/`](wild-step/README.md) holds 50 independently authored, deterministic STEP
+AP203/AP214/AP242 parts and assemblies generated via Open CASCADE 7.9
+([`scripts/wild-step-gen/`](../../scripts/wild-step-gen/CMakeLists.txt)) with pinned SHA-256
+digests (`wild-step/sha256sums.txt`) and recorded 4-stage benchmark evidence in
+[`docs/evidence/wild-step-baseline.md`](../../docs/evidence/wild-step-baseline.md).
