@@ -118,7 +118,15 @@ pub fn find_example(id: &str) -> Option<&'static WebExample> {
 /// Supported in-browser export/download formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebExportFormat {
+    /// Auto-save format: emits `.rs` when the session is losslessly represented by its authored
+    /// Rust DSL source, and otherwise emits the complete `.cadio` document.
+    Source,
+    /// Explicit `.cadio` document program preserving all parameters, materials, configurations,
+    /// custom features, links, and recorded commands.
     Cadio,
+    /// Explicit standalone `.rs` Rust DSL source; refuses lossy saves when document metadata or
+    /// material edits diverge from the Rust source (matching native `doc.save`).
+    Rust,
     Step,
     Stl,
     ThreeMf,
@@ -129,11 +137,13 @@ pub enum WebExportFormat {
 }
 
 impl WebExportFormat {
-    /// Parse a format string from a browser host event (`"cadio"`, `"step"`, `"stl"`, `"3mf"`,
-    /// `"glb"`, `"dxf"`, `"svg"`, `"pdf"`).
+    /// Parse a format string from a browser host event (`"source"`, `"cadio"`, `"rs"`, `"step"`,
+    /// `"stl"`, `"3mf"`, `"glb"`, `"dxf"`, `"svg"`, `"pdf"`).
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "cadio" | "rs" | "source" => Some(Self::Cadio),
+            "source" => Some(Self::Source),
+            "cadio" => Some(Self::Cadio),
+            "rs" | "rust" => Some(Self::Rust),
             "step" | "stp" => Some(Self::Step),
             "stl" => Some(Self::Stl),
             "3mf" => Some(Self::ThreeMf),
@@ -162,7 +172,8 @@ impl WebExportFormat {
 
     pub const fn extension(self) -> &'static str {
         match self {
-            Self::Cadio => "cadio",
+            Self::Source | Self::Cadio => "cadio",
+            Self::Rust => "rs",
             Self::Step => "step",
             Self::Stl => "stl",
             Self::ThreeMf => "3mf",
@@ -175,7 +186,7 @@ impl WebExportFormat {
 
     pub const fn mime(self) -> &'static str {
         match self {
-            Self::Cadio => "text/plain;charset=utf-8",
+            Self::Source | Self::Cadio | Self::Rust => "text/plain;charset=utf-8",
             Self::Step => "application/step",
             Self::Stl => "model/stl",
             Self::ThreeMf => "model/3mf",
@@ -338,6 +349,63 @@ pub(crate) fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Check whether saving `session` as standalone `.rs` Rust DSL preserves every document property
+/// (mirroring native `doc.save` in `session/builtin/document.rs`).
+fn serialize_lossless_rust_source(
+    session: &Session,
+    document: &cadio_model::Document,
+    filename: &str,
+) -> Result<String, String> {
+    if document.units != cadio_model::Unit::Millimetre {
+        return Err(format!(
+            "cannot save {filename} as standalone Rust DSL without losing document units ({}); save as .cadio instead",
+            document.units.as_str(),
+        ));
+    }
+    if !document.configurations.is_empty() || document.active_configuration.is_some() {
+        return Err(format!(
+            "cannot save {filename} as Rust DSL without losing named configurations; save as .cadio instead"
+        ));
+    }
+    if !document.custom_features.is_empty() {
+        return Err(format!(
+            "cannot save {filename} as Rust DSL without losing custom feature metadata/suppression; save as .cadio instead"
+        ));
+    }
+    if !document.links.is_empty() {
+        return Err(format!(
+            "cannot save {filename} as Rust DSL without losing external document links; save as .cadio instead"
+        ));
+    }
+    if let Some(authored) = session.authored_rust_source() {
+        let eval_materials = cadio_design::eval_rust_dsl(authored)
+            .ok()
+            .map(|evaluated| evaluated.document.entity_materials);
+        if eval_materials.as_ref() != Some(&document.entity_materials) {
+            return Err(format!(
+                "cannot save {filename} as Rust DSL without losing material edits made outside the Rust source; edit `.material(...)` in the Code pane or save as .cadio instead"
+            ));
+        }
+        Ok(authored.to_owned())
+    } else {
+        let lifted = cadio_design::lift_document(document);
+        if !lifted.is_complete() {
+            let sample = lifted
+                .unlifted
+                .iter()
+                .take(3)
+                .map(|u| format!("{} ({})", u.record_id, u.command))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "cannot save {filename} as Rust DSL without losing {} unsupported record(s) [{sample}]; save as .cadio instead",
+                lifted.unlifted.len(),
+            ));
+        }
+        Ok(lifted.source)
+    }
+}
+
 /// Serialize the active session in memory into a browser [`DownloadPayload`].
 pub fn export_session_download(
     session: &Session,
@@ -347,30 +415,59 @@ pub fn export_session_download(
     let unit = session.unit();
     let tol = cadio_model::Tolerance::default();
 
-    let visible_bodies: Vec<(&crate::session::Feature, &cadio_model::Body)> = session
+    // Resolve leaf bodies and composed world placements across arbitrary nested occurrence chains
+    // (matching `Session::drawing_scene` / `Session::viewport_bodies`).
+    let visible_bodies: Vec<crate::session::links::PlacedBody<'_>> = session
         .computed_features()
         .iter()
         .filter(|feature| !feature.suppressed && !feature.hidden)
-        .filter_map(|feature| Some((feature, feature.body.as_deref()?)))
+        .filter_map(|feature| crate::session::links::placed_body(session, feature, |f| f.placement))
         .collect();
 
     match format {
-        WebExportFormat::Cadio => {
-            if let Some(rust_source) = session.authored_rust_source() {
-                let data = rust_source.to_owned();
+        WebExportFormat::Source => {
+            let document = crate::session::program::save(session);
+            let rs_filename = format!("{stem}.rs");
+            if session.authored_rust_source().is_some()
+                && let Ok(data) = serialize_lossless_rust_source(session, &document, &rs_filename)
+            {
                 let byte_len = data.len();
                 return Ok(DownloadPayload {
-                    filename: format!("{stem}.rs"),
-                    mime: "text/plain;charset=utf-8".to_owned(),
+                    filename: rs_filename,
+                    mime: WebExportFormat::Rust.mime().to_owned(),
                     encoding: "utf8",
                     data,
                     byte_len,
                 });
             }
+            let data = document.to_text();
+            let byte_len = data.len();
+            Ok(DownloadPayload {
+                filename: format!("{stem}.cadio"),
+                mime: WebExportFormat::Cadio.mime().to_owned(),
+                encoding: "utf8",
+                data,
+                byte_len,
+            })
+        }
+        WebExportFormat::Cadio => {
             let data = crate::session::program::save(session).to_text();
             let byte_len = data.len();
             Ok(DownloadPayload {
                 filename: format!("{stem}.{}", format.extension()),
+                mime: format.mime().to_owned(),
+                encoding: "utf8",
+                data,
+                byte_len,
+            })
+        }
+        WebExportFormat::Rust => {
+            let document = crate::session::program::save(session);
+            let filename = format!("{stem}.{}", format.extension());
+            let data = serialize_lossless_rust_source(session, &document, &filename)?;
+            let byte_len = data.len();
+            Ok(DownloadPayload {
+                filename,
                 mime: format.mime().to_owned(),
                 encoding: "utf8",
                 data,
@@ -382,18 +479,19 @@ pub fn export_session_download(
                 return Err("there is no visible body to export as STEP".to_owned());
             }
             let step_text = if visible_bodies.len() == 1
-                && visible_bodies[0].0.placement == crate::session::Placement::default()
+                && visible_bodies[0].placement == crate::session::Placement::default()
+                && visible_bodies[0].feature.occurrence().is_none()
             {
-                cadio_exchange::step_text(visible_bodies[0].1, unit)
+                cadio_exchange::step_text(visible_bodies[0].body.as_ref(), unit)
                     .map_err(|err| err.to_string())?
             } else {
                 let parts: Vec<cadio_exchange::StepPartSpec> = visible_bodies
                     .iter()
-                    .map(|(feature, body)| cadio_exchange::StepPartSpec {
-                        name: feature.name.clone(),
-                        body: (*body).clone(),
+                    .map(|placed| cadio_exchange::StepPartSpec {
+                        name: placed.feature.name.clone(),
+                        body: (**placed.body).clone(),
                         color_rgb: None,
-                        placements: vec![feature.placement.to_occurrence_placement()],
+                        placements: vec![placed.placement.to_occurrence_placement()],
                     })
                     .collect();
                 let assembly = cadio_exchange::StepExportAssembly {
@@ -417,8 +515,8 @@ pub fn export_session_download(
                 return Err("there is no visible body to export as STL".to_owned());
             }
             let mut triangles = Vec::new();
-            for (feature, body) in &visible_bodies {
-                let placed_body = feature.placement.apply_body(body);
+            for placed in &visible_bodies {
+                let placed_body = placed.placement.apply_body(placed.body.as_ref());
                 let mut mesh = cadio_kernel::tessellate(placed_body.as_ref(), tol)
                     .map_err(|err| err.to_string())?;
                 triangles.append(&mut mesh);
@@ -438,16 +536,17 @@ pub fn export_session_download(
                 return Err("there is no visible body to export as 3MF".to_owned());
             }
             let mut meshes = Vec::with_capacity(visible_bodies.len());
-            for (_, body) in &visible_bodies {
-                let mesh = cadio_kernel::tessellate(body, tol).map_err(|err| err.to_string())?;
+            for placed in &visible_bodies {
+                let mesh = cadio_kernel::tessellate(placed.body.as_ref(), tol)
+                    .map_err(|err| err.to_string())?;
                 meshes.push(mesh);
             }
             let objects: Vec<cadio_exchange::ThreeMfObject<'_>> = visible_bodies
                 .iter()
                 .zip(meshes)
-                .map(|((feature, body), mesh)| cadio_exchange::ThreeMfObject {
-                    id: feature.id.clone(),
-                    body,
+                .map(|(placed, mesh)| cadio_exchange::ThreeMfObject {
+                    id: placed.feature.id.clone(),
+                    body: placed.body.as_ref(),
                     color_srgb: None,
                     mesh: Some(mesh),
                 })
@@ -455,9 +554,9 @@ pub fn export_session_download(
             let items: Vec<cadio_exchange::ThreeMfItem> = visible_bodies
                 .iter()
                 .enumerate()
-                .map(|(object_index, (feature, _))| cadio_exchange::ThreeMfItem {
+                .map(|(object_index, placed)| cadio_exchange::ThreeMfItem {
                     object_index,
-                    placement: feature.placement.to_occurrence_placement(),
+                    placement: placed.placement.to_occurrence_placement(),
                 })
                 .collect();
             let bytes = cadio_exchange::write_3mf_bytes(&objects, &items, unit, tol)
@@ -477,18 +576,18 @@ pub fn export_session_download(
             }
             let mut mesh_objects = Vec::with_capacity(visible_bodies.len());
             let mut nodes = Vec::with_capacity(visible_bodies.len());
-            for (index, (feature, body)) in visible_bodies.iter().enumerate() {
-                let triangles =
-                    cadio_kernel::tessellate(body, tol).map_err(|err| err.to_string())?;
+            for (index, placed) in visible_bodies.iter().enumerate() {
+                let triangles = cadio_kernel::tessellate(placed.body.as_ref(), tol)
+                    .map_err(|err| err.to_string())?;
                 mesh_objects.push(cadio_exchange::GltfMeshObject {
-                    name: feature.id.clone(),
+                    name: placed.feature.id.clone(),
                     triangles,
                     material: 0,
                 });
                 nodes.push(cadio_exchange::GltfNode {
-                    name: feature.name.clone(),
+                    name: placed.feature.name.clone(),
                     mesh: index,
-                    placement: feature.placement.to_occurrence_placement(),
+                    placement: placed.placement.to_occurrence_placement(),
                 });
             }
             let materials = [cadio_exchange::GltfMaterial::default()];
@@ -959,15 +1058,134 @@ pub fn bracket() -> Part {
         )
         .expect("open rust dsl");
         let saved_rs =
-            handle_web_host_event(&mut wb, "cadio.export", &json!({ "format": "cadio" }))
-                .expect("export rust source")
+            handle_web_host_event(&mut wb, "cadio.export", &json!({ "format": "source" }))
+                .expect("export unmodified rust source")
                 .expect("download payload");
         assert!(saved_rs.filename.ends_with(".rs"));
         assert!(saved_rs.data.contains("Part::new(\"bracket\")"));
+
+        let saved_cadio =
+            handle_web_host_event(&mut wb, "cadio.export", &json!({ "format": "cadio" }))
+                .expect("explicit cadio export always emits .cadio")
+                .expect("download payload");
+        assert!(saved_cadio.filename.ends_with(".cadio"));
+        assert!(saved_cadio.data.contains("# cadio-document"));
 
         handle_web_host_event(&mut wb, "cadio.theme", &json!({ "dark": false }))
             .expect("switch to light theme");
         assert!(!wb.dark);
         assert!(!wb.follow_system);
+    }
+
+    #[test]
+    fn rust_backed_session_download_preserves_ui_material_edits_and_refuses_lossy_rs() {
+        let rust_dsl = "\
+use cadio_design::prelude::*;
+
+pub fn bracket() -> Part {
+    Part::new(\"bracket\")
+        .box_(\"body\", 20.0.mm(), 10.0.mm(), 5.0.mm(), 5.0.mm())
+}
+";
+        let mut wb = Workbench::at_start();
+        open_in_memory_text(&mut wb, "bracket.rs", rust_dsl).expect("open rust dsl");
+        let body_id = wb.session().features()[0].id.clone();
+
+        // Assign a per-body material through the UI command (`view.material`), which keeps
+        // `authored_rust_source` populated even though the source no longer reflects the edit.
+        wb.call(
+            "view.material",
+            json!({ "entity": body_id, "material": "Copper" }),
+        )
+        .expect("assign Copper material to body");
+        assert!(wb.session().authored_rust_source().is_some());
+
+        // Explicit `.rs` export must refuse the lossy save (matching native `doc.save`).
+        let rs_err = export_session_download(wb.session(), WebExportFormat::Rust)
+            .expect_err("lossy .rs export must be refused after UI material edit");
+        assert!(rs_err.contains("material edits"));
+
+        // Auto-save (`Source`) and explicit `Cadio` must both fall back to / emit the complete
+        // `.cadio` document preserving the material assignment across reload.
+        for format in [WebExportFormat::Source, WebExportFormat::Cadio] {
+            let dl = export_session_download(wb.session(), format).expect("lossless .cadio");
+            assert!(dl.filename.ends_with(".cadio"));
+            assert!(dl.data.contains("# cadio-document"));
+            let mut reloaded = Workbench::at_start();
+            open_in_memory_text(&mut reloaded, &dl.filename, &dl.data)
+                .expect("reload saved .cadio");
+            assert_eq!(
+                reloaded
+                    .session()
+                    .entity_materials()
+                    .get(&body_id)
+                    .map(String::as_str),
+                Some("copper")
+            );
+        }
+    }
+
+    #[test]
+    fn nested_occurrence_exports_resolve_leaf_geometry_and_composed_placement() {
+        let mut wb = Workbench::new();
+        wb.call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0, "name": "Leaf" }),
+        )
+        .expect("create leaf body");
+        let leaf_id = wb.session().features()[0].id.clone();
+
+        // Place first-level occurrence `occ1` of `leaf` at x=30 (which hides `leaf`).
+        wb.call(
+            "doc.occurrence",
+            json!({ "definition": leaf_id, "x": 30.0 }),
+        )
+        .expect("create first occurrence");
+        let occ1_id = wb.session().features()[1].id.clone();
+
+        // Place nested occurrence `occ2` referencing `occ1` at x=40 (which hides `occ1`),
+        // leaving ONLY the nested occurrence visible with `body == None` and composed x=70.
+        wb.call(
+            "doc.occurrence",
+            json!({ "definition": occ1_id, "x": 40.0 }),
+        )
+        .expect("create nested occurrence");
+        let occ2 = &wb.session().computed_features()[2];
+        assert!(!occ2.hidden);
+        assert!(
+            occ2.body.is_none(),
+            "nested occurrence must have body == None to exercise occurrence resolution"
+        );
+
+        for format in [
+            WebExportFormat::Step,
+            WebExportFormat::Stl,
+            WebExportFormat::ThreeMf,
+            WebExportFormat::Glb,
+            WebExportFormat::Dxf,
+            WebExportFormat::Svg,
+            WebExportFormat::Pdf,
+        ] {
+            let dl = export_session_download(wb.session(), format).unwrap_or_else(|err| {
+                panic!("nested occurrence export failed for {format:?}: {err}")
+            });
+            assert!(dl.byte_len > 0);
+            if format == WebExportFormat::Stl {
+                // Leaf box spans x in [-10, 10]; composed translation (30 + 40 = 70) shifts vertices
+                // into [60, 80].
+                let max_x = dl
+                    .data
+                    .lines()
+                    .filter_map(|line| {
+                        let rest = line.trim().strip_prefix("vertex ")?;
+                        rest.split_whitespace().next()?.parse::<f64>().ok()
+                    })
+                    .fold(f64::NEG_INFINITY, f64::max);
+                assert!(
+                    (max_x - 80.0).abs() < 1e-3,
+                    "expected composed world max_x ~ 80.0 for nested occurrence, got {max_x}"
+                );
+            }
+        }
     }
 }

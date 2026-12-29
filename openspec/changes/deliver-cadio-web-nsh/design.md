@@ -59,7 +59,7 @@ In `crates/cadio-app/Cargo.toml`:
    - Inbound (`JS -> Rust`): `on_host_event` handlers accept:
      - `"cadio.open_example"` (`{ "id": string }`)
      - `"cadio.open_text"` (`{ "filename": string, "text": string }`)
-     - `"cadio.export"` (`{ "format": "cadio" | "step" | "stl" | "3mf" | "glb" | "dxf" | "svg" | "pdf" }`, plus visible Export menu & 2D Drawing export buttons routed to `host_post("cadio.download", ...)` on `wasm32`)
+     - `"cadio.export"` (`{ "format": "source" | "cadio" | "rs" | "step" | "stl" | "3mf" | "glb" | "dxf" | "svg" | "pdf" }`, plus visible Export menu & 2D Drawing export buttons routed to `host_post("cadio.download", ...)` on `wasm32`)
      - `"cadio.theme"` (`{ "dark": bool }`)
 4. **Zero `unsafe_code`**: All new and touched Rust code complies strictly with `[workspace.lints.rust] unsafe_code = "deny"`, zero `unwrap()`/`expect()` in production code, `BTreeMap`/`BTreeSet` only, and `<= 1,500` lines per file.
 

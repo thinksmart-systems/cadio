@@ -856,7 +856,7 @@ pub(super) fn workbench_with_camera(
                     let wb = s.borrow();
                     super::web::export_session_download(
                         wb.session(),
-                        super::web::WebExportFormat::Cadio,
+                        super::web::WebExportFormat::Source,
                     )
                 });
                 match outcome {
