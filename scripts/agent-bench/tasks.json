@@ -741,6 +741,11 @@
           {"role": "board", "center": [40, -22.5, -5.7], "diameter": 3.2, "axis": [0, 0, 1]}
         ],
         "expected_walls": [
+          {"role": "shell", "centroid": [0, 0, -12.5], "normal": [0, 0, 1], "area": 5700},
+          {"role": "shell", "centroid": [-47.5, 0, 5.25], "normal": [1, 0, 0], "area": 2130},
+          {"role": "shell", "centroid": [47.5, 0, 5.25], "normal": [-1, 0, 0], "area": 2130},
+          {"role": "shell", "centroid": [0, -30, 5.431120048565791], "normal": [0, 1, 0], "area": 3294.5},
+          {"role": "shell", "centroid": [0, 30, 5.25], "normal": [0, -1, 0], "area": 3372.5},
           {"role": "shell", "centroid": [0, -31.25, -5.4], "normal": [0, 0, 1], "area": 32.5},
           {"role": "shell", "centroid": [0, -31.25, 0.6], "normal": [0, 0, -1], "area": 32.5},
           {"role": "shell", "centroid": [-6.5, -31.25, -2.4], "normal": [1, 0, 0], "area": 15},
@@ -808,6 +813,13 @@
           {"role": "post_nw", "center": [-40, 22.5, -8.5], "diameter": 3.2, "axis": [0, 0, 1]},
           {"role": "post_sw", "center": [-40, -22.5, -8.5], "diameter": 3.2, "axis": [0, 0, 1]},
           {"role": "post_se", "center": [40, -22.5, -8.5], "diameter": 3.2, "axis": [0, 0, 1]}
+        ],
+        "expected_walls": [
+          {"role": "shell", "centroid": [0, 0, -11.5], "normal": [0, 0, 1], "area": 5394},
+          {"role": "shell", "centroid": [-46.5, 0, 1.75], "normal": [1, 0, 0], "area": 1537},
+          {"role": "shell", "centroid": [46.5, 0, 1.75], "normal": [-1, 0, 0], "area": 1537},
+          {"role": "shell", "centroid": [0, -29, 1.75], "normal": [0, 1, 0], "area": 2464.5},
+          {"role": "shell", "centroid": [0, 29, 1.75], "normal": [0, -1, 0], "area": 2464.5}
         ]
       }
     },
@@ -930,6 +942,13 @@
           90.0,
           60.0,
           32.0
+        ],
+        "expected_walls": [
+          {"role": "housing", "centroid": [0, 0, -8], "normal": [0, 0, 1], "area": 4264},
+          {"role": "housing", "centroid": [-41, 0, 2], "normal": [1, 0, 0], "area": 1040},
+          {"role": "housing", "centroid": [41, 0, 2], "normal": [-1, 0, 0], "area": 1040},
+          {"role": "housing", "centroid": [0, -26, 2], "normal": [0, 1, 0], "area": 1640},
+          {"role": "housing", "centroid": [0, 26, 2], "normal": [0, -1, 0], "area": 1640}
         ]
       }
     },
@@ -1176,6 +1195,11 @@
           {"role": "board", "center": [40, -22.5, -5.7], "diameter": 3.2, "axis": [0, 0, 1]}
         ],
         "expected_walls": [
+          {"role": "shell", "centroid": [0, 0, -12.5], "normal": [0, 0, 1], "area": 5700},
+          {"role": "shell", "centroid": [-47.5, 0, 1.25], "normal": [1, 0, 0], "area": 1650},
+          {"role": "shell", "centroid": [47.5, 0, 1.25], "normal": [-1, 0, 0], "area": 1650},
+          {"role": "shell", "centroid": [0, -30, 1.3623298480962713], "normal": [0, 1, 0], "area": 2534.5},
+          {"role": "shell", "centroid": [0, 30, 1.25], "normal": [0, -1, 0], "area": 2612.5},
           {"role": "shell", "centroid": [0, -31.25, -5.4], "normal": [0, 0, 1], "area": 32.5},
           {"role": "shell", "centroid": [0, -31.25, 0.6], "normal": [0, 0, -1], "area": 32.5},
           {"role": "shell", "centroid": [-6.5, -31.25, -2.4], "normal": [1, 0, 0], "area": 15},
@@ -1378,6 +1402,13 @@
           {"role": "post_nw", "center": [-40, 22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
           {"role": "post_sw", "center": [-40, -22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]},
           {"role": "post_se", "center": [40, -22.5, -9.5], "diameter": 3.2, "axis": [0, 0, 1]}
+        ],
+        "expected_walls": [
+          {"role": "shell", "centroid": [0, 0, -12.5], "normal": [0, 0, 1], "area": 5700},
+          {"role": "shell", "centroid": [-47.5, 0, 1.25], "normal": [1, 0, 0], "area": 1650},
+          {"role": "shell", "centroid": [47.5, 0, 1.25], "normal": [-1, 0, 0], "area": 1650},
+          {"role": "shell", "centroid": [0, -30, 1.25], "normal": [0, 1, 0], "area": 2612.5},
+          {"role": "shell", "centroid": [0, 30, 1.25], "normal": [0, -1, 0], "area": 2612.5}
         ]
       }
     },
