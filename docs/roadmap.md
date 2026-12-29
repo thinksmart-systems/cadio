@@ -15,7 +15,7 @@ order. Each rung depends on the previous one and carries no time estimate.
 
 | Rung | Capability | Gate |
 | --- | --- | --- |
-| **P0** | Kernel capability closure: construction and analytic booleans, typed refusals, capability matrix | `deliver-precise-kernel` slices K0–K2 green; a refusal is quoted identically by the ribbon, the driver and the matrix |
+| **P0** | Kernel capability closure: construction and analytic booleans, typed refusals, capability matrix | `deliver-precise-kernel` slices K0–K2 green; a refusal is quoted identically by the Focus UI, the driver and the matrix |
 | **P1** | Document program and its text form: the document is a typed command program with resolved identities, serialises, replays, diffs, and is readable by an agent as one text | A saved program replays to the same identities; a parameter change diffs as one changed value; an agent answers "what does this part consist of, and did my edit keep it valid" from the text alone, every persisting action is expressible as a document change, and an agent-initiated change arrives as a reviewable patch before it is applied |
 | **P2** | Incremental rebuild: a command recomputes from its parameters and the identities it consumes | An edit late in a long program does not re-evaluate the untouched prefix — **landed for the design front end**: a body is cached under its command, parameters, versions and the keys of the bodies it consumed, and a run prints `built 1 of 120 features` (`docs/adr/0026`) |
 | **P3** | Assembly and product data: occurrences, quantities, per-part data | A bill of materials is computed from the model, not entered |
@@ -70,7 +70,7 @@ node is never only a library milestone.
 | Node | Where it lands | Delivered by | Gate |
 | --- | --- | --- | --- |
 | **1 Real document** | File actions in the app bar, window title, status bar; the tree, timeline and report come from the file | `deliver-document-program` D0–D2 | Reopen produces identical bytes; a hand-edited report is corrected on load |
-| **2 Real geometry** | Create group in the ribbon, viewport, tree counts, parameter panel, history chip | analytic observations, then `deliver-precise-kernel` K0–K1 | A box and a cylinder match recorded closed-form observations: face/edge counts, volume, area, tolerances |
+| **2 Real geometry** | Focus Create menu / Adaptive Rail, viewport, tree counts, parameter panel, history chip | analytic observations, then `deliver-precise-kernel` K0–K1 | A box and a cylinder match recorded closed-form observations: face/edge counts, volume, area, tolerances |
 | **3 Holes and measurement** | Modify group gains a cut, inspector shows volume and area, new faces are pickable | `deliver-precise-kernel` K2 | Exact volume, closed shells, each edge used twice, plus coplanar and tangent cases |
 | **4 Reviewable change** | A patch arrives instead of an edit; a diff panel lists what changed; apply or reject | `deliver-document-program` D3–D5 | Mismatched base refused; double apply is one change; drift from the base is reported |
 | **5 Incremental rebuild** | A long timeline stays responsive; a counter shows how much recomputed | roadmap P2 | Editing late in a program does not re-evaluate the untouched prefix |
@@ -294,10 +294,10 @@ What a person (or agent across **323** registered commands) can do today, in the
   rebuild, a file that has gone is refused by path, a file in another unit refuses rather than
   converting, and an entity outside the subset is refused by its own name;
 - union, subtract or intersect two **bodies** of planar faces — convex or concave, subdivided
-  into cells and classified by a ray cast — from the ribbon (`doc.combine_union`,
+  into cells and classified by a ray cast — from the Focus action bar / command surface (`doc.combine_union`,
   `doc.combine_removal`, `doc.combine_intersection` on a two-body selection) or by name
   (`doc.combine { a, b, operation }`), and cut a plate with a **selected** cylinder at any
-  angle, not only perpendicularly (`doc.cut`, its tile taking the plate from the selection);
+  angle, not only perpendicularly (`doc.cut`, taking the plate from the selection);
 - write the body out as a file beside the document: ASCII STL by default, binary STL with
   `binary: true` (same triangles, the unit in the file's own header), or the STEP subset with
   `doc.export_step` (planes, cylinders and cones, millimetres on disk, the document's own unit
