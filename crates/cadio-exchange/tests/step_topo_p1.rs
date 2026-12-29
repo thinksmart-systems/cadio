@@ -365,29 +365,7 @@ END-ISO-10303-21;
 #[test]
 fn vertex_loop_pole_is_handled_cleanly() {
     // A sphere face with only a VERTEX_LOOP (a closed spherical topology some STEP exporters emit)
-    let step_sphere = "\
-ISO-10303-21;
-HEADER;
-FILE_DESCRIPTION((''),'2;1');
-FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
-ENDSEC;
-DATA;
-#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
-#2=CARTESIAN_POINT('',(0.,0.,0.));
-#3=DIRECTION('',(0.,0.,1.));
-#4=DIRECTION('',(1.,0.,0.));
-#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);
-#6=SPHERICAL_SURFACE('',#5,5.);
-#7=CARTESIAN_POINT('',(0.,0.,-5.));
-#8=VERTEX_POINT('',#7);
-#9=VERTEX_LOOP('',#8);
-#10=FACE_BOUND('',#9,.T.);
-#11=ADVANCED_FACE('',(#10),#6,.T.);
-#12=CLOSED_SHELL('',(#11));
-#13=MANIFOLD_SOLID_BREP('',#12);
-ENDSEC;
-END-ISO-10303-21;
-";
+    let step_sphere = include_str!("../../../fixtures/exchange/vertex-loop-sphere.step");
     let path = write_temp_step("vertex_loop_sphere.step", step_sphere);
     let (body, report) = read_step_with_report(&path).expect("read_step_with_report");
     assert_eq!(body.shells.len(), 1);

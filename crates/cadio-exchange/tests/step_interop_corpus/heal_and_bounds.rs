@@ -131,29 +131,7 @@ END-ISO-10303-21;
 #[test]
 fn corpus_f_closed_sphere_torus_cone_apex_and_blind_hole_plate() {
     // 1. Full closed SPHERICAL_SURFACE with VERTEX_LOOP.
-    let step_sphere = "\
-ISO-10303-21;
-HEADER;
-FILE_DESCRIPTION(('independent sphere'),'2;1');
-FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
-ENDSEC;
-DATA;
-#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
-#2=CARTESIAN_POINT('',(0.,0.,0.));
-#3=DIRECTION('',(0.,0.,1.));
-#4=DIRECTION('',(1.,0.,0.));
-#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);
-#6=SPHERICAL_SURFACE('',#5,5.);
-#7=CARTESIAN_POINT('',(0.,0.,-5.));
-#8=VERTEX_POINT('',#7);
-#9=VERTEX_LOOP('',#8);
-#10=FACE_BOUND('',#9,.T.);
-#11=ADVANCED_FACE('',(#10),#6,.T.);
-#12=CLOSED_SHELL('',(#11));
-#13=MANIFOLD_SOLID_BREP('',#12);
-ENDSEC;
-END-ISO-10303-21;
-";
+    let step_sphere = include_str!("../../../../fixtures/exchange/vertex-loop-sphere.step");
     let tmp_sphere = TempFile::new("sphere_vertex_loop.step");
     std::fs::write(tmp_sphere.path(), step_sphere).expect("write sphere");
     let (sphere_raw, _) = read_step_with_report(tmp_sphere.path()).expect("read sphere");

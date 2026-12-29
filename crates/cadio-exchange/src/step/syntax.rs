@@ -1118,12 +1118,18 @@ pub(super) fn surface_reference(
             entities.add("PLANE", format!("'',#{placement}"))
         }
         SurfaceDef::Sphere { centre, radius } => {
-            let placement = entities.placement(
-                centre,
-                sphere_axis.unwrap_or(Vector3::new(0.0, 0.0, 1.0)),
-                "SPHERICAL_SURFACE",
-                scale,
-            )?;
+            // Spherical pcurves measure longitude from +X. Only a sphere without
+            // stated trims can use a different pole to align its circular rims.
+            let placement = match sphere_axis {
+                Some(axis) => entities.placement(centre, axis, "SPHERICAL_SURFACE", scale)?,
+                None => entities.placement_x(
+                    centre,
+                    Vector3::new(0.0, 0.0, 1.0),
+                    Vector3::new(1.0, 0.0, 0.0),
+                    "SPHERICAL_SURFACE",
+                    scale,
+                )?,
+            };
             entities.add(
                 "SPHERICAL_SURFACE",
                 format!("'',#{},{}", placement, real(radius * scale)),

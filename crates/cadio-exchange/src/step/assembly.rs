@@ -7,11 +7,16 @@ use super::*;
 fn spherical_trim_axes(body: &Body, trims: &EdgePcurves) -> BTreeMap<usize, Option<Vector3>> {
     let mut axes = BTreeMap::new();
     for face in body.shells.iter().flat_map(|s| &s.faces) {
-        if !matches!(body.surface(face.surface), Some(SurfaceDef::Sphere { .. })) {
+        let Some(SurfaceDef::Sphere { centre, .. }) = body.surface(face.surface) else {
             continue;
-        }
+        };
         if uses_vertex_loop(body, face) {
-            axes.insert(face.surface.0, None);
+            // The seam is implicit in STEP. Its retained vertex must lie on the polar axis.
+            let axis = body
+                .edge(face.loops[0].coedges[0].edge)
+                .and_then(|edge| body.vertex(edge.vertices[0]))
+                .and_then(|pole| (pole.point - *centre).normalized());
+            axes.insert(face.surface.0, axis);
             continue;
         }
         for coedge in face.loops.iter().flat_map(|ring| &ring.coedges) {
@@ -1387,67 +1392,4 @@ pub(super) fn is_metadata(entity: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_spherical_end_keeps_its_rim_on_a_latitude_across_step() {
-        let source = include_str!("../../../../fixtures/exchange/spherical-end.step");
-        let (mut stock, _) = parse_step_with_report(source).unwrap();
-        let text = step_text(&stock, Unit::Millimetre).unwrap();
-        // Our own 3D trim reconstruction does not depend on the sphere chart.
-        // Inspect the serialized frame as a reader reconstructing UV would.
-        let part = Part21::parse(&text).unwrap();
-        let pole = part
-            .surfaces
-            .iter()
-            .find_map(|(_, surface)| match surface {
-                SurfaceEntity::Sphere { placement, .. } => {
-                    Some(part.placement_at(*placement, 1.).unwrap().1)
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert!((pole.y.abs() - 1.).abs() < 1e-12);
-
-        // A sampled trim agrees at its stations, but the interpolation
-        // leaves the spatial circle. Omitting it must also free the frame.
-        let cap = stock.shells[0]
-            .faces
-            .iter()
-            .position(|face| matches!(stock.surfaces[face.surface.0], SurfaceDef::Sphere { .. }))
-            .unwrap();
-        let face = &stock.shells[0].faces[cap];
-        let index = face.surface.0;
-        let edge = stock.edge(face.loops[0].coedges[0].edge).unwrap();
-        let circle = stock.curve(edge.curve).unwrap();
-        let stations = (0..=4)
-            .map(|i| {
-                let point = circle.point_at(f64::from(i) / 4.);
-                let (u, v) =
-                    cadio_kernel::pcurve::parameters(&stock.surfaces[index], point).unwrap();
-                cadio_model::Point2::new(u, v)
-            })
-            .collect();
-        let sampled = cadio_model::NurbsCurve2::new(
-            1,
-            stations,
-            vec![1.; 5],
-            vec![0., 0., 0.25, 0.5, 0.75, 1., 1.],
-        )
-        .unwrap();
-        stock.shells[0].faces[cap].loops[0].coedges[0].pcurve = Some(PCurve::Nurbs2(sampled));
-        assert_eq!(step_text(&stock, Unit::Millimetre).unwrap(), text);
-
-        // A curve emitted in the original parameter space pins that chart.
-        let face = &mut stock.shells[0].faces[cap];
-        face.loops[0].coedges[0].pcurve = Some(cadio_model::PCurve::Line2 {
-            from: cadio_model::Point2::new(0., 0.),
-            to: cadio_model::Point2::new(1., 0.),
-        });
-        assert_eq!(
-            spherical_trim_axes(&stock, &collect_edge_pcurves(&stock).unwrap())[&index],
-            None
-        );
-    }
-}
+mod tests;
