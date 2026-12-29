@@ -71,12 +71,91 @@ impl DrawingWorkbench {
                 .or_else(|| session.drawing_sheets().keys().next().cloned())
         }
     }
+    fn update_quick(&mut self, session: &Session, params: &Value, result: &mut Value) {
+        if params.get("reset").and_then(Value::as_bool) == Some(true) {
+            self.view.reset_view();
+        }
+        if let Some(zoom) = params.get("zoom").and_then(Value::as_f64) {
+            self.view.zoom = (zoom as f32).clamp(0.25, 8.0);
+        }
+        if let Some(pan) = params.get("pan").and_then(Value::as_array)
+            && let (Some(x), Some(y)) = (
+                pan.first().and_then(Value::as_f64),
+                pan.get(1).and_then(Value::as_f64),
+            )
+        {
+            self.view.pan = [x as f32, y as f32];
+        }
+        if let Some(inc) = params.get("include_section").and_then(Value::as_bool)
+            && inc != self.view.include_section
+        {
+            self.view.toggle_section();
+        }
+        if let Some(axis_val) = params.get("section_axis")
+            && let Ok(axis) = serde_json::from_value::<SectionAxis>(axis_val.clone())
+        {
+            self.view.set_section_axis(axis);
+        }
+        if let Some(offset) = params.get("section_offset").and_then(Value::as_f64) {
+            self.view.set_section_offset(Some(offset));
+        }
+        let explicit_open = params.get("open").and_then(Value::as_bool);
+        let has_config = params.get("zoom").is_some_and(|v| !v.is_null())
+            || params.get("pan").is_some_and(|v| !v.is_null())
+            || params.get("reset").is_some_and(|v| !v.is_null())
+            || params.get("include_section").is_some_and(|v| !v.is_null())
+            || params.get("section_axis").is_some_and(|v| !v.is_null())
+            || params.get("section_offset").is_some_and(|v| !v.is_null());
+        self.open = match explicit_open {
+            Some(open) => open,
+            None if has_config => true,
+            None => !self.open,
+        };
+        let (view_count, linear_annotations, diameter_annotations) = if self.open {
+            let drawing = self.view.drawing_for_session(session);
+            let mut linear = 0usize;
+            let mut diameter = 0usize;
+            for ann in [
+                Some(&drawing.top_annotations),
+                Some(&drawing.front_annotations),
+                Some(&drawing.right_annotations),
+                drawing.section_annotations.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                for dim in &ann.dimensions {
+                    match dim {
+                        cadio_kernel::hlr::DrawingDimension::Linear { .. } => linear += 1,
+                        cadio_kernel::hlr::DrawingDimension::Diameter { .. } => diameter += 1,
+                        cadio_kernel::hlr::DrawingDimension::Centerline { .. } => {}
+                    }
+                }
+            }
+            (4 + usize::from(drawing.section.is_some()), linear, diameter)
+        } else {
+            (if self.view.include_section { 5 } else { 4 }, 0, 0)
+        };
+        result["open"] = json!(self.open);
+        result["zoom"] = json!(self.view.zoom);
+        result["pan"] = json!(self.view.pan);
+        result["include_section"] = json!(self.view.include_section);
+        result["section_axis"] = json!(self.view.section_axis);
+        result["section_offset"] = json!(self.view.section_offset);
+        result["view_count"] = json!(view_count);
+        result["linear_annotations"] = json!(linear_annotations);
+        result["diameter_annotations"] = json!(diameter_annotations);
+    }
     pub(super) fn command(&mut self, session: &Session, params: &Value, result: &mut Value) {
         if params.get("sheet").and_then(Value::as_str).is_some() {
             self.prefer_quick = false;
             self.last_export = None;
         }
-        self.view.update(&mut self.open, session, params, result);
+        if self.prefer_quick {
+            self.update_quick(session, params, result);
+        } else {
+            self.view.update(&mut self.open, session, params, result);
+        }
         if !self.open {
             self.last_export = None;
         }
@@ -1138,11 +1217,12 @@ pub(super) fn panel(w: Window) -> View {
     let warning = dynamic(move || {
         w.changed.get();
         let message = w.read(|s| {
-            s.drawing()
-                .view
-                .refusal()
+            let d = s.drawing();
+            (!d.prefer_quick)
+                .then(|| d.view.refusal())
+                .flatten()
                 .map(|r| format!("Stale drawing · {r}"))
-                .or_else(|| s.drawing().error.clone())
+                .or_else(|| d.error.clone())
         });
         match message {
             Some(message) => view()
@@ -1348,6 +1428,31 @@ mod tests {
         assert!(
             bench.drawing_markup().is_none(),
             "stale balloon sheet suppresses outdated SVG markup"
+        );
+
+        // Switching to Quick 4-View and updating view settings (zoom/section/fit) must NOT
+        // re-select or re-resolve the stale production sheet or leak its refusal onto quick mode.
+        bench.drawing_mut().set_quick_mode();
+        let zoom_out = bench
+            .call(
+                "ui.drawing_view",
+                json!({ "zoom": 1.5, "include_section": true }),
+            )
+            .unwrap()
+            .result;
+        assert!(
+            zoom_out["sheet"].is_null(),
+            "quick mode update must not re-select a production sheet: {zoom_out}"
+        );
+        assert!(
+            zoom_out.get("stale").is_none_or(Value::is_null),
+            "quick mode update must not emit a stale production-sheet refusal: {zoom_out}"
+        );
+        assert!(bench.drawing().view.sheet().is_none());
+        assert!(bench.drawing().view.refusal().is_none());
+        assert!(
+            bench.drawing_markup().is_some(),
+            "quick mode must keep rendering even when a production sheet is stale"
         );
     }
 }

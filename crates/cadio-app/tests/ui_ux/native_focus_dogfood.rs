@@ -839,6 +839,36 @@ fn workflow3_drawing_production_sheet_views_auto_dim_switcher_and_export() {
         a.has("drawing:toggle_section"),
         "Switching to Quick 4-View must restore Quick Section toggle"
     );
+    // Zoom, Fit, and Section updates while in Quick 4-View must preserve Quick mode and never
+    // silently re-select `sheet_1` or surface a production-sheet refusal banner.
+    let quick_zoom = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.drawing:zoom_in", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(quick_zoom["ok"], json!(true), "quick_zoom: {quick_zoom}");
+    a.frame();
+    let quick_sec = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.drawing:toggle_section", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(quick_sec["ok"], json!(true), "quick_sec: {quick_sec}");
+    a.frame();
+    let quick_fit = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.drawing:zoom_fit", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(quick_fit["ok"], json!(true), "quick_fit: {quick_fit}");
+    a.frame();
+    assert!(
+        a.has("drawing:toggle_section") && !a.has("drawing:refusal_banner"),
+        "Zoom/Section/Fit in Quick 4-View must keep Quick mode active without stale sheet refusal"
+    );
 
     let open_sheets_2 = a
         .sdk_call(
