@@ -220,6 +220,59 @@ fn two_solids_in_one_product_survive_standalone_and_assembly_transfer() {
 }
 
 #[test]
+fn unsupported_faceted_solid_must_not_disappear_beside_an_advanced_solid() {
+    let (shell, block) = box_shell_entities(1000, [0., 0., 0.], [2., 3., 4.]);
+    let text = format!(
+        "ISO-10303-21;
+HEADER;
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+{block}
+#2=MANIFOLD_SOLID_BREP('',#{shell});
+#3=FACETED_BREP('',#4);
+#4=CLOSED_SHELL('',(#5,#6,#7,#8));
+#5=FACE('',(#11));
+#6=FACE('',(#12));
+#7=FACE('',(#13));
+#8=FACE('',(#14));
+#11=FACE_OUTER_BOUND('',#21,.T.);
+#12=FACE_OUTER_BOUND('',#22,.T.);
+#13=FACE_OUTER_BOUND('',#23,.T.);
+#14=FACE_OUTER_BOUND('',#24,.T.);
+#21=POLY_LOOP('',(#31,#33,#32));
+#22=POLY_LOOP('',(#31,#32,#34));
+#23=POLY_LOOP('',(#31,#34,#33));
+#24=POLY_LOOP('',(#32,#33,#34));
+#31=CARTESIAN_POINT('',(10.,0.,0.));
+#32=CARTESIAN_POINT('',(11.,0.,0.));
+#33=CARTESIAN_POINT('',(10.,1.,0.));
+#34=CARTESIAN_POINT('',(10.,0.,1.));
+ENDSEC;
+END-ISO-10303-21;"
+    );
+    let mixed = write_temp_step("mixed_breps.step", &text);
+    for error in [
+        read_step(&mixed).err(),
+        read_step_with_report(&mixed).err(),
+        read_assembly_with_report(&mixed).err(),
+    ] {
+        assert!(
+            matches!(error, Some(cadio_exchange::StepError::Unknown { ref entity }) if entity == "FACETED_BREP"),
+            "unexpected import result {error:?}"
+        );
+    }
+
+    // Without the second solid, its unreferenced polygon records are ancillary.
+    let standalone = text.replace("#3=FACETED_BREP('',#4);", "");
+    let (body, _) =
+        read_step(&write_temp_step("unused_polygons.step", &standalone)).expect("block");
+    assert_eq!(body.shells.len(), 1);
+    assert!((mass::volume(&body) - 24.).abs() < 1e-9);
+}
+
+#[test]
 fn brep_with_voids_and_oriented_closed_shell_computes_outer_minus_void_volume() {
     let (outer_shell, outer_txt) = box_shell_entities(100, [0., 0., 0.], [10., 10., 10.]);
     let (void_shell, void_txt) = box_shell_entities(500, [4., 4., 4.], [6., 6., 6.]);

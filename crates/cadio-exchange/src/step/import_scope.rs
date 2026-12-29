@@ -61,9 +61,7 @@ impl Part21 {
 }
 
 fn shape_dependencies(entities: &BTreeMap<u64, &ParsedInstance>) -> BTreeSet<u64> {
-    let carries_solid = entities
-        .values()
-        .any(|entity| entity.has_kind("MANIFOLD_SOLID_BREP") || entity.has_kind("BREP_WITH_VOIDS"));
+    let carries_solid = entities.values().any(|entity| entity.is_brep_solid());
     let mut pending: Vec<_> = entities
         .values()
         .filter(|entity| entity.is_shape_root(carries_solid))
@@ -189,18 +187,25 @@ impl ParsedInstance {
         self.has_kind("SI_UNIT") || self.has_kind("CONVERSION_BASED_UNIT")
     }
 
+    // A solid is a geometry dependency even when the reader cannot build it.
+    // Otherwise a supported sibling turns an incomplete import into a success.
+    fn is_brep_solid(&self) -> bool {
+        self.has_kind("MANIFOLD_SOLID_BREP")
+            || self.has_kind("BREP_WITH_VOIDS")
+            || self.has_kind("FACETED_BREP")
+    }
+
     fn is_shape_root(&self, carries_solid: bool) -> bool {
-        if !carries_solid && self.has_kind("GEOMETRIC_CURVE_SET") {
+        if self.is_brep_solid() || (!carries_solid && self.has_kind("GEOMETRIC_CURVE_SET")) {
             return true;
         }
         [
             "ADVANCED_BREP_SHAPE_REPRESENTATION",
+            "FACETED_BREP_SHAPE_REPRESENTATION",
             "MANIFOLD_SURFACE_SHAPE_REPRESENTATION",
             "NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION",
             "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION",
             "TESSELLATED_SHAPE_REPRESENTATION",
-            "MANIFOLD_SOLID_BREP",
-            "BREP_WITH_VOIDS",
             "SHELL_BASED_SURFACE_MODEL",
             "TESSELLATED_SOLID",
             "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
