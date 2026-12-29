@@ -14,6 +14,7 @@ mod svg_style;
 #[cfg(test)]
 mod svg_tests;
 mod svg_transform;
+mod title_block;
 
 use std::path::Path;
 

@@ -1426,13 +1426,5 @@ fn maybe_extract_title_block_text(layer: &str, text: &str, tb: &mut ImportedTitl
     if !ly.contains("SHEET") && !ly.contains("TITLE") {
         return;
     }
-    if let Some((k, v)) = text.split_once(':') {
-        tb.insert_tag(k, v.to_owned());
-        return;
-    }
-    if tb.title.is_none() {
-        tb.title = Some(text.to_owned());
-    } else if tb.drawing_number.is_none() {
-        tb.drawing_number = Some(text.to_owned());
-    }
+    super::title_block::parse_title_block_text_line(text, tb);
 }

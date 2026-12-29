@@ -1300,6 +1300,7 @@ pub(super) fn extract_titleblock_attrs(
         if let Some(rest) = k.strip_prefix("data-")
             && rest != "layer"
             && rest != "titleblock"
+            && !rest.starts_with("pmi-")
         {
             tb.insert_tag(rest, v.clone());
         }

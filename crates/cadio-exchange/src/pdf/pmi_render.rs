@@ -139,8 +139,12 @@ fn emit_fcf_box_pdf(fcf: &ProjectedFcfBox, scale: f64, out: &mut String) {
 
     let leader_start = if anchor[0] < bx {
         [bx, by + h * 0.5]
-    } else {
+    } else if anchor[0] > bx + w {
         [bx + w, by + h * 0.5]
+    } else if anchor[1] < by {
+        [bx + w * 0.5, by]
+    } else {
+        [bx + w * 0.5, by + h]
     };
     let _ = writeln!(
         out,
