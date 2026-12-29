@@ -687,8 +687,15 @@ fn live_session_10k_assembly_routes_through_streaming_cache_with_bom_aabb_pick_a
     );
 
     // If a GPU adapter is available in this environment, verify `view.capture` renders cleanly
-    // through the live streaming instanced path without blowing the resident budget.
+    // through the live streaming instanced path without blowing the resident budget (use a 2 MiB
+    // budget — ~1.3% of the 151 MiB eager baseline — so all 40 definitions fit as exact meshes in
+    // the full-assembly iso overview with zero proxied/deferred definitions).
     if Renderer::new_culling(64, 64).is_some() {
+        let capture_budget_bytes = 2 * 1024 * 1024;
+        let capture_dir = TempStreamDir::new("live_session_10k_capture");
+        session
+            .configure_streaming_cache(&capture_dir.0, capture_budget_bytes)
+            .expect("configure 2 MiB streaming cache for full-assembly iso capture");
         let cap = registry
             .call(
                 "view.capture",
@@ -707,10 +714,10 @@ fn live_session_10k_assembly_routes_through_streaming_cache_with_bom_aabb_pick_a
             .expect("live streaming snapshot after view.capture");
         assert_eq!(snap.total_occurrences, TOTAL_OCCURRENCES);
         assert!(
-            snap.peak_total_retained_bytes <= tight_budget_bytes,
+            snap.peak_total_retained_bytes <= capture_budget_bytes,
             "live view.capture exceeded streaming budget: {} > {}",
             snap.peak_total_retained_bytes,
-            tight_budget_bytes
+            capture_budget_bytes
         );
     }
 
@@ -772,5 +779,77 @@ fn live_session_10k_assembly_routes_through_streaming_cache_with_bom_aabb_pick_a
         session.entity_bounds(&sample_occ_id),
         Some(moved_occ_bounds),
         "doc.redo must re-apply streaming occurrence bounds bit-for-bit"
+    );
+
+    // 5. Verify streaming capture contract: microscopic budget that forces proxies or deferred
+    //    definitions MUST explicitly refuse rather than silently emitting proxies/missing parts,
+    //    and unsupported styles (SeeThrough / entity_materials / material_override) must bypass
+    //    instanced capture cleanly.
+    let tiny_dir = TempStreamDir::new("live_session_10k_tiny_budget");
+    session
+        .configure_streaming_cache(&tiny_dir.0, 4 * 1024)
+        .expect("configure microscopic 4 KiB budget");
+    let refused = registry
+        .call(
+            "view.capture",
+            json!({ "width": 320, "height": 200, "view": "iso", "backend": "gpu" }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("microscopic budget forcing proxies/deferrals must be explicitly refused");
+    assert!(
+        refused.to_string().contains("proxied") || refused.to_string().contains("deferred"),
+        "refusal must explicitly report proxied/deferred geometry, got: {refused}"
+    );
+
+    let see_through_style = cadio_app::session::CaptureStyle {
+        display: cadio_app::session::DisplayStyle::SeeThrough,
+        ..cadio_app::session::CaptureStyle::default()
+    };
+    assert!(
+        cadio_app::gpu::capture_instanced_styled(
+            &live_frame.scene,
+            &cam,
+            64,
+            64,
+            [18, 18, 20],
+            see_through_style
+        )
+        .is_none(),
+        "DisplayStyle::SeeThrough must bypass instanced capture so ghost translucency is preserved"
+    );
+
+    let mut entity_mat_style = cadio_app::session::CaptureStyle::default();
+    entity_mat_style
+        .entity_materials
+        .insert(sample_occ_id.clone(), "aluminum".to_owned());
+    assert!(
+        cadio_app::gpu::capture_instanced_styled(
+            &live_frame.scene,
+            &cam,
+            64,
+            64,
+            [18, 18, 20],
+            entity_mat_style
+        )
+        .is_none(),
+        "per-entity material overrides must bypass instanced capture"
+    );
+
+    let custom_override_style = cadio_app::session::CaptureStyle {
+        material_override: Some("custom_pack".to_owned()),
+        ..cadio_app::session::CaptureStyle::default()
+    };
+    assert!(
+        cadio_app::gpu::capture_instanced_styled(
+            &live_frame.scene,
+            &cam,
+            64,
+            64,
+            [18, 18, 20],
+            custom_override_style
+        )
+        .is_none(),
+        "custom global PBR material_override must bypass instanced capture"
     );
 }

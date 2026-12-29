@@ -176,6 +176,17 @@ pub(super) fn build_capture_style(
     }
 }
 
+/// Whether `style` is faithfully supported by the instanced streaming GPU capture pipeline.
+///
+/// Excludes `StudioRt`, `DisplayStyle::SeeThrough` (ghost translucency), per-entity material
+/// overrides, and custom global PBR overrides so those styles never silently lose visual fidelity.
+pub(super) fn supports_instanced_streaming_capture(style: &crate::session::CaptureStyle) -> bool {
+    style.render_mode == cadio_viewer::RenderMode::Interactive
+        && !style.display.see_through()
+        && style.entity_materials.is_empty()
+        && style.material_override.is_none()
+}
+
 /// Render a single viewport frame for `ctx.session`, routing large assemblies (`>= 1,000`
 /// occurrences) through [`crate::session::streaming_cache::StreamingSessionCache`] + instanced
 /// GPU capture without eagerly expanding per-occurrence [`SceneEntity`] buffers.
@@ -192,7 +203,7 @@ pub(super) fn render_session_capture_frame(
 ) -> Result<(crate::session::Capture, &'static str), CommandError> {
     if ctx.session.large_assembly_streaming_active()
         && requested_view != CaptureView::Quad
-        && style.render_mode == cadio_viewer::RenderMode::Interactive
+        && supports_instanced_streaming_capture(&style)
         && backend != CaptureBackend::Software
         && let Some(render_instanced) = ctx.ui.capture_instanced
     {
@@ -205,6 +216,12 @@ pub(super) fn render_session_capture_frame(
                 cadio_viewer::streaming::LodPolicy::default(),
             )
             .map_err(|err| CommandError::Refused(format!("streaming cache failed: {err}")))?;
+        if streamed.proxy_definition_count > 0 || streamed.deferred_definition_count > 0 {
+            return Err(CommandError::Refused(format!(
+                "streaming cache budget cannot fit exact geometry for capture ({} proxied, {} deferred definitions); increase streaming budget or narrow the view",
+                streamed.proxy_definition_count, streamed.deferred_definition_count
+            )));
+        }
         if let Some(gpu_cap) = crate::session::with_capture_style(style.clone(), || {
             render_instanced(&streamed.scene, camera, width, height, background)
         }) {
@@ -822,9 +839,17 @@ fn run_review_sheet(
     let background = params.background.unwrap_or(DEFAULT_BACKGROUND);
     let requested_backend = params.backend.unwrap_or(CaptureBackend::Auto);
 
+    let base_style = build_capture_style(
+        ctx,
+        [0.0; 4],
+        false,
+        Some(RenderModeName::Interactive),
+        None,
+    );
     let streaming_gpu = ctx.session.large_assembly_streaming_active()
         && requested_backend != CaptureBackend::Software
-        && ctx.ui.capture_instanced.is_some();
+        && ctx.ui.capture_instanced.is_some()
+        && supports_instanced_streaming_capture(&base_style);
     let eager_scene = (!streaming_gpu).then(|| ctx.session.scene());
     let bounds = ctx.session.scene_bounds();
     let mut base_camera = CameraState::default();

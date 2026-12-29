@@ -782,17 +782,19 @@ impl Session {
         f: impl FnOnce(&mut StreamingSessionCache) -> R,
     ) -> Result<R, CacheError> {
         let mut guard = self.streaming_cache.borrow_mut();
-        if guard.is_none() {
-            let seq = NEXT_LIVE_CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let dir = std::env::temp_dir()
-                .join(format!("cadio-live-stream-{}-{seq}", std::process::id()));
-            let cache = StreamingSessionCache::new(&dir, DEFAULT_STREAMING_BUDGET_BYTES)?;
-            *guard = Some(SessionStreamingState {
-                cache,
-                owned_temp_dir: Some(dir),
-            });
-        }
-        let state = guard.as_mut().expect("streaming state initialized");
+        let state = match guard.as_mut() {
+            Some(state) => state,
+            None => {
+                let seq = NEXT_LIVE_CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let dir = std::env::temp_dir()
+                    .join(format!("cadio-live-stream-{}-{seq}", std::process::id()));
+                let cache = StreamingSessionCache::new(&dir, DEFAULT_STREAMING_BUDGET_BYTES)?;
+                guard.insert(SessionStreamingState {
+                    cache,
+                    owned_temp_dir: Some(dir),
+                })
+            }
+        };
         Ok(f(&mut state.cache))
     }
 
