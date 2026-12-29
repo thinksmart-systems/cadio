@@ -34,6 +34,8 @@ For multiple parts, each target in `expected_bores`, `expected_bosses` or `expec
 
 The enclosure and heatsink tasks check the cavity floor and all four inner walls on the shell, including preserved stock for refusal tasks. Their positions follow from the outer bounds and wall thickness. For the PCB shell, subtract the 13 × 6 mm USB opening from the front wall area and first moment before computing its centroid. Moving the cavity changes wall thickness even when the total volume, mounting contacts and outer dimensions stay fixed.
 
+Each bore declares the full cylindrical wall height in millimetres. A height in `expected_bosses` also requires a full turn. Partial fillets omit it. Cadio checks height to 1e-6 mm and angular span to 1e-6 radians. SolidCraft divides the connected wall area by the measured circumference to check the equivalent height. Both readers check the two rim centers in world coordinates against the feature and assembly limits. Reversing the axis exchanges the two ends. These checks cover straight cylindrical walls of constant height.
+
 The SolidCraft reader joins exact cylindrical patches that share an edge and lie on the same cylinder within one body. It projects the area-weighted centroid onto the axis. An axial split of a through hole preserves its reported centre. Separate holes on the same axis retain separate measurements.
 
 For declared fits, Cadio checks actual contact distances against the frozen pairs in live and reopened documents. For each disposable STEP import only, it records raw lint, reapplies the frozen fits and measures the pairs again. Unrelated warnings, missing pairs and lower bounds cannot certify a fit. The source documents remain untouched.

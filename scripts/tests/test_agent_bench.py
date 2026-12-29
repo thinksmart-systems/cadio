@@ -35,7 +35,8 @@ def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapse
     for body in members:
         role = body["id"] if len(boxes) > 1 else None
         body["cylinders"] = [
-            dict(c, kind=kind) for key, kind in (("expected_bores", "bore"), ("expected_bosses", "boss"))
+            dict(c, kind=kind, angular_span=math.tau, area=math.pi * c["diameter"] * c.get("height", 1))
+            for key, kind in (("expected_bores", "bore"), ("expected_bosses", "boss"))
             for c in oracle.get(key, []) if c.get("role") == role
         ]
         body["planes"] = [dict(w, area=w.get("area", 1)) for w in oracle.get("expected_walls", [])
@@ -136,7 +137,9 @@ class AgentBenchManifestTests(unittest.TestCase):
         oracle = manifest["tasks"][0]["oracle"]
         target = oracle["expected_bores"][0]
         for key in ("expected_bores", "expected_bosses"):
-            for change in ({"axis": [0, 0, 2]}, {"center": [0, None, 0]}, {"diameter": 0}):
+            invalid = [{"axis": [0, 0, 2]}, {"center": [0, None, 0]}, {"diameter": 0}]
+            invalid.extend({"height": value} for value in (None, True, 0, -1, float("inf")))
+            for change in invalid:
                 with self.subTest(key=key, change=change), mock.patch.dict(oracle, {key: [dict(target, **change)]}):
                     self.assertTrue(any(key in error for error in scorer.validate_manifest(manifest)))
 
@@ -410,14 +413,15 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         flange = tasks["ee_06_bolted_flange_bore_18"]
         bracket = tasks["ee_09_l_bracket_width_40"]
 
-        def bore(diameter, x, z):
-            return {"kind": "bore", "diameter": diameter, "center": [x, 0, z], "axis": [0, 0, 1]}
+        def bore(diameter, x, z, height):
+            return {"kind": "bore", "diameter": diameter, "center": [x, 0, z], "axis": [0, 0, 1],
+                    "height": height, "angular_span": math.tau}
 
         def rings(x=0, radius=32, neck_bore=True):
             bodies = [
-                {"bounds": [[-42, -42, 0], [42, 42, 12]], "cylinders": [bore(36, 0, 6)]},
+                {"bounds": [[-42, -42, 0], [42, 42, 12]], "cylinders": [bore(36, 0, 6, 12)]},
                 {"bounds": [[x - 24, -24, 12], [x + 24, 24, 30]],
-                 "cylinders": [bore(36, x, 21)] if neck_bore else []},
+                 "cylinders": [bore(36, x, 21, 18)] if neck_bore else []},
             ]
             for i in range(6):
                 angle = math.pi * i / 3
@@ -427,7 +431,7 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
 
         def parts(z=0):
             return [{"bounds": [[0, 0, z - 20], [50, 50, z + 20]]},
-                    {"bounds": [[18, -16, 0], [42, 16, 6]], "cylinders": [bore(9, 30, 3)]}]
+                    {"bounds": [[18, -16, 0], [42, 16, 6]], "cylinders": [bore(9, 30, 3, 6)]}]
 
         stages = ("", "reopened_", "step_")
         for case, task, original, changed, check in (
@@ -567,6 +571,154 @@ class ProductReadbackTests(unittest.TestCase):
         self.assertFalse(scorer.check_cylinders({"bodies": [{"cylinders": separate}]}, [target], kind=None))
         faces[1]["cylinder"]["radius"] += 0.2
         self.assertEqual(len(measured(["a|b", "b|c"])), 2)
+
+    @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise the native model and STEP readers")
+    def test_flange_replay_requires_a_round_blank_even_at_equal_volume(self):
+        binary = os.environ["CADIO_BIN"]
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "np_02_bolted_flange_blank")
+        self.assertTrue(scorer.run_offline_task(task, binary, REPO_ROOT)["passed"])
+        r = 30
+        a = r - math.sqrt((4 - math.pi) * r**2 / 2)
+        outline = [[-a, -r], [a, -r], [r, -a], [r, a], [a, r], [-a, r], [-r, a], [-r, -a]]
+        octagon = dict(task, reference_actions=[
+            dict(tool="doc.create_profile", args=dict(points=outline, above=4, below=4)),
+            dict(tool="doc.create_cylinder", args=dict(radius=10, height=12)),
+            dict(tool="doc.place", args=dict(id="f2", x=0, y=0, z=0)),
+            dict(tool="doc.cut", args=dict(target="f1", tool="f2")),
+            dict(tool="doc.place", args=dict(id="f3", x=0, y=0, z=4)),
+        ])
+        result = scorer.run_offline_task(octagon, binary, REPO_ROOT)
+        self.assertFalse(result["passed"])
+        for stage in ("", "reopened_", "step_"):
+            for metric in ("volume", "bodies", "extents", "bores"):
+                self.assertIs(result["checks"][stage + metric], True)
+            self.assertIs(result["checks"][stage + "bosses"], False)
+
+    def test_equal_volume_flange_with_flat_sides_is_not_a_round_blank(self):
+        # Clip all four corners of a 60 mm square. Same envelope, bore and volume.
+        clip = math.sqrt((60**2 - math.pi * 30**2) / 2)
+        volume = (60**2 - 2 * clip**2 - math.pi * 10**2) * 8
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "np_02_bolted_flange_blank")
+        bore = dict(kind="bore", diameter=20, center=[0, 0, 4], axis=[0, 0, 1],
+                    height=8, angular_span=math.tau, area=math.pi * 20 * 8)
+        rim = dict(bore, kind="boss", diameter=60, area=math.pi * 60 * 8)
+
+        def reading(*walls):
+            return dict(self.good, volume=volume, extents=[60, 60, 8], bounds=[[[-30, -30, 0], [30, 30, 8]]],
+                        facts={"bodies": [{"cylinders": [bore, *walls]}]})
+
+        for outer, solid, expected in (([rim], [rim], True), ([], [], False),
+                                       ([rim], [dict(rim, area=rim["area"] / 2)], False)):
+            with (
+                mock.patch.object(compare, "measure_step_cadio", return_value=reading(*outer)),
+                mock.patch.object(compare, "measure_step_solidcraft", return_value=reading(*solid)),
+            ):
+                result = compare.verify_step(Path("flange.step"), task["oracle"], "", None)
+                self.assertIs(result["verified"], expected)
+                self.assertEqual(result["confirmed_changes"], [] if outer else ["bosses"])
+                self.assertEqual(result["conflicts"], ["bosses"] if outer != solid else [])
+
+    def test_partial_exterior_walls_lose_credit_at_every_stage(self):
+        manifest, digest = scorer.load_manifest()
+        tasks = {t["id"][:5]: t for t in manifest["tasks"]}
+        for name, member in (("np_02", "part"), ("np_05", "part"), ("np_09", "part"), ("ee_05", "journal")):
+            task = tasks[name]
+            for stage in ("live", "reopened", "step"):
+                with self.subTest(task=name, stage=stage):
+                    record = _passing_record(task)
+                    observed = record["observed"]
+                    facts = observed if stage == "live" else observed[stage]
+                    body = next(b for b in facts["members"] if b["id"] == member)
+                    for wall in body["cylinders"]:
+                        if wall["kind"] == "boss":
+                            wall["angular_span"] = math.pi
+                    with self.assertRaises(ValueError):
+                        scorer.score_trials(manifest, [record], "offline_replay", digest)
+
+    @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise a tilted cut")
+    def test_bore_ends_must_stay_on_axis_even_when_the_volume_and_center_match(self):
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "se_05_shared_equator_napkin_ring")
+        for tilt in (0.9, 0.91, 1.8):
+            with self.subTest(tilt=tilt):
+                edit = copy.deepcopy(task)
+                placement = next(a for a in edit["reference_actions"] if a["tool"] == "doc.place")
+                placement["args"]["tilt"] = tilt
+                trial = scorer.run_offline_task(edit, os.environ["CADIO_BIN"], REPO_ROOT)
+                # Both ends are sqrt(10² - 3²) from the center of the sphere.
+                within = math.sqrt(91) * math.sin(math.radians(tilt)) <= 0.15
+                self.assertIs(trial["passed"], within)
+                for stage in ("", "reopened_", "step_"):
+                    self.assertIs(trial["checks"][stage + "volume"], True)
+                    self.assertIs(trial["checks"][stage + "extents"], True)
+                    self.assertIs(trial["checks"][stage + "bores"], within)
+
+    @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise the cutter end planes")
+    def test_through_bore_must_reach_the_far_face_even_inside_the_volume_tolerance(self):
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "np_08_counterbored_block")
+        # A 20 mm tool in 12 mm stock ends flush at either 4 mm offset.
+        for offset in (-4.001, -4, 4, 4.001):
+            with self.subTest(offset=offset):
+                edit = copy.deepcopy(task)
+                placement = next(a for a in edit["reference_actions"] if a["tool"] == "doc.place")
+                placement["args"]["z"] = offset
+                trial = scorer.run_offline_task(edit, os.environ["CADIO_BIN"], REPO_ROOT)
+                through = abs(offset) == 4
+                self.assertIs(trial["passed"], through)
+                for stage in ("", "reopened_", "step_"):
+                    self.assertIs(trial["checks"][stage + "volume"], True)
+                    self.assertIs(trial["checks"][stage + "bores"], through)
+
+    def test_equal_volume_blind_or_partial_holes_cannot_pass_as_through_bores(self):
+        manifest, digest = scorer.load_manifest()
+        task = next(t for t in manifest["tasks"] if t["id"] == "np_08_counterbored_block")
+        for stage in ("live", "reopened", "step"):
+            for change in ({"height": 11.9, "diameter": 10 * math.sqrt(12 / 11.9), "center": [0, 0, 0.05]},
+                           {"height": 11.999}, {"height": None}, {"angular_span": math.pi}, {"angular_span": None}):
+                with self.subTest(stage=stage, change=change):
+                    record = _passing_record(task)
+                    obs = record["observed"]
+                    evidence = obs if stage == "live" else obs[stage]
+                    evidence["members"][0]["cylinders"][0].update(change)
+                    checks = scorer._observed_checks(evidence, task["oracle"], step=stage == "step")
+                    self.assertIs(checks["bores"], None if None in change.values() else False)
+                    with self.assertRaises(ValueError):
+                        scorer.score_trials(manifest, [record], "offline_replay", digest)
+
+    def test_a_reversed_axis_swaps_ends_and_cannot_hide_a_shift_at_one_end(self):
+        # A 0.1 mm center offset and 0.1 mm tilt displacement add at only one end.
+        target = dict(diameter=4, center=[0, 0, 0], height=20, axis=[0, 0, 1])
+        for sign in (-1, 1):
+            for shift in (0, 0.1, -0.1):
+                wall = dict(target, center=[shift, 0, 0], axis=[sign * 0.01, 0, sign * math.sqrt(0.9999)],
+                            kind="bore", angular_span=math.tau, area=math.pi * 80)
+                for kind in ("bore", None):
+                    facts = {"bodies": [{"cylinders": [wall]}]}
+                    self.assertIs(scorer.check_cylinders(facts, [target], kind=kind), shift == 0)
+
+    def test_standalone_hole_uses_independent_wall_area_and_measured_diameter(self):
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "np_08_counterbored_block")
+        oracle = task["oracle"]
+        obs = _passing_record(task)["observed"]
+        cadio = dict(self.good, volume=obs["volume"], extents=oracle["expected_extents"],
+                     bounds=[m["bounds"] for m in obs["members"]], facts={"bodies": obs["members"]})
+        for depth in (12, 11.9, 11.999):
+            diameter = 10 * math.sqrt(12 / depth)
+            cylinder = dict(origin=[0, 0, 6], radius=diameter / 2, axis=[0, 0, -1])
+            face = dict(name="wall", exact=True, area=math.pi * diameter * depth, surface_type="cylinder",
+                        centroid=[0, 0, (12 - depth) / 2], cylinder=cylinder)
+            member = compare.solidcraft_faces({"faces": [face]}, [])
+            with (
+                self.subTest(depth=depth),
+                mock.patch.object(compare, "measure_step_cadio", return_value=cadio),
+                mock.patch.object(compare, "measure_step_solidcraft",
+                                  return_value=dict(cadio, facts={"bodies": [member]})) as read,
+            ):
+                verdict = compare.verify_step(Path("plate.step"), oracle, "", None)
+                self.assertIs(verdict["verified"], depth == 12)
+                self.assertIs(read.call_args.kwargs["faces"], True)
+                if depth < 12:
+                    self.assertIn("solidcraft: bores", verdict["failures"])
+                    self.assertIn("bores", verdict["conflicts"])
 
     def test_assembly_features_follow_the_member_in_each_reader(self):
         manifest, digest = scorer.load_manifest()

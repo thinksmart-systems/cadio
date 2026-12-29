@@ -36,7 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v14-members"
+SCORING_VERSION = "agent-bench-live-compare-v15-walls"
 PRODUCT_NAMES = {"cadio": "Cadio", "solidcraft": "SolidCraft"}
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
@@ -318,7 +318,7 @@ def solidcraft_faces(model: dict, edges: list[dict]) -> dict:
 
         area = math.fsum(f["area"] for f in group)
         height = math.fsum(f["area"] * projected(f["centroid"]) for f in group) / area
-        cylinders.append(dict(center=on_axis(height), axis=axis, diameter=2 * cylinder["radius"]))
+        cylinders.append(dict(center=on_axis(height), axis=axis, diameter=2 * cylinder["radius"], area=area))
     return {"planes": planes, "cylinders": cylinders}
 
 
