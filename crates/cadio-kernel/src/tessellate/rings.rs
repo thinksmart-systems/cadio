@@ -604,3 +604,297 @@ pub(super) fn band(
     }
     triangles
 }
+
+/// Conforming closed band tessellation for a `SurfaceDef::Extrusion` face bounded by two
+/// constant-elevation closed rim loops (including NURBS intersection curves produced by booleans).
+///
+/// Consumes the exact shared Stage 1 `edge_cache` polylines via `ring_of_chain_cached` so the
+/// extruded wall shares vertices bit-for-bit with its adjacent planar end caps, and orients the
+/// strip directly against the surface's analytic normal.
+pub(super) fn extrusion_band(
+    body: &Body,
+    face: &cadio_model::Face,
+    surface: &SurfaceDef,
+    unit: Vector3,
+    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    tolerance: Tolerance,
+) -> Option<Vec<Triangle>> {
+    use crate::surface_eval::SurfaceEval;
+
+    // Skip seam edges used twice on the same face; keep only rim coedges.
+    let mut edge_uses: BTreeMap<EntityId, usize> = BTreeMap::new();
+    for loop_ in &face.loops {
+        for coedge in &loop_.coedges {
+            *edge_uses.entry(coedge.edge).or_insert(0) += 1;
+        }
+    }
+
+    let plane_tol = (tolerance.linear() * 16.0).max(1e-6);
+    let mut buckets: Vec<(f64, Vec<&cadio_model::Coedge>)> = Vec::new();
+    for loop_ in &face.loops {
+        for coedge in &loop_.coedges {
+            if edge_uses.get(&coedge.edge).copied().unwrap_or(0) > 1 {
+                continue;
+            }
+            let pts: Vec<Point3> = if let Some(cached) = edge_cache.get(&coedge.edge) {
+                cached.clone()
+            } else {
+                let edge = body.edge(coedge.edge)?;
+                discretize_edge(body, edge, tolerance)?
+            };
+            if pts.is_empty() {
+                return None;
+            }
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for p in &pts {
+                let along = Vector3::from(*p).dot(unit);
+                lo = lo.min(along);
+                hi = hi.max(along);
+            }
+            if !lo.is_finite() || !hi.is_finite() || hi - lo > plane_tol {
+                return None;
+            }
+            let mid_along = 0.5 * (lo + hi);
+            if let Some((_, list)) = buckets
+                .iter_mut()
+                .find(|(h, _)| (*h - mid_along).abs() <= plane_tol)
+            {
+                list.push(coedge);
+            } else {
+                buckets.push((mid_along, vec![coedge]));
+            }
+        }
+    }
+
+    if buckets.len() != 2 {
+        return None;
+    }
+    buckets.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if (buckets[1].0 - buckets[0].0).abs() <= plane_tol {
+        return None;
+    }
+
+    let is_closed_chain = |coedges: &[&cadio_model::Coedge]| -> bool {
+        if coedges.is_empty() {
+            return false;
+        }
+        let mut first_start = None;
+        let mut prev_end = None;
+        for c in coedges {
+            let Some(e) = body.edge(c.edge) else {
+                return false;
+            };
+            let (s, end) = match c.sense {
+                Sense::Forward => (e.vertices[0], e.vertices[1]),
+                Sense::Reversed => (e.vertices[1], e.vertices[0]),
+            };
+            if first_start.is_none() {
+                first_start = Some(s);
+            }
+            if let Some(pe) = prev_end
+                && pe != s
+            {
+                return false;
+            }
+            prev_end = Some(end);
+        }
+        first_start.is_some() && first_start == prev_end
+    };
+    if !is_closed_chain(&buckets[0].1) || !is_closed_chain(&buckets[1].1) {
+        return None;
+    }
+
+    let mut low = ring_of_chain_cached(body, buckets[0].1.iter().copied(), edge_cache, tolerance);
+    let mut high = ring_of_chain_cached(body, buckets[1].1.iter().copied(), edge_cache, tolerance);
+    if low.len() < 3 || high.len() < 3 {
+        return None;
+    }
+
+    orient_ring(&mut low, unit);
+    orient_ring(&mut high, unit);
+    let mut triangles = stitch_rings_by_arc_length(&mut low, &mut high, unit)?;
+
+    // Orient the whole strip once against the exact analytic surface normal times `face.sense`.
+    let step = (triangles.len() / 8).max(1);
+    let mut agreement = 0.0_f64;
+    for t in triangles.iter().step_by(step) {
+        let mid = Point3::new(
+            (t.a.x + t.b.x + t.c.x) / 3.0,
+            (t.a.y + t.b.y + t.c.y) / 3.0,
+            (t.a.z + t.b.z + t.c.z) / 3.0,
+        );
+        if let Some(pr) = surface.closest_point(mid, None, tolerance.linear()) {
+            let expected = surface.eval(pr.u, pr.v).normal * face.sense.sign();
+            agreement += t.area_vector().dot(expected);
+        }
+    }
+    if agreement < 0.0 {
+        for t in &mut triangles {
+            std::mem::swap(&mut t.b, &mut t.c);
+        }
+    }
+    Some(triangles)
+}
+
+/// Stitch two CCW-oriented closed planar rims around an extrusion axis by advancing the zipper
+/// along their shared normalized projected cross-section arc-length `s ∈ [0, 1]` rather than
+/// proportional vertex indices. Preserves every input rim vertex verbatim for watertight cap seams
+/// even when the two rims have heavily asymmetric sample distributions.
+fn stitch_rings_by_arc_length(
+    low: &mut [Point3],
+    high: &mut [Point3],
+    unit: Vector3,
+) -> Option<Vec<Triangle>> {
+    let n = low.len();
+    let m = high.len();
+    if n < 3 || m < 3 {
+        return None;
+    }
+
+    // Align the seam start `(best_i, best_j)` to a cross-sectionally coincident pair so both
+    // arc-length parameterizations begin at the same point on the generator.
+    let stride = (n / 64).max(1);
+    let mut best_i = 0usize;
+    let mut best_j = 0usize;
+    let mut best_dist = f64::INFINITY;
+    for i in (0..n).step_by(stride) {
+        let pi = low[i];
+        for (j, &pj) in high.iter().enumerate() {
+            let d = unit.cross(pj - pi).length();
+            if d < best_dist {
+                best_dist = d;
+                best_i = i;
+                best_j = j;
+            }
+        }
+    }
+    low.rotate_left(best_i);
+    high.rotate_left(best_j);
+
+    let normalized_arc_params = |ring: &[Point3]| -> Option<Vec<f64>> {
+        let len = ring.len();
+        let mut cum = Vec::with_capacity(len + 1);
+        cum.push(0.0_f64);
+        let mut total = 0.0_f64;
+        for idx in 0..len {
+            let delta = ring[(idx + 1) % len] - ring[idx];
+            let planar = delta - unit * delta.dot(unit);
+            total += planar.length();
+            cum.push(total);
+        }
+        if !total.is_finite() || total <= f64::MIN_POSITIVE {
+            return None;
+        }
+        for s in &mut cum {
+            *s /= total;
+        }
+        if let Some(last) = cum.last_mut() {
+            *last = 1.0;
+        }
+        Some(cum)
+    };
+
+    let s_low = normalized_arc_params(low)?;
+    let s_high = normalized_arc_params(high)?;
+
+    let (mut i, mut j) = (0usize, 0usize);
+    let mut triangles = Vec::with_capacity(n + m);
+    while i < n || j < m {
+        let a = low[i % n];
+        let c = high[j % m];
+        let advance_low = if i == n {
+            false
+        } else if j == m {
+            true
+        } else {
+            s_low[i + 1] <= s_high[j + 1]
+        };
+        let b = if advance_low {
+            i += 1;
+            low[i % n]
+        } else {
+            j += 1;
+            high[j % m]
+        };
+        triangles.push(Triangle { a, b, c });
+    }
+    Some(triangles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stitch_rings_by_arc_length_stays_on_wall_for_asymmetric_rim_sampling() {
+        // Radius-10 extruded cylinder with 512 uniform points on the bottom rim and 512 heavily
+        // skewed points on the top rim (384 on the first semicircle, 128 on the second).
+        let r = 10.0_f64;
+        let h = 20.0_f64;
+        let unit = Vector3::new(0.0, 0.0, 1.0);
+        let mut low: Vec<Point3> = (0..512)
+            .map(|k| {
+                let a = std::f64::consts::TAU * (k as f64 / 512.0);
+                Point3::new(r * a.cos(), r * a.sin(), 0.0)
+            })
+            .collect();
+        let mut high: Vec<Point3> = Vec::with_capacity(512);
+        for k in 0..384 {
+            let a = std::f64::consts::PI * (k as f64 / 384.0);
+            high.push(Point3::new(r * a.cos(), r * a.sin(), h));
+        }
+        for k in 0..128 {
+            let a = std::f64::consts::PI + std::f64::consts::PI * (k as f64 / 128.0);
+            high.push(Point3::new(r * a.cos(), r * a.sin(), h));
+        }
+
+        let tris = stitch_rings_by_arc_length(&mut low, &mut high, unit)
+            .expect("arc-length zipper succeeds");
+        assert_eq!(tris.len(), 1024);
+
+        // Every triangle centroid must lie within 1e-2 of the radius-10 cylinder wall (index-ratio
+        // zippering previously pulled centroids > 2.5 mm inside the wall).
+        let mut max_radial_err = 0.0_f64;
+        for t in &tris {
+            let cx = (t.a.x + t.b.x + t.c.x) / 3.0;
+            let cy = (t.a.y + t.b.y + t.c.y) / 3.0;
+            let radial = cx.hypot(cy);
+            max_radial_err = max_radial_err.max((radial - r).abs());
+        }
+        assert!(
+            max_radial_err < 1e-2,
+            "expected triangle centroids on radius-10 wall (< 1e-2), got {max_radial_err}"
+        );
+
+        // Close with bottom & top fan caps sharing the exact rim vertices and verify watertightness
+        // and volume parity.
+        let mut full = tris;
+        let bot_c = Point3::new(0.0, 0.0, 0.0);
+        let top_c = Point3::new(0.0, 0.0, h);
+        for idx in 0..low.len() {
+            full.push(Triangle {
+                a: bot_c,
+                b: low[(idx + 1) % low.len()],
+                c: low[idx],
+            });
+        }
+        for idx in 0..high.len() {
+            full.push(Triangle {
+                a: top_c,
+                b: high[idx],
+                c: high[(idx + 1) % high.len()],
+            });
+        }
+        assert!(
+            crate::tessellate::is_closed(&full),
+            "asymmetric-rim stitched wall + caps must remain watertight"
+        );
+        let expected_vol = std::f64::consts::PI * r * r * h;
+        let got_vol = crate::tessellate::mesh_volume(&full).abs();
+        assert!(
+            (got_vol - expected_vol).abs() / expected_vol < 1e-3,
+            "mesh volume {got_vol} vs expected {expected_vol}"
+        );
+    }
+}

@@ -40,6 +40,37 @@ pub(crate) fn spans(knots: &[f64], low: f64, high: f64) -> Vec<(f64, f64)> {
     spans
 }
 
+/// Position-only evaluation at `(u, v)`, skipping derivative basis computation for coarse
+/// projection grids and backtracking line-search checks.
+pub(crate) fn evaluate_point(surface: &NurbsSurface, u: f64, v: f64) -> Point3 {
+    let (u, v) = clamp_to_domain(surface, u, v);
+    let span_u = find_span(&surface.knots_u, surface.degree_u, surface.control.len(), u);
+    let span_v = find_span(
+        &surface.knots_v,
+        surface.degree_v,
+        surface.control[0].len(),
+        v,
+    );
+    let values_u = degree_basis(&surface.knots_u, surface.degree_u, span_u, u);
+    let values_v = degree_basis(&surface.knots_v, surface.degree_v, span_v, v);
+    let mut point = [0.0; 4];
+    for (row, value_u) in values_u.as_slice().iter().enumerate() {
+        let first = span_u - surface.degree_u + row;
+        for (column, value_v) in values_v.as_slice().iter().enumerate() {
+            let second = span_v - surface.degree_v + column;
+            let weight = surface.weights[first][second];
+            let control = surface.control[first][second];
+            let product = value_u * value_v * weight;
+            point[0] += control.x * product;
+            point[1] += control.y * product;
+            point[2] += control.z * product;
+            point[3] += product;
+        }
+    }
+    let w = point[3];
+    Point3::new(point[0] / w, point[1] / w, point[2] / w)
+}
+
 /// The point at `(u, v)` and its two partial derivatives.
 pub fn evaluate(surface: &NurbsSurface, u: f64, v: f64) -> (Point3, Vector3, Vector3) {
     let (u, v) = clamp_to_domain(surface, u, v);
@@ -324,7 +355,7 @@ pub(crate) fn position_and_derivative(
     (point, (da - point * dw) * (1. / w))
 }
 
-const MAX_INLINE_DEGREE: usize = 7;
+const MAX_INLINE_DEGREE: usize = 16;
 
 enum BasisBuf {
     Inline {
@@ -600,4 +631,57 @@ pub(crate) fn stated_coverage(
     let (us, vs) = surface.domain();
     let box_ = (us[1] - us[0]) * (vs[1] - vs[0]);
     (box_.abs() > 1e-12).then(|| (area / 2.0).abs() / box_)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_point_matches_evaluate_on_high_degree_rational_surface() {
+        // Degree-13 in u, degree-2 in v (representative of OCCT ThruSections loft surfaces).
+        let deg_u = 13usize;
+        let deg_v = 2usize;
+        let nu = deg_u + 1;
+        let nv = deg_v + 1;
+        let mut control = Vec::with_capacity(nu);
+        let mut weights = Vec::with_capacity(nu);
+        for i in 0..nu {
+            let mut row = Vec::with_capacity(nv);
+            let mut wrow = Vec::with_capacity(nv);
+            let u_frac = i as f64 / deg_u as f64;
+            for j in 0..nv {
+                let v_frac = j as f64 / deg_v as f64;
+                row.push(Point3::new(
+                    20.0 * u_frac,
+                    10.0 * v_frac + 1.5 * (u_frac * std::f64::consts::PI).sin(),
+                    3.0 * (u_frac * v_frac) + (2.0 * u_frac).cos(),
+                ));
+                wrow.push(1.0 + 0.25 * ((i + j) % 3) as f64);
+            }
+            control.push(row);
+            weights.push(wrow);
+        }
+        let mut knots_u = vec![0.0; deg_u + 1];
+        knots_u.extend(std::iter::repeat_n(1.0, deg_u + 1));
+        let mut knots_v = vec![0.0; deg_v + 1];
+        knots_v.extend(std::iter::repeat_n(1.0, deg_v + 1));
+        let surf = NurbsSurface::new(deg_u, deg_v, control, weights, knots_u, knots_v)
+            .expect("valid degree-13 rational surface");
+
+        for iu in 0..=8 {
+            for iv in 0..=4 {
+                let u = iu as f64 / 8.0;
+                let v = iv as f64 / 4.0;
+                let (full_pt, _, _) = evaluate(&surf, u, v);
+                let fast_pt = evaluate_point(&surf, u, v);
+                assert!(
+                    full_pt.distance(fast_pt) <= 1e-14,
+                    "evaluate_point diverged at ({u}, {v}): {:?} vs {:?}",
+                    fast_pt,
+                    full_pt
+                );
+            }
+        }
+    }
 }

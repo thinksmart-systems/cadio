@@ -1331,11 +1331,12 @@ fn project_spline(
         for j in 0..=STEPS {
             let u = u_low + (u_high - u_low) * i as f64 / STEPS as f64;
             let v = v_low + (v_high - v_low) * j as f64 / STEPS as f64;
-            let (at, _, _) = crate::nurbs::evaluate(surface, u, v);
+            let at = crate::nurbs::evaluate_point(surface, u, v);
             seeds.push(((Vector3::from(at) - target).length(), u, v));
         }
     }
     seeds.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let hit_tol = 1e-12 * (1.0 + target.length());
     let mut best: Option<(f64, f64, f64)> = None;
     for &(_, u, v) in seeds.iter().take(6) {
         if let Some((distance, u, v)) =
@@ -1343,6 +1344,9 @@ fn project_spline(
             && best.is_none_or(|(closest, _, _)| distance < closest)
         {
             best = Some((distance, u, v));
+            if distance <= hit_tol {
+                break;
+            }
         }
     }
     best.map(|(_, u, v)| (u, v))
@@ -1398,7 +1402,7 @@ pub(crate) fn refine_spline(
         for _ in 0..8 {
             let next_u = (u + step_u).clamp(u_range.0, u_range.1);
             let next_v = (v + step_v).clamp(v_range.0, v_range.1);
-            let (at, _, _) = crate::nurbs::evaluate(surface, next_u, next_v);
+            let at = crate::nurbs::evaluate_point(surface, next_u, next_v);
             if (Vector3::from(at) - target).length() < current {
                 u = next_u;
                 v = next_v;

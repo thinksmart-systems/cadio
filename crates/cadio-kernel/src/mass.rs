@@ -9,6 +9,8 @@ mod ruled;
 mod shells;
 pub use shells::try_shell_volumes;
 mod exact;
+mod sphere;
+use sphere::sphere_trimmed_integrals;
 mod torus;
 use torus::{GAUSS16, torus_integrals, whole_torus};
 
@@ -474,6 +476,8 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> Result<f64, Ke
         {
             if let Some((_, term)) = sphere_belt_terms(body, face, *centre, *radius) {
                 term
+            } else if let Some((_, term)) = sphere_trimmed_integrals(body, face, *centre, *radius) {
+                term
             } else {
                 (2.0 / 3.0)
                     * std::f64::consts::PI
@@ -483,9 +487,13 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> Result<f64, Ke
             }
         }
         // The face sense is applied by the caller. Compute forward flux
-        // using the actual arcs before trying a great-circle polygon.
+        // using the actual arcs before trying general Stokes' boundary quadrature or
+        // a great-circle polygon.
         SurfaceDef::Sphere { centre, radius } => {
             if let Some((_, term)) = spherical_arc_terms(body, face, *centre, *radius) {
+                return Ok(term);
+            }
+            if let Some((_, term)) = sphere_trimmed_integrals(body, face, *centre, *radius) {
                 return Ok(term);
             }
             let corners = corner_points(body, face);
@@ -619,6 +627,9 @@ fn surface_area(body: &Body, face: &Face, surface: &SurfaceDef) -> Result<f64, K
                 return Ok(belt_area);
             }
             if let Some((area, _)) = spherical_arc_terms(body, face, *centre, *radius) {
+                return Ok(area);
+            }
+            if let Some((area, _)) = sphere_trimmed_integrals(body, face, *centre, *radius) {
                 return Ok(area);
             }
             let corners = corner_points(body, face);
