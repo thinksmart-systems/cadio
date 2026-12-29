@@ -933,4 +933,58 @@ fn workflow3_drawing_production_sheet_views_auto_dim_switcher_and_export() {
     assert!(svg_text.contains("<svg") && svg_text.contains("FRONT"));
 
     let _ = std::fs::remove_dir_all(&dir);
+
+    // 7. Regression check for large parts (100×100×100 mm cube): clicking `+ Sheet` and `+ View`
+    //    must compute a fitting scale and lower-left origins so every resolved view stays strictly
+    //    inside the A3 (420×297 mm) sheet bounds with `laid_out = false` (default export path).
+    let mut big = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    big.call(
+        "doc.create_body",
+        json!({"name": "cube100", "width": 100.0, "height": 100.0, "above": 99.0, "below": 1.0}),
+    )
+    .unwrap();
+    big.call("ui.drawing_view", json!({"open": true})).unwrap();
+    big.frame();
+    let seed_big = big
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.drawing:new_sheet", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(seed_big["ok"], json!(true), "seed_big: {seed_big}");
+    big.frame();
+    let open_vm = big
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.drawing:add_view_trigger", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(open_vm["ok"], json!(true));
+    big.frame();
+    let add_sec_big = big
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.drawing:add_view:section", "action": "press"}]}),
+        )
+        .unwrap();
+    assert_eq!(add_sec_big["ok"], json!(true), "add_sec_big: {add_sec_big}");
+    big.frame();
+    {
+        let wb = big.state.borrow();
+        let resolved = wb
+            .session()
+            .resolve_drawing_sheet("sheet_1", false)
+            .expect("100mm cube production sheet must resolve cleanly")
+            .sheet;
+        let [sw, sh] = resolved.size_mm;
+        assert_eq!(resolved.views.len(), 5);
+        for view in &resolved.views {
+            let (lo, hi) = view.bounds_mm;
+            assert!(
+                lo[0] >= 0.0 && lo[1] >= 0.0 && hi[0] <= sw && hi[1] <= sh,
+                "view `{}` bounds ({lo:?}..{hi:?}) must stay strictly inside A3 sheet ({sw}×{sh} mm)",
+                view.name
+            );
+        }
+    }
 }

@@ -8,6 +8,13 @@ use nsh_ui_sdk::{ButtonPartsConfig, PopoverParts, use_button_parts};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+const A3_SIZE_MM: [f64; 2] = [420.0, 297.0];
+const SHEET_MARGIN_X: f64 = 18.0;
+const SHEET_MARGIN_BOTTOM: f64 = 36.0;
+const SHEET_MARGIN_TOP: f64 = 18.0;
+const SHEET_VIEW_GAP: f64 = 22.0;
+const STANDARD_SCALES: &[f64] = &[5.0, 2.0, 1.0, 0.5, 0.25, 0.2, 0.1, 0.05, 0.02, 0.01];
+
 fn next_sheet_name(session: &Session) -> String {
     let mut idx = session.drawing_sheets().len() + 1;
     loop {
@@ -19,29 +26,159 @@ fn next_sheet_name(session: &Session) -> String {
     }
 }
 
+fn scene_extents_and_center(session: &Session) -> Option<([f64; 3], [f64; 3])> {
+    let scene = session.drawing_scene();
+    if scene.is_empty() {
+        return None;
+    }
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for (_, body) in &scene {
+        for v in &body.vertices {
+            min[0] = min[0].min(v.point.x);
+            min[1] = min[1].min(v.point.y);
+            min[2] = min[2].min(v.point.z);
+            max[0] = max[0].max(v.point.x);
+            max[1] = max[1].max(v.point.y);
+            max[2] = max[2].max(v.point.z);
+        }
+        for edge in &body.edges {
+            if let Some(cadio_model::CurveDef::Circle { centre, radius, .. }) =
+                body.curve(edge.curve)
+            {
+                let r = radius.abs();
+                min[0] = min[0].min(centre.x - r);
+                min[1] = min[1].min(centre.y - r);
+                min[2] = min[2].min(centre.z - r);
+                max[0] = max[0].max(centre.x + r);
+                max[1] = max[1].max(centre.y + r);
+                max[2] = max[2].max(centre.z + r);
+            }
+        }
+    }
+    if !min.iter().chain(max.iter()).all(|v| v.is_finite()) {
+        return None;
+    }
+    let extents = [
+        (max[0] - min[0]).max(1.0),
+        (max[1] - min[1]).max(1.0),
+        (max[2] - min[2]).max(1.0),
+    ];
+    let center = [
+        0.5 * (min[0] + max[0]),
+        0.5 * (min[1] + max[1]),
+        0.5 * (min[2] + max[2]),
+    ];
+    Some((extents, center))
+}
+
+fn pick_standard_scale(raw: f64) -> f64 {
+    if !raw.is_finite() || raw <= 0.0 {
+        return 1.0;
+    }
+    STANDARD_SCALES
+        .iter()
+        .copied()
+        .find(|&s| s <= raw)
+        .unwrap_or_else(|| raw.clamp(0.01, 100.0))
+}
+
+fn preset_projected_size(extents: [f64; 3], preset: &str) -> [f64; 2] {
+    let [dx, dy, dz] = extents;
+    match preset {
+        "top" | "bottom" => [dx, dy],
+        "right" | "left" => [dy, dz],
+        "iso" => [0.867 * (dx + dy), 0.41 * (dx + dy) + 0.82 * dz],
+        _ => [dx, dz], // front, back, section (Y-normal cuts X-Z plane)
+    }
+}
+
+struct SeededView {
+    view: &'static str,
+    kind: &'static str,
+    direction: Option<&'static str>,
+    origin_mm: [f64; 2],
+}
+
+fn seeded_a3_layout(extents: [f64; 3]) -> (f64, [SeededView; 4]) {
+    let [dx, dy, dz] = extents;
+    let [iso_w, iso_h] = preset_projected_size(extents, "iso");
+    let usable_w = A3_SIZE_MM[0] - 2.0 * SHEET_MARGIN_X;
+    let usable_h = A3_SIZE_MM[1] - SHEET_MARGIN_BOTTOM - SHEET_MARGIN_TOP;
+    let col0_w = dx;
+    let col1_w = dy.max(iso_w);
+    let row0_h = dz;
+    let row1_h = dy.max(iso_h);
+    let raw_scale = ((usable_w - SHEET_VIEW_GAP) / (col0_w + col1_w))
+        .min((usable_h - SHEET_VIEW_GAP) / (row0_h + row1_h))
+        * 0.90;
+    let scale = pick_standard_scale(raw_scale);
+    let total_w = (col0_w + col1_w) * scale + SHEET_VIEW_GAP;
+    let total_h = (row0_h + row1_h) * scale + SHEET_VIEW_GAP;
+    let x0 = SHEET_MARGIN_X + ((usable_w - total_w) * 0.5).max(0.0);
+    let y0 = SHEET_MARGIN_BOTTOM + ((usable_h - total_h) * 0.5).max(0.0);
+    let x1 = x0 + col0_w * scale + SHEET_VIEW_GAP;
+    let y1 = y0 + row0_h * scale + SHEET_VIEW_GAP;
+    (
+        scale,
+        [
+            SeededView {
+                view: "front",
+                kind: "orthographic",
+                direction: Some("front"),
+                origin_mm: [x0, y0],
+            },
+            SeededView {
+                view: "top",
+                kind: "orthographic",
+                direction: Some("top"),
+                origin_mm: [x0, y1],
+            },
+            SeededView {
+                view: "right",
+                kind: "orthographic",
+                direction: Some("right"),
+                origin_mm: [x1, y0],
+            },
+            SeededView {
+                view: "iso",
+                kind: "isometric",
+                direction: None,
+                origin_mm: [x1, y1],
+            },
+        ],
+    )
+}
+
 pub(super) fn create_production_sheet(w: Window) -> Result<(), String> {
-    let (name, has_geo) = w.read(|s| {
+    let (name, extents) = w.read(|s| {
         let doc = s.session();
-        (next_sheet_name(doc), !doc.drawing_scene().is_empty())
+        (
+            next_sheet_name(doc),
+            scene_extents_and_center(doc).map(|(ext, _)| ext),
+        )
     });
+    let (scale, views) = match extents {
+        Some(ext) => {
+            let (s, v) = seeded_a3_layout(ext);
+            (s, Some(v))
+        }
+        None => (1.0, None),
+    };
     w.run(
         "doc.create_drawing_sheet",
-        json!({"name": name, "size": "a3", "scale": 1.0}),
+        json!({"name": name, "size": "a3", "scale": scale}),
     )?;
-    if has_geo {
-        for (view, kind, dir, origin) in [
-            ("front", "orthographic", Some("front"), [110.0, 110.0]),
-            ("top", "orthographic", Some("top"), [110.0, 210.0]),
-            ("right", "orthographic", Some("right"), [240.0, 110.0]),
-            ("iso", "isometric", None, [280.0, 210.0]),
-        ] {
+    if let Some(views) = views {
+        for sv in views {
             let mut params = json!({
                 "sheet": name,
-                "view": view,
-                "kind": kind,
-                "origin_mm": origin,
+                "view": sv.view,
+                "kind": sv.kind,
+                "origin_mm": sv.origin_mm,
+                "scale": scale,
             });
-            if let Some(direction) = dir {
+            if let Some(direction) = sv.direction {
                 params["direction"] = json!(direction);
             }
             let _ = w.run("doc.add_drawing_view", params);
@@ -54,7 +191,7 @@ pub(super) fn create_production_sheet(w: Window) -> Result<(), String> {
 }
 
 pub(super) fn add_standard_view(w: Window, sheet_name: &str, preset: &str) -> Result<(), String> {
-    let (view_name, origin, center) = w.read(|s| {
+    let (view_name, origin, scale, center) = w.read(|s| {
         let doc = s.session();
         let sheet = doc.drawing_sheet(sheet_name);
         let existing_count = sheet.map_or(0, |sh| sh.views.len());
@@ -70,17 +207,31 @@ pub(super) fn add_standard_view(w: Window, sheet_name: &str, preset: &str) -> Re
             }
             idx += 1;
         };
+        let sheet_size = sheet.map_or(A3_SIZE_MM, cadio_model::drawing::DrawingSheet::size_mm);
+        let sheet_scale = sheet.map_or(1.0, |sh| sh.placement.scale);
+        let (extents, center) = scene_extents_and_center(doc).unwrap_or(([40.0; 3], [0.0; 3]));
+        let [vw, vh] = preset_projected_size(extents, preset);
+        let usable_w = (sheet_size[0] - 2.0 * SHEET_MARGIN_X).max(20.0);
+        let usable_h = (sheet_size[1] - SHEET_MARGIN_BOTTOM - SHEET_MARGIN_TOP).max(20.0);
+        let max_fit_scale = (usable_w / vw).min(usable_h / vh) * 0.90;
+        let scale = if sheet_scale <= max_fit_scale {
+            sheet_scale.clamp(0.01, 100.0)
+        } else {
+            pick_standard_scale(max_fit_scale)
+        };
+        let placed_w = vw * scale;
+        let placed_h = vh * scale;
+        let max_x = (sheet_size[0] - SHEET_MARGIN_X - placed_w).max(SHEET_MARGIN_X);
+        let max_y = (sheet_size[1] - SHEET_MARGIN_TOP - placed_h).max(SHEET_MARGIN_BOTTOM);
         let col = (existing_count % 3) as f64;
-        let row = (existing_count / 3) as f64;
-        let origin = [80.0 + col * 115.0, 95.0 + row * 95.0];
-        let center = doc.scene_bounds().map_or([0.0, 0.0, 0.0], |b| {
-            [
-                f64::from((b.min.x + b.max.x) * 0.5),
-                f64::from((b.min.y + b.max.y) * 0.5),
-                f64::from((b.min.z + b.max.z) * 0.5),
-            ]
-        });
-        (view_name, origin, center)
+        let row = ((existing_count / 3) % 2) as f64;
+        let cell_x = SHEET_MARGIN_X + col * ((usable_w - placed_w).max(0.0) * 0.5);
+        let cell_y = SHEET_MARGIN_BOTTOM + row * ((usable_h - placed_h).max(0.0));
+        let origin = [
+            cell_x.clamp(SHEET_MARGIN_X, max_x),
+            cell_y.clamp(SHEET_MARGIN_BOTTOM, max_y),
+        ];
+        (view_name, origin, scale, center)
     });
     let params = match preset {
         "iso" => json!({
@@ -88,6 +239,7 @@ pub(super) fn add_standard_view(w: Window, sheet_name: &str, preset: &str) -> Re
             "view": view_name,
             "kind": "isometric",
             "origin_mm": origin,
+            "scale": scale,
         }),
         "section" => json!({
             "sheet": sheet_name,
@@ -98,6 +250,7 @@ pub(super) fn add_standard_view(w: Window, sheet_name: &str, preset: &str) -> Re
             "view_direction_mm": [0.0, -1.0, 0.0],
             "up_mm": [0.0, 0.0, 1.0],
             "origin_mm": origin,
+            "scale": scale,
             "label": "SECTION A-A",
         }),
         dir => json!({
@@ -106,6 +259,7 @@ pub(super) fn add_standard_view(w: Window, sheet_name: &str, preset: &str) -> Re
             "kind": "orthographic",
             "direction": dir,
             "origin_mm": origin,
+            "scale": scale,
         }),
     };
     w.run("doc.add_drawing_view", params)
