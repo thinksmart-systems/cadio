@@ -154,8 +154,12 @@ fn emit_fcf_box_dxf(fcf: &ProjectedFcfBox, text_h: f64, entities: &mut Vec<DxfEn
 
     let leader_start = if fcf.anchor_2d[0] < bx {
         [bx, by + h * 0.5]
-    } else {
+    } else if fcf.anchor_2d[0] > bx + w {
         [bx + w, by + h * 0.5]
+    } else if fcf.anchor_2d[1] < by {
+        [bx + w * 0.5, by]
+    } else {
+        [bx + w * 0.5, by + h]
     };
     entities.push(gdt_line(leader_start, fcf.anchor_2d));
     emit_gdt_rect(bx, by, w, h, entities);

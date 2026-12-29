@@ -946,8 +946,14 @@ pub(super) fn lay_out(drafts: &mut BTreeMap<String, ViewDraft>, sheet: &DrawingS
 pub(super) fn place_drafts(
     drafts: BTreeMap<String, ViewDraft>,
     sheet: &DrawingSheet,
-    title_block: TitleBlock,
+    mut title_block: TitleBlock,
 ) -> ResolvedSheet {
+    if sheet.imported.is_none()
+        && (title_block.scale_label.trim().is_empty() || title_block.scale_label.trim() == "1:1")
+        && let Some(primary_scale) = primary_sheet_scale(&drafts, sheet)
+    {
+        title_block.scale_label = format_drawing_scale(primary_scale);
+    }
     let mut views = Vec::with_capacity(drafts.len());
     for (name, draft) in drafts {
         let placement = draft.placement;
@@ -1051,6 +1057,52 @@ pub(super) fn place_drafts(
         size_mm: sheet.size_mm(),
         title_block,
         views,
+    }
+}
+
+fn primary_sheet_scale(drafts: &BTreeMap<String, ViewDraft>, sheet: &DrawingSheet) -> Option<f64> {
+    let mut best: Option<(u8, &str, f64)> = None;
+    for (name, draft) in drafts {
+        let scale = draft.placement.scale;
+        if !scale.is_finite() || scale <= 0.0 {
+            continue;
+        }
+        let rank = match sheet.views.get(name.as_str()) {
+            Some(DrawingViewSpec::Orthographic {
+                view: StandardView::Front,
+                ..
+            }) => 0,
+            Some(DrawingViewSpec::Orthographic { .. }) => 1,
+            Some(DrawingViewSpec::Section { .. } | DrawingViewSpec::Auxiliary { .. }) => 2,
+            Some(DrawingViewSpec::Isometric { .. }) => 3,
+            Some(DrawingViewSpec::Detail { .. }) => 4,
+            None => 5,
+        };
+        if best.as_ref().is_none_or(|(best_rank, best_name, _)| {
+            (rank, name.as_str()) < (*best_rank, *best_name)
+        }) {
+            best = Some((rank, name.as_str(), scale));
+        }
+    }
+    best.map(|(_, _, scale)| scale)
+}
+
+fn format_drawing_scale(scale: f64) -> String {
+    fn fmt_ratio_num(v: f64) -> String {
+        let rounded = (v * 100.0).round() / 100.0;
+        if (rounded - rounded.round()).abs() <= 1e-6 {
+            format!("{}", rounded.round() as i64)
+        } else {
+            let s = format!("{rounded:.2}");
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+    }
+    if !scale.is_finite() || scale <= 0.0 || (scale - 1.0).abs() <= 1e-6 {
+        "1:1".to_owned()
+    } else if scale > 1.0 {
+        format!("{}:1", fmt_ratio_num(scale))
+    } else {
+        format!("1:{}", fmt_ratio_num(1.0 / scale))
     }
 }
 

@@ -155,13 +155,24 @@ pub fn active_capture_overlays() -> Option<CaptureOverlays> {
 
 /// Capture all active diagnostic & 3D engineering overlays from `session`.
 pub fn build_capture_overlays(session: &Session) -> CaptureOverlays {
+    let has_clash_source = session.view().clash_highlight()
+        || session.computed_features().iter().any(|f| {
+            !f.suppressed
+                && f.recipe
+                    .as_ref()
+                    .is_some_and(|r| r.command == cadio_model::commands::FIT)
+        });
     CaptureOverlays {
         zebra: session.view().zebra(),
         curvature_comb: session.resolve_curvature_comb(),
         sketch3d_overlay: session.resolve_sketch3d_overlay().map(Arc::new),
         pmi_overlay: build_pmi_3d_overlay(session).map(Arc::new),
         cam_overlay: build_cam_toolpath_overlay(session).map(Arc::new),
-        clash_entities: session.interfering_entities(),
+        clash_entities: if has_clash_source {
+            session.interfering_entities()
+        } else {
+            Vec::new()
+        },
     }
 }
 

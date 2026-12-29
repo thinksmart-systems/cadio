@@ -4,6 +4,7 @@ use std::path::Path;
 
 use cadio_kernel::hlr::ResolvedSheet;
 use cadio_kernel::pmi::{ProjectedDatumFlag, ProjectedFcfBox, ProjectedViewPmi};
+use cadio_model::SemanticGdtKind;
 
 use crate::threemf::escape_xml;
 use crate::weld_symbol::PlacedWeldSymbol;
@@ -139,8 +140,12 @@ fn render_fcf_box_svg(
 
     let leader_start = if anchor[0] < bx {
         [bx, by + h * 0.5]
-    } else {
+    } else if anchor[0] > bx + w {
         [bx + w, by + h * 0.5]
+    } else if anchor[1] < by {
+        [bx + w * 0.5, by]
+    } else {
+        [bx + w * 0.5, by + h]
     };
     elems.push(format!(
         "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"/>",
@@ -163,13 +168,17 @@ fn render_fcf_box_svg(
     let zone_w = fcf.cell_widths_mm.get(1).copied().unwrap_or(h * 2.2);
     let text_y = by + h * 0.68;
 
-    elems.push(format!(
-        "<text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"{}\" text-anchor=\"middle\" fill=\"#1E3A8A\" stroke=\"none\">{}</text>",
-        fmt_num(bx + sym_w * 0.5),
-        fmt_num(text_y),
-        fmt_num(font * 1.05),
-        escape_xml(fcf.characteristic.symbol_utf8())
-    ));
+    if matches!(fcf.characteristic, SemanticGdtKind::Runout { total: true }) {
+        emit_total_runout_symbol_svg(bx + sym_w * 0.5, by + h * 0.5, h * 0.62, elems);
+    } else {
+        elems.push(format!(
+            "<text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"{}\" text-anchor=\"middle\" fill=\"#1E3A8A\" stroke=\"none\">{}</text>",
+            fmt_num(bx + sym_w * 0.5),
+            fmt_num(text_y),
+            fmt_num(font * 1.05),
+            escape_xml(fcf.characteristic.symbol_utf8())
+        ));
+    }
 
     let mut cur_x = bx + sym_w;
     elems.push(format!(
@@ -206,4 +215,61 @@ fn render_fcf_box_svg(
         ));
         cur_x += cw;
     }
+}
+
+/// Emit crisp ISO 1101 / GB/T 1182 Total Runout (`⌰`) vector geometry (double parallel angled
+/// arrows joined by a horizontal base bar) in SVG Y-down millimetres.
+fn emit_total_runout_symbol_svg(cx: f64, cy: f64, size: f64, elems: &mut Vec<String>) {
+    let r = size * 0.44;
+    let base_y = cy + r * 0.72;
+    let tip_y = cy - r * 0.72;
+    let left_base = [cx - r * 0.72, base_y];
+    let left_tip = [cx - r * 0.04, tip_y];
+    let right_base = [cx + r * 0.04, base_y];
+    let right_tip = [cx + r * 0.72, tip_y];
+
+    let arrow_head = |base: [f64; 2], tip: [f64; 2]| -> String {
+        let dx = tip[0] - base[0];
+        let dy = tip[1] - base[1];
+        let len = dx.hypot(dy).max(1e-6);
+        let ux = dx / len;
+        let uy = dy / len;
+        let px = -uy;
+        let py = ux;
+        let ah = r * 0.46;
+        let aw = r * 0.22;
+        let back_l = [tip[0] - ux * ah + px * aw, tip[1] - uy * ah + py * aw];
+        let back_r = [tip[0] - ux * ah - px * aw, tip[1] - uy * ah - py * aw];
+        format!(
+            "<polygon points=\"{},{} {},{} {},{}\" fill=\"#1E3A8A\" stroke=\"none\"/>",
+            fmt_num(tip[0]),
+            fmt_num(tip[1]),
+            fmt_num(back_l[0]),
+            fmt_num(back_l[1]),
+            fmt_num(back_r[0]),
+            fmt_num(back_r[1])
+        )
+    };
+
+    elems.push(format!(
+        "<g data-pmi-symbol=\"total_runout\">\
+         <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"/>\
+         <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"/>\
+         <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"/>\
+         {}{}</g>",
+        fmt_num(left_base[0]),
+        fmt_num(base_y),
+        fmt_num(right_base[0]),
+        fmt_num(base_y),
+        fmt_num(left_base[0]),
+        fmt_num(left_base[1]),
+        fmt_num(left_tip[0]),
+        fmt_num(left_tip[1]),
+        fmt_num(right_base[0]),
+        fmt_num(right_base[1]),
+        fmt_num(right_tip[0]),
+        fmt_num(right_tip[1]),
+        arrow_head(left_base, left_tip),
+        arrow_head(right_base, right_tip),
+    ));
 }

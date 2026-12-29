@@ -149,11 +149,7 @@ fn emit_svg_text_run(
     if let Some(tag) = run.field_tag {
         content.title_block.insert_tag(&tag, trimmed.clone());
     } else if run.in_title_block {
-        if let Some((k, v)) = trimmed.split_once(':') {
-            content.title_block.insert_tag(k, v.to_owned());
-        } else if content.title_block.title.is_none() {
-            content.title_block.title = Some(trimmed.clone());
-        }
+        super::title_block::parse_title_block_text_line(&trimmed, &mut content.title_block);
     }
     let ly_up = run.layer.to_ascii_uppercase();
     if ly_up.contains("DIM") {
