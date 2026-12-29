@@ -631,6 +631,7 @@ impl Session {
             sheet_view_bounds: ([f64; 2], [f64; 2]),
             transform: ViewSheetTransform,
             break_map: Option<cadio_kernel::hlr::BreakCoordinateMap>,
+            section_plane: Option<cadio_kernel::hlr::SectionPlane>,
         }
         let mut prepared = Vec::with_capacity(resolved.views.len());
         for view in &resolved.views {
@@ -686,6 +687,26 @@ impl Session {
                     .filter(|d| !d.segments.is_empty())
                     .map(|d| [center[0] + d.bounds_min[0], center[1] + d.bounds_min[1]])
                     .unwrap_or_else(|| detail_crop_min_mm(*crop));
+                let parent_section_plane =
+                    sheet_spec
+                        .views
+                        .get(parent.as_str())
+                        .and_then(|parent_spec| {
+                            if let DrawingViewSpec::Section {
+                                plane_origin_mm,
+                                plane_normal,
+                                ..
+                            } = parent_spec
+                            {
+                                cadio_kernel::hlr::SectionPlane::new(
+                                    *plane_origin_mm,
+                                    *plane_normal,
+                                )
+                                .ok()
+                            } else {
+                                None
+                            }
+                        });
                 prepared.push(PreparedView {
                     view_name: &view.name,
                     proj_view,
@@ -699,6 +720,7 @@ impl Session {
                         scale,
                     },
                     break_map: parent_break_map,
+                    section_plane: parent_section_plane,
                 });
             } else {
                 let (proj, break_map) =
@@ -714,6 +736,16 @@ impl Session {
                     .map(|p| p.bounds_min)
                     .or_else(|| pmi_scene_view_min(&body_refs, proj_view))
                     .unwrap_or([0.0, 0.0]);
+                let section_plane = if let DrawingViewSpec::Section {
+                    plane_origin_mm,
+                    plane_normal,
+                    ..
+                } = view_spec
+                {
+                    cadio_kernel::hlr::SectionPlane::new(*plane_origin_mm, *plane_normal).ok()
+                } else {
+                    None
+                };
                 prepared.push(PreparedView {
                     view_name: &view.name,
                     proj_view,
@@ -727,6 +759,7 @@ impl Session {
                         scale,
                     },
                     break_map,
+                    section_plane,
                 });
             }
         }
@@ -741,6 +774,7 @@ impl Session {
                 sheet_view_bounds: p.sheet_view_bounds,
                 transform: p.transform,
                 break_map: p.break_map.as_ref(),
+                section_plane: p.section_plane,
             })
             .collect();
         project_pmi_to_sheet(

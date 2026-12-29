@@ -12,7 +12,9 @@ use std::collections::BTreeSet;
 use cadio_kernel::boolean::{Hole, cut_through_hole};
 use cadio_kernel::capability::Limit;
 use cadio_kernel::extrude::extrude;
-use cadio_kernel::hlr::{ProjectionView, TitleBlock, project_scene, resolve_drawing_sheet};
+use cadio_kernel::hlr::{
+    ProjectionView, SectionPlane, TitleBlock, project_scene, resolve_drawing_sheet,
+};
 use cadio_kernel::pmi::{SheetViewPmiInput, ViewSheetTransform, project_pmi_to_sheet};
 use cadio_model::drawing::{DrawingSheet, DrawingViewSpec, Placement, SheetSize, StandardView};
 use cadio_model::{
@@ -171,6 +173,7 @@ fn multiview_pmi_deduplicates_skips_iso_and_clamps_inside_a3_without_view_collis
                 scale,
             },
             break_map: None,
+            section_plane: None,
         });
     }
 
@@ -290,6 +293,7 @@ fn iso_only_sheet_receives_pmi_clamped_within_sheet_margins() {
             scale: 1.0,
         },
         break_map: None,
+        section_plane: None,
     }];
 
     let projected = project_pmi_to_sheet(sheet_size, &inputs, &bodies, &datums, &frames);
@@ -421,6 +425,7 @@ fn unannotated_detail_view_remains_sheet_obstacle_for_neighboring_pmi() {
                 scale: 1.0,
             },
             break_map: None,
+            section_plane: None,
         },
         SheetViewPmiInput {
             view_name: "detail_empty",
@@ -435,6 +440,7 @@ fn unannotated_detail_view_remains_sheet_obstacle_for_neighboring_pmi() {
                 scale: 2.0,
             },
             break_map: None,
+            section_plane: None,
         },
     ];
 
@@ -459,4 +465,123 @@ fn unannotated_detail_view_remains_sheet_obstacle_for_neighboring_pmi() {
             );
         }
     }
+}
+
+#[test]
+fn section_view_excludes_clipped_features_from_canonical_assignment() {
+    let (plate, bottom_face, top_face, _, _) = plate_with_bore();
+    let bodies: Vec<(&str, &Body)> = vec![("plate", &plate)];
+    let datums = vec![DatumFeature {
+        id: "datum_bottom".to_owned(),
+        label: 'A',
+        anchor: PmiAnchor::face("plate", bottom_face),
+        datum_kind: DatumGeometryKind::Plane,
+    }];
+    let frames = vec![
+        SemanticFeatureControlFrame {
+            id: "fcf_top_clipped".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Flatness,
+            diameter_zone: false,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![],
+            target: PmiAnchor::face("plate", top_face),
+        },
+        SemanticFeatureControlFrame {
+            id: "fcf_bottom_kept".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Flatness,
+            diameter_zone: false,
+            tolerance_mm: 0.05,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![],
+            target: PmiAnchor::face("plate", bottom_face),
+        },
+    ];
+
+    let sheet_size = DrawingSheet::new(SheetSize::A3).size_mm();
+    let proj = project_scene(&bodies, ProjectionView::Front, Tolerance::default());
+    let sec_origin = [80.0, 120.0];
+    let sec_bounds = (
+        sec_origin,
+        [
+            sec_origin[0] + (proj.bounds_max[0] - proj.bounds_min[0]),
+            sec_origin[1] + (proj.bounds_max[1] - proj.bounds_min[1]),
+        ],
+    );
+    let iso_origin = [240.0, 120.0];
+    let iso_proj = project_scene(&bodies, ProjectionView::Iso, Tolerance::default());
+    let iso_bounds = (
+        iso_origin,
+        [
+            iso_origin[0] + (iso_proj.bounds_max[0] - iso_proj.bounds_min[0]),
+            iso_origin[1] + (iso_proj.bounds_max[1] - iso_proj.bounds_min[1]),
+        ],
+    );
+    // Cut plane at z = 0 with normal +Z discards z > 0 (top_face at z = +6) and keeps z <= 0 (bottom_face at z = -6).
+    let cut_plane = SectionPlane::xy(0.0);
+    let inputs = vec![
+        SheetViewPmiInput {
+            view_name: "section_aa",
+            view: ProjectionView::Front,
+            is_detail: false,
+            eligible_datum_ids: None,
+            eligible_frame_ids: None,
+            sheet_view_bounds: sec_bounds,
+            transform: ViewSheetTransform {
+                sheet_origin_mm: sec_origin,
+                view_bounds_min: proj.bounds_min,
+                scale: 1.0,
+            },
+            break_map: None,
+            section_plane: Some(cut_plane),
+        },
+        SheetViewPmiInput {
+            view_name: "iso",
+            view: ProjectionView::Iso,
+            is_detail: false,
+            eligible_datum_ids: None,
+            eligible_frame_ids: None,
+            sheet_view_bounds: iso_bounds,
+            transform: ViewSheetTransform {
+                sheet_origin_mm: iso_origin,
+                view_bounds_min: iso_proj.bounds_min,
+                scale: 1.0,
+            },
+            break_map: None,
+            section_plane: None,
+        },
+    ];
+
+    let projected = project_pmi_to_sheet(sheet_size, &inputs, &bodies, &datums, &frames);
+    let sec_pmi = projected
+        .iter()
+        .find(|v| v.view_name == "section_aa")
+        .expect("section view receives kept bottom features");
+    assert!(
+        sec_pmi
+            .frames
+            .iter()
+            .any(|f| f.frame_id == "fcf_bottom_kept"),
+        "section view must keep unclipped bottom FCF"
+    );
+    assert!(
+        sec_pmi
+            .frames
+            .iter()
+            .all(|f| f.frame_id != "fcf_top_clipped"),
+        "section view must NOT receive FCF clipped away on positive side of cut plane"
+    );
+    let iso_pmi = projected
+        .iter()
+        .find(|v| v.view_name == "iso")
+        .expect("iso view receives clipped top FCF fallback");
+    assert!(
+        iso_pmi
+            .frames
+            .iter()
+            .any(|f| f.frame_id == "fcf_top_clipped"),
+        "clipped top FCF must fall back to unclipped view"
+    );
 }

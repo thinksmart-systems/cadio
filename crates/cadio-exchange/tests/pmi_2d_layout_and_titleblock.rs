@@ -151,6 +151,7 @@ fn build_scaled_multiview_sheet_and_pmi() -> (
                 scale: vscale,
             },
             break_map: None,
+            section_plane: None,
         });
     }
 

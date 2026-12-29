@@ -9,7 +9,7 @@ use cadio_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::hlr::{BreakCoordinateMap, ProjectionView, project_point_to_view};
+use crate::hlr::{BreakCoordinateMap, ProjectionView, SectionPlane, project_point_to_view};
 
 use super::validate::{
     average_point, face_unit_normal, resolve_pmi_anchor, sample_face_points, surface_axis,
@@ -206,6 +206,10 @@ pub struct SheetViewPmiInput<'a> {
     pub transform: ViewSheetTransform,
     /// Optional orthographic break coordinate remap applied before `transform`.
     pub break_map: Option<&'a BreakCoordinateMap>,
+    /// Optional section cutting plane for section views (or detail views whose parent is a
+    /// section view). Features clipped away in the positive half-space are excluded from
+    /// canonical assignment onto this view while the view remains a sheet layout obstacle.
+    pub section_plane: Option<SectionPlane>,
 }
 
 /// Project semantic PMI datums and feature control frames across all views of a drawing sheet:
@@ -255,7 +259,14 @@ pub fn project_pmi_to_sheet(
             {
                 continue;
             }
-            let p_view = project_point_to_view([center_3d.x, center_3d.y, center_3d.z], v.view);
+            let Some(effective_center) = retained_center_for_view(&pts, center_3d, v.section_plane)
+            else {
+                continue;
+            };
+            let p_view = project_point_to_view(
+                [effective_center.x, effective_center.y, effective_center.z],
+                v.view,
+            );
             let p_mapped = v.break_map.map_or(p_view, |m| m.map_point(p_view));
             let anchor_2d = v.transform.map_point(p_mapped);
             if !anchor_2d.iter().all(|c| c.is_finite()) {
@@ -295,7 +306,14 @@ pub fn project_pmi_to_sheet(
             {
                 continue;
             }
-            let p_view = project_point_to_view([center_3d.x, center_3d.y, center_3d.z], v.view);
+            let Some(effective_center) = retained_center_for_view(&pts, center_3d, v.section_plane)
+            else {
+                continue;
+            };
+            let p_view = project_point_to_view(
+                [effective_center.x, effective_center.y, effective_center.z],
+                v.view,
+            );
             let p_mapped = v.break_map.map_or(p_view, |m| m.map_point(p_view));
             let anchor_2d = v.transform.map_point(p_mapped);
             if !anchor_2d.iter().all(|c| c.is_finite()) {
@@ -423,6 +441,28 @@ pub fn project_pmi_to_sheet(
         });
     }
     result
+}
+
+fn retained_center_for_view(
+    pts: &[cadio_model::Point3],
+    fallback_center: cadio_model::Point3,
+    section_plane: Option<SectionPlane>,
+) -> Option<cadio_model::Point3> {
+    let Some(plane) = section_plane else {
+        return Some(fallback_center);
+    };
+    let n = Vector3::new(plane.normal[0], plane.normal[1], plane.normal[2]).normalized()?;
+    let o = cadio_model::Point3::new(plane.origin[0], plane.origin[1], plane.origin[2]);
+    let kept: Vec<cadio_model::Point3> = pts
+        .iter()
+        .copied()
+        .filter(|p| (*p - o).dot(n) <= 1e-4)
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        average_point(&kept)
+    }
 }
 
 fn view_forward_dir(view: ProjectionView) -> Vector3 {
